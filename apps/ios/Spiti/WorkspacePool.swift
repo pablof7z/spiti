@@ -343,8 +343,34 @@ final class WorkspacePool: ObservableObject {
         reconcileSyncActivity()
     }
 
+    var hasOpenWindow: Bool {
+        !windowLocations.isEmpty
+    }
+
+    #if targetEnvironment(macCatalyst)
+    /// Prewarms joined workspace sessions when Spiti+ launches headlessly in the menu bar
+    /// so P2P sync stays live even before any workspace window is opened.
+    func prewarmHeadlessSessions() async {
+        _ = try? await openSession(for: lastActiveLocation, priority: .utility)
+        for entry in groupRegistry.sortedGroups.prefix(maxWarmGroups) {
+            if entry.location != lastActiveLocation {
+                _ = try? await openSession(for: entry.location, priority: .utility)
+            }
+        }
+        reconcileSyncActivity()
+    }
+    #endif
+
     func reconcileSyncActivity() {
+        #if targetEnvironment(macCatalyst)
+        // On Mac Catalyst, Spiti+ stays resident in the menu bar as the machine's Spiti node
+        // even when all windows are closed, so P2P sync remains active while switching the
+        // Dock activation policy between `.regular` (windows open) and `.accessory` (menu bar).
+        let shouldBeActive = !ProcessInfo.isBenchmarkIsolated
+        MacMenuBarBridge.shared.setWindowVisible(!windowLocations.isEmpty)
+        #else
         let shouldBeActive = hasActiveWindow
+        #endif
         wasAnyWindowActive = shouldBeActive
         for session in sessions.values {
             session.coordinator.setActive(shouldBeActive)
@@ -534,7 +560,32 @@ final class WorkspacePool: ObservableObject {
             targetGroupID = targetEntry?.groupID
         }
 
-        guard let fallbackPrimaryID = primaryFallbackWindowID() else {
+        let fallbackPrimaryID: UUID
+        if let existingID = primaryFallbackWindowID() {
+            fallbackPrimaryID = existingID
+        } else if command.activate {
+            if !WorkspaceCommandRouter.shared.openNewWindowIfAvailable() {
+                UIApplication.shared.requestSceneSessionActivation(
+                    nil,
+                    userActivity: nil,
+                    options: nil,
+                    errorHandler: nil
+                )
+            }
+            var resolvedID: UUID? = nil
+            let deadline = Date().addingTimeInterval(3.0)
+            while Date() < deadline {
+                if let id = primaryFallbackWindowID() {
+                    resolvedID = id
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            guard let id = resolvedID else {
+                return .failure("Timed out opening a Spiti+ workspace window.")
+            }
+            fallbackPrimaryID = id
+        } else {
             return .failure("No open Spiti+ workspace window is available.")
         }
 

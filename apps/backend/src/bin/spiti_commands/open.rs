@@ -17,7 +17,7 @@ use spiti_host::control_socket::ControlRequest;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
-    time::{Instant, sleep, timeout},
+    time::timeout,
 };
 use uuid::Uuid;
 
@@ -25,7 +25,6 @@ use super::{resolve_group, rpc};
 use crate::spiti_cli::{OpenArgs, RunArgs};
 
 const MAC_APP_BUNDLE_ID: &str = "app.pfer.spiti";
-const COLD_START_WAIT: Duration = Duration::from_secs(6);
 const IPC_IO_TIMEOUT: Duration = Duration::from_secs(5);
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
 const COMPLETION_TIMEOUT: Duration = Duration::from_millis(500);
@@ -302,7 +301,7 @@ async fn query_daemon_commands(
 ) -> (Vec<CommandDescriptor>, EndpointDiscoveryStatus) {
     match timeout(
         io_timeout,
-        super::super::send_rpc(daemon_socket, &ControlRequest::ListCommands),
+        super::super::send_rpc_connect_only(daemon_socket, &ControlRequest::ListCommands),
     )
     .await
     {
@@ -623,58 +622,22 @@ fn resolve_app_socket_path() -> Result<PathBuf> {
     let home = env::var_os("HOME")
         .filter(|v| !v.is_empty())
         .context("HOME is not set; cannot locate Spiti+ app socket")?;
-    Ok(PathBuf::from(home)
+    let home_path = PathBuf::from(home);
+    if env::var("SPITI_DEV_ISOLATION").is_ok_and(|v| v == "1") {
+        return Ok(home_path.join(".spiti/dev/mac-app.sock"));
+    }
+    let canonical = home_path.join(".spiti/mac-app.sock");
+    if canonical.exists() {
+        return Ok(canonical);
+    }
+    let container_fallback = home_path
         .join("Library/Containers")
         .join(MAC_APP_BUNDLE_ID)
-        .join("Data/tmp/spiti.sock"))
-}
-
-#[cfg(any(target_os = "macos", target_abi = "macabi"))]
-fn resolve_mac_app_path() -> Option<PathBuf> {
-    if let Some(raw) = env::var_os("SPITI_APP_PATH").filter(|v| !v.is_empty()) {
-        let path = PathBuf::from(raw);
-        if path.exists() {
-            return Some(path);
-        }
+        .join("Data/tmp/spiti.sock");
+    if container_fallback.exists() {
+        return Ok(container_fallback);
     }
-    let mut candidates = Vec::new();
-    if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
-        let home_apps = PathBuf::from(home).join("Applications");
-        candidates.push(home_apps.join("Spiti+.app"));
-        candidates.push(home_apps.join("Spiti.app"));
-    }
-    candidates.push(PathBuf::from("/Applications/Spiti+.app"));
-    candidates.push(PathBuf::from("/Applications/Spiti.app"));
-    candidates.into_iter().find(|p| p.exists())
-}
-
-#[cfg(any(target_os = "macos", target_abi = "macabi"))]
-fn launch_mac_app(background: bool) -> Result<()> {
-    let mut cmd = std::process::Command::new("/usr/bin/open");
-    let target_label = if let Some(app_path) = resolve_mac_app_path() {
-        cmd.arg("-a").arg(&app_path);
-        app_path.display().to_string()
-    } else {
-        cmd.args(["-b", MAC_APP_BUNDLE_ID]);
-        MAC_APP_BUNDLE_ID.to_owned()
-    };
-    if background {
-        cmd.arg("-g");
-    }
-    let output = cmd
-        .output()
-        .context("failed to launch Spiti+ via /usr/bin/open")?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        if stderr.is_empty() {
-            bail!(
-                "macOS open exited with status {} for {target_label}",
-                output.status
-            );
-        }
-        bail!("failed to launch Spiti+ ({target_label}): {stderr}");
-    }
-    Ok(())
+    Ok(canonical)
 }
 
 #[cfg(any(target_os = "macos", target_abi = "macabi"))]
@@ -717,33 +680,25 @@ async fn send_app_command<P: Serialize>(
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
             ) =>
         {
-            launch_mac_app(background)?;
-            let deadline = Instant::now() + COLD_START_WAIT;
-            loop {
-                match timeout(IPC_IO_TIMEOUT, send_once(&sock_path, &payload)).await {
-                    Ok(Ok(resp)) => break resp,
-                    Ok(Err(retry_err))
-                        if matches!(
-                            retry_err.kind(),
-                            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-                        ) && Instant::now() < deadline =>
-                    {
-                        sleep(Duration::from_millis(100)).await;
-                    }
-                    Ok(Err(retry_err)) => {
-                        bail!(
-                            "Spiti+ app IPC socket {} did not become ready: {retry_err}",
-                            sock_path.display()
-                        );
-                    }
-                    Err(_) => {
-                        bail!(
-                            "timed out waiting for Spiti+ app IPC response on {}",
-                            sock_path.display()
-                        );
-                    }
-                }
-            }
+            spiti_host::node_launch::ensure_socket_ready_or_autostart(
+                &sock_path,
+                spiti_host::node_launch::AutoStartTarget::MacApp { background },
+            )
+            .await?;
+            timeout(IPC_IO_TIMEOUT, send_once(&sock_path, &payload))
+                .await
+                .with_context(|| {
+                    format!(
+                        "timed out waiting for Spiti+ app IPC response on {}",
+                        sock_path.display()
+                    )
+                })?
+                .with_context(|| {
+                    format!(
+                        "Spiti+ app IPC socket {} did not become ready",
+                        sock_path.display()
+                    )
+                })?
         }
         Ok(Err(err)) => {
             bail!(

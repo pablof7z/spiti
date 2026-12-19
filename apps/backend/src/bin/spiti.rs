@@ -274,6 +274,13 @@ pub(crate) async fn send_rpc(socket: &Path, request: &ControlRequest) -> Result<
     rpc_call(socket, request).await
 }
 
+pub(crate) async fn send_rpc_connect_only(
+    socket: &Path,
+    request: &ControlRequest,
+) -> Result<serde_json::Value> {
+    rpc_call_inner(socket, request, Some(Duration::from_secs(5)), false).await
+}
+
 async fn run_daemon(cfg: &ResolvedConfig) -> Result<()> {
     let _lock = DaemonLock::acquire(&cfg.lock_path)?;
     if let Some(qos) = spiti_host::daemon::macos_thread_qos_class()
@@ -355,7 +362,8 @@ async fn run_join(cfg: &ResolvedConfig, args: GroupJoinArgs) -> Result<()> {
         }
         peer.enroll(token.to_owned(), allow_loopback).await?;
         let mut auto_hidden = false;
-        if let Some(person_id) = peer.current_person_id()? {
+        let hide_peer = args.headless || env::var("SPITI_HEADLESS_PEER").is_ok_and(|v| v == "1");
+        if hide_peer && let Some(person_id) = peer.current_person_id()? {
             peer.set_member_hidden(person_id, true)?;
             auto_hidden = true;
         }
@@ -1083,10 +1091,47 @@ async fn rpc_call_with_timeout(
     request: &ControlRequest,
     read_timeout: Option<Duration>,
 ) -> Result<serde_json::Value> {
-    let stream = timeout(Duration::from_secs(5), UnixStream::connect(socket))
-        .await
-        .with_context(|| format!("timed out connecting to Spiti socket {}", socket.display()))?
-        .with_context(|| format!("could not connect to Spiti socket {}", socket.display()))?;
+    rpc_call_inner(socket, request, read_timeout, true).await
+}
+
+async fn rpc_call_inner(
+    socket: &Path,
+    request: &ControlRequest,
+    read_timeout: Option<Duration>,
+    allow_autostart: bool,
+) -> Result<serde_json::Value> {
+    let stream = match timeout(Duration::from_secs(5), UnixStream::connect(socket)).await {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(err))
+            if allow_autostart
+                && matches!(
+                    err.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                ) =>
+        {
+            spiti_host::node_launch::ensure_socket_ready_or_autostart(
+                socket,
+                spiti_host::node_launch::AutoStartTarget::ControlHost,
+            )
+            .await?;
+            timeout(Duration::from_secs(5), UnixStream::connect(socket))
+                .await
+                .with_context(|| {
+                    format!("timed out connecting to Spiti socket {}", socket.display())
+                })?
+                .with_context(|| {
+                    format!("could not connect to Spiti socket {}", socket.display())
+                })?
+        }
+        Ok(Err(err)) => {
+            return Err(err).with_context(|| {
+                format!("could not connect to Spiti socket {}", socket.display())
+            });
+        }
+        Err(_) => {
+            bail!("timed out connecting to Spiti socket {}", socket.display());
+        }
+    };
     let (read_half, mut write_half) = stream.into_split();
     let mut payload = serde_json::to_vec(request)?;
     payload.push(b'\n');

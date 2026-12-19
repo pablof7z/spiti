@@ -156,22 +156,25 @@ def render_swift_registry(plugins: list[dict]) -> str:
 
 def render_mac_entitlements(plugins: list[dict]) -> bytes:
     data = plistlib.loads(BASE_ENTITLEMENTS.read_bytes())
-    rw_paths: list[str] = []
-    ro_paths: list[str] = []
-    for p in plugins:
-        if p.get("test_only", False):
-            continue
-        ent = p.get("macos_entitlements") or {}
-        for item in ent.get("home_relative_read_write", []):
-            if item not in rw_paths:
-                rw_paths.append(item)
-        for item in ent.get("home_relative_read_only", []):
-            if item not in ro_paths:
-                ro_paths.append(item)
-    if rw_paths:
-        data["com.apple.security.temporary-exception.files.home-relative-path.read-write"] = rw_paths
-    if ro_paths:
-        data["com.apple.security.temporary-exception.files.home-relative-path.read-only"] = ro_paths
+    # Mac Catalyst is distributed unsandboxed; temporary sandbox path exceptions
+    # are only needed when com.apple.security.app-sandbox is enabled.
+    if data.get("com.apple.security.app-sandbox") is True:
+        rw_paths: list[str] = []
+        ro_paths: list[str] = []
+        for p in plugins:
+            if p.get("test_only", False):
+                continue
+            ent = p.get("macos_entitlements") or {}
+            for item in ent.get("home_relative_read_write", []):
+                if item not in rw_paths:
+                    rw_paths.append(item)
+            for item in ent.get("home_relative_read_only", []):
+                if item not in ro_paths:
+                    ro_paths.append(item)
+        if rw_paths:
+            data["com.apple.security.temporary-exception.files.home-relative-path.read-write"] = rw_paths
+        if ro_paths:
+            data["com.apple.security.temporary-exception.files.home-relative-path.read-only"] = ro_paths
     return plistlib.dumps(data, fmt=plistlib.FMT_XML, sort_keys=True)
 
 

@@ -70,6 +70,7 @@ final class MacRestartCoordinator: ObservableObject {
     private let consumeAppliedChangesAction: () async -> String?
     private let requestRestartNowAction: () async -> Bool
     private let performFlushAndExitAction: @MainActor () -> Void
+    var isHeadlessBackgroundProvider: @MainActor () -> Bool = { false }
 
     init(
         countdownDuration: TimeInterval = 60,
@@ -85,11 +86,52 @@ final class MacRestartCoordinator: ObservableObject {
         self.nowProvider = nowProvider
         self.fetchStatusAction = fetchStatusAction ?? { await Self.httpFetchStatus() }
         self.consumeAppliedChangesAction = consumeAppliedChangesAction ?? { await Self.httpConsumeAppliedChanges() }
-        self.requestRestartNowAction = requestRestartNowAction ?? { await Self.httpPostRestartNow() }
+        self.requestRestartNowAction = requestRestartNowAction ?? {
+            let headless = await MainActor.run { MacRestartCoordinator.shared.isHeadlessBackgroundProvider() }
+            return await Self.httpPostRestartNow(headless: headless)
+        }
         self.performFlushAndExitAction = performFlushAndExitAction ?? {
+            let headless = MacRestartCoordinator.shared.isHeadlessBackgroundProvider()
+            Self.writeRestartMarker(headless: headless)
             NotificationCenter.default.post(name: .spitiFlushBeforeRestart, object: nil)
+            #if targetEnvironment(macCatalyst)
+            MacAppCommandServer.shared.stop()
+            MacMenuBarBridge.shared.tearDown()
+            #endif
             UserDefaults.standard.synchronize()
             exit(0)
+        }
+    }
+
+    static func restartStateDirectory() -> URL {
+        let env = ProcessInfo.processInfo.environment
+        if let override = env["SPITI_MAC_RESTART_DIR"], !override.isEmpty {
+            return URL(fileURLWithPath: (override as NSString).expandingTildeInPath, isDirectory: true)
+        }
+        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        if env["SPITI_DEV_ISOLATION"] == "1" {
+            return home.appendingPathComponent(".spiti/dev/mac-restart", isDirectory: true)
+        }
+        return home.appendingPathComponent(".spiti/mac-restart", isDirectory: true)
+    }
+
+    static func writeRestartMarker(headless: Bool) {
+        let dir = restartStateDirectory()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let markerURL = dir.appendingPathComponent("restarting.json")
+        #if targetEnvironment(macCatalyst)
+        let socketPath = MacAppCommandServer.defaultSocketPath
+        #else
+        let socketPath = ""
+        #endif
+        let payload: [String: Any] = [
+            "pid": ProcessInfo.processInfo.processIdentifier,
+            "startedAtMs": Int64(Date().timeIntervalSince1970 * 1000),
+            "headless": headless,
+            "socketPath": socketPath
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) {
+            try? data.write(to: markerURL, options: .atomic)
         }
     }
 
@@ -351,8 +393,13 @@ final class MacRestartCoordinator: ObservableObject {
         return decoded.markdown
     }
 
-    private static func httpPostRestartNow() async -> Bool {
-        var request = URLRequest(url: baseURL.appendingPathComponent("restart-now"))
+    private static func httpPostRestartNow(headless: Bool = false) async -> Bool {
+        var components = URLComponents(url: baseURL.appendingPathComponent("restart-now"), resolvingAgainstBaseURL: false)
+        if headless {
+            components?.queryItems = [URLQueryItem(name: "headless", value: "1")]
+        }
+        guard let url = components?.url else { return false }
+        var request = URLRequest(url: url)
         request.httpMethod = "POST"
         guard let (_, response) = try? await session.data(for: request),
               let http = response as? HTTPURLResponse else {

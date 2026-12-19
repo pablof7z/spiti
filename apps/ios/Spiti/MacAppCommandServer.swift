@@ -219,12 +219,20 @@ final class MacAppCommandServer: @unchecked Sendable {
     static let shared = MacAppCommandServer()
 
     static var defaultSocketPath: String {
-        URL(fileURLWithPath: NSHomeDirectory())
-            .appendingPathComponent("tmp/spiti.sock")
-            .path
+        let env = ProcessInfo.processInfo.environment
+        if let override = env["SPITI_APP_SOCKET"], !override.isEmpty {
+            return (override as NSString).expandingTildeInPath
+        }
+        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        if env["SPITI_DEV_ISOLATION"] == "1" {
+            return home.appendingPathComponent(".spiti/dev/mac-app.sock").path
+        }
+        return home.appendingPathComponent(".spiti/mac-app.sock").path
     }
 
     private let hostServer = MacHostServer()
+    private let lock = NSLock()
+    private var activeSocketPath: String?
 
     init() {}
 
@@ -237,11 +245,27 @@ final class MacAppCommandServer: @unchecked Sendable {
         socketPath: String = defaultSocketPath,
         handler: @escaping @MainActor (MacAppCommand) async -> MacAppCommandResponse
     ) -> Bool {
+        lock.lock()
+        if activeSocketPath == socketPath {
+            lock.unlock()
+            return true
+        }
+        lock.unlock()
+
         let bridge = SwiftMacUiCommandBridge(handler: handler)
-        return hostServer.start(socketPath: socketPath, bridge: bridge)
+        let started = hostServer.start(socketPath: socketPath, bridge: bridge)
+        if started {
+            lock.lock()
+            activeSocketPath = socketPath
+            lock.unlock()
+        }
+        return started
     }
 
     func stop() {
+        lock.lock()
+        activeSocketPath = nil
+        lock.unlock()
         hostServer.stop()
     }
 

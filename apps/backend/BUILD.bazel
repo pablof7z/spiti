@@ -46,6 +46,7 @@ rust_test(
         ] + all_crate_deps(normal = True, normal_dev = True),
     )
     for name in [
+        "cli_autostart_and_restart",
         "cli_batches",
         "cli_parser",
         "peer_service",

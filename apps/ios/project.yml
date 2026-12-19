@@ -33,6 +33,12 @@ targets:
       - path: Spiti
         excludes: [Info.plist]
     dependencies:
+      - target: SpitiMacBridge
+        embed: true
+        codeSign: true
+        platformFilter: macOS
+        copy:
+          destination: plugins
       - package: Yams
       - package: swift-markdown
         product: Markdown
@@ -91,6 +97,27 @@ targets:
         CODE_SIGN_ENTITLEMENTS: AssociatedDomains.entitlements
         "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": SpitiMacCatalyst.entitlements
         DEVELOPMENT_TEAM: 456SHKPP26
+  SpitiMacBridge:
+    type: bundle
+    platform: macOS
+    sources:
+      - path: SpitiMacBridge
+    info:
+      path: SpitiMacBridge/Info.plist
+      properties:
+        CFBundleIdentifier: app.pfer.spiti.mac-bridge
+        CFBundleName: SpitiMacBridge
+        CFBundlePackageType: BNDL
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "26"
+        NSPrincipalClass: SpitiMacBridgePlugin
+    settings:
+      base:
+        PRODUCT_NAME: SpitiMacBridge
+        PRODUCT_BUNDLE_IDENTIFIER: app.pfer.spiti.mac-bridge
+        MACOSX_DEPLOYMENT_TARGET: "14.5"
+        DEVELOPMENT_TEAM: 456SHKPP26
+        SKIP_INSTALL: YES
   SpitiTests:
     type: bundle.unit-test
     platform: iOS

@@ -77,7 +77,139 @@ private struct WindowSceneAccessor: UIViewRepresentable {
 }
 
 #if targetEnvironment(macCatalyst)
+final class SpitiHeadlessSuppressionSceneDelegate: NSObject, UIWindowSceneDelegate {
+    func scene(
+        _ scene: UIScene,
+        willConnectTo session: UISceneSession,
+        options connectionOptions: UIScene.ConnectionOptions
+    ) {
+        // One-shot suppression: consume the flag immediately so subsequent Spotlight,
+        // Finder, `open -a Spiti+.app`, or `spiti://` launches open windows normally.
+        MainActor.assumeIsolated {
+            SpitiMacAppDelegate.allowWindowCreation()
+        }
+        UIApplication.shared.requestSceneSessionDestruction(session, options: nil, errorHandler: nil)
+    }
+}
+
 final class SpitiMacAppDelegate: UIResponder, UIApplicationDelegate {
+    @MainActor static var suppressInitialHeadlessScene: Bool = ProcessInfo.isHeadlessCliLaunch
+    @MainActor private static weak var boundPool: WorkspacePool?
+    private var terminateObserver: NSObjectProtocol?
+
+    @MainActor
+    static func allowWindowCreation() {
+        suppressInitialHeadlessScene = false
+    }
+
+    @MainActor
+    static func bindPool(_ pool: WorkspacePool) {
+        boundPool = pool
+        guard !ProcessInfo.isBenchmarkIsolated,
+              ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+        else {
+            return
+        }
+        MacRestartCoordinator.shared.isHeadlessBackgroundProvider = { [weak pool] in
+            guard let pool else { return true }
+            return !pool.hasOpenWindow
+        }
+        MacRestartCoordinator.shared.startIfNeeded()
+        if ProcessInfo.isHeadlessCliLaunch {
+            Task { @MainActor [weak pool] in
+                await pool?.prewarmHeadlessSessions()
+            }
+        }
+        MacAppCommandServer.shared.start { [weak pool] command in
+            guard let pool else {
+                return .failure("Workspace host is not ready.")
+            }
+            // Foreground UI commands explicitly allow window creation.
+            switch command {
+            case .navigate(let nav) where nav.activate:
+                SpitiMacAppDelegate.allowWindowCreation()
+                MacMenuBarBridge.shared.activateApp()
+            case .run(let run) where run.activate:
+                SpitiMacAppDelegate.allowWindowCreation()
+                MacMenuBarBridge.shared.activateApp()
+            default:
+                break
+            }
+            return await pool.handleCommand(command)
+        }
+    }
+
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil &&
+           !ProcessInfo.isBenchmarkIsolated {
+            MainActor.assumeIsolated {
+                MacMenuBarBridge.shared.install(
+                    initiallyVisible: !ProcessInfo.isHeadlessCliLaunch,
+                    onOpen: {
+                        SpitiMacAppDelegate.allowWindowCreation()
+                        MacMenuBarBridge.shared.activateApp()
+                        if Self.boundPool?.hasOpenWindow != true {
+                            if !WorkspaceCommandRouter.shared.openNewWindowIfAvailable() {
+                                UIApplication.shared.requestSceneSessionActivation(
+                                    nil,
+                                    userActivity: nil,
+                                    options: nil,
+                                    errorHandler: nil
+                                )
+                            }
+                        }
+                    },
+                    onNewWindow: {
+                        SpitiMacAppDelegate.allowWindowCreation()
+                        MacMenuBarBridge.shared.activateApp()
+                        if !WorkspaceCommandRouter.shared.openNewWindowIfAvailable() {
+                            UIApplication.shared.requestSceneSessionActivation(
+                                nil,
+                                userActivity: nil,
+                                options: nil,
+                                errorHandler: nil
+                            )
+                        }
+                    },
+                    onQuit: {
+                        MacAppCommandServer.shared.stop()
+                        MacMenuBarBridge.shared.tearDown()
+                    }
+                )
+            }
+            terminateObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.willTerminateNotification,
+                object: nil,
+                queue: .main
+            ) { _ in
+                MacAppCommandServer.shared.stop()
+                MainActor.assumeIsolated {
+                    MacMenuBarBridge.shared.tearDown()
+                }
+            }
+        }
+        return true
+    }
+
+    func application(
+        _ application: UIApplication,
+        configurationForConnecting connectingSceneSession: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        let shouldSuppress = MainActor.assumeIsolated {
+            Self.suppressInitialHeadlessScene && connectingSceneSession.role == .windowApplication
+        }
+        if shouldSuppress {
+            let config = UISceneConfiguration(name: "HeadlessSuppression", sessionRole: connectingSceneSession.role)
+            config.delegateClass = SpitiHeadlessSuppressionSceneDelegate.self
+            return config
+        }
+        return UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
+    }
+
     override func buildMenu(with builder: UIMenuBuilder) {
         super.buildMenu(with: builder)
         guard builder.system == .main else { return }
@@ -112,6 +244,19 @@ final class SpitiMacAppDelegate: UIResponder, UIApplicationDelegate {
 #endif
 
 extension ProcessInfo {
+    /// True when running with `SPITI_DEV_ISOLATION=1` to keep dev state/sockets separate from release.
+    static let isDevIsolated: Bool = {
+        processInfo.environment["SPITI_DEV_ISOLATION"] == "1"
+    }()
+
+    /// True when launched silently by the `spiti` CLI or relauncher in background menu-bar mode.
+    static let isHeadlessCliLaunch: Bool = {
+        if processInfo.environment["SPITI_HEADLESS_LAUNCH"] == "1" {
+            return true
+        }
+        return processInfo.arguments.contains("--headless-launch")
+    }()
+
     /// Strict isolated benchmark mode: requires `SPITI_BENCHMARK_ISOLATED=1` AND a storage
     /// directory inside `/tmp/` or `NSTemporaryDirectory()`. Disables all P2P sync, presence,
     /// hooks, Apple Calendar mirrors, restart coordinator, and command-server sockets so
@@ -252,6 +397,18 @@ struct SpitiApp: App {
     init() {
         let dir = Self.resolvedStorageDirectory()
         let prefs = Self.resolvedPreferences()
+        #if targetEnvironment(macCatalyst)
+        if !Self.isRunningUnitTestHost && !ProcessInfo.isBenchmarkIsolated && !ProcessInfo.isDevIsolated {
+            #if DEBUG
+            let isReview = SpitiReviewFixtures.reviewStorageDirectory() != nil
+            #else
+            let isReview = false
+            #endif
+            if !isReview {
+                _ = MacUnsandboxedMigration.migrateDefaultIfNeeded(preferences: prefs)
+            }
+        }
+        #endif
         let pool = WorkspacePool(
             storageDirectory: dir,
             preferences: prefs,
@@ -259,6 +416,9 @@ struct SpitiApp: App {
         )
         #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
         SpitiReviewFixtures.configurePool(pool)
+        #endif
+        #if targetEnvironment(macCatalyst)
+        SpitiMacAppDelegate.bindPool(pool)
         #endif
         if !Self.isRunningUnitTestHost && !ProcessInfo.isBenchmarkIsolated {
             MainThreadHitchWatchdog.shared.configure(preferences: prefs)
@@ -273,6 +433,10 @@ struct SpitiApp: App {
         }
         if ProcessInfo.isBenchmarkIsolated,
            let defaults = UserDefaults(suiteName: "SpitiBenchmark.\(ProcessInfo.benchmarkSuiteID)") {
+            return defaults
+        }
+        if ProcessInfo.isDevIsolated,
+           let defaults = UserDefaults(suiteName: "app.pfer.spiti.dev") {
             return defaults
         }
         #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
@@ -291,6 +455,10 @@ struct SpitiApp: App {
         }
         if let benchmarkDir = ProcessInfo.benchmarkStorageDirectory {
             return benchmarkDir
+        }
+        if ProcessInfo.isDevIsolated {
+            return URL.applicationSupportDirectory
+                .appendingPathComponent("Spiti-Dev", isDirectory: true)
         }
         #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
         if let reviewDirectory = SpitiReviewFixtures.reviewStorageDirectory() {
@@ -725,9 +893,6 @@ private struct WorkspaceWindowHost: View {
         loadState = .ready(session)
         pool.registerWindow(windowID, location: session.location, isActive: phase == .active)
         #if targetEnvironment(macCatalyst)
-        MacAppCommandServer.shared.start { [pool] command in
-            await pool.handleCommand(command)
-        }
         if let hostedScene {
             configureMacWindow(hostedScene)
         }

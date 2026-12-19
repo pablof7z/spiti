@@ -20,6 +20,7 @@ import pathlib
 import plistlib
 import shutil
 import signal
+import socket as pysocket
 import subprocess
 import sys
 import threading
@@ -273,10 +274,53 @@ def apply_staged_update_locked(target: pathlib.Path) -> bool:
     return True
 
 
-def launch_app(target: pathlib.Path) -> None:
+def launch_app(target: pathlib.Path, headless: bool = False) -> None:
     if os.environ.get("SPITI_MAC_RESTART_SKIP_OPEN") == "1":
         return
-    subprocess.run(["open", "-a", str(target)], check=False)
+    if headless:
+        env = os.environ.copy()
+        env["SPITI_HEADLESS_LAUNCH"] = "1"
+        subprocess.run(
+            ["open", "-g", "-j", "-a", str(target), "--args", "--headless-launch"],
+            env=env,
+            check=False,
+        )
+    else:
+        subprocess.run(["open", "-a", str(target)], check=False)
+
+
+def mac_app_socket_path() -> pathlib.Path:
+    override = os.environ.get("SPITI_APP_SOCKET")
+    if override:
+        return pathlib.Path(override).expanduser()
+    if os.environ.get("SPITI_DEV_ISOLATION") == "1":
+        return pathlib.Path.home() / ".spiti" / "dev" / "mac-app.sock"
+    return pathlib.Path.home() / ".spiti" / "mac-app.sock"
+
+
+def is_socket_connectable(path: pathlib.Path) -> bool:
+    if not path.exists():
+        return False
+    sock = pysocket.socket(pysocket.AF_UNIX, pysocket.SOCK_STREAM)
+    sock.settimeout(0.2)
+    try:
+        sock.connect(str(path))
+        return True
+    except OSError:
+        return False
+    finally:
+        sock.close()
+
+
+def restart_marker_path() -> pathlib.Path:
+    return state_dir() / "restarting.json"
+
+
+def clear_restart_marker() -> None:
+    try:
+        restart_marker_path().unlink()
+    except FileNotFoundError:
+        pass
 
 
 def post_darwin_notification() -> None:
@@ -417,17 +461,35 @@ class RelauncherCoordinator:
                     pass
             return {"markdown": content if content.strip() else None}
 
-    def trigger_restart_now(self) -> bool:
+    def trigger_restart_now(self, headless: bool = False) -> bool:
         with self._restart_lock:
             if self._restarting:
                 return True
             self._restarting = True
-        thread = threading.Thread(target=self._run_restart_sequence, daemon=True)
+        thread = threading.Thread(
+            target=self._run_restart_sequence,
+            args=(headless,),
+            daemon=True,
+        )
         thread.start()
         return True
 
-    def _run_restart_sequence(self) -> None:
+    def _run_restart_sequence(self, headless: bool = False) -> None:
         try:
+            # Record relauncher PID and socket path in the restart marker so concurrent CLI
+            # invocations wait for the replacement socket instead of double-launching.
+            sock_path = mac_app_socket_path()
+            marker = {
+                "relauncherPid": os.getpid(),
+                "startedAtMs": int(time.time() * 1000),
+                "headless": headless,
+                "socketPath": str(sock_path),
+            }
+            try:
+                write_json_atomic(restart_marker_path(), marker)
+            except Exception:
+                pass
+
             # Wait up to 5s for the app to flush and exit cleanly.
             deadline = time.monotonic() + 5.0
             while time.monotonic() < deadline and is_app_running(self.target):
@@ -447,8 +509,14 @@ class RelauncherCoordinator:
             with deploy_lock():
                 apply_staged_update_locked(self.target)
 
-            launch_app(self.target)
+            launch_app(self.target, headless=headless)
+            # Wait for the replacement app's Unix socket to become connectable before
+            # clearing restarting.json so CLI callers never double-launch during startup.
+            wait_deadline = time.monotonic() + 8.0
+            while time.monotonic() < wait_deadline and not is_socket_connectable(sock_path):
+                time.sleep(0.05)
         finally:
+            clear_restart_marker()
             with self._restart_lock:
                 self._restarting = False
 
@@ -504,8 +572,9 @@ def make_handler(coordinator: RelauncherCoordinator):
             length = int(self.headers.get("Content-Length", "0") or "0")
             if length > 0:
                 _ = self.rfile.read(length)
-            if self.path == "/restart-now":
-                coordinator.trigger_restart_now()
+            if self.path == "/restart-now" or self.path.startswith("/restart-now?"):
+                headless = "headless=1" in self.path or "headless=true" in self.path
+                coordinator.trigger_restart_now(headless=headless)
                 self._send_json(200, {"ok": True})
             elif self.path == "/consume-applied-changes":
                 self._send_json(200, coordinator.consume_applied_changes(consume=True))

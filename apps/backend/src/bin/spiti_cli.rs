@@ -1029,7 +1029,7 @@ pub(crate) enum GroupCommand {
     Invite(GroupInviteArgs),
     /// Join a group from an invite token or link
     #[command(
-        long_about = "Join an existing Spiti+ group using an invite token or invite link.\n\nReads the invite from stdin when INVITE is omitted or is '-'. Automatically marks this daemon peer as hidden and hot-reloads a running daemon."
+        long_about = "Join an existing Spiti+ group using an invite token or invite link.\n\nReads the invite from stdin when INVITE is omitted or is '-'. Pass --headless on Linux/server peers to hide the headless peer from the member list."
     )]
     Join(GroupJoinArgs),
     /// Leave a group and remove its local data
@@ -1079,6 +1079,10 @@ pub(crate) struct GroupJoinArgs {
     /// Invite token or URL (reads stdin when omitted or `-`)
     #[arg(value_name = "INVITE")]
     pub(crate) invite: Option<String>,
+
+    /// Mark this joined peer as hidden (for headless Linux/server nodes; preserves visibility by default on Mac)
+    #[arg(long)]
+    pub(crate) headless: bool,
 
     #[command(flatten)]
     pub(crate) daemon: DaemonArgs,
