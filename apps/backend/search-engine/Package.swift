@@ -16,6 +16,8 @@ let package = Package(
                 .unsafeFlags(["-L", native, "-lnotes_peer"]),
                 .linkedFramework("Network", .when(platforms: [.macOS])),
                 .linkedFramework("SystemConfiguration", .when(platforms: [.macOS])),
+                .linkedLibrary("ssl", .when(platforms: [.linux])),
+                .linkedLibrary("crypto", .when(platforms: [.linux])),
                 .linkedLibrary("resolv")
             ]
         ),

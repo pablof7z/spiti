@@ -222,8 +222,8 @@ async fn unified_list_json_complete_and_dispatch_across_both_sockets() {
         String::from_utf8_lossy(&edit_out.stderr)
     );
 
-    // 1. Stopped Mac app: `--list --json` and `--complete` still return daemon commands
-    //    and do NOT attempt to launch the Mac app.
+    // Both discovery commands report the daemon's commands without launching the Mac app.
+    let supports_mac_app = cfg!(any(target_os = "macos", target_abi = "macabi"));
     let stopped_list = run_spiti(&daemon_sock, &app_sock, &["run", "--list", "--json"]);
     assert!(
         stopped_list.status.success(),
@@ -234,7 +234,11 @@ async fn unified_list_json_complete_and_dispatch_across_both_sockets() {
     assert_eq!(stopped_json["endpoints"]["daemon"]["status"], "ok");
     assert_eq!(
         stopped_json["endpoints"]["mac_app"]["status"],
-        "unreachable"
+        if supports_mac_app {
+            "unreachable"
+        } else {
+            "unsupported"
+        }
     );
     let daemon_ids: Vec<&str> = stopped_json["commands"]
         .as_array()
@@ -244,6 +248,14 @@ async fn unified_list_json_complete_and_dispatch_across_both_sockets() {
         .collect();
     assert!(daemon_ids.contains(&"plugin.pad.list"));
     assert!(daemon_ids.contains(&"plugin.pad.create"));
+
+    let stopped_complete = run_spiti(&daemon_sock, &app_sock, &["run", "--complete"]);
+    assert!(stopped_complete.status.success());
+    let completion = String::from_utf8_lossy(&stopped_complete.stdout);
+    assert_eq!(completion.lines().collect::<Vec<_>>(), daemon_ids);
+    if !supports_mac_app {
+        return;
+    }
 
     // 2. Start mock Mac app: text list, JSON list, and `--complete` agree on canonical IDs
     //    and JSON preserves descriptor fields including Mac availability + reason.
