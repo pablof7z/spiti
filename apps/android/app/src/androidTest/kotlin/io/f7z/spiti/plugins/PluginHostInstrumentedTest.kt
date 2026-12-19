@@ -17,21 +17,18 @@ import java.util.UUID
 @RunWith(AndroidJUnit4::class)
 class PluginHostInstrumentedTest {
 
-    private fun openTempPeer(groupName: String): Pair<File, LocalNotes> {
+    private fun openTempPeer(groupName: String): Triple<File, File, LocalNotes> {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val dir = File(ctx.cacheDir, "plugin-host-test-${UUID.randomUUID()}").apply { mkdirs() }
-        val peer = LocalNotes.createGroup(
-            dataDir = dir.absolutePath,
-            groupName = groupName,
-            creatorName = "Tester",
-            deviceName = "Android-Test",
-        )
-        return dir to peer
+        val dbFile = File(dir, "workspace.sqlite")
+        val peer = LocalNotes.open(dbFile.absolutePath)
+        peer.createGroup(groupName, "Tester", localFixture = true)
+        return Triple(dir, dbFile, peer)
     }
 
     @Test
     fun packagedRustAndKotlinRegistriesMatchExpectedProductionPlugins() {
-        val (dir, peer) = openTempPeer("Registry Check")
+        val (dir, _, peer) = openTempPeer("Registry Check")
         try {
             val rustIds = peer.compiledPlugins().map { it.id }.toSet()
             val kotlinIds = GeneratedPluginRegistry.compiledUIPlugins().map { it.pluginId }.toSet()
@@ -52,8 +49,8 @@ class PluginHostInstrumentedTest {
 
     @Test
     fun perGroupEnablementIsDefaultOffIsolatedAndPersistsAcrossRestart() {
-        val (dirA, peerA) = openTempPeer("Group A")
-        val (dirB, peerB) = openTempPeer("Group B")
+        val (dirA, dbFileA, peerA) = openTempPeer("Group A")
+        val (dirB, _, peerB) = openTempPeer("Group B")
         try {
             // Default off in both groups
             assertTrue(peerA.pluginGroupConfig().enabled.isEmpty())
@@ -66,7 +63,7 @@ class PluginHostInstrumentedTest {
 
             // Reopen Group A and confirm persistence
             peerA.close()
-            val reopenedA = LocalNotes.open(dirA.absolutePath)
+            val reopenedA = LocalNotes.open(dbFileA.absolutePath)
             try {
                 assertTrue("pad" in reopenedA.pluginGroupConfig().enabled)
                 reopenedA.setPluginEnabled("pad", false)
@@ -83,7 +80,7 @@ class PluginHostInstrumentedTest {
 
     @Test
     fun unavailableFallbackCreatesNoNoteAndRealNoteWinsOnCollision() {
-        val (dir, peer) = openTempPeer("Fallback & Precedence")
+        val (dir, _, peer) = openTempPeer("Fallback & Precedence")
         try {
             val initialCount = peer.notes().size
 
