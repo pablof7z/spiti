@@ -1,10 +1,37 @@
 import CoreGraphics
 import Foundation
+import SwiftUI
 import XCTest
 @testable import Spiti
 
 @MainActor
 final class WorkspaceNavigatorTests: XCTestCase {
+
+    func testTTS29LinkOpensThroughSystemURLHandler() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try WorkspaceStore(rootDirectory: directory)
+        let target = "tts29://transport-first"
+        var openedURL: URL?
+
+        XCTAssertTrue(WorkspacePath.isExternalURL(target))
+        XCTAssertNil(WorkspacePath.webURL(from: target))
+        WorkspaceNavigator.openWorkspaceLink(
+            target,
+            from: WorkspacePath.rootStoragePath,
+            store: store,
+            openURL: OpenURLAction { url in
+                openedURL = url
+                return .handled
+            },
+            openWebLink: { _, _ in XCTFail("Expected an app handoff") },
+            onOpenNote: { _ in XCTFail("Expected an app handoff") }
+        )
+
+        XCTAssertEqual(openedURL?.absoluteString, target)
+    }
 
     // MARK: - Split Placement (Cross-Platform)
 

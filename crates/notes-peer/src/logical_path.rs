@@ -579,7 +579,7 @@ fn is_external_url(target: &str) -> bool {
     };
     matches!(
         scheme.to_ascii_lowercase().as_str(),
-        "http" | "https" | "mailto" | "tel" | "sms" | "household-member" | "spiti"
+        "http" | "https" | "mailto" | "tel" | "sms" | "household-member" | "spiti" | "tts29"
     )
 }
 
