@@ -29,6 +29,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
@@ -105,6 +106,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import io.f7z.spiti.SpitiApplication
 import io.f7z.spiti.calendar.CalendarMirrorKey
@@ -2062,11 +2064,27 @@ private fun FilterRuleCriterionEditor(
 
                 FilterField.Path -> {
                     val selected = draft.value.listValue.toSet()
+                    val depth = draft.value.maxPathDepth
+                    fun applyPaths(paths: Collection<String>, maxDepth: Int? = depth) {
+                        val sorted = paths.sorted()
+                        val value = if (maxDepth == null || sorted.isEmpty()) FilterValue.StringList(sorted)
+                        else FilterValue.BoundedPaths(sorted, maxDepth)
+                        applyChange(draft.copy(value = value))
+                    }
                     val folderPaths = remember(sidebarNodes) {
                         collectDirectoriesFromTree(sidebarNodes)
                     }
                     var pathPrefixInput by remember { mutableStateOf("") }
-                    Text("Folders", style = MaterialTheme.typography.labelLarge)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Folders", style = MaterialTheme.typography.labelLarge)
+                        if (selected.isNotEmpty()) {
+                            PathDepthOptions(depth) { applyPaths(selected, it) }
+                        }
+                    }
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -2081,7 +2099,7 @@ private fun FilterRuleCriterionEditor(
                                     } else {
                                         (selected + dir).toList()
                                     }
-                                    applyChange(draft.copy(value = FilterValue.StringList(next.sorted())))
+                                    applyPaths(next)
                                 },
                                 label = { Text("/$dir") },
                             )
@@ -2104,7 +2122,7 @@ private fun FilterRuleCriterionEditor(
                             onClick = {
                                 val cleaned = pathPrefixInput.trim('/')
                                 pathPrefixInput = ""
-                                applyChange(draft.copy(value = FilterValue.StringList((selected + cleaned).sorted())))
+                                applyPaths(selected + cleaned)
                             },
                         ) {
                             Text("Add")
@@ -2680,4 +2698,68 @@ private fun filterReferencesCompletedStatus(group: FilterGroup): Boolean {
         }
     }
     return false
+}
+
+
+@Composable
+private fun PathDepthOptions(depth: Int?, onDepthChange: (Int?) -> Unit) {
+    var menuOpen by remember { mutableStateOf(false) }
+    var customDepthOpen by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { menuOpen = true }) {
+            Icon(Icons.Default.MoreVert, contentDescription = "Path options")
+        }
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(
+                text = { Text("All levels") },
+                onClick = {
+                    menuOpen = false
+                    onDepthChange(null)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Immediate children") },
+                onClick = {
+                    menuOpen = false
+                    onDepthChange(1)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Set maximum depth…") },
+                onClick = {
+                    menuOpen = false
+                    customDepthOpen = true
+                },
+            )
+        }
+    }
+    if (customDepthOpen) {
+        var input by remember { mutableStateOf((depth ?: 2).toString()) }
+        val proposed = input.toIntOrNull()?.takeIf { it > 0 }
+        AlertDialog(
+            onDismissRequest = { customDepthOpen = false },
+            title = { Text("Maximum depth") },
+            text = {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    label = { Text("Levels below the selected paths") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = proposed != null,
+                    onClick = {
+                        proposed?.let(onDepthChange)
+                        customDepthOpen = false
+                    },
+                ) { Text("Apply") }
+            },
+            dismissButton = {
+                TextButton(onClick = { customDepthOpen = false }) { Text("Cancel") }
+            },
+        )
+    }
 }

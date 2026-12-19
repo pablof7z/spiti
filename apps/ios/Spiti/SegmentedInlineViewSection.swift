@@ -95,7 +95,7 @@ enum InlineViewFilterHelpers {
     }
 
     static func matchesDirectoryRule(_ rule: FilterRule, normalizedDirectory: String) -> Bool {
-        guard rule.field == .path else { return false }
+        guard rule.field == .path, rule.value.maxPathDepth == nil else { return false }
         switch rule.op {
         case .startsWith:
             return LayeredSettingsResolver.normalizePath(rule.value.stringValue) == normalizedDirectory

@@ -749,6 +749,49 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testSearchPathDepthIsDisclosedAfterSelectingPath() {
+        continueAfterFailure = false
+        let app = launchFilterReview(scenario: "sidebar-showcase")
+        openSearchScreen(in: app)
+        let closeKeyboard = app.buttons["close"].firstMatch
+        if closeKeyboard.waitForExistence(timeout: 2) {
+            let keyboardIntroduction = app.buttons["Continue"]
+            if keyboardIntroduction.isHittable { keyboardIntroduction.tap() }
+            closeKeyboard.tap()
+        }
+
+        let filters = app.buttons["add-filter-menu-button"]
+        XCTAssertTrue(filters.waitForExistence(timeout: 5), app.debugDescription)
+        filters.tap()
+        let category = app.descendants(matching: .any)["filter-category-path"].firstMatch
+        XCTAssertTrue(category.waitForExistence(timeout: 5), app.debugDescription)
+        category.tap()
+
+        let options = app.buttons["criterion-path-options"]
+        XCTAssertFalse(options.exists)
+        capture("Path filter before selecting a folder", in: app)
+        let tree = app.otherElements["criterion-path-tree"]
+        let projects = tree.cells["sidebar-note-projects.md"].firstMatch
+        XCTAssertTrue(projects.waitForExistence(timeout: 5), app.debugDescription)
+        projects.tap()
+        XCTAssertTrue(options.waitForExistence(timeout: 5), app.debugDescription)
+        options.tap()
+        let immediateChildren = app.buttons["Immediate Children"].firstMatch
+        XCTAssertTrue(immediateChildren.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Path options for a selected folder", in: app)
+        immediateChildren.tap()
+        let preview = app.staticTexts["criterion-english-preview"]
+        XCTAssertTrue(preview.label.contains("Immediate Children"))
+        capture("Immediate children applied", in: app)
+
+        options.tap()
+        app.buttons["All Levels"].firstMatch.tap()
+        XCTAssertFalse(preview.label.contains("Immediate Children"))
+        app.buttons["criterion-path-clear"].tap()
+        XCTAssertFalse(options.exists)
+    }
+
+    @MainActor
     func testSearchFiltersStayOpenForMultipleSelections() {
         continueAfterFailure = false
         let app = launchFilterReview()
@@ -902,10 +945,10 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
-    private func launchFilterReview() -> XCUIApplication {
+    private func launchFilterReview(scenario: String = "sample-workspace") -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
-        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = scenario
         app.launch()
         return app
     }

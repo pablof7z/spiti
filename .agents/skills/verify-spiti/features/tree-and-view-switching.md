@@ -15,6 +15,8 @@ Tree and view switching lets a household member navigate nested folders and note
 - On compact iPhone, tap the leading `sidebar.left` button (or swipe from the leading edge at root) to open the slide-over drawer and choose a note or View.
 - Switch between a long prose note (opens directly editable in always-live `SegmentedNoteEditor`) and file-backed Views (`Todos`, `Calendar`, `Contacts`, `Kanban`) in `Pinned` or `Notes`.
 
+- In Search or a View, open **Folder / Path**, select a path, and use **Path Options** beside the summary to limit it to immediate children or enter a maximum depth. Restore **All Levels** from that menu.
+
 ## Driving it with verify-spiti.sh
 
 Preconditions:
@@ -26,6 +28,7 @@ Preconditions:
 - **Create an isolated read-only snapshot (optional, for large-workspace profiling).** Run `.agents/skills/verify-spiti/scripts/verify-spiti.sh snapshot-db /path/to/source/workspace.sqlite`. The command writes a read-only `sqlite3 .backup` copy to `/tmp/verify-spiti-scratch-db-<timestamp>/workspace.sqlite` and refuses any destination inside `~/Library/Containers/app.pfer.spiti/`.
 - **Run tree and Views suite.** Run `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive tree-and-view-switching --platform ios --config Debug`. All `WorkspaceSidebarTreeTests`, `ViewsTests`, `KanbanTests`, `TodosTests`, and `CalendarTests` pass (`tests_failed: 0`).
 - **Verify interactive UI navigation (optional simulator UI pass).** Run `tools/xcode-verify test -project apps/ios/Spiti.xcodeproj -scheme SpitiUIReview -configuration Debug -destination "platform=iOS Simulator,id=<SIM_ID>" -only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests` with `SPITI_UI_REVIEW_ID=$(uuidgen)` and export screenshots from `.xcresult` into `/tmp/verify-spiti-evidence/`.
+- **Verify path depth disclosure.** Run the same UI review with `-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testSearchPathDepthIsDisclosedAfterSelectingPath`. Check the screenshots before selection, with Path Options open, and with an active limit.
 - **Inspect proof artifacts and clean up.** Read `/tmp/verify-spiti-evidence/<timestamp>-tree-and-view-switching/summary.json`, run `.agents/skills/verify-spiti/scripts/verify-spiti.sh cleanup` (which removes `/tmp/verify-spiti-dd` and `/tmp/verify-spiti-scratch-db-*`), and verify the evidence directory still exists.
 
 ## Gotchas

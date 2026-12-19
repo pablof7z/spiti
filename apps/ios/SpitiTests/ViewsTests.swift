@@ -20,6 +20,37 @@ final class ViewsTests: XCTestCase {
         XCTAssertFalse(ViewEvaluator.matchesPathPrefix("other/path1.md", prefix: "/path1"))
     }
 
+    func testBoundedPathQueryRoundTripAndIndexedResults() throws {
+        let paths = ["work/README.md", "work/child.md", "work/nested/deep.md", "workshop/child.md"]
+        let index = WorkspaceIndex.build(
+            paths: paths,
+            textForPath: { _ in "# Test note" },
+            modifiedAtForPath: { _ in Date() }
+        )
+        let context = ViewEvaluator.Context(index: index, textForPath: { _ in "# Test note" }, currentMemberID: nil)
+        for (op, depth, expected) in [
+            ("in", 1, ["work/child.md"]),
+            ("in", 2, ["work/child.md", "work/nested/deep.md"]),
+            ("not in", 1, ["work/readme.md", "work/nested/deep.md", "workshop/child.md"]),
+        ] {
+            let rule = Data("""
+            ["path","\(op)",{"paths":["/WORK"],"maxDepth":\(depth)}]
+            """.utf8)
+            let node = try JSONDecoder().decode(FilterNode.self, from: rule)
+            let roundTrip = try JSONDecoder().decode(FilterNode.self, from: JSONEncoder().encode(node))
+            XCTAssertTrue(roundTrip.semanticallyEquals(node))
+            let view = WorkspaceView(title: "Work", filter: FilterGroup(children: [roundTrip]), viewAs: .notes)
+            XCTAssertEqual(ViewEvaluator.evaluate(view: view, context: context).matchingNotePaths, Set(expected))
+        }
+        XCTAssertFalse(ViewEvaluator.matchesPathPrefix(WorkspacePath.rootStoragePath, prefix: "/", maxDepth: 1))
+        XCTAssertTrue(ViewEvaluator.matchesPathPrefix("work.md", prefix: "/", maxDepth: 1))
+        XCTAssertFalse(ViewEvaluator.matchesPathPrefix("work/child.md", prefix: "/", maxDepth: 1))
+        XCTAssertThrowsError(try JSONDecoder().decode(
+            FilterNode.self,
+            from: Data(#"["path","in",{"paths":["/work"],"maxDepth":0}]"#.utf8)
+        ))
+    }
+
     func testComplexNestedAllAnyPredicateWithRelativeDatesTagsAndDynamicMe() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }

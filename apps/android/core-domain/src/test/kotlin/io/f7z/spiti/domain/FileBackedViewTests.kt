@@ -152,6 +152,28 @@ class FileBackedViewTests {
     }
 
     @Test
+    fun `bounded paths round trip and exclude only matching levels`() {
+        val notes = listOf(
+            "work/README.md", "work/child/README.md", "work/child/deep.md",
+            "personal/child.md", "workshop/child.md",
+        ).associateWith { "# Test note" }
+        val index = WorkspaceIndex.build(notes.keys.toList(), notes::getValue)
+        val context = ViewEvaluator.Context(index, notes::getValue, null)
+        fun paths(op: String, depth: Int): Set<String> {
+            val query = Json.parseToJsonElement(
+                """{"all":[["path","$op",{"paths":["/WORK","/personal"],"maxDepth":$depth}]]}""",
+            )
+            val filter = ViewQueryWire.decodeFilter(query)
+            assertEquals(query, ViewQueryWire.encodeFilter(filter))
+            val view = WorkspaceView(title = "Depth", filter = filter)
+            return ViewEvaluator.evaluate(view, context = context).matchingNotePaths
+        }
+        assertEquals(setOf("work/child/readme.md", "personal/child.md"), paths("in", 1))
+        assertEquals(setOf("work/child/readme.md", "work/child/deep.md", "personal/child.md"), paths("in", 2))
+        assertEquals(setOf("work/readme.md", "work/child/deep.md", "workshop/child.md"), paths("not in", 1))
+    }
+
+    @Test
     fun `view evaluation distinguishes mentions and assignments and hides archive descendants`() {
         val member = "11111111-1111-4111-8111-111111111111"
         val ref = "[@Alice](household-member:$member)"

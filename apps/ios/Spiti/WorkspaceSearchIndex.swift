@@ -155,7 +155,11 @@ struct DayBucketIndex {
     static let empty = DayBucketIndex(buckets: [], presentDocIDs: [])
 
     static func utcDayKey(for date: Date) -> Int32 {
-        Int32(floor(date.timeIntervalSince1970 / 86_400.0))
+        let day = floor(date.timeIntervalSince1970 / 86_400.0)
+        // Keep one spare day at both ends for the planner's timezone padding.
+        let lower = Double(Int32.min + 1)
+        let upper = Double(Int32.max - 1)
+        return Int32(min(max(day, lower), upper))
     }
 
     static func build(from pairs: [(Date, Int32)]) -> DayBucketIndex {
@@ -875,6 +879,10 @@ extension WorkspaceSearchIndex {
     }
 
     private func planPathRule(op: FilterOperator, value: FilterValue, tables: PlannerTables) -> CandidatePlan {
+        let isNegated = op == .notEquals || op == .notInList
+        // Prefix postings include deeper descendants. They can narrow inclusion,
+        // but only the evaluator knows which descendants to exclude.
+        if isNegated, value.maxPathDepth != nil { return .unindexed }
         let rawPrefixes = value.listValue
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -884,10 +892,7 @@ extension WorkspaceSearchIndex {
             let normalized = Self.normalizedPathPrefixQuery(raw)
             if normalized.isEmpty {
                 // Empty prefix matches everything.
-                if op == .notEquals || op == .notInList {
-                    return .bounded([])
-                }
-                return .unindexed
+                return isNegated ? .bounded([]) : .unindexed
             }
             if let ids = tables.facets.byPathPrefix[normalized] {
                 lists.append(ids)
@@ -1117,7 +1122,10 @@ extension WorkspaceSearchIndex {
 
         let today = context.calendar.startOfDay(for: context.now)
         func utcDay(offsetDays: Int) -> Int32? {
-            guard let target = context.calendar.date(byAdding: .day, value: offsetDays, to: today) else { return nil }
+            // Calendar arithmetic can wrap offsets that do not fit its day range.
+            // The evaluator can compare these offsets directly without adding them.
+            guard Int32(exactly: offsetDays) != nil,
+                  let target = context.calendar.date(byAdding: .day, value: offsetDays, to: today) else { return nil }
             return DayBucketIndex.utcDayKey(for: target)
         }
 

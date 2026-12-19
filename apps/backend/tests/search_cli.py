@@ -52,35 +52,48 @@ def exercise_search(cli, socket, group, root):
     today = dt.datetime.now(ZoneInfo(zone)).date()
     upcoming = today + dt.timedelta(days=11)
     prefix = "projects/move"
-    entries = {
-        f"/{prefix}/movers": (
-            f'---\nAssigned to: "[@Alice](household-member:{alice})"\n---\n'
+    def note(body, **properties):
+        return {"content": body, "properties": properties} if properties else {"content": body}
+
+    bounded = {"paths": ["/depth-check"], "maxDepth": 1}
+    patches = {
+        f"/{prefix}/movers": note(
             "# Movers\n\n- [ ] Call moving company #option1\n- [x] Already booked #option1\n"
-            "- [ ] Excluded task #option1 #option3\n"
+            "- [ ] Excluded task #option1 #option3\n",
+            **{"Assigned to": f"[@Alice](household-member:{alice})"},
         ),
-        f"/{prefix}/utilities": (
-            f"---\ndue: {upcoming}\n---\n# Utilities\n\n- [ ] Transfer electricity #option2\n"
+        f"/{prefix}/utilities": note(
+            "# Utilities\n\n- [ ] Transfer electricity #option2\n", due=str(upcoming),
         ),
-        f"/{prefix}/overdue": (
-            f"---\ndue: {today - dt.timedelta(days=1)}\n---\n# Overdue\n\n- [ ] Past due #option2\n"
+        f"/{prefix}/overdue": note(
+            "# Overdue\n\n- [ ] Past due #option2\n", due=str(today - dt.timedelta(days=1)),
         ),
-        f"/{prefix}/later": (
-            f"---\ndue: {today + dt.timedelta(days=12)}\n---\n# Later\n\n- [ ] Outside window #option2\n"
+        f"/{prefix}/later": note(
+            "# Later\n\n- [ ] Outside window #option2\n", due=str(today + dt.timedelta(days=12)),
         ),
-        f"/{prefix}/bob": (
-            f'---\nAssigned to: "[@Bob](household-member:{bob})"\n---\n'
-            "# Bob\n\n- [ ] Bob's task #option1\n"
+        f"/{prefix}/bob": note(
+            "# Bob\n\n- [ ] Bob's task #option1\n",
+            **{"Assigned to": f"[@Bob](household-member:{bob})"},
         ),
-        "/projects/move-other/outside": "# Outside\n\n- [ ] Wrong path #option1\n",
-        "/contacts/plumber": "---\ntype: contact\n---\n# Niki Plumber\n",
-        "/": "# Workspace Home\n\nRoot folder readme-token overview.\n",
-        f"/{prefix}": "# Move Overview\n\nFolder readme-token overview.\n",
-        "/views/move-overview": (
-            '---\ntype: view\n---\n# Move Overview View\n\n'
-            '```spiti-view\n{"viewAs":"notes","where":["path","under","/projects/move"]}\n```\n'
+        "/projects/move-other/outside": note("# Outside\n\n- [ ] Wrong path #option1\n"),
+        "/contacts/plumber": note("# Niki Plumber\n", type="contact"),
+        "/": note("# Workspace Home\n\nRoot folder readme-token overview.\n"),
+        f"/{prefix}": note("# Move Overview\n\nFolder readme-token overview.\n"),
+        "/views/move-overview": note(
+            '# Move Overview View\n\n'
+            '```spiti-view\n{"viewAs":"notes","where":["path","under","/projects/move"]}\n```\n',
+            type="view",
+        ),
+        "/depth-check": note("# Scope"),
+        "/depth-check/child": note("# Child"),
+        "/depth-check/child/deep": note("# Deep"),
+        "/depth-check-other/child": note("# Outside"),
+        "/views/bounded-depth": note(
+            "# Bounded Depth\n\n```spiti-view\n"
+            + json.dumps({"viewAs": "notes", "where": ["path", "in", bounded]}) + "\n```\n",
+            type="view",
         ),
     }
-    patches = {path: {"content": markdown} for path, markdown in entries.items()}
     run([cli, "apply", "-", *rpc_flags], data=json.dumps(patches))
 
     view = {
@@ -101,6 +114,15 @@ def exercise_search(cli, socket, group, root):
 
     def search(args, query=None):
         return json.loads(run([cli, "search", *args, *rpc_flags], data=query).stdout)
+
+    bounded_result = search(["--view", "/views/bounded-depth"])
+    assert bounded_result["matchingNotePaths"] == ["/depth-check/child"], bounded_result
+    excluded_result = search(["--view", "-"], json.dumps(
+        {"viewAs": "notes", "where": ["path", "not in", bounded]}
+    ))
+    excluded_paths = set(excluded_result["matchingNotePaths"])
+    assert "/depth-check/child" not in excluded_paths, excluded_result
+    assert "/depth-check/child/deep" in excluded_paths, excluded_result
 
     query = {
         "viewAs": "todos",
@@ -144,13 +166,14 @@ def exercise_search(cli, socket, group, root):
         (view, "Unknown query field 'filter'"),
         ({"viewAs": "todos", "wher": {"all": []}}, "Unknown query field"),
         ({"where": ["due", "=", "next7Days"]}, "Expected a date"),
-        ({"where": ["due", ">=", [7, "days", "forwards"]]}, "Expected a relative date direction"),
-        ({"where": ["due", ">=", [7, "months", "ago"]]}, "for a relative date"),
+        ({"where": ["due", ">=", [7, "days", "forwards"]]}, "for a relative date"),
+        ({"where": ["due", ">=", [7, "fortnights", "ago"]]}, "for a relative date"),
         ({"where": ["tags", "contains", "option1"]}, "Operator contains does not apply"),
+        ({"where": ["path", "in", {"paths": ["/depth-check"], "maxDepth": 0}]}, "positive maxDepth"),
         ({"where": ["assigned", "in", []]}, "Expected a non-empty list"),
     ]:
         rejected = run([cli, "search", "--view", "-", *rpc_flags], data=json.dumps(invalid), check=False)
-        assert rejected.returncode != 0 and not rejected.stdout and message in rejected.stderr, rejected
+        assert rejected.returncode != 0 and not rejected.stdout and message in rejected.stderr, (invalid, rejected)
 
     contacts = search(["--view", "-", "--text", "Niki"], json.dumps(
         {"id": "contacts", "title": "Contacts", "viewAs": "contacts"}

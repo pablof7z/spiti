@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(UIKit)
 import SwiftUI
+#endif
 
 /// Direction for a single `SortClause`.
 enum SortDirection: String, CaseIterable, Codable, Equatable, Hashable, Sendable, Identifiable {
@@ -709,6 +711,7 @@ enum ItemSorter {
     }
 }
 
+#if canImport(UIKit)
 // MARK: - Shared Custom Sort Submenu & Editor
 
 /// Option shown in a Custom Sort submenu or secondary tie-breaker picker.
@@ -884,3 +887,4 @@ struct CustomSortSubmenu: View {
         }
     }
 }
+#endif
