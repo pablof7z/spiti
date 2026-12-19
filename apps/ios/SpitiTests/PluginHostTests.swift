@@ -1,7 +1,6 @@
 import NotesPeer
 import SpitiMosaicoPlugin
 import SpitiPluginKit
-import SpitiTTS29Plugin
 import SwiftUI
 import UIKit
 import XCTest
@@ -1040,7 +1039,7 @@ final class PluginHostTests: XCTestCase {
         XCTAssertNil(activeNewNote?.unavailableReason)
     }
 
-    func testSharedLocalStorePropagatesNostrNsecToMosaicoAndTTS29() throws {
+    func testSharedLocalStorePropagatesNostrNsecToMosaico() throws {
         final class RecordingContext: PluginHostContext {
             let localStore: SpitiLocalStore
             var localConfigByPlugin: [String: String] = [:]
@@ -1076,7 +1075,6 @@ final class PluginHostTests: XCTestCase {
         let localStore = SpitiLocalStore(defaults: defaults, secrets: InMemorySecretStorage())
         let ctx = RecordingContext(localStore: localStore)
         let mosaico = MosaicoLocalSettingsStore()
-        let tts29 = TTS29LocalSettingsStore(defaults: defaults)
 
         let hexKey = String(repeating: "a", count: 64)
         XCTAssertTrue(SpitiLocalStore.isValidNsec(hexKey))
@@ -1105,22 +1103,16 @@ final class PluginHostTests: XCTestCase {
         XCTAssertEqual(notifications, 2)
 
         try mosaico.syncToRust(context: ctx)
-        try tts29.syncToRust(context: ctx)
         XCTAssertTrue(ctx.localConfigByPlugin["mosaico"]?.contains("wss://nip29.f7z.io") == true)
         XCTAssertTrue(ctx.localConfigByPlugin["mosaico"]?.contains(hexKey) == true)
-        XCTAssertTrue(ctx.localConfigByPlugin["tts29"]?.contains("wss://nip29.f7z.io") == true)
-        XCTAssertTrue(ctx.localConfigByPlugin["tts29"]?.contains(hexKey) == true)
 
         localStore.set(nil, forKey: SpitiLocalStore.Keys.nostrRelay)
         try localStore.setSecret(nil, forKey: SpitiLocalStore.Keys.nostrNsec)
         XCTAssertNil(localStore.string(forKey: SpitiLocalStore.Keys.nostrRelay))
         XCTAssertFalse(localStore.hasSecret(forKey: SpitiLocalStore.Keys.nostrNsec))
         try mosaico.syncToRust(context: ctx)
-        try tts29.syncToRust(context: ctx)
         XCTAssertFalse(ctx.localConfigByPlugin["mosaico"]?.contains("wss://nip29.f7z.io") == true)
         XCTAssertFalse(ctx.localConfigByPlugin["mosaico"]?.contains(hexKey) == true)
-        XCTAssertFalse(ctx.localConfigByPlugin["tts29"]?.contains("wss://nip29.f7z.io") == true)
-        XCTAssertFalse(ctx.localConfigByPlugin["tts29"]?.contains(hexKey) == true)
 
         // NostrSettingsView mounts as a native grouped Form.
         let (window, controller) = hostInWindow(NavigationStack { NostrSettingsView(localStore: localStore) })

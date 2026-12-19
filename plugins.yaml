@@ -28,12 +28,3 @@ plugins:
     swift_class: PadUIPlugin
     platforms: [macos, ios, daemon]
     test_only: false
-
-  - id: tts29
-    rust_crate: plugins/tts29/rust
-    rust_ident: spiti_plugin_tts29::Tts29Plugin
-    swift_package: plugins/tts29/SpitiTTS29Plugin
-    swift_module: SpitiTTS29Plugin
-    swift_class: TTS29UIPlugin
-    platforms: [macos, ios, daemon]
-    test_only: false

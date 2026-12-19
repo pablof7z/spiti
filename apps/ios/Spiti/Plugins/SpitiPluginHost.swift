@@ -172,16 +172,6 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         uiPlugins.filter { enabledPluginIDs.contains($0.pluginID) }
     }
 
-    func resolveExternalURL(_ url: URL) -> String? {
-        for plugin in enabledUIPlugins {
-            if let logicalPath = plugin.resolveExternalURL(url, context: self),
-               !logicalPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return logicalPath
-            }
-        }
-        return nil
-    }
-
     var computedPropertyDescriptors: [PluginComputedPropertyDescriptor] {
         enabledUIPlugins.flatMap(\.computedPropertyDescriptors)
     }

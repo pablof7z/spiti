@@ -70,8 +70,6 @@ struct ParsedStackFrame: Equatable, Hashable, Sendable {
         "SpitiPluginKit",
         "SpitiMosaicoPlugin",
         "SpitiPadPlugin",
-        "SpitiTTS29Plugin",
-        "TTS29PlaybackUI",
     ]
 
     let index: Int

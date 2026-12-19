@@ -7,7 +7,6 @@ members = [
     "plugins/echo-test/rust",
     "plugins/mosaico/rust",
     "plugins/pad/rust",
-    "plugins/tts29/rust",
 ]
 resolver = "3"
 

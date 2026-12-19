@@ -4,7 +4,6 @@ import Foundation
 import SpitiPluginKit
 import SpitiMosaicoPlugin
 import SpitiPadPlugin
-import SpitiTTS29Plugin
 
 @MainActor
 enum GeneratedPluginRegistry {
@@ -12,7 +11,6 @@ enum GeneratedPluginRegistry {
         var plugins: [any SpitiUIPlugin] = []
         plugins.append(MosaicoUIPlugin())
         plugins.append(PadUIPlugin())
-        plugins.append(TTS29UIPlugin())
         return plugins
     }
 }

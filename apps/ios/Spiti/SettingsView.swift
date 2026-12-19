@@ -998,7 +998,7 @@ struct NostrSettingsView: View {
             } header: {
                 Text("Nostr")
             } footer: {
-                Text("Shared with Nostr plugins such as Mosaico and TTS29. Stored only on this device.")
+                Text("Shared with Nostr plugins such as Mosaico. Stored only on this device.")
             }
         }
         .formStyle(.grouped)

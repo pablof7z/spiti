@@ -19,15 +19,6 @@
       }
     },
     {
-      "identity" : "tts29",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/pablof7z/tts29.git",
-      "state" : {
-        "branch" : "main",
-        "revision" : "5307ea9c912e99658d6584bdd53376e986179b26"
-      }
-    },
-    {
       "identity" : "yams",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/jpsim/Yams.git",

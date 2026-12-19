@@ -88,10 +88,6 @@ enum WorkspaceNavigator {
             return
         }
         if WorkspacePath.isExternalURL(target), let url = URL(string: target) {
-            if let pluginPath = store.pluginHost.resolveExternalURL(url) {
-                onOpenNote(pluginPath)
-                return
-            }
             #if targetEnvironment(macCatalyst)
             if let webURL = WorkspacePath.webURL(from: target),
                handleModifiedWebURLClick(webURL, surface: surface, openWebLink: openWebLink) {
@@ -108,10 +104,6 @@ enum WorkspaceNavigator {
                 return
             }
             if let url = URL(string: rawURL) {
-                if let pluginPath = store.pluginHost.resolveExternalURL(url) {
-                    onOpenNote(pluginPath)
-                    return
-                }
                 #if targetEnvironment(macCatalyst)
                 if let webURL = WorkspacePath.webURL(from: rawURL),
                    handleModifiedWebURLClick(webURL, surface: surface, openWebLink: openWebLink) {

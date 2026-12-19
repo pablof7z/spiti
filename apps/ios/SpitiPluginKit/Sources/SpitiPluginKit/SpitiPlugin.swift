@@ -816,14 +816,6 @@ public protocol SpitiUIPlugin: AnyObject {
         context: any PluginHostContext
     ) -> [PluginEditorSelectionAction]
 
-    /// Optionally resolves an external URL (for example a custom scheme such as `tts29://<id>`)
-    /// into a mounted virtual logical path owned by this plugin inside the active group.
-    /// Return `nil` to leave URL handling to other plugins or the system handler.
-    func resolveExternalURL(
-        _ url: URL,
-        context: any PluginHostContext
-    ) -> String?
-
     func editorAnnotationCard(
         for decorationID: String,
         logicalPath: String,
@@ -924,11 +916,6 @@ public extension SpitiUIPlugin {
         selection: PluginEditorSelection,
         context: any PluginHostContext
     ) -> [PluginEditorSelectionAction] { [] }
-
-    func resolveExternalURL(
-        _ url: URL,
-        context: any PluginHostContext
-    ) -> String? { nil }
 
     func editorAnnotationCard(
         for decorationID: String,
