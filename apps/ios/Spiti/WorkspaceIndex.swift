@@ -21,14 +21,9 @@ struct WorkspaceEntrySummary: Equatable, Identifiable, Hashable {
     let title: String
     let preview: String?
     let updatedAt: Date
-    let dueDateString: String?
-    let dueDate: Date?
     let tags: [String]
     let isContact: Bool
     var isView: Bool = false
-    let phone: String?
-    let email: String?
-    let role: String?
     let directoryLabel: String?
     let icon: String?
     let isPinned: Bool
@@ -36,9 +31,7 @@ struct WorkspaceEntrySummary: Equatable, Identifiable, Hashable {
     var shortDescription: String?
     var description: String?
     var createdAt: Date? = nil
-    var calendarDate: Date? = nil
-    var dateRange: WorkspaceDateRange? = nil
-    var assignedMemberIDs: Set<UUID> = []
+    var memberEntityIDs: Set<UUID> = []
     var mentionedMemberIDs: Set<UUID> = []
     var frontmatterProperties: [String: String] = [:]
     var isDirectlyArchived: Bool = false
@@ -55,36 +48,42 @@ struct WorkspaceEntrySummary: Equatable, Identifiable, Hashable {
         WorkspaceArchiveDisplay.titled(title, isArchived: isArchived)
     }
 
-    var statusProperty: String? {
-        guard let raw = frontmatterProperties["status"]
-            ?? frontmatterProperties.first(where: { $0.key.caseInsensitiveCompare("status") == .orderedSame })?.value
-        else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
-    func dueLabel(relativeTo now: Date = Date(), calendar: Calendar = .current) -> (text: String, isOverdue: Bool, isToday: Bool)? {
-        guard let dueDate else { return nil }
-        let today = calendar.startOfDay(for: now)
-        let target = calendar.startOfDay(for: dueDate)
-        let days = calendar.dateComponents([.day], from: today, to: target).day ?? 0
-        if days < 0 {
-            let overdueDays = abs(days)
-            return (overdueDays == 1 ? "1 day overdue" : "\(overdueDays) days overdue", true, false)
-        } else if days == 0 {
-            return ("Due today", false, true)
-        } else if days == 1 {
-            return ("Due tomorrow", false, false)
-        } else {
-            return ("Due \(Self.dueDateFormatter.string(from: target))", false, false)
+    /// Value-based contact phone extraction (looks for a phone-like scalar value on contact notes,
+    /// without hardcoding property key names).
+    var contactPhoneValue: String? {
+        guard isContact else { return nil }
+        for (_, raw) in frontmatterProperties.sorted(by: { $0.key < $1.key }) {
+            if Self.looksLikePhoneNumber(raw) { return raw }
         }
+        return nil
     }
 
-    private static let dueDateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.setLocalizedDateFormatFromTemplate("EEE MMM d")
-        return formatter
-    }()
+    /// Value-based contact email extraction (looks for an email-like scalar value on contact notes).
+    var contactEmailValue: String? {
+        guard isContact else { return nil }
+        for (_, raw) in frontmatterProperties.sorted(by: { $0.key < $1.key }) {
+            if Self.looksLikeEmail(raw) { return raw }
+        }
+        return nil
+    }
+
+    static func looksLikeEmail(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains(" "), !trimmed.hasPrefix("http") else { return false }
+        let parts = trimmed.split(separator: "@", omittingEmptySubsequences: false)
+        return parts.count == 2 && !parts[0].isEmpty && parts[1].contains(".") && !parts[1].hasPrefix(".") && !parts[1].hasSuffix(".")
+    }
+
+    static func looksLikePhoneNumber(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("@"), !trimmed.lowercased().hasPrefix("http") else { return false }
+        // Exclude ISO dates (YYYY-MM-DD) and date ranges
+        if NoteDocument.isValidISODate(trimmed) || trimmed.contains("..") { return false }
+        let allowed = CharacterSet(charactersIn: "+0123456789 ()-.")
+        guard trimmed.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return false }
+        let digitCount = trimmed.filter(\.isNumber).count
+        return digitCount >= 7 && digitCount <= 15 && (trimmed.hasPrefix("+") || trimmed.contains("-") || trimmed.contains(" ") || trimmed.contains("("))
+    }
 }
 
 enum WorkspaceHashtags {
@@ -289,14 +288,13 @@ struct WorkspaceIndex {
     /// Distinct non-empty values used for `key` across non-view notes in this group,
     /// grouped case-insensitively and ordered by frequency descending then alphabetically.
     func propertyValueSummaries(forKey key: String) -> [WorkspacePropertyValueSummary] {
-        let canonical = WorkspaceSearchIndex.canonicalPropertyKey(key)
-        let lower = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !canonical.isEmpty || !lower.isEmpty else { return [] }
+        let canonical = PropertySchema.normalizeKey(key)
+        guard !canonical.isEmpty else { return [] }
 
         var counts: [String: Int] = [:]
         var displayValueByLower: [String: String] = [:]
         for entry in entries where !entry.isView {
-            guard let raw = entry.frontmatterProperties[canonical] ?? entry.frontmatterProperties[lower] else {
+            guard let raw = entry.frontmatterProperties[canonical] else {
                 continue
             }
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -323,6 +321,7 @@ struct WorkspaceIndex {
         modifiedAtForPath: (String) -> Date,
         createdAtForPath: (String) -> Date? = { _ in nil },
         roster: HouseholdRoster? = nil,
+        propertyRegistry: PropertyRegistry = .empty,
         isHiddenScope: ((String) -> Bool)? = nil
     ) -> WorkspaceIndex {
         var cache = PageCache()
@@ -332,6 +331,7 @@ struct WorkspaceIndex {
             modifiedAtForPath: modifiedAtForPath,
             createdAtForPath: createdAtForPath,
             roster: roster,
+            propertyRegistry: propertyRegistry,
             isHiddenScope: isHiddenScope
         )
     }
@@ -341,6 +341,7 @@ struct WorkspaceIndex {
         private var pages: [String: Page] = [:]
         private var calendar: Calendar?
         private var rosterSignature: WorkspaceMentions.RosterSignature?
+        private var propertyRegistry: PropertyRegistry?
         private(set) var pageBuildCount = 0
 
         mutating func build(
@@ -349,16 +350,20 @@ struct WorkspaceIndex {
             modifiedAtForPath: (String) -> Date,
             createdAtForPath: (String) -> Date? = { _ in nil },
             roster: HouseholdRoster? = nil,
+            propertyRegistry: PropertyRegistry = .empty,
             isHiddenScope: ((String) -> Bool)? = nil,
             pathCatalog: LogicalPathCatalog? = nil
         ) -> WorkspaceIndex {
             Self.buildCount &+= 1
             let currentCalendar = Calendar.current
             let currentRosterSignature = WorkspaceMentions.RosterSignature(roster: roster)
-            if calendar != currentCalendar || rosterSignature != currentRosterSignature {
+            if calendar != currentCalendar
+                || rosterSignature != currentRosterSignature
+                || self.propertyRegistry != propertyRegistry {
                 pages.removeAll()
                 calendar = currentCalendar
                 rosterSignature = currentRosterSignature
+                self.propertyRegistry = propertyRegistry
             }
             var livePages: [String: Page] = [:]
             livePages.reserveCapacity(paths.count)
@@ -380,7 +385,8 @@ struct WorkspaceIndex {
                         createdAt: createdAt,
                         updatedAt: date,
                         calendar: currentCalendar,
-                        roster: roster
+                        roster: roster,
+                        propertyRegistry: propertyRegistry
                     )
                 }
                 livePages[path] = page
@@ -394,16 +400,22 @@ struct WorkspaceIndex {
     private struct Page {
         let source: String
         let summary: WorkspaceEntrySummary
-        let customPropertyKeys: [(id: String, key: String)]
-        let builtInSummaryPropertyKeys: [String]
+        let userPropertyKeys: [(id: String, key: String)]
         let todo: (group: WorkspaceTodoPageGroup, fallbackNames: [UUID: String])?
         let calendar: (items: [WorkspaceCalendarItem], fallbackNames: [UUID: String])
 
-        init(path: String, source: String, createdAt: Date?, updatedAt: Date, calendar: Calendar, roster: HouseholdRoster?) {
+        init(
+            path: String,
+            source: String,
+            createdAt: Date?,
+            updatedAt: Date,
+            calendar: Calendar,
+            roster: HouseholdRoster?,
+            propertyRegistry: PropertyRegistry
+        ) {
             self.source = source
             let document = NoteDocument(source)
-            self.customPropertyKeys = document.customProperties.map { (id: $0.id, key: $0.key) }
-            self.builtInSummaryPropertyKeys = document.builtInSummaryPropertyKeys
+            self.userPropertyKeys = document.userProperties.map { (id: $0.id, key: $0.key) }
             let body = document.body
             let noteSummary = NoteSummary(text: body, pending: false, blocked: false, showsApproval: false)
             let fallbackTitle = WorkspacePath.displayName(for: path)
@@ -419,14 +431,9 @@ struct WorkspaceIndex {
                 title: title,
                 preview: isView ? nil : preview,
                 updatedAt: updatedAt,
-                dueDateString: document.dueDateString,
-                dueDate: document.dueDate,
                 tags: isView ? [] : tags,
                 isContact: isContact,
                 isView: isView,
-                phone: document.propertyValue(forKey: "phone"),
-                email: document.propertyValue(forKey: "email"),
-                role: document.propertyValue(forKey: "role") ?? document.propertyValue(forKey: "company"),
                 directoryLabel: dir.isEmpty ? nil : dir,
                 icon: document.icon,
                 isPinned: document.isPinned
@@ -435,10 +442,13 @@ struct WorkspaceIndex {
             summary.shortDescription = descriptions.short
             summary.description = descriptions.long
             summary.createdAt = createdAt
-            summary.calendarDate = document.calendarDate
-            summary.dateRange = document.dateRange
-            let pageMetadata = WorkspacePageFilterMetadata.extract(summary: summary, document: document, roster: roster)
-            summary.assignedMemberIDs = pageMetadata.assignedMemberIDs
+            let pageMetadata = WorkspacePageFilterMetadata.extract(
+                summary: summary,
+                document: document,
+                roster: roster,
+                propertyRegistry: propertyRegistry
+            )
+            summary.memberEntityIDs = pageMetadata.memberEntityIDs
             summary.mentionedMemberIDs = pageMetadata.allMentionedMemberIDs
             summary.frontmatterProperties = pageMetadata.frontmatterProperties
             summary.isDirectlyArchived = document.isArchived
@@ -457,7 +467,12 @@ struct WorkspaceIndex {
                 summary: summary, document: document, pageMetadata: pageMetadata, roster: roster
             )
             self.calendar = isView ? ([], [:]) : WorkspaceCalendarExtractor.extractItems(
-                summary: summary, document: document, pageMetadata: pageMetadata, roster: roster, calendar: calendar
+                summary: summary,
+                document: document,
+                pageMetadata: pageMetadata,
+                roster: roster,
+                propertyRegistry: propertyRegistry,
+                calendar: calendar
             )
         }
     }
@@ -520,7 +535,6 @@ struct WorkspaceIndex {
         var calendarItems: [WorkspaceCalendarItem] = []
         var calendarFallbackNames: [UUID: String] = [:]
         var propertyKeysByID: [String: String] = [:]
-        var builtInKeysByID: [String: String] = [:]
 
         for page in pages {
             var summary = page.summary
@@ -534,12 +548,8 @@ struct WorkspaceIndex {
             }
             resolvedEntries.append(summary)
 
-            for prop in page.customPropertyKeys where propertyKeysByID[prop.id] == nil {
+            for prop in page.userPropertyKeys where propertyKeysByID[prop.id] == nil {
                 propertyKeysByID[prop.id] = prop.key
-            }
-            for key in page.builtInSummaryPropertyKeys {
-                let id = NoteDocument.normalizedKey(key)
-                if builtInKeysByID[id] == nil { builtInKeysByID[id] = key }
             }
             if !summary.isArchived && !summary.isHidden {
                 for tag in summary.tags {
@@ -571,9 +581,6 @@ struct WorkspaceIndex {
         let allPropertyKeys = propertyKeysByID.values.sorted {
             $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
         }
-        let summaryPropertyKeys = (allPropertyKeys + builtInKeysByID.values).sorted {
-            $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
-        }
 
         return WorkspaceIndex(
             entries: resolvedEntries,
@@ -582,33 +589,9 @@ struct WorkspaceIndex {
             todos: todos,
             calendar: calendar,
             allPropertyKeys: allPropertyKeys,
-            summaryPropertyKeys: summaryPropertyKeys,
+            summaryPropertyKeys: allPropertyKeys,
             pathCatalog: pathCatalog
         )
-    }
-
-    func upcomingDueItems(
-        withinDays days: Int = 7,
-        now: Date = Date(),
-        calendar: Calendar = .current,
-        includeHidden: Bool = false
-    ) -> [WorkspaceEntrySummary] {
-        let startOfToday = calendar.startOfDay(for: now)
-        guard let cutoff = calendar.date(byAdding: .day, value: days, to: startOfToday) else { return [] }
-        return entries
-            .filter { entry in
-                guard !entry.isArchived else { return false }
-                guard includeHidden || !entry.isHidden else { return false }
-                guard let due = entry.dueDate else { return false }
-                let dueDay = calendar.startOfDay(for: due)
-                return dueDay <= cutoff
-            }
-            .sorted { lhs, rhs in
-                let ld = lhs.dueDate ?? .distantFuture
-                let rd = rhs.dueDate ?? .distantFuture
-                if ld != rd { return ld < rd }
-                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
-            }
     }
 
     var pinnedItems: [WorkspaceEntrySummary] {
@@ -812,13 +795,8 @@ struct WorkspaceIndex {
                     title: WorkspacePath.displayName(forDirectory: info.segment),
                     preview: nil,
                     updatedAt: info.updatedAt,
-                    dueDateString: nil,
-                    dueDate: nil,
                     tags: [],
                     isContact: false,
-                    phone: nil,
-                    email: nil,
-                    role: nil,
                     directoryLabel: dir.isEmpty ? nil : dir,
                     icon: nil,
                     isPinned: false,
@@ -908,12 +886,12 @@ struct WorkspaceIndex {
                 if let queryTag, !queryTag.isEmpty, entry.tags.contains(where: { $0.contains(queryTag) }) {
                     return (entry, true)
                 }
-                let summaryFields = [entry.title, entry.path] + [entry.role, entry.phone, entry.email].compactMap { $0 } + entry.tags
+                let summaryFields = [entry.title, entry.path] + entry.frontmatterProperties.values + entry.tags
                 if summaryFields.contains(where: { $0.localizedCaseInsensitiveContains(trimmed) }) {
                     return (entry, true)
                 }
                 let doc = NoteDocument(textForPath(entry.path))
-                if doc.customProperties.contains(where: {
+                if doc.userProperties.contains(where: {
                     $0.key.localizedCaseInsensitiveContains(trimmed) || $0.value.localizedCaseInsensitiveContains(trimmed)
                 }) {
                     return (entry, true)
@@ -923,7 +901,7 @@ struct WorkspaceIndex {
                     return (entry, true)
                 }
                 if let typoQuery {
-                    let textFields = [entry.title, entry.path, body] + [entry.role].compactMap { $0 }
+                    let textFields = [entry.title, entry.path, body] + Array(entry.frontmatterProperties.values)
                     if textFields.contains(where: typoQuery.matches) {
                         return (entry, false)
                     }
@@ -1093,8 +1071,8 @@ struct WorkspaceLinkMetadataIndex {
             let isDirectlyArchived: Bool
             let shortDescription: String?
             let description: String?
-            let statusProperty: String?
-            let customPropertyKeys: [(id: String, key: String)]
+            let userProperties: [String: String]
+            let userPropertyKeys: [(id: String, key: String)]
         }
 
         private var cachedByPath: [String: CachedMetadata] = [:]
@@ -1134,8 +1112,11 @@ struct WorkspaceLinkMetadataIndex {
                         isDirectlyArchived: document.isArchived && !WorkspacePath.isRoot(path),
                         shortDescription: descriptions.short,
                         description: descriptions.long,
-                        statusProperty: document.propertyValue(forKey: "status"),
-                        customPropertyKeys: document.customProperties.map { (id: $0.id, key: $0.key) }
+                        userProperties: Dictionary(
+                            document.userProperties.map { ($0.id, $0.value) },
+                            uniquingKeysWith: { first, _ in first }
+                        ),
+                        userPropertyKeys: document.userProperties.map { (id: $0.id, key: $0.key) }
                     )
                 }
                 nextCache[path] = meta
@@ -1143,7 +1124,7 @@ struct WorkspaceLinkMetadataIndex {
                 if meta.isDirectlyArchived {
                     directlyArchivedPaths.append(path)
                 }
-                for prop in meta.customPropertyKeys where propertyKeysByID[prop.id] == nil {
+                for prop in meta.userPropertyKeys where propertyKeysByID[prop.id] == nil {
                     propertyKeysByID[prop.id] = prop.key
                 }
 
@@ -1153,14 +1134,9 @@ struct WorkspaceLinkMetadataIndex {
                     title: meta.title,
                     preview: nil,
                     updatedAt: modifiedAtForPath(path),
-                    dueDateString: nil,
-                    dueDate: nil,
                     tags: [],
                     isContact: meta.isContact,
                     isView: meta.isView,
-                    phone: nil,
-                    email: nil,
-                    role: nil,
                     directoryLabel: dir.isEmpty ? nil : dir,
                     icon: meta.icon,
                     isPinned: meta.isPinned
@@ -1168,9 +1144,7 @@ struct WorkspaceLinkMetadataIndex {
                 summary.shortDescription = meta.shortDescription
                 summary.description = meta.description
                 summary.createdAt = createdAtForPath(path)
-                if let status = meta.statusProperty {
-                    summary.frontmatterProperties = ["status": status]
-                }
+                summary.frontmatterProperties = meta.userProperties
                 summary.isDirectlyArchived = meta.isDirectlyArchived
                 rawSummaries.append(summary)
             }

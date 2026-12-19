@@ -343,53 +343,35 @@ struct CalendarView: View {
 enum CalendarItemStyling {
     @ViewBuilder
     static func itemKindSymbol(for item: WorkspaceCalendarItem, isOverdue: Bool) -> some View {
-        switch item.kind {
+        switch item.propertyType {
         case .date:
             Image(systemName: "calendar")
-        case .due:
-            Image(systemName: isOverdue ? "exclamationmark.circle.fill" : "flag.fill")
+        case .datetime:
+            Image(systemName: "clock")
         case .dateRange:
             Image(systemName: item.isAllDay ? "calendar" : "clock")
+        default:
+            Image(systemName: "calendar")
         }
     }
 
     static func dotColor(for item: WorkspaceCalendarItem, isOverdue: Bool) -> Color {
-        switch item.kind {
-        case .due:
-            return isOverdue ? HighContrastTint.overdueText : HighContrastTint.linkText
-        case .date, .dateRange:
-            return Color.spitiAccent
-        }
+        isOverdue ? HighContrastTint.overdueText : Color.spitiAccent
     }
 
     static func subtitleColor(for item: WorkspaceCalendarItem, isOverdue: Bool, isToday: Bool) -> Color {
-        switch item.kind {
-        case .due:
-            if isOverdue { return HighContrastTint.overdueText }
-            if isToday { return HighContrastTint.todayText }
-            return HighContrastTint.linkText
-        case .date, .dateRange:
-            return HighContrastTint.secondaryText
-        }
+        if isOverdue { return HighContrastTint.overdueText }
+        if isToday { return HighContrastTint.todayText }
+        return HighContrastTint.secondaryText
     }
 
     static func pillBackgroundColor(for item: WorkspaceCalendarItem, isOverdue: Bool) -> Color {
-        switch item.kind {
-        case .due:
-            return isOverdue
-                ? HighContrastTint.overdueText.opacity(0.15)
-                : HighContrastTint.linkText.opacity(0.14)
-        case .date, .dateRange:
-            return Color.spitiAccent.opacity(0.15)
-        }
+        isOverdue
+            ? HighContrastTint.overdueText.opacity(0.15)
+            : Color.spitiAccent.opacity(0.15)
     }
 
     static func pillForegroundColor(for item: WorkspaceCalendarItem, isOverdue: Bool) -> Color {
-        switch item.kind {
-        case .due:
-            return isOverdue ? HighContrastTint.overdueText : Color(.label)
-        case .date, .dateRange:
-            return Color(.label)
-        }
+        isOverdue ? HighContrastTint.overdueText : Color(.label)
     }
 }

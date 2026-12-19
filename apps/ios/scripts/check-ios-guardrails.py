@@ -1200,6 +1200,31 @@ def check_no_scrollview_scaleeffect_zoom(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def check_no_hardcoded_frontmatter_property_kinds(root: pathlib.Path) -> list[str]:
+    """Rule 33: forbid hardcoded frontmatter property wrappers (BuiltInField, PersonField, FilterField.due/assigned/dateRange)."""
+    forbidden_re = re.compile(
+        r"\b(?:enum\s+BuiltInField|enum\s+PersonField|enum\s+WorkspaceCalendarItemKind|case\s+assigned\b|case\s+due\b|ViewAssigneeToken\.unassigned)\b"
+    )
+    today = datetime.date.today()
+    errors: list[str] = []
+
+    for path in iter_ios_swift_files(root):
+        rel = path.relative_to(root)
+        for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+            code = line.split("//", 1)[0]
+            if forbidden_re.search(code):
+                allowed, allow_err = is_allowed(line, "no-hardcoded-frontmatter-property-kinds", today)
+                if allow_err:
+                    errors.append(f"{rel}:{lineno}: [no-hardcoded-frontmatter-property-kinds] {allow_err}")
+                elif not allowed:
+                    errors.append(
+                        f"{rel}:{lineno}: [no-hardcoded-frontmatter-property-kinds] "
+                        "Do not hardcode frontmatter property names or dedicated BuiltInField/PersonField/FilterField.due/assigned wrappers; "
+                        "use PropertyType and PropertyRegistry (apps/ios/Spiti/PropertyRegistry.swift)."
+                    )
+    return errors
+
+
 def main(argv: list[str]) -> int:
     root = pathlib.Path(argv[1]).resolve() if len(argv) > 1 else ROOT
     errors = (
@@ -1213,6 +1238,7 @@ def main(argv: list[str]) -> int:
         + check_no_duplicate_workspace_link_routing(root)
         + check_no_uniffi_error_message_field(root)
         + check_no_scrollview_scaleeffect_zoom(root)
+        + check_no_hardcoded_frontmatter_property_kinds(root)
     )
     if errors:
         print("Spiti iOS guardrails failed:", file=sys.stderr)

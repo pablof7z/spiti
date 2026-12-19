@@ -680,15 +680,6 @@ struct WorkspaceEntryRow: View {
                         .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
-                    if let status = entry.statusProperty {
-                        Text(status)
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(HashtagColor.color(for: status))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(HashtagColor.solidColor(for: status).opacity(0.13), in: Capsule())
-                            .lineLimit(1)
-                    }
                     if showRelativeDate && entry.updatedAt > .distantPast {
                         Text(Self.relativeTimestamp(for: entry.updatedAt))
                             .font(.caption)
@@ -707,17 +698,8 @@ struct WorkspaceEntryRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if showsDueBadge || !entry.tags.isEmpty || entry.directoryLabel != nil {
+            if !entry.tags.isEmpty || entry.directoryLabel != nil {
                 VStack(alignment: .leading, spacing: 4) {
-                    if showsDueBadge, let due = entry.dueLabel() {
-                        HStack(spacing: 4) {
-                            Image(systemName: due.isOverdue ? "exclamationmark.circle.fill" : "calendar")
-                            Text(due.text)
-                        }
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(due.isOverdue ? HighContrastTint.overdueText : (due.isToday ? HighContrastTint.todayText : .secondary))
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
                     if let dir = entry.directoryLabel, !entry.isContact {
                         Text(dir)
                             .font(.caption)
@@ -751,7 +733,7 @@ struct WorkspaceEntryRow: View {
 
     private var primarySubtitle: String? {
         if entry.isContact {
-            let parts = [entry.role, entry.phone, entry.email].compactMap { value -> String? in
+            let parts = [entry.contactPhoneValue, entry.contactEmailValue].compactMap { value -> String? in
                 guard let value, !value.isEmpty else { return nil }
                 return value
             }

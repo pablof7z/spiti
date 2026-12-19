@@ -63,13 +63,6 @@ private struct NotePreviewCard: View {
 
             Spacer(minLength: 4)
 
-            if let due = entry.dueLabel() {
-                Label(due.text, systemImage: due.isOverdue ? "exclamationmark.circle.fill" : "calendar")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(due.isOverdue ? .red : (due.isToday ? HighContrastTint.todayText : .secondary))
-                    .lineLimit(1)
-            }
-
             if !entry.tags.isEmpty {
                 HStack(spacing: 5) {
                     ForEach(entry.tags.prefix(3), id: \.self) { tag in

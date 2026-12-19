@@ -780,12 +780,7 @@ final class AppleCalendarMirrorCoordinator {
         viewTitle: String,
         groupID: UUID?
     ) -> ManagedCalendarEventRecord {
-        let formattedTitle: String
-        if item.kind == .due, !item.title.lowercased().hasPrefix("due") {
-            formattedTitle = "Due: \(item.title)"
-        } else {
-            formattedTitle = item.title
-        }
+        let formattedTitle = item.title
         let deepLinkURL = SpitiNoteDeepLink(
             groupID: groupID,
             path: item.pagePath,
@@ -1223,12 +1218,7 @@ enum ICalendarExporter {
 
         let dtStamp = utcDateTimeString(now)
         for item in items {
-            let summary: String
-            if item.kind == .due, !item.title.lowercased().hasPrefix("due") {
-                summary = "Due: \(item.title)"
-            } else {
-                summary = item.title
-            }
+            let summary = item.title
             let uidSeed = "\(groupID?.uuidString.lowercased() ?? "local")-\(item.id)"
             let safeSeed = sanitizeUIDComponent(uidSeed)
             let uid = "\(safeSeed)@spiti.app"

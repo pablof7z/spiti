@@ -29,6 +29,7 @@ private struct Request: Decodable {
     let memberId: UUID?
     let members: [MemberInput]?
     let presence: [PresenceInput]?
+    let propertyTypes: [String: String]?
     let timeZone: String?
     let nowMs: Int64?
 }
@@ -85,7 +86,8 @@ private struct CalendarMatch: Encodable {
     let id: String
     let path: String
     let title: String
-    let kind: String
+    let propertyKey: String
+    let propertyType: String
     let startMs: Int64
     let endMs: Int64
     let isAllDay: Bool
@@ -94,7 +96,8 @@ private struct CalendarMatch: Encodable {
         id = item.id
         path = item.pagePath
         title = item.title
-        kind = item.kind.rawValue
+        propertyKey = item.propertyKey
+        propertyType = item.propertyType.rawValue
         startMs = milliseconds(item.startDate)
         endMs = milliseconds(item.endDate)
         isAllDay = item.isAllDay
@@ -171,6 +174,7 @@ private func evaluate(_ request: Request) throws -> Response {
             }
         )
     }
+    let propertyRegistry = PropertyRegistry(wireMap: request.propertyTypes ?? [:])
     let index = WorkspaceIndex.build(
         paths: request.notes.map(\.path),
         textForPath: textForPath,
@@ -179,7 +183,8 @@ private func evaluate(_ request: Request) throws -> Response {
             guard let ms = note.createdAtMs, ms > 0 else { return nil }
             return date(milliseconds: ms)
         } },
-        roster: roster
+        roster: roster,
+        propertyRegistry: propertyRegistry
     )
     var presenceByPath: [String: NotePresenceInfo] = [:]
     if let presence = request.presence {
@@ -196,6 +201,7 @@ private func evaluate(_ request: Request) throws -> Response {
         currentMemberID: request.memberId,
         roster: roster,
         presenceByPath: presenceByPath,
+        propertyRegistry: propertyRegistry,
         now: request.nowMs.map(date(milliseconds:)) ?? Date()
     )
     let activeView: WorkspaceView

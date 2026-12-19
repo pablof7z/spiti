@@ -2257,8 +2257,14 @@ struct InspectorTabHostView: View {
                     pageIcon: pageIcon,
                     pageIconImage: pageIconImage,
                     workspacePropertyKeys: store.linkMetadataAllPropertyKeys,
+                    propertyRegistry: store.propertyRegistry,
+                    workspacePaths: store.paths.map { store.pathCatalog.logicalPath(forStorage: $0) },
                     readOnlyMetadataFields: store.readOnlyMetadataFields(for: storagePath),
                     isSheetPresentation: false,
+                    onChangePropertyType: { key, type in
+                        try? store.setPropertyType(type, forKey: key)
+                    },
+                    onOpenPath: nil,
                     onSaveIcon: onSaveIcon,
                     onChange: onChange,
                     onDismiss: onDismiss

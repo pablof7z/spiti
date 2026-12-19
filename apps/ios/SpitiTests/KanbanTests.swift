@@ -76,12 +76,13 @@ final class KanbanTests: XCTestCase {
 
         let store = try WorkspaceStore(rootDirectory: dir)
         try store.setProfile(displayName: "Pablo", avatarData: nil)
+        try store.setPropertyType(.entityMember, forKey: "assigned_to")
 
         store.edit(
             "projects/spiti/card1.md",
             text: """
             ---
-            Assigned to: Pablo
+            assigned_to: Pablo
             priority: high
             ---
             # Kanban Board #dev
@@ -113,14 +114,14 @@ final class KanbanTests: XCTestCase {
             id: "col-pablo",
             title: "Pablo",
             color: .blue,
-            filter: FilterGroup(children: [.rule(FilterRule(field: .assigned, op: .inList, value: .stringList([ViewAssigneeToken.currentUser])))])
+            filter: FilterGroup(children: [.rule(FilterRule(field: .property("assigned_to"), op: .inList, value: .stringList([ViewAssigneeToken.currentUser])))])
         )
         let col2 = KanbanColumn(
             id: "col-research",
             title: "Research",
             color: .orange,
             filter: FilterGroup(children: [
-                .rule(FilterRule(field: .assigned, op: .inList, value: .stringList([ViewAssigneeToken.unassigned]))),
+                .rule(FilterRule(field: .property("assigned_to"), op: .isEmpty, value: .none)),
                 .rule(FilterRule(field: .property("status"), op: .equals, value: .string("research")))
             ])
         )
@@ -157,7 +158,7 @@ final class KanbanTests: XCTestCase {
         let outcome1 = store.applyKanbanMove(path: "projects/spiti/card1.md", to: col2, in: view)
         XCTAssertEqual(outcome1, WorkspaceStore.KanbanMoveOutcome.moved)
         let afterMove1 = NoteDocument(store.text(for: "projects/spiti/card1.md"))
-        XCTAssertNil(afterMove1.assignedTo)
+        XCTAssertNil(afterMove1.propertyValue(forKey: "assigned_to"))
         XCTAssertEqual(afterMove1.propertyValue(forKey: "status"), "research")
         XCTAssertEqual(afterMove1.propertyValue(forKey: "priority"), "high")
         XCTAssertTrue(store.text(for: "projects/spiti/card1.md").contains("Keep this body intact."))
@@ -166,7 +167,7 @@ final class KanbanTests: XCTestCase {
         let outcome2 = store.applyKanbanMove(path: "projects/spiti/card1.md", to: col1, in: view)
         XCTAssertEqual(outcome2, WorkspaceStore.KanbanMoveOutcome.moved)
         let afterMove2 = NoteDocument(store.text(for: "projects/spiti/card1.md"))
-        XCTAssertEqual(afterMove2.assignedTo, "Pablo")
+        XCTAssertEqual(afterMove2.propertyValue(forKey: "assigned_to"), "Pablo")
         XCTAssertEqual(afterMove2.propertyValue(forKey: "status"), "research")
     }
 
@@ -176,13 +177,14 @@ final class KanbanTests: XCTestCase {
 
         let store = try WorkspaceStore(rootDirectory: dir)
         try store.setProfile(displayName: "Pablo", avatarData: nil)
-        store.edit("overlap.md", text: "---\nAssigned to: Pablo\n---\n# Overlap Card\n")
+        try store.setPropertyType(.entityMember, forKey: "assigned_to")
+        store.edit("overlap.md", text: "---\nassigned_to: Pablo\n---\n# Overlap Card\n")
 
         let col1 = KanbanColumn(
             id: "col-pablo",
             title: "Pablo",
             color: .blue,
-            filter: FilterGroup(children: [.rule(FilterRule(field: .assigned, op: .inList, value: .stringList([ViewAssigneeToken.currentUser])))])
+            filter: FilterGroup(children: [.rule(FilterRule(field: .property("assigned_to"), op: .inList, value: .stringList([ViewAssigneeToken.currentUser])))])
         )
         // Column 2 does NOT clear assigned_to, so card still matches Column 1 first!
         let col2 = KanbanColumn(
@@ -211,7 +213,7 @@ final class KanbanTests: XCTestCase {
                     color: .orange,
                     startsFolded: false,
                     filter: FilterGroup(children: [
-                        .rule(FilterRule(id: "r1", field: .assigned, op: .inList, value: .stringList([ViewAssigneeToken.unassigned]))),
+                        .rule(FilterRule(id: "r1", field: .property("assigned_to"), op: .isEmpty, value: .none)),
                         .rule(FilterRule(id: "r2", field: .property("status"), op: .equals, value: .string("triage")))
                     ])
                 )
@@ -381,7 +383,7 @@ final class KanbanTests: XCTestCase {
         )
         store.edit(
             "assigned_eleni_mention.md",
-            text: "---\nAssigned to: Eleni\nstatus: research\n---\n# Eleni Task\nCC [@Pablo](household-member:\(pabloID.uuidString.lowercased()))\n"
+            text: "---\nassigned_to: Eleni\nstatus: research\n---\n# Eleni Task\nCC [@Pablo](household-member:\(pabloID.uuidString.lowercased()))\n"
         )
         store.edit(
             "snake_uuid.md",
@@ -389,7 +391,7 @@ final class KanbanTests: XCTestCase {
         )
         store.edit(
             "wrong_reviewer.md",
-            text: "---\nAssigned to: \"[@Pablo](household-member:\(pabloID.uuidString.lowercased()))\"\nreviewer: Eleni\n---\n# Wrong Reviewer\n"
+            text: "---\nassigned_to: \"[@Pablo](household-member:\(pabloID.uuidString.lowercased()))\"\nreviewer: Eleni\n---\n# Wrong Reviewer\n"
         )
         store.edit(
             "uuid_reviewer.md",
@@ -402,12 +404,12 @@ final class KanbanTests: XCTestCase {
             currentMemberID: pabloID,
             currentMemberNames: ["pablo"]
         )
-        let colPablo = KanbanColumn(id: "pablo", title: "Pablo", filter: FilterGroup(children: [.rule(FilterRule(field: .assigned, op: .inList, value: .stringList([ViewAssigneeToken.currentUser])))]))
+        let colPablo = KanbanColumn(id: "pablo", title: "Pablo", filter: FilterGroup(children: [.rule(FilterRule(field: .property("assigned_to"), op: .inList, value: .stringList([ViewAssigneeToken.currentUser])))]))
         let colResearch = KanbanColumn(
             id: "research",
             title: "Research",
             filter: FilterGroup(children: [
-                .rule(FilterRule(field: .assigned, op: .inList, value: .stringList([ViewAssigneeToken.unassigned]))),
+                .rule(FilterRule(field: .property("assigned_to"), op: .isEmpty, value: .none)),
                 .rule(FilterRule(field: .property("status"), op: .equals, value: .string("research")))
             ])
         )
@@ -440,7 +442,7 @@ final class KanbanTests: XCTestCase {
         store.edit("dup.md", text: "---\nAssigned to: Pablo\nassigned_to: Pablo\n---\n# Dup Assignee\n")
         store.edit("due_note.md", text: "---\ndue: 2026-05-01\n---\n# Due Note\n")
 
-        let colPablo = KanbanColumn(id: "pablo", title: "Pablo", filter: FilterGroup(children: [.rule(FilterRule(field: .assigned, op: .inList, value: .stringList([ViewAssigneeToken.currentUser])))]))
+        let colPablo = KanbanColumn(id: "pablo", title: "Pablo", filter: FilterGroup(children: [.rule(FilterRule(field: .property("assigned_to"), op: .inList, value: .stringList([ViewAssigneeToken.currentUser])))]))
         let colImpl = KanbanColumn(
             id: "impl",
             title: "Implement",
@@ -452,14 +454,13 @@ final class KanbanTests: XCTestCase {
         let view = WorkspaceView(title: "Dup", viewAs: .kanban, kanbanConfig: KanbanBoardConfig(columns: [colPablo, colImpl, .defaultFallback()]))
         XCTAssertEqual(store.applyKanbanMove(path: "dup.md", to: colImpl, in: view), .moved)
         let updatedDup = NoteDocument(store.text(for: "dup.md"))
-        XCTAssertEqual(updatedDup.assignedTo, "dev-agent")
-        XCTAssertTrue(updatedDup.customProperties.filter { NoteDocument.isAssigneePropertyKey($0.key) }.isEmpty)
+        XCTAssertEqual(updatedDup.propertyValue(forKey: "assigned_to"), "dev-agent")
 
-        // Clearing built-in due date succeeds cleanly.
+        // Clearing date property succeeds cleanly.
         let colNoDue = KanbanColumn(id: "no-due", title: "No Due", filter: FilterGroup(children: [.rule(FilterRule(field: .property("due"), op: .isEmpty, value: .none))]))
         let dueView = WorkspaceView(title: "Due", viewAs: .kanban, kanbanConfig: KanbanBoardConfig(columns: [colNoDue, .defaultFallback()]))
         XCTAssertEqual(store.applyKanbanMove(path: "due_note.md", to: colNoDue, in: dueView), .moved)
-        XCTAssertNil(NoteDocument(store.text(for: "due_note.md")).dueDateString)
+        XCTAssertNil(NoteDocument(store.text(for: "due_note.md")).propertyValue(forKey: "due"))
 
         // Invalid / non-writable reserved keys produce no write actions.
         let colBadKey = KanbanColumn(id: "bad", title: "Bad", filter: FilterGroup(children: [.rule(FilterRule(field: .property("bad:key"), op: .equals, value: .string("x")))]))
@@ -476,7 +477,7 @@ final class KanbanTests: XCTestCase {
         store.edit("pablo.md", text: "---\nassigned_to: Pablo\n---\n# Pablo Card\n")
         store.edit("untriaged.md", text: "# Untriaged\n")
 
-        let colMine = KanbanColumn(id: "mine", title: "Mine", filter: FilterGroup(children: [.rule(FilterRule(field: .assigned, op: .inList, value: .stringList([ViewAssigneeToken.currentUser])))]))
+        let colMine = KanbanColumn(id: "mine", title: "Mine", filter: FilterGroup(children: [.rule(FilterRule(field: .property("assigned_to"), op: .inList, value: .stringList([ViewAssigneeToken.currentUser])))]))
         let view = WorkspaceView(
             id: "views/mine.md",
             title: "Mine",
@@ -554,13 +555,8 @@ final class KanbanTests: XCTestCase {
             title: "Sample Kanban Card",
             preview: "Short description preview",
             updatedAt: Date(),
-            dueDateString: nil,
-            dueDate: nil,
             tags: ["dev"],
             isContact: false,
-            phone: nil,
-            email: nil,
-            role: nil,
             directoryLabel: "projects/spiti",
             icon: nil,
             isPinned: false
@@ -1003,7 +999,7 @@ final class KanbanTests: XCTestCase {
         store.edit("items/epic.md", text: "---\nstatus: unmapped\n---\n# Epic\n")
         store.edit(
             "items/epic/sub1.md",
-            text: "---\nstatus: col1\nAssigned to: \"[@OldName](household-member:\(pabloID.uuidString))\"\n---\n# Sub 1\n"
+            text: "---\nstatus: col1\nassigned_to: \"[@OldName](household-member:\(pabloID.uuidString))\"\n---\n# Sub 1\n"
         )
         store.edit("items/epic/sub2.md", text: "---\nstatus: col1\n---\n# Sub 2\n")
 
@@ -1226,7 +1222,7 @@ final class KanbanTests: XCTestCase {
         XCTAssertTrue(store.exists(movedPath), "Dropping into Done should move the note under path1/completed-work")
         XCTAssertFalse(store.exists("path1/task.md"))
         let doc = NoteDocument(store.text(for: movedPath))
-        XCTAssertEqual(doc.customProperties.first(where: { $0.key == "status" })?.value, "done")
+        XCTAssertEqual(doc.userProperties.first(where: { $0.key == "status" })?.value, "done")
     }
 
     func testKanbanColumnSupportsFullViewFilterGroupAndEvaluatesTagsAndExclusions() throws {

@@ -103,9 +103,9 @@ struct CalendarAgendaRow: View {
         let fullRange = showsFullRange && !item.isAllDay && item.isMultiDay(calendar: calendar)
             ? "\(item.startDate.formatted(date: .abbreviated, time: .shortened)) – \(item.endDate.formatted(date: .abbreviated, time: .shortened))"
             : nil
-        let isOverdue = item.isOverdue(relativeTo: now, calendar: calendar)
-        let isDueToday = item.isDueToday(relativeTo: now, calendar: calendar)
-        let timeColor = CalendarItemStyling.subtitleColor(for: item, isOverdue: isOverdue, isToday: isDueToday)
+        let isOverdue = false
+        let isToday = item.spansDay(now, calendar: calendar)
+        let timeColor = CalendarItemStyling.subtitleColor(for: item, isOverdue: isOverdue, isToday: isToday)
         let textLayout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
             : AnyLayout(HStackLayout(alignment: .top, spacing: 12))

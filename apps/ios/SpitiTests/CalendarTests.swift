@@ -63,7 +63,7 @@ final class CalendarTests: XCTestCase {
                 case "meetings/plumber.md":
                     return """
                     ---
-                    date-range: 2026-12-15 09:30 - 11:00
+                    date-range: 2026-12-15 09:30 to 11:00
                     ---
                     # Plumber Visit
                     Kitchen sink inspection #home
@@ -109,14 +109,14 @@ final class CalendarTests: XCTestCase {
         ]))
 
         let play = items.first { $0.id == "events/school-play.md#date" }!
-        XCTAssertEqual(play.kind, .date)
+        XCTAssertEqual(play.propertyType, .date)
         XCTAssertTrue(play.isAllDay)
         XCTAssertEqual(play.icon, "🎭")
         XCTAssertTrue(play.spansDay(date(2026, 12, 15), calendar: calendar))
         XCTAssertFalse(play.spansDay(date(2026, 12, 16), calendar: calendar))
 
         let trip = items.first { $0.id == "trips/kalymnos.md#date-range" }!
-        XCTAssertEqual(trip.kind, .dateRange)
+        XCTAssertEqual(trip.propertyType, .dateRange)
         XCTAssertTrue(trip.isAllDay)
         XCTAssertTrue(trip.isMultiDay(calendar: calendar))
         for d in 20...24 {
@@ -126,7 +126,7 @@ final class CalendarTests: XCTestCase {
         XCTAssertFalse(trip.spansDay(date(2026, 12, 25), calendar: calendar))
 
         let visit = items.first { $0.id == "meetings/plumber.md#date-range" }!
-        XCTAssertEqual(visit.kind, .dateRange)
+        XCTAssertEqual(visit.propertyType, .dateRange)
         XCTAssertFalse(visit.isAllDay)
         let seg = visit.timedSegment(on: date(2026, 12, 15), calendar: calendar)
         XCTAssertEqual(seg?.startMinute, 9 * 60 + 30)
@@ -147,13 +147,13 @@ final class CalendarTests: XCTestCase {
             directoryLabel: nil,
             topLevelFolder: nil,
             updatedAt: Date(),
-            dueDate: nil,
-            kind: .dateRange,
+            propertyKey: "date-range",
+            propertyType: .dateRange,
             startDate: range!.start,
             endDate: range!.end,
             isAllDay: false,
             effectiveTags: [],
-            assignedMemberIDs: [],
+            memberEntityIDs: [],
             mentionedMemberIDs: [],
             mentionedFallbackNames: [],
             frontmatterProperties: [:]
@@ -185,13 +185,13 @@ final class CalendarTests: XCTestCase {
             directoryLabel: nil,
             topLevelFolder: nil,
             updatedAt: Date(),
-            dueDate: nil,
-            kind: .dateRange,
+            propertyKey: "date-range",
+            propertyType: .dateRange,
             startDate: range.start,
             endDate: range.end,
             isAllDay: true,
             effectiveTags: [],
-            assignedMemberIDs: [],
+            memberEntityIDs: [],
             mentionedMemberIDs: [],
             mentionedFallbackNames: [],
             frontmatterProperties: [:]

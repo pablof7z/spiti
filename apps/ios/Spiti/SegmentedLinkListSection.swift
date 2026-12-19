@@ -68,11 +68,12 @@ struct SegmentedLinkListSection: View {
                 canonicalPath: itemPath,
                 createdAt: resolved?.createdAt,
                 updatedAt: resolved?.updatedAt,
-                dueDate: resolved?.dueDate,
                 lastPresence: sortContext.lastPresence(forPath: itemPath),
                 matchingCount: nil,
                 properties: resolved?.frontmatterProperties ?? [:],
-                pluginProperties: sortContext.pluginProperties(forPath: itemPath)
+                pluginProperties: sortContext.pluginProperties(forPath: itemPath),
+                propertyRegistry: sortContext.propertyRegistry,
+                roster: sortContext.roster
             )
         }
     }
@@ -1485,7 +1486,7 @@ private struct SegmentedLinkListEditCellView: View {
         let resolved = store?.linkedNoteSummary(item.target, from: controller.parentPath)
         let iconImage = resolved.flatMap { store?.noteIconImage(forPath: $0.path, frontmatterIcon: $0.icon) }
         let emojiIcon = iconImage == nil ? LinkListDisplayRow.emojiIcon(from: resolved?.icon) : nil
-        let statusBadge = resolved?.statusProperty
+        let statusBadge = resolved?.isArchived == true ? "Archived" : nil
         let isExternal = WorkspacePath.isExternalURL(item.target)
 
         inlineEditRow(

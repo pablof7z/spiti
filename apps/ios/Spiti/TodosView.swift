@@ -630,7 +630,7 @@ struct TodosView: View {
         if let linked = row.linkedNote {
             let current = store.text(for: linked.path)
             let childDoc = NoteDocument(current)
-            if let updated = try? childDoc.settingDueDate(iso) {
+            if let updated = try? childDoc.settingProperty(key: "due", value: iso, propertyType: .date) {
                 store.edit(linked.path, text: updated)
             }
             return
@@ -638,7 +638,7 @@ struct TodosView: View {
         guard let iso, let draft = store.pendingSubNote(for: row.item) else { return }
         let targetPath = store.proposedSubNotePath(for: draft)
         let baseText = "# \(draft.title)\n"
-        let childText = (try? NoteDocument(baseText).settingDueDate(iso)) ?? baseText
+        let childText = (try? NoteDocument(baseText).settingProperty(key: "due", value: iso, propertyType: .date)) ?? baseText
         store.promotePendingSubNote(
             parentPath: draft.parentPath,
             block: draft.block,
@@ -1168,7 +1168,6 @@ struct TodoSectionHeaderRow: View {
         let group = section.page
         let count = section.openCount
         let breadcrumb = activeScope.relativeBreadcrumb(for: group.pagePath, in: index)
-        let dueLabel = group.dueLabel()
         HStack(alignment: .center, spacing: 8) {
             Button {
                 onOpenPage(group.pagePath)
@@ -1190,16 +1189,6 @@ struct TodoSectionHeaderRow: View {
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                         .layoutPriority(1)
-                    if let dueLabel {
-                        Text("· \(dueLabel.text)")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(
-                                dueLabel.isOverdue
-                                    ? HighContrastTint.overdueText
-                                    : (dueLabel.isToday ? HighContrastTint.todayText : .secondary)
-                            )
-                            .lineLimit(1)
-                    }
                 }
                 .contentShape(Rectangle())
             }
@@ -1245,7 +1234,7 @@ private struct TodoUnfocusedItemRow: View {
         let preview = WorkspaceIndex.checklistPreview(for: row.linkedNote, itemTitle: row.displayTitle)
         let rowID = item.isChecked ? "completed-\(item.occurrenceIndex)" : "\(item.occurrenceIndex)"
         let sourceTitle = store.index.entry(forPath: item.pagePath)?.displayTitle ?? sectionTitle
-        let itemDueLabel = row.linkedNote?.dueLabel()
+        let itemDueLabel: (text: String, isOverdue: Bool, isToday: Bool)? = nil
 
         VStack(spacing: 0) {
             ChecklistItemRow(
@@ -1362,8 +1351,19 @@ private struct TodoFlatItemRow: View {
         let preview = WorkspaceIndex.checklistPreview(for: row.linkedNote, itemTitle: row.displayTitle)
         let rowID = item.isChecked ? "completed-\(item.occurrenceIndex)" : "\(item.occurrenceIndex)"
         let sourceTitle = store.index.entry(forPath: item.pagePath)?.displayTitle ?? sectionTitle
-        let itemDueDate = row.linkedNote?.dueDate
-        let itemDueLabel = row.linkedNote?.dueLabel()
+        let itemDueDate: Date? = row.linkedNote.flatMap { entry in
+            for key in entry.frontmatterProperties.keys.sorted() {
+                guard let raw = entry.frontmatterProperties[key] else { continue }
+                let type = store.propertyRegistry.resolvedType(forKey: key, sampleRawValue: raw)
+                if type == .date || type == .datetime {
+                    let parsed = PropertySchema.parseValue(raw, as: type)
+                    if case .date(_, let d) = parsed { return d }
+                    if case .datetime(_, let d, _) = parsed { return d }
+                }
+            }
+            return nil
+        }
+        let itemDueLabel: (text: String, isOverdue: Bool, isToday: Bool)? = nil
 
         VStack(spacing: 0) {
             ChecklistItemRow(

@@ -197,7 +197,7 @@ final class HiddenPathsTests: XCTestCase {
 
         // WorkspaceIndex default collections exclude hidden notes
         XCTAssertEqual(index.recentItems().map(\.path).contains("views/work-board/item.md"), false)
-        XCTAssertEqual(index.upcomingDueItems(withinDays: 7).map(\.path), ["projects/alpha.md"])
+        XCTAssertEqual(Set(index.calendar.items.map(\.pagePath)), Set(["projects/alpha.md"]))
         XCTAssertTrue(index.contacts.isEmpty)
         XCTAssertEqual(index.contacts(in: .home, includeHidden: true).map(\.path), ["views/contact.md"])
         XCTAssertFalse(index.allTags.contains(where: { $0.tag == "views-only" }))

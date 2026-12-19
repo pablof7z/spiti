@@ -5,9 +5,16 @@ use loro::{LoroDoc, LoroValue};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::Value as JsonValue;
 
-use crate::{logical_path::LogicalPath, workspace_path::WorkspacePath};
+use crate::{
+    logical_path::LogicalPath,
+    property_schema::{
+        FfiPropertyType, is_plugin_computed_property_key_str, normalize_property_key_str,
+        parse_property_yaml_scalar_str,
+    },
+    workspace_path::WorkspacePath,
+};
 
-pub const SEARCH_INDEX_VERSION: &[u8] = b"3";
+pub const SEARCH_INDEX_VERSION: &[u8] = b"4";
 pub const SEARCH_INDEX_VERSION_KEY: &str = "search-index-version";
 
 pub(crate) fn create_tables(db: &Connection) -> Result<()> {
@@ -57,13 +64,7 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
              PRIMARY KEY (prefix_lower, room)
          ) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS idx_search_path_prefix_room ON search_path_prefix (room);
-         CREATE TABLE IF NOT EXISTS search_person (
-             role TEXT NOT NULL,
-             member_id TEXT NOT NULL,
-             room TEXT NOT NULL,
-             PRIMARY KEY (role, member_id, room)
-         ) WITHOUT ROWID;
-         CREATE INDEX IF NOT EXISTS idx_search_person_room ON search_person (room);",
+         DROP TABLE IF EXISTS search_person;",
     )?;
     let has_created_at_ms: bool = db
         .prepare("PRAGMA table_info(search_note)")?
@@ -82,14 +83,7 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
 }
 
 pub fn canonical_property_key(raw: &str) -> String {
-    let trimmed = raw.trim().to_ascii_lowercase();
-    match trimmed.as_str() {
-        "assigned_to" | "assigned-to" | "assigned to" => "assigned to".to_owned(),
-        "created_by" | "created-by" | "created by" => "created by".to_owned(),
-        "created_at" | "created-at" | "created at" => "created_at".to_owned(),
-        "date_range" | "date range" | "date-range" => "date-range".to_owned(),
-        _ => trimmed,
-    }
+    normalize_property_key_str(raw)
 }
 
 fn has_sibling_note_for_dir_in_tx(tx: &Transaction<'_>, dir: &str) -> Result<bool> {
@@ -177,8 +171,6 @@ pub fn normalize_path_prefix_query(raw: &str) -> String {
 struct ExtractedMetadata {
     properties: HashMap<String, String>,
     tags: BTreeSet<String>,
-    assigned_member_ids: BTreeSet<String>,
-    mentioned_member_ids: BTreeSet<String>,
     is_directly_archived: bool,
     is_contact: bool,
     is_view: bool,
@@ -248,39 +240,13 @@ fn starts_multiline_yaml_value(raw_v: &str) -> (bool, Option<char>) {
 }
 
 fn unquote_scalar(raw: &str) -> Option<String> {
-    let trimmed = strip_yaml_inline_comment(raw).trim();
-    if trimmed.is_empty() || trimmed.starts_with('[') || trimmed.starts_with('{') {
-        return None;
-    }
-    let unquoted = if trimmed.len() >= 2
-        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
-            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
-    {
-        &trimmed[1..trimmed.len() - 1]
-    } else {
-        trimmed
-    };
-    let clean = unquoted.trim();
+    let stripped = strip_yaml_inline_comment(raw);
+    let decoded = parse_property_yaml_scalar_str(stripped)?;
+    let clean = decoded.trim();
     if clean.is_empty() {
         None
     } else {
         Some(clean.to_owned())
-    }
-}
-
-fn extract_member_uuids(text: &str, out: &mut BTreeSet<String>) {
-    let needle = "household-member:";
-    let mut rest = text;
-    while let Some(pos) = rest.find(needle) {
-        let after = &rest[pos + needle.len()..];
-        let end = after
-            .find(|c: char| !c.is_ascii_hexdigit() && c != '-')
-            .unwrap_or(after.len());
-        let candidate = &after[..end];
-        if candidate.len() == 36 {
-            out.insert(candidate.to_ascii_lowercase());
-        }
-        rest = &after[end..];
     }
 }
 
@@ -513,9 +479,6 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
             for (k, raw_v) in raw_rows {
                 let canon = canonical_property_key(&k);
                 if let Some(val) = unquote_scalar(&raw_v) {
-                    if canon == "assigned to" {
-                        extract_member_uuids(&val, &mut meta.assigned_member_ids);
-                    }
                     if canon == "archived" && val.eq_ignore_ascii_case("true") {
                         meta.is_directly_archived = !WorkspacePath::parse_normalized(path)
                             .is_ok_and(|wp| wp.is_readme() && wp.parent_dir().is_empty());
@@ -540,10 +503,6 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
 
     if !meta.is_view {
         extract_hashtags(body, &mut meta.tags);
-    }
-    extract_member_uuids(body, &mut meta.mentioned_member_ids);
-    for id in &meta.assigned_member_ids {
-        meta.mentioned_member_ids.insert(id.clone());
     }
 
     let mut in_fence = false;
@@ -619,8 +578,6 @@ fn delete_room_index(tx: &Transaction<'_>, room: &str) -> Result<()> {
     tx.prepare_cached("DELETE FROM search_property WHERE room = ?1")?
         .execute([room])?;
     tx.prepare_cached("DELETE FROM search_path_prefix WHERE room = ?1")?
-        .execute([room])?;
-    tx.prepare_cached("DELETE FROM search_person WHERE room = ?1")?
         .execute([room])?;
     Ok(())
 }
@@ -791,20 +748,6 @@ pub(crate) fn index_note_in_tx(
         }
     }
 
-    tx.prepare_cached("DELETE FROM search_person WHERE room = ?1")?
-        .execute([room])?;
-    if !meta.assigned_member_ids.is_empty() || !meta.mentioned_member_ids.is_empty() {
-        let mut ins = tx.prepare_cached(
-            "INSERT OR IGNORE INTO search_person (role, member_id, room) VALUES (?1, ?2, ?3)",
-        )?;
-        for id in &meta.assigned_member_ids {
-            ins.execute(params!["assigned", id, room])?;
-        }
-        for id in &meta.mentioned_member_ids {
-            ins.execute(params!["mentioned", id, room])?;
-        }
-    }
-
     // If direct archive status flipped on a folder/companion note, propagate to descendants.
     if prev_direct_archive.unwrap_or(false) != meta.is_directly_archived
         && let Some(prefix) = companion_dir_prefix_key_in_tx(tx, &wp)?
@@ -849,7 +792,8 @@ pub(crate) fn index_note_in_tx(
 pub fn query_candidate_rooms(
     db: &Connection,
     view_json: &JsonValue,
-    member_id: Option<&str>,
+    _member_id: Option<&str>,
+    property_registry: &HashMap<String, FfiPropertyType>,
 ) -> Result<Option<Vec<String>>> {
     let view_as = view_json
         .get("viewAs")
@@ -993,7 +937,8 @@ pub fn query_candidate_rooms(
                     "!=" | "notEquals" | "not in" | "notInList"
                 ) =>
             {
-                // Only safe to exclude when every value is a concrete status and note is NOT a mixed todo page.
+                // `FilterField.status` is strictly checklist/todo completion state (`open`/`done`).
+                // Only exclude notes whose checklist todos are all done (never touch frontmatter `status:`).
                 let vals: Vec<String> = clause
                     .values
                     .iter()
@@ -1001,48 +946,16 @@ pub fn query_candidate_rooms(
                     .filter(|v| !v.is_empty())
                     .collect();
                 if vals.len() == 1 && vals[0] == "done" {
-                    sql_wheres.push(
-                        "NOT ((sn.has_todo = 1 AND sn.has_open_todo = 0) OR (sn.has_todo = 0 AND EXISTS (SELECT 1 FROM search_property spx WHERE spx.room = sn.room AND spx.key_lower = 'status' AND spx.value_lower = 'done')))".to_owned()
-                    );
-                    narrowed_by_index = true;
-                }
-            }
-            "assigned" if matches!(clause.op.as_str(), "=" | "equals" | "in" | "inList") => {
-                // Conservative: only narrow when no todo-link child inheritance could add assignees,
-                // or when all tokens are concrete UUIDs (we skip narrowing if unassigned is included).
-                let mut uuids = Vec::new();
-                let mut all_concrete = true;
-                for raw in &clause.values {
-                    let lower = raw.trim().to_lowercase();
-                    if lower == "me" || lower == "current_user" {
-                        if let Some(mid) = member_id {
-                            uuids.push(mid.to_lowercase());
-                        } else {
-                            all_concrete = false;
-                            break;
-                        }
-                    } else if lower.len() == 36 {
-                        uuids.push(lower);
-                    } else {
-                        all_concrete = false;
-                        break;
-                    }
-                }
-                if all_concrete && !uuids.is_empty() {
-                    // Include notes assigned directly OR notes that have todos (to preserve linked-child inheritance).
-                    let placeholders = make_placeholders(bind_values.len() + 1, uuids.len());
-                    sql_wheres.push(format!(
-                        "(sn.has_todo = 1 OR EXISTS (SELECT 1 FROM search_person spe WHERE spe.room = sn.room AND spe.role = 'assigned' AND spe.member_id IN ({placeholders})))"
-                    ));
-                    bind_values.extend(uuids);
+                    sql_wheres.push("NOT (sn.has_todo = 1 AND sn.has_open_todo = 0)".to_owned());
                     narrowed_by_index = true;
                 }
             }
             f if f.starts_with("property:") => {
                 let key = canonical_property_key(&f["property:".len()..]);
-                if key.is_empty() || is_plugin_computed_property_key(&key) {
+                if key.is_empty() || is_plugin_computed_property_key_str(&key) {
                     continue;
                 }
+                let registered_type = property_registry.get(&key).copied();
                 match clause.op.as_str() {
                     "exists" => {
                         join_idx += 1;
@@ -1062,14 +975,29 @@ pub fn query_candidate_rooms(
                         bind_values.push(key);
                         narrowed_by_index = true;
                     }
-                    "=" | "equals" | "in" | "inList" => {
+                    "=" | "equals" | "in" | "inList" | "contains" | "startsWith" | "<" | "<="
+                    | ">" | ">=" | "lessThan" | "lessThanOrEqual" | "greaterThan"
+                    | "greaterThanOrEqual" => {
                         let vals: Vec<String> = clause
                             .values
                             .iter()
                             .map(|v| v.trim().to_lowercase())
                             .filter(|v| !v.is_empty())
                             .collect();
-                        if !vals.is_empty() {
+                        if vals.is_empty() {
+                            // Empty filter value list is a no-op in ViewEvaluator; do not narrow.
+                            continue;
+                        }
+                        let has_special_token = vals.iter().any(|v| {
+                            v == "$current_user"
+                                || crate::property_schema::infer_property_type_str(v)
+                                    != FfiPropertyType::String
+                        });
+                        let use_exact_value =
+                            matches!(clause.op.as_str(), "=" | "equals" | "in" | "inList")
+                                && registered_type == Some(FfiPropertyType::String)
+                                && !has_special_token;
+                        if use_exact_value {
                             join_idx += 1;
                             let alias = format!("spr{join_idx}");
                             let p_key = bind_values.len() + 1;
@@ -1080,9 +1008,20 @@ pub fn query_candidate_rooms(
                             bind_values.push(key);
                             bind_values.extend(vals);
                             narrowed_by_index = true;
+                        } else {
+                            join_idx += 1;
+                            let alias = format!("spr{join_idx}");
+                            let p1 = bind_values.len() + 1;
+                            sql_joins.push(format!(
+                                "JOIN search_property {alias} ON {alias}.room = sn.room AND {alias}.key_lower = ?{p1}"
+                            ));
+                            bind_values.push(key);
+                            narrowed_by_index = true;
                         }
                     }
-                    "!=" | "notEquals" | "not in" | "notInList" => {
+                    "!=" | "notEquals" | "not in" | "notInList"
+                        if registered_type == Some(FfiPropertyType::String) =>
+                    {
                         let vals: Vec<String> = clause
                             .values
                             .iter()
@@ -1099,17 +1038,6 @@ pub fn query_candidate_rooms(
                             bind_values.extend(vals);
                             narrowed_by_index = true;
                         }
-                    }
-                    "contains" | "startsWith" | "<" | "<=" | ">" | ">=" | "lessThan"
-                    | "lessThanOrEqual" | "greaterThan" | "greaterThanOrEqual" => {
-                        join_idx += 1;
-                        let alias = format!("spr{join_idx}");
-                        let p1 = bind_values.len() + 1;
-                        sql_joins.push(format!(
-                            "JOIN search_property {alias} ON {alias}.room = sn.room AND {alias}.key_lower = ?{p1}"
-                        ));
-                        bind_values.push(key);
-                        narrowed_by_index = true;
                     }
                     _ => {}
                 }
@@ -1201,17 +1129,11 @@ fn collect_shorthand_and(node: &JsonValue, out: &mut Vec<SimpleClause>) {
     }
 }
 
-fn is_plugin_computed_property_key(key: &str) -> bool {
-    key.contains(':')
-}
-
 fn normalize_field_name(raw: &str) -> String {
     let lower = raw.trim().to_ascii_lowercase();
     match lower.as_str() {
-        "type" | "status" | "assigned" | "mentions" | "path" | "tags" | "due" | "date"
-        | "date_range" | "created_at" | "updated_at" | "created_by" | "updated_by" | "text" => {
-            lower
-        }
+        "type" | "status" | "mentions" | "path" | "tags" | "created_at" | "updated_at"
+        | "created_by" | "updated_by" | "text" => lower,
         _ if lower.starts_with("property:") => lower,
         _ => format!("property:{lower}"),
     }
@@ -1257,13 +1179,16 @@ mod tests {
             )
             .unwrap();
 
+        notes
+            .set_property_type("status".into(), Some("string".into()))
+            .unwrap();
         let query = json!({
             "viewAs": "notes",
             "where": {
                 "all": [
                     ["path", "under", "/projects"],
                     ["tags", "in", ["#tag1"]],
-                    ["status", "!=", "done"],
+                    ["property:status", "!=", "done"],
                     ["type", "=", "bug"]
                 ]
             }
@@ -1272,6 +1197,33 @@ mod tests {
         let narrowed = notes.notes_for_search_view(Some(&query), None).unwrap();
         let paths: Vec<&str> = narrowed.iter().map(|n| n.path.as_str()).collect();
         assert_eq!(paths, vec!["projects/app/bug-open.md"]);
+
+        // Typed entity:member property queries narrow by key existence (never dropping member UUID matches)
+        notes
+            .save_note(
+                "projects/app/review.md".into(),
+                "---\nReviewer: \"[@Pablo](household-member:11111111-2222-3333-4444-555555555555)\"\n---\n# Review\n"
+                    .into(),
+            )
+            .unwrap();
+        let member_query = json!({
+            "viewAs": "notes",
+            "where": {
+                "all": [
+                    ["property:Reviewer", "=", "11111111-2222-3333-4444-555555555555"]
+                ]
+            }
+        });
+        let member_candidates = notes
+            .notes_for_search_view(Some(&member_query), None)
+            .unwrap();
+        assert_eq!(
+            member_candidates
+                .iter()
+                .map(|n| n.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["projects/app/review.md"]
+        );
 
         // Archiving projects/app/README.md propagates is_archived to descendants!
         notes

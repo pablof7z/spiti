@@ -48,14 +48,13 @@ enum SortKey: Equatable, Hashable, Sendable, Identifiable {
     case title
     case createdAt
     case updatedAt
-    case due
     case lastPresence
     case matchingCount
     case property(String)
 
-    static let standardViewKeys: [SortKey] = [.updatedAt, .createdAt, .due, .title, .matchingCount]
+    static let standardViewKeys: [SortKey] = [.updatedAt, .createdAt, .title, .matchingCount]
     static let standardFolderKeys: [SortKey] = [.title, .createdAt, .updatedAt]
-    static let standardTodoKeys: [SortKey] = [.updatedAt, .due, .title, .matchingCount]
+    static let standardTodoKeys: [SortKey] = [.updatedAt, .title, .matchingCount]
 
     var id: String { wireKey }
 
@@ -64,7 +63,6 @@ enum SortKey: Equatable, Hashable, Sendable, Identifiable {
         case .title: return "title"
         case .createdAt: return "createdAt"
         case .updatedAt: return "updatedAt"
-        case .due: return "due"
         case .lastPresence: return "lastPresence"
         case .matchingCount: return "matchingCount"
         case .property(let key):
@@ -77,7 +75,6 @@ enum SortKey: Equatable, Hashable, Sendable, Identifiable {
         case .title: return "Name"
         case .createdAt: return "Created Date"
         case .updatedAt: return "Updated Date"
-        case .due: return "Due Date"
         case .lastPresence: return "Last Presence"
         case .matchingCount: return "Item Count"
         case .property(let key): return key
@@ -89,7 +86,6 @@ enum SortKey: Equatable, Hashable, Sendable, Identifiable {
         case .title: return "Alphabetical"
         case .createdAt: return "Creation Time"
         case .updatedAt: return "Last Changed"
-        case .due: return "Due Date"
         case .lastPresence: return "Last Presence"
         case .matchingCount: return "Item Count"
         case .property(let key): return key
@@ -101,7 +97,6 @@ enum SortKey: Equatable, Hashable, Sendable, Identifiable {
         case .title: return "Name"
         case .createdAt: return "Created"
         case .updatedAt: return "Changed"
-        case .due: return "Due"
         case .lastPresence: return "Presence"
         case .matchingCount: return "Count"
         case .property(let key): return key
@@ -113,7 +108,6 @@ enum SortKey: Equatable, Hashable, Sendable, Identifiable {
         case .title: return "textformat.abc"
         case .createdAt: return "calendar"
         case .updatedAt: return "clock.arrow.circlepath"
-        case .due: return "calendar.badge.clock"
         case .lastPresence: return "person.wave.2"
         case .matchingCount: return "number"
         case .property: return "tag"
@@ -122,7 +116,7 @@ enum SortKey: Equatable, Hashable, Sendable, Identifiable {
 
     var defaultDirection: SortDirection {
         switch self {
-        case .title, .due:
+        case .title:
             return .ascending
         case .createdAt, .updatedAt, .lastPresence, .matchingCount, .property:
             return .descending
@@ -133,7 +127,7 @@ enum SortKey: Equatable, Hashable, Sendable, Identifiable {
         switch self {
         case .title:
             return direction == .ascending ? "A to Z" : "Z to A"
-        case .createdAt, .updatedAt, .due, .lastPresence:
+        case .createdAt, .updatedAt, .lastPresence:
             return direction == .ascending ? "Oldest First" : "Newest First"
         case .matchingCount:
             return direction == .ascending ? "Fewest First" : "Most First"
@@ -148,7 +142,7 @@ enum SortKey: Equatable, Hashable, Sendable, Identifiable {
     }
 
     static func canonicalPropertyKey(_ raw: String) -> String {
-        WorkspaceSearchIndex.canonicalPropertyKey(raw)
+        PropertySchema.normalizeKey(raw)
     }
 
     /// Parses a wire key name (without leading `-`).
@@ -172,7 +166,6 @@ enum SortKey: Equatable, Hashable, Sendable, Identifiable {
             case "title": self = .title
             case "createdAt": self = .createdAt
             case "updatedAt": self = .updatedAt
-            case "due": self = .due
             case "lastPresence": self = .lastPresence
             case "matchingCount": self = .matchingCount
             default: return nil
@@ -186,8 +179,6 @@ enum SortKey: Equatable, Hashable, Sendable, Identifiable {
             self = .createdAt
         case "updated_at", "updatedat", "updated", "modified", "changed":
             self = .updatedAt
-        case "due":
-            self = .due
         case "last_presence", "lastpresence", "presence_at":
             self = .lastPresence
         case "matching_count", "matchingcount":
@@ -226,11 +217,11 @@ struct SortClause: Codable, Equatable, Hashable, Sendable, Identifiable {
 
     init(from decoder: Decoder) throws {
         guard let raw = try? decoder.singleValueContainer().decode(String.self) else {
-            throw ViewQueryError.invalid("Expected a sort clause string such as due, -updatedAt, or -property:priority.")
+            throw ViewQueryError.invalid("Expected a sort clause string such as -updatedAt or -property:priority.")
         }
         guard let parsed = SortClause(wireToken: raw, strict: decoder.requiresCanonicalViewQuery) else {
             throw ViewQueryError.invalid(
-                "Unknown sort '\(raw)'. Use updatedAt, createdAt, due, title, lastPresence, matchingCount, or property:<key>."
+                "Unknown sort '\(raw)'. Use updatedAt, createdAt, title, lastPresence, matchingCount, or property:<key>."
             )
         }
         self = parsed
@@ -249,20 +240,17 @@ struct SortSpec: Codable, Equatable, Hashable, Sendable {
 
     static let defaultFolder = SortSpec(key: .title, direction: .ascending)
     static let defaultRecent = SortSpec(key: .updatedAt, direction: .descending)
-    static let defaultDueAscending = SortSpec(key: .due, direction: .ascending)
     static let defaultTitle = SortSpec(key: .title, direction: .ascending)
 
     // Todos presets (replaces standalone TodoSortOption)
     static let todoMostRecent = SortSpec(key: .updatedAt, direction: .descending)
     static let todoOldestFirst = SortSpec(key: .updatedAt, direction: .ascending)
-    static let todoDueDate = SortSpec(key: .due, direction: .ascending)
     static let todoPageName = SortSpec(key: .title, direction: .ascending)
     static let todoMostTodos = SortSpec(key: .matchingCount, direction: .descending)
 
     static let todoPresets: [(spec: SortSpec, label: String, systemImage: String)] = [
         (.todoMostRecent, "Most Recent", "clock"),
         (.todoOldestFirst, "Oldest First", "clock.arrow.circlepath"),
-        (.todoDueDate, "Due Date", "calendar"),
         (.todoPageName, "Page Name", "textformat.abc"),
         (.todoMostTodos, "Most Todos", "number"),
     ]
@@ -438,7 +426,6 @@ struct SortSpec: Codable, Equatable, Hashable, Sendable {
         switch raw {
         case "mostRecent": return .todoMostRecent
         case "oldestFirst": return .todoOldestFirst
-        case "dueDate": return .todoDueDate
         case "pageName": return .todoPageName
         case "mostTodos": return .todoMostTodos
         default:
@@ -487,23 +474,39 @@ enum SortValue: Equatable, Hashable, Sendable {
         }
     }
 
-    static func parse(raw: String?) -> SortValue {
+    static func parse(
+        raw: String?,
+        as type: PropertyType? = nil,
+        roster: HouseholdRoster? = nil
+    ) -> SortValue {
         guard let raw else { return .missing }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .missing }
 
-        switch trimmed.lowercased() {
-        case "true": return .boolean(true)
-        case "false": return .boolean(false)
-        default: break
-        }
-        if let num = Double(trimmed), num.isFinite {
-            return .number(num)
-        }
-        if let date = NoteDocument.parseFlexibleDate(trimmed) {
+        let resolvedType = type ?? PropertySchema.inferType(fromRawValue: trimmed)
+        switch PropertySchema.parseValue(trimmed, as: resolvedType) {
+        case .date(_, let date):
             return .date(date)
+        case .datetime(_, let date, _):
+            return .date(date)
+        case .dateRange(let range):
+            return .date(range.start)
+        case .number(let num, _):
+            return .number(num)
+        case .boolean(let flag):
+            return .boolean(flag)
+        case .entityMember(let memberID, let fallback):
+            if let member = roster?.members.first(where: { $0.id == memberID }) {
+                return .string(member.name)
+            }
+            return .string(fallback ?? memberID.uuidString)
+        case .path(let path):
+            return .string(path)
+        case .text(let value):
+            return .string(value)
+        case .mismatch(let rawText):
+            return .string(rawText)
         }
-        return .string(trimmed)
     }
 
     /// Compares two values with `NULLS LAST` semantics (missing always sorts after present
@@ -547,32 +550,35 @@ struct SortableItem: Sendable {
     let canonicalPath: String
     let createdAt: Date?
     let updatedAt: Date?
-    let dueDate: Date?
     let lastPresence: Date?
     let matchingCount: Int?
     let properties: [String: String]
     let pluginProperties: [String: String]
+    let propertyRegistry: PropertyRegistry
+    let roster: HouseholdRoster?
 
     init(
         title: String,
         canonicalPath: String,
         createdAt: Date? = nil,
         updatedAt: Date? = nil,
-        dueDate: Date? = nil,
         lastPresence: Date? = nil,
         matchingCount: Int? = nil,
         properties: [String: String] = [:],
-        pluginProperties: [String: String] = [:]
+        pluginProperties: [String: String] = [:],
+        propertyRegistry: PropertyRegistry = .empty,
+        roster: HouseholdRoster? = nil
     ) {
         self.title = title
         self.canonicalPath = canonicalPath
         self.createdAt = createdAt
         self.updatedAt = updatedAt
-        self.dueDate = dueDate
         self.lastPresence = lastPresence
         self.matchingCount = matchingCount
         self.properties = properties
         self.pluginProperties = pluginProperties
+        self.propertyRegistry = propertyRegistry
+        self.roster = roster
     }
 
     func value(for key: SortKey) -> SortValue {
@@ -584,35 +590,38 @@ struct SortableItem: Sendable {
             return createdAt.map(SortValue.date) ?? .missing
         case .updatedAt:
             return updatedAt.map(SortValue.date) ?? .missing
-        case .due:
-            return dueDate.map(SortValue.date) ?? .missing
         case .lastPresence:
             return lastPresence.map(SortValue.date) ?? .missing
         case .matchingCount:
             return matchingCount.map { .number(Double($0)) } ?? .missing
         case .property(let rawKey):
             let canonical = SortKey.canonicalPropertyKey(rawKey)
-            if NoteDocument.isPluginComputedPropertyKey(rawKey) {
-                return SortValue.parse(raw: pluginProperties[canonical])
+            if PropertySchema.isPluginComputedKey(rawKey) {
+                return SortValue.parse(raw: pluginProperties[canonical], as: nil, roster: roster)
             }
             if let direct = properties[canonical] ?? properties[rawKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()] {
-                return SortValue.parse(raw: direct)
+                let resolvedType = propertyRegistry.resolvedType(forKey: canonical, sampleRawValue: direct)
+                return SortValue.parse(raw: direct, as: resolvedType, roster: roster)
             }
             return .missing
         }
     }
 }
 
-/// External metadata sources needed when sorting items by plugin-computed or presence keys.
+/// External metadata sources needed when sorting items by plugin-computed, presence, or typed property keys.
 struct ItemSortContext: Sendable {
     let pluginPropertiesByPath: [String: [String: String]]
     let presenceByPath: [String: NotePresenceInfo]
+    let propertyRegistry: PropertyRegistry
+    let roster: HouseholdRoster?
 
     static let empty = ItemSortContext()
 
     init(
         pluginPropertiesByPath: [String: [String: String]] = [:],
-        presenceByPath: [String: NotePresenceInfo] = [:]
+        presenceByPath: [String: NotePresenceInfo] = [:],
+        propertyRegistry: PropertyRegistry = .empty,
+        roster: HouseholdRoster? = nil
     ) {
         var normalizedPlugins: [String: [String: String]] = [:]
         normalizedPlugins.reserveCapacity(pluginPropertiesByPath.count)
@@ -627,6 +636,8 @@ struct ItemSortContext: Sendable {
             normalizedPresence[path.lowercased()] = info
         }
         self.presenceByPath = normalizedPresence
+        self.propertyRegistry = propertyRegistry
+        self.roster = roster
     }
 
     func pluginProperties(forPath path: String) -> [String: String] {
@@ -644,11 +655,12 @@ struct ItemSortContext: Sendable {
             canonicalPath: entry.path,
             createdAt: entry.createdAt,
             updatedAt: entry.updatedAt,
-            dueDate: entry.dueDate,
             lastPresence: presenceByPath[lowerPath]?.lastSeenAt,
             matchingCount: nil,
             properties: entry.frontmatterProperties,
-            pluginProperties: pluginPropertiesByPath[lowerPath] ?? [:]
+            pluginProperties: pluginPropertiesByPath[lowerPath] ?? [:],
+            propertyRegistry: propertyRegistry,
+            roster: roster
         )
     }
 }

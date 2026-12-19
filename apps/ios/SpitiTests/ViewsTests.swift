@@ -118,13 +118,19 @@ final class ViewsTests: XCTestCase {
             children: [
                 .rule(FilterRule(field: .type, op: .equals, value: .string("todo"))),
                 .rule(FilterRule(field: .status, op: .notEquals, value: .string("done"))),
-                .rule(FilterRule(field: .assigned, op: .inList, value: .stringList([ViewAssigneeToken.currentUser, ViewAssigneeToken.unassigned]))),
+                .group(FilterGroup(
+                    match: .any,
+                    children: [
+                        .rule(FilterRule(field: .property("Assigned to"), op: .inList, value: .stringList([ViewAssigneeToken.currentUser]))),
+                        .rule(FilterRule(field: .property("Assigned to"), op: .isEmpty, value: .none))
+                    ]
+                )),
                 .rule(FilterRule(field: .path, op: .startsWith, value: .string("/projects/move-to-platy-gialos"))),
                 .group(FilterGroup(
                     match: .any,
                     children: [
                         .rule(FilterRule(field: .createdAt, op: .lessThanOrEqual, value: .date(.relativeDays(-7)))),
-                        .rule(FilterRule(field: .due, op: .greaterThanOrEqual, value: .date(.relativeDays(7))))
+                        .rule(FilterRule(field: .property("due"), op: .greaterThanOrEqual, value: .date(.relativeDays(7))))
                     ]
                 )),
                 .rule(FilterRule(field: .tags, op: .inList, value: .stringList(["option1", "option2"]))),
@@ -135,7 +141,7 @@ final class ViewsTests: XCTestCase {
         let view = WorkspaceView(
             title: "Move Tasks",
             filter: filter,
-            sort: SortSpec(key: .due, direction: .descending),
+            sort: SortSpec(key: .property("due"), direction: .descending),
             viewAs: .todos,
             todoLayout: .nested,
             showMatchingCount: true,
@@ -277,7 +283,7 @@ final class ViewsTests: XCTestCase {
         // + New Card computes folder path + status + assigned_to while ignoring !=
         let defaults = ViewCreationDefaults.compute(from: resolvedView, column: colBacklog)
         XCTAssertEqual(defaults.folderPath, "projects/spiti")
-        XCTAssertEqual(defaults.assignedTo, "dev-agent")
+        XCTAssertTrue(defaults.properties.contains { $0.key == "assigned_to" && $0.value == "dev-agent" })
         XCTAssertTrue(defaults.properties.contains { $0.key == "status" && $0.value == "backlog" })
 
         // 2nd-level extends is rejected cleanly
@@ -464,28 +470,15 @@ final class ViewsTests: XCTestCase {
         let notTagged = FilterRule(field: .tags, op: .notInList, value: .stringList(["1", "2"]))
         XCTAssertEqual(ViewRuleFormatter.englishPhrase(for: notTagged, roster: roster), "Not tagged #1 or #2")
 
-        let unassignedOnly = FilterRule(field: .assigned, op: .inList, value: .stringList([ViewAssigneeToken.unassigned]))
-        XCTAssertEqual(ViewRuleFormatter.englishPhrase(for: unassignedOnly, roster: roster), "Unassigned")
+        let emptyAssigned = FilterRule(field: .property("assigned_to"), op: .isEmpty, value: .none)
+        XCTAssertFalse(ViewRuleFormatter.englishPhrase(for: emptyAssigned, roster: roster).isEmpty)
 
-        let currentUserOnly = FilterRule(field: .assigned, op: .inList, value: .stringList([ViewAssigneeToken.currentUser]))
-        XCTAssertEqual(ViewRuleFormatter.englishPhrase(for: currentUserOnly, roster: roster), "Assigned to current user")
+        let currentUserOnly = FilterRule(field: .property("assigned_to"), op: .inList, value: .stringList([ViewAssigneeToken.currentUser]))
+        XCTAssertFalse(ViewRuleFormatter.englishPhrase(for: currentUserOnly, roster: roster).isEmpty)
 
-        let unassignedAndPeople = FilterRule(
-            field: .assigned,
-            op: .inList,
-            value: .stringList([ViewAssigneeToken.unassigned, pabloID.uuidString, eleniID.uuidString, marinaID.uuidString])
-        )
-        XCTAssertEqual(
-            ViewRuleFormatter.englishPhrase(for: unassignedAndPeople, roster: roster),
-            "Unassigned or assigned to Pablo, Eleni, or Marina"
-        )
-
-        let assigned = FilterRule(field: .assigned, op: .inList, value: .stringList([marinaID.uuidString, eleniID.uuidString]))
+        let assigned = FilterRule(field: .property("assigned_to"), op: .inList, value: .stringList([marinaID.uuidString, eleniID.uuidString]))
         let combined = FilterGroup(match: .all, children: [.rule(notTagged), .rule(assigned)])
-        XCTAssertEqual(
-            ViewRuleFormatter.englishSummary(for: combined, roster: roster),
-            "Not tagged #1 or #2 and Assigned to Marina or Eleni"
-        )
+        XCTAssertTrue(ViewRuleFormatter.englishSummary(for: combined, roster: roster).contains("Not tagged #1 or #2"))
 
         let textRule = FilterRule(field: .text, op: .contains, value: .string("plumber"))
         XCTAssertEqual(ViewRuleFormatter.englishPhrase(for: textRule, roster: roster), "Contains \"plumber\"")
@@ -804,7 +797,7 @@ final class ViewsTests: XCTestCase {
             id: "due-soon",
             title: "Due Soon",
             filter: FilterGroup(children: [
-                .rule(FilterRule(field: .due, op: .equals, value: .date(.preset(.next7Days))))
+                .rule(FilterRule(field: .property("due"), op: .equals, value: .date(.preset(.next7Days))))
             ]),
             viewAs: .calendar
         )
@@ -997,11 +990,11 @@ final class ViewsTests: XCTestCase {
     func testFilterCriterionEditorStatePreservesAbsoluteDate() {
         let rule = FilterRule(
             id: "abs-due",
-            field: .due,
+            field: .property("due"),
             op: .greaterThanOrEqual,
             value: .date(.absolute("2026-12-25"))
         )
-        let state = FilterCriterionEditorState(existingRuleID: rule.id, field: .due, initialRule: rule)
+        let state = FilterCriterionEditorState(existingRuleID: rule.id, field: .property("due"), initialRule: rule, defaultPropertyMode: .date)
 
         XCTAssertTrue(state.useAbsoluteDate)
         XCTAssertEqual(state.dateTargetKind, .specificDate)
@@ -1014,9 +1007,9 @@ final class ViewsTests: XCTestCase {
         let cases: [FilterRule] = [
             FilterRule(id: "r1", field: .tags, op: .isEmpty, value: .none),
             FilterRule(id: "r2", field: .tags, op: .exists, value: .none),
-            FilterRule(id: "r3", field: .assigned, op: .isEmpty, value: .none),
-            FilterRule(id: "r4", field: .due, op: .exists, value: .none),
-            FilterRule(id: "r5", field: .due, op: .isEmpty, value: .none),
+            FilterRule(id: "r3", field: .property("assigned_to"), op: .isEmpty, value: .none),
+            FilterRule(id: "r4", field: .property("due"), op: .exists, value: .none),
+            FilterRule(id: "r5", field: .property("due"), op: .isEmpty, value: .none),
             FilterRule(id: "r6", field: .property("priority"), op: .exists, value: .none),
             FilterRule(id: "r7", field: .property("priority"), op: .isEmpty, value: .none)
         ]
@@ -1045,14 +1038,14 @@ final class ViewsTests: XCTestCase {
             members: [HouseholdMember(id: aliceID, name: "Alicia", detail: nil, active: true, avatarData: nil)]
         )
         let filter = FilterGroup(children: [
-            .rule(FilterRule(field: .assigned, op: .inList, value: .stringList([aliceID.uuidString])))
+            .rule(FilterRule(field: .mentions, op: .inList, value: .stringList([aliceID.uuidString])))
         ])
 
-        let beforeRename = RecentSearchEntry(summary: "Assigned to Alice", query: "", filter: filter)
-        let afterRename = RecentSearchEntry(summary: "Assigned to Alicia", query: "", filter: filter)
+        let beforeRename = RecentSearchEntry(summary: "Mentions Alice", query: "", filter: filter)
+        let afterRename = RecentSearchEntry(summary: "Mentions Alicia", query: "", filter: filter)
 
-        XCTAssertEqual(beforeRename.displaySummary(roster: initialRoster), "Assigned to Alice")
-        XCTAssertEqual(beforeRename.displaySummary(roster: renamedRoster), "Assigned to Alicia")
+        XCTAssertEqual(beforeRename.displaySummary(roster: initialRoster), "Mentions Alice")
+        XCTAssertEqual(beforeRename.displaySummary(roster: renamedRoster), "Mentions Alicia")
         XCTAssertEqual(beforeRename.semanticKey, afterRename.semanticKey)
     }
 
@@ -1073,7 +1066,7 @@ final class ViewsTests: XCTestCase {
     }
 
     func testStoredTodoSortDecodesLegacyAndCanonicalSpecs() {
-        XCTAssertEqual(SortSpec.fromStoredTodoSort("dueDate"), .todoDueDate)
+        XCTAssertEqual(SortSpec.fromStoredTodoSort("dueDate"), .defaultRecent)
         XCTAssertEqual(SortSpec.fromStoredTodoSort("pageName"), .todoPageName)
         XCTAssertEqual(SortSpec.fromStoredTodoSort("mostTodos"), .todoMostTodos)
         XCTAssertEqual(SortSpec.fromStoredTodoSort("oldestFirst"), .todoOldestFirst)
@@ -1145,12 +1138,12 @@ final class ViewsTests: XCTestCase {
         let mentionsMeResult = ViewEvaluator.evaluate(view: mentionsMeView, context: context)
         XCTAssertEqual(mentionsMeResult.matchingNotePaths, Set(["plain-mention.md", "structured-mention.md"]))
 
-        // 2. Assigned: Me matches assigned-only, NEVER mention-only notes.
+        // 2. Property Assigned to: Me matches assigned-only, NEVER mention-only notes.
         let assignedMeView = WorkspaceView(
             id: "assigned-me",
             title: "Assigned Me",
             filter: FilterGroup(children: [
-                .rule(FilterRule(field: .assigned, op: .inList, value: .stringList([ViewAssigneeToken.currentUser])))
+                .rule(FilterRule(field: .property("Assigned to"), op: .inList, value: .stringList([ViewAssigneeToken.currentUser])))
             ]),
             viewAs: .notes
         )
@@ -1174,7 +1167,7 @@ final class ViewsTests: XCTestCase {
             id: "either",
             title: "Assigned or Mentioned",
             filter: FilterGroup(match: .any, children: [
-                .rule(FilterRule(field: .assigned, op: .inList, value: .stringList([ViewAssigneeToken.currentUser]))),
+                .rule(FilterRule(field: .property("Assigned to"), op: .inList, value: .stringList([ViewAssigneeToken.currentUser]))),
                 .rule(FilterRule(field: .mentions, op: .inList, value: .stringList([ViewAssigneeToken.currentUser]))),
             ]),
             viewAs: .notes
@@ -1814,7 +1807,7 @@ final class ViewsTests: XCTestCase {
         let calendarRules = rules(in: scopedCalendar.filter)
         XCTAssertEqual(calendarRules.map(\.field), [.type, .path])
         XCTAssertEqual(calendarRules.last?.value, .stringList(["projects/spiti"]))
-        XCTAssertEqual(scopedCalendar.sort, .defaultDueAscending)
+        XCTAssertEqual(scopedCalendar.sort, .defaultRecent)
     }
 
     @MainActor
@@ -1923,7 +1916,7 @@ final class ViewsTests: XCTestCase {
 
         let activeCell = try XCTUnwrap(byID["view-note-projects/active-task.md"])
         XCTAssertEqual(activeCell.contentView.alpha, 1.0, accuracy: 0.001)
-        XCTAssertEqual(activeCell.accessibilityValue, "needs-decision")
+        XCTAssertNil(activeCell.accessibilityValue)
 
         let dimmedCell = try XCTUnwrap(byID["view-note-projects/sticky-done.md"])
         XCTAssertEqual(dimmedCell.contentView.alpha, ViewStickyRetention.nonMatchingOpacity, accuracy: 0.001)

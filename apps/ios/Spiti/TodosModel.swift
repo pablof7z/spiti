@@ -35,7 +35,7 @@ struct WorkspaceTodoItem: Equatable, Identifiable, Hashable {
     let effectiveTags: Set<String>
     let mentionedMemberIDs: [UUID]
     let effectiveMentionedMemberIDs: Set<UUID>
-    let assignedMemberIDs: Set<UUID>
+    let memberEntityIDs: Set<UUID>
     let mentionedFallbackNames: [String]
     var isChecked = false
     var parentID: String?
@@ -51,10 +51,8 @@ struct WorkspaceTodoPageGroup: Equatable, Identifiable, Hashable {
     let directoryLabel: String?
     let topLevelFolder: String?
     let updatedAt: Date
-    let dueDate: Date?
     let pageTags: [String]
-    let assignedToMemberID: UUID?
-    let assignedToFallbackName: String?
+    let memberEntityIDs: Set<UUID>
     let frontmatterProperties: [String: String]
     let items: [WorkspaceTodoItem]
     var completedItems: [WorkspaceTodoItem] = []
@@ -63,29 +61,6 @@ struct WorkspaceTodoPageGroup: Equatable, Identifiable, Hashable {
     }
 
     var id: String { pagePath }
-
-    func dueLabel(relativeTo now: Date = Date(), calendar: Calendar = .current) -> (text: String, isOverdue: Bool, isToday: Bool)? {
-        guard let dueDate else { return nil }
-        let today = calendar.startOfDay(for: now)
-        let target = calendar.startOfDay(for: dueDate)
-        let days = calendar.dateComponents([.day], from: today, to: target).day ?? 0
-        if days < 0 {
-            let overdueDays = abs(days)
-            return (overdueDays == 1 ? "1 day overdue" : "\(overdueDays) days overdue", true, false)
-        } else if days == 0 {
-            return ("Due today", false, true)
-        } else if days == 1 {
-            return ("Due tomorrow", false, false)
-        } else {
-            return ("Due \(Self.dueDateFormatter.string(from: target))", false, false)
-        }
-    }
-
-    private static let dueDateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.setLocalizedDateFormatFromTemplate("EEE MMM d")
-        return formatter
-    }()
 }
 
 enum TodoSortStorage {
@@ -133,11 +108,12 @@ struct WorkspaceTodoSnapshot: Equatable {
                 canonicalPath: group.pagePath,
                 createdAt: entry?.createdAt,
                 updatedAt: group.updatedAt,
-                dueDate: group.dueDate,
                 lastPresence: sortContext.lastPresence(forPath: group.pagePath),
                 matchingCount: count,
-                properties: entry?.frontmatterProperties ?? [:],
-                pluginProperties: sortContext.pluginProperties(forPath: group.pagePath)
+                properties: entry?.frontmatterProperties ?? group.frontmatterProperties,
+                pluginProperties: sortContext.pluginProperties(forPath: group.pagePath),
+                propertyRegistry: sortContext.propertyRegistry,
+                roster: sortContext.roster
             )
         }
     }
@@ -190,7 +166,7 @@ enum WorkspaceTodoExtractor {
             }
 
             let effectiveMentionedMemberIDs = metadata.nonChecklistMentionedMemberIDs.union(mentionedIDs)
-            let assignedMemberIDs: Set<UUID> = metadata.assignedToMemberID.map { [$0] } ?? []
+            let memberEntityIDs = metadata.memberEntityIDs
 
             let id = "\(summary.path)#\(block.rawRange.location)"
             var parent = structure.parents[index]
@@ -211,7 +187,7 @@ enum WorkspaceTodoExtractor {
                 effectiveTags: effectiveTags,
                 mentionedMemberIDs: mentionedIDs,
                 effectiveMentionedMemberIDs: effectiveMentionedMemberIDs,
-                assignedMemberIDs: assignedMemberIDs,
+                memberEntityIDs: memberEntityIDs,
                 mentionedFallbackNames: mentionedNames,
                 isChecked: checked,
                 parentID: parent.flatMap { knownChecklists[$0] },
@@ -231,10 +207,8 @@ enum WorkspaceTodoExtractor {
             directoryLabel: summary.directoryLabel,
             topLevelFolder: metadata.topLevelFolder,
             updatedAt: summary.updatedAt,
-            dueDate: summary.dueDate,
             pageTags: metadata.nonChecklistTags,
-            assignedToMemberID: metadata.assignedToMemberID,
-            assignedToFallbackName: metadata.assignedToFallbackName,
+            memberEntityIDs: metadata.memberEntityIDs,
             frontmatterProperties: metadata.frontmatterProperties,
             items: items,
             completedItems: completedItems
@@ -512,8 +486,7 @@ struct WorkspacePageFilterMetadata {
     let nonChecklistTagSet: Set<String>
     let allPageTags: [String]
     let allPageTagSet: Set<String>
-    let assignedToMemberID: UUID?
-    let assignedToFallbackName: String?
+    let memberEntityIDs: Set<UUID>
     let nonChecklistMentionedMemberIDs: Set<UUID>
     let allMentionedMemberIDs: Set<UUID>
     let bodyMentionedFallbackNames: [String]
@@ -521,19 +494,13 @@ struct WorkspacePageFilterMetadata {
     let topLevelFolder: String?
     let frontmatterProperties: [String: String]
 
-    var assignedMemberIDs: Set<UUID> {
-        assignedToMemberID.map { [$0] } ?? []
-    }
-
     static func extract(
         summary: WorkspaceEntrySummary,
         document: NoteDocument,
-        roster: HouseholdRoster? = nil
+        roster: HouseholdRoster? = nil,
+        propertyRegistry: PropertyRegistry = .empty
     ) -> WorkspacePageFilterMetadata {
         let blocks = MarkdownBlocks.parse(document.body)
-        let assignedRef = document.assignedTo
-        let assignedID = assignedRef.flatMap(HouseholdMember.id(for:))
-        let assignedFallback = assignedRef.map(HouseholdMember.fallbackName(for:))
 
         var nonChecklistOrdered: [String] = []
         var nonChecklistSet = Set<String>()
@@ -541,8 +508,14 @@ struct WorkspacePageFilterMetadata {
         var allTagsSet = Set<String>()
 
         var fallbackNames: [UUID: String] = [:]
-        if let assignedID, let assignedFallback, !assignedFallback.isEmpty {
-            fallbackNames[assignedID] = assignedFallback
+        var memberEntityIDs = Set<UUID>()
+        for entry in document.typedProperties(registry: propertyRegistry) {
+            if case .entityMember(let memberID, let label) = entry.parsed {
+                memberEntityIDs.insert(memberID)
+                if let label, !label.isEmpty, fallbackNames[memberID] == nil {
+                    fallbackNames[memberID] = label
+                }
+            }
         }
 
         var nonChecklistMentionedIDs = Set<UUID>()
@@ -572,20 +545,11 @@ struct WorkspacePageFilterMetadata {
 
         var frontmatterProperties: [String: String] = [:]
         for prop in document.searchableScalarProperties {
-            let key = WorkspaceSearchIndex.canonicalPropertyKey(prop.key)
+            let key = PropertySchema.normalizeKey(prop.key)
             let val = prop.value.trimmingCharacters(in: .whitespacesAndNewlines)
             if !key.isEmpty && !val.isEmpty {
                 frontmatterProperties[key] = val
             }
-        }
-        if let dueStr = document.dueDateString {
-            frontmatterProperties["due"] = dueStr
-        }
-        if let dateStr = document.calendarDateString {
-            frontmatterProperties["date"] = dateStr
-        }
-        if let rangeStr = document.dateRangeString {
-            frontmatterProperties["date-range"] = rangeStr
         }
         if document.isPinned {
             frontmatterProperties["pinned"] = "true"
@@ -596,9 +560,6 @@ struct WorkspacePageFilterMetadata {
         if let icon = document.icon {
             frontmatterProperties["icon"] = icon
         }
-        if let assigned = document.assignedTo?.trimmingCharacters(in: .whitespacesAndNewlines), !assigned.isEmpty {
-            frontmatterProperties["assigned to"] = assigned
-        }
 
         return WorkspacePageFilterMetadata(
             blocks: blocks,
@@ -606,8 +567,7 @@ struct WorkspacePageFilterMetadata {
             nonChecklistTagSet: nonChecklistSet,
             allPageTags: allTagsOrdered,
             allPageTagSet: allTagsSet,
-            assignedToMemberID: assignedID,
-            assignedToFallbackName: assignedFallback,
+            memberEntityIDs: memberEntityIDs,
             nonChecklistMentionedMemberIDs: nonChecklistMentionedIDs,
             allMentionedMemberIDs: allMentionedIDs,
             bodyMentionedFallbackNames: bodyMentionedNames,

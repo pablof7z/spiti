@@ -1,9 +1,12 @@
 use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{Context, Result, bail, ensure};
+use notes_peer::property_schema::{
+    FfiPropertyType, format_property_yaml_scalar_str, normalize_property_key_str,
+    parse_property_yaml_scalar_str,
+};
 use serde::Serialize;
 use serde_json::Value;
-use unicode_normalization::UnicodeNormalization;
 use yaml_edit::{Document, Mapping};
 
 #[derive(Clone, Debug, Serialize)]
@@ -26,10 +29,7 @@ fn line_text(line: &str) -> &str {
 }
 
 pub(crate) fn normalized_key(key: &str) -> String {
-    key.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
-        .nfc()
-        .collect::<String>()
-        .to_lowercase()
+    normalize_property_key_str(key)
 }
 
 /// Validates and formats a clean, single-line YAML key compatible with iOS `NoteDocument`.
@@ -52,17 +52,8 @@ pub(crate) fn format_yaml_scalar(value: &Value) -> Result<String> {
     match value {
         Value::Bool(b) => Ok(if *b { "true" } else { "false" }.to_owned()),
         Value::Number(n) => Ok(n.to_string()),
-        Value::String(s) => {
-            ensure!(
-                !s.contains(['\n', '\r']),
-                "frontmatter values must be single-line scalars (no newlines)"
-            );
-            if needs_yaml_quotes(s) {
-                Ok(serde_json::to_string(s)?)
-            } else {
-                Ok(s.clone())
-            }
-        }
+        Value::String(s) => format_property_yaml_scalar_str(s, FfiPropertyType::String)
+            .context("frontmatter values must be single-line scalars (no newlines)"),
         Value::Null => bail!("null unsets a frontmatter property rather than writing null"),
         Value::Array(_) | Value::Object(_) => {
             bail!(
@@ -72,47 +63,16 @@ pub(crate) fn format_yaml_scalar(value: &Value) -> Result<String> {
     }
 }
 
-fn needs_yaml_quotes(s: &str) -> bool {
-    if s.is_empty() || s.starts_with(' ') || s.ends_with(' ') {
-        return true;
-    }
-    if matches!(
-        s.to_ascii_lowercase().as_str(),
-        "true" | "false" | "null" | "~" | "yes" | "no" | "on" | "off"
-    ) {
-        return true;
-    }
-    if s.parse::<i64>().is_ok() || s.parse::<f64>().is_ok() {
-        return true;
-    }
-    if s.chars().any(|c| c == '\t' || c.is_control()) {
-        return true;
-    }
-    if s.starts_with([
-        '-', '?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@',
-        '`',
-    ]) || s.contains(": ")
-        || s.contains(" #")
-    {
-        return true;
-    }
-    false
-}
-
 /// Decodes a raw YAML scalar representation into a typed JSON value.
 pub(crate) fn decode_yaml_scalar(raw: &str) -> Value {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Value::String(String::new());
     }
-    if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
-        if let Ok(s) = serde_json::from_str::<String>(trimmed) {
-            return Value::String(s);
+    if trimmed.starts_with('"') || trimmed.starts_with('\'') {
+        if let Some(decoded) = parse_property_yaml_scalar_str(trimmed) {
+            return Value::String(decoded);
         }
-    }
-    if trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2 {
-        let inner = &trimmed[1..trimmed.len() - 1];
-        return Value::String(inner.replace("''", "'"));
     }
     match trimmed {
         "true" | "True" | "TRUE" => Value::Bool(true),

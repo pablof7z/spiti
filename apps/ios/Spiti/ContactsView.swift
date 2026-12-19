@@ -189,7 +189,7 @@ private struct ContactListRow: View {
     }
 
     private var contactDetailLine: String? {
-        let parts = [contact.role, contact.phone, contact.email].compactMap { value -> String? in
+        let parts = [contact.contactPhoneValue, contact.contactEmailValue].compactMap { value -> String? in
             guard let value else { return nil }
             let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? nil : trimmed
@@ -264,44 +264,42 @@ struct ContactDetailView: View {
     }
 
     private var primaryPhone: String? {
-        for key in ["phone", "mobile", "tel", "telephone", "cell"] {
-            if let value = trimmedValue(forKey: key), ContactMessagingURL.call(phone: value) != nil {
-                return value
+        for prop in document.userProperties {
+            let trimmed = prop.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if WorkspaceEntrySummary.looksLikePhoneNumber(trimmed), ContactMessagingURL.call(phone: trimmed) != nil {
+                return trimmed
             }
         }
         return nil
     }
 
     private var primaryEmail: String? {
-        for key in ["email", "mail"] {
-            if let value = trimmedValue(forKey: key), ContactMessagingURL.email(value) != nil {
-                return value
+        for prop in document.userProperties {
+            let trimmed = prop.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if WorkspaceEntrySummary.looksLikeEmail(trimmed), ContactMessagingURL.email(trimmed) != nil {
+                return trimmed
             }
         }
         return nil
     }
 
     private var primaryAddress: String? {
-        for key in ["address", "location"] {
-            if let value = trimmedValue(forKey: key), ContactMessagingURL.maps(address: value) != nil {
-                return value
-            }
-        }
-        return nil
+        nil
     }
 
     private var primaryWebsite: String? {
-        for key in ["website", "url", "web", "link"] {
-            if let value = trimmedValue(forKey: key), ContactMessagingURL.web(value) != nil {
-                return value
+        for prop in document.userProperties {
+            let trimmed = prop.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://"),
+               ContactMessagingURL.web(trimmed) != nil {
+                return trimmed
             }
         }
         return nil
     }
 
     private var subtitleLine: String? {
-        let parts = [trimmedValue(forKey: "role"), trimmedValue(forKey: "company")].compactMap { $0 }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        nil
     }
 
     private var notesMarkdown: String {
@@ -324,57 +322,43 @@ struct ContactDetailView: View {
     }
 
     private var detailFields: [FieldItem] {
-        let custom = document.customProperties.filter { prop in
-            !(prop.id == "type" && prop.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "contact")
-        }
-        let priority = ["phone", "mobile", "tel", "telephone", "cell", "email", "mail", "address", "location", "role", "company", "website", "url", "web"]
-        var ordered: [NoteDocument.Property] = []
-        var seen: Set<String> = []
-        for key in priority {
-            if let prop = custom.first(where: { $0.id == key }) {
-                ordered.append(prop)
-                seen.insert(prop.id)
-            }
-        }
-        for prop in custom where !seen.contains(prop.id) {
-            ordered.append(prop)
+        let properties = document.typedProperties(registry: store.propertyRegistry).filter { prop in
+            !(prop.property.id == "type" && prop.property.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "contact")
         }
 
-        var items: [FieldItem] = ordered.compactMap { prop in
-            let trimmed = prop.value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return properties.compactMap { prop in
+            let trimmed = prop.property.value.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return nil }
-            let key = prop.id
+            let displayValue: String
             let action: FieldItem.Action
-            if ["phone", "mobile", "tel", "telephone", "cell"].contains(key), ContactMessagingURL.call(phone: trimmed) != nil {
-                action = .phone(trimmed)
-            } else if ["email", "mail"].contains(key), ContactMessagingURL.email(trimmed) != nil {
-                action = .email(trimmed)
-            } else if ["address", "location"].contains(key), ContactMessagingURL.maps(address: trimmed) != nil {
-                action = .address(trimmed)
-            } else if ["website", "url", "web", "link"].contains(key), ContactMessagingURL.web(trimmed) != nil {
-                action = .web(trimmed)
-            } else {
+            switch prop.type {
+            case .entityMember:
+                if let roster = store.roster, let member = roster.member(for: trimmed) {
+                    displayValue = member.choiceLabel(in: roster)
+                } else {
+                    displayValue = HouseholdMember.fallbackName(for: trimmed)
+                }
                 action = .none
+            default:
+                displayValue = trimmed
+                if WorkspaceEntrySummary.looksLikePhoneNumber(trimmed), ContactMessagingURL.call(phone: trimmed) != nil {
+                    action = .phone(trimmed)
+                } else if WorkspaceEntrySummary.looksLikeEmail(trimmed), ContactMessagingURL.email(trimmed) != nil {
+                    action = .email(trimmed)
+                } else if (trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://")),
+                          ContactMessagingURL.web(trimmed) != nil {
+                    action = .web(trimmed)
+                } else {
+                    action = .none
+                }
             }
             return FieldItem(
-                id: "custom-\(prop.id)",
-                label: prop.key.prefix(1).uppercased() + prop.key.dropFirst(),
-                value: trimmed,
+                id: "prop-\(prop.property.id)",
+                label: prop.property.key.prefix(1).uppercased() + prop.property.key.dropFirst(),
+                value: displayValue,
                 action: action
             )
         }
-
-        if let due = document.dueDateString {
-            items.append(FieldItem(id: "builtin-due", label: "Due", value: due, action: .none))
-        }
-        if let date = document.calendarDateString {
-            items.append(FieldItem(id: "builtin-date", label: "Date", value: date, action: .none))
-        }
-        if let assigned = document.assignedTo {
-            let label = store.roster?.member(for: assigned)?.choiceLabel(in: store.roster!) ?? HouseholdMember.fallbackName(for: assigned)
-            items.append(FieldItem(id: "builtin-assigned", label: "Assigned to", value: label, action: .none))
-        }
-        return items
     }
 
     private func trimmedValue(forKey key: String) -> String? {

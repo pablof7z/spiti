@@ -1044,7 +1044,7 @@ final class SegmentedEditorSession {
         ), store.exists(childPath) else { return }
         let source = store.text(for: childPath)
         let document = NoteDocument(source)
-        guard let updated = try? document.settingPerson(.assignedTo, reference: reference),
+        guard let updated = try? document.settingProperty(key: "assigned_to", value: reference, propertyType: .entityMember),
               updated != source else { return }
         store.edit(childPath, text: updated)
     }
@@ -1069,12 +1069,22 @@ final class SegmentedEditorSession {
 
     func dueDate(for item: SegmentedChecklistItem) -> Date? {
         guard let store, let childPath = resolvedChildPath(for: item), store.exists(childPath) else { return nil }
-        return NoteDocument(store.text(for: childPath)).dueDate
+        let doc = NoteDocument(store.text(for: childPath))
+        for prop in doc.typedProperties(registry: store.propertyRegistry) {
+            if case .date(_, let d) = prop.parsed { return d }
+            if case .datetime(_, let d, _) = prop.parsed { return d }
+        }
+        return nil
     }
 
     func assignedMemberReference(for item: SegmentedChecklistItem) -> String? {
         guard let store, let childPath = resolvedChildPath(for: item), store.exists(childPath) else { return nil }
-        return NoteDocument(store.text(for: childPath)).assignedTo
+        let doc = NoteDocument(store.text(for: childPath))
+        for prop in doc.typedProperties(registry: store.propertyRegistry) where prop.type == .entityMember {
+            let trimmed = prop.property.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return nil
     }
 
     func notePreview(for item: SegmentedChecklistItem) -> String? {
@@ -1100,7 +1110,7 @@ final class SegmentedEditorSession {
         if let note = initialNote?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
             source += "\n\(note)\n"
         }
-        if let dueISODate, let withDue = try? NoteDocument(source).settingDueDate(dueISODate) {
+        if let dueISODate, let withDue = try? NoteDocument(source).settingProperty(key: "due", value: dueISODate, propertyType: .date) {
             source = withDue
         }
 
@@ -1143,10 +1153,10 @@ final class SegmentedEditorSession {
         if let initialNote {
             source += "\n\(initialNote)\n"
         }
-        if let dueISODate, let updated = try? NoteDocument(source).settingDueDate(dueISODate) {
+        if let dueISODate, let updated = try? NoteDocument(source).settingProperty(key: "due", value: dueISODate, propertyType: .date) {
             source = updated
         }
-        if let assignedToReference, let updated = try? NoteDocument(source).settingPerson(.assignedTo, reference: assignedToReference) {
+        if let assignedToReference, let updated = try? NoteDocument(source).settingProperty(key: "assigned_to", value: assignedToReference, propertyType: .entityMember) {
             source = updated
         }
         store.promotePendingSubNote(parentPath: path, block: block, targetPath: childPath, initialText: source)
@@ -1180,7 +1190,7 @@ final class SegmentedEditorSession {
 
         let currentSource = store.text(for: childPath)
         let childDoc = NoteDocument(currentSource)
-        if let updated = try? childDoc.settingPerson(.assignedTo, reference: ref),
+        if let updated = try? childDoc.settingProperty(key: "assigned_to", value: ref, propertyType: .entityMember),
            updated != currentSource {
             store.edit(childPath, text: updated)
         }
@@ -2262,7 +2272,7 @@ final class SegmentedEditorSession {
 
         let currentSource = store.text(for: childPath)
         let childDoc = NoteDocument(currentSource)
-        if let updated = try? childDoc.settingDueDate(iso) {
+        if let updated = try? childDoc.settingProperty(key: "due", value: iso, propertyType: .date) {
             store.edit(childPath, text: updated)
         }
     }

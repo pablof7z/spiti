@@ -49,9 +49,8 @@ final class SearchIndexTests: XCTestCase {
             filter: FilterGroup(match: .all, children: [
                 .rule(FilterRule(field: .type, op: .equals, value: .string("bug"))),
                 .rule(FilterRule(field: .property("priority"), op: .equals, value: .string("1"))),
-                .rule(FilterRule(field: .property("created_by"), op: .contains, value: .string("Alice"))),
-                .rule(FilterRule(field: .property("assigned_to"), op: .contains, value: .string("Bob"))),
-                .rule(FilterRule(field: .property("created at"), op: .startsWith, value: .string("2026-12-10"))),
+                .rule(FilterRule(field: .property("Assigned to"), op: .inList, value: .stringList([bobID.uuidString]))),
+                .rule(FilterRule(field: .property("status"), op: .equals, value: .string("open"))),
             ])
         )
         let res = ViewEvaluator.evaluate(view: typeView, context: ctx)
@@ -111,12 +110,12 @@ final class SearchIndexTests: XCTestCase {
             calendar: utcCal
         )
 
-        // 1. Notes view assigned == alice must include parent.md via child-linked todo
+        // 1. Notes view property:Assigned to == alice must include parent.md via child-linked todo
         let assignedView = WorkspaceView(
             id: "a",
             title: "Alice",
             filter: FilterGroup(match: .all, children: [
-                .rule(FilterRule(field: .assigned, op: .inList, value: .stringList([aliceID.uuidString])))
+                .rule(FilterRule(field: .property("Assigned to"), op: .inList, value: .stringList([aliceID.uuidString])))
             ])
         )
         XCTAssertEqual(Set(ViewEvaluator.evaluate(view: assignedView, context: ctx).entries.map(\.path)), ["child.md", "parent.md"])
@@ -156,12 +155,12 @@ final class SearchIndexTests: XCTestCase {
         )
         XCTAssertFalse(ViewEvaluator.evaluate(view: calView, context: ctx).calendarItems.isEmpty)
 
-        // 5. Notes view date == 2026-12-20 matches cal.md via date-range fallback
+        // 5. Notes view property:date-range == 2026-12-20 matches cal.md
         let dateView = WorkspaceView(
             id: "dt",
             title: "Dec 20",
             filter: FilterGroup(match: .all, children: [
-                .rule(FilterRule(field: .date, op: .equals, value: .string("2026-12-20")))
+                .rule(FilterRule(field: .property("date-range"), op: .equals, value: .string("2026-12-20")))
             ])
         )
         XCTAssertEqual(ViewEvaluator.evaluate(view: dateView, context: ctx).entries.map(\.path), ["cal.md"])
@@ -202,6 +201,7 @@ final class SearchIndexTests: XCTestCase {
         )
 
         var textReadCount = 0
+        let statusRegistry = PropertyRegistry(wireMap: ["status": "string"])
         let ctx = ViewEvaluator.Context(
             index: index,
             textForPath: { path in
@@ -209,6 +209,7 @@ final class SearchIndexTests: XCTestCase {
                 return bodies[path] ?? ""
             },
             currentMemberID: nil,
+            propertyRegistry: statusRegistry,
             now: now
         )
 
@@ -218,7 +219,7 @@ final class SearchIndexTests: XCTestCase {
             filter: FilterGroup(match: .all, children: [
                 .rule(FilterRule(field: .path, op: .startsWith, value: .string("/projects"))),
                 .rule(FilterRule(field: .tags, op: .inList, value: .stringList(["tag1"]))),
-                .rule(FilterRule(field: .status, op: .notEquals, value: .string("done"))),
+                .rule(FilterRule(field: .property("status"), op: .notEquals, value: .string("done"))),
                 .rule(FilterRule(field: .type, op: .equals, value: .string("bug"))),
             ])
         )

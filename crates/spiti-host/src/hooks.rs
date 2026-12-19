@@ -569,31 +569,80 @@ pub struct SearchMember {
     pub hidden: bool,
 }
 
-/// Roster context passed to `spiti-search-engine`.
+/// Roster and property schema context passed to `spiti-search-engine`.
 #[derive(Clone, Debug, Default)]
 pub struct SearchRoster {
     pub current_member_id: Option<String>,
     pub members: Vec<SearchMember>,
+    pub property_types: std::collections::HashMap<String, String>,
 }
 
 impl SearchRoster {
     pub fn from_peer(peer: &LocalNotes) -> Option<Self> {
-        let roster = peer.roster().ok().flatten()?;
+        let property_types = peer.property_registry().unwrap_or_default();
+        let roster = peer.roster().ok().flatten();
+        if roster.is_none() && property_types.is_empty() {
+            return None;
+        }
         Some(Self {
-            current_member_id: roster.current_member_id,
+            current_member_id: roster.as_ref().and_then(|r| r.current_member_id.clone()),
             members: roster
-                .members
-                .into_iter()
-                .map(|member| SearchMember {
-                    id: member.id,
-                    name: member.name,
-                    detail: member.detail,
-                    active: member.active,
-                    hidden: member.hidden,
+                .map(|r| {
+                    r.members
+                        .into_iter()
+                        .map(|member| SearchMember {
+                            id: member.id,
+                            name: member.name,
+                            detail: member.detail,
+                            active: member.active,
+                            hidden: member.hidden,
+                        })
+                        .collect()
                 })
-                .collect(),
+                .unwrap_or_default(),
+            property_types,
         })
     }
+}
+
+/// Shared JSON request builder for `spiti-search-engine`, used by both `ControlRequest::SearchSnapshot`
+/// and hook query evaluation so CLI search and hooks always send identical schema fields.
+pub(crate) fn build_search_engine_snapshot_json(
+    group_id: &str,
+    member_id: Option<&str>,
+    members: Vec<Value>,
+    presence: Option<Vec<Value>>,
+    property_types: &std::collections::HashMap<String, String>,
+    notes: Vec<Value>,
+    view: Option<Value>,
+    view_path: Option<String>,
+    time_zone: Option<&str>,
+) -> Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("group_id".into(), Value::String(group_id.to_owned()));
+    obj.insert(
+        "memberId".into(),
+        serde_json::to_value(member_id).unwrap_or(Value::Null),
+    );
+    obj.insert("members".into(), Value::Array(members));
+    if let Some(presence) = presence {
+        obj.insert("presence".into(), Value::Array(presence));
+    }
+    obj.insert(
+        "propertyTypes".into(),
+        serde_json::to_value(property_types).unwrap_or_else(|_| Value::Object(Default::default())),
+    );
+    obj.insert("notes".into(), Value::Array(notes));
+    if let Some(view) = view {
+        obj.insert("view".into(), view);
+    }
+    if let Some(view_path) = view_path {
+        obj.insert("viewPath".into(), Value::String(view_path));
+    }
+    if let Some(time_zone) = time_zone {
+        obj.insert("timeZone".into(), Value::String(time_zone.to_owned()));
+    }
+    Value::Object(obj)
 }
 
 /// A note entry passed to `spiti-search-engine` (e.g., an extra View note).
@@ -846,16 +895,23 @@ fn build_search_engine_payload(
             .unwrap_or_else(|| normalize_view_path(raw))
     });
 
-    serde_json::json!({
-        "group_id": ctx.group_id.to_string(),
-        "memberId": member_id,
-        "members": members,
-        "notes": notes,
-        "view": view,
-        "viewPath": normalized_view_path,
-        "extraText": Value::Null,
-        "timeZone": hook.time_zone,
-    })
+    let empty_property_types = std::collections::HashMap::new();
+    let property_types = roster
+        .map(|r| &r.property_types)
+        .unwrap_or(&empty_property_types);
+    let mut payload = build_search_engine_snapshot_json(
+        &ctx.group_id.to_string(),
+        member_id.as_deref(),
+        members,
+        None,
+        property_types,
+        notes,
+        Some(view),
+        normalized_view_path,
+        hook.time_zone.as_deref(),
+    );
+    payload["extraText"] = Value::Null;
+    payload
 }
 
 /// Evaluates a hook's `where` / `view_path` query against `ctx` by invoking

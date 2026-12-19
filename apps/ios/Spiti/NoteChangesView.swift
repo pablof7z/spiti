@@ -557,22 +557,15 @@ struct NoteChangeDetailView: View {
 
     private static func displayProperties(for doc: NoteDocument) -> [NoteDocument.Property] {
         var items: [NoteDocument.Property] = []
-        if let due = doc.dueDateString, !due.isEmpty {
-            items.append(NoteDocument.Property(key: "Due", value: due))
-        }
-        if let date = doc.calendarDateString, !date.isEmpty {
-            items.append(NoteDocument.Property(key: "Date", value: date))
-        }
-        if let range = doc.dateRangeString, !range.isEmpty {
-            items.append(NoteDocument.Property(key: "Date range", value: range))
-        }
-        if let assigned = doc.assignedTo, !assigned.isEmpty {
-            items.append(NoteDocument.Property(key: "Assigned to", value: HouseholdMember.fallbackName(for: assigned)))
-        }
         if doc.isPinned {
             items.append(NoteDocument.Property(key: "Pinned", value: "Yes"))
         }
-        items.append(contentsOf: doc.customProperties)
+        for prop in doc.userProperties {
+            let inferred = PropertySchema.inferType(fromRawValue: prop.value)
+            let parsed = PropertySchema.parseValue(prop.value, as: inferred)
+            let formatted = NotePropertiesView.formattedSummaryValue(parsed, raw: prop.value, roster: nil)
+            items.append(NoteDocument.Property(key: prop.key, value: formatted))
+        }
         return items
     }
 

@@ -626,7 +626,7 @@ final class PluginHostTests: XCTestCase {
         XCTAssertFalse(NoteDocument.isPluginComputedPropertyKey("status"))
 
         XCTAssertTrue(NoteDocument.isNonWritableReservedPropertyKey("mosaico:unanswered-questions"))
-        XCTAssertTrue(NoteDocument.BuiltInField.isReserved("mosaico:unanswered-questions"))
+        XCTAssertTrue(PropertySchema.isSystemKey("mosaico:unanswered-questions"))
 
         let filter = FilterGroup(
             id: "root",

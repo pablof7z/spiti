@@ -67,15 +67,18 @@ struct HouseholdMember: Codable, Equatable, Identifiable {
     }
 
     static func id(for reference: String) -> UUID? {
-        guard reference.hasPrefix("[@"), reference.hasSuffix(")"),
-              let separator = reference.range(of: "](household-member:", options: .backwards) else { return nil }
-        return UUID(uuidString: String(reference[separator.upperBound..<reference.index(before: reference.endIndex)]))
+        if case .entityMember(let memberID, _) = PropertySchema.parseValue(reference, as: .entityMember) {
+            return memberID
+        }
+        return nil
     }
 
     static func fallbackName(for reference: String) -> String {
-        guard id(for: reference) != nil,
-              let separator = reference.range(of: "](household-member:", options: .backwards) else { return reference }
-        return String(reference[reference.index(reference.startIndex, offsetBy: 2)..<separator.lowerBound])
+        if case .entityMember(_, let label) = PropertySchema.parseValue(reference, as: .entityMember),
+           let label, !label.isEmpty {
+            return label
+        }
+        return reference
     }
 }
 

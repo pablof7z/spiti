@@ -220,37 +220,6 @@ struct NoteDocument {
         var id: String { NoteDocument.normalizedKey(key) }
     }
 
-    enum PersonField: String {
-        case assignedTo = "Assigned to"
-
-        fileprivate static func contains(key: String) -> Bool {
-            let normalized = NoteDocument.normalizedKey(key)
-            return normalized == NoteDocument.normalizedKey(assignedTo.rawValue)
-        }
-    }
-
-    enum BuiltInField {
-        static func isDueKey(_ key: String) -> Bool {
-            NoteDocument.normalizedKey(key) == "due"
-        }
-
-        static func isDateKey(_ key: String) -> Bool {
-            NoteDocument.normalizedKey(key) == "date"
-        }
-
-        static func isDateRangeKey(_ key: String) -> Bool {
-            NoteDocument.normalizedKey(key) == "date-range"
-        }
-
-        static func isReserved(_ key: String) -> Bool {
-            PersonField.contains(key: key)
-                || isDueKey(key)
-                || isDateKey(key)
-                || isDateRangeKey(key)
-                || NoteDocument.isNonWritableReservedPropertyKey(key)
-        }
-    }
-
     enum EditError: LocalizedError {
         case unavailable
         case invalidKey
@@ -419,22 +388,18 @@ struct NoteDocument {
     }
 
     var hasDisplayableProperties: Bool {
-        dueDate != nil || !canEditDueDate
-            || calendarDate != nil || !canEditCalendarDate
-            || dateRange != nil || !canEditDateRange
-            || assignedTo != nil || !canEditPerson(.assignedTo)
-            || !customProperties.isEmpty
+        !userProperties.isEmpty || isArchived
     }
 
-    var customProperties: [Property] {
+    /// All editable user frontmatter properties in document order (everything except mechanical/system keys).
+    var userProperties: [Property] {
         rows.compactMap { row in
-            guard let key = row.key, let value = row.value, !BuiltInField.isReserved(key) else { return nil }
+            guard let key = row.key, let value = row.value, !PropertySchema.isSystemKey(key) else { return nil }
             return Property(key: key, value: value)
         }
     }
 
-    /// All scalar frontmatter properties normalized for structured search/filtering
-    /// (including single-quoted strings, numbers, booleans, `Assigned to`, and `type`).
+    /// All scalar frontmatter properties normalized for structured search/filtering.
     var searchableScalarProperties: [(key: String, value: String)] {
         rows.compactMap { row in
             guard let key = row.key else { return nil }
@@ -446,45 +411,31 @@ struct NoteDocument {
                 let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
                 return trimmed.isEmpty ? nil : (key, trimmed)
             }
-            guard let raw = Self.extractRawValue(from: row.line.text) else { return nil }
-            guard let first = raw.first, first != "[", first != "{" else { return nil }
-            let unquoted: String
-            if raw.count >= 2 && ((raw.first == "\"" && raw.last == "\"") || (raw.first == "'" && raw.last == "'")) {
-                unquoted = String(raw.dropFirst().dropLast())
-            } else {
-                unquoted = raw
-            }
-            let trimmed = unquoted.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let raw = Self.extractRawValue(from: row.line.text),
+                  let decoded = PropertySchema.parseYAMLScalar(raw) else { return nil }
+            let trimmed = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? nil : (key, trimmed)
         }
     }
 
-    var builtInSummaryPropertyKeys: [String] {
-        [
-            personRow(.assignedTo)?.key,
-            dateRow?.key,
-            dueRow?.key,
-            dateRangeRow?.key,
-        ].compactMap { $0 }
-    }
-
     var hasUnsupportedProperties: Bool {
         rows.contains { row in
-            guard row.key != nil && row.value == nil else { return false }
-            switch row.id {
-            case "due", "pinned", "archived", "views":
-                return false
-            case "date":
-                return calendarDateString == nil
-            case "date-range":
-                return dateRange == nil
-            default:
-                return true
-            }
+            guard let key = row.key, row.value == nil else { return false }
+            return !PropertySchema.isSystemKey(key)
         }
     }
 
-    var assignedTo: String? { personValue(.assignedTo) }
+    /// Returns all user properties parsed according to `registry` (falling back to syntax-only inference).
+    func typedProperties(
+        registry: PropertyRegistry,
+        calendar: Calendar = .current
+    ) -> [(property: Property, type: PropertyType, parsed: ParsedPropertyValue)] {
+        userProperties.map { prop in
+            let ty = registry.resolvedType(forKey: prop.key, sampleRawValue: prop.value)
+            let parsed = PropertySchema.parseValue(prop.value, as: ty, calendar: calendar)
+            return (prop, ty, parsed)
+        }
+    }
 
     var icon: String? {
         guard let value = propertyValue(forKey: "icon"), Self.isEmoji(value) else { return nil }
@@ -594,79 +545,14 @@ struct NoteDocument {
         return nil
     }
 
-    /// Frontmatter `due: YYYY-MM-DD` (supports both unquoted `2026-12-10` and quoted `"2026-12-10"`).
-    var dueDateString: String? {
-        guard let row = dueRow else { return nil }
-        if let value = row.value, Self.isValidISODate(value) { return value }
-        if let raw = Self.extractRawValue(from: row.line.text), Self.isValidISODate(raw) { return raw }
-        return nil
-    }
-
-    var dueDate: Date? {
-        dueDateString.flatMap { Self.parseISODate($0) }
-    }
-
-    var canEditDueDate: Bool {
-        guard let row = dueRow else { return canEditProperties }
-        return dueDateString != nil || row.value != nil
-    }
-
-    /// Frontmatter `date: YYYY-MM-DD` (whole-day calendar date; supports unquoted, quoted, or ISO timestamp prefix).
-    var calendarDateString: String? {
-        guard let row = dateRow else { return nil }
-        if let value = row.value, let normalized = Self.extractCalendarISODate(from: value) { return normalized }
-        if let raw = Self.extractRawValue(from: row.line.text), let normalized = Self.extractCalendarISODate(from: raw) { return normalized }
-        return nil
-    }
-
-    var calendarDate: Date? {
-        calendarDateString.flatMap { Self.parseISODate($0) }
-    }
-
-    var canEditCalendarDate: Bool {
-        guard let row = dateRow else { return canEditProperties }
-        return calendarDateString != nil || row.value != nil
-    }
-
-    func settingCalendarDate(_ isoDate: String?) throws -> String {
-        if let isoDate {
-            guard Self.isValidISODate(isoDate) else { throw EditError.unsupportedProperty }
-        }
-        return try changingRawScalarProperty(key: dateRow?.key ?? "date", rawValue: isoDate, replacingKey: dateRow?.key)
-    }
-
-    /// Frontmatter `date-range:` (inclusive date-only span or timed start/end range).
-    var dateRange: WorkspaceDateRange? {
-        guard let row = dateRangeRow else { return nil }
-        if let value = row.value, let parsed = WorkspaceDateRange.parse(value) { return parsed }
-        if let raw = Self.extractRawValue(from: row.line.text), let parsed = WorkspaceDateRange.parse(raw) { return parsed }
-        return nil
-    }
-
-    var dateRangeString: String? {
-        dateRange?.rawValue
-    }
-
-    var canEditDateRange: Bool {
-        guard let row = dateRangeRow else { return canEditProperties }
-        return dateRange != nil || row.value != nil
-    }
-
-    func settingDateRange(_ range: WorkspaceDateRange?, calendar: Calendar = .current) throws -> String {
-        let formatted = range?.formattedYAML(calendar: calendar)
-        return try changingRawScalarProperty(key: dateRangeRow?.key ?? "date-range", rawValue: formatted, replacingKey: dateRangeRow?.key)
-    }
-
     func propertyValue(forKey key: String) -> String? {
         let target = Self.normalizedKey(key)
         return rows.first(where: { $0.id == target })?.value
     }
 
-    func settingDueDate(_ isoDate: String?) throws -> String {
-        if let isoDate {
-            guard Self.isValidISODate(isoDate) else { throw EditError.unsupportedProperty }
-        }
-        return try changingRawScalarProperty(key: dueRow?.key ?? "due", rawValue: isoDate, replacingKey: dueRow?.key)
+    func propertyKey(matching key: String) -> String? {
+        let target = Self.normalizedKey(key)
+        return rows.first(where: { $0.id == target })?.key
     }
 
     static func formatISODate(_ date: Date, calendar: Calendar = .current) -> String {
@@ -734,40 +620,31 @@ struct NoteDocument {
         return check.year == y && check.month == m && check.day == d
     }
 
-    func canEditPerson(_ field: PersonField) -> Bool {
-        guard let row = personRow(field) else { return canEditProperties }
-        return row.value != nil
-    }
-
     func replacingBody(with body: String) -> String {
         guard case .editable(let frontmatter) = header else { return body }
         return frontmatter.document(with: body)
     }
 
-    func settingProperty(key: String, value: String, renaming oldKey: String? = nil) throws -> String {
+    func settingProperty(
+        key: String,
+        value: String?,
+        propertyType: PropertyType? = nil,
+        renaming oldKey: String? = nil
+    ) throws -> String {
         guard Self.isValidKey(key) else { throw EditError.invalidKey }
-        if BuiltInField.isDueKey(key), oldKey == nil, Self.isValidISODate(value) {
-            return try settingDueDate(value)
-        }
-        if BuiltInField.isDateKey(key), oldKey == nil, let iso = Self.extractCalendarISODate(from: value) {
-            return try settingCalendarDate(iso)
-        }
-        if BuiltInField.isDateRangeKey(key), oldKey == nil, let range = WorkspaceDateRange.parse(value) {
-            return try settingDateRange(range)
-        }
-        guard !BuiltInField.isReserved(key), oldKey.map(BuiltInField.isReserved) != true else {
+        guard !PropertySchema.isSystemKey(key), oldKey.map(PropertySchema.isSystemKey) != true else {
             throw EditError.reservedKey
         }
-        return try changingProperty(key: key, value: value, replacingKey: oldKey)
+        guard let value else {
+            return try changingProperty(key: key, value: nil, propertyType: propertyType, replacingKey: oldKey ?? key)
+        }
+        let effectiveType = propertyType ?? PropertySchema.inferType(fromRawValue: value)
+        return try changingProperty(key: key, value: value, propertyType: effectiveType, replacingKey: oldKey)
     }
 
     func removingProperty(key: String) throws -> String {
-        guard !BuiltInField.isReserved(key) else { throw EditError.reservedKey }
-        return try changingProperty(key: key, value: nil, replacingKey: key)
-    }
-
-    func settingPerson(_ field: PersonField, reference: String?) throws -> String {
-        try changingProperty(key: field.rawValue, value: reference, replacingKey: personRow(field)?.key)
+        guard !PropertySchema.isSystemKey(key) else { throw EditError.reservedKey }
+        return try changingProperty(key: key, value: nil, propertyType: nil, replacingKey: key)
     }
 
     /// Detects a completed `Key: value` line typed in the top property zone immediately below `# Title`
@@ -777,7 +654,8 @@ struct NoteDocument {
         in newBody: String,
         previousBody: String,
         isContact: Bool,
-        roster: HouseholdRoster? = nil
+        roster: HouseholdRoster? = nil,
+        registry: PropertyRegistry = .empty
     ) -> (source: String, key: String)? {
         guard canEditProperties else { return nil }
         // Only trigger when the user completes a line (newline added) so mid-word typing never jumps.
@@ -821,35 +699,26 @@ struct NoteDocument {
             let updatedDoc = NoteDocument(replacingBody(with: strippedBody))
             let normalized = Self.normalizedKey(parsed.key)
 
-            if BuiltInField.isDueKey(parsed.key) {
-                guard let iso = Self.parseFlexibleISODate(from: parsed.value),
-                      let result = try? updatedDoc.settingDueDate(iso) else { return nil }
-                return (result, "due")
+            guard !PropertySchema.isSystemKey(parsed.key) else { return nil }
+            let existingKey = updatedDoc.userProperties.first(where: { $0.id == normalized })?.key
+            let targetKey = existingKey ?? parsed.key
+            let resolvedType = registry.resolvedType(forKey: targetKey, sampleRawValue: parsed.value)
+            let formattedValue: String
+            switch resolvedType {
+            case .date:
+                formattedValue = Self.parseFlexibleISODate(from: parsed.value) ?? parsed.value
+            case .entityMember:
+                formattedValue = Self.resolvePersonReference(parsed.value, roster: roster) ?? parsed.value
+            default:
+                formattedValue = parsed.value
             }
-            if BuiltInField.isDateKey(parsed.key) {
-                guard let iso = Self.parseFlexibleISODate(from: parsed.value),
-                      let result = try? updatedDoc.settingCalendarDate(iso) else { return nil }
-                return (result, "date")
-            }
-            if BuiltInField.isDateRangeKey(parsed.key) {
-                guard let range = WorkspaceDateRange.parse(parsed.value),
-                      let result = try? updatedDoc.settingDateRange(range) else { return nil }
-                return (result, "date-range")
-            }
-            if PersonField.contains(key: parsed.key) {
-                let field: PersonField = .assignedTo
-                guard let reference = Self.resolvePersonReference(parsed.value, roster: roster),
-                      let result = try? updatedDoc.settingPerson(field, reference: reference) else { return nil }
-                return (result, field.rawValue)
-            }
-            guard !BuiltInField.isReserved(parsed.key) else { return nil }
-            let existingKey = updatedDoc.customProperties.first(where: { $0.id == normalized })?.key
             guard let result = try? updatedDoc.settingProperty(
-                key: existingKey ?? parsed.key,
-                value: parsed.value,
+                key: targetKey,
+                value: formattedValue,
+                propertyType: resolvedType,
                 renaming: existingKey
             ) else { return nil }
-            return (result, existingKey ?? parsed.key)
+            return (result, targetKey)
         }
 
         return nil
@@ -928,16 +797,7 @@ struct NoteDocument {
         guard wordCount <= 3 else { return nil }
         let normalized = normalizedKey(rawKey)
         guard !proseInlinePrefixes.contains(normalized) else { return nil }
-        let canonicalKey: String
-        switch normalized {
-        case "phone", "email", "role", "address", "company", "website", "url", "due", "date", "date-range":
-            canonicalKey = normalized
-        case "assigned to":
-            canonicalKey = PersonField.assignedTo.rawValue
-        default:
-            canonicalKey = rawKey
-        }
-        return (canonicalKey, rawValue)
+        return (rawKey, rawValue)
     }
 
     private static func resolvePersonReference(_ raw: String, roster: HouseholdRoster?) -> String? {
@@ -965,26 +825,6 @@ struct NoteDocument {
         return []
     }
 
-    private func personValue(_ field: PersonField) -> String? {
-        personRow(field)?.value
-    }
-
-    private func personRow(_ field: PersonField) -> Row? {
-        rows.first { $0.id == Self.normalizedKey(field.rawValue) }
-    }
-
-    private var dueRow: Row? {
-        rows.first { $0.id == "due" }
-    }
-
-    private var dateRow: Row? {
-        rows.first { $0.id == "date" }
-    }
-
-    private var dateRangeRow: Row? {
-        rows.first { $0.id == "date-range" }
-    }
-
     private static func extractRawValue(from lineText: String) -> String? {
         guard let colon = lineText.firstIndex(of: ":") else { return nil }
         let tail = lineText[lineText.index(after: colon)...].trimmingCharacters(in: horizontalWhitespace)
@@ -1005,23 +845,12 @@ struct NoteDocument {
 
         let previousID = replacingKey.map(Self.normalizedKey)
         let index = previousID.flatMap { previous in frontmatter.rows.firstIndex { $0.id == previous } }
-        if let index, let existing = frontmatter.rows[index].key {
-            if BuiltInField.isDueKey(existing), dueDateString == nil, frontmatter.rows[index].value == nil {
-                throw EditError.unsupportedProperty
-            }
-            if BuiltInField.isDateKey(existing), calendarDateString == nil, frontmatter.rows[index].value == nil {
-                throw EditError.unsupportedProperty
-            }
-            if BuiltInField.isDateRangeKey(existing), dateRange == nil, frontmatter.rows[index].value == nil {
-                throw EditError.unsupportedProperty
-            }
-        }
 
         if let rawValue {
             let old = index.map { frontmatter.rows[$0] }
             let text = "\(key): \(rawValue)"
             let row = Row(line: Line(text: text, ending: old?.line.ending ?? frontmatter.opening.ending),
-                          key: key, value: nil)
+                          key: key, value: Self.parseValue(rawValue))
             if let index { frontmatter.rows[index] = row }
             else { frontmatter.rows.append(row) }
         } else {
@@ -1033,7 +862,12 @@ struct NoteDocument {
         return frontmatter.document(with: body)
     }
 
-    private func changingProperty(key: String, value: String?, replacingKey: String?) throws -> String {
+    private func changingProperty(
+        key: String,
+        value: String?,
+        propertyType: PropertyType? = nil,
+        replacingKey: String?
+    ) throws -> String {
         var frontmatter: Frontmatter
         switch header {
         case .opaque: throw EditError.unavailable
@@ -1054,8 +888,18 @@ struct NoteDocument {
 
         if let value {
             let old = index.map { frontmatter.rows[$0] }
-            if old?.key == key && old?.value == value { return frontmatter.document(with: body) }
-            let text = try Self.quoted(key) + ": " + Self.quoted(value)
+            let effectiveType = propertyType ?? PropertySchema.inferType(fromRawValue: value)
+            let formattedValue: String
+            if let scalar = PropertySchema.formatYAMLScalar(value, as: effectiveType) {
+                formattedValue = scalar
+            } else {
+                formattedValue = try Self.quoted(value)
+            }
+            let formattedKey = Self.needsQuotedKey(key) ? try Self.quoted(key) : key
+            let text = "\(formattedKey): \(formattedValue)"
+            if old?.key == key && old?.value == value && old?.line.text == text {
+                return frontmatter.document(with: body)
+            }
             let row = Row(line: Line(text: text, ending: old?.line.ending ?? frontmatter.opening.ending),
                           key: key, value: value)
             if let index { frontmatter.rows[index] = row }
@@ -1070,6 +914,17 @@ struct NoteDocument {
         return frontmatter.document(with: body)
     }
 
+    private static func needsQuotedKey(_ key: String) -> Bool {
+        let trimmed = key.trimmingCharacters(in: horizontalWhitespace)
+        if trimmed != key || trimmed.isEmpty { return true }
+        let range = NSRange(key.startIndex..<key.endIndex, in: key)
+        return unquotedKeyPattern.firstMatch(in: key, range: range) == nil
+    }
+
+    private static let unquotedKeyPattern = try! NSRegularExpression(
+        pattern: #"\A[\p{L}\p{M}\p{N}_][\p{L}\p{M}\p{N}_ .-]*\z"#
+    )
+
     private static let horizontalWhitespace = CharacterSet(charactersIn: " \t")
     private static let keyWhitespace = CharacterSet.whitespacesAndNewlines
         .subtracting(CharacterSet(charactersIn: "\u{0085}\u{200B}"))
@@ -1083,7 +938,7 @@ struct NoteDocument {
         pattern: #"\A("(?:[^"\\]|\\.)*")(?:[ \t]+#[^\r\n]*)?\z"#
     )
     private static let singleQuotedValuePattern = try! NSRegularExpression(
-        pattern: #"\A'(?:[^']|'')*'(?:[ \t]+#[^\r\n]*)?\z"#
+        pattern: #"\A('(?:[^']|'')*')(?:[ \t]+#[^\r\n]*)?\z"#
     )
     private static let typedValuePattern = try! NSRegularExpression(
         pattern: #"\A(?:null|~|true|false|yes|no|on|off|[-+]?(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9_]+)(?:e[-+]?[0-9_]+)?|[-+]?0[xob][a-f0-9_]+|[-+]?\.(?:inf|nan)|\d{4}-\d\d?-\d\d?(?:[Tt ].*)?)\z"#,
@@ -1091,61 +946,15 @@ struct NoteDocument {
     )
 
     static func normalizedKey(_ key: String) -> String {
-        key.precomposedStringWithCanonicalMapping.trimmingCharacters(in: keyWhitespace).lowercased()
-    }
-
-    static func canonicalPropertyKey(_ rawKey: String) -> String {
-        normalizedKey(rawKey)
-            .replacingOccurrences(of: "_", with: " ")
-            .replacingOccurrences(of: "-", with: " ")
-    }
-
-    static func isAssigneePropertyKey(_ rawKey: String) -> Bool {
-        canonicalPropertyKey(rawKey) == "assigned to"
+        PropertySchema.normalizeKey(key)
     }
 
     static func isPluginComputedPropertyKey(_ rawKey: String) -> Bool {
-        rawKey.trimmingCharacters(in: .whitespacesAndNewlines).contains(":")
+        PropertySchema.isPluginComputedKey(rawKey)
     }
 
     static func isNonWritableReservedPropertyKey(_ rawKey: String) -> Bool {
-        if isPluginComputedPropertyKey(rawKey) {
-            return true
-        }
-        switch canonicalPropertyKey(rawKey) {
-        case "created at", "created by", "updated at", "updated by",
-             "pinned", "icon", "views", "archived":
-            return true
-        default:
-            return false
-        }
-    }
-
-    static func resolveAssigneeDisplayName(
-        in frontmatterProperties: [String: String],
-        roster: HouseholdRoster?
-    ) -> String? {
-        // Prefer canonical "assigned to" deterministically before checking alias keys in sorted order.
-        var candidates: [String] = []
-        if let canonical = frontmatterProperties["assigned to"] {
-            candidates.append(canonical)
-        }
-        for (key, value) in frontmatterProperties.sorted(by: { $0.key < $1.key })
-        where key != "assigned to" && isAssigneePropertyKey(key) {
-            candidates.append(value)
-        }
-        for raw in candidates {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            if let memberID = HouseholdMember.id(for: trimmed),
-               let member = roster?.members.first(where: { $0.id == memberID }) {
-                return member.name
-            }
-            let fallback = HouseholdMember.fallbackName(for: trimmed)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            return fallback.isEmpty ? trimmed : fallback
-        }
-        return nil
+        PropertySchema.isSystemKey(rawKey)
     }
 
     static func isValidKey(_ key: String) -> Bool {
@@ -1224,17 +1033,20 @@ struct NoteDocument {
             guard let match = quotedValuePattern.firstMatch(in: value, range: NSRange(location: 0, length: text.length)) else {
                 return nil
             }
-            return decodedString(text.substring(with: match.range(at: 1)))
+            return PropertySchema.parseYAMLScalar(text.substring(with: match.range(at: 1)))
         }
-
+        if value.first == "'" {
+            let text = value as NSString
+            guard let match = singleQuotedValuePattern.firstMatch(in: value, range: NSRange(location: 0, length: text.length)) else {
+                return nil
+            }
+            return PropertySchema.parseYAMLScalar(text.substring(with: match.range(at: 1)))
+        }
         let comment = value.range(of: #"[ \t]+#"#, options: .regularExpression)
         let plain = String(value[..<(comment?.lowerBound ?? value.endIndex)])
             .trimmingCharacters(in: horizontalWhitespace)
-        guard let first = plain.first, !"!&*#|>'\"%@`[]{},".contains(first),
-              plain.range(of: #"^[-?:](?:[ \t]|$)|:(?:[ \t]|$)"#, options: .regularExpression) == nil,
-              typedValuePattern.firstMatch(in: plain, range: NSRange(plain.startIndex..., in: plain)) == nil
-        else { return nil }
-        return plain
+        guard !plain.isEmpty else { return nil }
+        return PropertySchema.parseYAMLScalar(plain)
     }
 
     private static func decodedString(_ text: String) -> String? {

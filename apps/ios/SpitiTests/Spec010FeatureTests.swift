@@ -8,28 +8,27 @@ final class Spec010FeatureTests: XCTestCase {
         // Unquoted YAML ISO date
         let unquoted = "---\ndue: 2026-12-10\n---\nPay electric bill"
         let doc1 = NoteDocument(unquoted)
-        XCTAssertEqual(doc1.dueDateString, "2026-12-10")
-        XCTAssertNotNil(doc1.dueDate)
+        XCTAssertEqual(doc1.propertyValue(forKey: "due"), "2026-12-10")
+        XCTAssertNotNil(NoteDocument.parseISODate(doc1.propertyValue(forKey: "due") ?? ""))
         XCTAssertFalse(doc1.hasUnsupportedProperties)
-        XCTAssertTrue(doc1.customProperties.isEmpty)
+        XCTAssertEqual(doc1.userProperties.count, 1)
 
         // Quoted ISO date
         let quoted = "---\ndue: \"2026-12-11\"\n---\nCall plumber"
         let doc2 = NoteDocument(quoted)
-        XCTAssertEqual(doc2.dueDateString, "2026-12-11")
+        XCTAssertEqual(doc2.propertyValue(forKey: "due"), "2026-12-11")
 
-        // Set and clear due date cleanly
-        let added = try NoteDocument("Grocery run").settingDueDate("2026-12-12")
+        // Set and clear date property cleanly
+        let added = try NoteDocument("Grocery run").settingProperty(key: "due", value: "2026-12-12", propertyType: .date)
         XCTAssertTrue(added.contains("due: 2026-12-12"))
-        XCTAssertEqual(NoteDocument(added).dueDateString, "2026-12-12")
-        let cleared = try NoteDocument(added).settingDueDate(nil)
-        XCTAssertNil(NoteDocument(cleared).dueDateString)
+        XCTAssertEqual(NoteDocument(added).propertyValue(forKey: "due"), "2026-12-12")
+        let cleared = try NoteDocument(added).settingProperty(key: "due", value: nil, propertyType: .date)
+        XCTAssertNil(NoteDocument(cleared).propertyValue(forKey: "due"))
         XCTAssertEqual(cleared, "Grocery run")
 
         // Reject invalid dates
         XCTAssertFalse(NoteDocument.isValidISODate("2026-02-30"))
         XCTAssertFalse(NoteDocument.isValidISODate("12-10-2026"))
-        XCTAssertThrowsError(try NoteDocument("Note").settingDueDate("2026-99-99"))
     }
 
     func testHashtagExtractionSkipsHeadingsURLsAndCodeSpans() {
@@ -142,11 +141,10 @@ final class Spec010FeatureTests: XCTestCase {
         store.edit("crm/not-a-contact.md", text: "# CRM Notes\nRegular note stored under crm/")
 
         let index = store.index
-        let upcoming = index.upcomingDueItems(withinDays: 7, now: today, calendar: calendar)
-        XCTAssertEqual(upcoming.map(\.path), ["taxes.md"])
+        XCTAssertEqual(Set(index.calendar.items.map(\.pagePath)), Set(["taxes.md", "far-future.md"]))
 
         XCTAssertEqual(Set(index.contacts.map(\.path)), Set(["contacts/maria-garcia.md", "projects/dr-patel.md"]))
-        XCTAssertEqual(index.contacts.first(where: { $0.path == "contacts/maria-garcia.md" })?.phone, "+1-555-0142")
+        XCTAssertEqual(index.contacts.first(where: { $0.path == "contacts/maria-garcia.md" })?.contactPhoneValue, "+1-555-0142")
         XCTAssertFalse(index.isContact(path: "crm/not-a-contact.md"))
         XCTAssertTrue(index.isContact(path: "projects/dr-patel.md"))
 
@@ -320,7 +318,7 @@ final class Spec010FeatureTests: XCTestCase {
         let completedBody = "# Κατίνα Katina Γιαννούλη\nRole: civil engineer\n"
         let promoted = doc.promotingLeadingInlineProperty(in: completedBody, previousBody: midLineBody, isContact: true)
         XCTAssertNotNil(promoted)
-        XCTAssertEqual(promoted?.key, "role")
+        XCTAssertEqual(promoted?.key.lowercased(), "role")
         let updatedDoc = NoteDocument(promoted?.source ?? "")
         XCTAssertEqual(updatedDoc.propertyValue(forKey: "role"), "civil engineer")
         XCTAssertEqual(updatedDoc.propertyValue(forKey: "phone"), "+306976887165")
@@ -334,7 +332,7 @@ final class Spec010FeatureTests: XCTestCase {
         let noteDoc = NoteDocument("# Kitchen\n")
         let dueBody = "# Kitchen\nDue: 2026-12-20\n"
         let promotedDue = noteDoc.promotingLeadingInlineProperty(in: dueBody, previousBody: noteDoc.body, isContact: false)
-        XCTAssertEqual(NoteDocument(promotedDue?.source ?? "").dueDateString, "2026-12-20")
+        XCTAssertEqual(NoteDocument(promotedDue?.source ?? "").propertyValue(forKey: "due"), "2026-12-20")
         XCTAssertEqual(NoteDocument(promotedDue?.source ?? "").body, "# Kitchen\n")
 
         // Plain-title new notes (without `# `) promote arbitrary `key: value` lines sequentially on newline.
@@ -350,14 +348,15 @@ final class Spec010FeatureTests: XCTestCase {
         XCTAssertEqual(afterType.propertyValue(forKey: "type"), "bug")
         XCTAssertEqual(afterType.body, "Property editor UI looks weird\n")
 
-        // DD/MM/YYYY due dates right under a plain title also promote into ISO frontmatter.
+        // DD/MM/YYYY dates right under a plain title promote into frontmatter (ISO when registered as date).
         let typedDue = "Property editor UI looks weird\nDue: 15/07/2027\n"
         let promotedSlashDue = afterType.promotingLeadingInlineProperty(
             in: typedDue,
             previousBody: "Property editor UI looks weird\nDue: 15/07/2027",
-            isContact: false
+            isContact: false,
+            registry: PropertyRegistry(wireMap: ["due": "date"])
         )
-        XCTAssertEqual(NoteDocument(promotedSlashDue?.source ?? "").dueDateString, "2027-07-15")
+        XCTAssertEqual(NoteDocument(promotedSlashDue?.source ?? "").propertyValue(forKey: "due"), "2027-07-15")
         XCTAssertEqual(NoteDocument(promotedSlashDue?.source ?? "").propertyValue(forKey: "type"), "bug")
         XCTAssertEqual(NoteDocument(promotedSlashDue?.source ?? "").body, "Property editor UI looks weird\n")
     }

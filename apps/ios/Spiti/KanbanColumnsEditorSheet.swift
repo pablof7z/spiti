@@ -779,10 +779,15 @@ struct KanbanColumnRuleEditorView: View {
                         Button("None") {
                             column.childPropertyKey = nil
                         }
-                        Divider()
-                        ForEach(["status", "phase", "assigned_to", "priority", "due"], id: \.self) { suggestion in
-                            Button(suggestion) {
-                                column.childPropertyKey = suggestion
+                        let availableKeys = Array(
+                            Set(store.index.allPropertyKeys).union(store.propertyRegistry.allRegisteredKeys)
+                        ).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+                        if !availableKeys.isEmpty {
+                            Divider()
+                            ForEach(availableKeys, id: \.self) { suggestion in
+                                Button(suggestion) {
+                                    column.childPropertyKey = suggestion
+                                }
                             }
                         }
                     } label: {
