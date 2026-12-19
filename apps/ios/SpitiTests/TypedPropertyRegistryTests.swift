@@ -144,6 +144,7 @@ final class TypedPropertyRegistryTests: XCTestCase {
         XCTAssertEqual(PropertySchema.inferType(fromRawValue: "hello world"), .string)
     }
 
+    #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     func testCaptureTypedPropertySimulatorScreenshots() throws {
         guard let outputDirPath = ProcessInfo.processInfo.environment["SPITI_TYPED_PROPS_SCREENSHOT_DIR"],
               !outputDirPath.isEmpty else {
@@ -272,4 +273,5 @@ final class TypedPropertyRegistryTests: XCTestCase {
         }
         try renderSnapshot(dateFilterView, size: phoneSize, fileName: "03-typed-filter-date.png")
     }
+    #endif
 }

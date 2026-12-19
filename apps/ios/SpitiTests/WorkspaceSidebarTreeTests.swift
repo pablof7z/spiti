@@ -1450,6 +1450,7 @@ final class FolderSortRegressionTests: XCTestCase {
         return ids
     }
 
+    #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     func testLinkListKeepsFolderVisibleWhenDescendantIsRecentlyModified() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("reg-descendant-collapse-\(UUID().uuidString)", isDirectory: true)
@@ -1501,6 +1502,8 @@ final class FolderSortRegressionTests: XCTestCase {
         let itemCount = cv.numberOfSections > 0 ? cv.numberOfItems(inSection: 0) : 0
         XCTAssertEqual(itemCount, 1)
     }
+
+    #endif
 
     func testLocalProseEditUpdatesLastChangedSortOrder() throws {
         let dir = FileManager.default.temporaryDirectory
@@ -1638,6 +1641,7 @@ final class FolderSortRegressionTests: XCTestCase {
         )
     }
 
+    #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     func testUnlinkedChildrenFooterCollapsesAndKeepsSortMenuForArchivedOnlyFolder() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("reg-footer-collapse-\(UUID().uuidString)", isDirectory: true)
@@ -1722,6 +1726,8 @@ final class FolderSortRegressionTests: XCTestCase {
         )
         XCTAssertEqual(archivedRevealedState.displayedChildren.map(\.title), ["Old"])
     }
+
+    #endif
 
     func testSynthesizedDirectoryIncludesArchivedItemsInUnifiedLinkList() throws {
         let dir = FileManager.default.temporaryDirectory

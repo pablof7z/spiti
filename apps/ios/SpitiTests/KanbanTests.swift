@@ -983,6 +983,7 @@ final class KanbanTests: XCTestCase {
         XCTAssertEqual(searchBoard.buckets[1].cards.map(\.entry.path), ["projects/spiti/features/import/task1.md"])
     }
 
+    #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     func testChildPropertyKeyFormatsAssignedToAndWorksOnFallbackColumn() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -1022,6 +1023,7 @@ final class KanbanTests: XCTestCase {
         XCTAssertEqual(children["items/epic/sub1.md"], "Pablo")
         XCTAssertNil(children["items/epic/sub2.md"] ?? nil)
     }
+    #endif
 
     func testChildNotesAndChildPropertyKeyCodableRoundTripAndCanonicalStrictness() throws {
         // Legacy payload without childNotes or childPropertyKey decodes cleanly to defaults.

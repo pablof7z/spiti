@@ -3689,6 +3689,7 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertTrue(store.text(for: "child.md").contains("# Child Renamed"))
     }
 
+    #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     @MainActor
     func testFocusingAndDismissingExternalLinkWithMentionPreservesURLAndCreatesNoChildNote() throws {
         let dir = FileManager.default.temporaryDirectory
@@ -3724,6 +3725,7 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(Set(store.paths), pathsBefore)
         XCTAssertTrue(store.text(for: "tasks.md").contains("- [ ] [Ask @Pablo about deploy](https://example.com/deploy)"))
     }
+    #endif
 
     func testChecklistRowContentMayContainInlineLinksDetectsEmailsAndDomains() {
         XCTAssertTrue(ChecklistRowContent.inlineMarkdown("Email alice@example.com").mayContainInlineLinks)
