@@ -1,26 +1,23 @@
 //! Compiled `Pad for Spiti+` Rust plugin (`spiti-plugin-pad`).
 //!
-//! Stores KISS anchored comment threads inside each note's sibling `plugin/<note_uuid>`
+//! Stores anchored annotations inside each note's sibling `plugin/<note_uuid>`
 //! room via `spiti_plugin_api::PluginNoteStore` (zero dependency on `notes-peer` or `LoroDoc`).
 
+use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use spiti_plugin_api::{
     CommandExecutionMode, CommandScope, PluginActionDescriptor, PluginCapabilities,
     PluginDescriptor, PluginError, PluginNoteActionContext, PluginNoteActionResult,
-    PluginNoteStore, ResolvedTextAnchor, SpitiRustPlugin, TextAnchor,
+    PluginNoteEntry, PluginNoteStore, ResolvedTextAnchor, SpitiRustPlugin, TextAnchor,
 };
 use uuid::Uuid;
 
 pub const PAD_PLUGIN_ID: &str = "pad";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ThreadStatus {
-    Open,
-    Resolved,
-}
+type Metadata = BTreeMap<String, Value>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PadMessage {
@@ -32,34 +29,45 @@ pub struct PadMessage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PadThread {
-    pub id: String,
-    pub anchor: TextAnchor,
-    pub status: ThreadStatus,
-    pub created_at_ms: i64,
-    pub messages: Vec<PadMessage>,
+pub struct PadAnnotation {
+    id: String,
+    anchor: TextAnchor,
+    #[serde(default)]
+    metadata: Metadata,
+    created_at_ms: i64,
+    #[serde(default)]
+    messages: Vec<PadMessage>,
 }
 
-impl PadThread {
-    pub fn needs_reply(&self) -> bool {
-        if self.status != ThreadStatus::Open {
-            return false;
+#[derive(Deserialize)]
+struct StoredAnnotation {
+    #[serde(flatten)]
+    annotation: PadAnnotation,
+    // Existing sidecars stored this property next to the anchor.
+    status: Option<String>,
+}
+
+impl StoredAnnotation {
+    fn decode(raw: &str) -> serde_json::Result<PadAnnotation> {
+        let Self {
+            mut annotation,
+            status,
+        } = serde_json::from_str(raw)?;
+        if let Some(status) = status {
+            annotation
+                .metadata
+                .entry("status".into())
+                .or_insert(Value::String(status));
         }
-        self.messages
-            .last()
-            .is_some_and(|msg| msg.role.eq_ignore_ascii_case("human"))
+        Ok(annotation)
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PadResolvedThread {
-    pub id: String,
-    pub status: ThreadStatus,
-    pub needs_reply: bool,
-    pub created_at_ms: i64,
-    pub anchor: TextAnchor,
-    pub resolved_anchor: ResolvedTextAnchor,
-    pub messages: Vec<PadMessage>,
+#[derive(Serialize)]
+struct ResolvedAnnotation {
+    #[serde(flatten)]
+    annotation: PadAnnotation,
+    resolved_anchor: ResolvedTextAnchor,
 }
 
 #[derive(Debug, Default)]
@@ -89,8 +97,10 @@ impl SpitiRustPlugin for PadPlugin {
         vec![
             PluginActionDescriptor {
                 action_id: "list".to_string(),
-                title: "Pad: List Comment Threads".to_string(),
-                description: "List anchored Pad comment threads on a note".to_string(),
+                title: "Pad: List Annotations".to_string(),
+                description:
+                    "List anchored highlights and discussions, optionally matching properties"
+                        .to_string(),
                 scope: CommandScope::Path,
                 execution_mode: CommandExecutionMode::Headless,
                 input_schema: serde_json::json!({
@@ -98,24 +108,24 @@ impl SpitiRustPlugin for PadPlugin {
                     "required": ["path"],
                     "properties": {
                         "path": { "type": "string", "description": "Logical note path" },
-                        "status": { "type": "string", "enum": ["open", "resolved"] },
-                        "needs_reply": { "type": "boolean" }
+                        "metadata": { "type": "object", "description": "Exact property values to match" }
                     }
                 }),
                 produces_output: true,
             },
             PluginActionDescriptor {
                 action_id: "create".to_string(),
-                title: "Pad: Create Comment Thread".to_string(),
-                description: "Create a new anchored comment thread on a note".to_string(),
+                title: "Pad: Create Annotation".to_string(),
+                description: "Highlight a selection or add an anchored comment".to_string(),
                 scope: CommandScope::Path,
                 execution_mode: CommandExecutionMode::Headless,
                 input_schema: serde_json::json!({
                     "type": "object",
-                    "required": ["path", "body"],
+                    "required": ["path"],
                     "properties": {
                         "path": { "type": "string", "description": "Logical note path" },
-                        "body": { "type": "string", "description": "Initial comment body" },
+                        "body": { "type": "string", "description": "Optional first comment" },
+                        "metadata": { "type": "object", "description": "Optional annotation properties" },
                         "utf16_start": { "type": "integer", "minimum": 0 },
                         "utf16_end": { "type": "integer", "minimum": 0 }
                     }
@@ -124,8 +134,8 @@ impl SpitiRustPlugin for PadPlugin {
             },
             PluginActionDescriptor {
                 action_id: "reply".to_string(),
-                title: "Pad: Reply to Comment Thread".to_string(),
-                description: "Append a reply message to an existing Pad comment thread".to_string(),
+                title: "Pad: Add Comment".to_string(),
+                description: "Add a first comment or a reply to an existing annotation".to_string(),
                 scope: CommandScope::Path,
                 execution_mode: CommandExecutionMode::Headless,
                 input_schema: serde_json::json!({
@@ -140,41 +150,27 @@ impl SpitiRustPlugin for PadPlugin {
                 produces_output: true,
             },
             PluginActionDescriptor {
-                action_id: "resolve".to_string(),
-                title: "Pad: Resolve Comment Thread".to_string(),
-                description: "Mark an open Pad comment thread as resolved".to_string(),
+                action_id: "metadata".to_string(),
+                title: "Pad: Update Annotation Properties".to_string(),
+                description: "Set annotation properties, or remove a property with null"
+                    .to_string(),
                 scope: CommandScope::Path,
                 execution_mode: CommandExecutionMode::Headless,
                 input_schema: serde_json::json!({
                     "type": "object",
-                    "required": ["path", "thread_id"],
+                    "required": ["path", "thread_id", "metadata"],
                     "properties": {
-                        "path": { "type": "string", "description": "Logical note path" },
-                        "thread_id": { "type": "string", "description": "Target thread ID" }
-                    }
-                }),
-                produces_output: true,
-            },
-            PluginActionDescriptor {
-                action_id: "reopen".to_string(),
-                title: "Pad: Reopen Comment Thread".to_string(),
-                description: "Reopen a resolved Pad comment thread".to_string(),
-                scope: CommandScope::Path,
-                execution_mode: CommandExecutionMode::Headless,
-                input_schema: serde_json::json!({
-                    "type": "object",
-                    "required": ["path", "thread_id"],
-                    "properties": {
-                        "path": { "type": "string", "description": "Logical note path" },
-                        "thread_id": { "type": "string", "description": "Target thread ID" }
+                        "path": { "type": "string" },
+                        "thread_id": { "type": "string", "description": "Annotation ID" },
+                        "metadata": { "type": "object", "description": "Properties to change" }
                     }
                 }),
                 produces_output: true,
             },
             PluginActionDescriptor {
                 action_id: "delete".to_string(),
-                title: "Pad: Delete Comment Thread".to_string(),
-                description: "Delete a Pad comment thread from a note".to_string(),
+                title: "Pad: Delete Annotation".to_string(),
+                description: "Delete an annotation and its discussion from a note".to_string(),
                 scope: CommandScope::Path,
                 execution_mode: CommandExecutionMode::Headless,
                 input_schema: serde_json::json!({
@@ -208,11 +204,10 @@ impl SpitiRustPlugin for PadPlugin {
             "list" => handle_list(store, &payload),
             "create" => handle_create(ctx, store, &payload),
             "reply" => handle_reply(ctx, store, &payload),
-            "resolve" => handle_set_status(store, &payload, ThreadStatus::Resolved),
-            "reopen" => handle_set_status(store, &payload, ThreadStatus::Open),
+            "metadata" => update_metadata(store, &payload, metadata_from_payload(&payload)?),
             "delete" => handle_delete(store, &payload),
             other => Err(PluginError::InvalidAction(format!(
-                "unknown pad action '{other}' (expected list, create, reply, resolve, reopen, or delete)"
+                "unknown pad action '{other}' (expected list, create, reply, metadata, or delete)"
             ))),
         }
     }
@@ -225,231 +220,255 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn load_all_threads(store: &dyn PluginNoteStore) -> Result<Vec<PadThread>, PluginError> {
-    let entries = store.read_entries(PAD_PLUGIN_ID)?;
-    let mut threads = Vec::with_capacity(entries.len());
+fn annotation_id(payload: &Value) -> Result<&str, PluginError> {
+    payload
+        .get("thread_id")
+        .and_then(Value::as_str)
+        .filter(|id| id.starts_with("t-") && !id.contains(':'))
+        .ok_or_else(|| PluginError::InvalidAction("missing or invalid 'thread_id'".into()))
+}
+
+fn metadata_from_payload(payload: &Value) -> Result<Metadata, PluginError> {
+    let Some(value) = payload.get("metadata") else {
+        return Ok(Metadata::new());
+    };
+    let properties = value
+        .as_object()
+        .ok_or_else(|| PluginError::InvalidAction("'metadata' must be an object".into()))?;
+    let mut metadata = Metadata::new();
+    for (key, value) in properties {
+        if key.trim().is_empty() || value.is_object() || value.is_array() {
+            return Err(PluginError::InvalidAction(
+                "metadata requires nonempty property names and scalar values".into(),
+            ));
+        }
+        metadata.insert(key.clone(), value.clone());
+    }
+    Ok(metadata)
+}
+
+fn load_annotation(store: &dyn PluginNoteStore, id: &str) -> Result<PadAnnotation, PluginError> {
+    let raw = store
+        .read_entry(PAD_PLUGIN_ID, id)?
+        .ok_or_else(|| PluginError::NotFound(format!("pad annotation '{id}' not found")))?;
+    StoredAnnotation::decode(&raw)
+        .map_err(|e| PluginError::ProviderFailure(format!("corrupt pad annotation '{id}': {e}")))
+}
+
+fn save_annotation(
+    store: &dyn PluginNoteStore,
+    annotation: &PadAnnotation,
+) -> Result<(), PluginError> {
+    let json = serde_json::to_string(annotation)
+        .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+    store.upsert_entry(PAD_PLUGIN_ID, &annotation.id, &json)
+}
+
+fn reply_key(id: &str, message: &PadMessage) -> String {
+    format!("{id}:{}", message.id)
+}
+
+fn read_replies(entries: &[PluginNoteEntry]) -> BTreeMap<&str, Vec<PadMessage>> {
+    // Each reply owns a key so two participants can append from independent replicas.
+    let mut replies: BTreeMap<&str, Vec<PadMessage>> = BTreeMap::new();
     for entry in entries {
-        if let Ok(thread) = serde_json::from_str::<PadThread>(&entry.value_json) {
-            threads.push(thread);
+        if let Some((id, _)) = entry.key.split_once(':')
+            && let Ok(message) = serde_json::from_str::<PadMessage>(&entry.value_json)
+        {
+            replies.entry(id).or_default().push(message);
         }
     }
-    threads.sort_by(|a, b| {
-        a.created_at_ms
-            .cmp(&b.created_at_ms)
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    Ok(threads)
+    replies
 }
 
-fn load_thread(store: &dyn PluginNoteStore, thread_id: &str) -> Result<PadThread, PluginError> {
-    let raw = store
-        .read_entry(PAD_PLUGIN_ID, thread_id)?
-        .ok_or_else(|| PluginError::NotFound(format!("pad thread '{thread_id}' not found")))?;
-    serde_json::from_str(&raw)
-        .map_err(|e| PluginError::ProviderFailure(format!("corrupt pad thread '{thread_id}': {e}")))
-}
-
-fn save_thread(store: &dyn PluginNoteStore, thread: &PadThread) -> Result<(), PluginError> {
-    let json = serde_json::to_string(thread)
-        .map_err(|e| PluginError::ProviderFailure(format!("serialize pad thread: {e}")))?;
-    store.upsert_entry(PAD_PLUGIN_ID, &thread.id, &json)
-}
-
-fn resolve_threads(
+fn resolve_annotations(
     store: &dyn PluginNoteStore,
-    threads: Vec<PadThread>,
-) -> Result<Vec<PadResolvedThread>, PluginError> {
-    let anchors: Vec<TextAnchor> = threads.iter().map(|t| t.anchor.clone()).collect();
+    mut annotations: Vec<PadAnnotation>,
+    mut replies: BTreeMap<&str, Vec<PadMessage>>,
+) -> Result<Vec<ResolvedAnnotation>, PluginError> {
+    let anchors: Vec<TextAnchor> = annotations.iter().map(|item| item.anchor.clone()).collect();
     let resolved = store.resolve_text_anchors(&anchors)?;
-    Ok(threads
+    for annotation in &mut annotations {
+        if let Some(mut appended) = replies.remove(annotation.id.as_str()) {
+            appended.sort_by(|a, b| a.at_ms.cmp(&b.at_ms).then_with(|| a.id.cmp(&b.id)));
+            annotation.messages.extend(appended);
+        }
+    }
+    Ok(annotations
         .into_iter()
         .zip(resolved)
-        .map(|(t, r)| PadResolvedThread {
-            needs_reply: t.needs_reply(),
-            id: t.id,
-            status: t.status,
-            created_at_ms: t.created_at_ms,
-            anchor: t.anchor,
-            resolved_anchor: r,
-            messages: t.messages,
+        .map(|(annotation, resolved_anchor)| ResolvedAnnotation {
+            annotation,
+            resolved_anchor,
         })
         .collect())
 }
 
+fn result(payload: Value) -> PluginNoteActionResult {
+    PluginNoteActionResult {
+        ok: true,
+        payload_json: payload.to_string(),
+    }
+}
+
+fn annotation_result(
+    store: &dyn PluginNoteStore,
+    annotation: PadAnnotation,
+) -> Result<PluginNoteActionResult, PluginError> {
+    let entries = store.read_entries(PAD_PLUGIN_ID)?;
+    let mut resolved = resolve_annotations(store, vec![annotation], read_replies(&entries))?;
+    Ok(result(serde_json::json!({ "thread": resolved.pop() })))
+}
+
 fn handle_list(
     store: &dyn PluginNoteStore,
-    payload: &serde_json::Value,
+    payload: &Value,
 ) -> Result<PluginNoteActionResult, PluginError> {
-    let pending_only = payload
-        .get("pending")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let status_filter = payload.get("status").and_then(|v| v.as_str());
-    let mut threads = load_all_threads(store)?;
-    if pending_only {
-        threads.retain(|t| t.needs_reply());
-    } else if let Some(filter) = status_filter {
-        match filter {
-            "open" => threads.retain(|t| t.status == ThreadStatus::Open),
-            "resolved" => threads.retain(|t| t.status == ThreadStatus::Resolved),
-            "all" => {}
-            other => {
-                return Err(PluginError::InvalidAction(format!(
-                    "invalid status filter '{other}' (expected open, resolved, or all)"
-                )));
-            }
-        }
-    }
-    let resolved = resolve_threads(store, threads)?;
-    let out = serde_json::to_string(&serde_json::json!({ "threads": resolved }))
-        .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-    Ok(PluginNoteActionResult {
-        ok: true,
-        payload_json: out,
+    let filter = metadata_from_payload(payload)?;
+    let entries = store.read_entries(PAD_PLUGIN_ID)?;
+    let mut items: Vec<_> = entries
+        .iter()
+        .filter(|entry| !entry.key.contains(':'))
+        .filter_map(|entry| StoredAnnotation::decode(&entry.value_json).ok())
+        .filter(|item| {
+            filter
+                .iter()
+                .all(|(key, value)| item.metadata.get(key).unwrap_or(&Value::Null) == value)
+        })
+        .collect();
+    items.sort_by(|a, b| {
+        a.created_at_ms
+            .cmp(&b.created_at_ms)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let resolved = resolve_annotations(store, items, read_replies(&entries))?;
+    Ok(result(serde_json::json!({ "threads": resolved })))
+}
+
+fn message(ctx: &PluginNoteActionContext, body: &Value) -> Result<PadMessage, PluginError> {
+    let body = body
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| PluginError::InvalidAction("'body' must be nonempty text".into()))?;
+    Ok(PadMessage {
+        id: format!("m-{}", Uuid::new_v4().simple()),
+        role: if ctx.role.is_empty() {
+            "human".into()
+        } else {
+            ctx.role.clone()
+        },
+        author: if ctx.author.is_empty() {
+            "User".into()
+        } else {
+            ctx.author.clone()
+        },
+        body: body.to_owned(),
+        at_ms: now_ms(),
     })
+}
+
+fn offset(payload: &Value, key: &str, default: u32) -> Result<u32, PluginError> {
+    match payload.get(key) {
+        None => Ok(default),
+        Some(value) => value
+            .as_u64()
+            .and_then(|offset| u32::try_from(offset).ok())
+            .ok_or_else(|| PluginError::InvalidAction(format!("invalid '{key}' offset"))),
+    }
 }
 
 fn handle_create(
     ctx: &PluginNoteActionContext,
     store: &dyn PluginNoteStore,
-    payload: &serde_json::Value,
+    payload: &Value,
 ) -> Result<PluginNoteActionResult, PluginError> {
-    let body = payload
+    let messages: Vec<_> = payload
         .get("body")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| PluginError::InvalidAction("missing non-empty 'body'".into()))?;
-    let utf16_start = payload
-        .get("utf16_start")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0) as u32;
-    let utf16_end = payload
-        .get("utf16_end")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(utf16_start as u64) as u32;
-
-    let anchor = store.create_text_anchor(utf16_start, utf16_end)?;
-    let ts = now_ms();
-    let thread_id = format!("t-{}", &Uuid::new_v4().simple().to_string()[..8]);
-    let msg_id = format!("m-{}", &Uuid::new_v4().simple().to_string()[..8]);
-    let thread = PadThread {
-        id: thread_id,
+        .map(|body| message(ctx, body))
+        .transpose()?
+        .into_iter()
+        .collect();
+    let start = offset(payload, "utf16_start", 0)?;
+    let end = offset(payload, "utf16_end", start)?;
+    let anchor = store.create_text_anchor(start, end)?;
+    if messages.is_empty() && anchor.exact.is_empty() {
+        return Err(PluginError::InvalidAction(
+            "select text to create a highlight".into(),
+        ));
+    }
+    let mut metadata = metadata_from_payload(payload)?;
+    metadata.retain(|_, value| !value.is_null());
+    let annotation = PadAnnotation {
+        id: format!("t-{}", Uuid::new_v4().simple()),
         anchor,
-        status: ThreadStatus::Open,
-        created_at_ms: ts,
-        messages: vec![PadMessage {
-            id: msg_id,
-            role: if ctx.role.is_empty() {
-                "human".into()
-            } else {
-                ctx.role.clone()
-            },
-            author: if ctx.author.is_empty() {
-                "User".into()
-            } else {
-                ctx.author.clone()
-            },
-            body: body.to_string(),
-            at_ms: ts,
-        }],
+        metadata,
+        created_at_ms: now_ms(),
+        messages,
     };
-    save_thread(store, &thread)?;
-    let resolved = resolve_threads(store, vec![thread])?;
-    let out = serde_json::to_string(&serde_json::json!({ "thread": resolved.into_iter().next() }))
-        .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-    Ok(PluginNoteActionResult {
-        ok: true,
-        payload_json: out,
-    })
+    save_annotation(store, &annotation)?;
+    annotation_result(store, annotation)
 }
 
 fn handle_reply(
     ctx: &PluginNoteActionContext,
     store: &dyn PluginNoteStore,
-    payload: &serde_json::Value,
+    payload: &Value,
 ) -> Result<PluginNoteActionResult, PluginError> {
-    let thread_id = payload
-        .get("thread_id")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| PluginError::InvalidAction("missing 'thread_id'".into()))?;
-    let body = payload
-        .get("body")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| PluginError::InvalidAction("missing non-empty 'body'".into()))?;
-
-    let mut thread = load_thread(store, thread_id)?;
-    let ts = now_ms();
-    let msg_id = format!("m-{}", &Uuid::new_v4().simple().to_string()[..8]);
-    thread.messages.push(PadMessage {
-        id: msg_id,
-        role: if ctx.role.is_empty() {
-            "agent".into()
-        } else {
-            ctx.role.clone()
-        },
-        author: if ctx.author.is_empty() {
-            "Agent".into()
-        } else {
-            ctx.author.clone()
-        },
-        body: body.to_string(),
-        at_ms: ts,
-    });
-    if thread.status == ThreadStatus::Resolved {
-        thread.status = ThreadStatus::Open;
+    let id = annotation_id(payload)?;
+    let annotation = load_annotation(store, id)?;
+    let mut reply = message(ctx, &payload["body"])?;
+    let entries = store.read_entries(PAD_PLUGIN_ID)?;
+    let mut replies = read_replies(&entries);
+    let appended = replies.entry(id).or_default();
+    if let Some(last) = annotation
+        .messages
+        .iter()
+        .chain(appended.iter())
+        .map(|m| m.at_ms)
+        .max()
+    {
+        // A reply follows the messages its author saw, even within the same millisecond.
+        reply.at_ms = reply.at_ms.max(last.saturating_add(1));
     }
-    save_thread(store, &thread)?;
-    let resolved = resolve_threads(store, vec![thread])?;
-    let out = serde_json::to_string(&serde_json::json!({ "thread": resolved.into_iter().next() }))
-        .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-    Ok(PluginNoteActionResult {
-        ok: true,
-        payload_json: out,
-    })
+    let json =
+        serde_json::to_string(&reply).map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+    store.upsert_entry(PAD_PLUGIN_ID, &reply_key(id, &reply), &json)?;
+    appended.push(reply);
+    let mut resolved = resolve_annotations(store, vec![annotation], replies)?;
+    Ok(result(serde_json::json!({ "thread": resolved.pop() })))
 }
 
-fn handle_set_status(
+fn update_metadata(
     store: &dyn PluginNoteStore,
-    payload: &serde_json::Value,
-    status: ThreadStatus,
+    payload: &Value,
+    changes: Metadata,
 ) -> Result<PluginNoteActionResult, PluginError> {
-    let thread_id = payload
-        .get("thread_id")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| PluginError::InvalidAction("missing 'thread_id'".into()))?;
-    let mut thread = load_thread(store, thread_id)?;
-    thread.status = status;
-    save_thread(store, &thread)?;
-    let resolved = resolve_threads(store, vec![thread])?;
-    let out = serde_json::to_string(&serde_json::json!({ "thread": resolved.into_iter().next() }))
-        .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-    Ok(PluginNoteActionResult {
-        ok: true,
-        payload_json: out,
-    })
+    let mut annotation = load_annotation(store, annotation_id(payload)?)?;
+    for (key, value) in changes {
+        if value.is_null() {
+            annotation.metadata.remove(&key);
+        } else {
+            annotation.metadata.insert(key, value);
+        }
+    }
+    save_annotation(store, &annotation)?;
+    annotation_result(store, annotation)
 }
 
 fn handle_delete(
     store: &dyn PluginNoteStore,
-    payload: &serde_json::Value,
+    payload: &Value,
 ) -> Result<PluginNoteActionResult, PluginError> {
-    let thread_id = payload
-        .get("thread_id")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| PluginError::InvalidAction("missing 'thread_id'".into()))?;
-    let deleted = store.delete_entry(PAD_PLUGIN_ID, thread_id)?;
-    let out = serde_json::to_string(&serde_json::json!({ "deleted": deleted }))
-        .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
-    Ok(PluginNoteActionResult {
-        ok: true,
-        payload_json: out,
-    })
+    let id = annotation_id(payload)?;
+    let prefix = format!("{id}:");
+    let deleted = store.delete_entry(PAD_PLUGIN_ID, id)?;
+    for entry in store.read_entries(PAD_PLUGIN_ID)? {
+        if entry.key.starts_with(&prefix) {
+            store.delete_entry(PAD_PLUGIN_ID, &entry.key)?;
+        }
+    }
+    Ok(result(serde_json::json!({ "deleted": deleted })))
 }
 
 #[cfg(test)]
@@ -457,7 +476,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Mutex;
 
-    use spiti_plugin_api::{PluginNoteEntry, ResolvedAnchorStatus};
+    use spiti_plugin_api::ResolvedAnchorStatus;
 
     use super::*;
 
@@ -542,7 +561,7 @@ mod tests {
     }
 
     #[test]
-    fn thread_lifecycle_create_reply_resolve_reopen() {
+    fn highlight_and_comments_share_id_and_explicit_properties() {
         let plugin = PadPlugin::new();
         let store = MemStore::new();
         let human = PluginNoteActionContext {
@@ -552,44 +571,104 @@ mod tests {
             role: "human".into(),
         };
         let agent = PluginNoteActionContext {
-            group_id: "g1".into(),
-            logical_path: "/projects/spec".into(),
-            author: "shore-agy".into(),
+            author: "Review agent".into(),
             role: "agent".into(),
+            ..human.clone()
         };
+        let invoke = |ctx: &PluginNoteActionContext, action, payload: Value| {
+            let response = plugin
+                .invoke_note_action(ctx, &store, action, &payload.to_string())
+                .unwrap();
+            serde_json::from_str::<Value>(&response.payload_json).unwrap()
+        };
+        let created = invoke(
+            &human,
+            "create",
+            serde_json::json!({
+                "utf16_start": 3,
+                "utf16_end": 11,
+                "metadata": {"source": "meeting"},
+            }),
+        );
+        let mark = &created["thread"];
+        let id = mark["id"].as_str().unwrap();
+        assert_eq!(mark["messages"], serde_json::json!([]));
+        assert_eq!(mark["metadata"], serde_json::json!({"source": "meeting"}));
 
-        let created = plugin
-            .invoke_note_action(
-                &human,
-                &store,
-                "create",
-                r#"{"body":"Clarify this","utf16_start":10,"utf16_end":18}"#,
-            )
-            .unwrap();
-        let v: serde_json::Value = serde_json::from_str(&created.payload_json).unwrap();
-        let thread_id = v["thread"]["id"].as_str().unwrap().to_string();
-        assert_eq!(v["thread"]["needs_reply"], true);
+        invoke(
+            &human,
+            "reply",
+            serde_json::json!({"thread_id": id, "body": "Which date?"}),
+        );
+        let answered = invoke(
+            &agent,
+            "reply",
+            serde_json::json!({"thread_id": id, "body": "Tuesday."}),
+        );
+        assert_eq!(answered["thread"]["id"], id);
+        assert_eq!(answered["thread"]["anchor"], mark["anchor"]);
+        assert_eq!(answered["thread"]["messages"][0]["role"], "human");
+        assert_eq!(answered["thread"]["messages"][1]["role"], "agent");
+        assert_eq!(answered["thread"]["metadata"], mark["metadata"]);
 
-        let replied = plugin
-            .invoke_note_action(
-                &agent,
-                &store,
-                "reply",
-                &format!(r#"{{"thread_id":"{thread_id}","body":"Done!"}}"#),
-            )
-            .unwrap();
-        let v: serde_json::Value = serde_json::from_str(&replied.payload_json).unwrap();
-        assert_eq!(v["thread"]["needs_reply"], false);
+        invoke(
+            &agent,
+            "metadata",
+            serde_json::json!({
+                "thread_id": id,
+                "metadata": {"source": null, "status": "verified", "confidence": 2},
+            }),
+        );
+        let filtered = invoke(
+            &agent,
+            "list",
+            serde_json::json!({"metadata": {"status": "verified"}}),
+        );
+        assert_eq!(filtered["threads"][0]["id"], id);
+        assert_eq!(
+            filtered["threads"][0]["metadata"],
+            serde_json::json!({"status":"verified", "confidence":2})
+        );
+        assert_eq!(
+            filtered["threads"][0]["messages"].as_array().unwrap().len(),
+            2
+        );
 
-        let resolved = plugin
-            .invoke_note_action(
-                &human,
-                &store,
-                "resolve",
-                &format!(r#"{{"thread_id":"{thread_id}"}}"#),
-            )
+        assert_eq!(
+            invoke(&human, "delete", serde_json::json!({"thread_id": id}))["deleted"],
+            true
+        );
+        assert!(store.read_entries(PAD_PLUGIN_ID).unwrap().is_empty());
+    }
+
+    #[test]
+    fn normalizes_existing_status_without_rewriting_persisted_annotation() {
+        let raw = serde_json::json!({
+            "id": "t-existing",
+            "anchor": {
+                "start_cursor": [1], "end_cursor": [2], "exact": "selected",
+                "prefix": "", "suffix": "", "hint_utf16_start": 0
+            },
+            "status": "resolved",
+            "created_at_ms": 1,
+            "messages": [
+                {"id":"m-existing", "role":"human", "author":"Pablo", "body":"Original", "at_ms": 1}
+            ]
+        });
+        let store = MemStore::new();
+        store
+            .upsert_entry(PAD_PLUGIN_ID, "t-existing", &raw.to_string())
             .unwrap();
-        let v: serde_json::Value = serde_json::from_str(&resolved.payload_json).unwrap();
-        assert_eq!(v["thread"]["status"], "resolved");
+        let listing = handle_list(&store, &Value::Null).unwrap();
+        let listing: Value = serde_json::from_str(&listing.payload_json).unwrap();
+        assert_eq!(listing["threads"][0]["metadata"]["status"], "resolved");
+        assert_eq!(listing["threads"][0]["messages"][0]["body"], "Original");
+        assert_eq!(
+            store
+                .read_entry(PAD_PLUGIN_ID, "t-existing")
+                .unwrap()
+                .unwrap(),
+            raw.to_string()
+        );
     }
 }

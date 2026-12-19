@@ -2,8 +2,7 @@ import Foundation
 import SpitiPluginKit
 import SwiftUI
 
-/// Compiled `Pad for Spiti+` UI plugin: document-anchored margin comment cards,
-/// compact anchored popovers, and a full Comments sheet on any note.
+/// Highlights and discussions anchored to the text of a note.
 @MainActor
 public final class PadUIPlugin: SpitiUIPlugin {
     public let pluginID: String = "pad"
@@ -50,7 +49,7 @@ public final class PadUIPlugin: SpitiUIPlugin {
         let threads = cachedThreadsAndScheduleRefresh(for: logicalPath, context: context)
         var decorations: [PluginEditorDecoration] = []
         decorations.reserveCapacity(threads.count)
-        for thread in threads where thread.status == "open" {
+        for thread in threads {
             guard thread.resolvedAnchor.status != "orphaned",
                   let start = thread.resolvedAnchor.utf16Start,
                   let end = thread.resolvedAnchor.utf16End else {
@@ -60,15 +59,16 @@ public final class PadUIPlugin: SpitiUIPlugin {
             let e = Int(max(start, end))
             let style: PluginEditorDecorationStyle = (s == e)
                 ? .caretMarker(.orange)
-                : .highlight(.orange)
-            let preview = thread.messages.first?.body ?? "Comment thread"
+                : .highlight(thread.isHighlight ? .yellow : .orange)
+            let label = thread.messages.first.map { "Pad comment: \($0.body)" } ?? "Pad highlight"
             decorations.append(
                 PluginEditorDecoration(
                     id: thread.id,
                     pluginID: pluginID,
                     utf16SourceRange: s..<e,
                     style: style,
-                    accessibilityLabel: "Pad comment: \(preview)"
+                    accessibilityLabel: label,
+                    showsPreview: !thread.isHighlight
                 )
             )
         }
@@ -92,23 +92,52 @@ public final class PadUIPlugin: SpitiUIPlugin {
     ) -> [PluginEditorSelectionAction] {
         let title = selection.isCollapsed ? "Comment Here" : "Comment on Selection"
         let pid = pluginID
-        return [
-            PluginEditorSelectionAction(
-                id: "pad.comment-selection",
-                title: title,
-                systemImage: "text.bubble"
-            ) { [weak context] in
-                guard let context else { return }
-                context.editor.presentEditorOverlay(
-                    PluginEditorOverlay(
-                        id: "pad.new",
-                        pluginID: pid,
-                        logicalPath: selection.logicalPath,
-                        anchorRange: selection.utf16SourceRange
-                    )
+        let comment = PluginEditorSelectionAction(
+            id: "pad.comment-selection",
+            title: title,
+            systemImage: "text.bubble"
+        ) { [weak context] in
+            guard let context else { return }
+            context.editor.presentEditorOverlay(
+                PluginEditorOverlay(
+                    id: "pad.new",
+                    pluginID: pid,
+                    logicalPath: selection.logicalPath,
+                    anchorRange: selection.utf16SourceRange
                 )
+            )
+        }
+        guard !selection.isCollapsed else { return [comment] }
+        let highlight = PluginEditorSelectionAction(
+            id: "pad.highlight-selection",
+            title: "Highlight",
+            systemImage: "highlighter"
+        ) { [weak self, weak context] in
+            guard let self, let context else { return }
+            Task { @MainActor in
+                let saved = await self.invokeAction(
+                    action: "create",
+                    payload: [
+                        "utf16_start": selection.utf16SourceRange.lowerBound,
+                        "utf16_end": selection.utf16SourceRange.upperBound,
+                    ],
+                    logicalPath: selection.logicalPath,
+                    context: context
+                )
+                if !saved {
+                    context.presentSheet(AnyView(
+                        ContentUnavailableView {
+                            Label("Couldn’t Save Highlight", systemImage: "highlighter")
+                        } description: {
+                            Text("Select the text again to retry.")
+                        } actions: {
+                            Button("Done") { context.dismissSheet() }
+                        }
+                    ))
+                }
             }
-        ]
+        }
+        return [highlight, comment]
     }
 
     public func pathOverflowActions(
@@ -120,8 +149,8 @@ public final class PadUIPlugin: SpitiUIPlugin {
         return [
             PluginPathOverflowAction(
                 id: "pad.comments",
-                title: "Comments…",
-                systemImage: "text.bubble"
+                title: "Annotations…",
+                systemImage: "highlighter"
             ) { [weak self, weak context] in
                 guard let self, let context else { return }
                 self.presentThreadsSheet(for: logicalPath, context: context)
@@ -158,10 +187,10 @@ public final class PadUIPlugin: SpitiUIPlugin {
                 }
             ),
             PluginLauncherCommand(
-                id: "pad.all-comments",
-                title: "All Comments",
-                subtitle: "Browse anchored and orphaned comments on this note",
-                systemImage: "text.bubble.fill",
+                id: "annotations",
+                title: "Annotations",
+                subtitle: "Browse highlights and discussions on this note",
+                systemImage: "highlighter",
                 perform: { [weak self, weak context] _ in
                     guard let self, let context else { return .handled }
                     self.presentThreadsSheet(for: activePath, context: context)
@@ -354,23 +383,61 @@ struct PadResolvedAnchorDTO: Codable, Equatable, Sendable {
     }
 }
 
-struct PadThreadDTO: Identifiable, Codable, Equatable, Sendable {
+struct PadThreadDTO: Identifiable, Decodable, Equatable, Sendable {
     let id: String
-    let status: String
-    let needsReply: Bool
+    let metadata: [String: PadPropertyValue]
     let createdAtMs: Int64
     let resolvedAnchor: PadResolvedAnchorDTO
     let messages: [PadMessageDTO]
 
+    var isHighlight: Bool { messages.isEmpty }
+    var commentPrompt: String { isHighlight ? "Write a comment…" : "Reply…" }
+    var commentAction: String { isHighlight ? "Add Comment" : "Reply" }
+
     enum CodingKeys: String, CodingKey {
-        case id, status, messages
-        case needsReply = "needs_reply"
+        case id, metadata, messages
         case createdAtMs = "created_at_ms"
         case resolvedAnchor = "resolved_anchor"
     }
 }
 
-private struct PadListResponseDTO: Codable {
+struct PadPropertyValue: Decodable, Equatable, Sendable {
+    let label: String
+
+    init(from decoder: any Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        if let text = try? value.decode(String.self) {
+            label = text
+        } else if let flag = try? value.decode(Bool.self) {
+            label = flag.description
+        } else if let number = try? value.decode(Decimal.self) {
+            label = number.description
+        } else {
+            label = try value.decode(Double.self).description
+        }
+    }
+}
+
+private struct PadProperties: View {
+    let properties: [String: PadPropertyValue]
+
+    var body: some View {
+        let keys = properties.keys.sorted()
+        if !keys.isEmpty {
+            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 2) {
+                ForEach(keys, id: \.self) { key in
+                    GridRow {
+                        Text(key).foregroundStyle(.secondary)
+                        Text(properties[key]?.label ?? "")
+                    }
+                }
+            }
+            .font(.caption)
+        }
+    }
+}
+
+private struct PadListResponseDTO: Decodable {
     let threads: [PadThreadDTO]
 }
 
@@ -386,7 +453,8 @@ private struct PadAnnotationCardView: View {
     let onDismiss: @MainActor () -> Void
 
     @State private var replyText: String = ""
-    @State private var isSubmitting: Bool = false
+    @State private var isSubmitting = false
+    @State private var error: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -413,7 +481,7 @@ private struct PadAnnotationCardView: View {
                                 .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.borderless)
-                        .accessibilityLabel("Dismiss comment")
+                        .accessibilityLabel("Dismiss annotation")
                     }
                 }
 
@@ -450,8 +518,9 @@ private struct PadAnnotationCardView: View {
                 }
 
                 if isFocused {
+                    PadProperties(properties: thread.metadata)
                     Divider()
-                    TextField("Reply…", text: $replyText, axis: .vertical)
+                    TextField(thread.commentPrompt, text: $replyText, axis: .vertical)
                         .textFieldStyle(.roundedBorder)
                         .font(.callout)
                         .lineLimit(1...4)
@@ -459,10 +528,21 @@ private struct PadAnnotationCardView: View {
                             submitReply(for: thread)
                         }
 
+                    if let error {
+                        Text(error).font(.caption).foregroundStyle(.red)
+                    }
                     HStack(spacing: 8) {
+                        if thread.isHighlight {
+                            Button("Remove Highlight", role: .destructive) {
+                                removeHighlight(thread)
+                            }
+                            .buttonStyle(.borderless)
+                            .controlSize(.small)
+                            .disabled(isSubmitting)
+                        }
                         Spacer()
 
-                        Button("Reply") {
+                        Button(thread.commentAction) {
                             submitReply(for: thread)
                         }
                         .buttonStyle(.borderedProminent)
@@ -478,7 +558,7 @@ private struct PadAnnotationCardView: View {
                 HStack(spacing: 8) {
                     ProgressView()
                         .controlSize(.small)
-                    Text("Loading comment…")
+                    Text("Loading annotation…")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -507,6 +587,23 @@ private struct PadAnnotationCardView: View {
         }
     }
 
+    private func removeHighlight(_ thread: PadThreadDTO) {
+        isSubmitting = true
+        Task { @MainActor in
+            defer { isSubmitting = false }
+            if await plugin.invokeAction(
+                action: "delete",
+                payload: ["thread_id": thread.id],
+                logicalPath: logicalPath,
+                context: context
+            ) {
+                onDismiss()
+            } else {
+                error = "Couldn’t remove the highlight. Try again."
+            }
+        }
+    }
+
     private func submitReply(for thread: PadThreadDTO) {
         let trimmed = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isSubmitting else { return }
@@ -521,6 +618,9 @@ private struct PadAnnotationCardView: View {
             )
             if ok {
                 replyText = ""
+                error = nil
+            } else {
+                error = "Couldn’t save the comment. Try again."
             }
         }
     }
@@ -536,6 +636,7 @@ private struct PadNewCommentCardView: View {
 
     @State private var commentText: String = ""
     @State private var isSubmitting: Bool = false
+    @State private var postFailed = false
     @FocusState private var isInputFocused: Bool
 
     var body: some View {
@@ -562,6 +663,11 @@ private struct PadNewCommentCardView: View {
                 .lineLimit(2...6)
                 .focused($isInputFocused)
                 .accessibilityIdentifier("pad-new-comment-field")
+            if postFailed {
+                Text("Couldn’t save the comment. Try again.")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
 
             HStack {
                 Spacer()
@@ -616,70 +722,36 @@ private struct PadNewCommentCardView: View {
             if ok {
                 commentText = ""
                 onDismiss()
+            } else {
+                postFailed = true
             }
         }
     }
 }
 
-// MARK: - Full Comments Sheet (All / Orphaned)
-
-private enum PadThreadSheetFilter: String, CaseIterable, Identifiable {
-    case all = "All"
-    case orphaned = "Orphaned"
-
-    var id: String { rawValue }
-}
+// MARK: - Annotations Sheet
 
 private struct PadThreadsSheetView: View {
     let plugin: PadUIPlugin
     let logicalPath: String
     let context: any PluginHostContext
 
-    @State private var filter: PadThreadSheetFilter = .all
     @State private var threads: [PadThreadDTO] = []
     @State private var isLoading: Bool = true
     @State private var replyDraftByThread: [String: String] = [:]
     @State private var busyThreadIDs: Set<String> = []
 
-    private var filteredThreads: [PadThreadDTO] {
-        switch filter {
-        case .all:
-            return threads.filter { $0.status == "open" }
-        case .orphaned:
-            return threads.filter { $0.resolvedAnchor.status == "orphaned" }
-        }
-    }
-
-    private var emptyTitle: String {
-        switch filter {
-        case .all: return "No Comments"
-        case .orphaned: return "No Orphaned Comments"
-        }
-    }
-
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Picker("Filter", selection: $filter) {
-                    ForEach(PadThreadSheetFilter.allCases) { item in
-                        Text(item.rawValue).tag(item)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-
-                Divider()
-
                 if isLoading && threads.isEmpty {
                     ProgressView()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if filteredThreads.isEmpty {
+                } else if threads.isEmpty {
                     ContentUnavailableView {
-                        Label(emptyTitle, systemImage: "text.bubble")
+                        Label("No Annotations", systemImage: "highlighter")
                     } description: {
-                        Text("Select text or choose Comment Here to start an anchored comment thread.")
+                        Text("Select text to highlight it, or add a comment.")
                     } actions: {
                         Button("New Comment") {
                             startNewCommentFromCurrentSelection()
@@ -689,7 +761,7 @@ private struct PadThreadsSheetView: View {
                     }
                 } else {
                     List {
-                        ForEach(filteredThreads) { thread in
+                        ForEach(threads) { thread in
                             sheetThreadRow(thread)
                                 .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
                         }
@@ -697,7 +769,7 @@ private struct PadThreadsSheetView: View {
                     .listStyle(.plain)
                 }
             }
-            .navigationTitle("Comments")
+            .navigationTitle("Annotations")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -725,16 +797,15 @@ private struct PadThreadsSheetView: View {
         .accessibilityIdentifier("pad-threads-sheet")
     }
 
-    private func isJumpableOpenThread(_ thread: PadThreadDTO) -> Bool {
-        thread.status == "open"
-            && thread.resolvedAnchor.status != "orphaned"
+    private func isJumpable(_ thread: PadThreadDTO) -> Bool {
+        thread.resolvedAnchor.status != "orphaned"
             && thread.resolvedAnchor.utf16Start != nil
             && thread.resolvedAnchor.utf16End != nil
     }
 
     @ViewBuilder
     private func sheetThreadRow(_ thread: PadThreadDTO) -> some View {
-        if isJumpableOpenThread(thread) {
+        if isJumpable(thread) {
             Button {
                 jumpAndFocus(thread)
             } label: {
@@ -769,6 +840,7 @@ private struct PadThreadsSheetView: View {
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 threadHeader(thread)
+                PadProperties(properties: thread.metadata)
 
                 ForEach(thread.messages) { msg in
                     VStack(alignment: .leading, spacing: 2) {
@@ -792,13 +864,13 @@ private struct PadThreadsSheetView: View {
                     set: { replyDraftByThread[thread.id] = $0 }
                 )
                 HStack(spacing: 8) {
-                    TextField("Reply…", text: draftBinding)
+                    TextField(thread.commentPrompt, text: draftBinding)
                         .textFieldStyle(.roundedBorder)
                         .font(.callout)
                         .onSubmit {
                             submitReply(for: thread)
                         }
-                    Button("Reply") {
+                    Button(thread.commentAction) {
                         submitReply(for: thread)
                     }
                     .buttonStyle(.bordered)
@@ -817,6 +889,10 @@ private struct PadThreadsSheetView: View {
 
     private func threadHeader(_ thread: PadThreadDTO) -> some View {
         HStack(spacing: 6) {
+            if thread.isHighlight {
+                Image(systemName: "highlighter")
+                    .accessibilityLabel("Highlight")
+            }
             if !thread.resolvedAnchor.exact.isEmpty {
                 Text("“\(thread.resolvedAnchor.exact)”")
                     .font(.caption.italic())
@@ -830,7 +906,7 @@ private struct PadThreadsSheetView: View {
             }
             Spacer()
             if thread.resolvedAnchor.status == "orphaned" {
-                Text("Orphaned")
+                Text("Text unavailable")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -930,10 +1006,14 @@ private struct PadSettingsView: View {
                         .foregroundStyle(.red)
                 }
             } footer: {
-                Text("Adds anchored comment threads to any note in this group. Threads sync via a dedicated sidecar room without altering your note’s Markdown.")
+                Text("Highlights and comments sync with the note without changing its text.")
             }
 
             Section("How to Use") {
+                LabeledContent("Highlight text") {
+                    Text("Select text → Highlight")
+                        .foregroundStyle(.secondary)
+                }
                 LabeledContent("Comment on text") {
                     Text("Select text → Comment on Selection")
                         .foregroundStyle(.secondary)
@@ -942,8 +1022,8 @@ private struct PadSettingsView: View {
                     Text("⌘P → Pad: Comment Here")
                         .foregroundStyle(.secondary)
                 }
-                LabeledContent("Review threads") {
-                    Text("Tap a highlight or choose … → Comments")
+                LabeledContent("Browse annotations") {
+                    Text("Tap a highlight or choose … → Annotations")
                         .foregroundStyle(.secondary)
                 }
             }

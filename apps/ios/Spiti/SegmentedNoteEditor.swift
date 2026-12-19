@@ -299,7 +299,7 @@ struct SegmentedNoteEditor: View {
         let resolvedAnchorRects = mergedAnchorRects()
         GeometryReader { geo in
             let presentationMode = EditorMarginLayout.presentationMode(viewportWidth: geo.size.width)
-            let hasAnnotations = !noteDecorations.isEmpty || activeOverlay != nil
+            let hasAnnotations = noteDecorations.contains(where: \.showsPreview) || annotationFocus.anchorKey != nil
             let showsMarginRail: Bool = {
                 if case .marginRail = presentationMode, hasAnnotations {
                     return true

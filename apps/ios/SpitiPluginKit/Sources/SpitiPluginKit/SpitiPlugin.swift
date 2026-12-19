@@ -480,19 +480,22 @@ public struct PluginEditorDecoration: Identifiable, Equatable, Sendable {
     public let utf16SourceRange: Range<Int>
     public let style: PluginEditorDecorationStyle
     public let accessibilityLabel: String
+    public let showsPreview: Bool
 
     public init(
         id: String,
         pluginID: String,
         utf16SourceRange: Range<Int>,
         style: PluginEditorDecorationStyle,
-        accessibilityLabel: String
+        accessibilityLabel: String,
+        showsPreview: Bool = true
     ) {
         self.id = id
         self.pluginID = pluginID
         self.utf16SourceRange = utf16SourceRange
         self.style = style
         self.accessibilityLabel = accessibilityLabel
+        self.showsPreview = showsPreview
     }
 }
 
