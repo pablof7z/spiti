@@ -1317,7 +1317,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                     }
                 ]
                 #if targetEnvironment(macCatalyst)
-                if isExternal, let url = URL(string: item.target), let openWebLink = self.controller.openWebLink {
+                if let url = WorkspacePath.webURL(from: item.target), let openWebLink = self.controller.openWebLink {
                     openActions.append(UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
                         openWebLink(url, .split(.right))
                     })

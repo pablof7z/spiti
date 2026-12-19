@@ -453,6 +453,28 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testLinkListShowsAppAndNoteDestinations() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "link-list-showcase"
+        app.launch()
+
+        let rows = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH %@", "link-list-row-"))
+        let note = rows.matching(NSPredicate(format: "label BEGINSWITH %@", "Spiti+")).firstMatch
+        let walkthrough = rows.matching(NSPredicate(format: "label BEGINSWITH %@", "TTS29 walkthrough")).firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(walkthrough.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Note, web, and TTS29 indicators", in: app)
+
+        note.tap()
+        let editor = app.textViews.matching(
+            NSPredicate(format: "value CONTAINS %@", "Shared household notes app.")
+        ).firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5), app.debugDescription)
+    }
+
+    @MainActor
     func testMarkdownBulletRowsRevealRemove() throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("Exercises compact row swipes") }
         continueAfterFailure = false

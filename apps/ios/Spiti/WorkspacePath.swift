@@ -217,7 +217,7 @@ enum WorkspacePath {
         let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let colon = trimmed.firstIndex(of: ":") else { return false }
         let scheme = trimmed[..<colon].lowercased()
-        return ["http", "https", "mailto", "tel", "sms", "household-member", "spiti"].contains(scheme)
+        return ["http", "https", "mailto", "tel", "sms", "household-member", "spiti", "tts29"].contains(scheme)
     }
 
     /// Returns a validated `http` or `https` URL with a non-empty host.

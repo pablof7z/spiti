@@ -212,6 +212,20 @@ fn markdown_link_resolution_supports_storage_and_logical_targets() {
 }
 
 #[test]
+fn tts29_links_resolve_externally() {
+    let source = wp("README.md");
+    let resolver = PathResolver::new(std::slice::from_ref(&source));
+    let target = "tts29://transport-first";
+
+    assert_eq!(
+        resolver.resolve_workspace_link(target, &source, &Default::default()),
+        Some(notes_peer::logical_path::WorkspaceLinkTarget::External(
+            target.to_owned()
+        ))
+    );
+}
+
+#[test]
 fn contentless_directory_ancestors_create_zero_files_and_merge_conflict_free() {
     let existing = vec![
         wp("projects/spiti/Product/Docs/CLI.md"),

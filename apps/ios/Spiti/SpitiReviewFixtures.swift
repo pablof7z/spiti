@@ -593,6 +593,7 @@ enum SpitiReviewFixtures {
             - [[projects/kalymnos|Kalymnos guidebook]]
             - [[projects/cut-tracker|Cut Tracker]]
             - [Apple HIG](https://developer.apple.com/design/human-interface-guidelines/)
+            - [TTS29 walkthrough](tts29://transport-first)
 
             ## Mixed Notes
 
