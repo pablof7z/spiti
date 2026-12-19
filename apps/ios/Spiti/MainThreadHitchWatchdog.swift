@@ -326,6 +326,7 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
                 .month()
                 .day()
                 .time(includingFractionalSeconds: true)
+                .timeZone(separator: .omitted)
         )
     }
 
@@ -739,10 +740,17 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
         defer { historyLock.unlock() }
 
         var snapshot = ensureHistoryLoadedLocked()
+        let hourKey = PerformanceRollupBucket.hourKey(for: date)
         let dayKey = PerformanceRollupBucket.dayKey(for: date)
         let buildID = PerformanceRollupBucket.buildID(appVersion: appVersion, buildNumber: buildNumber)
         let buildLabel = PerformanceRollupBucket.buildLabel(appVersion: appVersion, buildNumber: buildNumber)
 
+        upsertBucket(in: &snapshot.hourly, id: hourKey, label: hourKey) { bucket in
+            if monitoredDelta > 0 {
+                bucket.monitoredSeconds += monitoredDelta
+            }
+            bucket.recordHitch(durationMs: durationMs)
+        }
         upsertBucket(in: &snapshot.daily, id: dayKey, label: dayKey) { bucket in
             if monitoredDelta > 0 {
                 bucket.monitoredSeconds += monitoredDelta
@@ -766,12 +774,16 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
         date: Date,
         to snapshot: inout PerformanceHistorySnapshot
     ) {
+        let hourKey = PerformanceRollupBucket.hourKey(for: date)
         let dayKey = PerformanceRollupBucket.dayKey(for: date)
         let appVersion = Self.currentAppVersion
         let buildNumber = Self.currentBuildNumber
         let buildID = PerformanceRollupBucket.buildID(appVersion: appVersion, buildNumber: buildNumber)
         let buildLabel = PerformanceRollupBucket.buildLabel(appVersion: appVersion, buildNumber: buildNumber)
 
+        upsertBucket(in: &snapshot.hourly, id: hourKey, label: hourKey) { bucket in
+            bucket.monitoredSeconds += delta
+        }
         upsertBucket(in: &snapshot.daily, id: dayKey, label: dayKey) { bucket in
             bucket.monitoredSeconds += delta
         }
@@ -817,6 +829,7 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
         let existingReports = loadReports()
         for report in existingReports {
             let reportDate = PerformanceDiagnosticsAnalyzer.parseISODate(report.timestamp) ?? Date()
+            let hourKey = PerformanceRollupBucket.hourKey(for: reportDate)
             let dayKey = PerformanceRollupBucket.dayKey(for: reportDate)
             let buildID = PerformanceRollupBucket.buildID(
                 appVersion: report.appVersion,
@@ -826,6 +839,9 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
                 appVersion: report.appVersion,
                 buildNumber: report.buildNumber
             )
+            upsertBucket(in: &seeded.hourly, id: hourKey, label: hourKey) { bucket in
+                bucket.recordHitch(durationMs: report.durationMs)
+            }
             upsertBucket(in: &seeded.daily, id: dayKey, label: dayKey) { bucket in
                 bucket.recordHitch(durationMs: report.durationMs)
             }
@@ -862,7 +878,7 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
 
         seeded.normalize()
         cachedHistory = seeded
-        if !seeded.daily.isEmpty || !seeded.builds.isEmpty {
+        if !seeded.hourly.isEmpty || !seeded.daily.isEmpty || !seeded.builds.isEmpty {
             writeHistoryLocked(seeded)
             lastHistoryDiskWriteUptimeNs = DispatchTime.now().uptimeNanoseconds
         }

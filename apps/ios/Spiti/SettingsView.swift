@@ -795,6 +795,7 @@ struct StorageSettingsView: View {
 // MARK: - App Advanced Settings
 
 struct AdvancedSettingsView: View {
+    @Environment(\.openWindow) private var openWindow
     @State private var hitchWatchdogEnabled: Bool = MainThreadHitchWatchdog.shared.isEnabled
     @State private var reportCount: Int = MainThreadHitchWatchdog.shared.reportFiles().count
     @State private var diagnosticsBadge: String = ""
@@ -803,6 +804,24 @@ struct AdvancedSettingsView: View {
 
     private var logsPath: String {
         MainThreadHitchWatchdog.shared.reportsDirectoryURL.path
+    }
+
+    private func openPerformanceDashboardWindow() {
+        #if targetEnvironment(macCatalyst)
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            if windowScene.session.userInfo?["com.apple.SwiftUI.sceneID"] as? String == "performance-dashboard" {
+                UIApplication.shared.requestSceneSessionActivation(
+                    windowScene.session,
+                    userActivity: nil,
+                    options: nil,
+                    errorHandler: nil
+                )
+                return
+            }
+        }
+        openWindow(id: "performance-dashboard")
+        #endif
     }
 
     var body: some View {
@@ -815,22 +834,46 @@ struct AdvancedSettingsView: View {
                         refreshDiagnosticsState()
                     }
 
-                NavigationLink {
-                    PerformanceDiagnosticsView()
-                } label: {
-                    LabeledContent("Performance Diagnostics") {
-                        HStack(spacing: 6) {
-                            Text(diagnosticsBadge)
-                                .foregroundStyle(HighContrastTint.secondaryText)
-                            if let trend = diagnosticsTrend, let trendBadge = trend.compactBadgeText {
-                                Text(trendBadge)
-                                    .font(.subheadline.weight(.medium).monospacedDigit())
-                                    .foregroundStyle(trend.direction == .regressing ? Color.red : Color.green)
+                if DevicePlatform.isMac {
+                    Button {
+                        openPerformanceDashboardWindow()
+                    } label: {
+                        LabeledContent("Performance Diagnostics") {
+                            HStack(spacing: 6) {
+                                Text(diagnosticsBadge)
+                                    .foregroundStyle(HighContrastTint.secondaryText)
+                                if let trend = diagnosticsTrend, let trendBadge = trend.compactBadgeText {
+                                    Text(trendBadge)
+                                        .font(.subheadline.weight(.medium).monospacedDigit())
+                                        .foregroundStyle(trend.direction == .regressing ? Color.red : Color.green)
+                                }
+                                Image(systemName: "arrow.up.forward.square")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("advanced-performance-diagnostics-row")
+                } else {
+                    NavigationLink {
+                        PerformanceDiagnosticsView()
+                    } label: {
+                        LabeledContent("Performance Diagnostics") {
+                            HStack(spacing: 6) {
+                                Text(diagnosticsBadge)
+                                    .foregroundStyle(HighContrastTint.secondaryText)
+                                if let trend = diagnosticsTrend, let trendBadge = trend.compactBadgeText {
+                                    Text(trendBadge)
+                                        .font(.subheadline.weight(.medium).monospacedDigit())
+                                        .foregroundStyle(trend.direction == .regressing ? Color.red : Color.green)
+                                }
                             }
                         }
                     }
+                    .accessibilityIdentifier("advanced-performance-diagnostics-row")
                 }
-                .accessibilityIdentifier("advanced-performance-diagnostics-row")
 
                 if hitchWatchdogEnabled || reportCount > 0 {
                     if DevicePlatform.isMac {

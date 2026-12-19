@@ -39,7 +39,8 @@ DEFAULT_CHANNEL = "#household"
 MOSAICO_HOME = pathlib.Path.home() / ".mosaico"
 MOSAICO_PROTOCOL_VERSION = 72
 
-IN_APP_HITCH_DIR = (
+UNSANDBOXED_HITCH_DIR = pathlib.Path.home() / "Library" / "Logs" / "SpitiHitches"
+CONTAINER_HITCH_DIR = (
     pathlib.Path.home()
     / "Library"
     / "Containers"
@@ -49,7 +50,21 @@ IN_APP_HITCH_DIR = (
     / "Logs"
     / "SpitiHitches"
 )
+IN_APP_HITCH_DIRS = (UNSANDBOXED_HITCH_DIR, CONTAINER_HITCH_DIR)
 APP_EXECUTABLE_SUFFIX = "Spiti+.app/Contents/MacOS/Spiti"
+
+
+def scan_hitch_files(
+    dirs: tuple[pathlib.Path, ...] = IN_APP_HITCH_DIRS,
+) -> list[pathlib.Path]:
+    """Return deduplicated `hitch-*.json` files across all watched hitch directories."""
+    by_name: dict[str, pathlib.Path] = {}
+    for directory in dirs:
+        if not directory.exists():
+            continue
+        for hitch_path in directory.glob("hitch-*.json"):
+            by_name.setdefault(hitch_path.name, hitch_path)
+    return [by_name[name] for name in sorted(by_name)]
 
 
 def parse_etime_seconds(etime: str) -> int:
@@ -356,8 +371,9 @@ def list_diagnostics(output_dir: pathlib.Path, limit: int = 10) -> int:
             except (OSError, json.JSONDecodeError):
                 print(f"  {meta_path}")
 
-    print(f"\nIn-app main-thread hitches ({IN_APP_HITCH_DIR}):")
-    hitches = sorted(IN_APP_HITCH_DIR.glob("hitch-*.json"), reverse=True)[:limit]
+    watched = ", ".join(str(d) for d in IN_APP_HITCH_DIRS)
+    print(f"\nIn-app main-thread hitches ({watched}):")
+    hitches = list(reversed(scan_hitch_files()))[:limit]
     if not hitches:
         print("  (none)")
     else:
@@ -390,10 +406,12 @@ def run_daemon(args: argparse.Namespace) -> int:
     last_notify_monotonic = 0.0
 
     seen_hitches = _load_seen_hitches(args.state_file)
-    if not seen_hitches and IN_APP_HITCH_DIR.exists():
-        # Seed existing hitch files on first run so we only alert on newly captured hitches.
-        seen_hitches = {p.name for p in IN_APP_HITCH_DIR.glob("hitch-*.json")}
-        _save_seen_hitches(args.state_file, seen_hitches)
+    if not seen_hitches:
+        existing_hitches = scan_hitch_files()
+        if existing_hitches:
+            # Seed existing hitch files on first run so we only alert on newly captured hitches.
+            seen_hitches = {p.name for p in existing_hitches}
+            _save_seen_hitches(args.state_file, seen_hitches)
 
     pending_hitches: list[pathlib.Path] = []
 
@@ -449,9 +467,9 @@ def run_daemon(args: argparse.Namespace) -> int:
                 )
                 captured_cpu = cpu
 
-        # Watch for newly written in-app main-thread hitch reports.
-        if IN_APP_HITCH_DIR.exists():
-            current_hitches = sorted(IN_APP_HITCH_DIR.glob("hitch-*.json"))
+        # Watch for newly written in-app main-thread hitch reports across unsandboxed & container dirs.
+        current_hitches = scan_hitch_files()
+        if current_hitches:
             newly_seen = [p for p in current_hitches if p.name not in seen_hitches]
             if newly_seen:
                 for p in newly_seen:
