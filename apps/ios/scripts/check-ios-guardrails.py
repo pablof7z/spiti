@@ -34,6 +34,7 @@ Enforces architectural and UX invariants learned from repeated corrections:
   30. no-extract-linked-paths-in-plugin-views: do not call `MarkdownBlocks.extractLinkedWorkspacePaths` inside plugin view bodies or SwiftUI `body` blocks; use precomputed codec/index metadata instead of re-parsing Markdown on render.
   31. no-uniffi-error-message-field: do not name a variant field `message` in any Rust `#[derive(...uniffi::Error...)]` enum under `crates/`; Kotlin UniFFI collides with `java.lang.Throwable.message` (use `detail: String` instead).
   32. no-scrollview-scaleeffect-zoom: do not build zoomable diagram/media viewers with SwiftUI `.scaleEffect(zoomScale/magnification/pinchScale)` or `.scaleEffect(..., anchor: .topLeading)`; use a viewport camera (`MermaidViewportCamera` in `MermaidFlowchart.swift`) or native `UIScrollView` (`PhotoViews.swift`) inside `.fullScreenCover`.
+  33. no-parallel-sort-types: sorting is owned by the standalone `SortSpec` + `ItemSorter` primitive in `apps/ios/Spiti/SortSpec.swift`; do not re-introduce parallel sort enums/structs (`ViewSort`, `ViewSortField`, `ViewSortDirection`, `FolderSortSetting`, `FolderSortField`, `FolderSortDirection`, `FolderSortKey`, `TodoSortOption`) or bridge converters (`todoSortOption(for:)`, `viewSort(for:)`).
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -199,6 +200,15 @@ def check_swift_files(root: pathlib.Path) -> list[str]:
             "Do not normalize view paths with ad-hoc .md appending; resolve paths through LogicalPathCatalog or WorkspaceStore.notePath(_:).",
             lambda p: True,
         ),
+        (
+            "no-parallel-sort-types",
+            re.compile(
+                r"\b(?:ViewSort|ViewSortField|ViewSortDirection|FolderSortSetting|FolderSortField|FolderSortDirection|FolderSortKey|TodoSortOption)\b"
+                r"|\b(?:todoSortOption|viewSort)\s*\(\s*for:"
+            ),
+            "Sorting is owned by the standalone SortSpec + ItemSorter primitive in apps/ios/Spiti/SortSpec.swift; do not re-introduce parallel sort types (ViewSort, FolderSortSetting, TodoSortOption) or bridge converters.",
+            lambda p: True,
+        ),
     ]
 
     for swift_file in iter_ios_swift_files(root):
@@ -209,7 +219,7 @@ def check_swift_files(root: pathlib.Path) -> list[str]:
             for rule, regex, guidance, predicate in patterns:
                 if not predicate(swift_file):
                     continue
-                target = code if rule == "no-frontmatter-filesystem-metadata" else line
+                target = code if rule in {"no-frontmatter-filesystem-metadata", "no-parallel-sort-types"} else line
                 if regex.search(target):
                     allowed, allow_err = is_allowed(line, rule, today)
                     if allow_err:
