@@ -82,6 +82,7 @@
 		5871D03ABA4F7F5D59B9380D /* DelimiterPairEditEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0B2417F5657E932BAA5F251 /* DelimiterPairEditEngine.swift */; };
 		58938AE605923BB120DEB5E3 /* SegmentedInlineViewSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14830A3E91D09FE694331F2B /* SegmentedInlineViewSection.swift */; };
 		5955698BB88BA32C3A13C512 /* BlockWorkspaceWorkflowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22F03BFB37AF1C4C121B51A1 /* BlockWorkspaceWorkflowTests.swift */; };
+		59AB257CDB21E228511CE94B /* SpitiTTS29Plugin in Frameworks */ = {isa = PBXBuildFile; productRef = 042EA194FF8E5983D3889032 /* SpitiTTS29Plugin */; };
 		5B06508D3B760652C3BE3100 /* CodeSyntaxHighlighter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7851113BEF36CEB775DD68EA /* CodeSyntaxHighlighter.swift */; };
 		5DCD8375DB3FF61DC11542D5 /* WorkspaceIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9F453ECD391C84EC80881D8 /* WorkspaceIndex.swift */; };
 		5EC4258D7591AD225E83E020 /* ViewModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 340866F5E2A2EA127920BDF2 /* ViewModels.swift */; };
@@ -185,6 +186,7 @@
 		E2F1FC3C2A6CF0DCDC50F15B /* UserProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C301CAAA69359B6FC344414 /* UserProfile.swift */; };
 		E31A26612F93C2608E57FC6E /* PathShellTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9C8808A72C48674CA3A41C2 /* PathShellTests.swift */; };
 		E3303B3610A3BD0976BD5E5F /* PluginPlainTextFallbackView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 301E2270CE200AA50463E1E9 /* PluginPlainTextFallbackView.swift */; };
+		E3DF9EF425AFE302FFE88BBD /* SpitiTTS29Plugin in Frameworks */ = {isa = PBXBuildFile; productRef = CABD60908E6828F5C3CD0285 /* SpitiTTS29Plugin */; };
 		E45A73BA3272DEC020D4FF10 /* ContactImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EB15F8CA0BAC9EEA187EDAC /* ContactImporter.swift */; };
 		E4D61551565920EED999E42D /* NoteChangesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFE7DBE66D5A50A3883B0A73 /* NoteChangesTests.swift */; };
 		E625EB614203C5EBCB962BF9 /* WorkspaceSearchIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5841EC0465B424579CA1B66F /* WorkspaceSearchIndex.swift */; };
@@ -360,6 +362,7 @@
 		AC9A3EE6041A70658A777829 /* WorkspaceSidebarTreeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceSidebarTreeTests.swift; sourceTree = "<group>"; };
 		AD4626F39F41C853C8581CE2 /* SeenChangeStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeenChangeStoreTests.swift; sourceTree = "<group>"; };
 		B0B2417F5657E932BAA5F251 /* DelimiterPairEditEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DelimiterPairEditEngine.swift; sourceTree = "<group>"; };
+		B250800ABA228F9D785B4F5B /* SpitiTTS29Plugin */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SpitiTTS29Plugin; path = ../../plugins/tts29/SpitiTTS29Plugin; sourceTree = SOURCE_ROOT; };
 		B26DE8F084DEAC9850647207 /* HotkeyCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HotkeyCapture.swift; sourceTree = "<group>"; };
 		B540680965B606699F8DA913 /* ContactImportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContactImportTests.swift; sourceTree = "<group>"; };
 		B56E8828472D6150C6D839B0 /* SegmentedMermaidSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SegmentedMermaidSection.swift; sourceTree = "<group>"; };
@@ -429,6 +432,7 @@
 				850C7288BAA81B6881B5FBA7 /* SpitiPluginKit in Frameworks */,
 				50F83E19CDFF56699A3D1DE5 /* SpitiMosaicoPlugin in Frameworks */,
 				1A2449D92B8FB6100CCC9488 /* SpitiPadPlugin in Frameworks */,
+				59AB257CDB21E228511CE94B /* SpitiTTS29Plugin in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -442,6 +446,7 @@
 				7323A24DAB1EAC6F50D84396 /* SpitiPluginKit in Frameworks */,
 				77D3FEFBB5B280DCD2507E63 /* SpitiMosaicoPlugin in Frameworks */,
 				C987B885ACDA8A93B2D6C2DF /* SpitiPadPlugin in Frameworks */,
+				E3DF9EF425AFE302FFE88BBD /* SpitiTTS29Plugin in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -648,6 +653,7 @@
 				1CDC828467C96D6D3E5A38AD /* NotesPeer */,
 				32CA4A1DD281031C9612035F /* SpitiPadPlugin */,
 				478126BF3FD2F91A94B2CF92 /* SpitiPluginKit */,
+				B250800ABA228F9D785B4F5B /* SpitiTTS29Plugin */,
 			);
 			name = Packages;
 			sourceTree = "<group>";
@@ -728,6 +734,7 @@
 				EF9E4B226F9DCC518E3EAAB3 /* SpitiPluginKit */,
 				9E3F5D3FFB4832AA6D1901AB /* SpitiMosaicoPlugin */,
 				0414B90173FDBC92133DFA3F /* SpitiPadPlugin */,
+				CABD60908E6828F5C3CD0285 /* SpitiTTS29Plugin */,
 			);
 			productName = Spiti;
 			productReference = 9D382C6FF387AAA08081A4A1 /* Spiti.app */;
@@ -751,6 +758,7 @@
 				A2A96629B5C5E5A330060A99 /* SpitiPluginKit */,
 				2D4ADD78E973ECB354EE6A40 /* SpitiMosaicoPlugin */,
 				8F14748B65457CB7E85542B6 /* SpitiPadPlugin */,
+				042EA194FF8E5983D3889032 /* SpitiTTS29Plugin */,
 			);
 			productName = SpitiTests;
 			productReference = 92A64512A4D81B9678E0026F /* SpitiTests.xctest */;
@@ -810,6 +818,7 @@
 				A5EFA98DB6C508F2A59B105B /* XCLocalSwiftPackageReference "../../plugins/mosaico/ios" */,
 				20484C80723BCE5FFF6CA691 /* XCLocalSwiftPackageReference "../../plugins/pad/SpitiPadPlugin" */,
 				F4F719AF7B1456774D25E50B /* XCLocalSwiftPackageReference "SpitiPluginKit" */,
+				744479D4209E7DEDBD5094FD /* XCLocalSwiftPackageReference "../../plugins/tts29/SpitiTTS29Plugin" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 87297951003B96E72C5097F4 /* Products */;
@@ -1355,6 +1364,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = "../../build/notes-peer/NotesPeer";
 		};
+		744479D4209E7DEDBD5094FD /* XCLocalSwiftPackageReference "../../plugins/tts29/SpitiTTS29Plugin" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../../plugins/tts29/SpitiTTS29Plugin;
+		};
 		A5EFA98DB6C508F2A59B105B /* XCLocalSwiftPackageReference "../../plugins/mosaico/ios" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = ../../plugins/mosaico/ios;
@@ -1389,6 +1402,10 @@
 			isa = XCSwiftPackageProductDependency;
 			productName = SpitiPadPlugin;
 		};
+		042EA194FF8E5983D3889032 /* SpitiTTS29Plugin */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SpitiTTS29Plugin;
+		};
 		150F9A4FD15FC9EF85C4AA4E /* NotesPeer */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = NotesPeer;
@@ -1422,6 +1439,10 @@
 		A2A96629B5C5E5A330060A99 /* SpitiPluginKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = SpitiPluginKit;
+		};
+		CABD60908E6828F5C3CD0285 /* SpitiTTS29Plugin */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SpitiTTS29Plugin;
 		};
 		EF9E4B226F9DCC518E3EAAB3 /* SpitiPluginKit */ = {
 			isa = XCSwiftPackageProductDependency;

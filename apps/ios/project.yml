@@ -17,6 +17,8 @@ packages:
     path: ../../plugins/mosaico/ios
   SpitiPadPlugin:
     path: ../../plugins/pad/SpitiPadPlugin
+  SpitiTTS29Plugin:
+    path: ../../plugins/tts29/SpitiTTS29Plugin
 configs:
   Debug: debug
   Release: release
@@ -42,6 +44,8 @@ targets:
         product: SpitiMosaicoPlugin
       - package: SpitiPadPlugin
         product: SpitiPadPlugin
+      - package: SpitiTTS29Plugin
+        product: SpitiTTS29Plugin
     info:
       path: Spiti/Info.plist
       properties:
@@ -101,6 +105,8 @@ targets:
         product: SpitiMosaicoPlugin
       - package: SpitiPadPlugin
         product: SpitiPadPlugin
+      - package: SpitiTTS29Plugin
+        product: SpitiTTS29Plugin
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

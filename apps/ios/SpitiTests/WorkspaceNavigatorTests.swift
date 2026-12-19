@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import SpitiPluginKit
 import SwiftUI
 import XCTest
 @testable import Spiti
@@ -31,6 +32,87 @@ final class WorkspaceNavigatorTests: XCTestCase {
         )
 
         XCTAssertEqual(openedURL?.absoluteString, target)
+    }
+
+    func testTTS29LinkRoutesToDocumentPaneWhenPluginEnabledAndMounted() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try WorkspaceStore(rootDirectory: directory)
+        try store.pluginHost.setPluginEnabled("tts29", enabled: true)
+        try store.pluginHost.upsertMount(
+            PluginMountBinding(
+                id: "tts29-mount",
+                pluginID: "tts29",
+                mountPath: "/tts29",
+                optionsJSON: "{\"group_id\":\"personal\"}"
+            )
+        )
+
+        var openedNotes: [String] = []
+        var openedExternalURLs: [URL] = []
+
+        // First walkthrough link from root note.
+        WorkspaceNavigator.openWorkspaceLink(
+            "tts29://transport-first",
+            from: WorkspacePath.rootStoragePath,
+            store: store,
+            openURL: OpenURLAction { url in
+                openedExternalURLs.append(url)
+                return .handled
+            },
+            openWebLink: { _, _ in XCTFail("Expected in-app plugin pane, not web pane") },
+            onOpenNote: { path in openedNotes.append(path) }
+        )
+
+        // Same-family case: second distinct item ID opened from a nested spec note.
+        WorkspaceNavigator.openWorkspaceLink(
+            "tts29://walkthrough-second-spec",
+            from: "projects/spiti/spec.md",
+            store: store,
+            openURL: OpenURLAction { url in
+                openedExternalURLs.append(url)
+                return .handled
+            },
+            openWebLink: { _, _ in XCTFail("Expected in-app plugin pane, not web pane") },
+            onOpenNote: { path in openedNotes.append(path) }
+        )
+
+        XCTAssertEqual(
+            openedNotes,
+            ["/tts29/items/transport-first", "/tts29/items/walkthrough-second-spec"]
+        )
+        XCTAssertTrue(openedExternalURLs.isEmpty, "Enabled TTS29 plugin must not fall back to system URL handoff")
+
+        // Ordinary external links keep their existing behavior.
+        WorkspaceNavigator.openWorkspaceLink(
+            "https://example.com/spec",
+            from: "projects/spiti/spec.md",
+            store: store,
+            openURL: OpenURLAction { url in
+                openedExternalURLs.append(url)
+                return .handled
+            },
+            onOpenNote: { _ in XCTFail("Expected external URL handling for https://") }
+        )
+        XCTAssertEqual(openedExternalURLs.map(\.absoluteString), ["https://example.com/spec"])
+
+        // Disabling TTS29 in the group restores system URL handoff (group boundary).
+        try store.pluginHost.setPluginEnabled("tts29", enabled: false)
+        openedNotes.removeAll()
+        openedExternalURLs.removeAll()
+        WorkspaceNavigator.openWorkspaceLink(
+            "tts29://transport-first",
+            from: WorkspacePath.rootStoragePath,
+            store: store,
+            openURL: OpenURLAction { url in
+                openedExternalURLs.append(url)
+                return .handled
+            },
+            onOpenNote: { _ in XCTFail("Disabled group must not route into plugin pane") }
+        )
+        XCTAssertEqual(openedExternalURLs.map(\.absoluteString), ["tts29://transport-first"])
     }
 
     // MARK: - Split Placement (Cross-Platform)
