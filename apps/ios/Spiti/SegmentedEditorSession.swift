@@ -229,9 +229,17 @@ final class SegmentedEditorSession {
         }
     }
 
+    private var pluginFenceLanguages: Set<String> {
+        store?.pluginHost.registeredFenceLanguages ?? []
+    }
+
     // MARK: - Loading & Scoped Persistence
 
-    func loadFromBody(_ text: String, preserveBlockIDs: Bool = true) {
+    func loadFromBody(
+        _ text: String,
+        preserveBlockIDs: Bool = true,
+        pluginFenceLanguages overrideFenceLanguages: Set<String>? = nil
+    ) {
         pendingPersistTask?.cancel()
         pendingPersistTask = nil
         pendingPersistScope = nil
@@ -244,9 +252,10 @@ final class SegmentedEditorSession {
             focusedProseID = nil
             focusedItemID = nil
         }
+        let fenceLanguages = overrideFenceLanguages ?? pluginFenceLanguages
         parsed = preserveBlockIDs
-            ? SegmentedDocumentCodec.parse(text, preservingIDsFrom: parsed.blocks)
-            : SegmentedDocumentCodec.parse(text)
+            ? SegmentedDocumentCodec.parse(text, preservingIDsFrom: parsed.blocks, pluginFenceLanguages: fenceLanguages)
+            : SegmentedDocumentCodec.parse(text, pluginFenceLanguages: fenceLanguages)
         persistedBody = text
         persistedDocument = parsed
         refreshBodyLinkedTargets(for: text)
@@ -503,7 +512,11 @@ final class SegmentedEditorSession {
         undoManager.endUndoGrouping()
 
         persistedBody = restoredBody
-        parsed = SegmentedDocumentCodec.parse(restoredBody, preservingIDsFrom: parsed.blocks)
+        parsed = SegmentedDocumentCodec.parse(
+            restoredBody,
+            preservingIDsFrom: parsed.blocks,
+            pluginFenceLanguages: pluginFenceLanguages
+        )
         persistedDocument = parsed
         let undoDiff = SourceDifference(from: currentBody, to: restoredBody)
         if Self.diffTouchesLinkDelimiters(oldBody: currentBody, diff: undoDiff) {
@@ -568,7 +581,12 @@ final class SegmentedEditorSession {
 
         guard allowsEditing else { return }
         let oldBody = persistedBody
-        let updated = SegmentedDocumentCodec.applyingChanges(from: persistedDocument, to: parsed, in: oldBody)
+        let updated = SegmentedDocumentCodec.applyingChanges(
+            from: persistedDocument,
+            to: parsed,
+            in: oldBody,
+            pluginFenceLanguages: pluginFenceLanguages
+        )
         guard updated != oldBody else {
             pendingSelectionBeforeTyping = nil
             return
@@ -579,7 +597,11 @@ final class SegmentedEditorSession {
         pendingSelectionBeforeTyping = nil
 
         persistedBody = updated
-        persistedDocument = SegmentedDocumentCodec.parse(updated, preservingIDsFrom: parsed.blocks)
+        persistedDocument = SegmentedDocumentCodec.parse(
+            updated,
+            preservingIDsFrom: parsed.blocks,
+            pluginFenceLanguages: pluginFenceLanguages
+        )
         let editDiff = SourceDifference(from: oldBody, to: updated)
         if Self.diffTouchesLinkDelimiters(oldBody: oldBody, diff: editDiff) {
             refreshBodyLinkedTargets(for: updated)
@@ -620,7 +642,10 @@ final class SegmentedEditorSession {
         guard allowsEditing else { return }
         let trimmed = snippet.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        let appended = SegmentedDocumentCodec.parse(trimmed).blocks
+        let appended = SegmentedDocumentCodec.parse(
+            trimmed,
+            pluginFenceLanguages: pluginFenceLanguages
+        ).blocks
         parsed.blocks.append(contentsOf: appended)
         persist(scope: .document)
     }
@@ -652,7 +677,10 @@ final class SegmentedEditorSession {
                 originalFilename: item.originalFilename,
                 forNotePath: notePath
             ) else { continue }
-            blocks.append(contentsOf: SegmentedDocumentCodec.parse(imported.markdown).blocks)
+            blocks.append(contentsOf: SegmentedDocumentCodec.parse(
+                imported.markdown,
+                pluginFenceLanguages: pluginFenceLanguages
+            ).blocks)
         }
         guard !blocks.isEmpty else { return }
         let beforeSelection = captureCurrentSelection()
@@ -851,7 +879,8 @@ final class SegmentedEditorSession {
         return SegmentedDocumentCodec.sourceChecklistBlock(
             in: persistedBody,
             persistedDocument: persistedDocument,
-            itemID: itemID
+            itemID: itemID,
+            pluginFenceLanguages: pluginFenceLanguages
         )
     }
 
@@ -1407,7 +1436,12 @@ final class SegmentedEditorSession {
         flushPendingPersist()
         guard let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
               case .prose(_, let text) = parsed.blocks[blockIndex] else { return }
-        let expectedBody = SegmentedDocumentCodec.applyingChanges(from: persistedDocument, to: parsed, in: persistedBody)
+        let expectedBody = SegmentedDocumentCodec.applyingChanges(
+            from: persistedDocument,
+            to: parsed,
+            in: persistedBody,
+            pluginFenceLanguages: pluginFenceLanguages
+        )
         // Only reload from persistedBody when persistence actually succeeded (don't wipe unsaved edits on failure).
         guard expectedBody == persistedBody else { return }
 
@@ -1420,7 +1454,8 @@ final class SegmentedEditorSession {
             return
         }
 
-        let reparsed = SegmentedDocumentCodec.parse(text).blocks
+        let fenceLanguages = pluginFenceLanguages
+        let reparsed = SegmentedDocumentCodec.parse(text, pluginFenceLanguages: fenceLanguages).blocks
         let promotedWidget = reparsed.contains { block in
             switch block {
             case .prose: return false
@@ -1428,7 +1463,11 @@ final class SegmentedEditorSession {
             }
         }
         if promotedWidget {
-            parsed = SegmentedDocumentCodec.parse(persistedBody, preservingIDsFrom: parsed.blocks)
+            parsed = SegmentedDocumentCodec.parse(
+                persistedBody,
+                preservingIDsFrom: parsed.blocks,
+                pluginFenceLanguages: fenceLanguages
+            )
             persistedDocument = parsed
         } else {
             mergeAdjacentProseBlocks()
@@ -1856,7 +1895,8 @@ final class SegmentedEditorSession {
         if let sorted = SegmentedDocumentCodec.togglingAndSortingChecklist(
             in: persistedBody,
             persistedDocument: persistedDocument,
-            itemID: itemID
+            itemID: itemID,
+            pluginFenceLanguages: pluginFenceLanguages
         ), onEdit?(persistedBody, sorted) == true {
             withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
                 loadFromBody(sorted)

@@ -131,20 +131,16 @@ final class PluginHostTests: XCTestCase {
 
     func testSegmentedDocumentCodecExtractsAndRoundTripsPluginFencedBlock() {
         let md = "Intro line\n\n```mosaico\nworkspace: household\n```\n\nTrailing line\n"
-        let prev = SegmentedDocumentCodec.registeredPluginFenceLanguages
-        defer { SegmentedDocumentCodec.registeredPluginFenceLanguages = prev }
 
         // When unregistered, stays in prose
-        SegmentedDocumentCodec.registeredPluginFenceLanguages = []
-        let disabledDoc = SegmentedDocumentCodec.parse(md)
+        let disabledDoc = SegmentedDocumentCodec.parse(md, pluginFenceLanguages: [])
         XCTAssertFalse(disabledDoc.blocks.contains {
             if case .pluginBlock = $0 { return true }
             return false
         })
 
         // When registered, extracts .pluginBlock and round-trips losslessly
-        SegmentedDocumentCodec.registeredPluginFenceLanguages = ["mosaico"]
-        let enabledDoc = SegmentedDocumentCodec.parse(md)
+        let enabledDoc = SegmentedDocumentCodec.parse(md, pluginFenceLanguages: ["mosaico"])
         let hasPluginBlock = enabledDoc.blocks.contains {
             if case .pluginBlock(_, let lang, let code, _) = $0 {
                 return lang == "mosaico" && code == "workspace: household"
@@ -153,6 +149,92 @@ final class PluginHostTests: XCTestCase {
         }
         XCTAssertTrue(hasPluginBlock)
         XCTAssertEqual(SegmentedDocumentCodec.serialize(enabledDoc), md)
+
+        // Parsing with different per-group fence language sets does not leak across parses
+        let disabledAgain = SegmentedDocumentCodec.parse(md, pluginFenceLanguages: [])
+        XCTAssertFalse(disabledAgain.blocks.contains {
+            if case .pluginBlock = $0 { return true }
+            return false
+        })
+
+        // Mixed-case language sets normalize cleanly and applyingChanges preserves untouched plugin fences verbatim
+        let messy = "# Title\n\nIntro\n\n\n```MOSAICO opts=1\nworkspace: household\n```\n\n\nTrailing\n"
+        let messyDoc = SegmentedDocumentCodec.parse(messy, pluginFenceLanguages: ["Mosaico"])
+        XCTAssertTrue(messyDoc.blocks.contains {
+            if case .pluginBlock(_, let lang, _, _) = $0 { return lang == "mosaico" }
+            return false
+        })
+        let projected = SegmentedDocumentCodec.applyingChanges(
+            from: messyDoc,
+            to: messyDoc,
+            in: messy,
+            pluginFenceLanguages: ["mosaico"]
+        )
+        XCTAssertEqual(projected, messy, "applyingChanges must preserve untouched plugin fences verbatim")
+    }
+
+    func testEditorDecorationsCacheAvoidsRepeatedPluginCallsUntilRevisionChanges() {
+        final class CountingDecorationPlugin: SpitiUIPlugin {
+            let pluginID = "counting-deco"
+            let displayName = "Counting"
+            let registeredFenceLanguages: Set<String> = ["CountingLang"]
+            var callCount = 0
+            var decorationCount = 1
+            var bumpOnCall = false
+
+            func editorDecorations(
+                for logicalPath: String,
+                context: any PluginHostContext
+            ) -> [PluginEditorDecoration] {
+                callCount += 1
+                if bumpOnCall {
+                    bumpOnCall = false
+                    context.editor.invalidateDecorations(for: logicalPath)
+                }
+                return (0..<decorationCount).map { idx in
+                    PluginEditorDecoration(
+                        id: "d-\(idx)",
+                        pluginID: pluginID,
+                        utf16SourceRange: 0..<4,
+                        style: .highlight(.orange),
+                        accessibilityLabel: "d-\(idx)"
+                    )
+                }
+            }
+        }
+
+        let plugin = CountingDecorationPlugin()
+        let host = SpitiPluginHost(uiPlugins: [plugin], enabledPluginIDs: [plugin.pluginID])
+
+        XCTAssertEqual(host.registeredFenceLanguages(for: []), [])
+        XCTAssertEqual(host.registeredFenceLanguages(for: [plugin.pluginID]), ["countinglang"])
+
+        let first = host.editorDecorations(for: "/note")
+        let second = host.editorDecorations(for: "/note")
+        XCTAssertEqual(first.count, 1)
+        XCTAssertEqual(second.count, 1)
+        XCTAssertEqual(plugin.callCount, 1, "Repeated reads at the same revision must hit the cache")
+
+        plugin.decorationCount = 2
+        host.bumpEditorDecorationsRevision()
+        let afterBump = host.editorDecorations(for: "/note")
+        XCTAssertEqual(afterBump.count, 2)
+        XCTAssertEqual(plugin.callCount, 2, "Bumping editorDecorationsRevision must invalidate the cache")
+
+        // Re-entrant invalidation during editorDecorations must not poison cache under the new revision
+        plugin.decorationCount = 3
+        plugin.bumpOnCall = true
+        host.bumpEditorDecorationsRevision()
+        _ = host.editorDecorations(for: "/note")
+        plugin.decorationCount = 4
+        let afterReentrant = host.editorDecorations(for: "/note")
+        XCTAssertEqual(afterReentrant.count, 4)
+        XCTAssertEqual(plugin.callCount, 4, "Re-entrant revision bump must skip caching stale result")
+
+        // refreshFromStore() with nil store must bump editorDecorationsRevision
+        let revBeforeNilRefresh = host.editorDecorationsRevision
+        host.refreshFromStore()
+        XCTAssertNotEqual(host.editorDecorationsRevision, revBeforeNilRefresh)
     }
 
     func testSidebarTreeInsertsMountAndNestedVirtualChildren() {

@@ -56,10 +56,12 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     init(
         store: WorkspaceStore? = nil,
         uiPlugins: [any SpitiUIPlugin]? = nil,
+        enabledPluginIDs: Set<String> = [],
         openPathHandler: ((String) -> Void)? = nil
     ) {
         self.store = store
         self.uiPlugins = uiPlugins ?? GeneratedPluginRegistry.compiledUIPlugins()
+        self.enabledPluginIDs = enabledPluginIDs
         self.openPathHandler = openPathHandler
         self.localConfigObserver = NotificationCenter.default.addObserver(
             forName: Notification.Name("SpitiPluginLocalConfigDidChange"),
@@ -68,6 +70,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.store?.notes != nil else { return }
+                self.bumpEditorDecorationsRevision()
                 for plugin in self.uiPlugins {
                     plugin.onHostAttached(context: self)
                 }
@@ -88,19 +91,31 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         store.onWorkspaceIndexDidChange = { [weak self] in
             self?.syncComputedMetadataLifecycle(forceNotifyActive: true)
         }
+        cachedEditorDecorations.removeAll()
         for plugin in uiPlugins {
             plugin.onHostAttached(context: self)
         }
         refreshFromStore()
     }
 
+    private struct CachedEditorDecorationsEntry {
+        let revision: Int
+        let storeID: ObjectIdentifier?
+        let storeRevision: Int
+        let decorations: [PluginEditorDecoration]
+    }
+
+    private var cachedEditorDecorations: [String: CachedEditorDecorationsEntry] = [:]
+
     func refreshFromStore() {
+        cachedEditorDecorations.removeAll()
         guard let peer = store?.notes else {
             lastSyncedPeerID = nil
             enabledPluginIDs = []
             compiledDescriptors = []
             mountPoints = []
             mounts = []
+            editorDecorationsRevision &+= 1
             syncComputedMetadataLifecycle(forceNotifyActive: false)
             return
         }
@@ -133,8 +148,6 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         } else {
             mountPoints = []
         }
-        // Sync enabled plugin fence languages into SegmentedDocumentCodec.
-        SegmentedDocumentCodec.registeredPluginFenceLanguages = registeredFenceLanguages
         store?.bumpSidebarRevisionForPluginUpdate()
         // Eagerly warm plugin mention caches so the first `@` keystroke has entities ready.
         if !mountPoints.isEmpty {
@@ -142,6 +155,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                 _ = plugin.mentionEntities(query: "", context: self)
             }
         }
+        cachedEditorDecorations.removeAll()
         noteDataRevision &+= 1
         editorDecorationsRevision &+= 1
         syncComputedMetadataLifecycle(forceNotifyActive: false)
@@ -212,10 +226,14 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     var registeredFenceLanguages: Set<String> {
+        registeredFenceLanguages(for: enabledPluginIDs)
+    }
+
+    func registeredFenceLanguages(for pluginIDs: Set<String>) -> Set<String> {
         var langs = Set<String>()
-        for p in enabledUIPlugins {
+        for p in uiPlugins where pluginIDs.contains(p.pluginID) {
             for lang in p.registeredFenceLanguages {
-                langs.insert(lang.lowercased())
+                langs.insert(lang.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
             }
         }
         return langs
@@ -240,6 +258,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         for path in previouslyLoadedPaths {
             loadVirtualChildrenIfNeeded(for: path)
         }
+        bumpEditorDecorationsRevision()
     }
 
     func queryPlugin(pluginID: String, queryID: String, paramsJSON: String) async throws -> Data {
@@ -598,9 +617,28 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     func editorDecorations(for logicalPath: String) -> [PluginEditorDecoration] {
+        let startRevision = editorDecorationsRevision
+        let startStoreID = store.map(ObjectIdentifier.init)
+        let startStoreRevision = store?.revisionTick ?? 0
+        if let cached = cachedEditorDecorations[logicalPath],
+           cached.revision == startRevision,
+           cached.storeID == startStoreID,
+           cached.storeRevision == startStoreRevision {
+            return cached.decorations
+        }
         var result: [PluginEditorDecoration] = []
         for plugin in enabledUIPlugins {
             result.append(contentsOf: plugin.editorDecorations(for: logicalPath, context: self))
+        }
+        if editorDecorationsRevision == startRevision,
+           store.map(ObjectIdentifier.init) == startStoreID,
+           (store?.revisionTick ?? 0) == startStoreRevision {
+            cachedEditorDecorations[logicalPath] = CachedEditorDecorationsEntry(
+                revision: startRevision,
+                storeID: startStoreID,
+                storeRevision: startStoreRevision,
+                decorations: result
+            )
         }
         return result
     }
@@ -619,11 +657,13 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     func bumpNoteDataRevision() {
+        cachedEditorDecorations.removeAll()
         noteDataRevision &+= 1
         editorDecorationsRevision &+= 1
     }
 
     func bumpEditorDecorationsRevision() {
+        cachedEditorDecorations.removeAll()
         editorDecorationsRevision &+= 1
     }
 

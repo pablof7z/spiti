@@ -88,6 +88,8 @@ struct SegmentedNoteEditor: View {
     @State private var imageDropInsertionIndex: Int?
     @State private var blockHeights: [UUID: CGFloat] = [:]
     @State private var audioCoordinator = AudioPlaybackCoordinator()
+    @State private var observedPluginDecorationsRevision: Int = 0
+    @State private var observedPluginFenceLanguages: Set<String>? = nil
     #if targetEnvironment(macCatalyst)
     @State private var activeField: ActiveField?
     #else
@@ -240,7 +242,7 @@ struct SegmentedNoteEditor: View {
     var body: some View {
         let _ = syncSessionContext()
         let _ = store.assetRevisionTick
-        let _ = store.pluginHost.editorDecorationsRevision
+        let _ = observedPluginDecorationsRevision
         let logicalNotePath = store.pathCatalog.logicalPath(forStorage: path)
         let _ = {
             pluginSelectionBox.bodyOffset = bodySourceOffsetUTF16
@@ -1128,7 +1130,29 @@ struct SegmentedNoteEditor: View {
                     }
                 }
                 .onAppear {
+                    observedPluginDecorationsRevision = store.pluginHost.editorDecorationsRevision
+                    observedPluginFenceLanguages = store.pluginHost.registeredFenceLanguages
                     registerPluginEditorHandlers(logicalNotePath: logicalNotePath, proxy: proxy)
+                }
+                .onReceive(store.pluginHost.$editorDecorationsRevision) { next in
+                    if observedPluginDecorationsRevision != next {
+                        observedPluginDecorationsRevision = next
+                    }
+                }
+                .onReceive(store.pluginHost.$enabledPluginIDs) { nextEnabledIDs in
+                    let nextLanguages = store.pluginHost.registeredFenceLanguages(for: nextEnabledIDs)
+                    guard let previous = observedPluginFenceLanguages else {
+                        observedPluginFenceLanguages = nextLanguages
+                        return
+                    }
+                    guard previous != nextLanguages else { return }
+                    observedPluginFenceLanguages = nextLanguages
+                    session.flushPendingPersist()
+                    session.loadFromBody(
+                        session.persistedBody,
+                        preserveBlockIDs: true,
+                        pluginFenceLanguages: nextLanguages
+                    )
                 }
                 .onDisappear {
                     store.pluginHost.scrollToSourceRangeHandlers.removeValue(forKey: pluginSelectionBox.registrationID)

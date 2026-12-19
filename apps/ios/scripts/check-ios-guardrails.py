@@ -76,16 +76,21 @@ def is_allowed(line: str, rule: str, today: datetime.date) -> tuple[bool, str | 
 def iter_ios_swift_files(root: pathlib.Path) -> list[pathlib.Path]:
     """Return all app, plugin-kit, and plugin Swift source files under root."""
     files: list[pathlib.Path] = []
-    skip_dirs = {"build", ".build", ".swiftpm"}
+    seen: set[pathlib.Path] = set()
+    skip_dirs = {"build", ".build", ".swiftpm", "target", "DerivedData"}
     roots: list[pathlib.Path] = [
         root / "apps" / "ios" / "Spiti",
         root / "apps" / "ios" / "SpitiPluginKit",
     ]
     plugins_dir = root / "plugins"
     if plugins_dir.is_dir():
-        for sources_dir in sorted(plugins_dir.glob("*/ios/Sources")):
-            if sources_dir.is_dir():
-                roots.append(sources_dir)
+        for sources_dir in sorted(plugins_dir.rglob("Sources")):
+            if not sources_dir.is_dir():
+                continue
+            rel_parts = sources_dir.relative_to(root).parts
+            if any(part in skip_dirs or part == "Tests" for part in rel_parts):
+                continue
+            roots.append(sources_dir)
     for scan_root in roots:
         if not scan_root.is_dir():
             continue
@@ -93,6 +98,10 @@ def iter_ios_swift_files(root: pathlib.Path) -> list[pathlib.Path]:
             rel_parts = swift_file.relative_to(root).parts
             if any(part in skip_dirs for part in rel_parts):
                 continue
+            resolved = swift_file.resolve()
+            if resolved in seen:
+                continue
+            seen.add(resolved)
             files.append(swift_file)
     return files
 

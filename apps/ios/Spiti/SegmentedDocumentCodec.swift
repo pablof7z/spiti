@@ -161,9 +161,6 @@ struct SegmentedDocument: Equatable {
 }
 
 enum SegmentedDocumentCodec {
-    /// Active fence languages contributed by enabled compiled plugins (updated by `SpitiPluginHost`).
-    static var registeredPluginFenceLanguages: Set<String> = []
-
     static func removingProseLines(
         from body: String,
         blockRange: NSRange,
@@ -182,7 +179,14 @@ enum SegmentedDocumentCodec {
         return source.replacingCharacters(in: removal, with: "")
     }
 
-    static func parse(_ body: String, preservingIDsFrom existingBlocks: [SegmentedBlock] = []) -> SegmentedDocument {
+    static func parse(
+        _ body: String,
+        preservingIDsFrom existingBlocks: [SegmentedBlock] = [],
+        pluginFenceLanguages: Set<String> = []
+    ) -> SegmentedDocument {
+        let normalizedPluginFenceLanguages = Set(
+            pluginFenceLanguages.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        )
         let rawLines = body.components(separatedBy: "\n")
         var title = ""
         var hasLeadingTitle = false
@@ -320,7 +324,7 @@ enum SegmentedDocumentCodec {
                     #endif
                     if let rawLang = opened.language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
                        !rawLang.isEmpty,
-                       registeredPluginFenceLanguages.contains(rawLang) {
+                       normalizedPluginFenceLanguages.contains(rawLang) {
                         let bodyLines = Array(lines[(lineIndex + 1)..<closingIdx])
                         let rawCode = bodyLines.joined(separator: "\n")
                         flushProse()
@@ -437,10 +441,15 @@ enum SegmentedDocumentCodec {
     static func applyingChanges(
         from previous: SegmentedDocument,
         to edited: SegmentedDocument,
-        in body: String
+        in body: String,
+        pluginFenceLanguages: Set<String> = []
     ) -> String {
         let source = body as NSString
-        let projection = parse(body, preservingIDsFrom: previous.blocks)
+        let projection = parse(
+            body,
+            preservingIDsFrom: previous.blocks,
+            pluginFenceLanguages: pluginFenceLanguages
+        )
         let old = projection.blocks
         let new = edited.blocks.filter { markdown(for: $0) != "" }
         let ranges = projection.blockRanges
@@ -1321,9 +1330,14 @@ enum SegmentedDocumentCodec {
     static func sourceChecklistBlock(
         in persistedBody: String,
         persistedDocument: SegmentedDocument,
-        itemID: UUID
+        itemID: UUID,
+        pluginFenceLanguages: Set<String> = []
     ) -> MarkdownBlock? {
-        let projection = parse(persistedBody, preservingIDsFrom: persistedDocument.blocks)
+        let projection = parse(
+            persistedBody,
+            preservingIDsFrom: persistedDocument.blocks,
+            pluginFenceLanguages: pluginFenceLanguages
+        )
         for (index, block) in projection.blocks.enumerated() {
             guard case .checklist(_, let items) = block,
                   let row = items.firstIndex(where: { $0.id == itemID }) else { continue }
@@ -1352,12 +1366,14 @@ enum SegmentedDocumentCodec {
     static func togglingAndSortingChecklist(
         in persistedBody: String,
         persistedDocument: SegmentedDocument,
-        itemID: UUID
+        itemID: UUID,
+        pluginFenceLanguages: Set<String> = []
     ) -> String? {
         guard let source = sourceChecklistBlock(
             in: persistedBody,
             persistedDocument: persistedDocument,
-            itemID: itemID
+            itemID: itemID,
+            pluginFenceLanguages: pluginFenceLanguages
         ) else { return nil }
         return MarkdownBlocks.toggleAndSortChecklist(in: persistedBody, atLineLocation: source.rawRange.location)?.body
     }
