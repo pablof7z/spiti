@@ -1,6 +1,7 @@
 package io.f7z.spiti.domain
 
 import io.f7z.spiti.domain.markdown.MarkdownBlocks
+import io.f7z.spiti.domain.markdown.PropertyRegistry
 import io.f7z.spiti.domain.views.ItemSortContext
 import io.f7z.spiti.domain.views.ItemSorter
 import io.f7z.spiti.domain.views.LayeredSettingsResolver
@@ -79,6 +80,21 @@ class SortConformanceTests {
         val oldObject = Json.decodeFromString<SortSpec>("""{"field":"updatedAt","direction":"descending"}""")
         assertEquals(scalar, oldObject)
         assertEquals(""""-updatedAt"""", Json.encodeToString(oldObject))
+        assertEquals("property:due", Json.decodeFromString<SortSpec>("\"due\"").primary.wireToken)
+    }
+
+    @Test
+    fun registeredTextSortsAsTextEvenWhenAValueLooksBoolean() {
+        val notes = mapOf(
+            "apple.md" to "---\nlabel-name: \"Apple\"\n---\n# Label\n",
+            "false.md" to "---\nlabel-name: \"false\"\n---\n# Label\n",
+        )
+        val index = WorkspaceIndex.build(
+            notes.keys.toList(), notes::getValue, propertyRegistry = PropertyRegistry.fromWireMap(mapOf("label name" to "string")),
+        )
+        val sort = SortSpec.decodeStrict(Json.parseToJsonElement("\"property:label name\""))
+        val ordered = ViewEvaluator.sortEntries(index.entries, sort, ItemSortContext(propertyRegistry = index.propertyRegistry))
+        assertEquals(listOf("apple.md", "false.md"), ordered.map { it.path })
     }
 
     @Test

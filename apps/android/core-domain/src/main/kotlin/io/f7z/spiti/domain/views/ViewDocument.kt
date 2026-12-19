@@ -81,7 +81,7 @@ object ViewDocument {
                     )
                 )
             ),
-            sort = SortSpec.DEFAULT_DUE_ASCENDING,
+            sort = SortSpec.DEFAULT_RECENT,
             viewAs = ViewPresentation.CALENDAR,
             notesLayout = NotesViewLayout.LIST,
             todoLayout = TodoViewLayout.NESTED,

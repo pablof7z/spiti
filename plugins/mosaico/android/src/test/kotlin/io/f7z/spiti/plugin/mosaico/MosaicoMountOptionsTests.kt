@@ -44,8 +44,11 @@ class MosaicoMountOptionsTests {
         }
     }
 
-    private fun draft(binding: PluginMountBinding): MosaicoMountDraft =
-        MosaicoMountOptions.decode(binding.optionsJson).draft
+    private fun draft(binding: PluginMountBinding, vararg selections: Pair<String, List<String>>): MosaicoMountDraft =
+        MosaicoMountOptions.decode(binding.optionsJson).draft(selections.toMap())
+
+    private fun MosaicoMountDraft.withSelection(filter: MosaicoMountFilter, values: List<String>): MosaicoMountDraft =
+        copy(selections = selections + (filter.key to values))
 
     @Test
     fun editingPatternMountKeepsMissingSelectionsAndUnrelatedFields() {
@@ -66,9 +69,14 @@ class MosaicoMountOptionsTests {
         """.trimIndent())
         val host = MountHost(current)
 
+        val initial = draft(
+            original,
+            "include_workspaces" to listOf("A", "B"),
+            "exclude_channels" to listOf("#A/archived"),
+        )
         saveMosaicoMount(
-            host, original, "/ignored",
-            draft(original).toggle(MosaicoMountFilter.EXCLUDE_CHANNELS, "#A/private"),
+            host, original, "/ignored", initial,
+            initial.withSelection(MosaicoMountFilter.EXCLUDE_CHANNELS, listOf("#A/archived", "#A/private")),
         )
 
         val expected = """
@@ -89,12 +97,10 @@ class MosaicoMountOptionsTests {
             optionsJson = """{"workspace":"Alpha","include_workspaces":["alpha","Beta"],"view":"channels"}""",
         )
         val host = MountHost(original)
-        val changed = draft(original)
-            .toggle(MosaicoMountFilter.INCLUDE_WORKSPACES, "ALPHA")
-            .toggle(MosaicoMountFilter.INCLUDE_WORKSPACES, "BETA")
-        saveMosaicoMount(host, original, "", changed)
+        val initial = draft(original, "include_workspaces" to listOf("Alpha", "Beta"))
+        val changed = initial.withSelection(MosaicoMountFilter.INCLUDE_WORKSPACES, emptyList())
+        saveMosaicoMount(host, original, "", initial, changed)
 
-        assertEquals(emptyList<String>(), draft(host.mount!!)[MosaicoMountFilter.INCLUDE_WORKSPACES])
         assertEquals(Json.parseToJsonElement("""{"view":"channels"}"""), Json.parseToJsonElement(host.mount!!.optionsJson))
     }
 
@@ -106,17 +112,18 @@ class MosaicoMountOptionsTests {
             mountPath = "/agents",
             optionsJson = """{"include_channels":["#main/news"]}""",
         )
-        val changed = draft(original).toggle(MosaicoMountFilter.INCLUDE_CHANNELS, "#main/private")
+        val initial = draft(original, "include_channels" to listOf("#main/news"))
+        val changed = initial.withSelection(MosaicoMountFilter.INCLUDE_CHANNELS, listOf("#main/news", "#main/private"))
         val newer = original.copy(optionsJson = """{"include_channels":["#main/releases"]}""")
         val host = MountHost(newer)
-        assertThrows(IllegalStateException::class.java) { saveMosaicoMount(host, original, "", changed) }
+        assertThrows(IllegalStateException::class.java) { saveMosaicoMount(host, original, "", initial, changed) }
         assertEquals(newer, host.mount)
 
         host.mount = original.copy(optionsJson = """{"include_channels":["#main/news"],"exclude_channels":["#MAIN/PRIVATE"]}""")
-        assertThrows(IllegalStateException::class.java) { saveMosaicoMount(host, original, "", changed) }
+        assertThrows(IllegalStateException::class.java) { saveMosaicoMount(host, original, "", initial, changed) }
 
         host.mount = null
-        assertThrows(IllegalStateException::class.java) { saveMosaicoMount(host, original, "", changed) }
+        assertThrows(IllegalStateException::class.java) { saveMosaicoMount(host, original, "", initial, changed) }
         assertNull(host.mount)
         assertEquals(0, host.creations)
         assertEquals(0, host.edits)
@@ -128,10 +135,11 @@ class MosaicoMountOptionsTests {
         val host = MountHost(original)
         val newer = original.copy(optionsJson = """{"future":true}""")
         host.beforeUpdate = { host.mount = newer }
-        val changed = draft(original).toggle(MosaicoMountFilter.EXCLUDE_CHANNELS, "#main/private")
+        val initial = draft(original)
+        val changed = initial.withSelection(MosaicoMountFilter.EXCLUDE_CHANNELS, listOf("#main/private"))
 
         val failure = assertThrows(IllegalStateException::class.java) {
-            saveMosaicoMount(host, original, "", changed)
+            saveMosaicoMount(host, original, "", initial, changed)
         }
 
         assertEquals("Mount changed after the draft was patched.", failure.message)
@@ -141,40 +149,49 @@ class MosaicoMountOptionsTests {
     }
 
     @Test
-    fun scopesChannelsAndMovesASelectionBetweenOppositeLists() {
-        var edit = MosaicoMountDraft()
-            .toggle(MosaicoMountFilter.INCLUDE_WORKSPACES, "Alpha")
-            .toggle(MosaicoMountFilter.EXCLUDE_WORKSPACES, "Beta")
-            .toggle(MosaicoMountFilter.EXCLUDE_CHANNELS, "#alpha/private")
-            .toggle(MosaicoMountFilter.INCLUDE_CHANNELS, "#ALPHA/private")
-        assertEquals(emptyList<String>(), edit[MosaicoMountFilter.EXCLUDE_CHANNELS])
-        assertEquals(listOf("#ALPHA/private"), edit[MosaicoMountFilter.INCLUDE_CHANNELS])
-
-        val catalog = MosaicoCatalog(
-            channels = listOf(
-                MosaicoCatalogChannel("#alpha/news", "alpha"),
-                MosaicoCatalogChannel("#beta/news", "BETA"),
-                MosaicoCatalogChannel("#gamma/news", "gamma"),
-            ),
+    fun forwardsFilterEditsAndUsesProviderRowsEvenWithoutARelayCatalog() = runTest {
+        val existing = MosaicoMountOptions.decode(
+            """{"workspace":"Alpha","exclude_channels":["#Alpha/private"],"future":{"flag":true}}""",
         )
-        assertEquals(listOf("#alpha/news"), catalog.eligibleChannels(edit).map { it.path })
-        edit = edit.toggle(MosaicoMountFilter.INCLUDE_WORKSPACES, "alpha")
-        assertEquals(listOf("#alpha/news", "#gamma/news"), catalog.eligibleChannels(edit).map { it.path })
-        assertEquals(listOf("#ALPHA/private"), edit[MosaicoMountFilter.INCLUDE_CHANNELS])
+        val context = object : PluginHostContext {
+            override suspend fun queryPlugin(pluginId: String, queryId: String, paramsJson: String): ByteArray {
+                assertEquals(MOSAICO_PLUGIN_ID, pluginId)
+                assertEquals("mount_filters", queryId)
+                val expected = """
+                    {"filters":{"workspace":"Alpha","exclude_channels":["#Alpha/private"]},
+                     "catalog":{},"edit":{"filter":"exclude_channels","value":"#Alpha/private"}}
+                """.trimIndent()
+                assertEquals(Json.parseToJsonElement(expected), Json.parseToJsonElement(paramsJson))
+                return """
+                    {"selections":{"include_workspaces":["Alpha"],"exclude_channels":[]},
+                     "rows":{"include_workspaces":[{"id":"alpha","value":"Alpha","description":"",
+                              "selected":true,"available":false}]}}
+                """.trimIndent().encodeToByteArray()
+            }
+        }
+        val state = loadMosaicoMountFilters(
+            context, existing.filterInput, MosaicoCatalog(),
+            MosaicoMountFilterEdit("exclude_channels", "#Alpha/private"),
+        )
+        val row = state.rows.getValue("include_workspaces").single()
+        assertEquals("alpha", row.id)
+        assertEquals(true, row.selected)
+        assertEquals(false, row.available)
+        assertEquals(emptyList<String>(), state.selections["exclude_channels"])
     }
 
     @Test
     fun createsOnlyAtAnAvailablePath() {
         val host = MountHost().apply { pathTaken = true }
         assertThrows(IllegalStateException::class.java) {
-            saveMosaicoMount(host, null, "/mosaico", MosaicoMountDraft())
+            saveMosaicoMount(host, null, "/mosaico", MosaicoMountDraft(), MosaicoMountDraft())
         }
         assertEquals(0, host.creations)
 
         host.pathTaken = false
         host.canonicalPath = "/projects/agents"
         val rawPath = " /projects/agents/ "
-        saveMosaicoMount(host, null, rawPath, MosaicoMountDraft())
+        saveMosaicoMount(host, null, rawPath, MosaicoMountDraft(), MosaicoMountDraft())
         assertEquals(rawPath, host.requestedPath)
         assertEquals("/projects/agents", host.mount!!.mountPath)
         assertNull(host.mount!!.pattern)

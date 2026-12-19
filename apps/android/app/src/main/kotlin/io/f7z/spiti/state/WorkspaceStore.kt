@@ -1,5 +1,6 @@
 package io.f7z.spiti.state
 
+import io.f7z.spiti.domain.markdown.PropertyRegistry
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
@@ -981,6 +982,7 @@ class WorkspaceStore(
             val autoHide = runCatching { notes.autoHideProperties() }
                 .getOrDefault(DEFAULT_AUTO_HIDE_KEYS)
             val rawPathSettings = runCatching { notes.pathSettings() }.getOrDefault(emptyMap())
+            val propertyRegistry = PropertyRegistry.fromWireMap(runCatching { notes.propertyRegistry() }.getOrDefault(emptyMap()))
             val syncSnap = runCatching { notes.syncSnapshot() }.getOrNull()
             val profile = storageLayout.loadProfile()
             val avatar = storageLayout.loadProfileAvatar()
@@ -996,6 +998,7 @@ class WorkspaceStore(
                 groupName = groupName,
                 autoHide = autoHide,
                 rawPathSettings = rawPathSettings,
+                propertyRegistry = propertyRegistry,
                 syncSnapshot = syncSnap,
                 profile = profile,
                 avatar = avatar,
@@ -1072,6 +1075,7 @@ class WorkspaceStore(
                 textForPath = { notesMap[it].orEmpty() },
                 modifiedAtMsForPath = { updatedAtMap[it] ?: 0L },
                 createdAtMsForPath = { createdAtMap[it] ?: 0L },
+                propertyRegistry = snapshotData.propertyRegistry,
             )
             val nodes = WorkspaceSidebarTree.build(
                 entries = index.entries.filterNot { it.isView || it.isArchived },
@@ -1111,18 +1115,16 @@ class WorkspaceStore(
                 .mapNotNull { entry -> ViewDocument.parse(entry.path, notesMap[entry.path].orEmpty()) }
                 .associateBy { it.id.lowercase(Locale.ROOT) }
         }
-        fun lookupFileView(wanted: String): WorkspaceView? {
-            val resolved = builtIndex.notePaths.existingLink(wanted, WorkspacePath.ROOT_README)
-                ?: builtIndex.notePaths.resolveLogical(wanted)
-                ?: wanted.trim().trimStart('/')
+        fun lookupFileView(wanted: String, fromSourcePath: String = WorkspacePath.ROOT_README): WorkspaceView? {
+            val resolved = builtIndex.notePaths.existingDocumentReference(wanted, fromSourcePath) ?: return null
             return allFileViews[resolved.lowercase(Locale.ROOT)]
         }
         val personKey = snapshotData.roster?.currentMemberId ?: LocalSettingsDocument.LOCAL_GROUP_KEY
         val personalPins = root.pinnedPathsForPerson(personKey)
             ?: builtIndex.entries.filter { it.isPinned && !it.isArchived }.map { it.path }
-        val pinnedViews = personalPins.mapNotNull(::lookupFileView)
+        val pinnedViews = personalPins.mapNotNull { lookupFileView(it) }
             .mapNotNull { view ->
-                ViewDocument.resolve(view, ::lookupFileView)
+                ViewDocument.resolve(view) { lookupFileView(it, view.id) }
                     .resolvedView?.copy(isPinned = true)
             }
             .distinctBy { it.id }
@@ -3393,6 +3395,7 @@ private data class LoadedWorkspaceSnapshot(
     val groupName: String,
     val autoHide: List<String>,
     val rawPathSettings: Map<String, String>,
+    val propertyRegistry: PropertyRegistry,
     val syncSnapshot: PeerSyncSnapshot?,
     val profile: UserProfile,
     val avatar: ByteArray?,

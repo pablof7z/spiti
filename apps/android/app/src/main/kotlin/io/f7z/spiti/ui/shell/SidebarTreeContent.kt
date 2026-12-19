@@ -166,6 +166,7 @@ fun SidebarTreeContent(
         state.groupPresenceByPath,
         state.pathMetadata,
         state.index,
+        state.roster,
     ) {
         flattenSidebarTree(
             nodes = state.sidebarTree,
@@ -178,7 +179,9 @@ fun SidebarTreeContent(
             createdAtByPath = state.createdAtByPath,
             updatedAtByPath = state.updatedAtByPath,
             index = state.index,
-            sortContext = ItemSortContext(state.groupPresenceByPath, state.pathMetadata),
+            sortContext = ItemSortContext(
+                state.groupPresenceByPath, state.pathMetadata, propertyRegistry = state.index.propertyRegistry, roster = state.roster,
+            ),
         )
     }
 

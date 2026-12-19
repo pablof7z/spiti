@@ -1,5 +1,7 @@
 package io.f7z.spiti.domain.workspace
 
+import io.f7z.spiti.domain.markdown.PropertyRegistry
+import io.f7z.spiti.domain.markdown.PropertySchema
 import io.f7z.spiti.domain.markdown.MarkdownBlockKind
 import io.f7z.spiti.domain.markdown.MarkdownBlocks
 import io.f7z.spiti.domain.markdown.NoteDocument
@@ -101,7 +103,8 @@ class WorkspaceIndex(
     val todos: WorkspaceTodoSnapshot = WorkspaceTodoSnapshot.EMPTY,
     val calendar: WorkspaceCalendarSnapshot = WorkspaceCalendarSnapshot.EMPTY,
     val allPropertyKeys: List<String> = emptyList(),
-    val summaryPropertyKeys: List<String> = emptyList()
+    val summaryPropertyKeys: List<String> = emptyList(),
+    val propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
 ) {
     val iconsByPath: Map<String, String> = buildMap {
         for (summary in this@WorkspaceIndex.entries) {
@@ -218,7 +221,7 @@ class WorkspaceIndex(
         documentPath: String,
         excludingLinkedInBody: String? = null,
         sort: SortSpec = SortSpec.DEFAULT_RECENT,
-        sortContext: ItemSortContext = ItemSortContext(),
+        sortContext: ItemSortContext = ItemSortContext(propertyRegistry = propertyRegistry),
     ): List<WorkspaceEntrySummary> {
         if (isContact(documentPath)) return emptyList()
         val dir = WorkspacePath.companionDirectory(documentPath)
@@ -350,7 +353,8 @@ class WorkspaceIndex(
             textForPath: (String) -> String,
             modifiedAtMsForPath: (String) -> Long,
             createdAtMsForPath: (String) -> Long = { 0L },
-            zoneId: ZoneId = ZoneId.systemDefault()
+            zoneId: ZoneId = ZoneId.systemDefault(),
+            propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
         ): WorkspaceIndex {
             if (cachedZone != zoneId) {
                 pages.clear()
@@ -378,7 +382,7 @@ class WorkspaceIndex(
             }
             pages.clear()
             pages.putAll(livePages)
-            return assemble(ordered)
+            return assemble(ordered, propertyRegistry)
         }
     }
 
@@ -388,8 +392,9 @@ class WorkspaceIndex(
             textForPath: (String) -> String,
             modifiedAtMsForPath: (String) -> Long = { 0L },
             createdAtMsForPath: (String) -> Long = { 0L },
-            zoneId: ZoneId = ZoneId.systemDefault()
-        ): WorkspaceIndex = PageCache().build(paths, textForPath, modifiedAtMsForPath, createdAtMsForPath, zoneId)
+            zoneId: ZoneId = ZoneId.systemDefault(),
+            propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
+        ): WorkspaceIndex = PageCache().build(paths, textForPath, modifiedAtMsForPath, createdAtMsForPath, zoneId, propertyRegistry)
 
         private fun buildPage(
             path: String,
@@ -470,7 +475,7 @@ class WorkspaceIndex(
             )
         }
 
-        private fun assemble(pages: List<Page>): WorkspaceIndex {
+        private fun assemble(pages: List<Page>, propertyRegistry: PropertyRegistry): WorkspaceIndex {
             val globalTagCounts = mutableMapOf<String, Int>()
             val contactTagCounts = mutableMapOf<String, Int>()
             val todoGroups = mutableListOf<WorkspaceTodoPageGroup>()
@@ -531,7 +536,8 @@ class WorkspaceIndex(
             val contactTags = sortedTagSummaries(contactTagCounts)
             val todos = WorkspaceTodoExtractor.buildSnapshot(todoGroups, todoFallbackNames)
             val calendar = WorkspaceCalendarExtractor.buildSnapshot(calendarItems, calendarFallbackNames)
-            val allPropertyKeys = propertyKeysById.values.sortedWith(DomainCollator::compareCaseInsensitive)
+            val allPropertyKeys = (propertyKeysById.values + propertyRegistry.allRegisteredKeys)
+                .distinctBy(PropertySchema::normalizeKey).sortedWith(DomainCollator::compareCaseInsensitive)
             val summaryPropertyKeys = (allPropertyKeys + builtInKeysById.values)
                 .sortedWith(DomainCollator::compareCaseInsensitive)
 
@@ -542,7 +548,8 @@ class WorkspaceIndex(
                 todos = todos,
                 calendar = calendar,
                 allPropertyKeys = allPropertyKeys,
-                summaryPropertyKeys = summaryPropertyKeys
+                summaryPropertyKeys = summaryPropertyKeys,
+                propertyRegistry = propertyRegistry,
             )
         }
 

@@ -54,7 +54,7 @@ object ViewEvaluator {
         pathMetadata: PathMetadataStore = PathMetadataStore(),
     ) {
         val unseenPaths: Set<String> = unseenPaths.map { it.lowercase(Locale.ROOT) }.toSet()
-        val itemSortContext = ItemSortContext(groupPresenceByPath, pathMetadata, zoneId)
+        val itemSortContext = ItemSortContext(groupPresenceByPath, pathMetadata, zoneId, index.propertyRegistry, roster)
 
         val today: LocalDate get() = now.atZone(zoneId).toLocalDate()
     }
@@ -850,7 +850,6 @@ object ViewEvaluator {
             path = item.pagePath,
             createdAt = index.entry(item.pagePath)?.createdAt,
             updatedAtMs = item.updatedAtMs,
-            due = Instant.ofEpochMilli(item.startEpochMs),
             properties = item.frontmatterProperties,
         )
     }

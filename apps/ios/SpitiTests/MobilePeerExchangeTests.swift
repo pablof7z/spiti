@@ -45,6 +45,7 @@ final class MobilePeerExchangeTests: XCTestCase {
         try notes.createGroup(name: "Synthetic mobile exchange", displayName: "iPhone", localFixture: false)
         try notes.saveNote(path: notePath, markdown: original)
         try notes.saveNote(path: viewPath, markdown: originalView)
+        try notes.setPropertyType(key: "priority", valueType: "number")
         let iphoneAssetFile = workspace.appendingPathComponent("iphone-asset.jpg")
         try Data([0xFF, 0xD8, 0x01, 0xFF, 0xD9]).write(to: iphoneAssetFile)
         _ = try notes.importAssetFromFile(srcFilePath: iphoneAssetFile.path, targetAssetPath: assetPath)

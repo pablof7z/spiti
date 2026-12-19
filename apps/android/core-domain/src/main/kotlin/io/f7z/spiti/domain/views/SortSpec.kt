@@ -1,5 +1,6 @@
 package io.f7z.spiti.domain.views
 
+import io.f7z.spiti.domain.markdown.PropertySchema
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -33,7 +34,6 @@ sealed class SortKey {
     data object Title : SortKey()
     data object CreatedAt : SortKey()
     data object UpdatedAt : SortKey()
-    data object Due : SortKey()
     data object LastPresence : SortKey()
     data object MatchingCount : SortKey()
     data class Property(val key: String) : SortKey()
@@ -43,7 +43,6 @@ sealed class SortKey {
             Title -> "Name"
             CreatedAt -> "Created Date"
             UpdatedAt -> "Updated Date"
-            Due -> "Due Date"
             LastPresence -> "Last Presence"
             MatchingCount -> "Item Count"
             is Property -> key
@@ -51,7 +50,7 @@ sealed class SortKey {
 
     val defaultDirection: SortDirection
         get() = when (this) {
-            Title, Due -> SortDirection.ASCENDING
+            Title -> SortDirection.ASCENDING
             else -> SortDirection.DESCENDING
         }
 
@@ -60,7 +59,6 @@ sealed class SortKey {
             Title -> "title"
             CreatedAt -> "createdAt"
             UpdatedAt -> "updatedAt"
-            Due -> "due"
             LastPresence -> "lastPresence"
             MatchingCount -> "matchingCount"
             is Property -> "property:${canonicalPropertyKey(key)}"
@@ -68,11 +66,12 @@ sealed class SortKey {
 
     companion object {
         fun canonicalPropertyKey(raw: String): String =
-            WorkspaceSearchIndex.canonicalPropertyKey(raw)
+            PropertySchema.normalizeKey(raw)
 
         fun parseWireKey(raw: String, strict: Boolean = false): SortKey? {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) return null
+            if (trimmed == "due") return Property("due")
             val lower = trimmed.lowercase(Locale.ROOT)
             if (lower.startsWith("property:")) {
                 val prop = trimmed.drop("property:".length).trim()
@@ -84,7 +83,6 @@ sealed class SortKey {
                     "title" -> Title
                     "createdAt" -> CreatedAt
                     "updatedAt" -> UpdatedAt
-                    "due" -> Due
                     "lastPresence" -> LastPresence
                     "matchingCount" -> MatchingCount
                     else -> null
@@ -94,7 +92,6 @@ sealed class SortKey {
                 "alphabetical", "title", "name" -> Title
                 "created_at", "createdat", "created" -> CreatedAt
                 "updated_at", "updatedat", "updated", "modified", "changed" -> UpdatedAt
-                "due" -> Due
                 "last_presence", "lastpresence", "presence_at" -> LastPresence
                 "matching_count", "matchingcount" -> MatchingCount
                 else -> null
@@ -150,13 +147,12 @@ data class SortSpec(
         val DEFAULT_TITLE = SortSpec(SortKey.Title, SortDirection.ASCENDING)
         val DEFAULT_FOLDER = DEFAULT_TITLE
         val DEFAULT_RECENT = SortSpec(SortKey.UpdatedAt, SortDirection.DESCENDING)
-        val DEFAULT_DUE_ASCENDING = SortSpec(SortKey.Due, SortDirection.ASCENDING)
         val TODO_OLDEST_FIRST = SortSpec(SortKey.UpdatedAt, SortDirection.ASCENDING)
-        val TODO_DUE = SortSpec(DEFAULT_DUE_ASCENDING.clauses + DEFAULT_RECENT.clauses)
+        val TODO_DUE = SortSpec(listOf(SortClause(SortKey.Property("due"), SortDirection.ASCENDING)) + DEFAULT_RECENT.clauses)
         val TODO_MOST_ITEMS = SortSpec(
             listOf(SortClause(SortKey.MatchingCount, SortDirection.DESCENDING)) + DEFAULT_RECENT.clauses
         )
-        val STANDARD_KEYS = listOf(SortKey.UpdatedAt, SortKey.CreatedAt, SortKey.Due, SortKey.Title, SortKey.MatchingCount)
+        val STANDARD_KEYS = listOf(SortKey.UpdatedAt, SortKey.CreatedAt, SortKey.Title, SortKey.MatchingCount)
         val TODO_PRESETS = listOf(
             DEFAULT_RECENT to "Most Recent",
             TODO_OLDEST_FIRST to "Oldest First",

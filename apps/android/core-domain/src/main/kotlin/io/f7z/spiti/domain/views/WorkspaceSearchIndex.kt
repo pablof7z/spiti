@@ -1,5 +1,6 @@
 package io.f7z.spiti.domain.views
 
+import io.f7z.spiti.domain.markdown.PropertySchema
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
 import io.f7z.spiti.domain.workspace.WorkspacePath
@@ -803,7 +804,7 @@ class WorkspaceSearchIndex internal constructor(
     }
 
     companion object {
-        fun isComputedPropertyKey(key: String): Boolean = ':' in key
+        fun isComputedPropertyKey(key: String): Boolean = PropertySchema.isPluginComputedKey(key)
 
         fun propertyValue(
             key: String,
@@ -812,6 +813,7 @@ class WorkspaceSearchIndex internal constructor(
         ): String? {
             val values = if (isComputedPropertyKey(key)) computed() else frontmatter
             return values[canonicalPropertyKey(key)] ?: values[key.trim().lowercase(Locale.ROOT)]
+                ?: values.entries.firstOrNull { PropertySchema.normalizeKey(it.key) == PropertySchema.normalizeKey(key) }?.value
         }
 
         fun canonicalPropertyKey(rawKey: String): String = when (val t = rawKey.trim().lowercase(Locale.ROOT)) {

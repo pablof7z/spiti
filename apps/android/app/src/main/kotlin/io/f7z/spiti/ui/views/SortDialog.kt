@@ -43,8 +43,9 @@ internal fun buildSortFields(
     computed: List<PluginComputedPropertyDescriptor>,
 ): Map<SortKey, String> = buildMap {
     (SortSpec.STANDARD_KEYS + SortKey.LastPresence).forEach { put(it, it.label) }
-    propertyKeys.map { SortKey.canonicalPropertyKey(it) }.filter(String::isNotBlank).sorted().forEach { key ->
-        put(SortKey.Property(key), key)
+    propertyKeys.forEach { label ->
+        val key = SortKey.canonicalPropertyKey(label)
+        if (key.isNotBlank()) put(SortKey.Property(key), label)
     }
     computed.sortedBy { it.label }.forEach { property ->
         put(SortKey.Property(SortKey.canonicalPropertyKey(property.key)), property.label)

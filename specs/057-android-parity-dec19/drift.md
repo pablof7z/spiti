@@ -17,6 +17,7 @@ The audit starts at the recorded `993774e06b` watermark. The first target was `9
 | `def36260`, `80d608ed`, `cdd94213`, `5240c954`, `77c62c53` | Intentional divergence | Catalyst relaunch, local IPC, AppKit menu bar, and container migration are platform-specific. Keep the existing Android divergence records. |
 | `4178ffda`, `e20a852f`, `166946af` | Intentional platform implementation | The shipped hitch collection and performance dashboard are Apple diagnostics. Use native Android tools to measure Android performance. |
 | `7dff2a6b`, `17490bf8` | Already addressed upstream | Master includes the Android optional Path depth query wire, evaluator, and UI. Preserve those upstream changes in the integration. |
+| `fe1a4ef9` | Android parity | Order by the current synced property types, use their key normalization, and emit the shared property clause for Due Date. Android property editing and filter evaluation still need a separate registry review. |
 | DigDig `55195/transcript^34,44,47` | Pending shared design | The planned application-wide plugin activation would change the current shared per-group contract. Keep the shipped contract until the cross-platform design lands. |
 
 The watermark cannot account for remaining behavior gaps by marking them as platform divergences. Track the verified parts of this wave in the delivery note while those gaps are open.

@@ -852,8 +852,11 @@ private fun ShellMainContent(
                                     state.sharedPathSettings,
                                     state.localSettings,
                                 ),
-                                directorySortContext = remember(state.groupPresenceByPath, state.pathMetadata) {
-                                    ItemSortContext(state.groupPresenceByPath, state.pathMetadata)
+                                directorySortContext = remember(state.groupPresenceByPath, state.pathMetadata, state.index.propertyRegistry, state.roster) {
+                                    ItemSortContext(
+                                        state.groupPresenceByPath, state.pathMetadata,
+                                        propertyRegistry = state.index.propertyRegistry, roster = state.roster,
+                                    )
                                 },
                                 initialMarkdown = if (isUnwritten) draftDestination?.draft?.initialMarkdown else null,
                                 acknowledgedSource = draftDestination?.acknowledgedSource,

@@ -68,7 +68,7 @@ class MobilePeerExchangeTest {
                     }
 
                     awaitExchange("the iPhone's compound-sort View") {
-                        notes.notes().any { it.path == viewPath }
+                        notes.notes().any { it.path == viewPath } && notes.propertyRegistry()["priority"] == "number"
                     }
                     val currentViewSource = notes.notes().single { it.path == viewPath }.markdown
                     val view = checkNotNull(ViewDocument.parse(viewPath, currentViewSource))

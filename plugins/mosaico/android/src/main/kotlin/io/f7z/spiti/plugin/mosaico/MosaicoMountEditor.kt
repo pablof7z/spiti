@@ -30,6 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +41,9 @@ import io.f7z.spiti.pluginkit.PluginHostContext
 import io.f7z.spiti.pluginkit.PluginMountBinding
 import io.f7z.spiti.pluginkit.SpitiPluginTheme
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 @Composable
 internal fun MosaicoMountEditorView(
@@ -52,11 +56,17 @@ internal fun MosaicoMountEditorView(
     val options = remember(binding) {
         runCatching { MosaicoMountOptions.decode(binding?.optionsJson ?: "{}") }.getOrNull()
     }
-    var draft by remember(binding) { mutableStateOf(options?.draft ?: MosaicoMountDraft()) }
+    var draft by remember(binding) { mutableStateOf(options?.draft() ?: MosaicoMountDraft()) }
     var mountPath by remember(binding, suggestedMountPath) {
         mutableStateOf(binding?.mountPath ?: binding?.pattern ?: suggestedMountPath ?: "/mosaico")
     }
     var catalog by remember(binding) { mutableStateOf(MosaicoCatalog()) }
+    var initial by remember(binding) { mutableStateOf<MosaicoMountDraft?>(null) }
+    var filters by remember(binding) { mutableStateOf<MosaicoMountFilterState?>(null) }
+    var filtering by remember(binding) { mutableStateOf(false) }
+    var filterError by remember(binding) { mutableStateOf<String?>(null) }
+    val filterMutex = remember(context, binding) { Mutex() }
+    val scope = rememberCoroutineScope()
     var catalogFailed by remember(binding) { mutableStateOf(false) }
     var loading by remember(binding) { mutableStateOf(true) }
     var retry by remember(binding) { mutableStateOf(0) }
@@ -64,11 +74,34 @@ internal fun MosaicoMountEditorView(
     var showViewChoices by remember(binding) { mutableStateOf(false) }
     var error by remember(binding) { mutableStateOf<String?>(null) }
 
+    suspend fun refreshFilters(edit: MosaicoMountFilterEdit? = null) {
+        val saved = options ?: return
+        filterMutex.withLock {
+            filtering = true
+            filterError = null
+            try {
+                val input = filters?.filterInput() ?: saved.filterInput
+                val next = loadMosaicoMountFilters(context, input, catalog, edit)
+                if (initial == null) initial = saved.draft(next.selections)
+                draft = draft.copy(selections = next.selections)
+                filters = next
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                filterError = failure.message ?: "Couldn't prepare mount filters."
+            } finally {
+                filtering = false
+            }
+        }
+    }
+
     LaunchedEffect(context, options, retry) {
+        if (filters == null) refreshFilters()
         loading = true
         catalogFailed = false
         try {
             catalog = loadMosaicoCatalog(context, options?.relay)
+            refreshFilters()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -130,10 +163,14 @@ internal fun MosaicoMountEditorView(
                 )
             }
         }
-        if (loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        if (loading || filtering) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         if (catalogFailed) {
             Text("Couldn't load relay choices. You can still remove saved filters.", style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = { retry++ }) { Text("Retry") }
+        }
+        filterError?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = { scope.launch { refreshFilters() } }) { Text("Retry filters") }
         }
         MosaicoMountFilter.entries.forEach { filter ->
             val selected = draft[filter]
@@ -143,6 +180,7 @@ internal fun MosaicoMountEditorView(
                 trailingContent = {
                     TextButton(
                         onClick = { picker = filter },
+                        enabled = filters != null && !filtering,
                         modifier = Modifier.testTag("mosaico-filter-${filter.key}"),
                     ) { Text("Choose") }
                 },
@@ -157,11 +195,12 @@ internal fun MosaicoMountEditorView(
             TextButton(onClick = onCancel) { Text("Cancel") }
             Button(
                 colors = ButtonDefaults.buttonColors(containerColor = SpitiPluginTheme.PrimaryActionLight),
-                enabled = options != null,
+                enabled = options != null && initial != null && !filtering,
                 modifier = Modifier.testTag("mosaico-mount-save"),
                 onClick = {
+                    val startingDraft = initial ?: return@Button
                     try {
-                        val saved = saveMosaicoMount(context, binding, mountPath, draft)
+                        val saved = saveMosaicoMount(context, binding, mountPath, startingDraft, draft)
                         onSaved(saved)
                         error = null
                     } catch (failure: Exception) {
@@ -175,40 +214,34 @@ internal fun MosaicoMountEditorView(
     }
 
     picker?.let { filter ->
-        val available = if (filter.isWorkspace) {
-            catalog.workspaces.map { CatalogChoice(it) }
-        } else {
-            catalog.eligibleChannels(draft).map { CatalogChoice(it.path, it.about) }
-        }
         MosaicoCatalogPicker(
             filter = filter,
-            available = available,
-            selection = draft[filter],
-            onToggle = {
-                draft = draft.toggle(filter, it)
+            rows = filters?.rows?.get(filter.key).orEmpty(),
+            filtering = filtering,
+            filterError = filterError,
+            onToggle = { value ->
                 error = null
+                scope.launch { refreshFilters(MosaicoMountFilterEdit(filter.key, value)) }
             },
             onDismiss = { picker = null },
         )
     }
 }
 
-private data class CatalogChoice(val value: String, val description: String = "")
-
 @Composable
 private fun MosaicoCatalogPicker(
     filter: MosaicoMountFilter,
-    available: List<CatalogChoice>,
-    selection: List<String>,
+    rows: List<MosaicoMountFilterRow>,
+    filtering: Boolean,
+    filterError: String?,
     onToggle: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var query by remember(filter) { mutableStateOf("") }
     val token = query.trim()
-    val choices = (available + selection.map { CatalogChoice(it, "Saved filter") })
-        .distinctBy { filterToken(it.value) }
-        .filter { it.value.contains(token, ignoreCase = true) || it.description.contains(token, ignoreCase = true) }
-    val selected = selection.mapTo(HashSet(), ::filterToken)
+    val choices = rows.filter {
+        it.value.contains(token, ignoreCase = true) || it.description.contains(token, ignoreCase = true)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -222,20 +255,24 @@ private fun MosaicoCatalogPicker(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                filterError?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
                 if (choices.isEmpty()) {
                     Text(if (token.isEmpty()) "No choices available." else "No matching choices.")
                 } else {
                     LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
-                        items(choices, key = { filterToken(it.value) }) { choice ->
-                            val checked = filterToken(choice.value) in selected
+                        items(choices, key = { it.id }) { choice ->
+                            val description = if (choice.available) choice.description else "Saved filter"
                             ListItem(
                                 headlineContent = { Text(choice.value) },
-                                supportingContent = choice.description.takeIf(String::isNotBlank)?.let { subtitle ->
+                                supportingContent = description.takeIf(String::isNotBlank)?.let { subtitle ->
                                     { Text(subtitle) }
                                 },
-                                trailingContent = { Checkbox(checked, onCheckedChange = null) },
+                                trailingContent = { Checkbox(choice.selected, onCheckedChange = null) },
                                 modifier = Modifier.toggleable(
-                                    value = checked,
+                                    value = choice.selected,
+                                    enabled = !filtering,
                                     role = Role.Checkbox,
                                     onValueChange = { onToggle(choice.value) },
                                 ),
