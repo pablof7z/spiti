@@ -78,6 +78,7 @@ import io.f7z.spiti.domain.views.ViewDocument
 import io.f7z.spiti.domain.views.ViewResolution
 import io.f7z.spiti.domain.workspace.NoteChangeEntry
 import io.f7z.spiti.domain.workspace.WorkspacePath
+import io.f7z.spiti.pluginkit.PluginEditorSelection
 import io.f7z.spiti.plugins.WorkspacePluginContentView
 import io.f7z.spiti.state.SyncStatus
 import io.f7z.spiti.state.WorkspaceDestination
@@ -442,6 +443,26 @@ private fun ShellMainContent(
     }
 
     val pluginHostState by store.pluginHost.state.collectAsState()
+    var lastSelectionRange by remember(activeNotePath) { mutableStateOf(0 to 0) }
+    val activeLogicalPath = remember(activeNotePath, state.notesMap.keys) {
+        activeNotePath?.let { store.logicalPathForStorage(it) }
+    }
+    LaunchedEffect(activeLogicalPath, lastSelectionRange, persistedMarkdown) {
+        store.pluginHost.editorSelectionProvider = {
+            val lp = activeLogicalPath
+            if (lp == null) null
+            else {
+                val s = lastSelectionRange.first.coerceIn(0, persistedMarkdown.length)
+                val e = lastSelectionRange.second.coerceIn(s, persistedMarkdown.length)
+                PluginEditorSelection(
+                    logicalPath = lp,
+                    utf16Start = s,
+                    utf16EndExclusive = e,
+                    selectedText = persistedMarkdown.substring(s, e),
+                )
+            }
+        }
+    }
 
     val topTitle = remember(state.destination, state.resolvedGroupTitle, parsedDoc, activeView) {
         when (val dest = state.destination) {
@@ -808,6 +829,7 @@ private fun ShellMainContent(
                                     store.stageEditorDraft(state.activeGroupId, editorIdentity, base, markdown)
                                 },
                                 onPresenceSelectionChange = { start, end ->
+                                    lastSelectionRange = start to end
                                     store.updatePresenceSelection(start, end)
                                 },
                             )
@@ -822,6 +844,41 @@ private fun ShellMainContent(
                         onOpenSettings = onOpenSettings,
                         modifier = Modifier.fillMaxSize(),
                     )
+                }
+            }
+        }
+    }
+
+    val activeOverlay = pluginHostState.activeOverlay
+    if (activeOverlay != null) {
+        val overlayContent = store.pluginHost.editorOverlayView(activeOverlay) {
+            store.pluginHost.clearEditorOverlay()
+        }
+        if (overlayContent != null) {
+            ModalBottomSheet(
+                onDismissRequest = { store.pluginHost.clearEditorOverlay() },
+            ) {
+                overlayContent()
+            }
+        }
+    }
+
+    val focusedDecoration = pluginHostState.focusedDecoration
+    if (focusedDecoration != null) {
+        val (scopedId, lp) = focusedDecoration
+        val cardContent = store.pluginHost.editorAnnotationCard(
+            pluginId = scopedId.pluginId,
+            decorationId = scopedId.itemId,
+            logicalPath = lp,
+            isFocused = true,
+            onDismiss = { store.pluginHost.clearFocusedDecoration() },
+        )
+        if (cardContent != null) {
+            ModalBottomSheet(
+                onDismissRequest = { store.pluginHost.clearFocusedDecoration() },
+            ) {
+                Box(modifier = Modifier.padding(16.dp)) {
+                    cardContent()
                 }
             }
         }

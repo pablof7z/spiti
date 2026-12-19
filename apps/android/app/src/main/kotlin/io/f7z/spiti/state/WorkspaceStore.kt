@@ -2772,6 +2772,9 @@ class WorkspaceStore(
     fun resolveWorkspaceLink(rawTarget: String, fromSourcePath: String): ResolvedWorkspaceLink? =
         currentPathResolver().resolveWorkspaceLink(rawTarget = rawTarget, fromStoragePath = fromSourcePath)
 
+    fun logicalPathForStorage(storagePath: String): String? =
+        runCatching { currentPathResolver().logicalPathForStorage(storagePath) }.getOrNull()
+
     fun attachmentKind(rawPath: String): PeerAttachmentKind = classifyAttachmentKind(rawPath)
 
     fun readAssetBytes(rawPath: String): ByteArray? {
