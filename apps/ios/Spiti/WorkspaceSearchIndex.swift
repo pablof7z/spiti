@@ -875,6 +875,10 @@ extension WorkspaceSearchIndex {
     }
 
     private func planPathRule(op: FilterOperator, value: FilterValue, tables: PlannerTables) -> CandidatePlan {
+        let isNegated = op == .notEquals || op == .notInList
+        // Prefix postings include deeper descendants. They can narrow inclusion,
+        // but only the evaluator knows which descendants to exclude.
+        if isNegated, value.maxPathDepth != nil { return .unindexed }
         let rawPrefixes = value.listValue
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -884,10 +888,7 @@ extension WorkspaceSearchIndex {
             let normalized = Self.normalizedPathPrefixQuery(raw)
             if normalized.isEmpty {
                 // Empty prefix matches everything.
-                if op == .notEquals || op == .notInList {
-                    return .bounded([])
-                }
-                return .unindexed
+                return isNegated ? .bounded([]) : .unindexed
             }
             if let ids = tables.facets.byPathPrefix[normalized] {
                 lists.append(ids)

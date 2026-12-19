@@ -664,13 +664,11 @@ enum ViewEvaluator {
     static func matchesPathPrefix(
         _ candidatePath: String,
         prefix rawPrefix: String,
-        catalog: LogicalPathCatalog? = nil
+        catalog: LogicalPathCatalog? = nil,
+        maxDepth: Int32? = nil
     ) -> Bool {
-        let trimmedPrefix = rawPrefix
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !trimmedPrefix.isEmpty else { return true }
-        let logicalPrefix = "/\(trimmedPrefix)".lowercased()
+        let logicalPrefix = WorkspaceSearchIndex.normalizedPathPrefixQuery(rawPrefix)
+        if logicalPrefix.isEmpty, maxDepth == nil { return true }
 
         let candidateLogical: String
         if let catalog {
@@ -680,10 +678,12 @@ enum ViewEvaluator {
             candidateLogical = single.logicalPath(forStorage: candidatePath).lowercased()
         }
 
-        if candidateLogical == logicalPrefix || candidateLogical.hasPrefix("\(logicalPrefix)/") {
-            return true
-        }
-        return false
+        if candidateLogical == logicalPrefix { return maxDepth == nil }
+        let descendantPrefix = "\(logicalPrefix)/"
+        guard candidateLogical.hasPrefix(descendantPrefix) else { return false }
+        guard let maxDepth else { return true }
+        let relativeDepth = candidateLogical.dropFirst(descendantPrefix.count).split(separator: "/").count
+        return relativeDepth > 0 && relativeDepth <= Int(maxDepth)
     }
 
     // MARK: - Todos Evaluation (Item-Level + Page-Level Inherited)
@@ -1362,7 +1362,9 @@ enum ViewEvaluator {
     ) -> Bool {
         let prefixes = value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         guard !prefixes.isEmpty else { return true }
-        let matched = prefixes.contains { matchesPathPrefix(path, prefix: $0, catalog: catalog) }
+        let matched = prefixes.contains {
+            matchesPathPrefix(path, prefix: $0, catalog: catalog, maxDepth: value.maxPathDepth)
+        }
         switch op {
         case .notEquals, .notInList:
             return !matched

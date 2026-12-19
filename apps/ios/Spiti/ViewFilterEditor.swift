@@ -80,6 +80,7 @@ struct FilterCriterionEditorState: Equatable {
     var propertyMode: PropertyFilterMode
     var isNegated: Bool
     var selectedValues: Set<String>
+    var maxPathDepth: Int32?
     var singleText: String
     var isDateExpressionActive: Bool
     var dateTargetKind: DateTargetKind
@@ -101,6 +102,7 @@ struct FilterCriterionEditorState: Equatable {
         self.ruleID = existingRuleID ?? resolvedRule.id
         self.isNegated = resolvedRule.op == .notEquals || resolvedRule.op == .notInList
         self.selectedValues = Set(resolvedRule.value.listValue)
+        self.maxPathDepth = resolvedRule.value.maxPathDepth
         self.singleText = resolvedRule.value.stringValue
         self.presenceOp = (resolvedRule.op == .exists || resolvedRule.op == .isEmpty) ? resolvedRule.op : nil
 
@@ -332,11 +334,18 @@ struct FilterCriterionEditorState: Equatable {
         switch field {
         case .tags, .assigned, .mentions, .type, .status, .path:
             guard !selectedValues.isEmpty else { return nil }
+            let pathsOrValues = selectedValues.sorted()
+            let value: FilterValue
+            if field == .path, let maxPathDepth {
+                value = .boundedPaths(BoundedPathFilter(paths: pathsOrValues, maxDepth: maxPathDepth))
+            } else {
+                value = .stringList(pathsOrValues)
+            }
             return FilterRule(
                 id: ruleID,
                 field: field,
                 op: isNegated ? .notInList : .inList,
-                value: .stringList(selectedValues.sorted())
+                value: value
             )
         case .text:
             let trimmed = singleText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1677,6 +1686,8 @@ struct FilterCriterionEditorView: View {
     @State private var searchText = ""
     @FocusState private var dateWindowDaysFocused: Bool
     @State private var expandedTreeNodeIDs: Set<String> = []
+    @State private var showsCustomPathDepth = false
+    @State private var customPathDepth = ""
     @State private var dummySelection: WorkspaceSidebarSelection? = nil
 
     init(
@@ -1817,11 +1828,13 @@ struct FilterCriterionEditorView: View {
                         Button("Clear") {
                             state.presenceOp = nil
                             state.selectedValues.removeAll()
+                            state.maxPathDepth = nil
                         }
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(.primary)
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("criterion-path-clear")
+                        pathDepthMenu
                     }
                 }
             }
@@ -1868,6 +1881,19 @@ struct FilterCriterionEditorView: View {
                 .accessibilityIdentifier("criterion-path-tree")
             }
         }
+        .alert("Maximum Depth", isPresented: $showsCustomPathDepth) {
+            TextField("Levels", text: $customPathDepth)
+                .keyboardType(.numberPad)
+            Button("Apply") {
+                if let depth = Int32(customPathDepth), depth > 0 {
+                    state.maxPathDepth = depth
+                }
+            }
+            .disabled(Int32(customPathDepth).map { $0 > 0 } != true)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Enter how many levels below the selected paths to match.")
+        }
         .onAppear {
             if expandedTreeNodeIDs.isEmpty && !state.selectedValues.isEmpty {
                 expandedTreeNodeIDs = WorkspaceSidebarTree.ancestorIDs(
@@ -1878,6 +1904,28 @@ struct FilterCriterionEditorView: View {
         }
     }
 
+    private var pathDepthMenu: some View {
+        Menu {
+            Picker("Match Depth", selection: $state.maxPathDepth) {
+                Text("All Levels").tag(nil as Int32?)
+                Text("Immediate Children").tag(Int32(1) as Int32?)
+                if let depth = state.maxPathDepth, depth > 1 {
+                    Text("Up to \(depth) Levels").tag(depth as Int32?)
+                }
+            }
+            Button("Set Maximum Depth…") {
+                customPathDepth = String(state.maxPathDepth ?? 2)
+                showsCustomPathDepth = true
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .foregroundStyle(.secondary)
+        .accessibilityLabel("Path Options")
+        .accessibilityIdentifier("criterion-path-options")
+    }
+
     private func togglePathSelection(_ canonicalPath: String) {
         state.presenceOp = nil
         let normalizedTarget = QuickOpenPathFormatting.normalizedFilterPath(canonicalPath)
@@ -1885,6 +1933,7 @@ struct FilterCriterionEditorView: View {
             QuickOpenPathFormatting.normalizedFilterPath($0) == normalizedTarget
         }) {
             state.selectedValues.remove(existing)
+            if state.selectedValues.isEmpty { state.maxPathDepth = nil }
         } else {
             state.selectedValues.insert(canonicalPath)
         }

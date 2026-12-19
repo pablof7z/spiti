@@ -916,24 +916,40 @@ enum FilterDateValue: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+struct BoundedPathFilter: Codable, Equatable, Hashable, Sendable {
+    let paths: [String]
+    let maxDepth: Int32
+
+    var depthLabel: String {
+        maxDepth == 1 ? "Immediate Children" : "Up to \(maxDepth) Levels"
+    }
+}
+
 enum FilterValue: Codable, Equatable, Hashable, Sendable {
     case string(String)
     case stringList([String])
+    case boundedPaths(BoundedPathFilter)
     case date(FilterDateValue)
     case none
 
     var stringValue: String {
         switch self {
         case .string(let s): return s
-        case .stringList(let list): return list.joined(separator: ", ")
+        case .stringList, .boundedPaths: return listValue.joined(separator: ", ")
         case .date(let d): return d.displayLabel
         case .none: return ""
         }
     }
 
+    var maxPathDepth: Int32? {
+        guard case .boundedPaths(let filter) = self else { return nil }
+        return filter.maxDepth
+    }
+
     var listValue: [String] {
         switch self {
         case .stringList(let list): return list
+        case .boundedPaths(let filter): return filter.paths
         case .string(let s): return s.isEmpty ? [] : [s]
         default: return []
         }
@@ -1096,6 +1112,7 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
             case .none: break
             case .string(let value): try values.encode(value)
             case .stringList(let list): try values.encode(list)
+            case .boundedPaths(let filter): try values.encode(filter)
             case .date(.absolute(let date)): try values.encode(date)
             case .date(.preset), .date(.window):
                 throw ViewQueryError.invalid("Date presets and windows require a date field.")
@@ -1256,6 +1273,12 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
                 }
                 value = .string(text)
             }
+        } else if field == .path, let filter = try? values.decode(BoundedPathFilter.self) {
+            guard field.allowedOperators.contains(op), filter.maxDepth > 0, !filter.paths.isEmpty,
+                  !filter.paths.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+                throw ViewQueryError.invalid("Expected non-empty paths and a positive maxDepth.")
+            }
+            value = .boundedPaths(filter)
         } else if let list = try? values.decode([String].self) {
             if strict, !membership || list.isEmpty || list.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
                 throw ViewQueryError.invalid("Expected a non-empty list with in or not in for \(fieldName).")
@@ -2239,7 +2262,9 @@ enum KanbanColumnValidator {
         var excludedExact: Set<String> = []
         var requiredInLists: [[String]] = []
 
-        for rule in branch where rule.field == .path {
+        // This check reasons about whole subtrees. Bounded rules are checked
+        // against the actual candidate path when the View is evaluated.
+        for rule in branch where rule.field == .path && rule.value.maxPathDepth == nil {
             switch rule.op {
             case .startsWith:
                 let p = normalizePath(rule.value.stringValue)
@@ -2681,7 +2706,11 @@ enum ViewRuleFormatter {
             let paths = rule.value.listValue
             guard !paths.isEmpty else { return "Anywhere" }
             let joined = joinWithOr(paths)
-            return isNegated ? "Not in \(joined)" : "In \(joined)"
+            let prefix = isNegated ? "Not in \(joined)" : "In \(joined)"
+            if case .boundedPaths(let filter) = rule.value {
+                return "\(prefix) · \(filter.depthLabel)"
+            }
+            return prefix
 
         case .text:
             let query = rule.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)

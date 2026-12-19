@@ -417,20 +417,29 @@ enum class DateWindowDirection(val label: String) {
 sealed class FilterValue {
     data class Str(val value: String) : FilterValue()
     data class StringList(val values: List<String>) : FilterValue()
+    data class BoundedPaths(val paths: List<String>, val maxDepth: Int) : FilterValue() {
+        init { require(maxDepth > 0) }
+
+        val depthLabel: String
+            get() = if (maxDepth == 1) "Immediate Children" else "Up to $maxDepth Levels"
+    }
     data class DateVal(val value: FilterDateValue) : FilterValue()
     data object None : FilterValue()
 
     val stringValue: String
         get() = when (this) {
             is Str -> value
-            is StringList -> values.joinToString(", ")
+            is StringList, is BoundedPaths -> listValue.joinToString(", ")
             is DateVal -> value.displayLabel
             None -> ""
         }
 
+    val maxPathDepth: Int? get() = (this as? BoundedPaths)?.maxDepth
+
     val listValue: List<String>
         get() = when (this) {
             is StringList -> values
+            is BoundedPaths -> paths
             is Str -> if (value.isEmpty()) emptyList() else listOf(value)
             else -> emptyList()
         }
@@ -625,7 +634,9 @@ object ViewRuleFormatter {
                     "Anywhere"
                 } else {
                     val joined = joinWithOr(paths)
-                    if (isNegated) "Not in $joined" else "In $joined"
+                    val prefix = if (isNegated) "Not in $joined" else "In $joined"
+                    val boundedPaths = rule.value as? FilterValue.BoundedPaths
+                    if (boundedPaths == null) prefix else "$prefix · ${boundedPaths.depthLabel}"
                 }
             }
 

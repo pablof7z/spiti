@@ -559,13 +559,16 @@ class WorkspaceSearchIndex internal constructor(
     }
 
     private fun planPath(op: FilterOperator, value: FilterValue, tables: PlannerTables): CandidatePlan {
+        val isNegated = op == FilterOperator.NOT_EQUALS || op == FilterOperator.NOT_IN_LIST
+        // Prefix postings also contain descendants beyond the limit.
+        if (isNegated && value.maxPathDepth != null) return CandidatePlan.Unindexed
         val prefixes = value.listValue.map { it.trim() }.filter { it.isNotEmpty() }
         if (prefixes.isEmpty()) return CandidatePlan.Unindexed
         val lists = mutableListOf<IntArray>()
         for (raw in prefixes) {
             val normalized = normalizedPathPrefixQuery(raw)
             if (normalized.isEmpty()) {
-                return if (op == FilterOperator.NOT_EQUALS || op == FilterOperator.NOT_IN_LIST) {
+                return if (isNegated) {
                     CandidatePlan.Bounded(PostingList.EMPTY)
                 } else {
                     CandidatePlan.Unindexed

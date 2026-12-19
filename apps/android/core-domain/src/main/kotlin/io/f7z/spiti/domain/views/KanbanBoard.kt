@@ -440,13 +440,15 @@ object KanbanBoard {
         rule.field == FilterField.Path && (rule.op in positiveValues || rule.op == FilterOperator.STARTS_WITH)
 
     private fun candidateFolders(branch: List<FilterRule>): List<String> {
-        val paths = branch.filter(::isPositivePath).map { rule ->
-            rule.value.listValue.map { it.trim().trim('/') }.filter { it.isNotEmpty() }
-        }.filter { it.isNotEmpty() }
-        if (paths.isEmpty()) return listOf("")
-        return paths.flatten().distinct().sortedByDescending(String::length)
+        val scopes = branch.filter(::isPositivePath).map { rule ->
+            rule.value.listValue.map { it.trim().trim('/') }.filter { it.isNotEmpty() } to rule.value.maxPathDepth
+        }.filter { (paths, _) -> paths.isNotEmpty() }
+        if (scopes.isEmpty()) return listOf("")
+        return scopes.flatMap { (paths, _) -> paths }.distinct().sortedByDescending(String::length)
             .filter { candidate ->
-                paths.all { options -> options.any { ViewEvaluator.matchesPathPrefix("$candidate/probe.md", it) } }
+                scopes.all { (paths, depth) ->
+                    paths.any { ViewEvaluator.matchesPathPrefix("$candidate/probe.md", it, maxDepth = depth) }
+                }
             }
             .map { if (it.endsWith(".md", ignoreCase = true)) WorkspacePath.parentDirectory(it) else it }
             .distinct()
@@ -454,7 +456,11 @@ object KanbanBoard {
 
     private fun branchAllows(branch: List<FilterRule>, column: KanbanColumn, identity: KanbanIdentity): Boolean {
         val folders = candidateFolders(branch)
-        val excluded = branch.filter { it.field == FilterField.Path && it.op in setOf(FilterOperator.NOT_EQUALS, FilterOperator.NOT_IN_LIST) }
+        // A bounded exclusion cannot rule out an entire subtree.
+        val excluded = branch.filter {
+            it.field == FilterField.Path && it.value.maxPathDepth == null &&
+                it.op in setOf(FilterOperator.NOT_EQUALS, FilterOperator.NOT_IN_LIST)
+        }
         if (folders.none { folder ->
                 excluded.none { rule ->
                     rule.value.listValue.any { ViewEvaluator.matchesPathPrefix("$folder/probe.md".trimStart('/'), it) }

@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlin.math.abs
 
@@ -105,6 +106,16 @@ object ViewQueryWire {
     }
 
     private fun decodeValue(field: FilterField, op: FilterOperator, wire: JsonElement): FilterValue {
+        if (field == FilterField.Path && wire is JsonObject) {
+            val paths = (wire["paths"] as? JsonArray)?.map { it.requiredString("path") }
+            val depth = (wire["maxDepth"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+            if (op !in field.allowedOperators || paths.isNullOrEmpty() || paths.any { it.isBlank() } ||
+                depth == null || depth < 1
+            ) {
+                throw SerializationException("Expected non-empty paths and a positive maxDepth")
+            }
+            return FilterValue.BoundedPaths(paths, depth)
+        }
         val isPropertyDateComparison = field is FilterField.Property && (
             op == FilterOperator.LESS_THAN || op == FilterOperator.LESS_THAN_OR_EQUAL ||
                 op == FilterOperator.GREATER_THAN || op == FilterOperator.GREATER_THAN_OR_EQUAL
@@ -151,6 +162,10 @@ object ViewQueryWire {
             FilterValue.None -> null
             is FilterValue.Str -> JsonPrimitive(wire.value)
             is FilterValue.StringList -> JsonArray(wire.values.map(::JsonPrimitive))
+            is FilterValue.BoundedPaths -> JsonObject(mapOf(
+                "paths" to JsonArray(wire.paths.map(::JsonPrimitive)),
+                "maxDepth" to JsonPrimitive(wire.maxDepth),
+            ))
             is FilterValue.DateVal -> when (val date = wire.value) {
                 is FilterDateValue.Absolute -> JsonPrimitive(date.iso)
                 is FilterDateValue.RelativeDays -> JsonArray(listOf(

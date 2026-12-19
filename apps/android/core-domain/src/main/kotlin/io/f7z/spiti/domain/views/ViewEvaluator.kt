@@ -169,12 +169,22 @@ object ViewEvaluator {
         )
     }
 
-    fun matchesPathPrefix(candidatePath: String, prefix: String, paths: WorkspacePath.Catalog? = null): Boolean {
+    fun matchesPathPrefix(
+        candidatePath: String,
+        prefix: String,
+        paths: WorkspacePath.Catalog? = null,
+        maxDepth: Int? = null,
+    ): Boolean {
         val cleanedPrefix = prefix.trim().trim('/').lowercase(Locale.ROOT)
-        if (cleanedPrefix.isEmpty()) return true
+        if (cleanedPrefix.isEmpty() && maxDepth == null) return true
         val candidate = (paths ?: WorkspacePath.Catalog(listOf(candidatePath)))
             .logicalPath(candidatePath).trim('/').lowercase(Locale.ROOT)
-        return candidate == cleanedPrefix || candidate.startsWith("$cleanedPrefix/")
+        if (candidate == cleanedPrefix) return maxDepth == null
+        val descendantPrefix = if (cleanedPrefix.isEmpty()) "" else "$cleanedPrefix/"
+        if (!candidate.startsWith(descendantPrefix)) return false
+        if (maxDepth == null) return true
+        val relativeDepth = candidate.substring(descendantPrefix.length).split('/').count { it.isNotEmpty() }
+        return relativeDepth in 1..maxDepth
     }
 
     private fun evaluateTodos(
@@ -643,7 +653,7 @@ object ViewEvaluator {
     private fun evaluatePathRule(op: FilterOperator, value: FilterValue, path: String, paths: WorkspacePath.Catalog): Boolean {
         val prefixes = value.listValue.map { it.trim() }.filter { it.isNotEmpty() }
         if (prefixes.isEmpty()) return true
-        val matched = prefixes.any { matchesPathPrefix(path, it, paths) }
+        val matched = prefixes.any { matchesPathPrefix(path, it, paths, value.maxPathDepth) }
         return when (op) {
             FilterOperator.NOT_EQUALS, FilterOperator.NOT_IN_LIST -> !matched
             else -> matched
