@@ -567,6 +567,11 @@ enum FilterField: Codable, Equatable, Hashable, Sendable {
         }
     }
 
+    fileprivate var isPropertyField: Bool {
+        if case .property = self { return true }
+        return false
+    }
+
     func isDateField(in registry: PropertyRegistry) -> Bool {
         if isDateField { return true }
         if case .property(let key) = self {
@@ -1114,7 +1119,7 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
     }
 
     private static func expandDateRule(_ rule: FilterRule) -> FilterNode? {
-        guard rule.field.isDateField else { return nil }
+        guard rule.field.isDateField || rule.field.isPropertyField else { return nil }
         if case .date(.window(let window)) = rule.value {
             return expandDateWindow(window, rule: rule)
         }
@@ -1122,7 +1127,7 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
         switch rule.value {
         case .date(.preset(let value)):
             preset = value
-        case .string(let value):
+        case .string(let value) where rule.field.isDateField:
             guard let stored = DateFilterPreset(rawValue: value) else { return nil }
             preset = stored
         default:
@@ -1174,7 +1179,7 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
         guard group.children.count == first + 2,
               case .rule(let lower) = group.children[first],
               case .rule(let upper) = group.children[first + 1],
-              lower.field.isDateField, lower.field == upper.field,
+              lower.field.isDateField || lower.field.isPropertyField, lower.field == upper.field,
               lower.op == (negated ? .lessThan : .greaterThanOrEqual),
               upper.op == (negated ? .greaterThan : .lessThanOrEqual),
               case .date(.relativeDays(let start)) = lower.value,
@@ -1222,12 +1227,8 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
             throw ViewQueryError.invalid("Operator \(symbol) does not apply to \(fieldName).")
         }
 
-        let isPropertyDateComparison: Bool
-        if case .property = field {
-            isPropertyDateComparison = (op == .lessThan || op == .lessThanOrEqual || op == .greaterThan || op == .greaterThanOrEqual)
-        } else {
-            isPropertyDateComparison = false
-        }
+        let isPropertyComparison = field.isPropertyField &&
+            (op == .lessThan || op == .lessThanOrEqual || op == .greaterThan || op == .greaterThanOrEqual)
 
         let value: FilterValue
         if values.isAtEnd {
@@ -1235,11 +1236,19 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
                 throw ViewQueryError.invalid("Expected a value for \(fieldName).")
             }
             value = .none
-        } else if field.isDateField || isPropertyDateComparison {
+        } else if field.isDateField {
             if strict, !op.requiresValue {
                 throw ViewQueryError.invalid("Unexpected date for \(fieldName) \(symbol).")
             }
             value = try .date(dateValue(from: values.superDecoder(), op: op))
+        } else if isPropertyComparison {
+            let valueDecoder = try values.superDecoder()
+            if let text = try? String(from: valueDecoder),
+               case .number = PropertySchema.parseValue(text, as: .number) {
+                value = .string(text)
+            } else {
+                value = try .date(dateValue(from: valueDecoder, op: op))
+            }
         } else if case .property = field {
             let valueDecoder = try values.superDecoder()
             if !membership, let relativeDate = try? Self.decodeRelativeDateTuple(from: valueDecoder) {

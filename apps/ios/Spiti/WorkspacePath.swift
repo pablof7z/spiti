@@ -1,6 +1,5 @@
 import Foundation
 import NotesPeer
-import os
 
 /// Single-source-of-truth logical path lookup table computed once in O(N) via `LogicalPathResolver`.
 struct LogicalPathCatalog {
@@ -17,7 +16,7 @@ struct LogicalPathCatalog {
             let sourceStoragePath: String
         }
 
-        private let lock = OSAllocatedUnfairLock()
+        private let lock = NSLock()
         private var values: [Key: ResolvedWorkspaceLink?] = [:]
 
         func getOrCompute(

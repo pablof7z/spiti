@@ -15,12 +15,6 @@ def run(argv, *, data=None, check=True):
                           check=check, timeout=30)
 
 
-def rule(rule_id, field, operator, kind, value):
-    return {"rule": {"_0": {
-        "id": rule_id, "field": field, "op": operator, "value": {kind: {"_0": value}}
-    }}}
-
-
 def exercise(cli, engine):
     with tempfile.TemporaryDirectory(prefix="spiti-query-", dir="/tmp") as temp:
         root = Path(temp)
@@ -60,20 +54,23 @@ def exercise_search(cli, socket, group, root):
         f"/{prefix}/movers": note(
             "# Movers\n\n- [ ] Call moving company #option1\n- [x] Already booked #option1\n"
             "- [ ] Excluded task #option1 #option3\n",
-            **{"Assigned to": f"[@Alice](household-member:{alice})"},
+            Reviewer=f"[@Alice](household-member:{alice})",
         ),
         f"/{prefix}/utilities": note(
-            "# Utilities\n\n- [ ] Transfer electricity #option2\n", due=str(upcoming),
+            "# Utilities\n\n- [ ] Transfer electricity #option2\n",
+            **{"Inspection day": str(upcoming), "Estimate": 5},
         ),
         f"/{prefix}/overdue": note(
-            "# Overdue\n\n- [ ] Past due #option2\n", due=str(today - dt.timedelta(days=1)),
+            "# Overdue\n\n- [ ] Past due #option2\n",
+            **{"Inspection day": str(today - dt.timedelta(days=1)), "Estimate": 3},
         ),
         f"/{prefix}/later": note(
-            "# Later\n\n- [ ] Outside window #option2\n", due=str(today + dt.timedelta(days=12)),
+            "# Later\n\n- [ ] Outside window #option2\n",
+            **{"Inspection day": str(today + dt.timedelta(days=12))},
         ),
         f"/{prefix}/bob": note(
             "# Bob\n\n- [ ] Bob's task #option1\n",
-            **{"Assigned to": f"[@Bob](household-member:{bob})"},
+            Reviewer=f"[@Bob](household-member:{bob})",
         ),
         "/projects/move-other/outside": note("# Outside\n\n- [ ] Wrong path #option1\n"),
         "/contacts/plumber": note("# Niki Plumber\n", type="contact"),
@@ -96,22 +93,6 @@ def exercise_search(cli, socket, group, root):
     }
     run([cli, "apply", "-", *rpc_flags], data=json.dumps(patches))
 
-    view = {
-        "id": "test", "title": "Move tasks", "viewAs": "todos",
-        "sort": {"field": "due", "direction": "descending"},
-        "filter": {"id": "root", "match": "all", "children": [
-            rule("open", "status", "notEquals", "string", "done"),
-            rule("person", "assigned", "inList", "stringList", ["current_user", "unassigned"]),
-            rule("folder", "path", "startsWith", "string", "/" + prefix),
-            {"group": {"_0": {"id": "relative", "match": "any", "children": [
-                rule("created", "created_at", "greaterThanOrEqual", "date", {"relativeDays": {"_0": -7}}),
-                rule("due", "due", "greaterThanOrEqual", "date", {"relativeDays": {"_0": 7}}),
-            ]}}},
-            rule("includes", "tags", "inList", "stringList", ["option1", "option2"]),
-            rule("excludes", "tags", "notInList", "stringList", ["option3"]),
-        ]},
-    }
-
     def search(args, query=None):
         return json.loads(run([cli, "search", *args, *rpc_flags], data=query).stdout)
 
@@ -126,10 +107,13 @@ def exercise_search(cli, socket, group, root):
 
     query = {
         "viewAs": "todos",
-        "sort": "-due",
+        "sort": "-property:Inspection day",
         "where": {"all": [
             ["status", "not in", ["done"]],
-            ["assigned", "in", ["me", "unassigned"]],
+            {"any": [
+                ["property:Reviewer", "in", ["current_user"]],
+                ["property:Reviewer", "empty"],
+            ]},
             ["path", "under", "/" + prefix],
             {"any": [
                 {"all": [
@@ -138,8 +122,8 @@ def exercise_search(cli, socket, group, root):
                 ]},
                 {"all": [
                     ["tags", "in", ["#option2"]],
-                    ["due", ">=", [0, "days", "in the future"]],
-                    ["due", "<=", [11, "days", "in the future"]],
+                    ["property:Inspection day", ">=", [0, "days", "in the future"]],
+                    ["property:Inspection day", "<=", [11, "days", "in the future"]],
                 ]},
             ]},
             ["tags", "not in", ["#option3"]],
@@ -156,21 +140,26 @@ def exercise_search(cli, socket, group, root):
         ], result
         assert len(result["todoGroups"][1]["items"]) == 1, result
 
-    cutoff = {"viewAs": "todos", "where": ["due", "<=", [11, "days", "in the future"]]}
+    cutoff = {"viewAs": "todos", "where": ["property:Inspection day", "<=", [11, "days", "in the future"]]}
     before_cutoff = search(["--view", "-", "--time-zone", zone], json.dumps(cutoff))
     assert {page["path"] for page in before_cutoff["todoGroups"]} == {
         f"/{prefix}/overdue", f"/{prefix}/utilities"
     }, before_cutoff
 
+    estimates = search(["--view", "-"], json.dumps(
+        {"where": ["property:Estimate", ">=", "4.5"]}
+    ))
+    assert estimates["matchingNotePaths"] == [f"/{prefix}/utilities"], estimates
+
     for invalid, message in [
-        (view, "Unknown query field 'filter'"),
+        ({"viewAs": "todos", "filter": {}}, "Unknown query field 'filter'"),
         ({"viewAs": "todos", "wher": {"all": []}}, "Unknown query field"),
-        ({"where": ["due", "=", "next7Days"]}, "Expected a date"),
-        ({"where": ["due", ">=", [7, "days", "forwards"]]}, "for a relative date"),
-        ({"where": ["due", ">=", [7, "fortnights", "ago"]]}, "for a relative date"),
+        ({"where": ["property:Inspection day", ">=", "next7Days"]}, "Expected a date"),
+        ({"where": ["property:Inspection day", ">=", [7, "days", "forwards"]]}, "for a relative date"),
+        ({"where": ["property:Inspection day", ">=", [7, "fortnights", "ago"]]}, "for a relative date"),
         ({"where": ["tags", "contains", "option1"]}, "Operator contains does not apply"),
         ({"where": ["path", "in", {"paths": ["/depth-check"], "maxDepth": 0}]}, "positive maxDepth"),
-        ({"where": ["assigned", "in", []]}, "Expected a non-empty list"),
+        ({"where": ["property:Reviewer", "in", []]}, "Expected a non-empty list"),
     ]:
         rejected = run([cli, "search", "--view", "-", *rpc_flags], data=json.dumps(invalid), check=False)
         assert rejected.returncode != 0 and not rejected.stdout and message in rejected.stderr, (invalid, rejected)
@@ -182,6 +171,7 @@ def exercise_search(cli, socket, group, root):
 
     matching_calendar = search(["--view", "-", "--text", "Utilities", "--time-zone", zone],
                                json.dumps({"id": "calendar", "title": "Calendar", "viewAs": "calendar"}))
+    assert matching_calendar["calendarItems"][0]["propertyType"] == "date", matching_calendar
     assert matching_calendar["calendarItems"][0]["startMs"] == int(
         dt.datetime.combine(upcoming, dt.time(), ZoneInfo(zone)).timestamp() * 1000
     ), matching_calendar

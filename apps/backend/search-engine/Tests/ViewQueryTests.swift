@@ -7,12 +7,12 @@ final class ViewQueryTests: XCTestCase {
         let calendar = Calendar.current
         let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 12)))
         let texts = [
-            "before.md": "---\ndue: 2026-12-06\n---\n# Before",
-            "past-edge.md": "---\ndue: 2026-12-07\n---\n# Past edge",
-            "today.md": "---\ndue: 2026-12-14\n---\n# Today",
-            "next-edge.md": "---\ndue: 2026-12-21\n---\n# Next edge",
-            "after.md": "---\ndue: 2026-12-22\n---\n# After",
-            "missing.md": "# No due date",
+            "before.md": "---\nInspection day: 2026-12-06\n---\n# Before",
+            "past-edge.md": "---\nInspection day: 2026-12-07\n---\n# Past edge",
+            "today.md": "---\nInspection day: 2026-12-14\n---\n# Today",
+            "next-edge.md": "---\nInspection day: 2026-12-21\n---\n# Next edge",
+            "after.md": "---\nInspection day: 2026-12-22\n---\n# After",
+            "missing.md": "# No inspection day",
         ]
         let read: (String) -> String = { texts[$0] ?? "" }
         let index = WorkspaceIndex.build(paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in now })
@@ -21,7 +21,7 @@ final class ViewQueryTests: XCTestCase {
         cli.userInfo[.requireCanonicalViewQuery] = true
         for preset in DateFilterPreset.allCases {
             for op in [FilterOperator.equals, .notEquals] {
-                let rule = FilterRule(field: .due, op: op, value: .date(.preset(preset)))
+                let rule = FilterRule(field: .property("Inspection day"), op: op, value: .date(.preset(preset)))
                 let saved = WorkspaceView(title: "Dates", filter: FilterGroup(children: [.rule(rule)]))
                 let rewritten = try cli.decode(WorkspaceView.self, from: JSONEncoder().encode(saved))
                 XCTAssertEqual(ViewEvaluator.evaluate(view: saved, context: context).matchingNotePaths,
@@ -35,13 +35,13 @@ final class ViewQueryTests: XCTestCase {
         let calendar = Calendar.current
         let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 12)))
         let texts = [
-            "overdue.md": "---\ndue: 2026-12-13\n---\n# Overdue",
-            "past.md": "---\ndue: 2026-12-02\n---\n# Past edge",
-            "before.md": "---\ndue: 2026-12-01\n---\n# Outside past window",
-            "today.md": "---\ndue: 2026-12-14\n---\n# Today",
-            "next.md": "---\ndue: 2026-12-26\n---\n# Next edge",
-            "after.md": "---\ndue: 2026-12-27\n---\n# Outside next window",
-            "missing.md": "# No due date",
+            "overdue.md": "---\nInspection day: 2026-12-13\n---\n# Overdue",
+            "past.md": "---\nInspection day: 2026-12-02\n---\n# Past edge",
+            "before.md": "---\nInspection day: 2026-12-01\n---\n# Outside past window",
+            "today.md": "---\nInspection day: 2026-12-14\n---\n# Today",
+            "next.md": "---\nInspection day: 2026-12-26\n---\n# Next edge",
+            "after.md": "---\nInspection day: 2026-12-27\n---\n# Outside next window",
+            "missing.md": "# No inspection day",
         ]
         let read: (String) -> String = { texts[$0] ?? "" }
         let index = WorkspaceIndex.build(paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in now })
@@ -58,7 +58,7 @@ final class ViewQueryTests: XCTestCase {
         for (direction, days, expected) in cases {
             let window = RelativeDateWindow(direction: direction, days: days)
             for op in [FilterOperator.equals, .notEquals] {
-                let rule = FilterRule(field: .due, op: op, value: .date(.window(window)))
+                let rule = FilterRule(field: .property("Inspection day"), op: op, value: .date(.window(window)))
                 let saved = WorkspaceView(title: "Dates", filter: FilterGroup(children: [.rule(rule)]))
                 let expectedPaths = op == .equals ? expected : Set(texts.keys).subtracting(expected)
                 XCTAssertEqual(ViewEvaluator.evaluate(view: saved, context: context).matchingNotePaths, expectedPaths)
@@ -78,7 +78,7 @@ final class ViewQueryTests: XCTestCase {
 
     func testOldRelativeStringsReadFromStorageAndRewriteToTuples() throws {
         let stored = Data("""
-        {"id":"dates","title":"Dates","where":{"all":[["created_at",">=","today-12"],["due","<=","today+30"]]}}
+        {"id":"dates","title":"Dates","where":{"all":[["created_at",">=","today-12"],["property:Inspection day","<=","today+30"]]}}
         """.utf8)
         let view = try JSONDecoder().decode(WorkspaceView.self, from: stored)
         let rewritten = try JSONEncoder().encode(view)
@@ -91,7 +91,7 @@ final class ViewQueryTests: XCTestCase {
         XCTAssertNoThrow(try cli.decode(WorkspaceView.self, from: rewritten))
     }
 
-    func testCanonicalMentionsQueryAndAssignedSeparation() throws {
+    func testCanonicalMentionsQueryAndMemberPropertySeparation() throws {
         let pabloID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
         let roster = HouseholdRoster(
             currentMemberID: pabloID,
@@ -100,7 +100,7 @@ final class ViewQueryTests: XCTestCase {
         let now = Date()
         let texts = [
             "plain.md": "# Plain\nhello, @Pablo",
-            "assigned.md": "---\nAssigned to: \"[@Pablo](household-member:\(pabloID.uuidString.lowercased()))\"\n---\n# Assigned only",
+            "review.md": "---\nReviewer: \"[@Pablo](household-member:\(pabloID.uuidString.lowercased()))\"\n---\n# Reviewer only",
             "email.md": "# Email\npablo@example.com",
         ]
         let read: (String) -> String = { texts[$0] ?? "" }
@@ -125,9 +125,9 @@ final class ViewQueryTests: XCTestCase {
         let mentionsView = try cli.decode(WorkspaceView.self, from: mentionsJSON)
         XCTAssertEqual(ViewEvaluator.evaluate(view: mentionsView, context: context).matchingNotePaths, Set(["plain.md"]))
 
-        let assignedJSON = Data(#"{"viewAs":"notes","where":{"all":[["assigned","in",["current_user"]]]}}"#.utf8)
-        let assignedView = try cli.decode(WorkspaceView.self, from: assignedJSON)
-        XCTAssertEqual(ViewEvaluator.evaluate(view: assignedView, context: context).matchingNotePaths, Set(["assigned.md"]))
+        let reviewerJSON = Data(#"{"viewAs":"notes","where":["property:Reviewer","in",["current_user"]]}"#.utf8)
+        let reviewerView = try cli.decode(WorkspaceView.self, from: reviewerJSON)
+        XCTAssertEqual(ViewEvaluator.evaluate(view: reviewerView, context: context).matchingNotePaths, Set(["review.md"]))
 
         // Canonical `=` and `!=` operators on `mentions` must decode and evaluate cleanly.
         let eqJSON = Data(#"{"viewAs":"notes","where":["mentions","=","current_user"]}"#.utf8)
@@ -136,7 +136,7 @@ final class ViewQueryTests: XCTestCase {
 
         let neqJSON = Data(#"{"viewAs":"notes","where":["mentions","!=","current_user"]}"#.utf8)
         let neqView = try cli.decode(WorkspaceView.self, from: neqJSON)
-        XCTAssertEqual(ViewEvaluator.evaluate(view: neqView, context: context).matchingNotePaths, Set(["assigned.md", "email.md"]))
+        XCTAssertEqual(ViewEvaluator.evaluate(view: neqView, context: context).matchingNotePaths, Set(["review.md", "email.md"]))
     }
 
     func testCanonicalArchivedModesAndRecursiveInheritance() throws {
