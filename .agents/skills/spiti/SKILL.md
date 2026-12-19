@@ -8,7 +8,7 @@ description: Work in a Spiti+ workspace or explain how to organize one. Use when
 ## How the workspace works
 
 - **Group and path.** A group is the scope for collaboration and lookup. Identify a target by group and logical path, such as `/projects/atlas/work`. A path can have both a page and children. It can also address a View or plugin surface. Use the paths Spiti returns and omit the storage extension `.md`.
-- **Note and checklist.** Use a checklist entry for a small action. When an item needs its own context, evidence, status, or handoff, give it a child note and link it from the parent checklist. A child path does not add a checklist link on its own. Link to durable project notes from journals and summaries when the details already have a home.
+- **Note and checklist.** Use a checklist entry for a small action. When an item needs its own context, evidence, status, or handoff, give it a child note and link it from the parent checklist. Link to durable project notes from journals and summaries when the details already have a home.
 - **Properties and Views.** Use the body for context and properties for fields that people filter, sort, or use in automations. Reuse the group's property keys and values. A View applies a query and a layout to existing content, such as a project Kanban or an inline Todo View. Change the View to adjust which items it shows. Change a note's properties to update the item itself.
 - **Archive.** Archiving takes a path and its descendants out of default Views while retaining the content and links. Before archiving a work item, read its full note and inspect its children. A finished checklist item or session can sit inside a project page that is still active.
 
@@ -32,16 +32,14 @@ On Mac, use `spiti open PATH -g "$group"` when asked to show a path in the app, 
 2. Link each child note from the existing checklist section. Use a status property if the project View filters on it. The checkbox on the parent and the status on the child are distinct fields.
 3. Before editing a queue that dispatches work, check configured triggers with `spiti hook list`. Use `spiti edit` for a narrow update such as `--add` or `--replace`. Use `spiti prop list` and `prop set` for a property-only update against the revision you read. Use `spiti apply` for related edits across paths.
 
-For example, if the project page already exists and the child path is unused, put these two patches in `patches.json`:
+For example, add a child note and link it from the existing `## Queue` checklist on the work page. Use `spiti read /projects/atlas/work --json -g "$group"` to get the section ID. If the ID is `queue` and the child path is unused, save this patch as `patches.json`.
 
 ```json
 {
   "/projects/atlas/work/release-handoff": {
-    "content": "# Check release handoff\n\nRecord the release owner and where to verify delivery.\n",
-    "properties": {"status": "open"}
-  },
-  "/projects/atlas/work": {
-    "add": ["- [ ] [Check release handoff](/projects/atlas/work/release-handoff)"]
+    "content": "# Check release handoff\n\nRecord the release owner and where to verify delivery.\n\nSource: release review, finding 4.\n",
+    "properties": {"status": "open"},
+    "add_to": ["/projects/atlas/work/queue"]
   }
 }
 ```
@@ -53,7 +51,7 @@ spiti read /projects/atlas/work -g "$group"
 spiti read /projects/atlas/work/release-handoff -g "$group"
 ```
 
-Inspect the preview and each path's receipt. After a conflict, timeout, or retry, read the child and the parent checklist before submitting another patch. Apply only the changes still needed. Keep operations in the same caller session when a command requires a prior read.
+Inspect the preview and each path's receipt. If a write is blocked or its result is unknown, reread the child and the parent checklist. Apply only the changes still needed. Keep operations in the same caller session when a command requires a prior read.
 
 ## Build a project View
 
