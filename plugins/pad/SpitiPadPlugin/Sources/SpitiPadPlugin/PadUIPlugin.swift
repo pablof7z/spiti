@@ -2,13 +2,36 @@ import Foundation
 import SpitiPluginKit
 import SwiftUI
 
-/// Compiled `Pad for Spiti+` UI plugin: anchored margin comment threads on any note.
+/// Compiled `Pad for Spiti+` UI plugin: document-anchored margin comment cards,
+/// compact anchored popovers, and a full Comments sheet on any note.
 @MainActor
 public final class PadUIPlugin: SpitiUIPlugin {
     public let pluginID: String = "pad"
     public let displayName: String = "Pad"
 
+    private struct CacheKey: Hashable {
+        let contextID: ObjectIdentifier
+        let logicalPath: String
+    }
+
+    private struct CacheEntry {
+        var threads: [PadThreadDTO]
+        var loadedDocumentRevision: Int
+    }
+
+    private var threadCache: [CacheKey: CacheEntry] = [:]
+    private var inFlightLoads: [CacheKey: Task<Void, Never>] = [:]
+
     public init() {}
+
+    public func onHostAttached(context: any PluginHostContext) {
+        let contextID = ObjectIdentifier(context)
+        for (key, task) in inFlightLoads where key.contextID == contextID {
+            task.cancel()
+        }
+        inFlightLoads = inFlightLoads.filter { $0.key.contextID != contextID }
+        threadCache = threadCache.filter { $0.key.contextID != contextID }
+    }
 
     public func appSettingsEntry(context: any PluginHostContext) -> PluginAppSettingsEntry? {
         PluginAppSettingsEntry(
@@ -20,25 +43,11 @@ public final class PadUIPlugin: SpitiUIPlugin {
         )
     }
 
-    public func inspectorTab(
-        for logicalPath: String,
-        context: any PluginHostContext
-    ) -> PluginInspectorTab? {
-        PluginInspectorTab(
-            id: "pad",
-            title: "Pad",
-            systemImage: "text.bubble",
-            content: AnyView(
-                PadInspectorView(logicalPath: logicalPath, context: context)
-            )
-        )
-    }
-
     public func editorDecorations(
         for logicalPath: String,
         context: any PluginHostContext
     ) -> [PluginEditorDecoration] {
-        let threads = PadStoreClient.loadThreads(logicalPath: logicalPath, context: context)
+        let threads = cachedThreadsAndScheduleRefresh(for: logicalPath, context: context)
         var decorations: [PluginEditorDecoration] = []
         decorations.reserveCapacity(threads.count)
         for thread in threads where thread.status == "open" {
@@ -71,7 +80,10 @@ public final class PadUIPlugin: SpitiUIPlugin {
         logicalPath: String,
         context: any PluginHostContext
     ) {
-        context.editor.openInspector(tabID: "pad", focusPayload: "thread:\(decorationID)")
+        context.editor.focusEditorDecoration(
+            PluginScopedID(pluginID: pluginID, id: decorationID),
+            logicalPath: logicalPath
+        )
     }
 
     public func editorSelectionActions(
@@ -79,6 +91,7 @@ public final class PadUIPlugin: SpitiUIPlugin {
         context: any PluginHostContext
     ) -> [PluginEditorSelectionAction] {
         let title = selection.isCollapsed ? "Comment Here" : "Comment on Selection"
+        let pid = pluginID
         return [
             PluginEditorSelectionAction(
                 id: "pad.comment-selection",
@@ -86,14 +99,39 @@ public final class PadUIPlugin: SpitiUIPlugin {
                 systemImage: "text.bubble"
             ) { [weak context] in
                 guard let context else { return }
-                let payload = "new:\(selection.utf16SourceRange.lowerBound):\(selection.utf16SourceRange.upperBound)"
-                context.editor.openInspector(tabID: "pad", focusPayload: payload)
+                context.editor.presentEditorOverlay(
+                    PluginEditorOverlay(
+                        id: "pad.new",
+                        pluginID: pid,
+                        logicalPath: selection.logicalPath,
+                        anchorRange: selection.utf16SourceRange
+                    )
+                )
+            }
+        ]
+    }
+
+    public func pathOverflowActions(
+        for resourceKind: String,
+        logicalPath: String,
+        context: any PluginHostContext
+    ) -> [PluginPathOverflowAction] {
+        guard resourceKind == PluginResourceKind.note else { return [] }
+        return [
+            PluginPathOverflowAction(
+                id: "pad.comments",
+                title: "Comments…",
+                systemImage: "text.bubble"
+            ) { [weak self, weak context] in
+                guard let self, let context else { return }
+                self.presentThreadsSheet(for: logicalPath, context: context)
             }
         ]
     }
 
     public func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand] {
         guard let activePath = context.selectedLogicalPath else { return [] }
+        let pid = pluginID
         return [
             PluginLauncherCommand(
                 id: "comment",
@@ -102,22 +140,195 @@ public final class PadUIPlugin: SpitiUIPlugin {
                 systemImage: "text.bubble",
                 perform: { [weak context] _ in
                     guard let context else { return .handled }
+                    let range: Range<Int>
                     if let sel = context.editor.currentSelection, sel.logicalPath == activePath {
-                        let payload = "new:\(sel.utf16SourceRange.lowerBound):\(sel.utf16SourceRange.upperBound)"
-                        context.editor.openInspector(tabID: "pad", focusPayload: payload)
+                        range = sel.utf16SourceRange
                     } else {
-                        context.editor.openInspector(tabID: "pad", focusPayload: "new:0:0")
+                        range = 0..<0
                     }
+                    context.editor.presentEditorOverlay(
+                        PluginEditorOverlay(
+                            id: "pad.new",
+                            pluginID: pid,
+                            logicalPath: activePath,
+                            anchorRange: range
+                        )
+                    )
                     return .handled
                 }
-            )
+            ),
+            PluginLauncherCommand(
+                id: "pad.all-comments",
+                title: "All Comments",
+                subtitle: "Browse open, resolved, and orphaned comments on this note",
+                systemImage: "text.bubble.fill",
+                perform: { [weak self, weak context] _ in
+                    guard let self, let context else { return .handled }
+                    self.presentThreadsSheet(for: activePath, context: context)
+                    return .handled
+                }
+            ),
         ]
+    }
+
+    public func editorAnnotationCard(
+        for decorationID: String,
+        logicalPath: String,
+        isFocused: Bool,
+        context: any PluginHostContext,
+        onDismiss: @escaping @MainActor () -> Void
+    ) -> AnyView? {
+        let threads = cachedThreadsAndScheduleRefresh(for: logicalPath, context: context)
+        let match = threads.first(where: { $0.id == decorationID })
+        return AnyView(
+            PadAnnotationCardView(
+                plugin: self,
+                threadID: decorationID,
+                thread: match,
+                logicalPath: logicalPath,
+                isFocused: isFocused,
+                context: context,
+                onDismiss: onDismiss
+            )
+        )
+    }
+
+    public func editorOverlayView(
+        for overlay: PluginEditorOverlay,
+        context: any PluginHostContext,
+        onDismiss: @escaping @MainActor () -> Void
+    ) -> AnyView? {
+        guard overlay.id == "pad.new" else { return nil }
+        return AnyView(
+            PadNewCommentCardView(
+                plugin: self,
+                overlay: overlay,
+                context: context,
+                onDismiss: onDismiss
+            )
+        )
+    }
+
+    // MARK: - Instance-Scoped Async Thread Cache
+
+    private func cachedThreadsAndScheduleRefresh(
+        for logicalPath: String,
+        context: any PluginHostContext
+    ) -> [PadThreadDTO] {
+        let key = CacheKey(contextID: ObjectIdentifier(context), logicalPath: logicalPath)
+        let currentRevision = context.noteData.documentRevision
+        if let entry = threadCache[key], entry.loadedDocumentRevision == currentRevision {
+            return entry.threads
+        }
+        scheduleRefresh(for: logicalPath, context: context)
+        return threadCache[key]?.threads ?? []
+    }
+
+    private func scheduleRefresh(for logicalPath: String, context: any PluginHostContext) {
+        let key = CacheKey(contextID: ObjectIdentifier(context), logicalPath: logicalPath)
+        guard inFlightLoads[key] == nil else { return }
+        inFlightLoads[key] = Task { @MainActor [weak self, weak context] in
+            defer { self?.inFlightLoads.removeValue(forKey: key) }
+            while !Task.isCancelled {
+                guard let self, let context else { return }
+                let startRevision = context.noteData.documentRevision
+                let fetched = await Self.fetchThreads(logicalPath: logicalPath, context: context)
+                guard !Task.isCancelled else { return }
+                let previous = self.threadCache[key]?.threads
+                let changed = (previous != fetched)
+                self.threadCache[key] = CacheEntry(
+                    threads: fetched,
+                    loadedDocumentRevision: startRevision
+                )
+                if changed {
+                    context.editor.invalidateDecorations(for: logicalPath)
+                }
+                if context.noteData.documentRevision == startRevision {
+                    break
+                }
+            }
+        }
+    }
+
+    func refreshThreads(
+        for logicalPath: String,
+        context: any PluginHostContext
+    ) async -> [PadThreadDTO] {
+        let key = CacheKey(contextID: ObjectIdentifier(context), logicalPath: logicalPath)
+        let startRevision = context.noteData.documentRevision
+        let fetched = await Self.fetchThreads(logicalPath: logicalPath, context: context)
+        let previous = threadCache[key]?.threads
+        threadCache[key] = CacheEntry(
+            threads: fetched,
+            loadedDocumentRevision: startRevision
+        )
+        if previous != fetched {
+            context.editor.invalidateDecorations(for: logicalPath)
+        }
+        if context.noteData.documentRevision != startRevision {
+            scheduleRefresh(for: logicalPath, context: context)
+        }
+        return fetched
+    }
+
+    @discardableResult
+    func invokeAction(
+        action: String,
+        payload: [String: Any],
+        logicalPath: String,
+        context: any PluginHostContext
+    ) async -> Bool {
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else {
+            return false
+        }
+        let ok = (try? await context.noteData.invokeNoteAction(
+            for: logicalPath,
+            pluginID: pluginID,
+            actionID: action,
+            payloadJSON: json,
+            author: context.editor.currentUserName,
+            role: "human"
+        ).ok) ?? false
+        if ok {
+            _ = await refreshThreads(for: logicalPath, context: context)
+            context.editor.invalidateDecorations(for: logicalPath)
+        }
+        return ok
+    }
+
+    private func presentThreadsSheet(for logicalPath: String, context: any PluginHostContext) {
+        let sheet = PadThreadsSheetView(
+            plugin: self,
+            logicalPath: logicalPath,
+            context: context
+        )
+        context.presentSheet(AnyView(sheet))
+    }
+
+    private static func fetchThreads(
+        logicalPath: String,
+        context: any PluginHostContext
+    ) async -> [PadThreadDTO] {
+        guard let res = try? await context.noteData.invokeNoteAction(
+            for: logicalPath,
+            pluginID: "pad",
+            actionID: "list",
+            payloadJSON: "{}",
+            author: context.editor.currentUserName,
+            role: "human"
+        ),
+        let data = res.payloadJSON.data(using: .utf8),
+        let decoded = try? JSONDecoder().decode(PadListResponseDTO.self, from: data) else {
+            return []
+        }
+        return decoded.threads
     }
 }
 
 // MARK: - Wire Models (matches plugins/pad/rust JSON)
 
-struct PadMessageDTO: Identifiable, Codable, Equatable {
+struct PadMessageDTO: Identifiable, Codable, Equatable, Sendable {
     let id: String
     let role: String
     let author: String
@@ -130,7 +341,7 @@ struct PadMessageDTO: Identifiable, Codable, Equatable {
     }
 }
 
-struct PadResolvedAnchorDTO: Codable, Equatable {
+struct PadResolvedAnchorDTO: Codable, Equatable, Sendable {
     let status: String
     let utf16Start: UInt32?
     let utf16End: UInt32?
@@ -143,7 +354,7 @@ struct PadResolvedAnchorDTO: Codable, Equatable {
     }
 }
 
-struct PadThreadDTO: Identifiable, Codable, Equatable {
+struct PadThreadDTO: Identifiable, Codable, Equatable, Sendable {
     let id: String
     let status: String
     let needsReply: Bool
@@ -163,385 +374,608 @@ private struct PadListResponseDTO: Codable {
     let threads: [PadThreadDTO]
 }
 
-@MainActor
-enum PadStoreClient {
-    static func loadThreads(logicalPath: String, context: any PluginHostContext) -> [PadThreadDTO] {
-        guard let res = try? context.noteData.invokeNoteAction(
-            for: logicalPath,
-            pluginID: "pad",
-            actionID: "list",
-            payloadJSON: "{}",
-            author: context.editor.currentUserName,
-            role: "human"
-        ),
-        let data = res.payloadJSON.data(using: .utf8),
-        let decoded = try? JSONDecoder().decode(PadListResponseDTO.self, from: data) else {
-            return []
-        }
-        return decoded.threads
-    }
+// MARK: - Anchored Floating Annotation Card
 
-    @discardableResult
-    static func invoke(
-        action: String,
-        payload: [String: Any],
-        logicalPath: String,
-        context: any PluginHostContext
-    ) -> Bool {
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
-              let json = String(data: data, encoding: .utf8) else {
-            return false
-        }
-        let ok = (try? context.noteData.invokeNoteAction(
-            for: logicalPath,
-            pluginID: "pad",
-            actionID: action,
-            payloadJSON: json,
-            author: context.editor.currentUserName,
-            role: "human"
-        ).ok) ?? false
-        if ok {
-            context.editor.invalidateDecorations(for: logicalPath)
-        }
-        return ok
-    }
-}
-
-// MARK: - Native SwiftUI Pad Inspector
-
-private enum PadFilter: String, CaseIterable, Identifiable {
-    case open = "Open"
-    case needsReply = "Needs Reply"
-    case resolved = "Resolved"
-    var id: String { rawValue }
-}
-
-private struct PadInspectorView: View {
+private struct PadAnnotationCardView: View {
+    let plugin: PadUIPlugin
+    let threadID: String
+    let thread: PadThreadDTO?
     let logicalPath: String
+    let isFocused: Bool
     let context: any PluginHostContext
+    let onDismiss: @MainActor () -> Void
 
-    @State private var filter: PadFilter = .open
-    @State private var threads: [PadThreadDTO] = []
-    @State private var focusedThreadID: String?
-    @State private var pendingAnchorRange: Range<Int>?
-    @State private var newCommentText: String = ""
-    @State private var replyDraftByThread: [String: String] = [:]
-
-    private var filteredThreads: [PadThreadDTO] {
-        switch filter {
-        case .open:
-            return threads.filter { $0.status == "open" }
-        case .needsReply:
-            return threads.filter { $0.needsReply }
-        case .resolved:
-            return threads.filter { $0.status == "resolved" }
-        }
-    }
+    @State private var replyText: String = ""
+    @State private var isSubmitting: Bool = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Picker("Filter", selection: $filter) {
-                    ForEach(PadFilter.allCases) { item in
-                        Text(item.rawValue).tag(item)
+        VStack(alignment: .leading, spacing: 8) {
+            if let thread {
+                HStack(alignment: .top, spacing: 6) {
+                    if !thread.resolvedAnchor.exact.isEmpty {
+                        Text("“\(thread.resolvedAnchor.exact)”")
+                            .font(.caption.italic())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(isFocused ? 3 : 1)
+                            .multilineTextAlignment(.leading)
+                    } else {
+                        Label("Anchored point", systemImage: "pin")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-
-                Button {
-                    context.editor.openNoteHistory(logicalPath: logicalPath)
-                } label: {
-                    Image(systemName: "clock.arrow.circlepath")
-                }
-                .buttonStyle(.borderless)
-                .help("Note History")
-                .accessibilityLabel("Note History")
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-
-            Divider()
-
-            if let anchorRange = pendingAnchorRange {
-                newThreadComposer(range: anchorRange)
-                Divider()
-            }
-
-            if filteredThreads.isEmpty {
-                ContentUnavailableView {
-                    Label(emptyTitle, systemImage: "text.bubble")
-                } description: {
-                    Text("Select text or place the cursor and choose Comment to start a thread.")
-                } actions: {
-                    Button("New Comment") {
-                        startNewCommentFromCurrentSelection()
+                    Spacer(minLength: 4)
+                    if thread.needsReply {
+                        Text("Needs reply")
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.18), in: Capsule())
+                            .foregroundStyle(.orange)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(SpitiPluginTheme.primaryActionTint)
-                }
-            } else {
-                ScrollViewReader { proxy in
-                    List {
-                        ForEach(filteredThreads) { thread in
-                            threadRow(thread)
-                                .id(thread.id)
-                                .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+                    if isFocused {
+                        Button {
+                            onDismiss()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
                         }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Dismiss comment")
                     }
-                    .listStyle(.plain)
-                    .onChange(of: focusedThreadID) { _, target in
-                        if let target {
-                            withAnimation {
-                                proxy.scrollTo(target, anchor: .top)
+                }
+
+                let visibleMessages = isFocused ? thread.messages : Array(thread.messages.prefix(1))
+                ForEach(visibleMessages) { msg in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 4) {
+                            Text(msg.author)
+                                .font(.caption.weight(.semibold))
+                            if msg.role == "agent" {
+                                Text("Agent")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
                             }
                         }
+                        if isFocused {
+                            Text(msg.body)
+                                .font(.callout)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Text(msg.body)
+                                .font(.callout)
+                                .lineLimit(3)
+                        }
                     }
                 }
-            }
 
-            Divider()
-            HStack {
-                Button {
-                    startNewCommentFromCurrentSelection()
-                } label: {
-                    Label("New Comment", systemImage: "plus.bubble")
+                if !isFocused && thread.messages.count > 1 {
+                    let extraCount = thread.messages.count - 1
+                    Text(extraCount == 1 ? "+1 reply" : "+\(extraCount) replies")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.borderless)
-                Spacer()
-                Text("\(threads.filter { $0.status == "open" }.count) open")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+
+                if isFocused {
+                    Divider()
+                    TextField("Reply…", text: $replyText, axis: .vertical)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.callout)
+                        .lineLimit(1...4)
+                        .onSubmit {
+                            submitReply(for: thread)
+                        }
+
+                    HStack(spacing: 8) {
+                        Button(thread.status == "open" ? "Resolve" : "Reopen") {
+                            toggleResolve(for: thread)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isSubmitting)
+
+                        Spacer()
+
+                        Button("Reply") {
+                            submitReply(for: thread)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(SpitiPluginTheme.primaryActionTint)
+                        .controlSize(.small)
+                        .disabled(
+                            isSubmitting
+                                || replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        )
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Loading comment…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
         }
-        .onAppear {
-            reload()
-            consumeFocusPayload()
+        .padding(12)
+        .background(
+            Color(uiColor: .secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(
+                    isFocused ? Color.orange.opacity(0.65) : Color(uiColor: .separator).opacity(0.55),
+                    lineWidth: isFocused ? 1.5 : 0.75
+                )
         }
-        .onChange(of: logicalPath) { _, _ in
-            pendingAnchorRange = nil
-            reload()
-            consumeFocusPayload()
-        }
-        .onChange(of: context.noteData.dataRevision) { _, _ in
-            reload()
-        }
-        .onChange(of: context.editor.inspectorFocusRevision) { _, _ in
-            consumeFocusPayload()
-        }
-    }
-
-    private var emptyTitle: String {
-        switch filter {
-        case .open: return "No Open Threads"
-        case .needsReply: return "All Caught Up"
-        case .resolved: return "No Resolved Threads"
+        .shadow(color: .black.opacity(isFocused ? 0.1 : 0.04), radius: isFocused ? 8 : 3, y: isFocused ? 3 : 1)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("pad-annotation-card-\(threadID)")
+        .task(id: thread == nil ? threadID : "") {
+            if thread == nil {
+                _ = await plugin.refreshThreads(for: logicalPath, context: context)
+            }
         }
     }
 
-    private func newThreadComposer(range: Range<Int>) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func submitReply(for thread: PadThreadDTO) {
+        let trimmed = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isSubmitting else { return }
+        isSubmitting = true
+        Task { @MainActor in
+            defer { isSubmitting = false }
+            let ok = await plugin.invokeAction(
+                action: "reply",
+                payload: ["thread_id": thread.id, "body": trimmed],
+                logicalPath: logicalPath,
+                context: context
+            )
+            if ok {
+                replyText = ""
+            }
+        }
+    }
+
+    private func toggleResolve(for thread: PadThreadDTO) {
+        guard !isSubmitting else { return }
+        isSubmitting = true
+        let action = thread.status == "open" ? "resolve" : "reopen"
+        Task { @MainActor in
+            defer { isSubmitting = false }
+            let ok = await plugin.invokeAction(
+                action: action,
+                payload: ["thread_id": thread.id],
+                logicalPath: logicalPath,
+                context: context
+            )
+            if ok && action == "resolve" {
+                onDismiss()
+            }
+        }
+    }
+}
+
+// MARK: - Anchored Floating New-Comment Composer
+
+private struct PadNewCommentCardView: View {
+    let plugin: PadUIPlugin
+    let overlay: PluginEditorOverlay
+    let context: any PluginHostContext
+    let onDismiss: @MainActor () -> Void
+
+    @State private var commentText: String = ""
+    @State private var isSubmitting: Bool = false
+    @FocusState private var isInputFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Label(
-                    range.isEmpty ? "Comment at cursor" : "Comment on selection",
+                    overlay.anchorRange.isEmpty ? "Comment at cursor" : "Comment on selection",
                     systemImage: "text.bubble"
                 )
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
                 Spacer()
                 Button("Cancel") {
-                    pendingAnchorRange = nil
-                    newCommentText = ""
+                    onDismiss()
                 }
                 .font(.caption)
                 .buttonStyle(.borderless)
+                .disabled(isSubmitting)
             }
-            TextField("Write a comment…", text: $newCommentText, axis: .vertical)
+
+            TextField("Write a comment…", text: $commentText, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
+                .font(.callout)
                 .lineLimit(2...6)
+                .focused($isInputFocused)
+                .accessibilityIdentifier("pad-new-comment-field")
+
             HStack {
                 Spacer()
                 Button("Post") {
-                    let trimmed = newCommentText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty else { return }
-                    if PadStoreClient.invoke(
-                        action: "create",
-                        payload: [
-                            "body": trimmed,
-                            "utf16_start": range.lowerBound,
-                            "utf16_end": range.upperBound,
-                        ],
-                        logicalPath: logicalPath,
-                        context: context
-                    ) {
-                        newCommentText = ""
-                        pendingAnchorRange = nil
-                        filter = .open
-                        reload()
-                    }
+                    submitNewComment()
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(SpitiPluginTheme.primaryActionTint)
-                .disabled(newCommentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .controlSize(.small)
+                .disabled(
+                    isSubmitting
+                        || commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                )
+                .accessibilityIdentifier("pad-new-comment-post")
             }
         }
         .padding(12)
-        .background(Color.secondary.opacity(0.06))
-    }
-
-    private func threadRow(_ thread: PadThreadDTO) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                if !thread.resolvedAnchor.exact.isEmpty {
-                    Button {
-                        jumpToThread(thread)
-                    } label: {
-                        Text("“\(thread.resolvedAnchor.exact)”")
-                            .font(.caption.italic())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                    }
-                    .buttonStyle(.plain)
-                } else {
-                    Button {
-                        jumpToThread(thread)
-                    } label: {
-                        Label("Anchored point", systemImage: "pin")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-                Spacer()
-                if thread.needsReply {
-                    Text("Needs reply")
-                        .font(.caption2.weight(.medium))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.orange.opacity(0.18), in: Capsule())
-                        .foregroundStyle(.orange)
-                }
-                if thread.resolvedAnchor.status == "orphaned" {
-                    Text("Orphaned")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            ForEach(thread.messages) { msg in
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 4) {
-                        Text(msg.author)
-                            .font(.caption.weight(.semibold))
-                        if msg.role == "agent" {
-                            Text("Agent")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Text(msg.body)
-                        .font(.callout)
-                        .textSelection(.enabled)
-                }
-                .padding(.leading, 4)
-            }
-
-            let draftBinding = Binding<String>(
-                get: { replyDraftByThread[thread.id] ?? "" },
-                set: { replyDraftByThread[thread.id] = $0 }
-            )
-            HStack(spacing: 6) {
-                TextField("Reply…", text: draftBinding)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.callout)
-                    .onSubmit {
-                        submitReply(for: thread)
-                    }
-                Button("Reply") {
-                    submitReply(for: thread)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled((replyDraftByThread[thread.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                Button(thread.status == "open" ? "Resolve" : "Reopen") {
-                    let action = thread.status == "open" ? "resolve" : "reopen"
-                    if PadStoreClient.invoke(
-                        action: action,
-                        payload: ["thread_id": thread.id],
-                        logicalPath: logicalPath,
-                        context: context
-                    ) {
-                        reload()
-                    }
-                }
-                .buttonStyle(.borderless)
-                .controlSize(.small)
-            }
-        }
-        .padding(.vertical, 4)
-    }
-
-    private func submitReply(for thread: PadThreadDTO) {
-        let text = (replyDraftByThread[thread.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        if PadStoreClient.invoke(
-            action: "reply",
-            payload: ["thread_id": thread.id, "body": text],
-            logicalPath: logicalPath,
-            context: context
-        ) {
-            replyDraftByThread[thread.id] = ""
-            reload()
-        }
-    }
-
-    private func jumpToThread(_ thread: PadThreadDTO) {
-        guard let start = thread.resolvedAnchor.utf16Start,
-              let end = thread.resolvedAnchor.utf16End else { return }
-        context.editor.scrollToSourceRange(
-            logicalPath: logicalPath,
-            range: Int(start)..<Int(max(start, end)),
-            pulseHighlight: true
+        .background(
+            Color(uiColor: .secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
         )
-    }
-
-    private func startNewCommentFromCurrentSelection() {
-        if let sel = context.editor.currentSelection, sel.logicalPath == logicalPath {
-            pendingAnchorRange = sel.utf16SourceRange
-        } else {
-            pendingAnchorRange = 0..<0
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.orange.opacity(0.65), lineWidth: 1.5)
+        }
+        .shadow(color: .black.opacity(0.1), radius: 8, y: 3)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("pad-new-comment-card")
+        .onAppear {
+            DispatchQueue.main.async {
+                isInputFocused = true
+            }
         }
     }
 
-    private func reload() {
-        threads = PadStoreClient.loadThreads(logicalPath: logicalPath, context: context)
-    }
-
-    private func consumeFocusPayload() {
-        guard let payload = context.editor.inspectorFocusPayload(for: "pad") else { return }
-        context.editor.clearInspectorFocusPayload(for: "pad")
-        if payload.hasPrefix("thread:") {
-            let id = String(payload.dropFirst("thread:".count))
-            focusedThreadID = id
-            if let match = threads.first(where: { $0.id == id }), match.status == "resolved" {
-                filter = .resolved
-            } else {
-                filter = .open
-            }
-        } else if payload.hasPrefix("new:") {
-            let parts = payload.dropFirst("new:".count).split(separator: ":")
-            if parts.count == 2, let s = Int(parts[0]), let e = Int(parts[1]) {
-                pendingAnchorRange = min(s, e)..<max(s, e)
-            } else {
-                pendingAnchorRange = 0..<0
+    private func submitNewComment() {
+        let trimmed = commentText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isSubmitting else { return }
+        isSubmitting = true
+        Task { @MainActor in
+            defer { isSubmitting = false }
+            let ok = await plugin.invokeAction(
+                action: "create",
+                payload: [
+                    "body": trimmed,
+                    "utf16_start": overlay.anchorRange.lowerBound,
+                    "utf16_end": overlay.anchorRange.upperBound,
+                ],
+                logicalPath: overlay.logicalPath,
+                context: context
+            )
+            if ok {
+                commentText = ""
+                onDismiss()
             }
         }
     }
 }
+
+// MARK: - Full Comments Sheet (Open / Needs Reply / Resolved / Orphaned)
+
+private enum PadThreadSheetFilter: String, CaseIterable, Identifiable {
+    case open = "Open"
+    case needsReply = "Needs Reply"
+    case resolved = "Resolved"
+    case orphaned = "Orphaned"
+
+    var id: String { rawValue }
+}
+
+private struct PadThreadsSheetView: View {
+    let plugin: PadUIPlugin
+    let logicalPath: String
+    let context: any PluginHostContext
+
+    @State private var filter: PadThreadSheetFilter = .open
+    @State private var threads: [PadThreadDTO] = []
+    @State private var isLoading: Bool = true
+    @State private var replyDraftByThread: [String: String] = [:]
+    @State private var busyThreadIDs: Set<String> = []
+
+    private var filteredThreads: [PadThreadDTO] {
+        switch filter {
+        case .open:
+            return threads.filter { $0.status == "open" && $0.resolvedAnchor.status != "orphaned" }
+        case .needsReply:
+            return threads.filter { $0.needsReply }
+        case .resolved:
+            return threads.filter { $0.status == "resolved" }
+        case .orphaned:
+            return threads.filter { $0.resolvedAnchor.status == "orphaned" }
+        }
+    }
+
+    private var emptyTitle: String {
+        switch filter {
+        case .open: return "No Open Comments"
+        case .needsReply: return "All Caught Up"
+        case .resolved: return "No Resolved Comments"
+        case .orphaned: return "No Orphaned Comments"
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Picker("Filter", selection: $filter) {
+                    ForEach(PadThreadSheetFilter.allCases) { item in
+                        Text(item.rawValue).tag(item)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+
+                Divider()
+
+                if isLoading && threads.isEmpty {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if filteredThreads.isEmpty {
+                    ContentUnavailableView {
+                        Label(emptyTitle, systemImage: "text.bubble")
+                    } description: {
+                        Text("Select text or choose Comment Here to start an anchored comment thread.")
+                    } actions: {
+                        Button("New Comment") {
+                            startNewCommentFromCurrentSelection()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(SpitiPluginTheme.primaryActionTint)
+                    }
+                } else {
+                    List {
+                        ForEach(filteredThreads) { thread in
+                            sheetThreadRow(thread)
+                                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+                        }
+                    }
+                    .listStyle(.plain)
+                }
+            }
+            .navigationTitle("Comments")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        startNewCommentFromCurrentSelection()
+                    } label: {
+                        Label("New Comment", systemImage: "plus.bubble")
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        context.dismissSheet()
+                    }
+                }
+            }
+            .task(id: logicalPath) {
+                await reload()
+            }
+            .onChange(of: context.noteData.documentRevision) { _, _ in
+                Task { @MainActor in
+                    await reload()
+                }
+            }
+        }
+        .accessibilityIdentifier("pad-threads-sheet")
+    }
+
+    private func isJumpableOpenThread(_ thread: PadThreadDTO) -> Bool {
+        thread.status == "open"
+            && thread.resolvedAnchor.status != "orphaned"
+            && thread.resolvedAnchor.utf16Start != nil
+            && thread.resolvedAnchor.utf16End != nil
+    }
+
+    @ViewBuilder
+    private func sheetThreadRow(_ thread: PadThreadDTO) -> some View {
+        if isJumpableOpenThread(thread) {
+            Button {
+                jumpAndFocus(thread)
+            } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    threadHeader(thread)
+                    if let first = thread.messages.first {
+                        HStack(spacing: 4) {
+                            Text(first.author)
+                                .font(.caption.weight(.semibold))
+                            if first.role == "agent" {
+                                Text("Agent")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Text(first.body)
+                            .font(.callout)
+                            .foregroundStyle(.primary)
+                            .lineLimit(3)
+                    }
+                    if thread.messages.count > 1 {
+                        let extra = thread.messages.count - 1
+                        Text(extra == 1 ? "+1 reply" : "+\(extra) replies")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                threadHeader(thread)
+
+                ForEach(thread.messages) { msg in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 4) {
+                            Text(msg.author)
+                                .font(.caption.weight(.semibold))
+                            if msg.role == "agent" {
+                                Text("Agent")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Text(msg.body)
+                            .font(.callout)
+                            .textSelection(.enabled)
+                    }
+                }
+
+                let draftBinding = Binding<String>(
+                    get: { replyDraftByThread[thread.id] ?? "" },
+                    set: { replyDraftByThread[thread.id] = $0 }
+                )
+                HStack(spacing: 8) {
+                    if thread.status == "open" {
+                        TextField("Reply…", text: draftBinding)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.callout)
+                            .onSubmit {
+                                submitReply(for: thread)
+                            }
+                        Button("Reply") {
+                            submitReply(for: thread)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(
+                            busyThreadIDs.contains(thread.id)
+                                || (replyDraftByThread[thread.id] ?? "")
+                                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                                    .isEmpty
+                        )
+                    } else {
+                        Spacer()
+                    }
+
+                    Button(thread.status == "open" ? "Resolve" : "Reopen") {
+                        toggleStatus(for: thread)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(busyThreadIDs.contains(thread.id))
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func threadHeader(_ thread: PadThreadDTO) -> some View {
+        HStack(spacing: 6) {
+            if !thread.resolvedAnchor.exact.isEmpty {
+                Text("“\(thread.resolvedAnchor.exact)”")
+                    .font(.caption.italic())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+            } else {
+                Label("Anchored point", systemImage: "pin")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if thread.needsReply {
+                Text("Needs reply")
+                    .font(.caption2.weight(.medium))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.orange.opacity(0.18), in: Capsule())
+                    .foregroundStyle(.orange)
+            }
+            if thread.resolvedAnchor.status == "orphaned" {
+                Text("Orphaned")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func jumpAndFocus(_ thread: PadThreadDTO) {
+        guard let start = thread.resolvedAnchor.utf16Start,
+              let end = thread.resolvedAnchor.utf16End else { return }
+        let range = Int(start)..<Int(max(start, end))
+        context.dismissSheet()
+        context.editor.scrollToSourceRange(
+            logicalPath: logicalPath,
+            range: range,
+            pulseHighlight: true
+        )
+        context.editor.focusEditorDecoration(
+            PluginScopedID(pluginID: plugin.pluginID, id: thread.id),
+            logicalPath: logicalPath
+        )
+    }
+
+    private func startNewCommentFromCurrentSelection() {
+        let range: Range<Int>
+        if let sel = context.editor.currentSelection, sel.logicalPath == logicalPath {
+            range = sel.utf16SourceRange
+        } else {
+            range = 0..<0
+        }
+        context.dismissSheet()
+        context.editor.presentEditorOverlay(
+            PluginEditorOverlay(
+                id: "pad.new",
+                pluginID: plugin.pluginID,
+                logicalPath: logicalPath,
+                anchorRange: range
+            )
+        )
+    }
+
+    private func submitReply(for thread: PadThreadDTO) {
+        let trimmed = (replyDraftByThread[thread.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !busyThreadIDs.contains(thread.id) else { return }
+        busyThreadIDs.insert(thread.id)
+        Task { @MainActor in
+            defer { busyThreadIDs.remove(thread.id) }
+            let ok = await plugin.invokeAction(
+                action: "reply",
+                payload: ["thread_id": thread.id, "body": trimmed],
+                logicalPath: logicalPath,
+                context: context
+            )
+            if ok {
+                replyDraftByThread[thread.id] = ""
+                await reload()
+            }
+        }
+    }
+
+    private func toggleStatus(for thread: PadThreadDTO) {
+        guard !busyThreadIDs.contains(thread.id) else { return }
+        busyThreadIDs.insert(thread.id)
+        let action = thread.status == "open" ? "resolve" : "reopen"
+        Task { @MainActor in
+            defer { busyThreadIDs.remove(thread.id) }
+            let ok = await plugin.invokeAction(
+                action: action,
+                payload: ["thread_id": thread.id],
+                logicalPath: logicalPath,
+                context: context
+            )
+            if ok {
+                await reload()
+            }
+        }
+    }
+
+    private func reload() async {
+        isLoading = true
+        defer { isLoading = false }
+        threads = await plugin.refreshThreads(for: logicalPath, context: context)
+    }
+}
+
+// MARK: - Settings
 
 private struct PadSettingsView: View {
     let context: any PluginHostContext
@@ -587,7 +1021,7 @@ private struct PadSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
                 LabeledContent("Review threads") {
-                    Text("Tap a highlight or open Inspector → Pad")
+                    Text("Tap a highlight or choose … → Comments")
                         .foregroundStyle(.secondary)
                 }
             }

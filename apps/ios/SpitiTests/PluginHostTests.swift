@@ -303,7 +303,7 @@ final class PluginHostTests: XCTestCase {
         XCTAssertFalse(store.pluginHost.pathExists("/projects/spiti/brand-new-mount"))
     }
 
-    func testPadPluginCreatesResolvesDecoratesAndOpensInspector() throws {
+    func testPadPluginCreatesResolvesDecoratesAndFocusesAnchoredCard() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("spiti-pad-plugin-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -318,16 +318,15 @@ final class PluginHostTests: XCTestCase {
         try store.reload()
         let logicalPath = store.pathCatalog.logicalPath(forStorage: "review.md")
 
-        // Create a range-anchored thread on "Launch plan"
-        let fullText = markdown
-        let nsFull = fullText as NSString
+        // Create a range-anchored thread on "Launch plan" asynchronously off @MainActor
+        let nsFull = markdown as NSString
         let targetRange = nsFull.range(of: "Launch plan")
         XCTAssertNotEqual(targetRange.location, NSNotFound)
 
         let createPayload = """
         {"body":"Should we stage rollout?","utf16_start":\(targetRange.location),"utf16_end":\(NSMaxRange(targetRange))}
         """
-        let created = try store.pluginHost.noteData.invokeNoteAction(
+        let created = try await store.pluginHost.noteData.invokeNoteAction(
             for: logicalPath,
             pluginID: "pad",
             actionID: "create",
@@ -337,9 +336,13 @@ final class PluginHostTests: XCTestCase {
         )
         XCTAssertTrue(created.ok)
 
-        // Editor decorations should include a .highlight for the open thread without bumping revision
+        // Initial editorDecorations call schedules async pad/list without blocking @MainActor or bumping dataRevision
         let revBeforeList = store.pluginHost.noteData.dataRevision
-        let decorations = store.pluginHost.editorDecorations(for: logicalPath)
+        var decorations = store.pluginHost.editorDecorations(for: logicalPath)
+        for _ in 0..<50 where decorations.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+            decorations = store.pluginHost.editorDecorations(for: logicalPath)
+        }
         XCTAssertEqual(store.pluginHost.noteData.dataRevision, revBeforeList, "Read-only list action must not bump noteDataRevision")
         XCTAssertEqual(decorations.count, 1)
         XCTAssertEqual(decorations[0].pluginID, "pad")
@@ -350,22 +353,49 @@ final class PluginHostTests: XCTestCase {
             XCTFail("Expected .highlight decoration for range-anchored thread")
         }
 
-        // Tapping the decoration opens the Pad inspector tab focused on that thread
-        var openedTabID: String?
-        var openedPayload: String?
-        store.pluginHost.openInspectorHandler = { tabID, payload in
-            openedTabID = tabID
-            openedPayload = payload
-        }
+        // Active pane receives decoration focus and overlay commands instead of inactive pane
+        let inactivePaneID = UUID()
+        let activePaneID = UUID()
+        var inactiveCommands: [String] = []
+        var focusedDecoration: PluginScopedID?
+        var presentedOverlay: PluginEditorOverlay?
+        store.pluginHost.editorPanes[inactivePaneID] = SpitiPluginHost.EditorPaneBinding(
+            logicalPath: logicalPath,
+            isActivePane: false,
+            selectionProvider: { nil },
+            handleCommand: { _ in inactiveCommands.append("unexpected") }
+        )
+        store.pluginHost.editorPanes[activePaneID] = SpitiPluginHost.EditorPaneBinding(
+            logicalPath: logicalPath,
+            isActivePane: true,
+            selectionProvider: {
+                PluginEditorSelection(
+                    logicalPath: logicalPath,
+                    utf16SourceRange: targetRange.location..<NSMaxRange(targetRange),
+                    selectedText: "Launch plan"
+                )
+            },
+            handleCommand: { command in
+                switch command {
+                case .focusDecoration(let key):
+                    focusedDecoration = key
+                case .presentOverlay(let overlay):
+                    presentedOverlay = overlay
+                case .scrollToSourceRange:
+                    break
+                }
+            }
+        )
+
         store.pluginHost.handleEditorDecorationTap(
             pluginID: decorations[0].pluginID,
             decorationID: decorations[0].id,
             logicalPath: logicalPath
         )
-        XCTAssertEqual(openedTabID, "pad")
-        XCTAssertEqual(openedPayload, "thread:\(decorations[0].id)")
+        XCTAssertTrue(inactiveCommands.isEmpty, "Commands must route to the active pane when present")
+        XCTAssertEqual(focusedDecoration, PluginScopedID(pluginID: "pad", id: decorations[0].id))
 
-        // Selection actions contribute "Comment on Selection" for ranges and "Comment Here" for collapsed carets
+        // Selection actions contribute "Comment on Selection" and "Comment Here" and present an anchored overlay
         let rangeActions = store.pluginHost.editorSelectionActions(
             for: PluginEditorSelection(
                 logicalPath: logicalPath,
@@ -373,7 +403,17 @@ final class PluginHostTests: XCTestCase {
                 selectedText: "Launch plan"
             )
         )
-        XCTAssertTrue(rangeActions.contains { $0.title == "Comment on Selection" })
+        let commentSelectionAction = try XCTUnwrap(rangeActions.first { $0.title == "Comment on Selection" })
+        commentSelectionAction.perform()
+        XCTAssertEqual(
+            presentedOverlay,
+            PluginEditorOverlay(
+                id: "pad.new",
+                pluginID: "pad",
+                logicalPath: logicalPath,
+                anchorRange: targetRange.location..<NSMaxRange(targetRange)
+            )
+        )
 
         let caretActions = store.pluginHost.editorSelectionActions(
             for: PluginEditorSelection(
@@ -384,9 +424,46 @@ final class PluginHostTests: XCTestCase {
         )
         XCTAssertTrue(caretActions.contains { $0.title == "Comment Here" })
 
-        // Inspector tab and App Settings entry mount cleanly
+        // Pad no longer registers an Inspector tab; comments are surfaced via anchored cards and note overflow menu
         let tabs = store.pluginHost.inspectorTabs(for: logicalPath)
-        XCTAssertTrue(tabs.contains { $0.id == "pad" && $0.title == "Pad" })
+        XCTAssertFalse(tabs.contains { $0.id == "pad" }, "Pad must not contribute an Inspector tab")
+
+        let overflowActions = store.pluginHost.pathOverflowActions(
+            for: PluginResourceKind.note,
+            logicalPath: logicalPath
+        )
+        let commentsAction = try XCTUnwrap(overflowActions.first { $0.id == "pad.comments" && $0.title == "Comments…" })
+        XCTAssertNil(store.pluginHost.presentedSheet)
+        commentsAction.perform()
+        XCTAssertNotNil(store.pluginHost.presentedSheet, "Comments… overflow action must present the Pad comments sheet")
+        store.pluginHost.dismissSheet()
+
+        // Anchored card and overlay composer views resolve cleanly
+        XCTAssertNotNil(
+            store.pluginHost.editorAnnotationCard(
+                for: PluginScopedID(pluginID: "pad", id: decorations[0].id),
+                logicalPath: logicalPath,
+                isFocused: true,
+                onDismiss: {}
+            )
+        )
+        XCTAssertNotNil(
+            store.pluginHost.editorOverlayView(
+                for: PluginEditorOverlay(
+                    id: "pad.new",
+                    pluginID: "pad",
+                    logicalPath: logicalPath,
+                    anchorRange: targetRange.location..<NSMaxRange(targetRange)
+                ),
+                onDismiss: {}
+            )
+        )
+
+        // Launcher commands expose both Comment Here and All Comments
+        store.pluginHost.selectedLogicalPathProvider = { logicalPath }
+        let commands = store.pluginHost.launcherCommands()
+        XCTAssertTrue(commands.contains { $0.pluginID == "pad" && $0.command.title == "Pad: Comment Here" })
+        XCTAssertTrue(commands.contains { $0.pluginID == "pad" && $0.command.title == "Pad: All Comments" })
 
         let padSettings = try XCTUnwrap(
             store.pluginHost.appSettingsEntries().first(where: { $0.id == "pad" && $0.title == "Pad" }),
@@ -396,6 +473,64 @@ final class PluginHostTests: XCTestCase {
         defer { window.isHidden = true }
         let hasList = collectSubviews(in: controller.view).contains { $0 is UICollectionView || $0 is UITableView }
         XCTAssertTrue(hasList, "Pad Settings view must mount a native Form/List")
+    }
+
+    func testEditorMarginLayoutPresentationModeThreshold() {
+        XCTAssertEqual(EditorMarginLayout.presentationMode(viewportWidth: 390), .anchoredPopover)
+        XCTAssertEqual(EditorMarginLayout.presentationMode(viewportWidth: 1039), .anchoredPopover)
+        XCTAssertEqual(EditorMarginLayout.presentationMode(viewportWidth: 1040), .marginRail(railWidth: 260))
+        XCTAssertEqual(EditorMarginLayout.presentationMode(viewportWidth: 1280), .marginRail(railWidth: 260))
+        XCTAssertEqual(
+            EditorMarginLayout.presentationMode(viewportWidth: 900, contentMaxWidth: 600, railWidth: 240, railSpacing: 20),
+            .marginRail(railWidth: 240)
+        )
+    }
+
+    func testEditorMarginLayoutGreedyStackingAndFocusPinning() {
+        let k1 = EditorAnchorKey.decoration(PluginScopedID(pluginID: "pad", id: "t1"))
+        let k2 = EditorAnchorKey.decoration(PluginScopedID(pluginID: "pad", id: "t2"))
+        let k3 = EditorAnchorKey.decoration(PluginScopedID(pluginID: "pad", id: "t3"))
+
+        let items = [
+            MarginAnchorItem(key: k2, anchorY: 120, cardHeight: 80),
+            MarginAnchorItem(key: k1, anchorY: 100, cardHeight: 80),
+            MarginAnchorItem(key: k3, anchorY: 150, cardHeight: 60),
+        ]
+
+        // Greedy top-down stacking without focus
+        let unfocused = EditorMarginLayout.resolveCardPositions(items: items, focusedKey: nil, minGap: 8, minY: 0)
+        XCTAssertEqual(unfocused[k1], 100)
+        XCTAssertEqual(unfocused[k2], 188)
+        XCTAssertEqual(unfocused[k3], 276)
+
+        // Focus middle item: pinned at its anchorY (120), preceding pushed upward (32), following pushed downward (208)
+        let focusedMiddle = EditorMarginLayout.resolveCardPositions(items: items, focusedKey: k2, minGap: 8, minY: 0)
+        XCTAssertEqual(focusedMiddle[k2], 120)
+        XCTAssertEqual(focusedMiddle[k1], 32)
+        XCTAssertEqual(focusedMiddle[k3], 208)
+
+        // Top-boundary clamping: focusing k2 at anchorY=40 would push k1 to -48 -> clamp k1 to minY=0 and re-push k2/k3 downward
+        let nearTop = [
+            MarginAnchorItem(key: k1, anchorY: 10, cardHeight: 80),
+            MarginAnchorItem(key: k2, anchorY: 40, cardHeight: 80),
+            MarginAnchorItem(key: k3, anchorY: 60, cardHeight: 50),
+        ]
+        let clamped = EditorMarginLayout.resolveCardPositions(items: nearTop, focusedKey: k2, minGap: 8, minY: 0)
+        XCTAssertEqual(clamped[k1], 0)
+        XCTAssertEqual(clamped[k2], 88)
+        XCTAssertEqual(clamped[k3], 176)
+    }
+
+    func testEditorMarginLayoutResolvedAnchorRectFallback() {
+        let key = EditorAnchorKey.overlay(PluginScopedID(pluginID: "pad", id: "pad.new"))
+        let measured = CGRect(x: 42, y: 128, width: 90, height: 22)
+        XCTAssertEqual(
+            EditorMarginLayout.resolvedAnchorRect(for: key, measuredRects: [key: measured], contentWidth: 760),
+            measured
+        )
+
+        let fallback = EditorMarginLayout.resolvedAnchorRect(for: key, measuredRects: [:], fallbackTopY: 24, contentWidth: 400)
+        XCTAssertEqual(fallback, CGRect(x: 200, y: 24, width: 1, height: 20))
     }
 
     func testSegmentedPillLayoutManagerSideTableShiftsWithoutMutatingStorage() {

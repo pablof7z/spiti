@@ -575,10 +575,51 @@ public struct PluginEditorSelectionAction: Identifiable {
     }
 }
 
+/// Canonical resource kind constants used across host and compiled UI plugins.
+public enum PluginResourceKind {
+    public static let note = "note"
+}
+
+/// Plugin-scoped identifier pairing a plugin ID with a plugin-local item ID.
+public struct PluginScopedID: Hashable, Sendable {
+    public let pluginID: String
+    public let id: String
+
+    public init(pluginID: String, id: String) {
+        self.pluginID = pluginID
+        self.id = id
+    }
+}
+
+/// Anchored ephemeral overlay requested by a plugin inside an active note editor (e.g. new-comment composer).
+public struct PluginEditorOverlay: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let pluginID: String
+    public let logicalPath: String
+    public let anchorRange: Range<Int>
+
+    public var scopedID: PluginScopedID {
+        PluginScopedID(pluginID: pluginID, id: id)
+    }
+
+    public init(
+        id: String,
+        pluginID: String,
+        logicalPath: String,
+        anchorRange: Range<Int>
+    ) {
+        self.id = id
+        self.pluginID = pluginID
+        self.logicalPath = logicalPath
+        self.anchorRange = anchorRange
+    }
+}
+
 /// Focused sub-protocol for per-note plugin CRDT storage and Loro `TextAnchor`s.
 @MainActor
 public protocol PluginNoteDataHost: AnyObject {
     var dataRevision: Int { get }
+    var documentRevision: Int { get }
     func readEntries(for logicalPath: String, pluginID: String) throws -> [PluginNoteEntry]
     func upsertEntry(for logicalPath: String, pluginID: String, key: String, valueJSON: String) throws
     func deleteEntry(for logicalPath: String, pluginID: String, key: String) throws -> Bool
@@ -591,27 +632,25 @@ public protocol PluginNoteDataHost: AnyObject {
         payloadJSON: String,
         author: String,
         role: String
-    ) throws -> PluginNoteActionResult
+    ) async throws -> PluginNoteActionResult
 }
 
-/// Focused sub-protocol for window-scoped editor selection, decorations, Inspector, and history.
+/// Focused sub-protocol for window-scoped editor selection, decorations, and anchored overlays.
 @MainActor
 public protocol PluginEditorHost: AnyObject {
     var currentSelection: PluginEditorSelection? { get }
     var currentUserName: String { get }
-    var inspectorFocusRevision: Int { get }
-    func openInspector(tabID: String, focusPayload: String?)
-    func inspectorFocusPayload(for tabID: String) -> String?
-    func clearInspectorFocusPayload(for tabID: String)
     func scrollToSourceRange(logicalPath: String, range: Range<Int>, pulseHighlight: Bool)
-    func openNoteHistory(logicalPath: String)
     func invalidateDecorations(for logicalPath: String)
+    func presentEditorOverlay(_ overlay: PluginEditorOverlay)
+    func focusEditorDecoration(_ key: PluginScopedID, logicalPath: String)
 }
 
 /// No-op default implementations so test doubles and non-editor hosts stay lightweight.
 @MainActor
 public final class NoopPluginNoteDataHost: PluginNoteDataHost {
     public var dataRevision: Int { 0 }
+    public var documentRevision: Int { 0 }
     public init() {}
     public func readEntries(for logicalPath: String, pluginID: String) throws -> [PluginNoteEntry] { [] }
     public func upsertEntry(for logicalPath: String, pluginID: String, key: String, valueJSON: String) throws {}
@@ -627,7 +666,7 @@ public final class NoopPluginNoteDataHost: PluginNoteDataHost {
         payloadJSON: String,
         author: String,
         role: String
-    ) throws -> PluginNoteActionResult {
+    ) async throws -> PluginNoteActionResult {
         PluginNoteActionResult(ok: false, payloadJSON: "{}")
     }
 }
@@ -636,14 +675,11 @@ public final class NoopPluginNoteDataHost: PluginNoteDataHost {
 public final class NoopPluginEditorHost: PluginEditorHost {
     public var currentSelection: PluginEditorSelection? { nil }
     public var currentUserName: String { "User" }
-    public var inspectorFocusRevision: Int { 0 }
     public init() {}
-    public func openInspector(tabID: String, focusPayload: String?) {}
-    public func inspectorFocusPayload(for tabID: String) -> String? { nil }
-    public func clearInspectorFocusPayload(for tabID: String) {}
     public func scrollToSourceRange(logicalPath: String, range: Range<Int>, pulseHighlight: Bool) {}
-    public func openNoteHistory(logicalPath: String) {}
     public func invalidateDecorations(for logicalPath: String) {}
+    public func presentEditorOverlay(_ overlay: PluginEditorOverlay) {}
+    public func focusEditorDecoration(_ key: PluginScopedID, logicalPath: String) {}
 }
 
 /// Generic host capabilities exposed to compiled UI plugins (zero plugin-specific methods).
@@ -784,6 +820,20 @@ public protocol SpitiUIPlugin: AnyObject {
         _ url: URL,
         context: any PluginHostContext
     ) -> String?
+
+    func editorAnnotationCard(
+        for decorationID: String,
+        logicalPath: String,
+        isFocused: Bool,
+        context: any PluginHostContext,
+        onDismiss: @escaping @MainActor () -> Void
+    ) -> AnyView?
+
+    func editorOverlayView(
+        for overlay: PluginEditorOverlay,
+        context: any PluginHostContext,
+        onDismiss: @escaping @MainActor () -> Void
+    ) -> AnyView?
 }
 
 public extension SpitiUIPlugin {
@@ -876,6 +926,20 @@ public extension SpitiUIPlugin {
         _ url: URL,
         context: any PluginHostContext
     ) -> String? { nil }
+
+    func editorAnnotationCard(
+        for decorationID: String,
+        logicalPath: String,
+        isFocused: Bool,
+        context: any PluginHostContext,
+        onDismiss: @escaping @MainActor () -> Void
+    ) -> AnyView? { nil }
+
+    func editorOverlayView(
+        for overlay: PluginEditorOverlay,
+        context: any PluginHostContext,
+        onDismiss: @escaping @MainActor () -> Void
+    ) -> AnyView? { nil }
 }
 
 /// Default per-group enable/disable Settings form automatically provided to any

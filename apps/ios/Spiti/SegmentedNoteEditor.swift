@@ -79,6 +79,7 @@ struct SegmentedNoteEditor: View {
         var logicalPath: String = ""
     }
 
+    @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
     @State private var revealedSwipeRow: UUID?
     @State private var session = SegmentedEditorSession()
     @State private var initialLoadTracker = InitialLoadTracker()
@@ -90,6 +91,9 @@ struct SegmentedNoteEditor: View {
     @State private var audioCoordinator = AudioPlaybackCoordinator()
     @State private var observedPluginDecorationsRevision: Int = 0
     @State private var observedPluginFenceLanguages: Set<String>? = nil
+    @State private var annotationFocus: EditorAnnotationFocus = .none
+    @State private var proseBlockFrames: [UUID: CGRect] = [:]
+    @State private var proseLocalAnchorRects: [UUID: [EditorAnchorKey: CGRect]] = [:]
     #if targetEnvironment(macCatalyst)
     @State private var activeField: ActiveField?
     #else
@@ -114,33 +118,70 @@ struct SegmentedNoteEditor: View {
             .transition(.opacity)
     }
 
-    private func registerPluginEditorHandlers(logicalNotePath: String, proxy: ScrollViewProxy) {
+    private func mergedAnchorRects() -> [EditorAnchorKey: CGRect] {
+        var merged: [EditorAnchorKey: CGRect] = [:]
+        for (blockID, localRects) in proseLocalAnchorRects {
+            guard let blockFrame = proseBlockFrames[blockID] else { continue }
+            for (key, localRect) in localRects {
+                let globalRect = CGRect(
+                    x: blockFrame.minX + localRect.minX,
+                    y: blockFrame.minY + localRect.minY,
+                    width: localRect.width,
+                    height: localRect.height
+                )
+                if let existing = merged[key] {
+                    if globalRect.minY < existing.minY {
+                        merged[key] = globalRect
+                    }
+                } else {
+                    merged[key] = globalRect
+                }
+            }
+        }
+        return merged
+    }
+
+    private func registerPluginEditorHandlers(
+        logicalNotePath: String,
+        isActivePane: Bool,
+        proxy: ScrollViewProxy
+    ) {
         let selectionBox = pluginSelectionBox
         let currentSession = session
         selectionBox.logicalPath = logicalNotePath
         selectionBox.bodyOffset = bodySourceOffsetUTF16
-        store.pluginHost.editorSelectionProvider = {
-            selectionBox.latest
-        }
-        store.pluginHost.scrollToSourceRangeHandlers[selectionBox.registrationID] = { targetLogicalPath, fullRange, _ in
-            guard targetLogicalPath == selectionBox.logicalPath else { return }
-            let targetBodyOffset = max(0, fullRange.lowerBound - selectionBox.bodyOffset)
-            for block in currentSession.parsed.blocks {
-                guard case .prose(let blockID, _) = block,
-                      let span = currentSession.sourceRange(for: blockID) else { continue }
-                let blockEnd = NSMaxRange(span)
-                if targetBodyOffset >= span.location && targetBodyOffset <= blockEnd {
-                    let localStart = max(0, targetBodyOffset - span.location)
-                    let localEnd = max(localStart, min(span.length, (fullRange.upperBound - selectionBox.bodyOffset) - span.location))
-                    proxy.scrollTo(blockID, anchor: .center)
-                    currentSession.focusProseBlock(
-                        blockID,
-                        selection: NSRange(location: localStart, length: localEnd - localStart)
-                    )
-                    return
+        store.pluginHost.editorPanes[selectionBox.registrationID] = SpitiPluginHost.EditorPaneBinding(
+            logicalPath: logicalNotePath,
+            isActivePane: isActivePane,
+            selectionProvider: {
+                selectionBox.latest
+            },
+            handleCommand: { command in
+                switch command {
+                case .scrollToSourceRange(let fullRange, _):
+                    let targetBodyOffset = max(0, fullRange.lowerBound - selectionBox.bodyOffset)
+                    for block in currentSession.parsed.blocks {
+                        guard case .prose(let blockID, _) = block,
+                              let span = currentSession.sourceRange(for: blockID) else { continue }
+                        let blockEnd = NSMaxRange(span)
+                        if targetBodyOffset >= span.location && targetBodyOffset <= blockEnd {
+                            let localStart = max(0, targetBodyOffset - span.location)
+                            let localEnd = max(localStart, min(span.length, (fullRange.upperBound - selectionBox.bodyOffset) - span.location))
+                            proxy.scrollTo(blockID, anchor: .center)
+                            currentSession.focusProseBlock(
+                                blockID,
+                                selection: NSRange(location: localStart, length: localEnd - localStart)
+                            )
+                            return
+                        }
+                    }
+                case .focusDecoration(let scopedID):
+                    annotationFocus = .decoration(scopedID)
+                case .presentOverlay(let overlay):
+                    annotationFocus = .overlay(overlay)
                 }
             }
-        }
+        )
     }
 
     @ViewBuilder
@@ -249,10 +290,32 @@ struct SegmentedNoteEditor: View {
             pluginSelectionBox.logicalPath = logicalNotePath
         }()
         let noteDecorations = isDraft ? [] : store.pluginHost.editorDecorations(for: logicalNotePath)
+        let activeOverlay: PluginEditorOverlay? = {
+            guard !isDraft,
+                  let overlay = annotationFocus.activeOverlay,
+                  overlay.logicalPath == logicalNotePath else { return nil }
+            return overlay
+        }()
+        let resolvedAnchorRects = mergedAnchorRects()
         GeometryReader { geo in
+            let presentationMode = EditorMarginLayout.presentationMode(viewportWidth: geo.size.width)
+            let hasAnnotations = !noteDecorations.isEmpty || activeOverlay != nil
+            let showsMarginRail: Bool = {
+                if case .marginRail = presentationMode, hasAnnotations {
+                    return true
+                }
+                return false
+            }()
+            let railWidth: CGFloat = {
+                if case .marginRail(let width) = presentationMode {
+                    return width
+                }
+                return 0
+            }()
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .top, spacing: showsMarginRail ? EditorMarginLayout.defaultRailSpacing : 0) {
+                        LazyVStack(alignment: .leading, spacing: 10) {
                         Color.clear
                             .frame(height: 0)
                             .id("segmented-editor-top")
@@ -382,6 +445,34 @@ struct SegmentedNoteEditor: View {
                                         }
                                     }
                                 }()
+                                let blockAnchorRanges: [EditorAnchorKey: Range<Int>] = {
+                                    var ranges: [EditorAnchorKey: Range<Int>] = [:]
+                                    for deco in blockDecorations {
+                                        let key = EditorAnchorKey.decoration(
+                                            PluginScopedID(pluginID: deco.pluginID, id: deco.id)
+                                        )
+                                        ranges[key] = deco.utf16SourceRange
+                                    }
+                                    if let overlay = activeOverlay, let span = blockSpan {
+                                        let blockStartFull = bodySourceOffsetUTF16 + span.location
+                                        let blockEndFull = blockStartFull + span.length
+                                        let r = overlay.anchorRange
+                                        if r.isEmpty {
+                                            if r.lowerBound >= blockStartFull && r.lowerBound <= blockEndFull {
+                                                let localPos = r.lowerBound - blockStartFull
+                                                ranges[.overlay(overlay.scopedID)] = localPos..<localPos
+                                            }
+                                        } else {
+                                            let clampedLower = max(r.lowerBound, blockStartFull)
+                                            let clampedUpper = min(r.upperBound, blockEndFull)
+                                            if clampedLower < clampedUpper {
+                                                ranges[.overlay(overlay.scopedID)] =
+                                                    (clampedLower - blockStartFull)..<(clampedUpper - blockStartFull)
+                                            }
+                                        }
+                                    }
+                                    return ranges
+                                }()
                                 SegmentedProseTextView(
                                     markdown: Binding(
                                         get: {
@@ -411,8 +502,6 @@ struct SegmentedNoteEditor: View {
                                     },
                                     onFocusChanged: { focused in
                                         if focused {
-                                            let selectionBox = pluginSelectionBox
-                                            store.pluginHost.editorSelectionProvider = { selectionBox.latest }
                                             session.commitQuickNoteIfNeeded()
                                             session.pruneEmptyChecklistItems(keeping: nil)
                                             session.setWidgetFocus(.prose(blockID))
@@ -536,10 +625,37 @@ struct SegmentedNoteEditor: View {
                                         )
                                         pluginSelectionBox.latest = selection
                                         return store.pluginHost.editorSelectionActions(for: selection)
+                                    },
+                                    anchorMeasurementRanges: blockAnchorRanges,
+                                    onAnchorRectsChanged: { rects in
+                                        if rects.isEmpty {
+                                            if proseLocalAnchorRects[blockID] != nil {
+                                                proseLocalAnchorRects.removeValue(forKey: blockID)
+                                            }
+                                        } else if proseLocalAnchorRects[blockID] != rects {
+                                            proseLocalAnchorRects[blockID] = rects
+                                        }
                                     }
                                 )
+                                .onGeometryChange(for: CGRect.self) { proxy in
+                                    let frame = proxy.frame(in: .named("segmented-editor-content"))
+                                    return CGRect(
+                                        x: (frame.origin.x * 2).rounded() / 2,
+                                        y: (frame.origin.y * 2).rounded() / 2,
+                                        width: (frame.size.width * 2).rounded() / 2,
+                                        height: (frame.size.height * 2).rounded() / 2
+                                    )
+                                } action: { frame in
+                                    if proseBlockFrames[blockID] != frame {
+                                        proseBlockFrames[blockID] = frame
+                                    }
+                                }
                                 .padding(.horizontal, 20)
                                 .id(blockID)
+                                .onDisappear {
+                                    proseBlockFrames.removeValue(forKey: blockID)
+                                    proseLocalAnchorRects.removeValue(forKey: blockID)
+                                }
 
                             case .linkList(let blockID, let items):
                                 let isFolderLinkList = onChangeFolderSort != nil && (
@@ -1100,8 +1216,44 @@ struct SegmentedNoteEditor: View {
                                     }
                                 )
                             )
+                        }
+                        .frame(maxWidth: EditorMarginLayout.defaultContentMaxWidth, minHeight: geo.size.height, alignment: .topLeading)
+                        .coordinateSpace(name: "segmented-editor-content")
+                        .overlay(alignment: .topLeading) {
+                            if !showsMarginRail && annotationFocus != .none {
+                                EditorAnchoredPopoverHostView(
+                                    logicalPath: logicalNotePath,
+                                    contentWidth: min(geo.size.width, EditorMarginLayout.defaultContentMaxWidth),
+                                    annotationFocus: annotationFocus,
+                                    anchorRects: resolvedAnchorRects,
+                                    decorationsRevision: observedPluginDecorationsRevision,
+                                    pluginHost: store.pluginHost,
+                                    onDismissAnnotation: {
+                                        annotationFocus = .none
+                                    }
+                                )
+                            }
+                        }
+
+                        if showsMarginRail {
+                            EditorMarginRailView(
+                                logicalPath: logicalNotePath,
+                                railWidth: railWidth,
+                                decorations: noteDecorations,
+                                activeOverlay: activeOverlay,
+                                annotationFocus: annotationFocus,
+                                anchorRects: resolvedAnchorRects,
+                                decorationsRevision: observedPluginDecorationsRevision,
+                                pluginHost: store.pluginHost,
+                                onFocusDecoration: { scopedID in
+                                    annotationFocus = .decoration(scopedID)
+                                },
+                                onDismissAnnotation: {
+                                    annotationFocus = .none
+                                }
+                            )
+                        }
                     }
-                    .frame(maxWidth: 760, minHeight: geo.size.height, alignment: .topLeading)
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
                 .scrollDismissesKeyboard(.interactively)
@@ -1132,11 +1284,29 @@ struct SegmentedNoteEditor: View {
                 .onAppear {
                     observedPluginDecorationsRevision = store.pluginHost.editorDecorationsRevision
                     observedPluginFenceLanguages = store.pluginHost.registeredFenceLanguages
-                    registerPluginEditorHandlers(logicalNotePath: logicalNotePath, proxy: proxy)
+                    registerPluginEditorHandlers(
+                        logicalNotePath: logicalNotePath,
+                        isActivePane: isActiveWorkspacePane,
+                        proxy: proxy
+                    )
+                }
+                .onChange(of: isActiveWorkspacePane) { _, active in
+                    registerPluginEditorHandlers(
+                        logicalNotePath: logicalNotePath,
+                        isActivePane: active,
+                        proxy: proxy
+                    )
                 }
                 .onReceive(store.pluginHost.$editorDecorationsRevision) { next in
                     if observedPluginDecorationsRevision != next {
                         observedPluginDecorationsRevision = next
+                    }
+                }
+                .onChange(of: noteDecorations.map { PluginScopedID(pluginID: $0.pluginID, id: $0.id) }) { oldIDs, newIDs in
+                    if case .decoration(let focusedID) = annotationFocus,
+                       oldIDs.contains(focusedID),
+                       !newIDs.contains(focusedID) {
+                        annotationFocus = .none
                     }
                 }
                 .onReceive(store.pluginHost.$enabledPluginIDs) { nextEnabledIDs in
@@ -1155,15 +1325,22 @@ struct SegmentedNoteEditor: View {
                     )
                 }
                 .onDisappear {
-                    store.pluginHost.scrollToSourceRangeHandlers.removeValue(forKey: pluginSelectionBox.registrationID)
+                    store.pluginHost.editorPanes.removeValue(forKey: pluginSelectionBox.registrationID)
                 }
                 .onChange(of: path) { oldPath, newPath in
                     guard oldPath != newPath else { return }
                     pluginSelectionBox.latest = nil
                     let nextLogical = store.pathCatalog.logicalPath(forStorage: newPath)
-                    registerPluginEditorHandlers(logicalNotePath: nextLogical, proxy: proxy)
+                    registerPluginEditorHandlers(
+                        logicalNotePath: nextLogical,
+                        isActivePane: isActiveWorkspacePane,
+                        proxy: proxy
+                    )
                     let promotedFromDraft = isDraftPromotion(from: oldPath, to: newPath)
                     if !promotedFromDraft {
+                        annotationFocus = .none
+                        proseBlockFrames.removeAll()
+                        proseLocalAnchorRects.removeAll()
                         revealedSwipeRow = nil
                         session.dismissEditing()
                         activeField = nil

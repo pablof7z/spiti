@@ -2890,6 +2890,7 @@ struct WorkspaceDocumentScreen: View {
     @State private var noteActionIssue: String?
     @State private var saveErrorTrigger = 0
     @State private var saveRecoveredTrigger = 0
+    @State private var observedEnabledPluginIDs: Set<String> = []
 
     // Attachment capture & insertion state
     @State private var showingPhotosPicker = false
@@ -3296,15 +3297,14 @@ struct WorkspaceDocumentScreen: View {
                 }
             )
         }
-        .onChange(of: workspaceInspectorController?.openRequestTick ?? 0) { _, _ in
-            guard !usesNativeWindowInspector, isActivePane, canShowPropertiesInspector else { return }
-            if let tabID = workspaceInspectorController?.selectedTabID {
-                compactInspectorTabID = tabID
-            }
-            setPropertiesPresented(true)
-        }
         .onAppear {
+            observedEnabledPluginIDs = store.pluginHost.enabledPluginIDs
             publishInspectorTarget()
+        }
+        .onReceive(store.pluginHost.$enabledPluginIDs) { next in
+            if observedEnabledPluginIDs != next {
+                observedEnabledPluginIDs = next
+            }
         }
         .onChange(of: inspectorSyncKey) { _, _ in
             publishInspectorTarget()
@@ -3500,6 +3500,15 @@ struct WorkspaceDocumentScreen: View {
         let pageIconImage = store.noteIconImage(forPath: effectivePath, frontmatterIcon: document.icon)
         let resolvedAppearance = store.resolvedAppearance(forNotePath: activePath ?? effectivePath).effective
 
+        let _ = observedEnabledPluginIDs
+        let resolvedPluginOverflowActions: [PluginPathOverflowAction] = {
+            guard isActivePane, let path = activePath else { return [] }
+            let logicalPath = store.pathCatalog.logicalPath(forStorage: path)
+            return store.pluginHost.pathOverflowActions(
+                for: PluginResourceKind.note,
+                logicalPath: logicalPath
+            )
+        }()
         let toolbarState: DocumentToolbarState = {
             guard isActivePane else {
                 return DocumentToolbarState.inactive
@@ -3597,7 +3606,15 @@ struct WorkspaceDocumentScreen: View {
                 archivedAncestorPath: archivedAncestorPath,
                 usesInspectorSidebar: usesInspectorSidebar,
                 isPropertiesPresented: isPropertiesPresented,
-                showsContactEdit: showsContactEdit
+                showsContactEdit: showsContactEdit,
+                pluginOverflowActions: resolvedPluginOverflowActions.map {
+                    DocumentPluginOverflowActionDescriptor(
+                        id: $0.id,
+                        title: $0.title,
+                        systemImage: $0.systemImage,
+                        isSelected: $0.isSelected
+                    )
+                }
             )
         }()
         let _ = {
@@ -3652,6 +3669,9 @@ struct WorkspaceDocumentScreen: View {
                 isEditing = true
                 focusEditorTrigger += 1
             }
+            toolbarActions.pluginOverflowPerformByID = Dictionary(
+                uniqueKeysWithValues: resolvedPluginOverflowActions.map { ($0.id, $0.perform) }
+            )
         }()
 
         Group {
@@ -4352,6 +4372,13 @@ private struct DocumentToolbarCollaborator: Equatable, Identifiable {
     var id: String { endpoint }
 }
 
+private struct DocumentPluginOverflowActionDescriptor: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let systemImage: String
+    let isSelected: Bool
+}
+
 private struct DocumentToolbarState: Equatable {
     let isActivePane: Bool
     let showsBackHierarchyButton: Bool
@@ -4371,6 +4398,7 @@ private struct DocumentToolbarState: Equatable {
     let usesInspectorSidebar: Bool
     let isPropertiesPresented: Bool
     let showsContactEdit: Bool
+    let pluginOverflowActions: [DocumentPluginOverflowActionDescriptor]
 
     static let inactive = DocumentToolbarState(
         isActivePane: false,
@@ -4390,7 +4418,8 @@ private struct DocumentToolbarState: Equatable {
         archivedAncestorPath: nil,
         usesInspectorSidebar: false,
         isPropertiesPresented: false,
-        showsContactEdit: false
+        showsContactEdit: false,
+        pluginOverflowActions: []
     )
 }
 
@@ -4413,6 +4442,7 @@ private final class DocumentToolbarActionsBox {
     var onOpenSettings: () -> Void = {}
     var onRequestDelete: (String) -> Void = { _ in }
     var onStartContactEdit: () -> Void = {}
+    var pluginOverflowPerformByID: [String: @MainActor () -> Void] = [:]
 }
 
 private struct DocumentToolbarModifier: ViewModifier {
@@ -4463,6 +4493,16 @@ private struct DocumentToolbarModifier: ViewModifier {
                         .accessibilityIdentifier("note-edit-toggle")
                     }
                     if let target = state.overflowTarget {
+                        let pluginMenuActions = state.pluginOverflowActions.map { descriptor in
+                            PluginPathOverflowAction(
+                                id: descriptor.id,
+                                title: descriptor.title,
+                                systemImage: descriptor.systemImage,
+                                isSelected: descriptor.isSelected
+                            ) {
+                                actions.pluginOverflowPerformByID[descriptor.id]?()
+                            }
+                        }
                         PathOverflowMenu(
                             target: target,
                             capabilities: state.overflowCapabilities,
@@ -4472,6 +4512,7 @@ private struct DocumentToolbarModifier: ViewModifier {
                             usesInspectorSidebar: state.usesInspectorSidebar,
                             isPropertiesPresented: state.isPropertiesPresented,
                             hasViewContributions: state.showsContactEdit,
+                            pluginActions: pluginMenuActions,
                             onToggleProperties: { actions.onToggleProperties() },
                             onTogglePinned: { path, pinned in actions.onTogglePinned(path, pinned) },
                             onSetArchived: { path, archived in actions.onSetArchived(path, archived) },

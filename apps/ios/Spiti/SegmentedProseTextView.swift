@@ -887,6 +887,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
     var pluginDecorations: [PluginEditorDecoration] = []
     var onTapPluginDecoration: ((_ pluginID: String, _ decorationID: String) -> Void)? = nil
     var pluginSelectionActions: ((_ blockSourceRange: NSRange, _ selectedText: String) -> [PluginEditorSelectionAction])? = nil
+    var anchorMeasurementRanges: [EditorAnchorKey: Range<Int>] = [:]
+    var onAnchorRectsChanged: (([EditorAnchorKey: CGRect]) -> Void)? = nil
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
     #endif
@@ -1075,6 +1077,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         context.coordinator.updatePresence()
         context.coordinator.updatePluginDecorations(force: false)
+        context.coordinator.reportAnchorRectsIfNeeded(force: false)
 
         if actionTrigger != .none {
             let act = actionTrigger
@@ -1114,6 +1117,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
         var lastFocusToken: Int = 0
         private var styledLinks: [MarkdownProseStyler.StyledLinkRange] = []
         private var lastPluginDecorations: [PluginEditorDecoration] = []
+        private var lastReportedAnchorRects: [EditorAnchorKey: CGRect] = [:]
+        private var lastMeasuredAnchorRanges: [EditorAnchorKey: Range<Int>] = [:]
+        private var lastAnchorLayoutGeneration: Int = -1
+        private var lastAnchorContainerWidth: CGFloat = -1
         private var headings: [(range: NSRange, level: Int, delimiters: [NSRange])] = []
         private var strongDelimiters: [MarkdownEditingProjection.Delimiters] = []
         private var styledHashtags: [(range: NSRange, tag: String)] = []
@@ -1313,6 +1320,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 if abs(uiView.textContainer.size.width - targetContainerWidth) > 0.25 {
                     uiView.textContainer.size = CGSize(width: targetContainerWidth, height: .greatestFiniteMagnitude)
                 }
+                reportAnchorRectsIfNeeded(force: false)
                 return cached.height
             }
 
@@ -1323,6 +1331,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             uiView.layoutManager.ensureLayout(for: uiView.textContainer)
             let used = uiView.layoutManager.usedRect(for: uiView.textContainer)
             let height = ceil(used.height + uiView.textContainerInset.top + uiView.textContainerInset.bottom)
+            reportAnchorRectsIfNeeded(force: false)
 
             if !isComposing {
                 if cachedHeightGeneration != layoutGeneration {
@@ -1365,6 +1374,130 @@ struct SegmentedProseTextView: UIViewRepresentable {
             isApplyingInternalEdit = false
             updateTypingAttributes()
             updatePluginDecorations(force: true)
+            reportAnchorRectsIfNeeded(force: true)
+        }
+
+        func reportAnchorRectsIfNeeded(force: Bool) {
+            guard let onChange = parent.onAnchorRectsChanged, let tv = textView else { return }
+            let ranges = parent.anchorMeasurementRanges
+            if ranges.isEmpty {
+                if !lastReportedAnchorRects.isEmpty {
+                    lastReportedAnchorRects = [:]
+                    lastMeasuredAnchorRanges = [:]
+                    DispatchQueue.main.async {
+                        onChange([:])
+                    }
+                }
+                return
+            }
+
+            let containerWidth = tv.textContainer.size.width
+            guard containerWidth > 1 else { return }
+            if !force,
+               ranges == lastMeasuredAnchorRanges,
+               lastAnchorLayoutGeneration == layoutGeneration,
+               abs(containerWidth - lastAnchorContainerWidth) <= 0.25 {
+                return
+            }
+
+            let lm = tv.layoutManager
+            let container = tv.textContainer
+            lm.ensureLayout(for: container)
+
+            let sourceLen = projection.source.utf16.count
+            let storageLen = tv.textStorage.length
+            let inset = tv.textContainerInset
+
+            @inline(__always)
+            func roundHalf(_ v: CGFloat) -> CGFloat {
+                (v * 2).rounded() / 2
+            }
+
+            var measured: [EditorAnchorKey: CGRect] = [:]
+            measured.reserveCapacity(ranges.count)
+
+            for (key, sourceRange) in ranges {
+                let clampedStart = max(0, min(sourceRange.lowerBound, sourceLen))
+                let clampedEnd = max(clampedStart, min(sourceRange.upperBound, sourceLen))
+                let displayRange = projection.displayRange(
+                    forSourceRange: NSRange(location: clampedStart, length: clampedEnd - clampedStart)
+                )
+
+                var rect: CGRect
+                if storageLen == 0 {
+                    let lineHeight = ceil((tv.font ?? UIFont.preferredFont(forTextStyle: .body)).lineHeight)
+                    rect = CGRect(x: inset.left, y: inset.top, width: 2, height: max(14, lineHeight))
+                } else if displayRange.length > 0 {
+                    let loc = max(0, min(displayRange.location, storageLen - 1))
+                    let endLoc = max(loc + 1, min(NSMaxRange(displayRange), storageLen))
+                    let glyphRange = lm.glyphRange(
+                        forCharacterRange: NSRange(location: loc, length: endLoc - loc),
+                        actualCharacterRange: nil
+                    )
+                    if glyphRange.location != NSNotFound && glyphRange.length > 0 {
+                        var lineGlyphRange = NSRange(location: 0, length: 0)
+                        _ = lm.lineFragmentRect(forGlyphAt: glyphRange.location, effectiveRange: &lineGlyphRange)
+                        let firstLineGlyphs = NSIntersectionRange(glyphRange, lineGlyphRange)
+                        let targetGlyphs = firstLineGlyphs.length > 0
+                            ? firstLineGlyphs
+                            : NSRange(location: glyphRange.location, length: 1)
+                        var r = lm.boundingRect(forGlyphRange: targetGlyphs, in: container)
+                        r.origin.x += inset.left
+                        r.origin.y += inset.top
+                        rect = r
+                    } else {
+                        let lineHeight = ceil((tv.font ?? UIFont.preferredFont(forTextStyle: .body)).lineHeight)
+                        rect = CGRect(x: inset.left, y: inset.top, width: 2, height: max(14, lineHeight))
+                    }
+                } else {
+                    let loc = max(0, min(displayRange.location, storageLen))
+                    if loc == storageLen,
+                       tv.textStorage.string.hasSuffix("\n"),
+                       lm.extraLineFragmentRect.height > 0 {
+                        var r = lm.extraLineFragmentUsedRect
+                        r.origin.x += inset.left
+                        r.origin.y += inset.top
+                        r.size.width = max(2, r.size.width)
+                        rect = r
+                    } else {
+                        let clampedChar = min(loc, storageLen - 1)
+                        let glyphIdx = lm.glyphIndexForCharacter(at: clampedChar)
+                        if glyphIdx < lm.numberOfGlyphs {
+                            let glyphRect = lm.boundingRect(
+                                forGlyphRange: NSRange(location: glyphIdx, length: 1),
+                                in: container
+                            )
+                            let x = inset.left + (loc >= storageLen ? glyphRect.maxX : glyphRect.minX)
+                            rect = CGRect(
+                                x: x,
+                                y: inset.top + glyphRect.minY,
+                                width: 2,
+                                height: max(14, glyphRect.height)
+                            )
+                        } else {
+                            let lineHeight = ceil((tv.font ?? UIFont.preferredFont(forTextStyle: .body)).lineHeight)
+                            rect = CGRect(x: inset.left, y: inset.top, width: 2, height: max(14, lineHeight))
+                        }
+                    }
+                }
+
+                measured[key] = CGRect(
+                    x: roundHalf(rect.origin.x),
+                    y: roundHalf(rect.origin.y),
+                    width: max(1, roundHalf(rect.size.width)),
+                    height: max(1, roundHalf(rect.size.height))
+                )
+            }
+
+            lastMeasuredAnchorRanges = ranges
+            lastAnchorLayoutGeneration = layoutGeneration
+            lastAnchorContainerWidth = containerWidth
+
+            guard measured != lastReportedAnchorRects else { return }
+            lastReportedAnchorRects = measured
+            DispatchQueue.main.async {
+                onChange(measured)
+            }
         }
 
         func updatePluginDecorations(force: Bool) {
@@ -3274,6 +3407,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         func textViewDidChange(_ textView: UITextView) {
             if let tv = self.textView, commitPendingNativeFastEditIfNeeded(in: tv) {
+                if !parent.anchorMeasurementRanges.isEmpty {
+                    reportAnchorRectsIfNeeded(force: true)
+                }
                 #if DEBUG
                 TypingPerfProbe.shared.keystrokeDidProcess()
                 #endif
@@ -3281,6 +3417,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
             }
             layoutGeneration &+= 1
             finishNativeEdit()
+            if !parent.anchorMeasurementRanges.isEmpty {
+                reportAnchorRectsIfNeeded(force: true)
+            }
             #if DEBUG
             TypingPerfProbe.shared.keystrokeDidProcess()
             #endif
