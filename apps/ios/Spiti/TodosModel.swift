@@ -1,5 +1,27 @@
 import Foundation
 
+/// Canonical content model for checklist rows across notes, Todo views, and inline Todo views.
+/// Keeps resolved child-note titles strictly plain text while allowing raw inline Markdown everywhere else.
+enum ChecklistRowContent: Equatable {
+    case linkedNoteTitle(String)
+    case inlineMarkdown(String)
+
+    /// Conservative fast check used to keep plain/linked-note rows combined as single accessibility buttons
+    /// while preserving individual link elements when inline Markdown may contain clickable links.
+    var mayContainInlineLinks: Bool {
+        switch self {
+        case .linkedNoteTitle:
+            return false
+        case .inlineMarkdown(let markdown):
+            return markdown.contains("[")
+                || markdown.contains("://")
+                || markdown.contains("www.")
+                || markdown.contains("@")
+                || markdown.contains(".")
+        }
+    }
+}
+
 struct WorkspaceTodoItem: Equatable, Identifiable, Hashable {
     let id: String
     let pagePath: String

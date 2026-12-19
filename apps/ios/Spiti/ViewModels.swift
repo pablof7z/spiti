@@ -366,17 +366,6 @@ enum KanbanNoteOpenTarget: String, Codable, CaseIterable, Identifiable, Hashable
         case .newWindow: return "macwindow.badge.plus"
         }
     }
-
-    var openDisposition: OpenDisposition {
-        switch self {
-        case .currentPane: return .currentPane
-        case .splitRight: return .split(.right)
-        case .splitBelow: return .split(.down)
-        case .foregroundTab: return .newTab
-        case .backgroundTab: return .backgroundTab
-        case .newWindow: return .newWindow
-        }
-    }
 }
 
 struct KanbanBoardConfig: Codable, Equatable, Hashable, Sendable {

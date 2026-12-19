@@ -3,19 +3,6 @@ import UIKit
 
 // MARK: - Kanban Column Block Spec, Parser & Resolution
 
-/// Declarative specification for an embedded `` ```kanban-column `` fenced block inside a note.
-struct KanbanColumnBlockSpec: Equatable, Hashable, Sendable {
-    static let fenceLanguage = "kanban-column"
-
-    var path: String
-    var column: String
-
-    init(path: String, column: String) {
-        self.path = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.column = column.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-}
-
 enum KanbanColumnBlockParseResult: Equatable, Sendable {
     case valid(KanbanColumnBlockSpec)
     case invalid(reason: String)
