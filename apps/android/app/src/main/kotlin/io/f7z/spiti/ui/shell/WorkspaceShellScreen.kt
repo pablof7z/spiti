@@ -98,9 +98,7 @@ import io.f7z.spiti.ui.editor.PendingSubNoteEditorScreen
 import io.f7z.spiti.ui.editor.LocalLinkRowArchive
 import io.f7z.spiti.ui.editor.SegmentedNoteEditorScreen
 import io.f7z.spiti.ui.editor.LocalResolveEmbedAsset
-import io.f7z.spiti.ui.editor.WorkspaceMedia
 import io.f7z.spiti.ui.views.ContactDetailScreen
-import uniffi.notes_peer.ResolvedWorkspaceLink
 import io.f7z.spiti.ui.views.ViewScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -803,7 +801,6 @@ private fun ShellMainContent(
                             onCancel = { pendingSubNote = null },
                         )
                     } else if (!isUnwritten && draftDestination == null && parsedDoc.isContact && (!editingContact || !state.canMutateGroupSettings)) {
-                        val openContext = androidx.compose.ui.platform.LocalContext.current
                         CompositionLocalProvider(LocalResolveEmbedAsset provides store::resolveEmbedAsset) {
                             ContactDetailScreen(
                                 notePath = currentPath,
@@ -818,7 +815,6 @@ private fun ShellMainContent(
                         val archiveLinkedNote: ((String) -> Unit)? = if (state.canMutateGroupSettings) {
                             { path -> store.setArchived(path, archived = true) }
                         } else null
-                        val openContext = androidx.compose.ui.platform.LocalContext.current
                         CompositionLocalProvider(
                             LocalLinkRowArchive provides archiveLinkedNote,
                             LocalResolveEmbedAsset provides store::resolveEmbedAsset,
@@ -848,23 +844,7 @@ private fun ShellMainContent(
                                         if (!editing) editingContact = false
                                     }
                                 },
-                                onOpenNote = { target ->
-                                    when (val resolved = store.resolveWorkspaceLink(target, currentPath)) {
-                                        is ResolvedWorkspaceLink.Attachment -> {
-                                            store.localAssetFile(resolved.assetPath)?.let { file ->
-                                                WorkspaceMedia.openFileWithOsViewer(openContext, file)
-                                            }
-                                        }
-                                        is ResolvedWorkspaceLink.Note -> store.openNote(resolved.storagePath)
-                                        else -> {
-                                            if (store.pluginHost.isKnownVirtualOrUnavailablePath(target)) {
-                                                store.openLogicalPath(target)
-                                            } else {
-                                                store.openNote(target)
-                                            }
-                                        }
-                                    }
-                                },
+                                onOpenNote = { storagePath -> store.openNote(storagePath) },
                                 onOpenTag = onOpenSearchTag,
                                 onOpenPendingSubNote = { pending -> pendingSubNote = pending },
                                 editorIdentity = editorIdentity,

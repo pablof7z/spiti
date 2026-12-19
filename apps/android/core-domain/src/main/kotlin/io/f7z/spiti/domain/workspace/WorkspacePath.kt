@@ -121,6 +121,9 @@ object WorkspacePath {
         return path
     }
 
+    fun presenceKey(path: String): String =
+        (normalize(path) ?: path).trim('/').lowercase(Locale.ROOT)
+
     fun isExternalURL(target: String): Boolean {
         val trimmed = target.trim()
         val colon = trimmed.indexOf(':')

@@ -54,10 +54,7 @@ object ViewEvaluator {
         pathMetadata: PathMetadataStore = PathMetadataStore(),
     ) {
         val unseenPaths: Set<String> = unseenPaths.map { it.lowercase(Locale.ROOT) }.toSet()
-        val groupPresenceByPath: Map<String, NotePresenceSummary> = groupPresenceByPath.mapKeys { (k, _) ->
-            (WorkspacePath.normalize(k) ?: k).trim('/').lowercase(Locale.ROOT)
-        }
-        val itemSortContext = ItemSortContext(this.groupPresenceByPath, pathMetadata, zoneId)
+        val itemSortContext = ItemSortContext(groupPresenceByPath, pathMetadata, zoneId)
 
         val today: LocalDate get() = now.atZone(zoneId).toLocalDate()
     }
@@ -561,22 +558,25 @@ object ViewEvaluator {
         FilterField.CreatedAt -> evaluateDateRule(rule.op, rule.value, target.createdAtDay, context)
         FilterField.UpdatedAt -> evaluateDateRule(rule.op, rule.value, target.updatedAtDay, context)
         FilterField.Presence -> {
-            val key = (WorkspacePath.normalize(target.path) ?: target.path).trim('/').lowercase(Locale.ROOT)
-            val active = (context.groupPresenceByPath[key]?.activeCount ?: 0) > 0
+            val active = (context.itemSortContext.presenceFor(target.path)?.activeCount ?: 0) > 0
             when (rule.op) {
                 FilterOperator.IS_EMPTY -> !active
                 else -> active
             }
         }
         FilterField.LastPresence -> {
-            val key = (WorkspacePath.normalize(target.path) ?: target.path).trim('/').lowercase(Locale.ROOT)
-            val lastDay = context.groupPresenceByPath[key]?.lastSeenMs?.takeIf { it > 0L }?.let {
+            val lastDay = context.itemSortContext.presenceFor(target.path)?.lastSeenMs?.takeIf { it > 0L }?.let {
                 Instant.ofEpochMilli(it).atZone(context.zoneId).toLocalDate()
             }
             evaluateDateRule(rule.op, rule.value, lastDay, context)
         }
         FilterField.Text -> evaluateTextRule(rule.op, rule.value, target, context, typoCache)
-        is FilterField.Property -> evaluatePropertyRule(rule.field.key, rule.op, rule.value, target.properties, context)
+        is FilterField.Property -> evaluatePropertyRule(
+            rule.op,
+            rule.value,
+            context.itemSortContext.propertyValue(target.path, rule.field.key, target.properties),
+            context,
+        )
     }
 
     private fun evaluateTypeRule(op: FilterOperator, value: FilterValue, target: EvalTarget): Boolean {
@@ -790,14 +790,11 @@ object ViewEvaluator {
     }
 
     private fun evaluatePropertyRule(
-        key: String,
         op: FilterOperator,
         value: FilterValue,
-        properties: Map<String, String>,
+        actual: String?,
         context: Context,
     ): Boolean {
-        val canonicalKey = WorkspaceSearchIndex.canonicalPropertyKey(key)
-        val actual = properties[canonicalKey] ?: properties[key.trim().lowercase(Locale.ROOT)]
         when (op) {
             FilterOperator.EXISTS -> return !actual.isNullOrEmpty()
             FilterOperator.IS_EMPTY -> return actual.isNullOrEmpty()

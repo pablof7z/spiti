@@ -2,14 +2,11 @@ package io.f7z.spiti.domain.views
 
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.workspace.DomainCollator
-import io.f7z.spiti.domain.workspace.PathMetadataSource
 import io.f7z.spiti.domain.workspace.PathMetadataStore
-import io.f7z.spiti.domain.workspace.PathMetadataValue
 import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import java.time.Instant
 import java.time.ZoneId
-import java.util.Locale
 
 /** Values needed to order a note or one row derived from it. */
 data class SortableItem(
@@ -25,10 +22,17 @@ data class SortableItem(
 )
 
 class ItemSortContext(
-    private val presenceByPath: Map<String, NotePresenceSummary> = emptyMap(),
+    presenceByPath: Map<String, NotePresenceSummary> = emptyMap(),
     private val metadata: PathMetadataStore = PathMetadataStore(),
     val zone: ZoneId = ZoneId.systemDefault(),
 ) {
+    private val presenceByPath = presenceByPath.mapKeys { (path, _) -> WorkspacePath.presenceKey(path) }
+
+    fun presenceFor(path: String): NotePresenceSummary? = presenceByPath[WorkspacePath.presenceKey(path)]
+
+    fun propertyValue(path: String, key: String, frontmatter: Map<String, String>): String? =
+        WorkspaceSearchIndex.propertyValue(key, frontmatter) { metadata.pluginProperties(path) }
+
     fun forEntry(entry: WorkspaceEntrySummary): SortableItem = forPath(
         title = entry.title,
         path = entry.path,
@@ -47,22 +51,16 @@ class ItemSortContext(
         matchingCount: Int? = null,
         properties: Map<String, String> = emptyMap(),
     ): SortableItem {
-        val lookupPath = (WorkspacePath.normalize(path) ?: path).trim('/').lowercase(Locale.ROOT)
-        val pluginProperties = metadata.fields(path).mapNotNull { field ->
-            if (field.source !is PathMetadataSource.Plugin) return@mapNotNull null
-            val value = (field.value as? PathMetadataValue.Text)?.value ?: return@mapNotNull null
-            SortKey.canonicalPropertyKey(field.key) to value
-        }
         return SortableItem(
             title = title,
             path = path,
             createdAt = createdAt,
             updatedAt = updatedAtMs.takeIf { it > 0L }?.let(Instant::ofEpochMilli),
             due = due,
-            lastPresence = presenceByPath[lookupPath]?.lastSeenMs?.takeIf { it > 0L }?.let(Instant::ofEpochMilli),
+            lastPresence = presenceFor(path)?.lastSeenMs?.takeIf { it > 0L }?.let(Instant::ofEpochMilli),
             matchingCount = matchingCount,
             properties = properties,
-            pluginProperties = pluginProperties.toMap(),
+            pluginProperties = metadata.pluginProperties(path),
         )
     }
 }
@@ -114,8 +112,7 @@ object ItemSorter {
         SortKey.LastPresence -> item.lastPresence?.let { Value.Date(it) }
         SortKey.MatchingCount -> item.matchingCount?.toDouble()?.let { Value.Number(it) }
         is SortKey.Property -> {
-            val properties = if (':' in key.key) item.pluginProperties else item.properties
-            val raw = properties[SortKey.canonicalPropertyKey(key.key)] ?: properties[key.key]
+            val raw = WorkspaceSearchIndex.propertyValue(key.key, item.properties) { item.pluginProperties }
             raw?.trim()?.takeIf { it.isNotEmpty() }?.let { parse(it, zone) }
         }
     }

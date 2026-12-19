@@ -585,7 +585,7 @@ class WorkspaceSearchIndex internal constructor(
 
     private fun planProperty(key: String, op: FilterOperator, value: FilterValue, tables: PlannerTables): CandidatePlan {
         val canonical = canonicalPropertyKey(key)
-        if (canonical.isEmpty()) return CandidatePlan.Unindexed
+        if (canonical.isEmpty() || isComputedPropertyKey(key)) return CandidatePlan.Unindexed
         return when (op) {
             FilterOperator.EXISTS -> CandidatePlan.Bounded(tables.byPropertyKey[canonical] ?: PostingList.EMPTY)
             FilterOperator.IS_EMPTY -> CandidatePlan.Exclude(tables.byPropertyKey[canonical] ?: PostingList.EMPTY)
@@ -803,6 +803,17 @@ class WorkspaceSearchIndex internal constructor(
     }
 
     companion object {
+        fun isComputedPropertyKey(key: String): Boolean = ':' in key
+
+        fun propertyValue(
+            key: String,
+            frontmatter: Map<String, String>,
+            computed: () -> Map<String, String>,
+        ): String? {
+            val values = if (isComputedPropertyKey(key)) computed() else frontmatter
+            return values[canonicalPropertyKey(key)] ?: values[key.trim().lowercase(Locale.ROOT)]
+        }
+
         fun canonicalPropertyKey(rawKey: String): String = when (val t = rawKey.trim().lowercase(Locale.ROOT)) {
             "assigned_to", "assigned-to", "assigned to" -> "assigned to"
             "created_by", "created-by", "created by" -> "created by"

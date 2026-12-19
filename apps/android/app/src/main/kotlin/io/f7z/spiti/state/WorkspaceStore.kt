@@ -91,7 +91,6 @@ import uniffi.notes_peer.PeerPresence
 import uniffi.notes_peer.PeerRoster
 import uniffi.notes_peer.PeerSyncPhase
 import uniffi.notes_peer.PeerSyncSnapshot
-import uniffi.notes_peer.ResolvedWorkspaceLink
 import uniffi.notes_peer.WorkspaceException
 import uniffi.notes_peer.classifyAttachmentKind
 import uniffi.notes_peer.formatMarkdownDestination
@@ -799,7 +798,7 @@ class WorkspaceStore(
             launch {
                 coord.groupPresence.collect { entries ->
                     val mapped = entries.associate { entry ->
-                        val key = (WorkspacePath.normalize(entry.path) ?: entry.path).trim('/').lowercase(Locale.ROOT)
+                        val key = WorkspacePath.presenceKey(entry.path)
                         key to NotePresenceSummary(
                             activeCount = entry.active.size,
                             lastSeenMs = entry.lastSeenMs.toLong().takeIf { it > 0L },
@@ -1137,6 +1136,7 @@ class WorkspaceStore(
             unseenPaths = nextUnseen,
             roster = snapshotData.roster,
             groupPresenceByPath = _uiState.value.groupPresenceByPath,
+            pathMetadata = _uiState.value.pathMetadata,
         )
         val viewSummaries = withContext(Dispatchers.Default) {
             pinnedViews.map { ViewEvaluator.sidebarSummary(it, evalCtx) }
@@ -2803,9 +2803,6 @@ class WorkspaceStore(
 
     fun resolveEmbedAsset(rawTarget: String, fromSourcePath: String): String? =
         currentPathResolver().resolveEmbedAsset(rawTarget = rawTarget, fromStoragePath = fromSourcePath)
-
-    fun resolveWorkspaceLink(rawTarget: String, fromSourcePath: String): ResolvedWorkspaceLink? =
-        currentPathResolver().resolveWorkspaceLink(rawTarget = rawTarget, fromStoragePath = fromSourcePath)
 
     fun logicalPathForStorage(storagePath: String): String? =
         runCatching { currentPathResolver().logicalPathForStorage(storagePath) }.getOrNull()
