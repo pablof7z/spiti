@@ -387,7 +387,7 @@ class WorkspaceStore(
                     get() = when (val d = _uiState.value.destination) {
                         is WorkspaceDestination.PluginPath -> d.logicalPath
                         else -> d.activeNotePath?.let { storagePath ->
-                            runCatching { currentPathResolver().logicalPath(storagePath) }.getOrNull()
+                            runCatching { currentPathResolver().logicalPathForStorage(storagePath) }.getOrNull()
                         }
                     }
                 override val currentUserName: String
@@ -406,7 +406,7 @@ class WorkspaceStore(
                 override fun pathExists(logicalPath: String): Boolean {
                     val normalized = if (logicalPath.startsWith("/")) logicalPath else "/$logicalPath"
                     val resolvedStorage = runCatching {
-                        currentPathResolver().resolveLogicalPath(normalized)
+                        currentPathResolver().resolveLogicalNotePath(normalized)
                     }.getOrNull()
                     if (resolvedStorage != null && _uiState.value.notesMap.containsKey(resolvedStorage)) {
                         return true
@@ -419,7 +419,7 @@ class WorkspaceStore(
 
                 override fun noteProperties(logicalPath: String): Map<String, String> {
                     val storagePath = runCatching {
-                        currentPathResolver().resolveLogicalPath(logicalPath)
+                        currentPathResolver().resolveLogicalNotePath(logicalPath)
                     }.getOrNull() ?: return emptyMap()
                     return _uiState.value.index.entry(storagePath)?.frontmatterProperties.orEmpty()
                 }
@@ -436,7 +436,7 @@ class WorkspaceStore(
                             ?.trim()
                             ?.takeIf { it.isNotEmpty() }
                             ?: continue
-                        val lp = runCatching { resolver.logicalPath(entry.path) }.getOrNull() ?: continue
+                        val lp = runCatching { resolver.logicalPathForStorage(entry.path) }.getOrNull() ?: continue
                         results += lp to value
                     }
                     return results
@@ -476,7 +476,7 @@ class WorkspaceStore(
                     val resolver = currentPathResolver()
                     val byStorage = LinkedHashMap<String, List<PathMetadataField>>()
                     for ((lp, fields) in byLogicalPath) {
-                        val storagePath = runCatching { resolver.resolveLogicalPath(lp) }.getOrNull() ?: continue
+                        val storagePath = runCatching { resolver.resolveLogicalNotePath(lp) }.getOrNull() ?: continue
                         val mapped = fields.mapNotNull { field ->
                             val k = field.key.trim()
                             val v = field.value.trim()
@@ -485,6 +485,7 @@ class WorkspaceStore(
                                 key = k,
                                 label = field.label.ifBlank { k },
                                 value = PathMetadataValue.Text(v),
+                                isReadOnly = true,
                                 source = PathMetadataSource.Plugin(pluginId),
                             )
                         }
@@ -2176,7 +2177,7 @@ class WorkspaceStore(
         if (trimmed.isEmpty()) return
         val normalized = if (trimmed.startsWith("/")) trimmed else "/$trimmed"
         val resolvedStorage = runCatching {
-            currentPathResolver().resolveLogicalPath(normalized)
+            currentPathResolver().resolveLogicalNotePath(normalized)
         }.getOrNull()
         if (resolvedStorage != null && _uiState.value.notesMap.containsKey(resolvedStorage)) {
             openNote(resolvedStorage)
