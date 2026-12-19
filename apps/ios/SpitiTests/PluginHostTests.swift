@@ -905,13 +905,17 @@ final class PluginHostTests: XCTestCase {
 
         let localStore = SpitiLocalStore(defaults: defaults, secrets: InMemorySecretStorage())
         let ctx = RecordingContext(localStore: localStore)
-        let mosaico = MosaicoLocalSettingsStore(defaults: defaults)
+        let mosaico = MosaicoLocalSettingsStore()
         let tts29 = TTS29LocalSettingsStore(defaults: defaults)
 
         let hexKey = String(repeating: "a", count: 64)
         XCTAssertTrue(SpitiLocalStore.isValidNsec(hexKey))
         XCTAssertTrue(SpitiLocalStore.isValidNsec(""))
         XCTAssertFalse(SpitiLocalStore.isValidNsec("not-a-valid-key"))
+        XCTAssertTrue(SpitiLocalStore.isValidRelayURL("wss://nip29.f7z.io"))
+        XCTAssertTrue(SpitiLocalStore.isValidRelayURL("ws://localhost:7777"))
+        XCTAssertTrue(SpitiLocalStore.isValidRelayURL(""))
+        XCTAssertFalse(SpitiLocalStore.isValidRelayURL("https://example.com"))
 
         var notifications = 0
         let observer = NotificationCenter.default.addObserver(
@@ -923,28 +927,30 @@ final class PluginHostTests: XCTestCase {
         }
         defer { NotificationCenter.default.removeObserver(observer) }
 
+        localStore.set("wss://nip29.f7z.io", forKey: SpitiLocalStore.Keys.nostrRelay)
         try localStore.setSecret(hexKey, forKey: SpitiLocalStore.Keys.nostrNsec)
+        XCTAssertEqual(localStore.string(forKey: SpitiLocalStore.Keys.nostrRelay), "wss://nip29.f7z.io")
         XCTAssertEqual(localStore.secret(forKey: SpitiLocalStore.Keys.nostrNsec), hexKey)
         XCTAssertTrue(localStore.hasSecret(forKey: SpitiLocalStore.Keys.nostrNsec))
-        XCTAssertEqual(notifications, 1)
+        XCTAssertEqual(notifications, 2)
 
         try mosaico.syncToRust(context: ctx)
         try tts29.syncToRust(context: ctx)
+        XCTAssertTrue(ctx.localConfigByPlugin["mosaico"]?.contains("wss://nip29.f7z.io") == true)
         XCTAssertTrue(ctx.localConfigByPlugin["mosaico"]?.contains(hexKey) == true)
+        XCTAssertTrue(ctx.localConfigByPlugin["tts29"]?.contains("wss://nip29.f7z.io") == true)
         XCTAssertTrue(ctx.localConfigByPlugin["tts29"]?.contains(hexKey) == true)
 
+        localStore.set(nil, forKey: SpitiLocalStore.Keys.nostrRelay)
         try localStore.setSecret(nil, forKey: SpitiLocalStore.Keys.nostrNsec)
+        XCTAssertNil(localStore.string(forKey: SpitiLocalStore.Keys.nostrRelay))
         XCTAssertFalse(localStore.hasSecret(forKey: SpitiLocalStore.Keys.nostrNsec))
         try mosaico.syncToRust(context: ctx)
         try tts29.syncToRust(context: ctx)
+        XCTAssertFalse(ctx.localConfigByPlugin["mosaico"]?.contains("wss://nip29.f7z.io") == true)
         XCTAssertFalse(ctx.localConfigByPlugin["mosaico"]?.contains(hexKey) == true)
+        XCTAssertFalse(ctx.localConfigByPlugin["tts29"]?.contains("wss://nip29.f7z.io") == true)
         XCTAssertFalse(ctx.localConfigByPlugin["tts29"]?.contains(hexKey) == true)
-
-        // Plain K/V works independently of secrets.
-        localStore.set("wss://relay.example.com", forKey: "nostr.relay")
-        XCTAssertEqual(localStore.string(forKey: "nostr.relay"), "wss://relay.example.com")
-        localStore.set(nil, forKey: "nostr.relay")
-        XCTAssertNil(localStore.string(forKey: "nostr.relay"))
 
         // NostrSettingsView mounts as a native grouped Form.
         let (window, controller) = hostInWindow(NavigationStack { NostrSettingsView(localStore: localStore) })

@@ -29,6 +29,7 @@ private final class MockMosaicoHostContext: PluginHostContext {
     var dismissedSheetCount = 0
     var enabledPlugins: Set<String> = ["mosaico"]
     var localConfigByPlugin: [String: String] = [:]
+    var localStore: SpitiLocalStore = SpitiLocalStore(secrets: InMemorySecretStorage())
     var bindingsByPropertyKey: [String: [(logicalPath: String, value: String)]] = [:]
     var queryHandler: ((String, String, String) async throws -> Data)?
     var catalog = MosaicoCatalog(
@@ -391,8 +392,10 @@ final class MosaicoPluginTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let store = MosaicoLocalSettingsStore(defaults: defaults)
-        try store.saveRelayURL("wss://nip29.f7z.io", context: ctx)
+        ctx.localStore = SpitiLocalStore(defaults: defaults, secrets: InMemorySecretStorage())
+        ctx.localStore.set("wss://nip29.f7z.io", forKey: SpitiLocalStore.Keys.nostrRelay)
+        let store = MosaicoLocalSettingsStore()
+        try store.syncToRust(context: ctx)
         XCTAssertTrue(ctx.localConfigByPlugin["mosaico"]?.contains("wss://nip29.f7z.io") == true)
 
         let (window, controller) = hostInWindow(MosaicoSettingsView(context: ctx, settings: store))

@@ -898,6 +898,8 @@ struct AdvancedSettingsView: View {
 
 struct NostrSettingsView: View {
     @ObservedObject var localStore: SpitiLocalStore
+    @State private var savedRelay: String
+    @State private var relayDraft: String
     @State private var savedNsec: String
     @State private var nsecDraft: String
     @State private var errorMessage: String?
@@ -905,23 +907,39 @@ struct NostrSettingsView: View {
     @MainActor
     init(localStore: SpitiLocalStore) {
         self.localStore = localStore
-        let existing = localStore.secret(forKey: SpitiLocalStore.Keys.nostrNsec) ?? ""
-        _savedNsec = State(initialValue: existing)
-        _nsecDraft = State(initialValue: existing)
+        let existingRelay = localStore.string(forKey: SpitiLocalStore.Keys.nostrRelay) ?? ""
+        let existingNsec = localStore.secret(forKey: SpitiLocalStore.Keys.nostrNsec) ?? ""
+        _savedRelay = State(initialValue: existingRelay)
+        _relayDraft = State(initialValue: existingRelay)
+        _savedNsec = State(initialValue: existingNsec)
+        _nsecDraft = State(initialValue: existingNsec)
     }
 
-    private var trimmedDraft: String {
+    private var trimmedRelayDraft: String {
+        relayDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var trimmedNsecDraft: String {
         nsecDraft.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var hasUnsavedChanges: Bool {
-        trimmedDraft != savedNsec
+        trimmedRelayDraft != savedRelay || trimmedNsecDraft != savedNsec
     }
 
     var body: some View {
         Form {
             Section {
-                SecureField("nsec1… or 64-char hex", text: $nsecDraft)
+                TextField("Relay URL (wss://…)", text: $relayDraft)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .submitLabel(.done)
+                    .onSubmit(save)
+                    .onChange(of: relayDraft) { _, _ in errorMessage = nil }
+                    .accessibilityIdentifier("nostr-settings-relay-field")
+
+                SecureField("Signing Key (nsec1… or 64-char hex)", text: $nsecDraft)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.done)
@@ -935,9 +953,9 @@ struct NostrSettingsView: View {
                         .foregroundStyle(.red)
                 }
             } header: {
-                Text("Signing Key")
+                Text("Nostr")
             } footer: {
-                Text("Shared with Nostr plugins such as Mosaico and TTS29. Stored only in this device's Keychain.")
+                Text("Shared with Nostr plugins such as Mosaico and TTS29. Stored only on this device.")
             }
         }
         .formStyle(.grouped)
@@ -951,22 +969,33 @@ struct NostrSettingsView: View {
             }
         }
         .onAppear {
-            let current = localStore.secret(forKey: SpitiLocalStore.Keys.nostrNsec) ?? ""
-            savedNsec = current
-            nsecDraft = current
+            let currentRelay = localStore.string(forKey: SpitiLocalStore.Keys.nostrRelay) ?? ""
+            let currentNsec = localStore.secret(forKey: SpitiLocalStore.Keys.nostrNsec) ?? ""
+            savedRelay = currentRelay
+            relayDraft = currentRelay
+            savedNsec = currentNsec
+            nsecDraft = currentNsec
         }
     }
 
     private func save() {
-        let trimmed = trimmedDraft
-        guard SpitiLocalStore.isValidNsec(trimmed) else {
+        let trimmedRelay = trimmedRelayDraft
+        let trimmedNsec = trimmedNsecDraft
+        guard SpitiLocalStore.isValidRelayURL(trimmedRelay) else {
+            errorMessage = SpitiLocalStoreError.invalidRelayURL.errorDescription
+            return
+        }
+        guard SpitiLocalStore.isValidNsec(trimmedNsec) else {
             errorMessage = SpitiLocalStoreError.invalidNsec.errorDescription
             return
         }
         do {
-            try localStore.setSecret(trimmed.isEmpty ? nil : trimmed, forKey: SpitiLocalStore.Keys.nostrNsec)
-            savedNsec = trimmed
-            nsecDraft = trimmed
+            localStore.set(trimmedRelay.isEmpty ? nil : trimmedRelay, forKey: SpitiLocalStore.Keys.nostrRelay)
+            try localStore.setSecret(trimmedNsec.isEmpty ? nil : trimmedNsec, forKey: SpitiLocalStore.Keys.nostrNsec)
+            savedRelay = trimmedRelay
+            relayDraft = trimmedRelay
+            savedNsec = trimmedNsec
+            nsecDraft = trimmedNsec
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
