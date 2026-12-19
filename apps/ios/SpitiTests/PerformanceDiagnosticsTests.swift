@@ -280,6 +280,9 @@ final class PerformanceDiagnosticsTests: XCTestCase {
 
         watchdog.clearReports()
         XCTAssertTrue(watchdog.loadReports().isEmpty)
+        XCTAssertGreaterThan(watchdog.activeMonitoredSeconds, 0)
+
+        watchdog.clearHistory()
         XCTAssertEqual(watchdog.activeMonitoredSeconds, 0)
         XCTAssertEqual(
             defaults.double(forKey: MainThreadHitchWatchdog.monitoredSecondsDefaultsKey()),
@@ -349,6 +352,403 @@ final class PerformanceDiagnosticsTests: XCTestCase {
         XCTAssertEqual(summary.totalHitches, 2)
         XCTAssertEqual(summary.hitchTimeRatioMsPerSec ?? -1, 2.0, accuracy: 0.001)
         XCTAssertEqual(summary.healthBand, .good)
+    }
+
+    // MARK: - Accumulated History & Trends
+
+    func testHistoryAccumulatesAcrossClearReportsAndResetsOnClearHistory() throws {
+        let watchdog = MainThreadHitchWatchdog(
+            preferences: defaults,
+            thresholdMs: 60,
+            pollIntervalMs: 20,
+            cooldownSeconds: 1.0,
+            maxReports: 5,
+            reportsDirectoryProvider: { self.tempDir }
+        )
+        watchdog.setEnabled(true)
+        defer { watchdog.setEnabled(false) }
+
+        let warmup = expectation(description: "warmup")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+            warmup.fulfill()
+        }
+        wait(for: [warmup], timeout: 1.0)
+
+        Thread.sleep(forTimeInterval: 0.22)
+
+        let deadline = Date().addingTimeInterval(1.5)
+        var reports: [MainThreadHitchWatchdog.HitchReport] = []
+        while Date() < deadline {
+            reports = watchdog.loadReports()
+            if !reports.isEmpty { break }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        }
+
+        XCTAssertEqual(reports.count, 1)
+        watchdog.setEnabled(false)
+
+        let historyBeforeClear = watchdog.loadHistory()
+        XCTAssertEqual(historyBeforeClear.daily.count, 1)
+        XCTAssertEqual(historyBeforeClear.daily[0].hitchCount, 1)
+        XCTAssertGreaterThanOrEqual(historyBeforeClear.daily[0].totalHitchMs, 60)
+        XCTAssertGreaterThan(historyBeforeClear.daily[0].monitoredSeconds, 0)
+        XCTAssertEqual(historyBeforeClear.daily[0].histogramBins.reduce(0, +), 1)
+        XCTAssertEqual(historyBeforeClear.builds.count, 1)
+        XCTAssertEqual(historyBeforeClear.builds[0].hitchCount, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: watchdog.historyFileURL.path))
+        XCTAssertFalse(watchdog.reportFiles().contains(watchdog.historyFileURL))
+
+        // Clearing raw stack reports preserves accumulated trend history.
+        watchdog.clearReports()
+        XCTAssertTrue(watchdog.loadReports().isEmpty)
+        let historyAfterClearReports = watchdog.loadHistory()
+        XCTAssertEqual(historyAfterClearReports.daily.count, 1)
+        XCTAssertEqual(historyAfterClearReports.daily[0].hitchCount, 1)
+        XCTAssertEqual(historyAfterClearReports.builds.count, 1)
+        XCTAssertEqual(historyAfterClearReports.builds[0].hitchCount, 1)
+
+        // A fresh watchdog instance reads the persisted history from disk.
+        let reloadedWatchdog = MainThreadHitchWatchdog(
+            preferences: defaults,
+            reportsDirectoryProvider: { self.tempDir }
+        )
+        XCTAssertEqual(reloadedWatchdog.loadHistory().daily.first?.hitchCount, 1)
+        XCTAssertEqual(reloadedWatchdog.loadHistory().builds.first?.hitchCount, 1)
+
+        // Explicit clearHistory resets history and active monitored seconds.
+        watchdog.clearHistory()
+        XCTAssertEqual(watchdog.loadHistory(), .empty)
+        XCTAssertEqual(watchdog.activeMonitoredSeconds, 0)
+        XCTAssertEqual(
+            defaults.double(forKey: MainThreadHitchWatchdog.monitoredSecondsDefaultsKey()),
+            0
+        )
+        let afterResetWatchdog = MainThreadHitchWatchdog(
+            preferences: defaults,
+            reportsDirectoryProvider: { self.tempDir }
+        )
+        XCTAssertEqual(afterResetWatchdog.loadHistory(), .empty)
+    }
+
+    func testTrendDetectionIdentifiesImprovingSteadyAndRegressing() throws {
+        let refDate = try XCTUnwrap(PerformanceRollupBucket.date(fromDayKey: "2026-12-19"))
+
+        // Weighted 7-day baseline: (1200 + 800) ms / (120 + 80) s = 10.0 ms/s
+        let priorDays = [
+            PerformanceRollupBucket(
+                id: "2026-12-18",
+                label: "2026-12-18",
+                monitoredSeconds: 120,
+                hitchCount: 4,
+                totalHitchMs: 1200,
+                maxHitchMs: 400
+            ),
+            PerformanceRollupBucket(
+                id: "2026-12-17",
+                label: "2026-12-17",
+                monitoredSeconds: 80,
+                hitchCount: 2,
+                totalHitchMs: 800,
+                maxHitchMs: 450
+            ),
+            // Older than 7-day window; must be ignored in baseline
+            PerformanceRollupBucket(
+                id: "2026-12-01",
+                label: "2026-12-01",
+                monitoredSeconds: 100,
+                hitchCount: 50,
+                totalHitchMs: 50_000,
+                maxHitchMs: 2000
+            ),
+        ]
+
+        // Improving: 5.2 ms/s vs 10.0 ms/s (-48%)
+        let improvingHistory = PerformanceHistorySnapshot(
+            daily: [
+                PerformanceRollupBucket(
+                    id: "2026-12-19",
+                    label: "2026-12-19",
+                    monitoredSeconds: 100,
+                    hitchCount: 2,
+                    totalHitchMs: 520,
+                    maxHitchMs: 300
+                ),
+            ] + priorDays,
+            builds: []
+        )
+        let improvingSummary = PerformanceDiagnosticsAnalyzer.analyze(
+            reports: [],
+            activeMonitoredSeconds: 100,
+            history: improvingHistory,
+            referenceDate: refDate
+        )
+        XCTAssertEqual(improvingSummary.trend?.direction, .improving)
+        XCTAssertEqual(improvingSummary.trend?.percentDelta, -48)
+        XCTAssertEqual(improvingSummary.trend?.comparisonLabel, "vs 7-day avg")
+        XCTAssertEqual(improvingSummary.trend?.summaryText, "Improving · -48% vs 7-day avg")
+        XCTAssertEqual(improvingSummary.trend?.compactBadgeText, "↓ -48%")
+
+        // Regressing: 16.5 ms/s vs 10.0 ms/s (+65%)
+        let regressingHistory = PerformanceHistorySnapshot(
+            daily: [
+                PerformanceRollupBucket(
+                    id: "2026-12-19",
+                    label: "2026-12-19",
+                    monitoredSeconds: 100,
+                    hitchCount: 5,
+                    totalHitchMs: 1650,
+                    maxHitchMs: 500
+                ),
+            ] + priorDays,
+            builds: []
+        )
+        let regressingSummary = PerformanceDiagnosticsAnalyzer.analyze(
+            reports: [],
+            activeMonitoredSeconds: 100,
+            history: regressingHistory,
+            referenceDate: refDate
+        )
+        XCTAssertEqual(regressingSummary.trend?.direction, .regressing)
+        XCTAssertEqual(regressingSummary.trend?.percentDelta, 65)
+        XCTAssertEqual(regressingSummary.trend?.summaryText, "Regression · +65% vs 7-day avg")
+        XCTAssertEqual(regressingSummary.trend?.compactBadgeText, "↑ +65%")
+
+        // Steady: 11.0 ms/s vs 10.0 ms/s (+10%)
+        let steadyHistory = PerformanceHistorySnapshot(
+            daily: [
+                PerformanceRollupBucket(
+                    id: "2026-12-19",
+                    label: "2026-12-19",
+                    monitoredSeconds: 100,
+                    hitchCount: 3,
+                    totalHitchMs: 1100,
+                    maxHitchMs: 420
+                ),
+            ] + priorDays,
+            builds: []
+        )
+        let steadySummary = PerformanceDiagnosticsAnalyzer.analyze(
+            reports: [],
+            activeMonitoredSeconds: 100,
+            history: steadyHistory,
+            referenceDate: refDate
+        )
+        XCTAssertEqual(steadySummary.trend?.direction, .steady)
+        XCTAssertEqual(steadySummary.trend?.summaryText, "Steady · vs 7-day avg")
+        XCTAssertNil(steadySummary.trend?.compactBadgeText)
+
+        // Zero-baseline edge cases: > 5.0 ms/s -> regressing; <= 5.0 ms/s -> steady
+        let zeroBaselinePrior = [
+            PerformanceRollupBucket(
+                id: "2026-12-18",
+                label: "2026-12-18",
+                monitoredSeconds: 120,
+                hitchCount: 0,
+                totalHitchMs: 0,
+                maxHitchMs: 0
+            ),
+        ]
+        let zeroRegressing = PerformanceDiagnosticsAnalyzer.analyze(
+            reports: [],
+            activeMonitoredSeconds: 100,
+            history: PerformanceHistorySnapshot(
+                daily: [
+                    PerformanceRollupBucket(
+                        id: "2026-12-19",
+                        label: "2026-12-19",
+                        monitoredSeconds: 100,
+                        hitchCount: 2,
+                        totalHitchMs: 600,
+                        maxHitchMs: 350
+                    ),
+                ] + zeroBaselinePrior,
+                builds: []
+            ),
+            referenceDate: refDate
+        )
+        XCTAssertEqual(zeroRegressing.trend?.direction, .regressing)
+
+        let zeroSteady = PerformanceDiagnosticsAnalyzer.analyze(
+            reports: [],
+            activeMonitoredSeconds: 100,
+            history: PerformanceHistorySnapshot(
+                daily: [
+                    PerformanceRollupBucket(
+                        id: "2026-12-19",
+                        label: "2026-12-19",
+                        monitoredSeconds: 100,
+                        hitchCount: 1,
+                        totalHitchMs: 400,
+                        maxHitchMs: 400
+                    ),
+                ] + zeroBaselinePrior,
+                builds: []
+            ),
+            referenceDate: refDate
+        )
+        XCTAssertEqual(zeroSteady.trend?.direction, .steady)
+
+        // Fallback to build-over-build comparison when no daily baseline exists
+        let buildFallbackHistory = PerformanceHistorySnapshot(
+            daily: [
+                PerformanceRollupBucket(
+                    id: "2026-12-19",
+                    label: "2026-12-19",
+                    monitoredSeconds: 60,
+                    hitchCount: 1,
+                    totalHitchMs: 300,
+                    maxHitchMs: 300
+                ),
+            ],
+            builds: [
+                PerformanceRollupBucket(
+                    id: "1.0 (26)",
+                    label: "v1.0 (26)",
+                    monitoredSeconds: 100,
+                    hitchCount: 1,
+                    totalHitchMs: 400,
+                    maxHitchMs: 400
+                ),
+                PerformanceRollupBucket(
+                    id: "1.0 (25)",
+                    label: "v1.0 (25)",
+                    monitoredSeconds: 100,
+                    hitchCount: 4,
+                    totalHitchMs: 1000,
+                    maxHitchMs: 350
+                ),
+            ]
+        )
+        let fallbackSummary = PerformanceDiagnosticsAnalyzer.analyze(
+            reports: [],
+            activeMonitoredSeconds: 100,
+            history: buildFallbackHistory,
+            referenceDate: refDate
+        )
+        XCTAssertEqual(fallbackSummary.trend?.direction, .improving)
+        XCTAssertEqual(fallbackSummary.trend?.percentDelta, -60)
+        XCTAssertEqual(fallbackSummary.trend?.comparisonLabel, "vs previous build")
+        XCTAssertEqual(fallbackSummary.trend?.summaryText, "Improving · -60% vs previous build")
+
+        // Markdown summary surfaces trend and daily history
+        let md = PerformanceDiagnosticsAnalyzer.markdownSummary(
+            for: fallbackSummary,
+            vitals: ProcessVitals(memoryFootprintBytes: 64 * 1024 * 1024, processUptimeSeconds: 120)
+        )
+        XCTAssertTrue(md.contains("Improving · -60% vs previous build"))
+        XCTAssertTrue(md.contains("## Daily History"))
+        XCTAssertTrue(md.contains("v1.0 (26)"))
+        XCTAssertTrue(md.contains("v1.0 (25)"))
+    }
+
+    func testSeedHistoryFromLegacyReportsDoesNotDoubleCount() throws {
+        let reportA = """
+        {
+          "appVersion": "1.0",
+          "buildNumber": "25",
+          "durationMs": 240,
+          "frames": [" 0 Spiti 0x000104a1b2c0 work + 12"],
+          "platform": "macCatalyst",
+          "thresholdMs": 150,
+          "timestamp": "2026-12-18T15:00:00.000Z"
+        }
+        """
+        let reportB = """
+        {
+          "appVersion": "1.0",
+          "buildNumber": "26",
+          "durationMs": 420,
+          "frames": [" 0 Spiti 0x000104a1b2c0 work + 16"],
+          "platform": "macCatalyst",
+          "thresholdMs": 150,
+          "timestamp": "2026-12-19T15:00:00.000Z"
+        }
+        """
+        try reportA.write(
+            to: tempDir.appendingPathComponent("hitch-20261218-150000-000-240ms.json"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try reportB.write(
+            to: tempDir.appendingPathComponent("hitch-20261219-150000-000-420ms.json"),
+            atomically: true,
+            encoding: .utf8
+        )
+        defaults.set(200.0, forKey: MainThreadHitchWatchdog.monitoredSecondsDefaultsKey(buildNumber: "26"))
+
+        let watchdog = MainThreadHitchWatchdog(
+            preferences: defaults,
+            reportsDirectoryProvider: { self.tempDir }
+        )
+
+        let first = watchdog.loadHistory()
+        let second = watchdog.loadHistory()
+        XCTAssertEqual(first, second)
+
+        // Fresh instance against the same directory also reads performance-history.json without re-seeding
+        let secondInstance = MainThreadHitchWatchdog(
+            preferences: defaults,
+            reportsDirectoryProvider: { self.tempDir }
+        )
+        let third = secondInstance.loadHistory()
+        XCTAssertEqual(first, third)
+
+        XCTAssertEqual(first.builds.count, 2)
+        XCTAssertEqual(first.builds[0].id, "1.0 (26)")
+        XCTAssertEqual(first.builds[0].hitchCount, 1)
+        XCTAssertEqual(first.builds[0].totalHitchMs, 420)
+        XCTAssertEqual(first.builds[0].monitoredSeconds, 200.0, accuracy: 0.001)
+        XCTAssertEqual(first.builds[1].id, "1.0 (25)")
+        XCTAssertEqual(first.builds[1].hitchCount, 1)
+        XCTAssertEqual(first.builds[1].totalHitchMs, 240)
+
+        // performance-history.json exists and is never returned by reportFiles()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: watchdog.historyFileURL.path))
+        let reportURLs = watchdog.reportFiles()
+        XCTAssertEqual(reportURLs.count, 2)
+        XCTAssertFalse(reportURLs.contains { $0.lastPathComponent == MainThreadHitchWatchdog.historyFileName })
+    }
+
+    func testRollupBucketEstimatedP95AndHistogramBins() {
+        var bucket = PerformanceRollupBucket(id: "2026-12-19", label: "2026-12-19")
+        XCTAssertNil(bucket.estimatedP95DurationMs)
+        XCTAssertNil(bucket.hitchTimeRatioMsPerSec)
+        XCTAssertNil(bucket.healthBand)
+
+        // Place one sample in each of the 6 bins: [150..<200, 200..<300, 300..<500, 500..<1000, 1000..<2000, 2000+]
+        let samples = [160, 250, 420, 750, 1500, 2400]
+        for ms in samples {
+            bucket.recordHitch(durationMs: ms)
+        }
+        XCTAssertEqual(bucket.hitchCount, 6)
+        XCTAssertEqual(bucket.totalHitchMs, samples.reduce(0, +))
+        XCTAssertEqual(bucket.maxHitchMs, 2400)
+        XCTAssertEqual(bucket.histogramBins, [1, 1, 1, 1, 1, 1])
+        // 6 samples -> p95 rank = ceil(5.7) = 6 -> bin 5 -> maxHitchMs (2400)
+        XCTAssertEqual(bucket.estimatedP95DurationMs, 2400)
+
+        // Heavy low-latency bucket: 19 hitches in [150..<200) and 1 in [300..<500)
+        var fastBucket = PerformanceRollupBucket(
+            id: "1.0 (26)",
+            label: "v1.0 (26)",
+            monitoredSeconds: 500
+        )
+        for _ in 0..<19 {
+            fastBucket.recordHitch(durationMs: 175)
+        }
+        fastBucket.recordHitch(durationMs: 420)
+        XCTAssertEqual(fastBucket.histogramBins, [19, 0, 1, 0, 0, 0])
+        // 20 samples -> p95 rank = 19 -> bin 0 upper bound (200 ms)
+        XCTAssertEqual(fastBucket.estimatedP95DurationMs, 200)
+        // (19*175 + 420) / 500 = 3745 / 500 = 7.49 ms/s -> .good
+        XCTAssertEqual(fastBucket.hitchTimeRatioMsPerSec ?? -1, 7.49, accuracy: 0.001)
+        XCTAssertEqual(fastBucket.healthBand, .good)
+
+        // Single 165 ms sample clamps bin 0 upper bound to maxHitchMs (165 ms)
+        var singleBucket = PerformanceRollupBucket(id: "2026-12-18", label: "2026-12-18")
+        singleBucket.recordHitch(durationMs: 165)
+        XCTAssertEqual(singleBucket.histogramBins, [1, 0, 0, 0, 0, 0])
+        XCTAssertEqual(singleBucket.estimatedP95DurationMs, 165)
     }
 
     // MARK: - Helpers

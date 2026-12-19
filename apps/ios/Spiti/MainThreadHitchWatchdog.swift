@@ -18,6 +18,8 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
 
     static let enabledDefaultsKey = "spiti.diagnostics.hitchWatchdogEnabled"
     static let monitoredSecondsKeyPrefix = "spiti.diagnostics.monitoredSeconds."
+    static let historyFileName = "performance-history.json"
+    static let historyPersistThrottleNs: UInt64 = 30_000_000_000
     static let defaultThresholdMs: Int = 150
     static let defaultPollIntervalMs: Int = 75
     static let defaultCooldownSeconds: TimeInterval = 5.0
@@ -79,9 +81,14 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
         var breadcrumbs: [HitchBreadcrumb] = []
         var activeMonitoredSeconds: TimeInterval = 0
         var lastPersistedMonitoredSeconds: TimeInterval = 0
+        var lastHistoryFlushedMonitoredSeconds: TimeInterval = 0
     }
 
     private let lock = OSAllocatedUnfairLock(initialState: State())
+    private let historyLock = NSLock()
+    private var cachedHistory: PerformanceHistorySnapshot?
+    private var lastHistoryDiskWriteUptimeNs: UInt64 = 0
+    private var historyDirty: Bool = false
     private let queue = DispatchQueue(label: "app.pfer.spiti.hitch-watchdog", qos: .utility)
     private let thresholdMs: Int
     private let pollIntervalMs: Int
@@ -114,6 +121,10 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
         stopInternal()
     }
 
+    static var currentAppVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+    }
+
     static var currentBuildNumber: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
     }
@@ -132,6 +143,10 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
 
     var reportsDirectoryURL: URL {
         reportsDirectoryProvider()
+    }
+
+    var historyFileURL: URL {
+        reportsDirectoryProvider().appendingPathComponent(Self.historyFileName)
     }
 
     var isEnabled: Bool {
@@ -166,6 +181,11 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
     /// only if the user explicitly opted in.
     func configure(preferences: UserDefaults) {
         self.preferences = preferences
+        historyLock.lock()
+        cachedHistory = nil
+        historyDirty = false
+        lastHistoryDiskWriteUptimeNs = 0
+        historyLock.unlock()
         loadPersistedMonitoredSeconds(from: preferences)
         let optedIn = preferences.bool(forKey: Self.enabledDefaultsKey)
         setEnabled(optedIn, persist: false)
@@ -175,10 +195,11 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
         if persist {
             preferences.set(enabled, forKey: Self.enabledDefaultsKey)
         }
-        let (changed, secondsToPersist): (Bool, TimeInterval?) = lock.withLock { state in
-            if state.isEnabled == enabled { return (false, nil) }
+        let (changed, secondsToPersist, historyDelta): (Bool, TimeInterval?, TimeInterval) = lock.withLock { state in
+            if state.isEnabled == enabled { return (false, nil, 0) }
             state.isEnabled = enabled
             var toPersist: TimeInterval?
+            var delta: TimeInterval = 0
             if !enabled {
                 state.pendingPingSentNs = nil
                 state.capturedForCurrentPing = false
@@ -186,10 +207,17 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
                     state.lastPersistedMonitoredSeconds = state.activeMonitoredSeconds
                     toPersist = state.activeMonitoredSeconds
                 }
+                if state.activeMonitoredSeconds > state.lastHistoryFlushedMonitoredSeconds {
+                    delta = state.activeMonitoredSeconds - state.lastHistoryFlushedMonitoredSeconds
+                    state.lastHistoryFlushedMonitoredSeconds = state.activeMonitoredSeconds
+                }
             }
-            return (true, toPersist)
+            return (true, toPersist, delta)
         }
         persistMonitoredSecondsIfNeeded(secondsToPersist)
+        if !enabled {
+            recordHistoryMonitoredSeconds(historyDelta, forcePersist: true)
+        }
         guard changed else { return }
         if enabled {
             startInternal()
@@ -208,7 +236,7 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
             return []
         }
         return urls
-            .filter { $0.pathExtension == "json" }
+            .filter { $0.pathExtension == "json" && $0.lastPathComponent.hasPrefix("hitch-") }
             .sorted { $0.lastPathComponent > $1.lastPathComponent }
     }
 
@@ -222,23 +250,59 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
             .sorted { $0.timestamp > $1.timestamp }
     }
 
-    func clearReports() {
-        let dir = reportsDirectoryProvider()
-        if let urls = try? FileManager.default.contentsOfDirectory(
-            at: dir,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) {
-            for url in urls {
-                try? FileManager.default.removeItem(at: url)
+    func loadHistory() -> PerformanceHistorySnapshot {
+        let pendingDelta: TimeInterval = lock.withLock { state in
+            let delta = state.activeMonitoredSeconds - state.lastHistoryFlushedMonitoredSeconds
+            if delta > 0 {
+                state.lastHistoryFlushedMonitoredSeconds = state.activeMonitoredSeconds
+                return delta
             }
+            return 0
         }
+
+        historyLock.lock()
+        defer { historyLock.unlock() }
+
+        var snapshot = ensureHistoryLoadedLocked()
+        if pendingDelta > 0 {
+            applyMonitoredDelta(pendingDelta, date: Date(), to: &snapshot)
+            cachedHistory = snapshot
+            historyDirty = true
+            persistHistoryIfNeededLocked(snapshot, force: false)
+        }
+        return snapshot
+    }
+
+    /// Removes only raw `hitch-*.json` stack files and breadcrumbs while preserving
+    /// accumulated daily and build trend history.
+    func clearReports() {
+        for url in reportFiles() {
+            try? FileManager.default.removeItem(at: url)
+        }
+        lock.withLock { state in
+            state.breadcrumbs.removeAll(keepingCapacity: false)
+        }
+    }
+
+    /// Resets accumulated trend history (`performance-history.json`) and active monitored seconds.
+    func clearHistory() {
         lock.withLock { state in
             state.activeMonitoredSeconds = 0
             state.lastPersistedMonitoredSeconds = 0
-            state.breadcrumbs.removeAll(keepingCapacity: false)
+            state.lastHistoryFlushedMonitoredSeconds = 0
+        }
+        for key in preferences.dictionaryRepresentation().keys
+            where key.hasPrefix(Self.monitoredSecondsKeyPrefix) {
+            preferences.removeObject(forKey: key)
         }
         preferences.removeObject(forKey: Self.monitoredSecondsDefaultsKey())
+
+        historyLock.lock()
+        cachedHistory = .empty
+        historyDirty = false
+        lastHistoryDiskWriteUptimeNs = DispatchTime.now().uptimeNanoseconds
+        writeHistoryLocked(.empty)
+        historyLock.unlock()
     }
 
     private func loadPersistedMonitoredSeconds(from defaults: UserDefaults) {
@@ -246,6 +310,7 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
         lock.withLock { state in
             state.activeMonitoredSeconds = persisted
             state.lastPersistedMonitoredSeconds = persisted
+            state.lastHistoryFlushedMonitoredSeconds = persisted
         }
     }
 
@@ -332,17 +397,24 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
             queue: nil
         ) { [weak self] _ in
             guard let self else { return }
-            let secondsToPersist: TimeInterval? = self.lock.withLock { state in
+            let (secondsToPersist, historyDelta): (TimeInterval?, TimeInterval) = self.lock.withLock { state in
                 state.isSuspendedForBackground = true
                 state.pendingPingSentNs = nil
                 state.capturedForCurrentPing = false
+                var toPersist: TimeInterval?
+                var delta: TimeInterval = 0
                 if state.activeMonitoredSeconds > state.lastPersistedMonitoredSeconds {
                     state.lastPersistedMonitoredSeconds = state.activeMonitoredSeconds
-                    return state.activeMonitoredSeconds
+                    toPersist = state.activeMonitoredSeconds
                 }
-                return nil
+                if state.activeMonitoredSeconds > state.lastHistoryFlushedMonitoredSeconds {
+                    delta = state.activeMonitoredSeconds - state.lastHistoryFlushedMonitoredSeconds
+                    state.lastHistoryFlushedMonitoredSeconds = state.activeMonitoredSeconds
+                }
+                return (toPersist, delta)
             }
             self.persistMonitoredSecondsIfNeeded(secondsToPersist)
+            self.recordHistoryMonitoredSeconds(historyDelta, forcePersist: true)
         }
         let fg = center.addObserver(
             forName: UIApplication.willEnterForegroundNotification,
@@ -386,11 +458,12 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
             )
         }
 
-        let (action, secondsToPersist): (TickAction, TimeInterval?) = lock.withLock { state in
+        let (action, secondsToPersist, historyDelta): (TickAction, TimeInterval?, TimeInterval) = lock.withLock { state in
             guard state.isEnabled, !state.isSuspendedForBackground else {
-                return (.ignore, nil)
+                return (.ignore, nil, 0)
             }
             var toPersist: TimeInterval?
+            var deltaToHistory: TimeInterval = 0
             if state.lastTickUptimeNs > 0, now > state.lastTickUptimeNs {
                 let deltaNs = now - state.lastTickUptimeNs
                 if deltaNs > maxGapForSleepNs {
@@ -398,18 +471,22 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
                     state.lastTickUptimeNs = now
                     state.pendingPingSentNs = nil
                     state.capturedForCurrentPing = false
-                    return (.ignore, nil)
+                    return (.ignore, nil, 0)
                 }
                 state.activeMonitoredSeconds += Double(deltaNs) / 1_000_000_000.0
                 if state.activeMonitoredSeconds - state.lastPersistedMonitoredSeconds >= 5.0 {
                     state.lastPersistedMonitoredSeconds = state.activeMonitoredSeconds
                     toPersist = state.activeMonitoredSeconds
+                    if state.activeMonitoredSeconds > state.lastHistoryFlushedMonitoredSeconds {
+                        deltaToHistory = state.activeMonitoredSeconds - state.lastHistoryFlushedMonitoredSeconds
+                        state.lastHistoryFlushedMonitoredSeconds = state.activeMonitoredSeconds
+                    }
                 }
             }
             state.lastTickUptimeNs = now
 
             if let sentNs = state.pendingPingSentNs {
-                guard now >= sentNs else { return (.ignore, toPersist) }
+                guard now >= sentNs else { return (.ignore, toPersist, deltaToHistory) }
                 let elapsedNs = now - sentNs
                 if elapsedNs >= thresholdNs,
                    !state.capturedForCurrentPing,
@@ -421,6 +498,10 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
                         state.lastPersistedMonitoredSeconds = state.activeMonitoredSeconds
                         toPersist = state.activeMonitoredSeconds
                     }
+                    if state.activeMonitoredSeconds > state.lastHistoryFlushedMonitoredSeconds {
+                        deltaToHistory += state.activeMonitoredSeconds - state.lastHistoryFlushedMonitoredSeconds
+                        state.lastHistoryFlushedMonitoredSeconds = state.activeMonitoredSeconds
+                    }
                     return (
                         .captureHitch(
                             durationMs: Int(elapsedNs / 1_000_000),
@@ -429,15 +510,16 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
                             stackTop: state.mainStackTop,
                             breadcrumbs: state.breadcrumbs
                         ),
-                        toPersist
+                        toPersist,
+                        deltaToHistory
                     )
                 }
-                return (.ignore, toPersist)
+                return (.ignore, toPersist, deltaToHistory)
             } else {
                 state.pendingPingID &+= 1
                 state.pendingPingSentNs = now
                 state.capturedForCurrentPing = false
-                return (.sendPing(state.pendingPingID), toPersist)
+                return (.sendPing(state.pendingPingID), toPersist, deltaToHistory)
             }
         }
 
@@ -445,8 +527,13 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
 
         switch action {
         case .ignore:
-            break
+            if historyDelta > 0 {
+                recordHistoryMonitoredSeconds(historyDelta, forcePersist: false)
+            }
         case .sendPing(let pingID):
+            if historyDelta > 0 {
+                recordHistoryMonitoredSeconds(historyDelta, forcePersist: false)
+            }
             DispatchQueue.main.async { [weak self] in
                 self?.lock.withLock { state in
                     if state.pendingPingID == pingID {
@@ -462,7 +549,12 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
                 stackTop: stackTop
             )
             let frames = Self.symbolicate(addresses: pcs)
-            writeReport(durationMs: durationMs, frames: frames, breadcrumbs: breadcrumbs)
+            writeReport(
+                durationMs: durationMs,
+                frames: frames,
+                breadcrumbs: breadcrumbs,
+                monitoredDelta: historyDelta
+            )
         }
     }
 
@@ -556,7 +648,12 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
 
     // MARK: - Persistence
 
-    private func writeReport(durationMs: Int, frames: [String], breadcrumbs: [HitchBreadcrumb]) {
+    private func writeReport(
+        durationMs: Int,
+        frames: [String],
+        breadcrumbs: [HitchBreadcrumb],
+        monitoredDelta: TimeInterval
+    ) {
         let dir = reportsDirectoryProvider()
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -567,13 +664,23 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
         let now = Date()
         let timestamp = Self.isoTimestamp(now)
 
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        let version = Self.currentAppVersion
         let build = Self.currentBuildNumber
         #if targetEnvironment(macCatalyst)
         let platform = "macCatalyst"
         #else
         let platform = "iOS"
         #endif
+
+        // Update and persist compact rollups before writing the raw hitch file so
+        // first-run seeding cannot double-count this report and readers see fresh history.
+        recordHistoryHitch(
+            appVersion: version,
+            buildNumber: build,
+            durationMs: durationMs,
+            monitoredDelta: monitoredDelta,
+            date: now
+        )
 
         let report = HitchReport(
             timestamp: timestamp,
@@ -600,6 +707,191 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
         }
 
         pruneOldReports(in: dir)
+    }
+
+    private func recordHistoryMonitoredSeconds(
+        _ delta: TimeInterval,
+        forcePersist: Bool,
+        date: Date = Date()
+    ) {
+        guard delta > 0 || forcePersist else { return }
+        historyLock.lock()
+        defer { historyLock.unlock() }
+
+        guard delta > 0 || historyDirty else { return }
+        var snapshot = ensureHistoryLoadedLocked()
+        if delta > 0 {
+            applyMonitoredDelta(delta, date: date, to: &snapshot)
+            cachedHistory = snapshot
+            historyDirty = true
+        }
+        persistHistoryIfNeededLocked(snapshot, force: forcePersist)
+    }
+
+    private func recordHistoryHitch(
+        appVersion: String,
+        buildNumber: String,
+        durationMs: Int,
+        monitoredDelta: TimeInterval,
+        date: Date
+    ) {
+        historyLock.lock()
+        defer { historyLock.unlock() }
+
+        var snapshot = ensureHistoryLoadedLocked()
+        let dayKey = PerformanceRollupBucket.dayKey(for: date)
+        let buildID = PerformanceRollupBucket.buildID(appVersion: appVersion, buildNumber: buildNumber)
+        let buildLabel = PerformanceRollupBucket.buildLabel(appVersion: appVersion, buildNumber: buildNumber)
+
+        upsertBucket(in: &snapshot.daily, id: dayKey, label: dayKey) { bucket in
+            if monitoredDelta > 0 {
+                bucket.monitoredSeconds += monitoredDelta
+            }
+            bucket.recordHitch(durationMs: durationMs)
+        }
+        upsertBucket(in: &snapshot.builds, id: buildID, label: buildLabel) { bucket in
+            if monitoredDelta > 0 {
+                bucket.monitoredSeconds += monitoredDelta
+            }
+            bucket.recordHitch(durationMs: durationMs)
+        }
+        snapshot.normalize()
+        cachedHistory = snapshot
+        historyDirty = true
+        persistHistoryIfNeededLocked(snapshot, force: true)
+    }
+
+    private func applyMonitoredDelta(
+        _ delta: TimeInterval,
+        date: Date,
+        to snapshot: inout PerformanceHistorySnapshot
+    ) {
+        let dayKey = PerformanceRollupBucket.dayKey(for: date)
+        let appVersion = Self.currentAppVersion
+        let buildNumber = Self.currentBuildNumber
+        let buildID = PerformanceRollupBucket.buildID(appVersion: appVersion, buildNumber: buildNumber)
+        let buildLabel = PerformanceRollupBucket.buildLabel(appVersion: appVersion, buildNumber: buildNumber)
+
+        upsertBucket(in: &snapshot.daily, id: dayKey, label: dayKey) { bucket in
+            bucket.monitoredSeconds += delta
+        }
+        upsertBucket(in: &snapshot.builds, id: buildID, label: buildLabel) { bucket in
+            bucket.monitoredSeconds += delta
+        }
+        snapshot.normalize()
+    }
+
+    private func upsertBucket(
+        in buckets: inout [PerformanceRollupBucket],
+        id: String,
+        label: String,
+        update: (inout PerformanceRollupBucket) -> Void
+    ) {
+        if let idx = buckets.firstIndex(where: { $0.id == id }) {
+            update(&buckets[idx])
+        } else {
+            var created = PerformanceRollupBucket(id: id, label: label)
+            update(&created)
+            buckets.append(created)
+        }
+    }
+
+    private func ensureHistoryLoadedLocked() -> PerformanceHistorySnapshot {
+        if let cached = cachedHistory {
+            return cached
+        }
+        let url = historyFileURL
+        if FileManager.default.fileExists(atPath: url.path) {
+            if let data = try? Data(contentsOf: url),
+               var decoded = try? JSONDecoder().decode(PerformanceHistorySnapshot.self, from: data) {
+                decoded.normalize()
+                cachedHistory = decoded
+                return decoded
+            }
+            cachedHistory = .empty
+            return .empty
+        }
+
+        // One-time seed from existing hitch reports and persisted monitored-seconds counters.
+        var seeded = PerformanceHistorySnapshot.empty
+        let existingReports = loadReports()
+        for report in existingReports {
+            let reportDate = PerformanceDiagnosticsAnalyzer.parseISODate(report.timestamp) ?? Date()
+            let dayKey = PerformanceRollupBucket.dayKey(for: reportDate)
+            let buildID = PerformanceRollupBucket.buildID(
+                appVersion: report.appVersion,
+                buildNumber: report.buildNumber
+            )
+            let buildLabel = PerformanceRollupBucket.buildLabel(
+                appVersion: report.appVersion,
+                buildNumber: report.buildNumber
+            )
+            upsertBucket(in: &seeded.daily, id: dayKey, label: dayKey) { bucket in
+                bucket.recordHitch(durationMs: report.durationMs)
+            }
+            upsertBucket(in: &seeded.builds, id: buildID, label: buildLabel) { bucket in
+                bucket.recordHitch(durationMs: report.durationMs)
+            }
+        }
+
+        let currentBuild = Self.currentBuildNumber
+        let currentVersion = Self.currentAppVersion
+        for (key, value) in preferences.dictionaryRepresentation()
+            where key.hasPrefix(Self.monitoredSecondsKeyPrefix) {
+            let seconds: TimeInterval
+            if let d = value as? Double {
+                seconds = d
+            } else if let n = value as? NSNumber {
+                seconds = n.doubleValue
+            } else {
+                continue
+            }
+            guard seconds > 0 else { continue }
+            let buildNumber = String(key.dropFirst(Self.monitoredSecondsKeyPrefix.count))
+            guard !buildNumber.isEmpty else { continue }
+            if let idx = seeded.builds.firstIndex(where: { $0.parsedBuildComponents?.buildNumber == buildNumber }) {
+                seeded.builds[idx].monitoredSeconds = max(seeded.builds[idx].monitoredSeconds, seconds)
+            } else if buildNumber == currentBuild {
+                let id = PerformanceRollupBucket.buildID(appVersion: currentVersion, buildNumber: buildNumber)
+                let label = PerformanceRollupBucket.buildLabel(appVersion: currentVersion, buildNumber: buildNumber)
+                seeded.builds.append(
+                    PerformanceRollupBucket(id: id, label: label, monitoredSeconds: seconds)
+                )
+            }
+        }
+
+        seeded.normalize()
+        cachedHistory = seeded
+        if !seeded.daily.isEmpty || !seeded.builds.isEmpty {
+            writeHistoryLocked(seeded)
+            lastHistoryDiskWriteUptimeNs = DispatchTime.now().uptimeNanoseconds
+        }
+        return seeded
+    }
+
+    private func persistHistoryIfNeededLocked(_ snapshot: PerformanceHistorySnapshot, force: Bool) {
+        guard historyDirty else { return }
+        let now = DispatchTime.now().uptimeNanoseconds
+        let throttleElapsed = lastHistoryDiskWriteUptimeNs == 0
+            || now &- lastHistoryDiskWriteUptimeNs >= Self.historyPersistThrottleNs
+        guard force || throttleElapsed else { return }
+        writeHistoryLocked(snapshot)
+        lastHistoryDiskWriteUptimeNs = now
+        historyDirty = false
+    }
+
+    private func writeHistoryLocked(_ snapshot: PerformanceHistorySnapshot) {
+        let dir = reportsDirectoryProvider()
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        } catch {
+            return
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        if let data = try? encoder.encode(snapshot) {
+            try? data.write(to: historyFileURL, options: [.atomic])
+        }
     }
 
     private func pruneOldReports(in dir: URL) {

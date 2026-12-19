@@ -771,6 +771,7 @@ struct AdvancedSettingsView: View {
     @State private var hitchWatchdogEnabled: Bool = MainThreadHitchWatchdog.shared.isEnabled
     @State private var reportCount: Int = MainThreadHitchWatchdog.shared.reportFiles().count
     @State private var diagnosticsBadge: String = ""
+    @State private var diagnosticsTrend: PerformanceTrend?
     @State private var copiedLogsPath = false
 
     private var logsPath: String {
@@ -791,8 +792,15 @@ struct AdvancedSettingsView: View {
                     PerformanceDiagnosticsView()
                 } label: {
                     LabeledContent("Performance Diagnostics") {
-                        Text(diagnosticsBadge)
-                            .foregroundStyle(HighContrastTint.secondaryText)
+                        HStack(spacing: 6) {
+                            Text(diagnosticsBadge)
+                                .foregroundStyle(HighContrastTint.secondaryText)
+                            if let trend = diagnosticsTrend, let trendBadge = trend.compactBadgeText {
+                                Text(trendBadge)
+                                    .font(.subheadline.weight(.medium).monospacedDigit())
+                                    .foregroundStyle(trend.direction == .regressing ? Color.red : Color.green)
+                            }
+                        }
                     }
                 }
                 .accessibilityIdentifier("advanced-performance-diagnostics-row")
@@ -839,12 +847,15 @@ struct AdvancedSettingsView: View {
     private func refreshDiagnosticsState() {
         let watchdog = MainThreadHitchWatchdog.shared
         let reports = watchdog.loadReports()
+        let history = watchdog.loadHistory()
         reportCount = reports.count
         let summary = PerformanceDiagnosticsAnalyzer.analyze(
             reports: reports,
             activeMonitoredSeconds: watchdog.activeMonitoredSeconds,
-            currentBuildNumber: MainThreadHitchWatchdog.currentBuildNumber
+            currentBuildNumber: MainThreadHitchWatchdog.currentBuildNumber,
+            history: history
         )
+        diagnosticsTrend = summary.trend
         let countLabel = reportCount == 1 ? "1 hitch" : "\(reportCount) hitches"
         if let ratio = summary.hitchTimeRatioMsPerSec, reportCount > 0 {
             diagnosticsBadge = "\(countLabel) · \(PerformanceDiagnosticsAnalyzer.formattedHitchRatio(ratio))"

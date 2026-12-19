@@ -1,3 +1,4 @@
+import Charts
 import SwiftUI
 import UIKit
 
@@ -10,31 +11,63 @@ struct PerformanceDiagnosticsView: View {
     init() {
         let watchdog = MainThreadHitchWatchdog.shared
         let reports = watchdog.loadReports()
+        let history = watchdog.loadHistory()
         _summary = State(initialValue: PerformanceDiagnosticsAnalyzer.analyze(
             reports: reports,
             activeMonitoredSeconds: watchdog.activeMonitoredSeconds,
-            currentBuildNumber: MainThreadHitchWatchdog.currentBuildNumber
+            currentBuildNumber: MainThreadHitchWatchdog.currentBuildNumber,
+            history: history
         ))
         _vitals = State(initialValue: ProcessVitals.captureCurrent())
         _watchdogEnabled = State(initialValue: watchdog.isEnabled)
+    }
+
+    private var monitoredDailyPoints: [(bucket: PerformanceRollupBucket, date: Date, ratio: Double)] {
+        summary.dailyHistory.compactMap { bucket in
+            guard let ratio = bucket.hitchTimeRatioMsPerSec,
+                  let date = PerformanceRollupBucket.date(fromDayKey: bucket.id) else {
+                return nil
+            }
+            return (bucket: bucket, date: date, ratio: ratio)
+        }
+    }
+
+    private var showTrendSection: Bool {
+        summary.trend != nil || summary.dailyHistory.count >= 2
+    }
+
+    private var hasAccumulatedHistory: Bool {
+        !summary.dailyHistory.isEmpty
+            || !summary.buildHistory.isEmpty
+            || summary.activeMonitoredSeconds > 0
     }
 
     var body: some View {
         Form {
             overviewSection
 
+            if showTrendSection {
+                trendSection
+            }
+
             if summary.totalHitches == 0 {
                 emptyStateSection
-            } else {
-                if !summary.buildSummaries.isEmpty {
-                    byBuildSection
-                }
-                if !summary.signatureGroups.isEmpty {
-                    topCulpritsSection
-                }
-                if !summary.recentReports.isEmpty {
-                    recentHitchesSection
-                }
+            }
+
+            if !summary.buildHistory.isEmpty {
+                byBuildSection
+            }
+
+            if !summary.signatureGroups.isEmpty {
+                topCulpritsSection
+            }
+
+            if !summary.recentReports.isEmpty {
+                recentHitchesSection
+            }
+
+            if hasAccumulatedHistory {
+                resetHistorySection
             }
         }
         .formStyle(.grouped)
@@ -106,6 +139,54 @@ struct PerformanceDiagnosticsView: View {
         }
     }
 
+    private var trendSection: some View {
+        Section("Trend") {
+            if let trend = summary.trend {
+                HStack(alignment: .center, spacing: 10) {
+                    Image(systemName: trendSymbol(for: trend.direction))
+                        .font(.title3)
+                        .foregroundStyle(trendColor(for: trend.direction))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(trend.summaryText)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text(
+                            "Now \(PerformanceDiagnosticsAnalyzer.formattedHitchRatio(trend.currentRatioMsPerSec)) vs \(PerformanceDiagnosticsAnalyzer.formattedHitchRatio(trend.baselineRatioMsPerSec))"
+                        )
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(HighContrastTint.secondaryText)
+                    }
+                }
+                .padding(.vertical, 2)
+                .accessibilityIdentifier("perf-diagnostics-trend")
+            }
+
+            if monitoredDailyPoints.count >= 2 {
+                Chart {
+                    ForEach(monitoredDailyPoints, id: \.bucket.id) { point in
+                        BarMark(
+                            x: .value("Day", point.date, unit: .day),
+                            y: .value("ms/s", point.ratio)
+                        )
+                        .foregroundStyle(healthColor(for: point.bucket.healthBand ?? .good))
+                        .cornerRadius(3)
+                    }
+                    RuleMark(y: .value("Good", 10.0))
+                        .foregroundStyle(HighContrastTint.secondaryText.opacity(0.6))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                }
+                .chartYAxisLabel("ms/s")
+                .frame(height: 130)
+                .padding(.vertical, 4)
+                .accessibilityIdentifier("perf-diagnostics-daily-chart")
+            } else if summary.trend == nil {
+                Text("Collect 10s+ of monitoring across 2 days to chart daily Hitch Time Ratio.")
+                    .font(.footnote)
+                    .foregroundStyle(HighContrastTint.secondaryText)
+            }
+        }
+    }
+
     private var emptyStateSection: some View {
         Section {
             VStack(alignment: .leading, spacing: 4) {
@@ -127,23 +208,41 @@ struct PerformanceDiagnosticsView: View {
 
     private var byBuildSection: some View {
         Section("By Build") {
-            ForEach(summary.buildSummaries) { build in
+            ForEach(summary.buildHistory) { build in
                 VStack(alignment: .leading, spacing: 2) {
                     HStack {
-                        Text("v\(build.appVersion) (\(build.buildNumber))")
+                        Text(build.label)
                             .font(.body.weight(.medium))
                             .foregroundStyle(.primary)
                         Spacer(minLength: 8)
-                        Text(hitchCountLabel(build.count))
-                            .font(.subheadline)
-                            .foregroundStyle(HighContrastTint.secondaryText)
+                        if let ratio = build.hitchTimeRatioMsPerSec {
+                            Text(PerformanceDiagnosticsAnalyzer.formattedHitchRatio(ratio))
+                                .font(.subheadline.monospacedDigit())
+                                .foregroundStyle(HighContrastTint.secondaryText)
+                        } else {
+                            Text(hitchCountLabel(build.hitchCount))
+                                .font(.subheadline)
+                                .foregroundStyle(HighContrastTint.secondaryText)
+                        }
                     }
-                    Text("p95 \(build.p95DurationMs) ms · max \(build.maxDurationMs) ms")
+                    Text(buildSubtitle(for: build))
                         .font(.caption)
                         .foregroundStyle(HighContrastTint.secondaryText)
                 }
                 .padding(.vertical, 2)
             }
+        }
+    }
+
+    private var resetHistorySection: some View {
+        Section {
+            Button("Reset Trend History", role: .destructive) {
+                MainThreadHitchWatchdog.shared.clearHistory()
+                reload()
+            }
+            .accessibilityIdentifier("perf-diagnostics-reset-history")
+        } footer: {
+            Text("Resets accumulated daily and per-build trend history. Clearing raw hitch logs keeps trend history intact.")
         }
     }
 
@@ -221,6 +320,39 @@ struct PerformanceDiagnosticsView: View {
         }
     }
 
+    private func trendSymbol(for direction: PerformanceTrendDirection) -> String {
+        switch direction {
+        case .improving: "arrow.down.right.circle.fill"
+        case .steady: "equal.circle.fill"
+        case .regressing: "arrow.up.right.circle.fill"
+        }
+    }
+
+    private func trendColor(for direction: PerformanceTrendDirection) -> Color {
+        switch direction {
+        case .improving: .green
+        case .steady: HighContrastTint.secondaryText
+        case .regressing: .red
+        }
+    }
+
+    private func buildSubtitle(for build: PerformanceRollupBucket) -> String {
+        var parts: [String] = []
+        if build.hitchTimeRatioMsPerSec != nil {
+            parts.append(hitchCountLabel(build.hitchCount))
+        }
+        if let p95 = build.estimatedP95DurationMs {
+            parts.append("p95 \(p95) ms")
+        }
+        if build.maxHitchMs > 0 {
+            parts.append("max \(build.maxHitchMs) ms")
+        }
+        if build.hitchCount == 0, build.monitoredSeconds > 0 {
+            parts.append("\(PerformanceDiagnosticsAnalyzer.formattedDuration(build.monitoredSeconds)) monitored")
+        }
+        return parts.joined(separator: " · ")
+    }
+
     private func hitchCountLabel(_ count: Int) -> String {
         count == 1 ? "1 hitch" : "\(count) hitches"
     }
@@ -230,7 +362,8 @@ struct PerformanceDiagnosticsView: View {
         summary = PerformanceDiagnosticsAnalyzer.analyze(
             reports: watchdog.loadReports(),
             activeMonitoredSeconds: watchdog.activeMonitoredSeconds,
-            currentBuildNumber: MainThreadHitchWatchdog.currentBuildNumber
+            currentBuildNumber: MainThreadHitchWatchdog.currentBuildNumber,
+            history: watchdog.loadHistory()
         )
         vitals = ProcessVitals.captureCurrent()
         watchdogEnabled = watchdog.isEnabled
