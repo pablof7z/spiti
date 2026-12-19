@@ -303,7 +303,7 @@ final class PluginHostTests: XCTestCase {
         XCTAssertFalse(store.pluginHost.pathExists("/projects/spiti/brand-new-mount"))
     }
 
-    func testPadPluginCreatesResolvesDecoratesAndFocusesAnchoredCard() async throws {
+    func testPadPluginCreatesDecoratesAndFocusesAnchoredCard() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("spiti-pad-plugin-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -423,6 +423,41 @@ final class PluginHostTests: XCTestCase {
             )
         )
         XCTAssertTrue(caretActions.contains { $0.title == "Comment Here" })
+        XCTAssertFalse(caretActions.contains { $0.title == "Highlight" })
+
+        let highlightAction = try XCTUnwrap(rangeActions.first { $0.title == "Highlight" })
+        highlightAction.perform()
+        var highlight: PluginEditorDecoration?
+        for _ in 0..<100 {
+            highlight = store.pluginHost.editorDecorations(for: logicalPath)
+                .first(where: { $0.accessibilityLabel == "Pad highlight" })
+            if highlight != nil { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let mark = try XCTUnwrap(highlight)
+        XCTAssertFalse(mark.showsPreview, "A mark alone stays out of the margin rail")
+        XCTAssertEqual(mark.utf16SourceRange, targetRange.location..<NSMaxRange(targetRange))
+
+        let agentReply = try await store.pluginHost.noteData.invokeNoteAction(
+            for: logicalPath,
+            pluginID: "pad",
+            actionID: "reply",
+            payloadJSON: """
+            {"thread_id":"\(mark.id)","body":"Try a small cohort first."}
+            """,
+            author: "Review agent",
+            role: "agent"
+        )
+        XCTAssertTrue(agentReply.ok)
+        var discussion: PluginEditorDecoration?
+        for _ in 0..<100 {
+            discussion = store.pluginHost.editorDecorations(for: logicalPath)
+                .first(where: { $0.id == mark.id && $0.showsPreview })
+            if discussion != nil { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(try XCTUnwrap(discussion).utf16SourceRange, mark.utf16SourceRange)
+
 
         // Pad no longer registers an Inspector tab; comments are surfaced via anchored cards and note overflow menu
         let tabs = store.pluginHost.inspectorTabs(for: logicalPath)
@@ -432,10 +467,10 @@ final class PluginHostTests: XCTestCase {
             for: PluginResourceKind.note,
             logicalPath: logicalPath
         )
-        let commentsAction = try XCTUnwrap(overflowActions.first { $0.id == "pad.comments" && $0.title == "Comments…" })
+        let commentsAction = try XCTUnwrap(overflowActions.first { $0.id == "pad.comments" && $0.title == "Annotations…" })
         XCTAssertNil(store.pluginHost.presentedSheet)
         commentsAction.perform()
-        XCTAssertNotNil(store.pluginHost.presentedSheet, "Comments… overflow action must present the Pad comments sheet")
+        XCTAssertNotNil(store.pluginHost.presentedSheet, "Annotations… must present the Pad sheet")
         store.pluginHost.dismissSheet()
 
         // Anchored card and overlay composer views resolve cleanly
@@ -459,11 +494,11 @@ final class PluginHostTests: XCTestCase {
             )
         )
 
-        // Launcher commands expose both Comment Here and All Comments
+        // Launcher commands expose Comment Here and Annotations
         store.pluginHost.selectedLogicalPathProvider = { logicalPath }
         let commands = store.pluginHost.launcherCommands()
         XCTAssertTrue(commands.contains { $0.pluginID == "pad" && $0.command.title == "Pad: Comment Here" })
-        XCTAssertTrue(commands.contains { $0.pluginID == "pad" && $0.command.title == "Pad: All Comments" })
+        XCTAssertTrue(commands.contains { $0.pluginID == "pad" && $0.command.title == "Pad: Annotations" })
 
         let padSettings = try XCTUnwrap(
             store.pluginHost.appSettingsEntries().first(where: { $0.id == "pad" && $0.title == "Pad" }),
@@ -1160,7 +1195,7 @@ final class PluginHostTests: XCTestCase {
             pluginID: "pad",
             actionID: "create",
             payloadJSON: """
-            {"body":"Verify compact iPhone adapts cleanly to a sheet.","utf16_start":\(range3.location),"utf16_end":\(NSMaxRange(range3))}
+            {"metadata":{"source":"pilot"},"utf16_start":\(range3.location),"utf16_end":\(NSMaxRange(range3))}
             """,
             author: "Pablo",
             role: "human"
@@ -1234,10 +1269,12 @@ final class PluginHostTests: XCTestCase {
 
         let decorations = store.pluginHost.editorDecorations(for: logicalPath)
         XCTAssertEqual(decorations.count, 3)
+        let first = try XCTUnwrap(decorations.first(where: { $0.showsPreview }))
+        let highlight = try XCTUnwrap(decorations.first(where: { !$0.showsPreview }))
 
         // Focus first thread so it expands its reply composer and pins to its anchor Y
         store.pluginHost.editor.focusEditorDecoration(
-            PluginScopedID(pluginID: "pad", id: decorations[0].id),
+            PluginScopedID(pluginID: "pad", id: first.id),
             logicalPath: logicalPath
         )
         for _ in 0..<15 {
@@ -1250,29 +1287,23 @@ final class PluginHostTests: XCTestCase {
         let hasReplyTextField = wideViews.contains { $0 is UITextView || $0 is UITextField }
         XCTAssertTrue(hasReplyTextField, "Wide editor must mount prose and focused Pad reply input")
 
-        if let outDir = ProcessInfo.processInfo.environment["SPITI_CAPTURE_PAD_SCREENSHOTS"], !outDir.isEmpty {
-            let outURL = URL(fileURLWithPath: outDir, isDirectory: true)
-            try? FileManager.default.createDirectory(at: outURL, withIntermediateDirectories: true)
-
-            let render: (UIWindow, String) -> Void = { win, filename in
-                win.layoutIfNeeded()
-                let renderer = UIGraphicsImageRenderer(bounds: win.bounds)
-                let image = renderer.image { _ in
-                    win.drawHierarchy(in: win.bounds, afterScreenUpdates: true)
-                }
-                if let png = image.pngData() {
-                    try? png.write(to: outURL.appendingPathComponent(filename))
-                }
+        func capture(_ window: UIWindow, named name: String) {
+            window.layoutIfNeeded()
+            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
             }
-
-            wideWindow.overrideUserInterfaceStyle = .light
-            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-            render(wideWindow, "pad-margin-rail-light.png")
-
-            wideWindow.overrideUserInterfaceStyle = .dark
-            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-            render(wideWindow, "pad-margin-rail-dark.png")
+            let attachment = XCTAttachment(image: image)
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
         }
+
+        wideWindow.overrideUserInterfaceStyle = .light
+        try await Task.sleep(for: .milliseconds(100))
+        capture(wideWindow, named: "Pad margin light")
+        wideWindow.overrideUserInterfaceStyle = .dark
+        try await Task.sleep(for: .milliseconds(100))
+        capture(wideWindow, named: "Pad margin dark")
 
         // 2. Narrow viewport (700x800 on iPad) -> anchored popover
         wideWindow.rootViewController = nil
@@ -1291,7 +1322,7 @@ final class PluginHostTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(20))
         }
         store.pluginHost.editor.focusEditorDecoration(
-            PluginScopedID(pluginID: "pad", id: decorations[0].id),
+            PluginScopedID(pluginID: "pad", id: highlight.id),
             logicalPath: logicalPath
         )
         for _ in 0..<20 {
@@ -1304,15 +1335,6 @@ final class PluginHostTests: XCTestCase {
             "Narrow editor must present an anchored popover when focusing a decoration"
         )
 
-        if let outDir = ProcessInfo.processInfo.environment["SPITI_CAPTURE_PAD_SCREENSHOTS"], !outDir.isEmpty {
-            let outURL = URL(fileURLWithPath: outDir, isDirectory: true)
-            let renderer = UIGraphicsImageRenderer(bounds: narrowWindow.bounds)
-            let image = renderer.image { _ in
-                narrowWindow.drawHierarchy(in: narrowWindow.bounds, afterScreenUpdates: true)
-            }
-            if let png = image.pngData() {
-                try? png.write(to: outURL.appendingPathComponent("pad-narrow-popover-light.png"))
-            }
-        }
+        capture(narrowWindow, named: "Pad highlight and properties")
     }
 }

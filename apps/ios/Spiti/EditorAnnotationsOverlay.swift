@@ -98,6 +98,7 @@ struct EditorMarginRailView: View {
 
         for deco in decorations {
             let key = EditorAnchorKey.decoration(PluginScopedID(pluginID: deco.pluginID, id: deco.id))
+            guard deco.showsPreview || annotationFocus.anchorKey == key else { continue }
             guard seen.insert(key).inserted else { continue }
             guard let measured = anchorRects[key] else { continue }
             let height = cardHeights[key] ?? Self.estimatedCardHeight

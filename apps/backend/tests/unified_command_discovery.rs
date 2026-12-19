@@ -7,7 +7,7 @@ use std::{
     },
 };
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -292,49 +292,54 @@ async fn unified_list_json_complete_and_dispatch_across_both_sockets() {
         .collect();
     assert_eq!(comp_ids, json_ids);
 
-    // 3. Execute Rust plugin command via unified `spiti run` with `--path` and `--payload`.
-    let pad_create = run_spiti(
-        &daemon_sock,
-        &app_sock,
-        &[
-            "run",
-            "plugin.pad.create",
-            "--path",
-            "/inbox/review",
-            "--payload",
-            r#"{"body":"Unified run works","utf16_start":0,"utf16_end":8}"#,
-            "-g",
-            "testgroup",
-        ],
+    // 3. Add a highlight and a reply through the same CLI used by agents.
+    let pad = |action: &str, payload: &str| {
+        let output = run_spiti(
+            &daemon_sock,
+            &app_sock,
+            &[
+                "run",
+                action,
+                "--path",
+                "/inbox/review",
+                "--payload",
+                payload,
+                "-g",
+                "testgroup",
+            ],
+        );
+        assert!(
+            output.status.success(),
+            "{action} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let created = pad("plugin.pad.create", r#"{"utf16_start":0,"utf16_end":8}"#);
+    let mark = &created["result"]["thread"];
+    let id = mark["id"].as_str().unwrap();
+    assert_eq!(mark["messages"], json!([]));
+    let replied = pad(
+        "plugin.pad.reply",
+        &json!({"thread_id": id, "body": "Unified run works"}).to_string(),
     );
-    assert!(
-        pad_create.status.success(),
-        "plugin.pad.create failed: {}",
-        String::from_utf8_lossy(&pad_create.stderr)
+    assert_eq!(replied["result"]["thread"]["id"], id);
+    assert_eq!(replied["result"]["thread"]["anchor"], mark["anchor"]);
+    assert_eq!(
+        replied["result"]["thread"]["messages"][0]["body"],
+        "Unified run works"
     );
+    pad(
+        "plugin.pad.metadata",
+        &json!({"thread_id": id, "metadata": {"source": "pilot"}}).to_string(),
+    );
+    let listed = pad("plugin.pad.list", r#"{"metadata":{"source":"pilot"}}"#);
+    assert_eq!(listed["result"]["threads"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["result"]["threads"][0]["id"], id);
     assert_eq!(
         run_hits.load(Ordering::SeqCst),
         0,
-        "daemon plugin command must not hit Mac app"
-    );
-
-    let pad_list_run = run_spiti(
-        &daemon_sock,
-        &app_sock,
-        &[
-            "run",
-            "plugin.pad.list",
-            "--path",
-            "/inbox/review",
-            "-g",
-            "testgroup",
-        ],
-    );
-    assert!(pad_list_run.status.success());
-    let pad_list_val: Value = serde_json::from_slice(&pad_list_run.stdout).unwrap();
-    assert_eq!(
-        pad_list_val["result"]["threads"].as_array().unwrap().len(),
-        1
+        "daemon plugin commands must not hit Mac app"
     );
 
     // 4. Bad input: missing `--path` for path-scoped plugin command fails cleanly.
