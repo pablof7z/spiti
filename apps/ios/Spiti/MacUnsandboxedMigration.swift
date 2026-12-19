@@ -216,17 +216,46 @@ enum MacUnsandboxedMigration {
 
         let sourceStore = GroupRegistryStore(storageDirectory: sourceRoot)
         let sourceRegistry = (try? sourceStore.load()) ?? GroupRegistry()
+        var supersededAnyStaleDestination = false
 
         for entry in sourceRegistry.groups {
-            if destRegistry.entry(forGroupID: entry.groupID) != nil {
-                if !report.migratedContainerGroups.contains(entry.groupID) &&
-                   !report.destinationConflicts.contains(entry.groupID) {
-                    report.destinationConflicts.append(entry.groupID)
+            let srcDir = entry.location.directory(in: sourceRoot)
+            if let existing = destRegistry.entry(forGroupID: entry.groupID) {
+                let existingDir = existing.location.directory(in: destRoot)
+                let srcFreshness = workspaceFreshnessDate(
+                    directory: srcDir,
+                    fallback: entry.lastActiveAt,
+                    fileManager: fileManager
+                )
+                let dstFreshness = workspaceFreshnessDate(
+                    directory: existingDir,
+                    fallback: existing.lastActiveAt,
+                    fileManager: fileManager
+                )
+                // If the destination already holds an equal-or-newer copy of this group,
+                // keep the destination and record the conflict.
+                if dstFreshness >= srcFreshness {
+                    if !report.migratedContainerGroups.contains(entry.groupID) &&
+                       !report.destinationConflicts.contains(entry.groupID) {
+                        report.destinationConflicts.append(entry.groupID)
+                    }
+                    continue
                 }
-                continue
+                // Otherwise the sandboxed container holds a strictly newer workspace (e.g.
+                // destination had a stale pre-sandbox dev copy): back up the stale destination
+                // directory before promoting the live container copy.
+                if existingDir.standardizedFileURL != destRoot.standardizedFileURL,
+                   fileManager.fileExists(atPath: existingDir.path) {
+                    let backupRoot = destRoot.appendingPathComponent("pre-migration-backup/workspaces", isDirectory: true)
+                    let backupDir = backupRoot.appendingPathComponent(existingDir.lastPathComponent, isDirectory: true)
+                    if !fileManager.fileExists(atPath: backupDir.path) {
+                        try? fileManager.createDirectory(at: backupRoot, withIntermediateDirectories: true)
+                        try? fileManager.moveItem(at: existingDir, to: backupDir)
+                    }
+                }
+                supersededAnyStaleDestination = true
             }
 
-            let srcDir = entry.location.directory(in: sourceRoot)
             let dstDir = entry.location.directory(in: destRoot)
             if srcDir.standardizedFileURL != sourceRoot.standardizedFileURL,
                fileManager.fileExists(atPath: srcDir.path) {
@@ -250,6 +279,33 @@ enum MacUnsandboxedMigration {
                 report.migratedContainerGroups.append(entry.groupID)
             }
         }
+
+        // If the live container superseded a stale pre-sandbox destination, also promote
+        // the container's `active-workspace` pointer so launch opens the live workspace.
+        if supersededAnyStaleDestination {
+            let srcActive = sourceRoot.appendingPathComponent("active-workspace")
+            let dstActive = destRoot.appendingPathComponent("active-workspace")
+            if let data = try? Data(contentsOf: srcActive) {
+                try? data.write(to: dstActive, options: .atomic)
+            }
+        }
+    }
+
+    private static func workspaceFreshnessDate(
+        directory: URL,
+        fallback: Date,
+        fileManager: FileManager
+    ) -> Date {
+        var latest = fallback
+        for name in ["workspace.sqlite", "workspace.sqlite-wal", "workspace.sqlite-shm"] {
+            let fileURL = directory.appendingPathComponent(name)
+            if let attrs = try? fileManager.attributesOfItem(atPath: fileURL.path),
+               let mtime = attrs[.modificationDate] as? Date,
+               mtime > latest {
+                latest = mtime
+            }
+        }
+        return latest
     }
 
     private static func migrateDaemonGroups(

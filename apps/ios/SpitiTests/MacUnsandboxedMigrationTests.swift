@@ -158,27 +158,96 @@ final class MacUnsandboxedMigrationTests: XCTestCase {
         let sharedGroupID = UUID()
         let loc = WorkspaceLocation.workspace(sharedGroupID)
 
-        // Existing destination group.
+        // Existing destination group (newer).
+        let newerDate = Date(timeIntervalSince1970: 1_800_000_000)
+        let olderDate = Date(timeIntervalSince1970: 1_700_000_000)
         let dstDir = loc.directory(in: paths.destinationAppSupport)
         try fm.createDirectory(at: dstDir, withIntermediateDirectories: true)
-        try "dest-newer".write(to: dstDir.appendingPathComponent("workspace.sqlite"), atomically: true, encoding: .utf8)
+        let dstSQLite = dstDir.appendingPathComponent("workspace.sqlite")
+        try "dest-newer".write(to: dstSQLite, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.modificationDate: newerDate], ofItemAtPath: dstSQLite.path)
         var dstReg = GroupRegistry()
-        dstReg.upsert(location: loc, groupID: sharedGroupID, name: "Destination Name", memberCount: 2, activatedAt: Date())
+        dstReg.upsert(location: loc, groupID: sharedGroupID, name: "Destination Name", memberCount: 2, activatedAt: newerDate)
         try GroupRegistryStore(storageDirectory: paths.destinationAppSupport).save(dstReg)
 
         // Older container copy of the same group ID.
         let srcDir = loc.directory(in: paths.containerAppSupport)
         try fm.createDirectory(at: srcDir, withIntermediateDirectories: true)
-        try "src-older".write(to: srcDir.appendingPathComponent("workspace.sqlite"), atomically: true, encoding: .utf8)
+        let srcSQLite = srcDir.appendingPathComponent("workspace.sqlite")
+        try "src-older".write(to: srcSQLite, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.modificationDate: olderDate], ofItemAtPath: srcSQLite.path)
         var srcReg = GroupRegistry()
-        srcReg.upsert(location: loc, groupID: sharedGroupID, name: "Container Name", memberCount: 1, activatedAt: Date())
+        srcReg.upsert(location: loc, groupID: sharedGroupID, name: "Container Name", memberCount: 1, activatedAt: olderDate)
         try GroupRegistryStore(storageDirectory: paths.containerAppSupport).save(srcReg)
 
         let report = MacUnsandboxedMigration.migrateIfNeeded(paths: paths, preferences: defaults)
         XCTAssertEqual(report.phase, .completed)
         XCTAssertEqual(report.destinationConflicts, [sharedGroupID])
-        XCTAssertEqual(try String(contentsOf: dstDir.appendingPathComponent("workspace.sqlite"), encoding: .utf8), "dest-newer")
-        XCTAssertEqual(try String(contentsOf: srcDir.appendingPathComponent("workspace.sqlite"), encoding: .utf8), "src-older")
+        XCTAssertEqual(try String(contentsOf: dstSQLite, encoding: .utf8), "dest-newer")
+        XCTAssertEqual(try String(contentsOf: srcSQLite, encoding: .utf8), "src-older")
+    }
+
+    func testNewerContainerWorkspaceSupersedesStalePreSandboxDestinationWithBackup() throws {
+        let paths = makePaths()
+        let fm = FileManager.default
+
+        let sharedGroupID = UUID()
+        let staleLoc = WorkspaceLocation.workspace(UUID())
+        let liveLoc = WorkspaceLocation.workspace(UUID())
+        let staleDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let liveDate = Date(timeIntervalSince1970: 1_800_000_000)
+
+        // Stale pre-sandbox destination workspace.
+        let staleDir = staleLoc.directory(in: paths.destinationAppSupport)
+        try fm.createDirectory(at: staleDir, withIntermediateDirectories: true)
+        let staleSQLite = staleDir.appendingPathComponent("workspace.sqlite")
+        try "stale-dec16".write(to: staleSQLite, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.modificationDate: staleDate], ofItemAtPath: staleSQLite.path)
+        try staleLoc.storageIdentifier.write(
+            to: paths.destinationAppSupport.appendingPathComponent("active-workspace"),
+            atomically: true,
+            encoding: .utf8
+        )
+        var dstReg = GroupRegistry()
+        dstReg.upsert(location: staleLoc, groupID: sharedGroupID, name: "Personal", memberCount: 3, activatedAt: staleDate)
+        try GroupRegistryStore(storageDirectory: paths.destinationAppSupport).save(dstReg)
+
+        // Newer live sandboxed container workspace for the same group ID.
+        let liveSrcDir = liveLoc.directory(in: paths.containerAppSupport)
+        try fm.createDirectory(at: liveSrcDir, withIntermediateDirectories: true)
+        let liveSQLite = liveSrcDir.appendingPathComponent("workspace.sqlite")
+        try "live-dec19".write(to: liveSQLite, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.modificationDate: liveDate], ofItemAtPath: liveSQLite.path)
+        try liveLoc.storageIdentifier.write(
+            to: paths.containerAppSupport.appendingPathComponent("active-workspace"),
+            atomically: true,
+            encoding: .utf8
+        )
+        var srcReg = GroupRegistry()
+        srcReg.upsert(location: liveLoc, groupID: sharedGroupID, name: "Personal", memberCount: 4, activatedAt: liveDate)
+        try GroupRegistryStore(storageDirectory: paths.containerAppSupport).save(srcReg)
+
+        let report = MacUnsandboxedMigration.migrateIfNeeded(paths: paths, preferences: defaults)
+        XCTAssertEqual(report.phase, .completed)
+        XCTAssertEqual(report.migratedContainerGroups, [sharedGroupID])
+        XCTAssertTrue(report.destinationConflicts.isEmpty)
+
+        // Destination registry and active-workspace now point to the live container workspace.
+        let migratedReg = try GroupRegistryStore(storageDirectory: paths.destinationAppSupport).load()
+        XCTAssertEqual(migratedReg.entry(forGroupID: sharedGroupID)?.location, liveLoc)
+        XCTAssertEqual(migratedReg.entry(forGroupID: sharedGroupID)?.memberCount, 4)
+        let migratedSQLite = liveLoc.directory(in: paths.destinationAppSupport).appendingPathComponent("workspace.sqlite")
+        XCTAssertEqual(try String(contentsOf: migratedSQLite, encoding: .utf8), "live-dec19")
+        let activeWorkspace = try String(
+            contentsOf: paths.destinationAppSupport.appendingPathComponent("active-workspace"),
+            encoding: .utf8
+        )
+        XCTAssertEqual(activeWorkspace, liveLoc.storageIdentifier)
+
+        // Stale destination workspace was preserved in pre-migration-backup/.
+        let backupSQLite = paths.destinationAppSupport
+            .appendingPathComponent("pre-migration-backup/workspaces/\(staleLoc.storageIdentifier)/workspace.sqlite")
+        XCTAssertEqual(try String(contentsOf: backupSQLite, encoding: .utf8), "stale-dec16")
     }
 }
 #endif
