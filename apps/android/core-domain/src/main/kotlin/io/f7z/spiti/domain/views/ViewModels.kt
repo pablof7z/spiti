@@ -81,45 +81,6 @@ enum class CalendarViewLayout(val rawValue: String, val label: String) {
 }
 
 @Serializable
-enum class ViewSortField(val rawValue: String, val label: String) {
-    @SerialName("updatedAt")
-    UPDATED_AT("updatedAt", "Updated Date"),
-
-    @SerialName("createdAt")
-    CREATED_AT("createdAt", "Created Date"),
-
-    @SerialName("due")
-    DUE("due", "Due Date"),
-
-    @SerialName("title")
-    TITLE("title", "Name"),
-
-    @SerialName("matchingCount")
-    MATCHING_COUNT("matchingCount", "Item Count")
-}
-
-@Serializable
-enum class ViewSortDirection(val rawValue: String, val label: String) {
-    @SerialName("ascending")
-    ASCENDING("ascending", "Ascending"),
-
-    @SerialName("descending")
-    DESCENDING("descending", "Descending")
-}
-
-@Serializable
-data class ViewSort(
-    val field: ViewSortField,
-    val direction: ViewSortDirection
-) {
-    companion object {
-        val DEFAULT_RECENT = ViewSort(ViewSortField.UPDATED_AT, ViewSortDirection.DESCENDING)
-        val DEFAULT_DUE_ASCENDING = ViewSort(ViewSortField.DUE, ViewSortDirection.ASCENDING)
-        val DEFAULT_TITLE = ViewSort(ViewSortField.TITLE, ViewSortDirection.ASCENDING)
-    }
-}
-
-@Serializable
 enum class FilterMatchMode(val rawValue: String, val label: String) {
     @SerialName("all")
     ALL("all", "All"),
@@ -511,7 +472,7 @@ data class WorkspaceView(
     val icon: String? = null,
     val isPinned: Boolean = true,
     val filter: FilterGroup = FilterGroup(),
-    val sort: ViewSort = ViewSort.DEFAULT_RECENT,
+    val sort: SortSpec = SortSpec.DEFAULT_RECENT,
     val viewAs: ViewPresentation = ViewPresentation.NOTES,
     val notesLayout: NotesViewLayout = NotesViewLayout.LIST,
     val todoLayout: TodoViewLayout = TodoViewLayout.NESTED,

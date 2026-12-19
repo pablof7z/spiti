@@ -103,49 +103,6 @@ sealed class HeadingFontSetting {
     }
 }
 
-enum class FolderSortField(val rawValue: String, val displayName: String, val shortName: String) {
-    ALPHABETICAL("alphabetical", "Alphabetical", "Name"),
-    CREATED_AT("created_at", "Creation Time", "Created"),
-    UPDATED_AT("updated_at", "Last Changed", "Changed");
-
-    val defaultDirection: FolderSortDirection
-        get() = when (this) {
-            ALPHABETICAL -> FolderSortDirection.ASCENDING
-            CREATED_AT, UPDATED_AT -> FolderSortDirection.DESCENDING
-        }
-}
-
-enum class FolderSortDirection(val rawValue: String) {
-    ASCENDING("asc"),
-    DESCENDING("desc")
-}
-
-data class FolderSortSetting(
-    val field: FolderSortField,
-    val direction: FolderSortDirection,
-) {
-    val rawValue: String
-        get() = if (direction == FolderSortDirection.DESCENDING) "-${this.field.rawValue}" else this.field.rawValue
-
-    companion object {
-        val DEFAULT = FolderSortSetting(FolderSortField.ALPHABETICAL, FolderSortDirection.ASCENDING)
-
-        fun parse(rawValue: String): FolderSortSetting? {
-            val trimmed = rawValue.trim().lowercase(Locale.ROOT)
-            if (trimmed.isEmpty()) return null
-            val isDescending = trimmed.startsWith("-")
-            val key = if (isDescending) trimmed.drop(1) else trimmed
-            val field = when (key) {
-                "alphabetical", "title", "name" -> FolderSortField.ALPHABETICAL
-                "created_at", "createdat", "created" -> FolderSortField.CREATED_AT
-                "updated_at", "updatedat", "updated", "modified", "changed" -> FolderSortField.UPDATED_AT
-                else -> return null
-            }
-            return FolderSortSetting(field, if (isDescending) FolderSortDirection.DESCENDING else FolderSortDirection.ASCENDING)
-        }
-    }
-}
-
 enum class FolderCollapseWindow(val rawValue: String, val displayName: String, val shortName: String, val millis: Long?) {
     ONE_HOUR("1h", "After 1 Hour", "1h", 3_600_000L),
     ONE_DAY("24h", "After 1 Day", "1d", 86_400_000L),
@@ -273,27 +230,11 @@ data class SettingsNode(
         return SettingsNode(raw + ("pinned_by_person" to updated))
     }
 
-    val folderSortSpec: SortSpec?
-        get() = raw["sort"]?.let { SortSpec.decode(it, strict = false) }
+    val folderSort: SortSpec?
+        get() = raw["sort"]?.let { SortSpec.decode(it) }
 
-    val folderSort: FolderSortSetting?
-        get() = folderSortSpec?.primary?.let { primary ->
-            val field = when (primary.key) {
-                SortKey.Title -> FolderSortField.ALPHABETICAL
-                SortKey.CreatedAt -> FolderSortField.CREATED_AT
-                SortKey.UpdatedAt -> FolderSortField.UPDATED_AT
-                else -> return@let null
-            }
-            val direction = if (primary.direction == SortDirection.DESCENDING) {
-                FolderSortDirection.DESCENDING
-            } else {
-                FolderSortDirection.ASCENDING
-            }
-            FolderSortSetting(field, direction)
-        }
-
-    fun withFolderSort(sort: FolderSortSetting?): SettingsNode =
-        if (sort == null) SettingsNode(raw - "sort") else SettingsNode(raw + ("sort" to JsonPrimitive(sort.rawValue)))
+    fun withFolderSort(sort: SortSpec?): SettingsNode =
+        if (sort == null) SettingsNode(raw - "sort") else SettingsNode(raw + ("sort" to sort.toJsonElement()))
 
     val folderCollapseWindow: FolderCollapseWindow?
         get() = (raw["collapse_after"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content?.let(FolderCollapseWindow::parse)
@@ -890,9 +831,9 @@ object LayeredSettingsResolver {
         groupKey: String,
         shared: Map<String, SettingsNode>,
         local: LocalSettingsDocument = LocalSettingsDocument(),
-    ): FolderSortSetting = resolve(
+    ): SortSpec = resolve(
         getter = { it.folderSort },
-        defaultValue = FolderSortSetting.DEFAULT,
+        defaultValue = SortSpec.DEFAULT_FOLDER,
         groupKey = groupKey,
         path = normalizePath(targetPath),
         local = local,

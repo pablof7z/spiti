@@ -129,7 +129,12 @@ import io.f7z.spiti.domain.markdown.SmartURLPaste
 import io.f7z.spiti.domain.markdown.StandaloneImageSegment
 import io.f7z.spiti.domain.markdown.Utf16Range
 import io.f7z.spiti.domain.markdown.WorkspaceHashtags
+import io.f7z.spiti.domain.markdown.MarkdownFence
 import io.f7z.spiti.domain.views.AppearanceSettings
+import io.f7z.spiti.domain.views.InlineKanbanColumn
+import io.f7z.spiti.domain.views.ItemSortContext
+import io.f7z.spiti.domain.views.SortSpec
+import io.f7z.spiti.domain.views.ViewDocument
 import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.workspace.PathMetadataField
 import io.f7z.spiti.domain.workspace.PresenceInput
@@ -184,6 +189,9 @@ fun SegmentedNoteEditorScreen(
     editorIdentity: String = notePath,
     initialMarkdown: String? = null,
     acknowledgedSource: String? = null,
+    inlineActions: InlineNoteActions? = null,
+    directorySort: SortSpec = SortSpec.DEFAULT_FOLDER,
+    directorySortContext: ItemSortContext = ItemSortContext(),
 ) {
     key(state.activeGroupId, editorIdentity, state.editorGeneration) {
         SegmentedNoteEditorScreen(
@@ -191,6 +199,10 @@ fun SegmentedNoteEditorScreen(
             markdown = initialMarkdown ?: state.notesMap[notePath].orEmpty(),
             editorIdentity = editorIdentity,
             acknowledgedSource = acknowledgedSource,
+            inlineWorkspace = state,
+            inlineActions = inlineActions,
+            directorySort = directorySort,
+            directorySortContext = directorySortContext,
             isEditing = state.isEditingNote,
             isReadOnly = !state.canMutateGroupSettings,
             isPendingSync = notePath in state.pendingPaths,
@@ -252,6 +264,10 @@ fun SegmentedNoteEditorScreen(
     modifier: Modifier = Modifier,
     editorIdentity: String = notePath,
     acknowledgedSource: String? = null,
+    inlineWorkspace: WorkspaceUiState? = null,
+    inlineActions: InlineNoteActions? = null,
+    directorySort: SortSpec = SortSpec.DEFAULT_FOLDER,
+    directorySortContext: ItemSortContext = ItemSortContext(),
 ) {
     var pending by remember(editorIdentity) { mutableStateOf<String?>(null) }
     LaunchedEffect(markdown, acknowledgedSource) {
@@ -303,6 +319,17 @@ fun SegmentedNoteEditorScreen(
                 notePath = notePath,
                 editorIdentity = editorIdentity,
                 doc = doc,
+                inlineWorkspace = inlineWorkspace,
+                inlineActions = inlineActions?.let { actions ->
+                    actions.copy(toggle = { path, expected, line ->
+                        val prior = pending
+                        actions.toggle(path, expected, line).also { moved ->
+                            if (moved != null && path == notePath && pending == prior) pending = null
+                        }
+                    })
+                },
+                directorySort = directorySort,
+                directorySortContext = directorySortContext,
                 readCurrentDocument = {
                     val source = pending ?: markdown
                     if (source == doc.source) doc else NoteDocument(source)
@@ -468,6 +495,10 @@ private fun LiveDocumentContent(
     editorIdentity: String,
     doc: NoteDocument,
     readCurrentDocument: () -> NoteDocument,
+    inlineWorkspace: WorkspaceUiState?,
+    inlineActions: InlineNoteActions?,
+    directorySort: SortSpec,
+    directorySortContext: ItemSortContext,
     requestInitialFocus: Boolean,
     isReadOnly: Boolean,
     isPendingSync: Boolean,
@@ -510,6 +541,7 @@ private fun LiveDocumentContent(
     var widgetFocused by remember(editorIdentity) { mutableStateOf(false) }
     var requestedWidget by remember(editorIdentity) { mutableStateOf<Pair<Int, Int>?>(null) }
     var titleDraft by remember(editorIdentity) { mutableStateOf("") }
+    var insertViewAt by remember(editorIdentity) { mutableStateOf<Int?>(null) }
     val activeProse = editingProse?.takeIf { !isReadOnly && it.range.endExclusive <= doc.body.length }
     val segmentCache = remember(editorIdentity) { arrayOfNulls<SegmentedDocument>(1) }
     val segmented = remember(doc.body, activeProse) {
@@ -578,7 +610,7 @@ private fun LiveDocumentContent(
             val visible = visibleSegments[index]
             when (val target = visible.segment) {
                 is ProseSegment -> when (visible.widget) {
-                    EditorWidget.Cards -> Unit
+                    EditorWidget.Cards, EditorWidget.InlineView -> Unit
                     EditorWidget.Table, EditorWidget.Links -> {
                         val removed = blurProse()
                         focusedItemId = null
@@ -724,8 +756,8 @@ private fun LiveDocumentContent(
     }
     DisposableEffect(editorIdentity) { onDispose { latestPresence(null, null) } }
 
-    val childCards = remember(notePath, doc.body, workspaceIndex) {
-        workspaceIndex.directoryCards(notePath, doc.body)
+    val childCards = remember(notePath, doc.body, workspaceIndex, directorySort, directorySortContext) {
+        workspaceIndex.directoryCards(notePath, doc.body, directorySort, directorySortContext)
     }
 
     Column(modifier = modifier.fillMaxSize().imePadding()) {
@@ -966,6 +998,24 @@ private fun LiveDocumentContent(
                                         if (editingProse?.id == segment.id) blurProse()
                                     },
                                 )
+                            } else if (visible.widget == EditorWidget.InlineView && inlineWorkspace != null && inlineActions != null) {
+                                val block = remember(segment.markdown) {
+                                    GfmReadParser.parse(segment.markdown).filterIsInstance<GfmBlock.CodeBlock>().firstOrNull()
+                                }
+                                val language = block?.language
+                                if (block != null && language != null) {
+                                    InlineWorkspaceViewCard(
+                                        language = language,
+                                        rawCode = block.code,
+                                        hostPath = notePath,
+                                        state = inlineWorkspace,
+                                        actions = inlineActions,
+                                        onOpenNote = onOpenNote,
+                                        onEditSource = if (isReadOnly) null else {
+                                            { focusProse(segment.id, segmentRange) }
+                                        },
+                                    )
+                                }
                             } else if (visible.range.isEmpty) {
                                 Text(
                                     text = "Write here",
@@ -1053,6 +1103,10 @@ private fun LiveDocumentContent(
                                 },
                                 onMoveOutsideSegment = { direction -> moveFocus(index, direction) },
                                 onBodyChanged = ::editBody,
+                                onToggleChecklist = inlineActions?.takeIf { inlineWorkspace?.notesMap?.containsKey(notePath) == true }
+                                    ?.let { actions ->
+                                        { source, line -> actions.toggle(notePath, source, line) }
+                                    },
                                 onSaveNote = onSaveNote,
                                 onSaveLinkedNote = onSaveLinkedNote,
                                 onOpenNote = onOpenNote,
@@ -1131,6 +1185,9 @@ private fun LiveDocumentContent(
                 value = fieldValue,
                 onApplyValue = ::editProse,
                 onInsertPhoto = { photoPicker.openPicker() },
+                onInsertView = if (inlineWorkspace != null && !isReadOnly) {
+                    { insertViewAt = activeProse.range.start + fieldValue.selection.end }
+                } else null,
                 onDone = ::finish,
             )
         } else if (!isReadOnly && (titleFocused || widgetFocused || focusedItemId != null)) {
@@ -1141,6 +1198,30 @@ private fun LiveDocumentContent(
             }
         }
     }
+    val insertion = insertViewAt
+    if (insertion != null && inlineWorkspace != null && !isReadOnly) {
+        InsertInlineWorkspaceBlockDialog(
+            state = inlineWorkspace,
+            onInsert = { block ->
+                insertViewAt = null
+                val current = latestDocumentReader()
+                val eol = if ("\r\n" in current.body) "\r\n" else "\n"
+                val at = insertion.coerceIn(0, current.body.length)
+                val before = current.body.substring(0, at)
+                val after = current.body.substring(at)
+                val prefix = if (before.isEmpty()) "" else paragraphBreakAfter(before, eol)
+                val suffix = when {
+                    after.startsWith(eol + eol) -> ""
+                    after.startsWith(eol) || after.isEmpty() -> eol
+                    else -> eol + eol
+                }
+                finish()
+                onSourceChanged(current.replacingBody(before + prefix + block.replace("\n", eol) + suffix + after))
+            },
+            onDismiss = { insertViewAt = null },
+        )
+    }
+
 }
 
 private fun Utf16Range.afterRemoval(removed: Utf16Range?): Utf16Range {
@@ -2092,7 +2173,7 @@ private sealed interface GfmBlock {
     data class Heading(val level: Int, val text: String) : GfmBlock
     data class Paragraph(val text: String, val offset: Int, val crlf: Boolean) : GfmBlock
     data class Blockquote(val children: List<GfmBlock>) : GfmBlock
-    data class CodeBlock(val language: String?, val code: String) : GfmBlock
+    data class CodeBlock(val language: String?, val code: String, val inlineRange: Utf16Range? = null) : GfmBlock
     data class Cards(
         val spec: MarkdownCards,
         val code: String,
@@ -2118,7 +2199,7 @@ private fun paragraphBreakAfter(text: String, eol: String): String = when {
     else -> eol + eol
 }
 
-private enum class EditorWidget { Table, Links, Cards }
+private enum class EditorWidget { Table, Links, Cards, InlineView }
 
 private data class EditorSegment(
     val segment: NoteSegment,
@@ -2155,6 +2236,7 @@ private fun SegmentedDocument.splitWidgetSegments(activeId: String?): List<Edito
                 is GfmBlock.Table -> block.range to EditorWidget.Table
                 is GfmBlock.LinkList -> block.range to EditorWidget.Links
                 is GfmBlock.Cards -> block.fenceRange to EditorWidget.Cards
+                is GfmBlock.CodeBlock -> block.inlineRange?.let { it to EditorWidget.InlineView }
                 else -> null
             }
         }
@@ -2182,7 +2264,6 @@ private fun SegmentedDocument.splitWidgetSegments(activeId: String?): List<Edito
 }
 
 private object GfmReadParser {
-    private val FENCE_REGEX = Regex("""^[ \t]{0,3}(`{3,}|~{3,})(.*)$""")
     private val HEADING_REGEX = Regex("""^[ \t]{0,3}(#{1,6})[ \t]+(.*)$""")
     private val HR_REGEX = Regex("""^[ \t]{0,3}(?:[-*_][ \t]*){3,}$""")
     private val UNORDERED_LIST_REGEX = Regex("""^([ \t]*)([-+*])[ \t]+(.*)$""")
@@ -2194,9 +2275,9 @@ private object GfmReadParser {
         val rawLines = markdown.split('\n')
         val lines = rawLines.map { it.removeSuffix("\r") }
         var offset = 0
-        val offsets = rawLines.map { line ->
+        val offsets = IntArray(rawLines.size) { index ->
             val start = offset
-            offset += line.length + 1
+            offset += rawLines[index].length + 1
             start
         }
         val out = mutableListOf<GfmBlock>()
@@ -2226,43 +2307,21 @@ private object GfmReadParser {
                 continue
             }
 
-            val fence = FENCE_REGEX.matchEntire(line)
+            val fence = MarkdownFence.read(lines, offsets, i)
             if (fence != null) {
                 flushParagraph()
-                val fenceStart = i
-                val marker = fence.groupValues[1]
-                val lang = fence.groupValues[2].trim().ifEmpty { null }
-                val codeLines = mutableListOf<String>()
-                i++
-                val bodyStart = i
-                var bodyEnd = i
-                while (i < lines.size) {
-                    val cur = lines[i]
-                    val curTrim = cur.trim()
-                    if (curTrim.startsWith(marker.first()) &&
-                        curTrim.takeWhile { it == marker.first() }.length >= marker.length &&
-                        curTrim.dropWhile { it == marker.first() }.isBlank()
-                    ) {
-                        i++
-                        break
+                i = fence.nextLine
+                val rawCode = fence.body.substring(markdown)
+                val lang = fence.language
+                val cards = if (lang.equals("cards", ignoreCase = true) && fence.isClosed) MarkdownCards.parse(rawCode) else null
+                if (cards != null) {
+                    out.add(GfmBlock.Cards(cards, rawCode, fence.body, fence.range))
+                } else {
+                    val inlineRange = fence.range.takeIf {
+                        fence.isClosed && (lang.equals(ViewDocument.FENCE_LANGUAGE, ignoreCase = true) ||
+                            lang.equals(InlineKanbanColumn.LANGUAGE, ignoreCase = true))
                     }
-                    codeLines.add(cur)
-                    i++
-                    bodyEnd = i
-                }
-                val code = codeLines.joinToString("\n")
-                val range = if (bodyStart < bodyEnd) {
-                    Utf16Range(offsets[bodyStart], offsets[bodyEnd - 1] + lines[bodyEnd - 1].length)
-                } else {
-                    null
-                }
-                val rawCode = range?.substring(markdown)
-                val cards = if (lang.equals("cards", ignoreCase = true)) rawCode?.let { MarkdownCards.parse(it) } else null
-                if (cards != null && rawCode != null && range != null) {
-                    val fenceRange = Utf16Range(offsets[fenceStart], offsets[i - 1] + lines[i - 1].length)
-                    out.add(GfmBlock.Cards(cards, rawCode, range, fenceRange))
-                } else {
-                    out.add(GfmBlock.CodeBlock(lang, code))
+                    out.add(GfmBlock.CodeBlock(lang, rawCode.replace("\r\n", "\n"), inlineRange))
                 }
                 continue
             }

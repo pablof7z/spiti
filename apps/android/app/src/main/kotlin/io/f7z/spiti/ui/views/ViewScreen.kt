@@ -140,9 +140,9 @@ import io.f7z.spiti.domain.views.ViewEvaluator
 import io.f7z.spiti.domain.views.ViewPresentation
 import io.f7z.spiti.domain.views.ViewResolution
 import io.f7z.spiti.domain.views.ViewRuleFormatter
-import io.f7z.spiti.domain.views.ViewSort
-import io.f7z.spiti.domain.views.ViewSortDirection
-import io.f7z.spiti.domain.views.ViewSortField
+import io.f7z.spiti.domain.views.SortDirection
+import io.f7z.spiti.domain.views.SortSpec
+import io.f7z.spiti.domain.workspace.PathMetadataStore
 import io.f7z.spiti.domain.views.ViewStickyRetention
 import io.f7z.spiti.domain.views.TodoViewLayout
 import io.f7z.spiti.domain.workspace.HouseholdRoster
@@ -342,6 +342,7 @@ internal fun ViewScreen(
     roster: HouseholdRoster? = null,
     unseenPaths: Set<String> = emptySet(),
     groupPresenceByPath: Map<String, NotePresenceSummary> = emptyMap(),
+    pathMetadata: PathMetadataStore = PathMetadataStore(),
     sidebarNodes: List<WorkspaceSidebarNode> = emptyList(),
     activeScope: WorkspaceScope = WorkspaceScope.home,
     groupId: String? = null,
@@ -352,6 +353,7 @@ internal fun ViewScreen(
     onDeleteView: ((WorkspaceView) -> Unit)? = null,
     onOpenPage: (String) -> Unit,
     onSaveNote: (path: String, markdown: String) -> Unit,
+    onToggleChecklist: (suspend (path: String, source: String, line: Int) -> Int?)? = null,
     onCreateContactNote: (path: String, markdown: String) -> Unit = onSaveNote,
     onCreateCalendarNote: suspend (path: String, markdown: String) -> String? = { p, m -> onSaveNote(p, m); null },
     onOpenTagSearch: ((String) -> Unit)? = null,
@@ -524,7 +526,7 @@ internal fun ViewScreen(
         }
     }
 
-    val evalContext = remember(index, notesMap, kanbanIdentity, unseenPaths, roster, groupPresenceByPath) {
+    val evalContext = remember(index, notesMap, kanbanIdentity, unseenPaths, roster, groupPresenceByPath, pathMetadata) {
         ViewEvaluator.Context(
             index = index,
             textForPath = { notesMap[it].orEmpty() },
@@ -533,6 +535,7 @@ internal fun ViewScreen(
             currentMemberNames = kanbanIdentity.names,
             roster = roster,
             groupPresenceByPath = groupPresenceByPath,
+            pathMetadata = pathMetadata,
         )
     }
 
@@ -561,12 +564,13 @@ internal fun ViewScreen(
         onDispose { stickyRetention.clear() }
     }
 
-    val resolved = remember(evaluation, retentionKey, effectiveView, index) {
+    val resolved = remember(evaluation, retentionKey, effectiveView, index, evalContext) {
         stickyRetention.resolved(
             evaluation = evaluation,
             key = retentionKey,
             view = effectiveView,
             index = index,
+            sortContext = evalContext.itemSortContext,
         )
     }
 
@@ -689,6 +693,7 @@ internal fun ViewScreen(
 
                     ViewDisplayOptionsMenu(
                         sort = draftSort,
+                        sortPropertyKeys = index.allPropertyKeys + pathMetadata.pluginPropertyKeys(),
                         onSortChange = { draftSort = it },
                         viewAs = draftViewAs,
                         onViewAsChange = { draftViewAs = it },
@@ -801,6 +806,8 @@ internal fun ViewScreen(
                         roster = roster,
                         scope = activeScope,
                         todoLayout = draftTodoLayout,
+                        sortOverride = effectiveView.sort,
+                        sortContext = evalContext.itemSortContext,
                         allowedItemIds = resolved.allowedTodoItemIds,
                         nonMatchingItemIds = resolved.nonMatchingTodoItemIds,
                         nonMatchingGroupPaths = resolved.nonMatchingTodoGroupPaths,
@@ -810,6 +817,7 @@ internal fun ViewScreen(
                         searchQueryOverride = inlineSearchQuery,
                         onOpenPage = onOpenPage,
                         onSaveNote = onSaveNote,
+                        onToggleChecklist = onToggleChecklist,
                     )
                 }
 
@@ -1184,8 +1192,8 @@ private fun NoteViewCard(
 
 @Composable
 fun ViewDisplayOptionsMenu(
-    sort: ViewSort,
-    onSortChange: (ViewSort) -> Unit,
+    sort: SortSpec,
+    onSortChange: (SortSpec) -> Unit,
     viewAs: ViewPresentation,
     onViewAsChange: (ViewPresentation) -> Unit,
     notesLayout: NotesViewLayout,
@@ -1209,8 +1217,18 @@ fun ViewDisplayOptionsMenu(
     onEditKanbanColumns: (() -> Unit)? = null,
     kanbanAvailable: Boolean = false,
     onManageCalendarMirror: (() -> Unit)? = null,
+    sortPropertyKeys: Collection<String> = emptyList(),
 ) {
     var expanded by remember { mutableStateOf(false) }
+    var editingSort by remember { mutableStateOf(false) }
+    if (editingSort) {
+        SortDialog(
+            sort = sort,
+            propertyKeys = sortPropertyKeys,
+            onApply = { next -> onSortChange(next); editingSort = false },
+            onDismiss = { editingSort = false },
+        )
+    }
 
     Box(modifier = modifier) {
         IconButton(
@@ -1317,38 +1335,36 @@ fun ViewDisplayOptionsMenu(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
-            ViewSortField.entries.forEach { field ->
-                val selected = sort.field == field
+            SortSpec.STANDARD_KEYS.forEach { key ->
+                val selected = sort.primary.key == key
                 DropdownMenuItem(
-                    text = { Text(field.label) },
+                    text = { Text(key.label) },
                     trailingIcon = {
                         if (selected) {
                             Icon(
-                                imageVector = if (sort.direction == ViewSortDirection.DESCENDING) {
+                                imageVector = if (sort.primary.direction == SortDirection.DESCENDING) {
                                     Icons.Default.ArrowDownward
                                 } else {
                                     Icons.Default.ArrowUpward
                                 },
-                                contentDescription = sort.direction.label,
+                                contentDescription = sort.primary.direction.label,
                             )
                         }
                     },
                     onClick = {
-                        val next = if (selected) {
-                            val flipped = if (sort.direction == ViewSortDirection.DESCENDING) {
-                                ViewSortDirection.ASCENDING
-                            } else {
-                                ViewSortDirection.DESCENDING
-                            }
-                            sort.copy(direction = flipped)
-                        } else {
-                            sort.copy(field = field)
-                        }
-                        onSortChange(next)
+                        onSortChange(sort.withPrimary(key))
                         expanded = false
                     },
                 )
             }
+            DropdownMenuItem(
+                text = { Text("Custom Sort…") },
+                onClick = {
+                    expanded = false
+                    editingSort = true
+                },
+                modifier = Modifier.testTag("custom-sort-menu-item"),
+            )
 
             if (showSidebarToggles) {
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))

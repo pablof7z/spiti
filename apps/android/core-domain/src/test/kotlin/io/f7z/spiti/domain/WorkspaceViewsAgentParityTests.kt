@@ -32,13 +32,12 @@ import io.f7z.spiti.domain.views.WorkspaceView
 import io.f7z.spiti.domain.views.ViewEvaluator
 import io.f7z.spiti.domain.views.ViewPresentation
 import io.f7z.spiti.domain.views.ViewRuleFormatter
-import io.f7z.spiti.domain.views.ViewSort
-import io.f7z.spiti.domain.views.ViewSortDirection
-import io.f7z.spiti.domain.views.ViewSortField
+import io.f7z.spiti.domain.views.SortSpec
+import io.f7z.spiti.domain.views.SortDirection
+import io.f7z.spiti.domain.views.SortKey
 import io.f7z.spiti.domain.views.ViewStickyRetention
 import io.f7z.spiti.domain.views.SettingsNode
 import io.f7z.spiti.domain.views.SettingsPathTarget
-import io.f7z.spiti.domain.views.TodoSortOption
 import io.f7z.spiti.domain.views.TodoViewLayout
 import io.f7z.spiti.domain.views.WorkspaceCalendarSnapshot
 import io.f7z.spiti.domain.views.WorkspaceFilterState
@@ -594,18 +593,18 @@ class WorkspaceViewsAgentParityTests {
 
         val sortMap = fixture["expectedSortOrders"]!!.jsonObject
         val sortCases = mapOf(
-            "mostRecent" to TodoSortOption.MOST_RECENT,
-            "oldestFirst" to TodoSortOption.OLDEST_FIRST,
-            "dueDate" to TodoSortOption.DUE_DATE,
-            "pageName" to TodoSortOption.PAGE_NAME,
-            "mostTodos" to TodoSortOption.MOST_TODOS
+            "mostRecent" to SortSpec.DEFAULT_RECENT,
+            "oldestFirst" to SortSpec.TODO_OLDEST_FIRST,
+            "dueDate" to SortSpec.TODO_DUE,
+            "pageName" to SortSpec.DEFAULT_TITLE,
+            "mostTodos" to SortSpec.TODO_MOST_ITEMS
         )
         for ((key, option) in sortCases) {
             val sorted = index.todos.filteredAndSorted(WorkspaceFilterState(), option, today = today)
             assertEquals("Sort order mismatch for $key", sortMap[key]!!.jsonArray.map { it.jsonPrimitive.content }, sorted.map { it.pagePath })
         }
 
-        val outline = index.todoOutline(WorkspaceFilterState(), TodoSortOption.MOST_RECENT, today = today)
+        val outline = index.todoOutline(WorkspaceFilterState(), SortSpec.DEFAULT_RECENT, today = today)
         val kitchenSection = outline.sections.first { it.page.pagePath == "projects/kitchen.md" }
         assertTrue(kitchenSection.rows.any { it.item.pagePath == "projects/kitchen/painter-quotes.md" && it.depth > 0 })
         assertTrue(outline.sections.none { it.page.pagePath == "projects/kitchen/painter-quotes.md" })
@@ -613,7 +612,7 @@ class WorkspaceViewsAgentParityTests {
         val painterItem = kitchenGroup.items.last()
         val withSessionCompleted = index.todos.filteredAndSorted(
             filter = WorkspaceFilterState(),
-            sort = TodoSortOption.MOST_RECENT,
+            sort = SortSpec.DEFAULT_RECENT,
             includeCompleted = true,
             today = today
         )

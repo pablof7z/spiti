@@ -91,7 +91,8 @@ import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.markdown.SegmentedDocumentCodec
 import io.f7z.spiti.domain.views.ViewStickyRetention
 import io.f7z.spiti.domain.views.TodoDueFilter
-import io.f7z.spiti.domain.views.TodoSortOption
+import io.f7z.spiti.domain.views.ItemSortContext
+import io.f7z.spiti.domain.views.SortSpec
 import io.f7z.spiti.domain.views.TodoViewLayout
 import io.f7z.spiti.domain.views.WorkspaceFilterState
 import io.f7z.spiti.domain.views.WorkspacePersonFilter
@@ -121,13 +122,15 @@ fun TodosScreen(
     nonMatchingItemIds: Set<String> = emptySet(),
     nonMatchingGroupPaths: Set<String> = emptySet(),
     includeMatchedCompletedInSections: Boolean = false,
-    initialSortOption: TodoSortOption = TodoSortOption.MOST_RECENT,
+    sortOverride: SortSpec? = null,
+    sortContext: ItemSortContext = ItemSortContext(),
     statusMessage: String? = null,
     isReadOnly: Boolean = false,
     embeddedInView: Boolean = false,
     searchQueryOverride: String? = null,
     onOpenPage: (String) -> Unit,
     onSaveNote: (path: String, markdown: String) -> Unit,
+    onToggleChecklist: (suspend (path: String, source: String, line: Int) -> Int?)? = null,
     onJumpToNotes: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -135,7 +138,8 @@ fun TodosScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var filterState by remember(scope.rootPath) { mutableStateOf(WorkspaceFilterState()) }
-    var sortOption by remember { mutableStateOf(initialSortOption) }
+    var sortOption by remember { mutableStateOf(SortSpec.DEFAULT_RECENT) }
+    val effectiveSort = sortOverride ?: sortOption
     var sessionCompletedIds by remember(scope.rootPath) { mutableStateOf(emptySet<String>()) }
     var showingHiddenCompleted by remember(scope.rootPath) { mutableStateOf(false) }
     var showFilterSheet by remember { mutableStateOf(false) }
@@ -164,7 +168,8 @@ fun TodosScreen(
     val outline = remember(
         index,
         effectiveFilter,
-        sortOption,
+        effectiveSort,
+        sortContext,
         scope,
         sessionCompletedIds,
         showingHiddenCompleted,
@@ -174,7 +179,8 @@ fun TodosScreen(
     ) {
         index.todoOutline(
             filter = effectiveFilter,
-            sort = sortOption,
+            sort = effectiveSort,
+            sortContext = sortContext,
             scope = scope,
             sessionCompletedIds = sessionCompletedIds,
             includeHiddenCompleted = showingHiddenCompleted,
@@ -197,16 +203,24 @@ fun TodosScreen(
             return@toggle
         }
         val source = notesMap[item.pagePath] ?: return@toggle
-        val doc = NoteDocument(source)
-        val result = MarkdownBlocks.toggleAndSortChecklist(doc.body, item.lineLocation)
-            ?: return@toggle
-        val newId = "${item.pagePath}#${result.movedToLine}"
-        sessionCompletedIds = if (!item.isChecked) {
-            sessionCompletedIds + newId + item.id
-        } else {
-            sessionCompletedIds - item.id - newId
+        coroutineScope.launch {
+            val movedTo = if (onToggleChecklist != null) {
+                onToggleChecklist(item.pagePath, source, item.lineLocation)
+            } else {
+                val doc = NoteDocument(source)
+                MarkdownBlocks.checkedChecklistToggle(doc.body, doc.body, item.lineLocation)?.let { result ->
+                    onSaveNote(item.pagePath, doc.replacingBody(result.body))
+                    result.movedToLine
+                }
+            }
+            if (movedTo == null) {
+                showMessage("The todo changed. Review the note and try again.")
+                return@launch
+            }
+            val newId = "${item.pagePath}#$movedTo"
+            sessionCompletedIds = if (!item.isChecked) sessionCompletedIds + newId + item.id
+            else sessionCompletedIds - item.id - newId
         }
-        onSaveNote(item.pagePath, doc.replacingBody(result.body))
     }
 
     val deleteBranch: (WorkspaceTodoItem) -> Unit = delete@{ item ->
@@ -425,9 +439,9 @@ fun TodosScreen(
                                 expanded = showSortMenu,
                                 onDismissRequest = { showSortMenu = false },
                             ) {
-                                TodoSortOption.entries.forEach { option ->
+                                SortSpec.TODO_PRESETS.forEach { (option, label) ->
                                     DropdownMenuItem(
-                                        text = { Text(option.label) },
+                                        text = { Text(label) },
                                         leadingIcon = {
                                             if (sortOption == option) {
                                                 Icon(Icons.Default.Check, contentDescription = null)
@@ -896,7 +910,7 @@ fun TodosScreen(
 }
 
 @Composable
-private fun TodoItemSwipeRow(
+internal fun TodoItemSwipeRow(
     row: WorkspaceTodoOutline.Row,
     indentDepth: Int,
     isNonMatching: Boolean,
@@ -910,37 +924,9 @@ private fun TodoItemSwipeRow(
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onDelete: () -> Unit,
+    showManagement: Boolean = true,
 ) {
-    val dismissState = rememberSwipeToDismissBoxState(
-        confirmValueChange = { value ->
-            if (value == SwipeToDismissBoxValue.EndToStart && canEdit) {
-                onDelete()
-            }
-            false
-        },
-    )
-
-    SwipeToDismissBox(
-        state = dismissState,
-        enableDismissFromStartToEnd = false,
-        enableDismissFromEndToStart = canEdit,
-        backgroundContent = {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.errorContainer)
-                    .padding(horizontal = 16.dp),
-                contentAlignment = Alignment.CenterEnd,
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Delete,
-                    contentDescription = "Delete todo",
-                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                )
-            }
-        },
-    ) {
+    val content: @Composable () -> Unit = {
         val item = row.item
         val linkedNote = row.linkedNote
         val linkedPreview = remember(linkedNote, item.displayText) {
@@ -1013,7 +999,9 @@ private fun TodoItemSwipeRow(
                 }
             }
 
-            if (showReorderControls && canEdit) {
+            if (!showManagement) {
+                Spacer(Modifier.width(8.dp))
+            } else if (showReorderControls && canEdit) {
                 IconButton(
                     onClick = onMoveUp,
                     enabled = canMoveUp,
@@ -1115,6 +1103,42 @@ private fun TodoItemSwipeRow(
                 }
             }
         }
+    }
+    if (!showManagement) {
+        content()
+        return
+    }
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            if (value == SwipeToDismissBoxValue.EndToStart && canEdit) {
+                onDelete()
+            }
+            false
+        },
+    )
+
+    SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = false,
+        enableDismissFromEndToStart = canEdit,
+        backgroundContent = {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.errorContainer)
+                    .padding(horizontal = 16.dp),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = "Delete todo",
+                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
+        },
+    ) {
+        content()
     }
 }
 

@@ -72,18 +72,6 @@ internal object Utf16Lines {
 }
 
 internal object MarkdownPathUtil {
-    private val EXTERNAL_SCHEMES = setOf(
-        "http", "https", "mailto", "tel", "sms", "household-member", "spiti",
-    )
-
-    fun isExternalUrl(target: String): Boolean {
-        val trimmed = target.trim()
-        val colon = trimmed.indexOf(':')
-        if (colon <= 0) return false
-        val scheme = trimmed.substring(0, colon).lowercase(Locale.ROOT)
-        return scheme in EXTERNAL_SCHEMES
-    }
-
     fun displayName(path: String): String = WorkspacePath.displayName(path)
 
     private fun normalizeNotePath(raw: String): String? {
@@ -1431,7 +1419,7 @@ object MarkdownBlocks {
             if (target.lowercase(Locale.ROOT).startsWith("household-member:")) {
                 return ItemLink(label = content, target = null, isExternal = false)
             }
-            return ItemLink(label = label, target = target, isExternal = MarkdownPathUtil.isExternalUrl(target))
+            return ItemLink(label = label, target = target, isExternal = WorkspacePath.isExternalURL(target))
         }
 
         val bareMatch = BARE_FILE_LINK_FULL_REGEX.matcher(trimmed)
@@ -1642,6 +1630,17 @@ object MarkdownBlocks {
         val nextSubCount = nextSub.last - nextSub.first + 1
         val updated = moveSubtree(atSourceIndex, nextIndex, inBody) ?: return null
         return updated to (atSourceIndex + nextSubCount)
+    }
+
+    /** Rebase an item across unrelated edits only when its source line remains unambiguous. */
+    fun checkedChecklistToggle(expectedBody: String, currentBody: String, lineLocation: Int): ChecklistSortResult? {
+        if (expectedBody == currentBody) return toggleAndSortChecklist(currentBody, lineLocation)
+        val expected = parse(expectedBody).filter(MarkdownBlock::isChecklist)
+        val original = expected.firstOrNull { it.rawRange.start == lineLocation } ?: return null
+        if (expected.count { it.rawText == original.rawText } != 1) return null
+        val current = parse(currentBody).singleOrNull { it.isChecklist && it.rawText == original.rawText }
+            ?: return null
+        return toggleAndSortChecklist(currentBody, current.rawRange.start)
     }
 
     fun toggleAndSortChecklist(inBody: String, atLineLocation: Int): ChecklistSortResult? {

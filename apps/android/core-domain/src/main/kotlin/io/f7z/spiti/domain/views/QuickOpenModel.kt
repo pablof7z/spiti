@@ -605,7 +605,7 @@ data class RecentSearchEntry(
     val summary: String,
     val query: String,
     val filter: FilterGroup,
-    val sort: ViewSort = ViewSort.DEFAULT_RECENT,
+    val sort: SortSpec = SortSpec.DEFAULT_RECENT,
     val viewAs: ViewPresentation = ViewPresentation.NOTES,
     val notesLayout: NotesViewLayout = NotesViewLayout.LIST,
     val todoLayout: TodoViewLayout = TodoViewLayout.NESTED,

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FilterAlt
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
@@ -50,13 +51,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -69,6 +74,7 @@ import io.f7z.spiti.domain.views.FilterNode
 import io.f7z.spiti.domain.views.FilterOperator
 import io.f7z.spiti.domain.views.FilterRule
 import io.f7z.spiti.domain.views.FilterValue
+import io.f7z.spiti.domain.views.NotePresenceSummary
 import io.f7z.spiti.domain.views.NotesViewLayout
 import io.f7z.spiti.domain.views.QuickOpenHistoryEntry
 import io.f7z.spiti.domain.views.QuickOpenIcon
@@ -82,12 +88,14 @@ import io.f7z.spiti.domain.views.ViewEvaluationResult
 import io.f7z.spiti.domain.views.ViewEvaluator
 import io.f7z.spiti.domain.views.ViewPresentation
 import io.f7z.spiti.domain.views.ViewRuleFormatter
-import io.f7z.spiti.domain.views.ViewSort
+import io.f7z.spiti.domain.views.SortSpec
 import io.f7z.spiti.domain.views.ViewStickyRetention
 import io.f7z.spiti.domain.views.TodoViewLayout
 import io.f7z.spiti.domain.workspace.HouseholdRoster
+import io.f7z.spiti.domain.workspace.PathMetadataStore
 import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
+import io.f7z.spiti.ui.commands.LauncherMode
 import io.f7z.spiti.ui.editor.LocalResolveEmbedAsset
 import io.f7z.spiti.ui.editor.WorkspaceMedia
 import io.f7z.spiti.domain.workspace.WorkspacePath
@@ -109,6 +117,8 @@ fun SearchAndQuickOpenScreen(
     notesMap: Map<String, String>,
     roster: HouseholdRoster? = null,
     unseenPaths: Set<String> = emptySet(),
+    groupPresenceByPath: Map<String, NotePresenceSummary> = emptyMap(),
+    pathMetadata: PathMetadataStore = PathMetadataStore(),
     sidebarNodes: List<WorkspaceSidebarNode> = emptyList(),
     activeFolder: String? = null,
     activeScope: WorkspaceScope = WorkspaceScope.home,
@@ -118,11 +128,13 @@ fun SearchAndQuickOpenScreen(
     readIconAsset: (String) -> ByteArray? = { null },
     initialQuery: String = "",
     initialTags: Set<String> = emptySet(),
+    launcher: WorkspaceLauncherSession? = null,
     canMutateHouseholdViews: Boolean = true,
     groupId: String? = null,
     onOpenNote: (String) -> Unit,
     onCreateNote: (path: String) -> Unit,
     onTogglePin: ((path: String, pinned: Boolean) -> Unit)? = null,
+    onAssignPathShortcut: ((path: String, title: String) -> Unit)? = null,
     onRecordRecentSearch: (RecentSearchEntry) -> Unit = {},
     onDeleteRecentSearch: (String) -> Unit = {},
     onClearRecentSearches: () -> Unit = {},
@@ -132,31 +144,23 @@ fun SearchAndQuickOpenScreen(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var query by remember { mutableStateOf(initialQuery) }
-    var filterGroup by remember {
-        mutableStateOf(
-            if (initialTags.isEmpty()) {
-                FilterGroup()
-            } else {
-                FilterGroup(
-                    children = listOf(
-                        FilterNode.Rule(
-                            FilterRule(
-                                field = FilterField.Tags,
-                                op = FilterOperator.IN_LIST,
-                                value = FilterValue.StringList(initialTags.sorted()),
-                            )
-                        )
-                    )
-                )
-            }
-        )
+    var localQuery by remember { mutableStateOf(TextFieldValue(initialQuery, TextRange(initialQuery.length))) }
+    val queryField = launcher?.searchField ?: localQuery
+    val query = queryField.text
+    fun updateQuery(value: TextFieldValue) {
+        if (launcher == null) localQuery = value else launcher.searchField = value
     }
-    var sort by remember { mutableStateOf(ViewSort.DEFAULT_RECENT) }
-    var viewAs by remember { mutableStateOf(ViewPresentation.NOTES) }
-    var notesLayout by remember { mutableStateOf(NotesViewLayout.LIST) }
-    var todoLayout by remember { mutableStateOf(TodoViewLayout.NESTED) }
-    var calendarLayout by remember { mutableStateOf(CalendarViewLayout.MONTH) }
+    val options = launcher?.searchOptions ?: remember { LauncherSearchOptions(initialTags) }
+    var filterGroup by options.filterGroup
+    var sort by options.sort
+    var viewAs by options.viewAs
+    var notesLayout by options.notesLayout
+    var todoLayout by options.todoLayout
+    var calendarLayout by options.calendarLayout
+    val queryFocus = remember { FocusRequester() }
+    LaunchedEffect(launcher) {
+        if (launcher != null) queryFocus.requestFocus()
+    }
     var dummyShowCount by remember { mutableStateOf(true) }
     var dummyShowUnread by remember { mutableStateOf(false) }
 
@@ -209,16 +213,15 @@ fun SearchAndQuickOpenScreen(
         composeScopedFilterGroup(filterGroup, activeScope, includingTextQuery = null)
     }
 
-    val hasActiveSearch = query.trim().isNotEmpty() ||
-        !filterGroup.isEmpty ||
-        viewAs != ViewPresentation.NOTES ||
-        notesLayout != NotesViewLayout.LIST ||
-        sort != ViewSort.DEFAULT_RECENT
+    val hasActiveSearch = query.isNotBlank() || (
+        launcher?.mode != LauncherMode.QUICK_OPEN &&
+            (!filterGroup.isEmpty || viewAs != ViewPresentation.NOTES ||
+                notesLayout != NotesViewLayout.LIST || sort != SortSpec.DEFAULT_RECENT)
+        )
 
-    val isPureQuickOpenMode = filterGroup.isEmpty &&
-        viewAs == ViewPresentation.NOTES &&
-        sort == ViewSort.DEFAULT_RECENT &&
-        notesLayout == NotesViewLayout.LIST
+    val isPureQuickOpenMode = launcher?.mode == LauncherMode.QUICK_OPEN ||
+        (launcher == null && filterGroup.isEmpty && viewAs == ViewPresentation.NOTES &&
+            sort == SortSpec.DEFAULT_RECENT && notesLayout == NotesViewLayout.LIST)
 
     val previewView = remember(
         composedFilter,
@@ -240,12 +243,14 @@ fun SearchAndQuickOpenScreen(
         )
     }
 
-    val evalContext = remember(index, notesMap, roster, unseenPaths) {
+    val evalContext = remember(index, notesMap, roster, unseenPaths, groupPresenceByPath, pathMetadata) {
         ViewEvaluator.Context(
             index = index,
             textForPath = { notesMap[it].orEmpty() },
             currentMemberId = roster?.currentMemberId,
             unseenPaths = unseenPaths,
+            groupPresenceByPath = groupPresenceByPath,
+            pathMetadata = pathMetadata,
         )
     }
 
@@ -276,27 +281,30 @@ fun SearchAndQuickOpenScreen(
     DisposableEffect(Unit) {
         onDispose { stickyRetention.clear() }
     }
-    val resolved = remember(evaluation, retentionKey, previewView, index) {
-        stickyRetention.resolved(evaluation, retentionKey, previewView, index)
+    val resolved = remember(evaluation, retentionKey, previewView, index, evalContext) {
+        stickyRetention.resolved(evaluation, retentionKey, previewView, index, evalContext.itemSortContext)
     }
 
-    val quickOpenItems = remember(query, index.entries, quickOpenHistory, activeFolder, isPureQuickOpenMode) {
+    val quickOpenItems = remember(query, index.entries, quickOpenHistory, activeFolder, activeScope, isPureQuickOpenMode, canMutateHouseholdViews) {
         if (isPureQuickOpenMode) {
             QuickOpenRanker.rank(
                 rawQuery = query,
-                entries = index.entries,
+                entries = index.entries.filter { activeScope.contains(it.path) },
                 history = quickOpenHistory,
-                activeFolder = activeFolder,
+                activeFolder = if (activeScope.isHome) activeFolder else activeScope.companionDirectory,
                 limit = 25,
-            )
+            ).filter { item ->
+                val create = item.kind as? QuickOpenItem.Kind.Create
+                create == null || (canMutateHouseholdViews && activeScope.contains(create.path))
+            }
         } else {
             emptyList()
         }
     }
 
-    val fullTextFallbackEntries = remember(query, index, activeScope, notesMap, quickOpenItems, isPureQuickOpenMode) {
+    val fullTextFallbackEntries = remember(query, index, activeScope, notesMap, quickOpenItems, isPureQuickOpenMode, launcher) {
         val trimmed = query.trim()
-        if (!isPureQuickOpenMode || trimmed.isEmpty()) {
+        if (launcher != null || !isPureQuickOpenMode || trimmed.isEmpty()) {
             emptyList()
         } else {
             val quickPaths = quickOpenItems.mapNotNull { it.notePath?.lowercase(Locale.ROOT) }.toSet()
@@ -316,11 +324,11 @@ fun SearchAndQuickOpenScreen(
             is QuickOpenItem.Kind.Note -> onOpenNote(k.path)
             is QuickOpenItem.Kind.Folder -> {
                 val dir = k.path.trimEnd('/')
-                val readmePath = "$dir/${WorkspacePath.ROOT_README}"
+                val readmePath = WorkspacePath.folderReadmePath(dir)
                 val existing = index.entries.firstOrNull {
                     it.path.equals(readmePath, ignoreCase = true)
                 }?.path
-                if (existing != null) onOpenNote(existing) else onCreateNote(readmePath)
+                if (existing != null) onOpenNote(existing) else if (canMutateHouseholdViews) onCreateNote(readmePath)
             }
             is QuickOpenItem.Kind.Create -> onCreateNote(k.path)
         }
@@ -348,22 +356,30 @@ fun SearchAndQuickOpenScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.testTag("search-close-button"),
-                    ) {
-                        Icon(Icons.Default.Close, contentDescription = "Close search")
+                    if (launcher == null) {
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.testTag("search-close-button"),
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Close search")
+                        }
                     }
 
                     OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        placeholder = { Text("Jump to note, search text, or #tag…") },
+                        value = queryField,
+                        onValueChange = ::updateQuery,
+                        placeholder = {
+                            Text(when (launcher?.mode) {
+                                LauncherMode.QUICK_OPEN -> "Find a title or path"
+                                LauncherMode.SEARCH -> "Search note contents"
+                                else -> "Jump to note, search text, or #tag…"
+                            })
+                        },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                         trailingIcon = if (query.isNotEmpty()) {
                             {
                                 IconButton(
-                                    onClick = { query = "" },
+                                    onClick = { updateQuery(TextFieldValue()) },
                                     modifier = Modifier.testTag("search-clear-query"),
                                 ) {
                                     Icon(Icons.Default.Close, contentDescription = "Clear search")
@@ -384,62 +400,65 @@ fun SearchAndQuickOpenScreen(
                         ),
                         modifier = Modifier
                             .weight(1f)
+                            .focusRequester(queryFocus)
                             .testTag("search-query-field"),
                     )
 
-                    // Icon-only Filter sheet trigger
-                    IconButton(
-                        onClick = {
-                            editingRule = null
-                            showFilterSheet = true
-                        },
-                        modifier = Modifier.testTag("search-filter-button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.FilterAlt,
-                            contentDescription = "Filters",
-                            tint = if (filterGroup.isEmpty) {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            },
-                        )
-                    }
-
-                    ViewDisplayOptionsMenu(
-                        sort = sort,
-                        onSortChange = { sort = it },
-                        viewAs = viewAs,
-                        onViewAsChange = { viewAs = it },
-                        notesLayout = notesLayout,
-                        onNotesLayoutChange = { notesLayout = it },
-                        todoLayout = todoLayout,
-                        onTodoLayoutChange = { todoLayout = it },
-                        calendarLayout = calendarLayout,
-                        onCalendarLayoutChange = { calendarLayout = it },
-                        showMatchingCount = dummyShowCount,
-                        onShowMatchingCountChange = { dummyShowCount = it },
-                        showUnreadIndicator = dummyShowUnread,
-                        onShowUnreadIndicatorChange = { dummyShowUnread = it },
-                        showSidebarToggles = false,
-                        modifier = Modifier.testTag("search-sort-layout-menu"),
-                    )
-
-                    if (hasActiveSearch && canMutateHouseholdViews) {
-                        Button(
+                    if (launcher?.mode != LauncherMode.QUICK_OPEN) {
+                        IconButton(
                             onClick = {
-                                recordSearchIfMeaningful()
-                                showSaveViewSheet = true
+                                editingRule = null
+                                showFilterSheet = true
                             },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.testTag("search-save-view-button"),
+                            modifier = Modifier.testTag("search-filter-button"),
                         ) {
-                            Text("Save")
+                            Icon(
+                                imageVector = Icons.Default.FilterAlt,
+                                contentDescription = "Filters",
+                                tint = if (filterGroup.isEmpty) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                            )
+                        }
+
+                        ViewDisplayOptionsMenu(
+                            sort = sort,
+                            sortPropertyKeys = index.allPropertyKeys + pathMetadata.pluginPropertyKeys(),
+                            onSortChange = { sort = it },
+                            viewAs = viewAs,
+                            onViewAsChange = { viewAs = it },
+                            notesLayout = notesLayout,
+                            onNotesLayoutChange = { notesLayout = it },
+                            todoLayout = todoLayout,
+                            onTodoLayoutChange = { todoLayout = it },
+                            calendarLayout = calendarLayout,
+                            onCalendarLayoutChange = { calendarLayout = it },
+                            showMatchingCount = dummyShowCount,
+                            onShowMatchingCountChange = { dummyShowCount = it },
+                            showUnreadIndicator = dummyShowUnread,
+                            onShowUnreadIndicatorChange = { dummyShowUnread = it },
+                            showSidebarToggles = false,
+                            modifier = Modifier.testTag("search-sort-layout-menu"),
+                        )
+
+                        if (hasActiveSearch && canMutateHouseholdViews) {
+                            Button(
+                                onClick = {
+                                    recordSearchIfMeaningful()
+                                    showSaveViewSheet = true
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("search-save-view-button"),
+                            ) {
+                                Text("Save")
+                            }
                         }
                     }
                 }
 
-                if (!filterGroup.isEmpty) {
+                if (launcher?.mode != LauncherMode.QUICK_OPEN && !filterGroup.isEmpty) {
                     ActiveFilterPillsBar(
                         filter = filterGroup,
                         roster = roster,
@@ -465,7 +484,8 @@ fun SearchAndQuickOpenScreen(
                         recentSearches = storeEntries,
                         quickOpenItems = quickOpenItems,
                         onRestoreRecent = { entry ->
-                            query = entry.query
+                            updateQuery(TextFieldValue(entry.query, TextRange(entry.query.length)))
+                            if (launcher != null) launcher.mode = LauncherMode.SEARCH
                             filterGroup = entry.filter
                             sort = entry.sort
                             viewAs = entry.viewAs
@@ -478,6 +498,7 @@ fun SearchAndQuickOpenScreen(
                         onActivateQuickItem = activateQuickOpenItem,
                         readIconAsset = readIconAsset,
                         onTogglePin = onTogglePin,
+                        onAssignPathShortcut = onAssignPathShortcut,
                     )
                 }
 
@@ -488,6 +509,7 @@ fun SearchAndQuickOpenScreen(
                         onActivateQuickItem = activateQuickOpenItem,
                         readIconAsset = readIconAsset,
                         onTogglePin = onTogglePin,
+                        onAssignPathShortcut = onAssignPathShortcut,
                         onOpenFullTextEntry = { entry ->
                             recordSearchIfMeaningful()
                             onOpenNote(entry.path)
@@ -504,6 +526,8 @@ fun SearchAndQuickOpenScreen(
                                 roster = roster,
                                 scope = activeScope,
                                 todoLayout = todoLayout,
+                                sortOverride = sort,
+                                sortContext = evalContext.itemSortContext,
                                 allowedItemIds = resolved.allowedTodoItemIds,
                                 nonMatchingItemIds = resolved.nonMatchingTodoItemIds,
                                 nonMatchingGroupPaths = resolved.nonMatchingTodoGroupPaths,
@@ -631,6 +655,7 @@ private fun QuickOpenIdleAndRecentBody(
     onActivateQuickItem: (QuickOpenItem) -> Unit,
     readIconAsset: (String) -> ByteArray?,
     onTogglePin: ((path: String, pinned: Boolean) -> Unit)?,
+    onAssignPathShortcut: ((path: String, title: String) -> Unit)?,
 ) {
     if (recentSearches.isEmpty() && quickOpenItems.isEmpty()) {
         Box(
@@ -752,6 +777,7 @@ private fun QuickOpenIdleAndRecentBody(
                     item = item,
                     onClick = { onActivateQuickItem(item) },
                     onTogglePin = onTogglePin,
+                    onAssignPathShortcut = onAssignPathShortcut,
                     readIconAsset = readIconAsset,
                 )
             }
@@ -766,6 +792,7 @@ private fun QuickOpenAndTextResultsBody(
     onActivateQuickItem: (QuickOpenItem) -> Unit,
     readIconAsset: (String) -> ByteArray?,
     onTogglePin: ((path: String, pinned: Boolean) -> Unit)?,
+    onAssignPathShortcut: ((path: String, title: String) -> Unit)?,
     onOpenFullTextEntry: (WorkspaceEntrySummary) -> Unit,
 ) {
     if (quickOpenItems.isEmpty() && fullTextMatches.isEmpty()) {
@@ -809,6 +836,7 @@ private fun QuickOpenAndTextResultsBody(
                     item = item,
                     onClick = { onActivateQuickItem(item) },
                     onTogglePin = onTogglePin,
+                    onAssignPathShortcut = onAssignPathShortcut,
                     readIconAsset = readIconAsset,
                 )
             }
@@ -875,6 +903,7 @@ private fun QuickOpenResultRow(
     item: QuickOpenItem,
     onClick: () -> Unit,
     onTogglePin: ((path: String, pinned: Boolean) -> Unit)?,
+    onAssignPathShortcut: ((path: String, title: String) -> Unit)?,
     readIconAsset: (String) -> ByteArray?,
 ) {
     val highlightColor = MaterialTheme.colorScheme.onSurface
@@ -949,6 +978,12 @@ private fun QuickOpenResultRow(
                             )
                         }
                     }
+                }
+            }
+
+            if (noteKind != null && onAssignPathShortcut != null) {
+                IconButton(onClick = { onAssignPathShortcut(noteKind.path, item.displayTitle) }) {
+                    Icon(Icons.Default.Keyboard, contentDescription = "Assign shortcut to ${item.displayTitle}")
                 }
             }
 
@@ -1056,4 +1091,21 @@ private fun composeScopedFilterGroup(
             children = listOf(FilterNode.Group(filterGroup)) + extra,
         )
     }
+}
+
+internal class LauncherSearchOptions(initialTags: Set<String>) {
+    val filterGroup = mutableStateOf(
+        if (initialTags.isEmpty()) FilterGroup() else FilterGroup(children = listOf(
+            FilterNode.Rule(FilterRule(
+                field = FilterField.Tags,
+                op = FilterOperator.IN_LIST,
+                value = FilterValue.StringList(initialTags.sorted()),
+            )),
+        )),
+    )
+    val sort = mutableStateOf(SortSpec.DEFAULT_RECENT)
+    val viewAs = mutableStateOf(ViewPresentation.NOTES)
+    val notesLayout = mutableStateOf(NotesViewLayout.LIST)
+    val todoLayout = mutableStateOf(TodoViewLayout.NESTED)
+    val calendarLayout = mutableStateOf(CalendarViewLayout.MONTH)
 }

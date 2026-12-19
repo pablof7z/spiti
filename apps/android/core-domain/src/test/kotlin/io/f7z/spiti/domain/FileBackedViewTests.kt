@@ -18,7 +18,7 @@ import io.f7z.spiti.domain.views.ViewEvaluator
 import io.f7z.spiti.domain.views.ViewPresentation
 import io.f7z.spiti.domain.views.ViewQueryWire
 import io.f7z.spiti.domain.views.ViewResolution
-import io.f7z.spiti.domain.views.ViewSort
+import io.f7z.spiti.domain.views.SortSpec
 import io.f7z.spiti.domain.views.SettingsNode
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
 import io.f7z.spiti.domain.workspace.WorkspacePath
@@ -51,7 +51,7 @@ class FileBackedViewTests {
         assertEquals("rectangle.split.3x1", view.icon)
         assertEquals(ViewPresentation.KANBAN, view.viewAs)
         assertEquals(ArchiveFilterMode.INCLUDE, view.archived)
-        assertEquals(ViewSort.DEFAULT_RECENT, view.sort)
+        assertEquals(SortSpec.DEFAULT_RECENT, view.sort)
         assertFalse(view.isPinned)
         assertEquals(listOf("not-now", "__maybe__", "done"), view.effectiveKanbanConfig.columns.map { it.id })
         assertTrue(view.effectiveKanbanConfig.columns[1].startsFolded)

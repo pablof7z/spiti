@@ -43,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -85,6 +86,7 @@ import io.f7z.spiti.domain.workspace.WorkspacePath
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 /**
  * Lazy child sub-note descriptor for an unlinked checklist item.
@@ -185,6 +187,7 @@ fun ChecklistSection(
     onFocusItem: (String?) -> Unit,
     onMoveOutsideSegment: (direction: Int) -> Boolean,
     onBodyChanged: (String) -> Unit,
+    onToggleChecklist: (suspend (source: String, line: Int) -> Int?)? = null,
     onSaveNote: (path: String, markdown: String) -> Unit,
     onSaveLinkedNote: (PromotedSubNoteResult) -> Unit,
     onOpenNote: (path: String) -> Unit,
@@ -192,6 +195,9 @@ fun ChecklistSection(
     modifier: Modifier = Modifier,
 ) {
     val persistedBody = parentDocument.body
+    val scope = rememberCoroutineScope()
+    var toggleError by remember(parentPath) { mutableStateOf(false) }
+    var toggling by remember(parentPath) { mutableStateOf(false) }
     var dueDateTargetItem by remember(parentPath) { mutableStateOf<ChecklistItem?>(null) }
     var dueDateTargetTitle by remember(parentPath) { mutableStateOf<String?>(null) }
     var pendingFocusIndex by remember(parentPath) { mutableStateOf<Int?>(null) }
@@ -426,6 +432,9 @@ fun ChecklistSection(
             .testTag("checklist-section-$segmentIndex"),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        if (toggleError) {
+            Text("The todo changed. Review the note and try again.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         segment.items.forEachIndexed { itemIdx, item ->
             val resolvedChildPath = remember(item.linkTarget, parentPath) {
                 item.linkTarget?.let { workspaceIndex.notePaths.existingLink(it, parentPath) }
@@ -457,14 +466,20 @@ fun ChecklistSection(
                 canMoveDown = itemIdx < segment.items.lastIndex,
                 hasLinkedTarget = resolvedChildPath != null && resolvedChildPath in notesMap,
                 onToggle = {
-                    if (!isReadOnly) {
-                        val updated = SegmentedDocumentCodec.toggleAndSortChecklist(
-                            inBody = persistedBody,
-                            persistedDocument = persistedDocument,
-                            itemId = item.id,
-                        )
-                        if (updated != null) {
-                            onBodyChanged(updated)
+                    if (!isReadOnly && !toggling) {
+                        val source = SegmentedDocumentCodec.sourceChecklistBlock(persistedBody, persistedDocument, item.id)
+                        if (source != null && onToggleChecklist != null) {
+                            toggling = true
+                            scope.launch {
+                                try {
+                                    toggleError = onToggleChecklist(parentDocument.source, source.rawRange.start) == null
+                                } finally {
+                                    toggling = false
+                                }
+                            }
+                        } else if (source != null) {
+                            MarkdownBlocks.checkedChecklistToggle(persistedBody, persistedBody, source.rawRange.start)
+                                ?.body?.let(onBodyChanged)
                         }
                     }
                 },

@@ -1,5 +1,6 @@
 package io.f7z.spiti.domain.views
 
+import io.f7z.spiti.domain.markdown.MarkdownFence
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import kotlinx.serialization.SerializationException
@@ -52,7 +53,7 @@ object ViewDocument {
                     )
                 )
             ),
-            sort = ViewSort.DEFAULT_RECENT,
+            sort = SortSpec.DEFAULT_RECENT,
             viewAs = ViewPresentation.TODOS,
             notesLayout = NotesViewLayout.LIST,
             todoLayout = TodoViewLayout.NESTED,
@@ -80,7 +81,7 @@ object ViewDocument {
                     )
                 )
             ),
-            sort = ViewSort.DEFAULT_DUE_ASCENDING,
+            sort = SortSpec.DEFAULT_DUE_ASCENDING,
             viewAs = ViewPresentation.CALENDAR,
             notesLayout = NotesViewLayout.LIST,
             todoLayout = TodoViewLayout.NESTED,
@@ -108,7 +109,7 @@ object ViewDocument {
                     )
                 )
             ),
-            sort = ViewSort.DEFAULT_TITLE,
+            sort = SortSpec.DEFAULT_TITLE,
             viewAs = ViewPresentation.CONTACTS,
             notesLayout = NotesViewLayout.LIST,
             todoLayout = TodoViewLayout.NESTED,
@@ -127,18 +128,63 @@ object ViewDocument {
         "kanbanConfig", "showMatchingCount", "showUnreadIndicator",
     )
 
-    fun extractViewBlockJSON(body: String): String? {
-        val lines = body.lineSequence().iterator()
-        for (line in lines) {
-            if (line.trim() !in setOf("```spiti-view", "``` spiti-view")) continue
-            val collected = mutableListOf<String>()
-            for (inner in lines) {
-                if (inner.trim() == "```") return collected.joinToString("\n")
-                collected.add(inner)
-            }
-        }
-        return null
+    const val FENCE_LANGUAGE = "spiti-view"
+
+    /** A fence distinguishes an unset field from a deliberate override of its default. */
+    data class BlockPayload(
+        val title: String?,
+        val icon: String?,
+        val extendsPath: String?,
+        val filter: FilterGroup?,
+        val archived: ArchiveFilterMode?,
+        val sort: SortSpec?,
+        val viewAs: ViewPresentation?,
+        val notesLayout: NotesViewLayout?,
+        val todoLayout: TodoViewLayout?,
+        val calendarLayout: CalendarViewLayout?,
+        val kanbanConfig: KanbanBoardConfig?,
+        val showMatchingCount: Boolean?,
+        val showUnreadIndicator: Boolean?,
+        val limit: Int?,
+    ) {
+        val effectiveLimit: Int get() = (limit ?: 10).coerceIn(1, 100)
+
+        internal fun applyTo(defaults: WorkspaceView) = defaults.copy(
+            filter = filter?.let { conjoin(defaults.filter, it) } ?: defaults.filter,
+            archived = archived ?: defaults.archived,
+            sort = sort ?: defaults.sort,
+            viewAs = viewAs ?: defaults.viewAs,
+            notesLayout = notesLayout ?: defaults.notesLayout,
+            todoLayout = todoLayout ?: defaults.todoLayout,
+            calendarLayout = calendarLayout ?: defaults.calendarLayout,
+            kanbanConfig = kanbanConfig ?: defaults.kanbanConfig,
+            showMatchingCount = showMatchingCount ?: defaults.showMatchingCount,
+            showUnreadIndicator = showUnreadIndicator ?: defaults.showUnreadIndicator,
+        )
     }
+
+    fun extractViewBlockJSON(body: String): String? =
+        MarkdownFence.find(body, FENCE_LANGUAGE)?.body?.substring(body)
+
+    fun parseBlock(json: String): BlockPayload? = runCatching {
+        val wire = wireJson.parseToJsonElement(json) as? JsonObject ?: throw SerializationException("Expected view object")
+        BlockPayload(
+            title = wire.nonEmptyString("title"),
+            icon = wire.nonEmptyString("icon"),
+            extendsPath = wire.nonEmptyString("extends"),
+            filter = wire["where"]?.takeUnless { it == JsonNull }?.let(ViewQueryWire::decodeFilter),
+            archived = wire.decode<ArchiveFilterMode>("archived"),
+            sort = wire["sort"]?.takeUnless { it == JsonNull }?.let(ViewQueryWire::decodeSort),
+            viewAs = wire.decode<ViewPresentation>("viewAs"),
+            notesLayout = wire.decode<NotesViewLayout>("notesLayout"),
+            todoLayout = wire.decode<TodoViewLayout>("todoLayout"),
+            calendarLayout = wire.decode<CalendarViewLayout>("calendarLayout"),
+            kanbanConfig = wire.decodeKanban(),
+            showMatchingCount = wire.decode<Boolean>("showMatchingCount"),
+            showUnreadIndicator = wire.decode<Boolean>("showUnreadIndicator"),
+            limit = wire.decode<Int>("limit"),
+        )
+    }.getOrNull()
 
     fun parse(path: String, markdown: String): WorkspaceView? {
         val doc = NoteDocument(markdown)
@@ -146,23 +192,55 @@ object ViewDocument {
         val title = doc.title?.takeUnless { it.isBlank() } ?: WorkspacePath.displayName(path)
         val icon = doc.propertyValue("icon")
         val defaults = WorkspaceView(id = path, title = title, icon = icon, isPinned = false, filter = FilterGroup(id = "where"))
-        val json = extractViewBlockJSON(doc.body) ?: return defaults
-        return runCatching {
-            val wire = wireJson.parseToJsonElement(json) as? JsonObject ?: throw SerializationException("Expected view object")
-            defaults.copy(
-                extendsPath = wire.string("extends")?.trim()?.ifEmpty { null },
-                filter = ViewQueryWire.decodeFilter(wire["where"]),
-                archived = wire.decode<ArchiveFilterMode>("archived") ?: defaults.archived,
-                sort = wire["sort"]?.takeUnless { it == JsonNull }?.let(ViewQueryWire::decodeSort) ?: defaults.sort,
-                viewAs = wire.decode<ViewPresentation>("viewAs") ?: defaults.viewAs,
-                notesLayout = wire.decode<NotesViewLayout>("notesLayout") ?: defaults.notesLayout,
-                todoLayout = wire.decode<TodoViewLayout>("todoLayout") ?: defaults.todoLayout,
-                calendarLayout = wire.decode<CalendarViewLayout>("calendarLayout") ?: defaults.calendarLayout,
-                kanbanConfig = wire.decodeKanban(),
-                showMatchingCount = wire.decode<Boolean>("showMatchingCount") ?: defaults.showMatchingCount,
-                showUnreadIndicator = wire.decode<Boolean>("showUnreadIndicator") ?: defaults.showUnreadIndicator,
+        val payload = extractViewBlockJSON(doc.body)?.let(::parseBlock) ?: return defaults
+        return payload.applyTo(defaults).copy(extendsPath = payload.extendsPath)
+    }
+
+    fun resolvePath(
+        target: String,
+        hostPath: String,
+        catalog: WorkspacePath.Catalog,
+        lookupView: (String) -> WorkspaceView?,
+    ): WorkspaceView? = lookupView(target)
+        ?: WorkspacePath.normalize(target)?.let(lookupView)
+        ?: catalog.existingLink(target, hostPath)?.let(lookupView)
+
+    fun resolveInline(
+        payload: BlockPayload,
+        hostPath: String,
+        catalog: WorkspacePath.Catalog,
+        lookupView: (String) -> WorkspaceView?,
+    ): ViewResolution {
+        val defaultPresentation = payload.viewAs
+            ?: if (payload.todoLayout != null) ViewPresentation.TODOS else ViewPresentation.NOTES
+        val id = "$hostPath#inline-view"
+        val defaults = WorkspaceView(
+            id = id,
+            title = defaultPresentation.label,
+            filter = FilterGroup(id = "where"),
+            isPinned = false,
+            viewAs = defaultPresentation,
+        )
+        return resolveUsingBase(payload.extendsPath, { resolvePath(it, hostPath, catalog, lookupView) }) { base ->
+            payload.applyTo(base ?: defaults).copy(
+                id = id,
+                title = payload.title ?: base?.title ?: defaults.title,
+                icon = payload.icon ?: base?.icon,
+                extendsPath = base?.id,
+                isPinned = false,
+                showUnreadIndicator = false,
             )
-        }.getOrDefault(defaults)
+        }
+    }
+
+    /** Serialize recognized insertion fields without touching any existing source. */
+    fun formatInline(extending: String? = null): String {
+        val fields = if (extending == null) {
+            mapOf("viewAs" to JsonPrimitive("todos"), "todoLayout" to JsonPrimitive("nested"))
+        } else {
+            mapOf("extends" to JsonPrimitive(extending))
+        }
+        return fencedBlock(FENCE_LANGUAGE, wireJson.encodeToString(JsonObject(fields)))
     }
 
     fun serialize(view: WorkspaceView, existingMarkdown: String? = null): String {
@@ -207,16 +285,24 @@ object ViewDocument {
         return FilterGroup(id = "resolved-where", children = terms(base, "base") + terms(overlay, "overlay"))
     }
 
-    fun resolve(view: WorkspaceView, lookupView: (String) -> WorkspaceView?): ViewResolution {
-        val rawExtends = view.extendsPath?.trim()?.ifEmpty { null }
-            ?: return ViewResolution.Resolved(view)
-        val base = lookupView(rawExtends) ?: return ViewResolution.UnresolvedBase(rawExtends)
+    fun resolve(view: WorkspaceView, lookupView: (String) -> WorkspaceView?): ViewResolution =
+        resolveUsingBase(view.extendsPath, lookupView) { base ->
+            if (base == null) view else view.copy(
+                filter = conjoin(base.filter, view.filter),
+                archived = if (view.archived == ArchiveFilterMode.EXCLUDE) base.archived else view.archived,
+                kanbanConfig = view.kanbanConfig ?: base.kanbanConfig,
+            )
+        }
+
+    private fun resolveUsingBase(
+        extendsPath: String?,
+        lookupView: (String) -> WorkspaceView?,
+        merge: (WorkspaceView?) -> WorkspaceView,
+    ): ViewResolution {
+        val target = extendsPath?.trim()?.takeIf(String::isNotEmpty) ?: return ViewResolution.Resolved(merge(null))
+        val base = lookupView(target) ?: return ViewResolution.UnresolvedBase(target)
         if (!base.extendsPath.isNullOrBlank()) return ViewResolution.ChainedExtensionNotAllowed(base.id)
-        return ViewResolution.Resolved(view.copy(
-            filter = conjoin(base.filter, view.filter),
-            archived = if (view.archived == ArchiveFilterMode.EXCLUDE) base.archived else view.archived,
-            kanbanConfig = view.kanbanConfig ?: base.kanbanConfig,
-        ), base.id)
+        return ViewResolution.Resolved(merge(base), base.id)
     }
 
     private fun JsonObject.decodeKanban(): KanbanBoardConfig? {
@@ -289,6 +375,8 @@ object ViewDocument {
 
     private inline fun <reified T> JsonObject.decode(key: String): T? =
         this[key]?.takeUnless { it == JsonNull }?.let { wireJson.decodeFromJsonElement<T>(it) }
+
+    private fun JsonObject.nonEmptyString(key: String): String? = string(key)?.trim()?.takeIf(String::isNotEmpty)
 
     private fun JsonObject.string(key: String): String? =
         (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content

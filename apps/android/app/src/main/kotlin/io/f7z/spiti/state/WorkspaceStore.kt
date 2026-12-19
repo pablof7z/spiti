@@ -11,6 +11,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import io.f7z.spiti.domain.invites.NotesInviteLinkParser
 import io.f7z.spiti.domain.invites.ParsedSpitiLink
+import io.f7z.spiti.domain.markdown.MarkdownBlocks
 import io.f7z.spiti.domain.markdown.ChecklistSegment
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.markdown.SegmentedDocument
@@ -32,6 +33,8 @@ import io.f7z.spiti.domain.views.ViewEvaluationResult
 import io.f7z.spiti.domain.views.ViewEvaluator
 import io.f7z.spiti.domain.views.ViewSidebarSummary
 import io.f7z.spiti.domain.views.SettingsNode
+import io.f7z.spiti.domain.views.SettingsPathTarget
+import io.f7z.spiti.domain.views.SortSpec
 import io.f7z.spiti.domain.workspace.HouseholdMember
 import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.workspace.NoteChangeEntry
@@ -2538,22 +2541,54 @@ class WorkspaceStore(
         selectDestination(WorkspaceDestination.Draft(draft))
     }
 
-    fun toggleChecklistItem(
+    /** Returns the new checkbox location only after the checked write succeeds. */
+    suspend fun toggleWorkspaceChecklist(
+        groupId: String?,
         rawPath: String,
-        itemId: String,
-        persistedDocument: SegmentedDocument? = null,
-    ) {
-        val path = normalizeNotePath(rawPath) ?: WorkspacePath.normalize(rawPath) ?: return
-        val currentText = _uiState.value.notesMap[path] ?: return
-        val doc = NoteDocument(currentText)
-        val segmented = persistedDocument ?: SegmentedDocumentCodec.parse(doc.body)
-        val updatedBody = SegmentedDocumentCodec.toggleAndSortChecklist(
-            inBody = doc.body,
-            persistedDocument = segmented,
-            itemId = itemId,
-        ) ?: return
-        val updatedSource = doc.replacingBody(updatedBody)
-        saveNote(path, updatedSource)
+        expectedSource: String,
+        lineLocation: Int,
+    ): Int? {
+        val path = normalizeNotePath(rawPath) ?: WorkspacePath.normalize(rawPath) ?: return null
+        return try {
+            storeMutex.withLock {
+                val state = _uiState.value
+                if (groupId == null || groupId != state.activeGroupId || !state.canMutateGroupSettings) {
+                    return@withLock null
+                }
+                val peer = activeNotes ?: return@withLock null
+                val persisted = state.notesMap[path] ?: return@withLock null
+                val note = activeEditorNote()?.takeIf { path == state.destination.activeNotePath }
+                val draft = editorDraft?.takeIf { note != null && it.note == note }
+                val current = draft?.markdown ?: persisted
+                if (expectedSource != current && expectedSource != persisted && expectedSource != draft?.base) {
+                    return@withLock null
+                }
+                val doc = NoteDocument(current)
+                val mutation = MarkdownBlocks.checkedChecklistToggle(
+                    expectedBody = if (current == expectedSource) doc.body else NoteDocument(expectedSource).body,
+                    currentBody = doc.body,
+                    lineLocation = lineLocation,
+                ) ?: return@withLock null
+                val updated = doc.replacingBody(mutation.body)
+                if (note != null) {
+                    draftAutosave?.cancel()
+                    editorDraft = EditorDraft(note, draft?.base ?: persisted, updated)
+                    if (!flushEditorLocked()) return@withLock null
+                } else {
+                    val saved = withContext(Dispatchers.IO) { peer.saveNoteIfUnchanged(path, persisted, updated) }
+                    if (!saved) return@withLock null
+                    _uiState.update { it.copy(pathMetadata = optimisticLoroMetadata(it, path)) }
+                    withContext(Dispatchers.IO) { runCatching { peer.nudgeSync() } }
+                    reloadActiveStateLocked(peer, groupId, state.activeGroupName)
+                }
+                mutation.movedToLine
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            setError("Couldn’t update the checklist. Try again.")
+            null
+        }
     }
 
     fun togglePin(rawPath: String) {
@@ -3082,6 +3117,23 @@ class WorkspaceStore(
         scopePath: String,
         node: SettingsNode?,
         expectedGroupId: String? = _uiState.value.activeGroupId,
+    ) = updatePathSettings(expectedGroupId) { scopePath to node }
+
+    fun updateFolderSort(target: SettingsPathTarget, sort: SortSpec, expectedGroupId: String?) =
+        updatePathSettings(expectedGroupId) { state ->
+            LayeredSettingsResolver.updatedSharedDirectoryNode(
+                value = sort,
+                getter = SettingsNode::folderSort,
+                setter = SettingsNode::withFolderSort,
+                defaultValue = SortSpec.DEFAULT_FOLDER,
+                target = target,
+                shared = state.sharedPathSettings,
+            )
+        }
+
+    private fun updatePathSettings(
+        expectedGroupId: String?,
+        resolveUpdate: (WorkspaceUiState) -> Pair<String, SettingsNode?>,
     ) {
         val groupId = expectedGroupId ?: return
         scope.launch {
@@ -3090,6 +3142,7 @@ class WorkspaceStore(
                     val state = _uiState.value
                     if (state.activeGroupId != groupId || !state.canMutateGroupSettings) return@withLock
                     val notes = activeNotes ?: return@withLock
+                    val (scopePath, node) = resolveUpdate(state)
                     val json = node?.takeUnless { it.isEmpty }?.toJsonString()
                     withContext(Dispatchers.IO) {
                         notes.setPathSettings(scopePath, json)

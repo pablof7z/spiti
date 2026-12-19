@@ -3,7 +3,7 @@ package io.f7z.spiti.domain.views
 import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.markdown.MemberReference
 import io.f7z.spiti.domain.markdown.NoteDocument
-import io.f7z.spiti.domain.workspace.DomainCollator
+import io.f7z.spiti.domain.workspace.PathMetadataStore
 import io.f7z.spiti.domain.workspace.TypoQuery
 import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
@@ -51,11 +51,14 @@ object ViewEvaluator {
         val currentMemberNames: Set<String> = emptySet(),
         val roster: HouseholdRoster? = null,
         groupPresenceByPath: Map<String, NotePresenceSummary> = emptyMap(),
+        pathMetadata: PathMetadataStore = PathMetadataStore(),
     ) {
         val unseenPaths: Set<String> = unseenPaths.map { it.lowercase(Locale.ROOT) }.toSet()
         val groupPresenceByPath: Map<String, NotePresenceSummary> = groupPresenceByPath.mapKeys { (k, _) ->
             (WorkspacePath.normalize(k) ?: k).trim('/').lowercase(Locale.ROOT)
         }
+        val itemSortContext = ItemSortContext(this.groupPresenceByPath, pathMetadata, zoneId)
+
         val today: LocalDate get() = now.atZone(zoneId).toLocalDate()
     }
 
@@ -190,7 +193,7 @@ object ViewEvaluator {
     private fun evaluateTodos(
         group: FilterGroup,
         archived: ArchiveFilterMode,
-        sort: ViewSort,
+        sort: SortSpec,
         context: Context
     ): ViewEvaluationResult {
         val matchedGroups = mutableListOf<WorkspaceTodoPageGroup>()
@@ -264,7 +267,7 @@ object ViewEvaluator {
             }
         }
 
-        val sortedGroups = sortTodoGroups(matchedGroups, sort, context.index)
+        val sortedGroups = sortTodoGroups(matchedGroups, sort, context.index, context.itemSortContext)
         val hasUnread = matchingPaths.any { it in context.unseenPaths }
         return ViewEvaluationResult(
             entries = sortedGroups.mapNotNull { context.index.entry(it.pagePath) },
@@ -279,7 +282,7 @@ object ViewEvaluator {
     private fun evaluateCalendar(
         group: FilterGroup,
         archived: ArchiveFilterMode,
-        sort: ViewSort,
+        sort: SortSpec,
         context: Context
     ): ViewEvaluationResult {
         val matched = mutableListOf<WorkspaceCalendarItem>()
@@ -325,7 +328,7 @@ object ViewEvaluator {
             }
         }
 
-        val sorted = sortCalendarItems(matched, sort, context.index)
+        val sorted = sortCalendarItems(matched, sort, context.index, context.itemSortContext)
         val hasUnread = matchingPaths.any { it in context.unseenPaths }
         return ViewEvaluationResult(
             entries = emptyList(),
@@ -340,7 +343,7 @@ object ViewEvaluator {
     private fun evaluateEntries(
         group: FilterGroup,
         archived: ArchiveFilterMode,
-        sort: ViewSort,
+        sort: SortSpec,
         contactsOnlyDefault: Boolean,
         context: Context
     ): ViewEvaluationResult {
@@ -428,7 +431,7 @@ object ViewEvaluator {
             }
         }
 
-        val sorted = sortEntries(matched, sort)
+        val sorted = sortEntries(matched, sort, context.itemSortContext)
         val hasUnread = matchingPaths.any { it in context.unseenPaths }
         return ViewEvaluationResult(
             entries = sorted,
@@ -824,91 +827,35 @@ object ViewEvaluator {
         }
     }
 
-    fun sortEntries(entries: List<WorkspaceEntrySummary>, sort: ViewSort): List<WorkspaceEntrySummary> {
-        val asc = sort.direction == ViewSortDirection.ASCENDING
-        return entries.sortedWith { lhs, rhs ->
-            val cmp = when (sort.field) {
-                ViewSortField.UPDATED_AT, ViewSortField.MATCHING_COUNT -> {
-                    if (lhs.updatedAtMs != rhs.updatedAtMs) {
-                        if (asc) lhs.updatedAtMs.compareTo(rhs.updatedAtMs) else rhs.updatedAtMs.compareTo(lhs.updatedAtMs)
-                    } else 0
-                }
-                ViewSortField.CREATED_AT -> compareOptional(lhs.createdAt, rhs.createdAt, asc)
-                ViewSortField.DUE -> compareOptional(lhs.dueDate, rhs.dueDate, asc)
-                ViewSortField.TITLE -> {
-                    val t = DomainCollator.compareCaseInsensitive(lhs.title, rhs.title)
-                    if (asc) t else -t
-                }
-            }
-            if (cmp != 0) cmp else DomainCollator.compareCaseInsensitive(lhs.title, rhs.title)
-        }
-    }
+    fun sortEntries(
+        entries: List<WorkspaceEntrySummary>,
+        sort: SortSpec,
+        sortContext: ItemSortContext = ItemSortContext(),
+    ): List<WorkspaceEntrySummary> = ItemSorter.sort(entries, sort, sortContext.zone, sortContext::forEntry)
 
     fun sortTodoGroups(
         groups: List<WorkspaceTodoPageGroup>,
-        sort: ViewSort,
-        index: WorkspaceIndex
-    ): List<WorkspaceTodoPageGroup> {
-        val asc = sort.direction == ViewSortDirection.ASCENDING
-        return groups.sortedWith { lhs, rhs ->
-            val cmp = when (sort.field) {
-                ViewSortField.UPDATED_AT -> if (lhs.updatedAtMs != rhs.updatedAtMs) {
-                    if (asc) lhs.updatedAtMs.compareTo(rhs.updatedAtMs) else rhs.updatedAtMs.compareTo(lhs.updatedAtMs)
-                } else 0
-                ViewSortField.CREATED_AT -> compareOptional(
-                    index.entry(lhs.pagePath)?.createdAt,
-                    index.entry(rhs.pagePath)?.createdAt,
-                    asc
-                )
-                ViewSortField.DUE -> compareOptional(lhs.dueDate, rhs.dueDate, asc)
-                ViewSortField.MATCHING_COUNT -> if (lhs.items.size != rhs.items.size) {
-                    if (asc) lhs.items.size.compareTo(rhs.items.size) else rhs.items.size.compareTo(lhs.items.size)
-                } else 0
-                ViewSortField.TITLE -> {
-                    val t = DomainCollator.compareCaseInsensitive(lhs.title, rhs.title)
-                    if (asc) t else -t
-                }
-            }
-            if (cmp != 0) cmp else DomainCollator.compareCaseInsensitive(lhs.title, rhs.title)
-        }
+        sort: SortSpec,
+        index: WorkspaceIndex,
+        sortContext: ItemSortContext = ItemSortContext(),
+    ): List<WorkspaceTodoPageGroup> = ItemSorter.sort(groups, sort, sortContext.zone) { group ->
+        group.sortableItem(group.items.size, sortContext, index.entry(group.pagePath))
     }
 
     fun sortCalendarItems(
         items: List<WorkspaceCalendarItem>,
-        sort: ViewSort,
-        index: WorkspaceIndex
-    ): List<WorkspaceCalendarItem> {
-        val asc = sort.direction == ViewSortDirection.ASCENDING
-        return items.sortedWith { lhs, rhs ->
-            val cmp = when (sort.field) {
-                ViewSortField.DUE -> if (lhs.startEpochMs != rhs.startEpochMs) {
-                    if (asc) lhs.startEpochMs.compareTo(rhs.startEpochMs) else rhs.startEpochMs.compareTo(lhs.startEpochMs)
-                } else 0
-                ViewSortField.UPDATED_AT, ViewSortField.MATCHING_COUNT ->
-                    if (lhs.updatedAtMs != rhs.updatedAtMs) {
-                        if (asc) lhs.updatedAtMs.compareTo(rhs.updatedAtMs) else rhs.updatedAtMs.compareTo(lhs.updatedAtMs)
-                    } else 0
-                ViewSortField.CREATED_AT -> compareOptional(
-                    index.entry(lhs.pagePath)?.createdAt,
-                    index.entry(rhs.pagePath)?.createdAt,
-                    asc
-                )
-                ViewSortField.TITLE -> {
-                    val t = DomainCollator.compareCaseInsensitive(lhs.title, rhs.title)
-                    if (asc) t else -t
-                }
-            }
-            if (cmp != 0) cmp else lhs.startEpochMs.compareTo(rhs.startEpochMs)
-        }
-    }
-
-    private fun <T : Comparable<T>> compareOptional(lhs: T?, rhs: T?, asc: Boolean): Int {
-        if (lhs == rhs) return 0
-        return when {
-            lhs != null && rhs != null -> if (asc) lhs.compareTo(rhs) else rhs.compareTo(lhs)
-            lhs != null -> -1
-            else -> 1
-        }
+        sort: SortSpec,
+        index: WorkspaceIndex,
+        sortContext: ItemSortContext = ItemSortContext(),
+    ): List<WorkspaceCalendarItem> = ItemSorter.sort(items, sort, sortContext.zone) { item ->
+        sortContext.forPath(
+            title = item.title,
+            path = item.pagePath,
+            createdAt = index.entry(item.pagePath)?.createdAt,
+            updatedAtMs = item.updatedAtMs,
+            due = Instant.ofEpochMilli(item.startEpochMs),
+            properties = item.frontmatterProperties,
+        )
     }
 }
 
@@ -1048,7 +995,8 @@ class ViewStickyRetention {
         evaluation: ViewEvaluationResult,
         key: ResetKey,
         view: WorkspaceView,
-        index: WorkspaceIndex
+        index: WorkspaceIndex,
+        sortContext: ItemSortContext = ItemSortContext(),
     ): Resolved {
         val sameSession = resetKey == key
         val activeSeenTodos = if (sameSession) reconcileTodos(index) else emptyList()
@@ -1097,7 +1045,7 @@ class ViewStickyRetention {
                     )
                 )
             }
-            resolvedTodoGroups = ViewEvaluator.sortTodoGroups(groups, view.sort, index)
+            resolvedTodoGroups = ViewEvaluator.sortTodoGroups(groups, view.sort, index, sortContext)
             nonMatchingTodoGroupPaths = staleGroupPaths
         }
 
@@ -1115,7 +1063,7 @@ class ViewStickyRetention {
                 nonMatchingEntryPaths = emptySet()
             } else {
                 nonMatchingEntryPaths = surviving.mapTo(mutableSetOf()) { it.path.lowercase(Locale.ROOT) }
-                resolvedEntries = ViewEvaluator.sortEntries(evaluation.entries + surviving, view.sort)
+                resolvedEntries = ViewEvaluator.sortEntries(evaluation.entries + surviving, view.sort, sortContext)
             }
         }
 
@@ -1137,7 +1085,8 @@ class ViewStickyRetention {
                 resolvedCalendarItems = ViewEvaluator.sortCalendarItems(
                     evaluation.calendarItems + surviving,
                     view.sort,
-                    index
+                    index,
+                    sortContext,
                 )
             }
         }

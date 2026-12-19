@@ -342,6 +342,36 @@ private fun KanbanColumnHeader(
     }
 }
 
+/** Kanban cards inside a document use the same move menu and child preview as the board. */
+@Composable
+internal fun InlineKanbanCards(
+    bucket: KanbanBucket,
+    moveTargets: List<KanbanColumn>,
+    onOpenPage: (String) -> Unit,
+    onMove: (String, KanbanColumn) -> Unit,
+) {
+    var expandedCards by remember(bucket.column.id) { mutableStateOf(emptySet<String>()) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (bucket.cards.isEmpty()) Text("No cards in this column.", style = MaterialTheme.typography.bodyMedium)
+        bucket.cards.forEach { card ->
+            val path = card.entry.path
+            androidx.compose.runtime.key(path) {
+                KanbanCard(
+                    card = card,
+                    moveTargets = moveTargets,
+                    drag = null,
+                    expanded = path in expandedCards,
+                    onToggleChildren = {
+                        expandedCards = if (path in expandedCards) expandedCards - path else expandedCards + path
+                    },
+                    onOpenPage = onOpenPage,
+                    onMove = onMove,
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun KanbanCard(

@@ -10,7 +10,7 @@ object WorkspacePath {
     const val ROOT_README = "README.md"
 
     private val externalSchemes: Set<String> = setOf(
-        "http", "https", "mailto", "tel", "sms", "household-member", "spiti"
+        "http", "https", "mailto", "tel", "sms", "household-member", "spiti", "tts29"
     )
     private val illegalComponentChars: Set<Char> = setOf(
         '\\', '<', '>', ':', '"', '|', '?', '*'

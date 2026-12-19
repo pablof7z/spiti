@@ -14,9 +14,9 @@ import io.f7z.spiti.domain.views.FilterValue
 import io.f7z.spiti.domain.views.WorkspaceView
 import io.f7z.spiti.domain.views.ViewEvaluator
 import io.f7z.spiti.domain.views.ViewPresentation
-import io.f7z.spiti.domain.views.ViewSort
-import io.f7z.spiti.domain.views.ViewSortDirection
-import io.f7z.spiti.domain.views.ViewSortField
+import io.f7z.spiti.domain.views.SortSpec
+import io.f7z.spiti.domain.views.SortDirection
+import io.f7z.spiti.domain.views.SortKey
 import io.f7z.spiti.domain.views.SettingsNode
 import io.f7z.spiti.domain.workspace.DomainPlainSummary
 import io.f7z.spiti.domain.workspace.HouseholdMember
@@ -394,7 +394,7 @@ class DifferentialParityRegressionTests {
             // ViewEvaluator title sort uses case-insensitive Collator
             val titleSorted = ViewEvaluator.sortEntries(
                 entries = index.entries,
-                sort = ViewSort(ViewSortField.TITLE, ViewSortDirection.ASCENDING),
+                sort = SortSpec(SortKey.Title, SortDirection.ASCENDING),
             ).map { it.title }
             assertTrue(titleSorted.indexOf("Éclair") < titleSorted.indexOf("item"))
             assertTrue(titleSorted.indexOf("item") < titleSorted.indexOf("Zoo"))

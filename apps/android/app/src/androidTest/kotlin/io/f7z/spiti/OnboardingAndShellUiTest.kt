@@ -349,6 +349,28 @@ class OnboardingAndShellUiTest {
         }
     }
 
+    @Test
+    fun inlineTodoChecksSourceWithoutRewritingItsFence() {
+        createGroupFromOnboarding("Workshop", "Alex")
+        val store = (composeRule.activity.application as SpitiApplication).workspaceStore
+        val path = "morning.md"
+        val payload = """{"title":"Today’s preparation","viewAs":"todos","limit":1,"where":{"all":[["status","!=","done"]]},"extension":{"keep":true}}"""
+        val note = "# Morning\n\n```spiti-view\n$payload\n```\n\n- [ ] Pack lunch\n"
+        composeRule.runOnIdle { store.createNoteAtPath(path, note) }
+        composeRule.waitUntil(10_000) { store.uiState.value.notesMap[path]?.contains(payload) == true }
+        composeRule.runOnIdle { store.openNote(path) }
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithTag("inline-workspace-view").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Today’s preparation").assertIsDisplayed()
+        val line = io.f7z.spiti.domain.markdown.NoteDocument(note).body.indexOf("- [ ]")
+        composeRule.onNodeWithTag("todos-checkbox-$path#$line").performClick()
+        composeRule.waitUntil(10_000) {
+            store.uiState.value.notesMap[path]?.contains("- [x] Pack lunch") == true
+        }
+        assertTrue(store.uiState.value.notesMap[path].orEmpty().contains(payload))
+    }
+
     private fun createGroupFromOnboarding(groupName: String, displayName: String) {
         composeRule.waitUntil(10_000) {
             composeRule.onAllNodesWithTag("onboarding-create-group").fetchSemanticsNodes().isNotEmpty()

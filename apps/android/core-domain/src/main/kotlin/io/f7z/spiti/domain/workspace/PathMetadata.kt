@@ -166,6 +166,11 @@ data class PathMetadataStore(
         return result
     }
 
+    fun pluginPropertyKeys(): Set<String> =
+        slicesByPath.values.flatMapTo(sortedSetOf()) { slices ->
+            slices.filterKeys { it is PathMetadataSource.Plugin }.values.flatten().map { it.key }
+        }
+
     fun readOnlyFields(path: String): List<PathMetadataField> =
         fields(path).filter { it.isReadOnly }
 
