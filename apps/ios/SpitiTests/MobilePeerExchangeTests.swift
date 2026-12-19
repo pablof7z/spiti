@@ -21,6 +21,19 @@ final class MobilePeerExchangeTests: XCTestCase {
         let notes = store.notes
 
         let notePath = "Exchange/README.md"
+        let viewPath = "Exchange/Priorities.md"
+        let sortTokens = ["-property:priority", "-updatedAt", "title"]
+        let originalView = """
+            ---
+            type: view
+            ---
+            # iPhone priorities
+
+            ```spiti-view
+            {"viewAs":"notes","sort":["-property:priority","-updatedAt","title"],"fixtureExtension":{"kept":true}}
+            ```
+
+            """
         let assetPath = "assets/20261216-c0ffee01.jpg"
         let original = "# iPhone fixture\n\n- [ ] Café and 🍋\n"
         let edited = "# iPhone fixture\n\n- [x] Café and 🍋\n\nAndroid kept the Markdown.\n"
@@ -31,6 +44,7 @@ final class MobilePeerExchangeTests: XCTestCase {
 
         try notes.createGroup(name: "Synthetic mobile exchange", displayName: "iPhone", localFixture: false)
         try notes.saveNote(path: notePath, markdown: original)
+        try notes.saveNote(path: viewPath, markdown: originalView)
         let iphoneAssetFile = workspace.appendingPathComponent("iphone-asset.jpg")
         try Data([0xFF, 0xD8, 0x01, 0xFF, 0xD9]).write(to: iphoneAssetFile)
         _ = try notes.importAssetFromFile(srcFilePath: iphoneAssetFile.path, targetAssetPath: assetPath)
@@ -61,6 +75,15 @@ final class MobilePeerExchangeTests: XCTestCase {
                 try notes.notes().first { $0.path == notePath }?.markdown == edited
                     && notes.pathSettings()["/"].flatMap(SettingsNode.fromJSON) == androidSettings
                     && (try notes.localAssetPath(path: assetPath).flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }) == androidAsset
+            }
+            try await waitFor("Android's edit of the iPhone's compound-sort View") {
+                guard let source = try notes.notes().first(where: { $0.path == viewPath })?.markdown,
+                      let view = ViewDocument.parse(path: viewPath, markdown: source),
+                      view.title == "Android priorities" else { return false }
+                XCTAssertEqual(view.sort.clauses.map(\.wireToken), sortTokens)
+                XCTAssertTrue(source.contains(""fixtureExtension""))
+                XCTAssertTrue(source.contains(""kept""))
+                return true
             }
             try notes.saveNote(path: "Exchange/Verified.md", markdown: "# iPhone verified the Android changes\n")
             notes.nudgeSync()
