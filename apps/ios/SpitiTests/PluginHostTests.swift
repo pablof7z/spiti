@@ -1101,4 +1101,216 @@ final class PluginHostTests: XCTestCase {
         }
         XCTAssertTrue(hasNativeList)
     }
+
+    func testPadAnchoredMarginRailAndPopoverMountInEditor() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-pad-editor-mount-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let notePath = "review.md"
+        let markdown = """
+        # Rollout Plan
+
+        We should stage the rollout across two phases so early feedback shapes the final margin rail spacing and keyboard focus.
+
+        The second phase moves the comment composer onto the document canvas with automatic popover flipping on compact screens.
+        """
+        let store = try WorkspaceStore(rootDirectory: dir)
+        try store.notes.saveNote(path: notePath, markdown: markdown)
+        try store.reload()
+        store.pluginHost.attach(store: store, openPathHandler: { _ in })
+        try store.pluginHost.setPluginEnabled("pad", enabled: true)
+
+        let logicalPath = store.pathCatalog.logicalPath(forStorage: notePath)
+        let ns = markdown as NSString
+        let range1 = ns.range(of: "stage the rollout")
+        let range2 = ns.range(of: "margin rail spacing")
+        let range3 = ns.range(of: "automatic popover flipping")
+        XCTAssertNotEqual(range1.location, NSNotFound)
+        XCTAssertNotEqual(range2.location, NSNotFound)
+        XCTAssertNotEqual(range3.location, NSNotFound)
+
+        let create1 = try await store.pluginHost.noteData.invokeNoteAction(
+            for: logicalPath,
+            pluginID: "pad",
+            actionID: "create",
+            payloadJSON: """
+            {"body":"Keep phase 1 limited to wide Mac Catalyst windows first.","utf16_start":\(range1.location),"utf16_end":\(NSMaxRange(range1))}
+            """,
+            author: "Pablo",
+            role: "human"
+        )
+        XCTAssertTrue(create1.ok)
+
+        let create2 = try await store.pluginHost.noteData.invokeNoteAction(
+            for: logicalPath,
+            pluginID: "pad",
+            actionID: "create",
+            payloadJSON: """
+            {"body":"Check 8pt gap when two threads land on the same paragraph.","utf16_start":\(range2.location),"utf16_end":\(NSMaxRange(range2))}
+            """,
+            author: "Agent",
+            role: "agent"
+        )
+        XCTAssertTrue(create2.ok)
+
+        let create3 = try await store.pluginHost.noteData.invokeNoteAction(
+            for: logicalPath,
+            pluginID: "pad",
+            actionID: "create",
+            payloadJSON: """
+            {"body":"Verify compact iPhone adapts cleanly to a sheet.","utf16_start":\(range3.location),"utf16_end":\(NSMaxRange(range3))}
+            """,
+            author: "Pablo",
+            role: "human"
+        )
+        XCTAssertTrue(create3.ok)
+
+        func makeEditor() -> some View {
+            SegmentedNoteEditor(
+                store: store,
+                path: notePath,
+                bodyText: markdown,
+                bodySourceOffsetUTF16: 0,
+                allowsEditing: true,
+                autoFocus: false,
+                focusTitleTrigger: 0,
+                focusEditorTrigger: 0,
+                liveMarkers: [],
+                liveHighlights: [],
+                pendingInsertToken: 0,
+                pendingInsertText: nil,
+                showsProperties: false,
+                canShowProperties: false,
+                propertiesSource: "",
+                workspacePropertyKeys: [],
+                roster: nil,
+                isContact: false,
+                pageIcon: nil,
+                onTapIcon: {},
+                onShowProperties: {},
+                onHideProperties: {},
+                onPropertyChange: { _ in },
+                imageProvider: { _ in nil },
+                onEdit: { _, _ in true },
+                onOpenLinkedTarget: { _ in },
+                onOpenCreatedPage: { _ in },
+                onOpenPendingSubNote: { _ in },
+                onOpenTag: { _ in },
+                onTapImage: { _, _ in },
+                onTapAttachmentFile: { _ in },
+                onAttach: { _ in },
+                onDismissKeyboard: {},
+                onFocusChange: { _ in },
+                onSelectionChange: { _ in }
+            )
+            .environment(\.isActiveWorkspacePane, true)
+        }
+
+        let windowScene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first
+
+        func makeWindow(frame: CGRect) -> UIWindow {
+            let win = windowScene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: frame)
+            win.frame = frame
+            return win
+        }
+
+        // 1. Wide viewport (1200x800) -> anchored margin rail
+        let wideWindow = makeWindow(frame: CGRect(x: 0, y: 0, width: 1200, height: 800))
+        let wideController = UIHostingController(rootView: makeEditor())
+        wideWindow.rootViewController = wideController
+        wideWindow.makeKeyAndVisible()
+        defer { wideWindow.isHidden = true }
+
+        // Pump runloop for async pad/list load + glyph rect projection
+        for _ in 0..<25 {
+            wideController.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+
+        let decorations = store.pluginHost.editorDecorations(for: logicalPath)
+        XCTAssertEqual(decorations.count, 3)
+
+        // Focus first thread so it expands its reply composer and pins to its anchor Y
+        store.pluginHost.editor.focusEditorDecoration(
+            PluginScopedID(pluginID: "pad", id: decorations[0].id),
+            logicalPath: logicalPath
+        )
+        for _ in 0..<15 {
+            wideController.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+
+        let wideViews = collectSubviews(in: wideController.view)
+        let hasReplyTextField = wideViews.contains { $0 is UITextView || $0 is UITextField }
+        XCTAssertTrue(hasReplyTextField, "Wide editor must mount prose and focused Pad reply input")
+
+        if let outDir = ProcessInfo.processInfo.environment["SPITI_CAPTURE_PAD_SCREENSHOTS"], !outDir.isEmpty {
+            let outURL = URL(fileURLWithPath: outDir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: outURL, withIntermediateDirectories: true)
+
+            let render: (UIWindow, String) -> Void = { win, filename in
+                win.layoutIfNeeded()
+                let renderer = UIGraphicsImageRenderer(bounds: win.bounds)
+                let image = renderer.image { _ in
+                    win.drawHierarchy(in: win.bounds, afterScreenUpdates: true)
+                }
+                if let png = image.pngData() {
+                    try? png.write(to: outURL.appendingPathComponent(filename))
+                }
+            }
+
+            wideWindow.overrideUserInterfaceStyle = .light
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            render(wideWindow, "pad-margin-rail-light.png")
+
+            wideWindow.overrideUserInterfaceStyle = .dark
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            render(wideWindow, "pad-margin-rail-dark.png")
+        }
+
+        // 2. Narrow viewport (700x800 on iPad) -> anchored popover
+        wideWindow.isHidden = true
+        let narrowWindow = makeWindow(frame: CGRect(x: 0, y: 0, width: 700, height: 800))
+        let narrowController = UIHostingController(rootView: makeEditor())
+        narrowWindow.rootViewController = narrowController
+        narrowWindow.overrideUserInterfaceStyle = .light
+        narrowWindow.makeKeyAndVisible()
+        defer { narrowWindow.isHidden = true }
+
+        for _ in 0..<20 {
+            narrowController.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        store.pluginHost.editor.focusEditorDecoration(
+            PluginScopedID(pluginID: "pad", id: decorations[0].id),
+            logicalPath: logicalPath
+        )
+        for _ in 0..<20 {
+            narrowController.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNotNil(
+            narrowController.presentedViewController,
+            "Narrow editor must present an anchored popover when focusing a decoration"
+        )
+
+        if let outDir = ProcessInfo.processInfo.environment["SPITI_CAPTURE_PAD_SCREENSHOTS"], !outDir.isEmpty {
+            let outURL = URL(fileURLWithPath: outDir, isDirectory: true)
+            let renderer = UIGraphicsImageRenderer(bounds: narrowWindow.bounds)
+            let image = renderer.image { _ in
+                narrowWindow.drawHierarchy(in: narrowWindow.bounds, afterScreenUpdates: true)
+            }
+            if let png = image.pngData() {
+                try? png.write(to: outURL.appendingPathComponent("pad-narrow-popover-light.png"))
+            }
+        }
+    }
 }

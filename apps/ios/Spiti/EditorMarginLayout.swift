@@ -21,7 +21,15 @@ enum EditorAnchorKey: Hashable, Sendable {
 struct MarginAnchorItem: Equatable, Sendable {
     let key: EditorAnchorKey
     let anchorY: CGFloat
+    let anchorX: CGFloat
     let cardHeight: CGFloat
+
+    init(key: EditorAnchorKey, anchorY: CGFloat, anchorX: CGFloat = 0, cardHeight: CGFloat) {
+        self.key = key
+        self.anchorY = anchorY
+        self.anchorX = anchorX
+        self.cardHeight = cardHeight
+    }
 }
 
 /// Presentation mode chosen from the editor viewport width.
@@ -59,6 +67,9 @@ enum EditorMarginLayout {
         let sorted = items.sorted { lhs, rhs in
             if lhs.anchorY != rhs.anchorY {
                 return lhs.anchorY < rhs.anchorY
+            }
+            if lhs.anchorX != rhs.anchorX {
+                return lhs.anchorX < rhs.anchorX
             }
             return lhs.key.sortTuple < rhs.key.sortTuple
         }
