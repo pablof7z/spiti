@@ -9,6 +9,7 @@ struct LauncherView: View {
     @Binding var presentation: LauncherPresentationState
     let onOpenNote: (String) -> Void
     let onCreateNote: (String) -> Void
+    let onOpenWebURL: (URL) -> Void
     let globalCommandsProvider: () -> [LauncherCommand]
     let scopedCommandsProvider: (_ scopeDirectory: String, _ scopeNotePath: String?) -> [LauncherCommand]
     let resolveCommandForTarget: (_ target: CommandTarget) -> LauncherCommand?
@@ -43,6 +44,7 @@ struct LauncherView: View {
         presentation: Binding<LauncherPresentationState>,
         onOpenNote: @escaping (String) -> Void,
         onCreateNote: @escaping (String) -> Void,
+        onOpenWebURL: @escaping (URL) -> Void,
         globalCommandsProvider: @escaping () -> [LauncherCommand],
         scopedCommandsProvider: @escaping (_ scopeDirectory: String, _ scopeNotePath: String?) -> [LauncherCommand],
         resolveCommandForTarget: @escaping (_ target: CommandTarget) -> LauncherCommand?,
@@ -57,6 +59,7 @@ struct LauncherView: View {
         self._presentation = presentation
         self.onOpenNote = onOpenNote
         self.onCreateNote = onCreateNote
+        self.onOpenWebURL = onOpenWebURL
         self.globalCommandsProvider = globalCommandsProvider
         self.scopedCommandsProvider = scopedCommandsProvider
         self.resolveCommandForTarget = resolveCommandForTarget
@@ -681,7 +684,7 @@ struct LauncherView: View {
 
                 if horizontalSizeClass != .compact && recordingTarget == nil {
                     HStack(spacing: 10) {
-                        if let activeItem, !activeItem.isCommand, !activeItem.isCreate {
+                        if let activeItem, !activeItem.isCommand, !activeItem.isCreate, !activeItem.isWebURL {
                             keyHint("Tab", label: "scope")
                         }
                         if let pinHint = keymap.displayString(forCommandID: CommandID.launcherTogglePin) {
@@ -825,7 +828,7 @@ struct LauncherView: View {
 
     private func completeSelectedItem() {
         guard presentation.commandPrompt == nil, let item = selectedItem else { return }
-        if item.isCommand { return }
+        if item.isCommand || item.isWebURL { return }
         if let nextScope = LauncherRanker.scopeForTab(
             item: item,
             entries: store.index.entries.filter { !$0.isArchived },
@@ -878,6 +881,10 @@ struct LauncherView: View {
         let parsed = LauncherRanker.parseCommandPrefix(query)
         guard !parsed.isCommandMode, selectedTab != .commands else {
             submitSelectedItem()
+            return
+        }
+        if let item = selectedItem, item.isWebURL {
+            activate(item)
             return
         }
         let rawInput: String = {
@@ -949,6 +956,9 @@ struct LauncherView: View {
             clearMacKeyModifiers()
             isSearchFocused = false
             onCreateNote(path)
+        case .webURL(let url):
+            isSearchFocused = false
+            onOpenWebURL(url)
         case .command(let descriptor, let typedTitle):
             clearMacKeyModifiers()
             if descriptor.id == CommandID.launcherSavePreset {
@@ -1029,6 +1039,8 @@ struct LauncherView: View {
             return store.folderIconImage(forDirectory: dir).map(LauncherResolvedIcon.image)
         case .create:
             return nil
+        case .webURL:
+            return .system("globe")
         case .command(let descriptor, _):
             return .system(descriptor.systemImage)
         }
@@ -1206,6 +1218,12 @@ private struct LauncherRowView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
+        } else if let webURL = item.webURL {
+            Text("Built-in browser · \(webURL.absoluteString)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
         } else if !breadcrumbs.isEmpty || item.isCreate || item.isFolder {
             HStack(spacing: 4) {
                 if item.isCreate {
@@ -1264,6 +1282,12 @@ private struct LauncherRowView: View {
                 Image(systemName: "plus.circle")
                     .font(.subheadline)
                     .foregroundStyle(Color.accentColor)
+                    .frame(width: 28, height: 28)
+                    .accessibilityHidden(true)
+            } else if item.isWebURL {
+                Image(systemName: "arrow.up.right")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
                     .frame(width: 28, height: 28)
                     .accessibilityHidden(true)
             } else if item.target != nil && !isRecordingHotkey && (item.isLauncherPinned || (showsKeyboardHints && (isSelected || isHovered))) {

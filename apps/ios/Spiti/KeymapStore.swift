@@ -612,9 +612,9 @@ enum CommandRegistry {
         ),
         BuiltInCommandDefinition(
             id: CommandID.focusLocationBar, title: "Focus Location Bar", subtitle: nil,
-            category: .navigation, scope: .global, host: .menuBar, isMacOnly: true,
+            category: .navigation, scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("l"), modifiers: .command),
-            iPadDefault: nil
+            iPadDefault: HotkeyBinding(key: .character("l"), modifiers: .command)
         ),
         BuiltInCommandDefinition(
             id: CommandID.toggleSidebar, title: "Toggle Sidebar", subtitle: nil,
@@ -662,9 +662,9 @@ enum CommandRegistry {
         ),
         BuiltInCommandDefinition(
             id: CommandID.newBrowserTab, title: "New Browser Tab", subtitle: nil,
-            category: .tabs, scope: .global, host: .menuBar, isMacOnly: true,
+            category: .navigation, scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("t"), modifiers: [.command, .option]),
-            iPadDefault: nil
+            iPadDefault: HotkeyBinding(key: .character("t"), modifiers: [.command, .option])
         ),
         BuiltInCommandDefinition(
             id: CommandID.previousTab, title: "Previous Tab", subtitle: nil,

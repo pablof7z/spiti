@@ -646,6 +646,12 @@ struct SpitiCommands: Commands {
             }
             .disabled(!capabilities.hasNewView)
 
+            Button("New Browser Tab") {
+                router.dispatch(.command(id: CommandID.newBrowserTab))
+            }
+            .hotkeyShortcut(shortcut(for: CommandID.newBrowserTab))
+            .disabled(!capabilities.hasNewBrowserTab)
+
             #if targetEnvironment(macCatalyst)
             Button("New Window") {
                 router.dispatch(.command(id: CommandID.newWindow))
@@ -669,12 +675,6 @@ struct SpitiCommands: Commands {
             }
             .hotkeyShortcut(shortcut(for: CommandID.newTab))
             .disabled(!capabilities.hasNewTab)
-
-            Button("New Browser Tab") {
-                router.dispatch(.command(id: CommandID.newBrowserTab))
-            }
-            .hotkeyShortcut(shortcut(for: CommandID.newBrowserTab))
-            .disabled(!capabilities.hasNewBrowserTab)
 
             Button("Split Vertically") {
                 router.dispatch(.command(id: CommandID.splitVertically))
@@ -748,13 +748,13 @@ struct SpitiCommands: Commands {
             .hotkeyShortcut(shortcut(for: CommandID.forward))
             .disabled(!capabilities.canGoForward)
 
-            #if targetEnvironment(macCatalyst)
             Button("Focus Location Bar") {
                 router.dispatch(.command(id: CommandID.focusLocationBar))
             }
             .hotkeyShortcut(shortcut(for: CommandID.focusLocationBar))
             .disabled(!capabilities.hasFocusLocationBar)
 
+            #if targetEnvironment(macCatalyst)
             Divider()
 
             Button("Toggle Sidebar") {

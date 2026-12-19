@@ -76,6 +76,7 @@ struct WorkspaceSplitView: View {
     var onSplitContainerSizeChange: ((CGSize) -> Void)? = nil
     var showsSidebar: Bool = true
     var windowSceneID: String? = nil
+    var iosWebPaneID: UUID = UUID()
     var onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool, String?) -> Void)? = nil
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -634,7 +635,7 @@ struct WorkspaceSplitView: View {
             path = nil
             draftDirectory = draft.directory
             draftTitle = draft.displayTitle
-        case .search:
+        case .search, .web:
             return nil
         }
 
@@ -690,7 +691,7 @@ struct WorkspaceSplitView: View {
         switch destination {
         case .file(let p, _, _): return p
         case .newDraft(let d): return d.directory
-        case .search: return ""
+        case .search, .web: return ""
         }
     }
 
@@ -1012,7 +1013,26 @@ struct WorkspaceSplitView: View {
                 EmptyView()
             }
             #else
-            EmptyView()
+            if let validURL = WorkspacePath.browserPaneURL(from: urlString) {
+                WorkspaceStandaloneWebBrowserView(
+                    paneID: iosWebPaneID,
+                    url: validURL,
+                    canGoBackHistory: canGoBack,
+                    canGoForwardHistory: canGoForward,
+                    onGoBackHistory: onGoBack,
+                    onGoForwardHistory: onGoForward,
+                    onOpenNewWebURL: { targetURL in
+                        onSelectHistoryTarget(.web(url: targetURL.absoluteString))
+                    },
+                    onOpenTreeSheet: nil,
+                    onNewBrowserTab: {
+                        onSelectHistoryTarget(.web(url: WorkspacePath.blankBrowserURLString))
+                    }
+                )
+                .id("ipad-web-\(iosWebPaneID.uuidString)")
+            } else {
+                EmptyView()
+            }
             #endif
 
         case .whatsNew(let markdown):
@@ -1087,6 +1107,8 @@ struct WorkspaceSplitView: View {
                 return .newDraft(draft)
             case .search:
                 return .search
+            case .web(_, let url):
+                return .web(url: url)
             }
         }()
         if handleMacModifiedOpen(target: modifiedTarget, sourcePaneID: nil) { return }
@@ -1105,6 +1127,8 @@ struct WorkspaceSplitView: View {
             onSelectHistoryTarget(.newDraft(draft))
         case .search:
             onShowSearch(nil, true)
+        case .web(_, let url):
+            onSelectHistoryTarget(.web(url: url))
         }
     }
 
@@ -1800,6 +1824,8 @@ struct WorkspaceSplitView: View {
                             return .newDraft(draft)
                         case .search:
                             return .search
+                        case .web(_, let url):
+                            return .web(url: url)
                         }
                     }()
                     if handleMacModifiedOpen(target: modifiedTarget, sourcePaneID: pane.id) { return }
@@ -1818,6 +1844,8 @@ struct WorkspaceSplitView: View {
                         controller.navigatePane(id: pane.id, to: .newDraft(draft))
                     case .search:
                         controller.navigatePane(id: pane.id, to: .search)
+                    case .web(_, let url):
+                        controller.navigatePane(id: pane.id, to: .web(url: url))
                     }
                 },
                 onNavigateBack: { _ = controller.goBack(inPane: pane.id) },

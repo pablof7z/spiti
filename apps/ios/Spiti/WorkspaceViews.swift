@@ -187,6 +187,7 @@ enum WorkspaceDestination: Hashable {
     case file(path: String, autoFocus: Bool, pendingSubNote: PendingSubNote? = nil)
     case newDraft(NewNoteDraft)
     case search
+    case web(id: UUID, url: String)
 }
 
 struct PendingSubNote: Hashable {
@@ -374,8 +375,8 @@ struct WorkspaceRootView: View {
         self.showsSidebar = showsSidebar
         self.initialDetachedTarget = initialDetachedTarget
         self.onDetachedTitleChange = onDetachedTitleChange
-        #if targetEnvironment(macCatalyst)
         let pool = WorkspaceWebViewPool()
+        #if targetEnvironment(macCatalyst)
         let controller: WorkspaceLayoutController
         if let detached = initialDetachedTarget {
             controller = WorkspaceLayoutController(
@@ -394,6 +395,7 @@ struct WorkspaceRootView: View {
         self._layoutController = StateObject(wrappedValue: controller)
         self._sidebarSelection = State(initialValue: controller.activeSelection)
         #else
+        self._webViewPool = StateObject(wrappedValue: pool)
         self._layoutController = StateObject(wrappedValue: WorkspaceLayoutController(layoutStore: nil))
         #endif
     }
@@ -405,10 +407,9 @@ struct WorkspaceRootView: View {
     @Environment(\.openWindow) private var openWindow
     #endif
 
-    #if targetEnvironment(macCatalyst)
     @StateObject private var webViewPool: WorkspaceWebViewPool
-    #endif
     @StateObject private var layoutController: WorkspaceLayoutController
+    @State private var iosRootWebPaneID = UUID()
     @State private var macPaneFrames: [UUID: CGRect] = [:]
     @State private var macSplitContainerSize: CGSize = .zero
 
@@ -448,30 +449,53 @@ struct WorkspaceRootView: View {
     }
 
     private var canGoBack: Bool {
-        #if targetEnvironment(macCatalyst)
         let _ = webViewPool.navigationRevision
+        #if targetEnvironment(macCatalyst)
         if layoutController.activeSelection.isWeb,
            webViewPool.existingSession(for: layoutController.activePaneID)?.canGoBack == true {
             return true
         }
         return layoutController.canGoBackInActivePane
         #else
-        usesSidebarNavigation && sidebarHistoryIndex > 0
+        if let activeID = activeIOSWebPaneID,
+           webViewPool.existingSession(for: activeID)?.canGoBack == true {
+            return true
+        }
+        return usesSidebarNavigation && sidebarHistoryIndex > 0
         #endif
     }
 
     private var canGoForward: Bool {
-        #if targetEnvironment(macCatalyst)
         let _ = webViewPool.navigationRevision
+        #if targetEnvironment(macCatalyst)
         if layoutController.activeSelection.isWeb,
            webViewPool.existingSession(for: layoutController.activePaneID)?.canGoForward == true {
             return true
         }
         return layoutController.canGoForwardInActivePane
         #else
-        usesSidebarNavigation && sidebarHistoryIndex < sidebarHistory.count - 1
+        if let activeID = activeIOSWebPaneID,
+           webViewPool.existingSession(for: activeID)?.canGoForward == true {
+            return true
+        }
+        return usesSidebarNavigation && sidebarHistoryIndex < sidebarHistory.count - 1
         #endif
     }
+
+    #if !targetEnvironment(macCatalyst)
+    private var activeIOSWebPaneID: UUID? {
+        if !usesSidebarNavigation, case .web(let id, _) = compactNavPath.last {
+            return id
+        }
+        if usesSidebarNavigation, case .web(let id, _) = splitDetailNavPath.last {
+            return id
+        }
+        if sidebarSelection?.isWeb == true {
+            return iosRootWebPaneID
+        }
+        return nil
+    }
+    #endif
 
     private var isAtCompactRoot: Bool {
         compactNavPath.isEmpty
@@ -484,7 +508,7 @@ struct WorkspaceRootView: View {
                 return store.pathCatalog.companionDirectory(forStorage: path)
             case .newDraft(let draft):
                 return draft.directory
-            case .search:
+            case .search, .web:
                 return ""
             }
         }
@@ -506,7 +530,7 @@ struct WorkspaceRootView: View {
             hasNewContact: true,
             hasNewView: true,
             hasNewTab: macNewTabAction != nil,
-            hasNewBrowserTab: macNewBrowserTabAction != nil,
+            hasNewBrowserTab: openBrowserTabAction != nil,
             hasSplitVertically: macSplitVerticallyAction != nil,
             hasSplitHorizontally: macSplitHorizontallyAction != nil,
             hasClosePaneOrTab: macClosePaneOrTabAction != nil,
@@ -519,7 +543,7 @@ struct WorkspaceRootView: View {
             hasToggleHiddenPaths: true,
             isShowingHiddenPaths: store.showHiddenPaths,
             isLauncherOpen: isLauncherOpen,
-            hasFocusLocationBar: macFocusLocationBarAction != nil
+            hasFocusLocationBar: focusLocationBarAction != nil
         )
         let resolvedSceneID = windowSceneID ?? "default"
         let _ = {
@@ -567,8 +591,8 @@ struct WorkspaceRootView: View {
                         #if targetEnvironment(macCatalyst)
                         layoutController.flushAllPanes()
                         layoutController.persistImmediately()
-                        webViewPool.evictAll()
                         #endif
+                        webViewPool.evictAll()
                         try await switchGroup(entry)
                     },
                     onOpenGroupInNewWindow: openGroupInNewWindow,
@@ -600,15 +624,17 @@ struct WorkspaceRootView: View {
                     onSplitContainerSizeChange: { macSplitContainerSize = $0 },
                     showsSidebar: showsSidebar,
                     windowSceneID: windowSceneID,
+                    iosWebPaneID: iosRootWebPaneID,
                     onOpenInNewWindow: macOpenInNewWindowHandler
                 )
-                #if targetEnvironment(macCatalyst)
                 .environment(\.workspaceWebViewPool, webViewPool)
+                #if targetEnvironment(macCatalyst)
                 .environment(\.workspaceWindowSceneID, windowSceneID)
                 #endif
             } else {
                 ZStack {
                     compactUnifiedView
+                        .environment(\.workspaceWebViewPool, webViewPool)
                         .environment(\.workspaceRunQuickAction, { resolved in
                             executeAndOpenQuickAction(resolved)
                         })
@@ -717,12 +743,25 @@ struct WorkspaceRootView: View {
                 compactNavPath = splitDetailNavPath
             }
         }
+        .onChange(of: compactNavPath) { oldPath, newPath in
+            let remainingWebIDs = Set(newPath.compactMap { destination -> UUID? in
+                if case .web(let id, _) = destination { return id }
+                return nil
+            })
+            let poppedWebIDs = oldPath.compactMap { destination -> UUID? in
+                if case .web(let id, _) = destination, !remainingWebIDs.contains(id) { return id }
+                return nil
+            }
+            if !poppedWebIDs.isEmpty {
+                webViewPool.evict(paneIDs: poppedWebIDs)
+            }
+        }
         .onDisappear {
             #if targetEnvironment(macCatalyst)
             layoutController.flushAllPanes()
             layoutController.persistImmediately()
-            webViewPool.evictAll()
             #endif
+            webViewPool.evictAll()
             WorkspaceCommandRouter.shared.unregister(sceneID: windowSceneID ?? "default")
         }
         .onAppear {
@@ -1006,6 +1045,17 @@ struct WorkspaceRootView: View {
                     openNewDraft(draft)
                 }
             },
+            onOpenWebURL: { url in
+                if usesSidebarNavigation {
+                    launcherSession.dismiss()
+                    openInAppBrowser(url: url, fromLauncher: true)
+                } else {
+                    pendingLauncherAction = {
+                        openInAppBrowser(url: url, fromLauncher: true)
+                    }
+                    launcherSession.dismiss()
+                }
+            },
             globalCommandsProvider: {
                 buildGlobalLauncherCommands()
             },
@@ -1178,7 +1228,32 @@ struct WorkspaceRootView: View {
                 onOpenSearch: nil
             )
             .id("compact-draft-\(draft.id.uuidString)")
-        case .web, .whatsNew, .pendingUpdates:
+        case .web(let urlString):
+            #if !targetEnvironment(macCatalyst)
+            if let validURL = WorkspacePath.browserPaneURL(from: urlString) {
+                WorkspaceStandaloneWebBrowserView(
+                    paneID: iosRootWebPaneID,
+                    url: validURL,
+                    canGoBackHistory: false,
+                    canGoForwardHistory: false,
+                    onGoBackHistory: {},
+                    onGoForwardHistory: {},
+                    onOpenNewWebURL: { targetURL in
+                        compactNavPath.append(.web(id: UUID(), url: targetURL.absoluteString))
+                    },
+                    onOpenTreeSheet: { showingTreeSheet = true },
+                    onNewBrowserTab: {
+                        openInAppBrowser(url: WorkspacePath.blankBrowserURL)
+                    }
+                )
+                .id("compact-web-\(iosRootWebPaneID.uuidString)")
+            } else {
+                EmptyView()
+            }
+            #else
+            EmptyView()
+            #endif
+        case .whatsNew, .pendingUpdates:
             EmptyView()
         }
     }
@@ -1404,15 +1479,49 @@ struct WorkspaceRootView: View {
         #endif
     }
 
-    private var macNewBrowserTabAction: (() -> Void)? {
+    private func openInAppBrowser(url: URL, fromLauncher: Bool = false) {
+        let targetURL = WorkspacePath.browserPaneURL(from: url.absoluteString) ?? WorkspacePath.blankBrowserURL
+        let selection: WorkspaceSidebarSelection = .web(url: targetURL.absoluteString)
         #if targetEnvironment(macCatalyst)
-        {
-            layoutController.createTab(opening: .web(url: WorkspacePath.blankBrowserURLString))
+        if fromLauncher, usesSidebarNavigation {
+            let modifiers = MacKeyModifiers.consumeCurrent()
+            let disposition = WorkspaceNavigationPolicy.resolve(
+                selection: selection,
+                surface: .launcher,
+                modifiers: modifiers
+            )
+            let effectiveDisposition: OpenDisposition = disposition == .currentPane ? .newTab : disposition
+            WorkspaceNavigator.execute(
+                selection: selection,
+                disposition: effectiveDisposition,
+                sourcePaneID: nil,
+                controller: layoutController,
+                availableSize: macSplitContainerSize,
+                openExternalURL: { openURL($0) },
+                openInNewWindow: { sel, focus in openTargetInDetachedWindow(sel, autoFocus: focus) }
+            )
             sidebarSelection = layoutController.activeSelection
+            return
         }
+        layoutController.createTab(opening: selection)
+        sidebarSelection = layoutController.activeSelection
         #else
-        nil
+        if usesSidebarNavigation {
+            let previousRootID = iosRootWebPaneID
+            iosRootWebPaneID = UUID()
+            webViewPool.evict(paneIDs: [previousRootID])
+            splitDetailNavPath = []
+            navigateSidebar(to: selection)
+        } else {
+            compactNavPath.append(.web(id: UUID(), url: targetURL.absoluteString))
+        }
         #endif
+    }
+
+    private var openBrowserTabAction: (() -> Void)? {
+        {
+            openInAppBrowser(url: WorkspacePath.blankBrowserURL)
+        }
     }
 
     private var macSplitVerticallyAction: (() -> Void)? {
@@ -1519,7 +1628,7 @@ struct WorkspaceRootView: View {
         #endif
     }
 
-    private var macFocusLocationBarAction: (() -> Void)? {
+    private var focusLocationBarAction: (() -> Void)? {
         #if targetEnvironment(macCatalyst)
         guard layoutController.activeSelection.isWeb,
               let session = webViewPool.existingSession(for: layoutController.activePaneID) else {
@@ -1529,7 +1638,13 @@ struct WorkspaceRootView: View {
             session.requestFocusLocationBar()
         }
         #else
-        nil
+        guard let activeID = activeIOSWebPaneID,
+              let session = webViewPool.existingSession(for: activeID) else {
+            return nil
+        }
+        return {
+            session.requestFocusLocationBar()
+        }
         #endif
     }
 
@@ -1570,6 +1685,10 @@ struct WorkspaceRootView: View {
             sidebarSelection = layoutController.activeSelection
         }
         #else
+        if let activeID = activeIOSWebPaneID,
+           webViewPool.existingSession(for: activeID)?.goBack() == true {
+            return
+        }
         if sidebarHistoryIndex > 0 {
             isNavigatingSidebarHistory = true
             sidebarHistoryIndex -= 1
@@ -1597,6 +1716,10 @@ struct WorkspaceRootView: View {
             sidebarSelection = layoutController.activeSelection
         }
         #else
+        if let activeID = activeIOSWebPaneID,
+           webViewPool.existingSession(for: activeID)?.goForward() == true {
+            return
+        }
         guard sidebarHistoryIndex < sidebarHistory.count - 1 else { return }
         pendingAutoFocusPath = nil
         isNavigatingSidebarHistory = true
@@ -1613,7 +1736,7 @@ struct WorkspaceRootView: View {
                 switch last {
                 case .file(let path, _, _):
                     return store.exists(path) ? path : nil
-                case .newDraft, .search:
+                case .newDraft, .search, .web:
                     return nil
                 }
             }
@@ -1631,7 +1754,7 @@ struct WorkspaceRootView: View {
             switch last {
             case .file(let path, _, _):
                 return store.exists(path) ? path : nil
-            case .newDraft, .search:
+            case .newDraft, .search, .web:
                 return nil
             }
         }
@@ -2183,8 +2306,8 @@ struct WorkspaceRootView: View {
                         #if targetEnvironment(macCatalyst)
                         layoutController.flushAllPanes()
                         layoutController.persistImmediately()
-                        webViewPool.evictAll()
                         #endif
+                        webViewPool.evictAll()
                         do {
                             try await switchGroup(entry)
                         } catch {
@@ -2193,6 +2316,12 @@ struct WorkspaceRootView: View {
                     }
                 }
             }
+        }
+
+        if openBrowserTabAction != nil {
+            addDispatched(CommandID.newBrowserTab, title: "Open Browser Tab", subtitle: "Open a new in-app browser tab",
+                category: .navigation, systemImage: "globe",
+                keywords: ["browser", "web", "url", "tab", "open", "new", "safari", "http"])
         }
 
         #if targetEnvironment(macCatalyst)
@@ -2207,11 +2336,6 @@ struct WorkspaceRootView: View {
         if macNewTabAction != nil {
             addDispatched(CommandID.newTab, title: "New Tab", category: .window, systemImage: "plus.square.on.square",
                 keywords: ["tab", "open", "new"])
-        }
-        if macNewBrowserTabAction != nil {
-            addDispatched(CommandID.newBrowserTab, title: "Open Browser Tab", subtitle: "Open a new in-app browser tab",
-                category: .window, systemImage: "globe",
-                keywords: ["browser", "web", "url", "tab", "open", "new", "safari", "http"])
         }
         if macSplitVerticallyAction != nil {
             addDispatched(CommandID.splitVertically, title: "Split Right", subtitle: "Split vertically",
@@ -2451,7 +2575,7 @@ struct WorkspaceRootView: View {
                 store.toggleShowHiddenPaths()
                 return .executed
             case CommandID.focusLocationBar:
-                guard let action = macFocusLocationBarAction else { return .unavailable(reason: "Location bar unavailable") }
+                guard let action = focusLocationBarAction else { return .unavailable(reason: "Location bar unavailable") }
                 action()
                 return .executed
             case CommandID.toggleSidebar:
@@ -2467,7 +2591,7 @@ struct WorkspaceRootView: View {
                 action()
                 return .executed
             case CommandID.newBrowserTab:
-                guard let action = macNewBrowserTabAction else { return .unavailable(reason: "Browser tabs unavailable") }
+                guard let action = openBrowserTabAction else { return .unavailable(reason: "Browser tabs unavailable") }
                 action()
                 return .executed
             case CommandID.previousTab:
@@ -2779,6 +2903,31 @@ struct WorkspaceDestinationRouter: View {
                 onViewCreated: onViewCreated
             )
             .id(destination)
+        case .web(let paneID, let urlString):
+            #if !targetEnvironment(macCatalyst)
+            if let validURL = WorkspacePath.browserPaneURL(from: urlString) {
+                WorkspaceStandaloneWebBrowserView(
+                    paneID: paneID,
+                    url: validURL,
+                    canGoBackHistory: false,
+                    canGoForwardHistory: false,
+                    onGoBackHistory: onNavigateBack,
+                    onGoForwardHistory: {},
+                    onOpenNewWebURL: { targetURL in
+                        onNavigate(.web(id: UUID(), url: targetURL.absoluteString))
+                    },
+                    onOpenTreeSheet: nil,
+                    onNewBrowserTab: {
+                        onNavigate(.web(id: UUID(), url: WorkspacePath.blankBrowserURLString))
+                    }
+                )
+                .id(destination)
+            } else {
+                EmptyView()
+            }
+            #else
+            EmptyView()
+            #endif
         }
     }
 }
