@@ -969,18 +969,7 @@ impl LocalNotes {
     pub fn nudge_sync(&self) {
         self.peer.nudge_sync();
     }
-}
 
-impl LocalNotes {
-    /// Publishes a local control-socket or plugin write to `SyncHub.data_revision` so
-    /// co-hosted UI observers (`wait_for_sync_change`) reload immediately without a relay round trip.
-    pub fn notify_local_data_changed(&self) {
-        self.peer.sync.note_local_data(&self.store);
-    }
-}
-
-#[uniffi::export]
-impl LocalNotes {
     pub fn note_download(&self) -> Result<Option<PeerNoteDownload>, WorkspaceError> {
         self.read_note_download().map_err(|_| WorkspaceError::Read)
     }
@@ -1280,6 +1269,12 @@ impl LocalNotes {
 }
 
 impl LocalNotes {
+    /// Publishes a local control-socket or plugin write to `SyncHub.data_revision` so
+    /// co-hosted UI observers (`wait_for_sync_change`) reload immediately without a relay round trip.
+    pub fn notify_local_data_changed(&self) {
+        self.peer.sync.note_local_data(&self.store);
+    }
+
     fn update_path_settings(
         &self,
         requested_path: SettingsPath,
