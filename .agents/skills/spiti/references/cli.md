@@ -4,11 +4,14 @@ Set `group` to a name or slug from `spiti group list --json`. Use `--help` on an
 
 ## Edit notes and checklists
 
+These examples assume `note.md` contains `Old text` and `/notes/packing` has a checklist section with ID `checklist`.
+
 ```sh
 spiti edit /notes/example --content-file note.md -g "$group"
 spiti edit /notes/example --replace "Old text" "New text" -g "$group"
 spiti read /notes/packing --json --depth 2 -g "$group"
 spiti edit /notes/packing/checklist --add "Bring a map" -g "$group"
+spiti read /notes/packing --json --depth 2 -g "$group"
 spiti edit /notes/packing/checklist/bring-a-map --check -g "$group"
 ```
 
@@ -55,6 +58,8 @@ spiti edit /notes/renamed --prop-json archived=true -g "$group"
 A move relocates the note and its subtree and rewrites incoming links in the group. Archiving retains the note and its links. Default Views exclude archived notes and their descendants. Use `--unset-prop archived` to clear the note's own archive property.
 
 ## Search and evaluate Views
+
+For example, save `{"viewAs":"notes","where":{"all":[["property:category","=","reference"]]}}` as `query.json`.
 
 ```sh
 spiti search --view query.json -g "$group"
