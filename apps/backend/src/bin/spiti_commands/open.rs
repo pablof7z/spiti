@@ -372,7 +372,7 @@ async fn query_daemon_commands(
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_abi = "macabi"))]
 async fn query_mac_app_commands_connect_only(
     io_timeout: Duration,
 ) -> (Vec<CommandDescriptor>, EndpointDiscoveryStatus) {
@@ -463,7 +463,7 @@ async fn query_mac_app_commands_connect_only(
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_abi = "macabi")))]
 async fn query_mac_app_commands_connect_only(
     _io_timeout: Duration,
 ) -> (Vec<CommandDescriptor>, EndpointDiscoveryStatus) {
@@ -615,7 +615,7 @@ fn percent_encode_query_value(raw: &str) -> String {
     out
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_abi = "macabi"))]
 fn resolve_app_socket_path() -> Result<PathBuf> {
     if let Some(raw) = env::var_os("SPITI_APP_SOCKET").filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(raw));
@@ -629,7 +629,7 @@ fn resolve_app_socket_path() -> Result<PathBuf> {
         .join("Data/tmp/spiti.sock"))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_abi = "macabi"))]
 fn resolve_mac_app_path() -> Option<PathBuf> {
     if let Some(raw) = env::var_os("SPITI_APP_PATH").filter(|v| !v.is_empty()) {
         let path = PathBuf::from(raw);
@@ -648,7 +648,7 @@ fn resolve_mac_app_path() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.exists())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_abi = "macabi"))]
 fn launch_mac_app(background: bool) -> Result<()> {
     let mut cmd = std::process::Command::new("/usr/bin/open");
     let target_label = if let Some(app_path) = resolve_mac_app_path() {
@@ -677,7 +677,7 @@ fn launch_mac_app(background: bool) -> Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_abi = "macabi"))]
 async fn send_once(sock_path: &Path, payload: &[u8]) -> std::io::Result<AppCommandResponse> {
     let mut stream = UnixStream::connect(sock_path).await?;
     stream.write_all(payload).await?;
@@ -699,7 +699,7 @@ async fn send_once(sock_path: &Path, payload: &[u8]) -> std::io::Result<AppComma
     })
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_abi = "macabi"))]
 async fn send_app_command<P: Serialize>(
     request: &AppCommandRequest<P>,
     background: bool,
@@ -770,7 +770,7 @@ async fn send_app_command<P: Serialize>(
     Ok(response)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_abi = "macabi")))]
 async fn send_app_command<P: Serialize>(
     _request: &AppCommandRequest<P>,
     _background: bool,

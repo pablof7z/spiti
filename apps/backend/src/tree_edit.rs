@@ -1618,6 +1618,7 @@ async fn apply_tree_changes(
                 peer.set_open_note(Some(p), display_name, true, Some(0), Some(0));
                 peer.set_open_note(None, String::new(), false, None, None);
             }
+            peer.notify_local_data_changed();
             peer.nudge_sync();
             Ok(TreeEditResponse { results })
         }
@@ -2554,6 +2555,7 @@ pub async fn apply_move(
             peer.set_open_note(Some(p), display_name, true, Some(0), Some(0));
             peer.set_open_note(None, String::new(), false, None, None);
         }
+        peer.notify_local_data_changed();
         peer.nudge_sync();
     }
     Ok(response)

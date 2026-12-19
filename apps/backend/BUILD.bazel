@@ -74,6 +74,7 @@ rust_test(
         "peer_service",
         "read_concurrency",
         "spiti_groups",
+        "spiti_headless_host",
         "tree_edit",
         "unified_command_discovery",
         "watch_path",

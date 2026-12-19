@@ -27,7 +27,7 @@ use crate::{
 
 /// Returns the macOS QoS class of the calling thread (`QOS_CLASS_BACKGROUND = 0x09`,
 /// `QOS_CLASS_UTILITY = 0x11`, `QOS_CLASS_DEFAULT = 0x15`, `QOS_CLASS_USER_INITIATED = 0x19`).
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_abi = "macabi"))]
 pub fn macos_thread_qos_class() -> Option<u32> {
     unsafe extern "C" {
         fn pthread_self() -> *mut std::ffi::c_void;
@@ -43,7 +43,7 @@ pub fn macos_thread_qos_class() -> Option<u32> {
     (rc == 0).then_some(qos)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_abi = "macabi")))]
 pub fn macos_thread_qos_class() -> Option<u32> {
     None
 }

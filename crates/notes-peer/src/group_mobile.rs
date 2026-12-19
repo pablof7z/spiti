@@ -157,8 +157,16 @@ impl SyncHub {
         self.recompute(store, false, false, false);
     }
 
-    fn note_remote_data(&self, store: &Mutex<CheckpointStore>, affects_download_progress: bool) {
+    pub(crate) fn note_remote_data(
+        &self,
+        store: &Mutex<CheckpointStore>,
+        affects_download_progress: bool,
+    ) {
         self.recompute(store, true, true, affects_download_progress);
+    }
+
+    pub(crate) fn note_local_data(&self, store: &Mutex<CheckpointStore>) {
+        self.recompute(store, true, false, false);
     }
 
     fn note_coverage_changed(&self, store: &Mutex<CheckpointStore>) {

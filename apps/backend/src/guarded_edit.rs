@@ -190,6 +190,7 @@ pub(crate) async fn execute(
                 })
                 .unwrap_or_else(|error| Receipt::error(&display_path, error));
             if result.change_id.is_some() {
+                peer.notify_local_data_changed();
                 peer.nudge_sync();
             }
             let mut output = serde_json::to_value(result)?;

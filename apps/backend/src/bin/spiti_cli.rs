@@ -353,16 +353,17 @@ pub(crate) enum Command {
         action: DeviceCommand,
     },
 
-    /// Run the background sync and control-socket daemon
+    /// Run the headless Spiti+ sync node and Unix control socket server (alias: `daemon`)
     #[command(
         display_order = 301,
-        long_about = "Run the Spiti+ background peer sync daemon and Unix control socket server.\n\nLoads all enrolled groups under the state directory, reconciles Markdown mirrors, executes configured hooks, and serves CLI RPCs.",
+        alias = "daemon",
+        long_about = "Run the headless Spiti+ sync node and Unix control socket server (for Linux/server environments).\n\nLoads all enrolled groups under the state directory, reconciles Markdown mirrors, executes configured hooks, and serves CLI RPCs.",
         after_long_help = styled_examples(&[
-            "spiti daemon",
-            "spiti daemon --config ~/.spiti/daemon/config.json",
+            "spiti headless",
+            "spiti headless --config ~/.spiti/daemon/config.json",
         ])
     )]
-    Daemon(DaemonCommandArgs),
+    Headless(DaemonCommandArgs),
 
     /// Inspect, test, and view logs for automation hooks
     #[command(

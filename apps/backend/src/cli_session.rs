@@ -114,6 +114,19 @@ where
 {
     let explicit_title = trimmed_var(&env_get, "SPITI_SESSION_TITLE");
 
+    // 0. Hook subprocess loopback marker always takes precedence so hook write-backs
+    //    never re-trigger hooks locally or across P2P sync.
+    if trimmed_var(&env_get, "SPITI_HOOK_LOOPBACK").as_deref() == Some("1") {
+        let id = crate::hooks::HOOK_LOOPBACK_SESSION_ID.to_owned();
+        return Some(ResolvedCliSession {
+            baseline_session_id: id.clone(),
+            attribution: Some(EditSession {
+                id,
+                title: explicit_title,
+            }),
+        });
+    }
+
     // 1. Explicit SPITI_SESSION_ID always wins verbatim (household-agent, scripts, tests).
     if let Some(id) = trimmed_var(&env_get, "SPITI_SESSION_ID") {
         return Some(ResolvedCliSession {

@@ -407,6 +407,27 @@ pub fn group_matches(
     false
 }
 
+/// Sentinel session ID stamped when a hook subprocess invokes `spiti` edits so
+/// hook write-backs are deterministically suppressed even across P2P sync.
+pub const HOOK_LOOPBACK_SESSION_ID: &str = "hook-loopback";
+
+/// Explicit attribution of where a note mutation originated.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EditOrigin {
+    /// Unspecified origin (falls back to `is_local_device` + `agent_session_id`).
+    #[default]
+    Unknown,
+    /// Interactive human edit inside the co-hosted GUI app (e.g. `Spiti+.app` on Mac).
+    HumanUi,
+    /// Local CLI or agent edit routed through the control socket.
+    CliAgent,
+    /// Mutation triggered by a hook subprocess (loopback).
+    HookLoopback,
+    /// Mutation received over P2P sync from a remote peer.
+    Remote,
+}
+
 #[derive(Clone, Debug)]
 pub struct NoteEventContext {
     pub event: HookEvent,
@@ -422,6 +443,7 @@ pub struct NoteEventContext {
     pub author_name: Option<String>,
     pub agent_session_id: Option<String>,
     pub is_local_device: bool,
+    pub edit_origin: EditOrigin,
     pub added_lines: u32,
     pub removed_lines: u32,
     pub frontmatter: BTreeMap<String, Value>,
@@ -477,11 +499,50 @@ pub fn evaluate_hook(hook: &HookConfig, ctx: &NoteEventContext) -> MatchDecision
             ctx.event.as_str()
         ));
     }
-    if hook.ignore_local && ctx.is_local_device {
-        return MatchDecision::no("local device edit ignored (ignore_local=true)");
-    }
-    if hook.ignore_agent_edits && ctx.agent_session_id.is_some() {
-        return MatchDecision::no("agent edit ignored (ignore_agent_edits=true)");
+    let effective_origin = if ctx.agent_session_id.as_deref() == Some(HOOK_LOOPBACK_SESSION_ID) {
+        EditOrigin::HookLoopback
+    } else if ctx.edit_origin != EditOrigin::Unknown {
+        ctx.edit_origin
+    } else if ctx.is_local_device {
+        if ctx.agent_session_id.is_some() {
+            EditOrigin::CliAgent
+        } else {
+            EditOrigin::Unknown
+        }
+    } else {
+        EditOrigin::Remote
+    };
+
+    match effective_origin {
+        EditOrigin::HookLoopback => {
+            if hook.ignore_local || hook.ignore_agent_edits {
+                return MatchDecision::no("hook loopback edit ignored");
+            }
+        }
+        EditOrigin::HumanUi => {
+            // Local interactive UI edits on a unified Mac node fire default hooks.
+        }
+        EditOrigin::CliAgent => {
+            if hook.ignore_agent_edits {
+                return MatchDecision::no("agent edit ignored (ignore_agent_edits=true)");
+            }
+            if hook.ignore_local {
+                return MatchDecision::no("local device edit ignored (ignore_local=true)");
+            }
+        }
+        EditOrigin::Remote => {
+            if hook.ignore_agent_edits && ctx.agent_session_id.is_some() {
+                return MatchDecision::no("agent edit ignored (ignore_agent_edits=true)");
+            }
+        }
+        EditOrigin::Unknown => {
+            if hook.ignore_local && ctx.is_local_device {
+                return MatchDecision::no("local device edit ignored (ignore_local=true)");
+            }
+            if hook.ignore_agent_edits && ctx.agent_session_id.is_some() {
+                return MatchDecision::no("agent edit ignored (ignore_agent_edits=true)");
+            }
+        }
     }
     let display_path = ctx.effective_logical_path();
     if !hook.paths.is_empty()
@@ -1175,10 +1236,35 @@ fn now_epoch_ms() -> i64 {
         .unwrap_or(0)
 }
 
+fn enrich_hook_path(current_path: Option<&str>, home: Option<&str>) -> String {
+    let mut parts: Vec<String> = current_path
+        .unwrap_or("")
+        .split(':')
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let mut extras: Vec<String> = vec![
+        "/opt/homebrew/bin".to_owned(),
+        "/opt/homebrew/sbin".to_owned(),
+        "/usr/local/bin".to_owned(),
+    ];
+    if let Some(h) = home.filter(|h| !h.is_empty()) {
+        extras.push(format!("{h}/.local/bin"));
+        extras.push(format!("{h}/.cargo/bin"));
+    }
+    for extra in extras {
+        if !parts.iter().any(|p| p == &extra) {
+            parts.push(extra);
+        }
+    }
+    parts.join(":")
+}
+
 fn build_hook_env(payload: &HookPayload) -> Vec<(String, String)> {
     let author = payload.author_name.as_deref().unwrap_or("").to_owned();
     let mut vars = vec![
         ("SPITI_HOOK_ID".to_owned(), payload.hook_id.clone()),
+        ("SPITI_HOOK_LOOPBACK".to_owned(), "1".to_owned()),
         ("SPITI_EVENT".to_owned(), payload.event.as_str().to_owned()),
         ("SPITI_GROUP".to_owned(), payload.group.clone()),
         ("SPITI_NOTE_PATH".to_owned(), payload.path.clone()),
@@ -1189,6 +1275,15 @@ fn build_hook_env(payload: &HookPayload) -> Vec<(String, String)> {
             payload.content_sha256.clone().unwrap_or_default(),
         ),
     ];
+    #[cfg(any(target_os = "macos", target_abi = "macabi"))]
+    {
+        let current_path = std::env::var("PATH").ok();
+        let home = std::env::var("HOME").ok();
+        let enriched = enrich_hook_path(current_path.as_deref(), home.as_deref());
+        if !enriched.is_empty() {
+            vars.push(("PATH".to_owned(), enriched));
+        }
+    }
     for (k, v) in &payload.frontmatter {
         let sanitized = sanitize_env_key(k);
         if !sanitized.is_empty() {
@@ -1486,6 +1581,7 @@ pub fn build_note_context_from_store(
             author_name: None,
             agent_session_id: None,
             is_local_device: fallback_is_local,
+            edit_origin: EditOrigin::Unknown,
             added_lines: 0,
             removed_lines: 0,
             frontmatter: BTreeMap::new(),
@@ -1569,6 +1665,7 @@ pub fn build_note_context_from_store(
         author_name,
         agent_session_id,
         is_local_device,
+        edit_origin: EditOrigin::Unknown,
         added_lines,
         removed_lines,
         frontmatter,
@@ -2451,6 +2548,7 @@ mod tests {
             author_name: Some("Pablo".to_owned()),
             agent_session_id: agent_session_id.map(str::to_owned),
             is_local_device: is_local,
+            edit_origin: EditOrigin::Unknown,
             added_lines: 2,
             removed_lines: 0,
             frontmatter: BTreeMap::from([(

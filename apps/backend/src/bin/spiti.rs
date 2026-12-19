@@ -161,7 +161,7 @@ async fn run(cli: Cli) -> Result<()> {
                 spiti_pair::run_remove(&cfg, args).await
             }
         },
-        Command::Daemon(args) => {
+        Command::Headless(args) => {
             let cfg = args.daemon.load_config()?;
             run_daemon(&cfg).await
         }

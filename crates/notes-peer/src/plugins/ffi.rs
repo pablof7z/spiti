@@ -876,6 +876,7 @@ impl LocalNotes {
         let result = plugin.invoke_note_action(&ctx, &note_store, &action_id, &payload_json)?;
         let did_mutate = note_store.did_mutate();
         if did_mutate {
+            self.notify_local_data_changed();
             self.nudge_sync();
         }
         Ok(FfiPluginNoteActionResult {
