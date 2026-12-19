@@ -104,19 +104,73 @@ private struct CalendarMatch: Encodable {
     }
 }
 
+private struct KanbanBoard: Encodable {
+    struct Column: Encodable {
+        let id: String
+        let title: String
+        let color: KanbanColumnColor
+        let isCatchAll: Bool
+        let startsFolded: Bool
+        let cards: [Card]
+    }
+
+    struct Card: Encodable {
+        let path: String
+        let title: String
+        let children: [Child]
+    }
+
+    struct Child: Encodable {
+        let path: String
+        let title: String
+        let propertyValue: String?
+    }
+
+    let columns: [Column]
+    let totalVisibleCount: Int
+
+    init(_ board: KanbanBoardResult, paths: LogicalPathCatalog) {
+        columns = board.buckets.map { bucket in
+            Column(
+                id: bucket.id,
+                title: bucket.title,
+                color: bucket.color,
+                isCatchAll: bucket.isCatchAll,
+                startsFolded: bucket.startsFolded,
+                cards: bucket.cards.map { card in
+                    Card(
+                        path: paths.logicalPath(forStorage: card.entry.path),
+                        title: card.entry.displayTitle,
+                        children: card.children.map { child in
+                            Child(
+                                path: paths.logicalPath(forStorage: child.entry.path),
+                                title: child.entry.displayTitle,
+                                propertyValue: child.propertyValue
+                            )
+                        }
+                    )
+                }
+            )
+        }
+        totalVisibleCount = board.totalVisibleCount
+    }
+}
+
 private struct Response: Encodable {
     let matchingCount: Int
     let matchingNotePaths: [String]
     let entries: [Entry]
     let todoGroups: [TodoPage]
     let calendarItems: [CalendarMatch]
+    let kanbanBoard: KanbanBoard?
 
-    init(_ result: ViewEvaluationResult) {
+    init(_ result: ViewEvaluationResult, paths: LogicalPathCatalog) {
         matchingCount = result.matchingCount
         matchingNotePaths = result.matchingNotePaths.sorted()
         entries = result.entries.map(Entry.init)
         todoGroups = result.todoGroups.map(TodoPage.init)
         calendarItems = result.calendarItems.map(CalendarMatch.init)
+        kanbanBoard = result.kanbanBoard.map { KanbanBoard($0, paths: paths) }
     }
 }
 
@@ -235,7 +289,7 @@ private func evaluate(_ request: Request) throws -> Response {
         view: activeView,
         extraSearchText: request.extraText ?? "",
         context: context
-    ))
+    ), paths: index.pathCatalog)
 }
 
 do {

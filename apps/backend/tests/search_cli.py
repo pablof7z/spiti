@@ -50,6 +50,21 @@ def exercise_search(cli, socket, group, root):
         return {"content": body, "properties": properties} if properties else {"content": body}
 
     bounded = {"paths": ["/depth-check"], "maxDepth": 1}
+    board = {
+        "viewAs": "kanban",
+        "sort": "title",
+        "where": ["path", "under", "/board-fixture"],
+        "kanbanConfig": {
+            "childNotes": "grouped",
+            "columns": [
+                {"id": "done", "title": "Done", "color": "green", "startsFolded": True,
+                 "filter": {"all": [["property:status", "=", "done"]]}},
+                {"id": "doing", "title": "In progress", "color": "blue", "childPropertyKey": "phase",
+                 "filter": {"all": [["property:status", "=", "in-progress"]]}},
+                {"id": "other", "title": "Other", "color": "slate", "isFallback": True},
+            ],
+        },
+    }
     patches = {
         f"/{prefix}/movers": note(
             "# Movers\n\n- [ ] Call moving company #option1\n- [x] Already booked #option1\n"
@@ -90,14 +105,39 @@ def exercise_search(cli, socket, group, root):
             + json.dumps({"viewAs": "notes", "where": ["path", "in", bounded]}) + "\n```\n",
             type="view",
         ),
+        "/board-fixture/zulu": note("# Zulu", status="in-progress"),
+        "/board-fixture/alpha": note("# Alpha", status="in-progress"),
+        "/board-fixture/alpha/child": note("# Child", status="done", phase="review"),
+        "/views/work-board": note(
+            "# Work Board\n\n```spiti-view\n" + json.dumps(board) + "\n```\n",
+            type="view",
+        ),
     }
     run([cli, "apply", "-", *rpc_flags], data=json.dumps(patches))
 
     def search(args, query=None):
         return json.loads(run([cli, "search", *args, *rpc_flags], data=query).stdout)
 
+    board_result = search(["--view", "/views/work-board"])
+    projection = board_result["kanbanBoard"]
+    assert projection["totalVisibleCount"] == board_result["matchingCount"] == 2, projection
+    done, doing, other = projection["columns"]
+    assert done == {"id": "done", "title": "Done", "color": "green", "startsFolded": True,
+                    "isCatchAll": False, "cards": []}, done
+    assert doing["id"] == "doing" and doing["cards"] == [
+        {"path": "/board-fixture/alpha", "title": "Alpha", "children": [
+            {"path": "/board-fixture/alpha/child", "title": "Child", "propertyValue": "review"},
+        ]},
+        {"path": "/board-fixture/zulu", "title": "Zulu", "children": []},
+    ], doing
+    assert other["id"] == "other" and other["isCatchAll"] and not other["cards"], other
+    assert board_result["matchingNotePaths"] == [
+        "/board-fixture/alpha", "/board-fixture/alpha/child", "/board-fixture/zulu",
+    ], board_result
+
     bounded_result = search(["--view", "/views/bounded-depth"])
     assert bounded_result["matchingNotePaths"] == ["/depth-check/child"], bounded_result
+    assert "kanbanBoard" not in bounded_result, bounded_result
     excluded_result = search(["--view", "-"], json.dumps(
         {"viewAs": "notes", "where": ["path", "not in", bounded]}
     ))
@@ -186,7 +226,7 @@ def exercise_search(cli, socket, group, root):
     wrong_group = run([cli, "search", "--text", "Utilities", "--socket", socket,
                        "--group", "95f1e05a-c2ec-4d4e-9df5-6d3b8f5a25e5"], check=False)
     assert wrong_group.returncode != 0 and not wrong_group.stdout, wrong_group
-    print("Spiti search passed nested rules, member and time zone overrides, contacts, empty results, and group isolation")
+    print("Spiti search passed Kanban columns and grouped cards, nested rules, member and time zone overrides, contacts, empty results, and group isolation")
 
 
 if __name__ == "__main__":

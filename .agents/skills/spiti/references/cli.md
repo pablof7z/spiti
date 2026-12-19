@@ -68,6 +68,8 @@ spiti search --view /views/reference-notes -g "$group"
 
 `--view` takes a query file, `-` for stdin, or a View's logical path. Use `--text` for text search or combine it with `--view` to narrow the results. `spiti search --help` shows query syntax. To store a query as a View, use a note with `type: view` in its properties and put the query JSON in a `spiti-view` fenced block in the body.
 
+For a Kanban View, the search response includes `kanbanBoard.columns` in board order. Each column includes its title, color, initial fold state, and ordered cards. A card contains its logical path, title, and grouped child notes. Use the same View path with `spiti open` to see the board in the app.
+
 ## Open or watch a path
 
 ```sh
