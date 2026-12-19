@@ -167,12 +167,13 @@ def exercise_search(cli, socket, group, root):
         ({"viewAs": "todos", "wher": {"all": []}}, "Unknown query field"),
         ({"where": ["due", "=", "next7Days"]}, "Expected a date"),
         ({"where": ["due", ">=", [7, "days", "forwards"]]}, "for a relative date"),
-        ({"where": ["due", ">=", [7, "months", "ago"]]}, "for a relative date"),
+        ({"where": ["due", ">=", [7, "fortnights", "ago"]]}, "for a relative date"),
         ({"where": ["tags", "contains", "option1"]}, "Operator contains does not apply"),
+        ({"where": ["path", "in", {"paths": ["/depth-check"], "maxDepth": 0}]}, "positive maxDepth"),
         ({"where": ["assigned", "in", []]}, "Expected a non-empty list"),
     ]:
         rejected = run([cli, "search", "--view", "-", *rpc_flags], data=json.dumps(invalid), check=False)
-        assert rejected.returncode != 0 and not rejected.stdout and message in rejected.stderr, rejected
+        assert rejected.returncode != 0 and not rejected.stdout and message in rejected.stderr, (invalid, rejected)
 
     contacts = search(["--view", "-", "--text", "Niki"], json.dumps(
         {"id": "contacts", "title": "Contacts", "viewAs": "contacts"}

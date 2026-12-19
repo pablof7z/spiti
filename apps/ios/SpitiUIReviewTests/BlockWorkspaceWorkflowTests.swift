@@ -770,7 +770,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let options = app.buttons["criterion-path-options"]
         XCTAssertFalse(options.exists)
         capture("Path filter before selecting a folder", in: app)
-        let projects = app.cells.matching(NSPredicate(format: "label == %@", "Projects")).firstMatch
+        let tree = app.otherElements["criterion-path-tree"]
+        let projects = tree.cells["sidebar-note-projects.md"].firstMatch
         XCTAssertTrue(projects.waitForExistence(timeout: 5), app.debugDescription)
         projects.tap()
         XCTAssertTrue(options.waitForExistence(timeout: 5), app.debugDescription)

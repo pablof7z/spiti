@@ -1122,7 +1122,10 @@ extension WorkspaceSearchIndex {
 
         let today = context.calendar.startOfDay(for: context.now)
         func utcDay(offsetDays: Int) -> Int32? {
-            guard let target = context.calendar.date(byAdding: .day, value: offsetDays, to: today) else { return nil }
+            // Calendar arithmetic can wrap offsets that do not fit its day range.
+            // The evaluator can compare these offsets directly without adding them.
+            guard Int32(exactly: offsetDays) != nil,
+                  let target = context.calendar.date(byAdding: .day, value: offsetDays, to: today) else { return nil }
             return DayBucketIndex.utcDayKey(for: target)
         }
 
