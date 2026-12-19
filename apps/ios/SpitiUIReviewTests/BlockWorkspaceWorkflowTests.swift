@@ -764,7 +764,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(filters.waitForExistence(timeout: 5), app.debugDescription)
         filters.tap()
         let category = app.descendants(matching: .any)["filter-category-path"].firstMatch
-        XCTAssertTrue(category.waitForExistence(timeout: 5), app.debugDescription)
+        revealFilterRow(category, in: app)
         category.tap()
 
         let options = app.buttons["criterion-path-options"]
