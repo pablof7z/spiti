@@ -129,7 +129,7 @@ interface PluginHostStoreAdapter {
 class SpitiPluginHost(
     val uiPlugins: List<SpitiUIPlugin> = GeneratedPluginRegistry.compiledUIPlugins(),
     override val localStore: SpitiLocalStore = SpitiLocalStore(),
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) : PluginHostContext {
 
     private val _state = MutableStateFlow(PluginHostState())

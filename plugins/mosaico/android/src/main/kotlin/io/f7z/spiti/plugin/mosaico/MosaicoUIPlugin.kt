@@ -98,7 +98,7 @@ import java.util.UUID
  * `mosaico:unanswered-questions` computed metadata.
  */
 class MosaicoUIPlugin(
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) : SpitiUIPlugin,
     PluginResourceProviding,
     PluginMountEditorProviding,

@@ -82,7 +82,7 @@ import java.util.concurrent.ConcurrentHashMap
  * Resolve/Reopen/Needs Reply workflow chrome, and async revision-guarded thread caching.
  */
 class PadUIPlugin(
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) : SpitiUIPlugin,
     PluginEditorDecorationProviding,
     PluginEditorOverlayProviding,
