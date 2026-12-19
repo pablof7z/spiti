@@ -1,5 +1,7 @@
 import NotesPeer
+import SpitiMosaicoPlugin
 import SpitiPluginKit
+import SpitiTTS29Plugin
 import SwiftUI
 import UIKit
 import XCTest
@@ -866,5 +868,96 @@ final class PluginHostTests: XCTestCase {
         let activeNewNote = activeDescs.first { $0.id == CommandID.newNote }
         XCTAssertEqual(activeNewNote?.available, true)
         XCTAssertNil(activeNewNote?.unavailableReason)
+    }
+
+    func testSharedLocalStorePropagatesNostrNsecToMosaicoAndTTS29() throws {
+        final class RecordingContext: PluginHostContext {
+            let localStore: SpitiLocalStore
+            var localConfigByPlugin: [String: String] = [:]
+
+            init(localStore: SpitiLocalStore) {
+                self.localStore = localStore
+            }
+
+            func setPluginLocalConfig(pluginID: String, configJSON: String) throws {
+                localConfigByPlugin[pluginID] = configJSON
+            }
+            func mountPoints(for pluginID: String) -> [PluginMountPoint] { [] }
+            func noteProperties(for logicalPath: String) -> [String: String] { [:] }
+            func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> PluginVirtualPage {
+                PluginVirtualPage(nodes: [])
+            }
+            func readVirtualResource(at logicalPath: String) async throws -> PluginArtifactPayload {
+                PluginArtifactPayload(resourceKind: "", contentType: "", bytes: Data())
+            }
+            func invokeVirtualAction(at logicalPath: String, actionID: String, payloadJSON: String) async throws -> PluginActionResult {
+                PluginActionResult(ok: true)
+            }
+            func pollVirtualDelta(at logicalPath: String, sinceCursor: String?, timeoutMs: UInt32) async throws -> PluginProviderDelta? {
+                nil
+            }
+            func openPath(_ logicalPath: String) {}
+        }
+
+        let suiteName = "spiti-local-store-test-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let localStore = SpitiLocalStore(defaults: defaults, secrets: InMemorySecretStorage())
+        let ctx = RecordingContext(localStore: localStore)
+        let mosaico = MosaicoLocalSettingsStore(defaults: defaults)
+        let tts29 = TTS29LocalSettingsStore(defaults: defaults)
+
+        let hexKey = String(repeating: "a", count: 64)
+        XCTAssertTrue(SpitiLocalStore.isValidNsec(hexKey))
+        XCTAssertTrue(SpitiLocalStore.isValidNsec(""))
+        XCTAssertFalse(SpitiLocalStore.isValidNsec("not-a-valid-key"))
+
+        var notifications = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: SpitiLocalStore.didChangeNotification,
+            object: nil,
+            queue: nil
+        ) { _ in
+            notifications += 1
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        try localStore.setSecret(hexKey, forKey: SpitiLocalStore.Keys.nostrNsec)
+        XCTAssertEqual(localStore.secret(forKey: SpitiLocalStore.Keys.nostrNsec), hexKey)
+        XCTAssertTrue(localStore.hasSecret(forKey: SpitiLocalStore.Keys.nostrNsec))
+        XCTAssertEqual(notifications, 1)
+
+        try mosaico.syncToRust(context: ctx)
+        try tts29.syncToRust(context: ctx)
+        XCTAssertTrue(ctx.localConfigByPlugin["mosaico"]?.contains(hexKey) == true)
+        XCTAssertTrue(ctx.localConfigByPlugin["tts29"]?.contains(hexKey) == true)
+
+        try localStore.setSecret(nil, forKey: SpitiLocalStore.Keys.nostrNsec)
+        XCTAssertFalse(localStore.hasSecret(forKey: SpitiLocalStore.Keys.nostrNsec))
+        try mosaico.syncToRust(context: ctx)
+        try tts29.syncToRust(context: ctx)
+        XCTAssertFalse(ctx.localConfigByPlugin["mosaico"]?.contains(hexKey) == true)
+        XCTAssertFalse(ctx.localConfigByPlugin["tts29"]?.contains(hexKey) == true)
+
+        // Plain K/V works independently of secrets.
+        localStore.set("wss://relay.example.com", forKey: "nostr.relay")
+        XCTAssertEqual(localStore.string(forKey: "nostr.relay"), "wss://relay.example.com")
+        localStore.set(nil, forKey: "nostr.relay")
+        XCTAssertNil(localStore.string(forKey: "nostr.relay"))
+
+        // NostrSettingsView mounts as a native grouped Form.
+        let (window, controller) = hostInWindow(NavigationStack { NostrSettingsView(localStore: localStore) })
+        defer { window.isHidden = true }
+        var stack: [UIView] = [controller.view]
+        var hasNativeList = false
+        while let current = stack.popLast() {
+            if current is UICollectionView || current is UITableView {
+                hasNativeList = true
+                break
+            }
+            stack.append(contentsOf: current.subviews)
+        }
+        XCTAssertTrue(hasNativeList)
     }
 }

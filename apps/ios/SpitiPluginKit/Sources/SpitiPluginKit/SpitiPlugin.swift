@@ -673,6 +673,7 @@ public protocol PluginHostContext: AnyObject {
     func openPath(_ logicalPath: String)
     var noteData: any PluginNoteDataHost { get }
     var editor: any PluginEditorHost { get }
+    var localStore: SpitiLocalStore { get }
 }
 
 public extension PluginHostContext {
@@ -680,6 +681,7 @@ public extension PluginHostContext {
     var groupMembers: [PluginGroupMember] { [] }
     var noteData: any PluginNoteDataHost { NoopPluginNoteDataHost() }
     var editor: any PluginEditorHost { NoopPluginEditorHost() }
+    var localStore: SpitiLocalStore { .shared }
     func isPluginEnabled(_ pluginID: String) -> Bool { false }
     func setPluginEnabled(_ pluginID: String, enabled: Bool) throws {}
     func setPluginLocalConfig(pluginID: String, configJSON: String) throws {}

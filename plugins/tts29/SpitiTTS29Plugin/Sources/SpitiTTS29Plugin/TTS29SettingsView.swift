@@ -4,26 +4,32 @@ import SwiftUI
 public struct TTS29SettingsView: View {
     let context: any PluginHostContext
     @ObservedObject private var settings = TTS29LocalSettingsStore.shared
+    @ObservedObject private var localStore: SpitiLocalStore
 
     @State private var enabledInGroup: Bool
     @State private var relayDraft: String
     @State private var groupIDDraft: String
     @State private var blossomDraft: String
-    @State private var nsecDraft: String = ""
     @State private var mounts: [PluginMountBinding] = []
     @State private var editingMount: PluginMountBinding?
     @State private var showingNewMount = false
-    @State private var statusMessage: String?
     @State private var errorMessage: String?
 
     @MainActor
     public init(context: any PluginHostContext) {
         self.context = context
+        self._localStore = ObservedObject(wrappedValue: context.localStore)
         let store = TTS29LocalSettingsStore.shared
         self._enabledInGroup = State(initialValue: context.isPluginEnabled("tts29"))
         self._relayDraft = State(initialValue: store.relayURL)
         self._groupIDDraft = State(initialValue: store.groupID)
         self._blossomDraft = State(initialValue: store.blossomURLsText)
+    }
+
+    private var hasUnsavedChanges: Bool {
+        relayDraft.trimmingCharacters(in: .whitespacesAndNewlines) != settings.relayURL
+            || groupIDDraft.trimmingCharacters(in: .whitespacesAndNewlines) != settings.groupID
+            || blossomDraft.trimmingCharacters(in: .whitespacesAndNewlines) != settings.blossomURLsText
     }
 
     public var body: some View {
@@ -44,7 +50,7 @@ public struct TTS29SettingsView: View {
                 Text("Plays TTS29 items natively inside Spiti+ document panes via NIP-29 and Blossom without requiring TTS29.app or local audio synthesis.")
             }
 
-            Section("Connection (Device-Local)") {
+            Section {
                 TextField("Relay URL (wss://…)", text: $relayDraft)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -57,28 +63,14 @@ public struct TTS29SettingsView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .accessibilityIdentifier("tts29-settings-blossom")
-                SecureField(
-                    settings.hasSigningKey ? "Signing Key Saved (enter to replace)" : "Nostr Signing Key (nsec1… or hex)",
-                    text: $nsecDraft
+                LabeledContent(
+                    "Signing Key",
+                    value: localStore.hasSecret(forKey: SpitiLocalStore.Keys.nostrNsec) ? "Configured" : "Not Set"
                 )
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .accessibilityIdentifier("tts29-settings-nsec")
-
-                HStack {
-                    Button("Save Connection") {
-                        saveConnection(clearNsec: false)
-                    }
-                    .tint(SpitiPluginTheme.primaryActionTint)
-                    .accessibilityIdentifier("tts29-settings-save")
-
-                    if settings.hasSigningKey {
-                        Spacer()
-                        Button("Clear Key", role: .destructive) {
-                            saveConnection(clearNsec: true)
-                        }
-                    }
-                }
+            } header: {
+                Text("Connection")
+            } footer: {
+                Text("Manage your Nostr signing key in Settings → Nostr.")
             }
 
             if enabledInGroup {
@@ -114,13 +106,6 @@ public struct TTS29SettingsView: View {
                 }
             }
 
-            if let statusMessage {
-                Section {
-                    Text(statusMessage)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-            }
             if let errorMessage {
                 Section {
                     Text(errorMessage)
@@ -132,6 +117,13 @@ public struct TTS29SettingsView: View {
         .formStyle(.grouped)
         .navigationTitle("TTS29")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Save", action: saveConnection)
+                    .disabled(!hasUnsavedChanges)
+                    .accessibilityIdentifier("tts29-settings-save")
+            }
+        }
         .onAppear {
             enabledInGroup = context.isPluginEnabled("tts29")
             mounts = context.mountBindings(for: "tts29")
@@ -166,22 +158,17 @@ public struct TTS29SettingsView: View {
         }
     }
 
-    private func saveConnection(clearNsec: Bool) {
+    private func saveConnection() {
         do {
             try settings.save(
                 relayURL: relayDraft,
                 groupID: groupIDDraft,
                 blossomURLsText: blossomDraft,
-                newNsec: nsecDraft.nilIfEmpty,
-                clearNsec: clearNsec,
                 context: context
             )
-            nsecDraft = ""
             errorMessage = nil
-            statusMessage = clearNsec ? "Signing key cleared." : "Connection settings saved."
         } catch {
             errorMessage = error.localizedDescription
-            statusMessage = nil
         }
     }
 

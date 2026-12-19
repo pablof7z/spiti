@@ -1,6 +1,7 @@
 import AVFoundation
 import NotesPeer
 import PhotosUI
+import SpitiPluginKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -27,6 +28,7 @@ enum SettingsDestination: Hashable {
     case groups
     case devices
     case storage // Mac Catalyst only
+    case nostr
     case plugin(String)
     case advanced
 }
@@ -171,6 +173,15 @@ struct SettingsView: View {
                         .accessibilityIdentifier("settings-storage-row")
                     }
 
+                    NavigationLink(value: SettingsDestination.nostr) {
+                        HStack(spacing: 10) {
+                            SettingsIconBadge(systemImage: "key.fill", color: .purple, size: 24)
+                            Text("Nostr")
+                                .foregroundStyle(Color(.label))
+                        }
+                    }
+                    .accessibilityIdentifier("settings-nostr-row")
+
                     ForEach(store.pluginHost.appSettingsEntries()) { entry in
                         NavigationLink(value: SettingsDestination.plugin(entry.id)) {
                             HStack(spacing: 10) {
@@ -250,6 +261,8 @@ struct SettingsView: View {
             )
         case .storage:
             StorageSettingsView(store: store, changeFolder: changeFolder)
+        case .nostr:
+            NostrSettingsView(localStore: store.pluginHost.localStore)
         case .plugin(let pluginID):
             if let entry = store.pluginHost.appSettingsEntries().first(where: { $0.id == pluginID }) {
                 entry.content
@@ -386,6 +399,20 @@ struct SettingsView: View {
                         }
                         .accessibilityIdentifier("settings-hotkeys-row")
                     }
+
+                    NavigationLink {
+                        NostrSettingsView(localStore: store.pluginHost.localStore)
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(systemImage: "key.fill", color: .purple)
+                            Text("Nostr")
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                                .padding(.vertical, 2)
+                        }
+                    }
+                    .accessibilityIdentifier("settings-nostr-row")
 
                     ForEach(store.pluginHost.appSettingsEntries()) { entry in
                         NavigationLink {
@@ -863,6 +890,86 @@ struct AdvancedSettingsView: View {
             diagnosticsBadge = band.label
         } else {
             diagnosticsBadge = countLabel
+        }
+    }
+}
+
+// MARK: - Nostr Settings
+
+struct NostrSettingsView: View {
+    @ObservedObject var localStore: SpitiLocalStore
+    @State private var savedNsec: String
+    @State private var nsecDraft: String
+    @State private var errorMessage: String?
+
+    @MainActor
+    init(localStore: SpitiLocalStore) {
+        self.localStore = localStore
+        let existing = localStore.secret(forKey: SpitiLocalStore.Keys.nostrNsec) ?? ""
+        _savedNsec = State(initialValue: existing)
+        _nsecDraft = State(initialValue: existing)
+    }
+
+    private var trimmedDraft: String {
+        nsecDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var hasUnsavedChanges: Bool {
+        trimmedDraft != savedNsec
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                SecureField("nsec1… or 64-char hex", text: $nsecDraft)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.done)
+                    .onSubmit(save)
+                    .onChange(of: nsecDraft) { _, _ in errorMessage = nil }
+                    .accessibilityIdentifier("nostr-settings-nsec-field")
+
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            } header: {
+                Text("Signing Key")
+            } footer: {
+                Text("Shared with Nostr plugins such as Mosaico and TTS29. Stored only in this device's Keychain.")
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Nostr")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Save", action: save)
+                    .disabled(!hasUnsavedChanges)
+                    .accessibilityIdentifier("nostr-settings-save-button")
+            }
+        }
+        .onAppear {
+            let current = localStore.secret(forKey: SpitiLocalStore.Keys.nostrNsec) ?? ""
+            savedNsec = current
+            nsecDraft = current
+        }
+    }
+
+    private func save() {
+        let trimmed = trimmedDraft
+        guard SpitiLocalStore.isValidNsec(trimmed) else {
+            errorMessage = SpitiLocalStoreError.invalidNsec.errorDescription
+            return
+        }
+        do {
+            try localStore.setSecret(trimmed.isEmpty ? nil : trimmed, forKey: SpitiLocalStore.Keys.nostrNsec)
+            savedNsec = trimmed
+            nsecDraft = trimmed
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 }

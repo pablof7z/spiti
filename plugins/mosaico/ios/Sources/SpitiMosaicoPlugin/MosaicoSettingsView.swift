@@ -2,25 +2,17 @@ import SpitiPluginKit
 import SwiftUI
 
 /// Native Apple-style Settings pane rendered at **Settings → Mosaico**.
-/// Saves changes automatically on Return, focus loss, or dismissal (no explicit Save buttons).
 public struct MosaicoSettingsView: View {
-    private enum Field: Hashable {
-        case relay
-        case nsec
-    }
-
     public let context: any PluginHostContext
     @ObservedObject private var settings: MosaicoLocalSettingsStore
+    @ObservedObject private var localStore: SpitiLocalStore
 
     @State private var enabledInGroup: Bool
     @State private var relayDraft: String
-    @State private var nsecDraft: String = ""
     @State private var relayError: String?
-    @State private var nsecError: String?
     @State private var groupError: String?
     @State private var editingMount: PluginMountBinding?
     @State private var showingCreateMount = false
-    @FocusState private var focusedField: Field?
 
     @MainActor
     public init(
@@ -30,8 +22,13 @@ public struct MosaicoSettingsView: View {
         let resolvedSettings = settings ?? .shared
         self.context = context
         self._settings = ObservedObject(wrappedValue: resolvedSettings)
+        self._localStore = ObservedObject(wrappedValue: context.localStore)
         self._enabledInGroup = State(initialValue: context.isPluginEnabled("mosaico"))
         self._relayDraft = State(initialValue: resolvedSettings.relayURL)
+    }
+
+    private var hasUnsavedRelay: Bool {
+        relayDraft.trimmingCharacters(in: .whitespacesAndNewlines) != settings.relayURL
     }
 
     private var isMacCatalyst: Bool {
@@ -68,7 +65,7 @@ public struct MosaicoSettingsView: View {
                 }
             }
 
-            Section("Connection") {
+            Section {
                 LabeledContent("Relay") {
                     TextField(
                         "Relay",
@@ -81,7 +78,6 @@ public struct MosaicoSettingsView: View {
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
                     .submitLabel(.done)
-                    .focused($focusedField, equals: .relay)
                     .onSubmit(commitRelay)
                     .onChange(of: relayDraft) { _, _ in relayError = nil }
                 }
@@ -91,30 +87,14 @@ public struct MosaicoSettingsView: View {
                         .foregroundStyle(.red)
                 }
 
-                LabeledContent("Signing Key") {
-                    SecureField(
-                        "Signing Key",
-                        text: $nsecDraft,
-                        prompt: Text(settings.hasStoredNsec ? "Configured" : "nsec1…")
-                    )
-                    .labelsHidden()
-                    .multilineTextAlignment(isMacCatalyst ? .trailing : .leading)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.done)
-                    .focused($focusedField, equals: .nsec)
-                    .onSubmit(commitNsec)
-                    .onChange(of: nsecDraft) { _, _ in nsecError = nil }
-                }
-                if let nsecError {
-                    Text(nsecError)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                }
-
-                if settings.hasStoredNsec {
-                    Button("Remove Signing Key", role: .destructive, action: clearNsec)
-                }
+                LabeledContent(
+                    "Signing Key",
+                    value: localStore.hasSecret(forKey: SpitiLocalStore.Keys.nostrNsec) ? "Configured" : "Not Set"
+                )
+            } header: {
+                Text("Connection")
+            } footer: {
+                Text("Manage your Nostr signing key in Settings → Nostr.")
             }
 
             if enabledInGroup {
@@ -165,25 +145,18 @@ public struct MosaicoSettingsView: View {
         .formStyle(.grouped)
         .navigationTitle("Mosaico")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Save", action: commitRelay)
+                    .disabled(!hasUnsavedRelay)
+            }
+        }
         .onAppear {
             enabledInGroup = context.isPluginEnabled("mosaico")
             relayDraft = settings.relayURL
         }
-        .onChange(of: focusedField) { previous, _ in
-            if previous == .relay {
-                commitRelay()
-            } else if previous == .nsec {
-                commitNsec()
-            }
-        }
         .onChange(of: settings.revision) { _, _ in
-            if focusedField != .relay {
-                relayDraft = settings.relayURL
-            }
-        }
-        .onDisappear {
-            commitRelay()
-            commitNsec()
+            relayDraft = settings.relayURL
         }
         .sheet(isPresented: $showingCreateMount) {
             NavigationStack {
@@ -235,28 +208,6 @@ public struct MosaicoSettingsView: View {
             relayError = nil
         } catch {
             relayError = error.localizedDescription
-        }
-    }
-
-    private func commitNsec() {
-        let trimmed = nsecDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        do {
-            try settings.saveNsec(trimmed, context: context)
-            nsecDraft = ""
-            nsecError = nil
-        } catch {
-            nsecError = error.localizedDescription
-        }
-    }
-
-    private func clearNsec() {
-        do {
-            try settings.clearNsec(context: context)
-            nsecDraft = ""
-            nsecError = nil
-        } catch {
-            nsecError = error.localizedDescription
         }
     }
 
