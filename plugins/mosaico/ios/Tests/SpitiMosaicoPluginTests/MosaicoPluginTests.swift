@@ -268,7 +268,7 @@ final class MosaicoPluginTests: XCTestCase {
         let ctx = MockMosaicoHostContext()
         let plugin = MosaicoUIPlugin()
         let commands = plugin.launcherCommands(context: ctx)
-        let openChannels = commands.first { $0.id == "mosaico.open-channels" }
+        let openChannels = commands.first { $0.id == "open-channels" }
         XCTAssertNotNil(openChannels)
         XCTAssertEqual(openChannels?.title, "Open Channels")
         XCTAssertEqual(openChannels?.perform(nil), .handled)
@@ -278,7 +278,7 @@ final class MosaicoPluginTests: XCTestCase {
     func testMountMosaicoViewPromptsWhenNoNewPathAndOpensSheetForNewPath() {
         let ctx = MockMosaicoHostContext()
         let plugin = MosaicoUIPlugin()
-        let mountCmd = plugin.launcherCommands(context: ctx).first { $0.id == "mosaico.mount-view" }
+        let mountCmd = plugin.launcherCommands(context: ctx).first { $0.id == "mount-view" }
         XCTAssertNotNil(mountCmd)
         XCTAssertEqual(mountCmd?.acceptsPathInput, true)
 

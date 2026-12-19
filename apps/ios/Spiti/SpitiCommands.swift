@@ -42,9 +42,41 @@ struct ResolvedCommandTargetInfo: Equatable, Sendable {
     let isStale: Bool
 }
 
+/// Wire-compatible command descriptor returned by `list-commands` IPC introspection.
+struct AppCommandDescriptor: Codable, Equatable, Sendable {
+    let id: String
+    let title: String
+    let description: String
+    let scope: String
+    let executionMode: String
+    let inputSchema: [String: String]
+    let producesOutput: Bool
+    let available: Bool
+    let unavailableReason: String?
+    let source: String
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case title
+        case description
+        case scope
+        case executionMode = "execution_mode"
+        case inputSchema = "input_schema"
+        case producesOutput = "produces_output"
+        case available
+        case unavailableReason = "unavailable_reason"
+        case source
+    }
+}
+
 @MainActor
 protocol CommandTargetCatalog: AnyObject {
     func resolveInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo
+    func activePluginCommandDescriptors() -> [AppCommandDescriptor]
+}
+
+extension CommandTargetCatalog {
+    func activePluginCommandDescriptors() -> [AppCommandDescriptor] { [] }
 }
 
 @MainActor
@@ -77,11 +109,70 @@ final class WorkspaceCommandRouter: ObservableObject {
     private var entriesBySceneID: [String: SceneEntry] = [:]
     private var lastActiveSceneID: String?
     private var appHandler: AppCommandHandler?
+    private var dispatcherWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
 
     @Published private(set) var menuCapabilities = CommandMenuCapabilities()
 
     var activeCatalog: (any CommandTargetCatalog)? {
         activeSceneEntry?.catalog
+    }
+
+    var hasActiveDispatcher: Bool {
+        activeSceneEntry?.dispatcher != nil
+    }
+
+    static func isAppScopedCommand(_ id: String) -> Bool {
+        let normalized = CommandID.normalize(id)
+        return normalized == CommandID.newWindow
+            || normalized == CommandID.settings
+            || normalized == CommandID.addDevice
+    }
+
+    @discardableResult
+    func openNewWindowIfAvailable() -> Bool {
+        guard let appHandler else { return false }
+        appHandler.openNewWindow()
+        return true
+    }
+
+    /// Waits up to `timeout` for a workspace dispatcher to register. If `timeout` elapses
+    /// (or the task is cancelled), the waiter is removed before returning `false` so a late
+    /// registration can never wake or execute an expired request.
+    func waitForActiveDispatcher(timeout: Duration = .seconds(5)) async -> Bool {
+        if hasActiveDispatcher { return true }
+        let token = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if self.hasActiveDispatcher {
+                    continuation.resume(returning: true)
+                    return
+                }
+                self.dispatcherWaiters[token] = continuation
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: timeout)
+                    guard let self, let pending = self.dispatcherWaiters.removeValue(forKey: token) else {
+                        return
+                    }
+                    pending.resume(returning: self.hasActiveDispatcher)
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self, let pending = self.dispatcherWaiters.removeValue(forKey: token) else {
+                    return
+                }
+                pending.resume(returning: false)
+            }
+        }
+    }
+
+    private func notifyDispatcherWaiters() {
+        guard hasActiveDispatcher, !dispatcherWaiters.isEmpty else { return }
+        let waiters = dispatcherWaiters
+        dispatcherWaiters.removeAll()
+        for (_, continuation) in waiters {
+            continuation.resume(returning: true)
+        }
     }
 
     func setAppHandler(_ handler: AppCommandHandler) {
@@ -103,6 +194,7 @@ final class WorkspaceCommandRouter: ObservableObject {
             lastActiveSceneID = sceneID
         }
         syncActiveCapabilities()
+        notifyDispatcherWaiters()
     }
 
     func markActive(sceneID: String) {
@@ -153,6 +245,222 @@ final class WorkspaceCommandRouter: ObservableObject {
         #endif
 
         return .unavailable(reason: "No active workspace window")
+    }
+
+    /// Returns live command descriptors for all Mac app commands (built-ins + active Swift UI plugins),
+    /// with availability evaluated from `activeSceneEntry`, `menuCapabilities`, and `appHandler`.
+    func listCommandDescriptors() -> [AppCommandDescriptor] {
+        let hasWindow = activeSceneEntry?.dispatcher != nil
+        let caps = activeSceneEntry?.capabilities ?? CommandMenuCapabilities()
+        let noWindowReason = "No active workspace window"
+
+        struct Spec {
+            let id: String
+            let title: String
+            let description: String
+            let scope: String
+            let mode: String
+            let producesOutput: Bool
+            let available: Bool
+            let reason: String?
+        }
+
+        let specs: [Spec] = [
+            Spec(
+                id: CommandID.addDevice,
+                title: "Add Device",
+                description: "Start a device pairing offer and return the pairing token",
+                scope: "app",
+                mode: "headless",
+                producesOutput: true,
+                available: true,
+                reason: nil
+            ),
+            Spec(
+                id: CommandID.newWindow,
+                title: "New Window",
+                description: "Open a new Spiti+ workspace window",
+                scope: "app",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow || appHandler != nil,
+                reason: (hasWindow || appHandler != nil) ? nil : "App window handler unavailable"
+            ),
+            Spec(
+                id: CommandID.settings,
+                title: "Settings",
+                description: "Open Spiti+ Settings",
+                scope: "app",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow || (appHandler?.canOpenSettings() ?? false),
+                reason: (hasWindow || (appHandler?.canOpenSettings() ?? false)) ? nil : "Settings unavailable"
+            ),
+            Spec(
+                id: CommandID.close,
+                title: "Close Pane or Window",
+                description: "Close the active pane, tab, or window",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow ? caps.hasClosePaneOrTab : true,
+                reason: (hasWindow && !caps.hasClosePaneOrTab) ? "Nothing closeable in active workspace" : nil
+            ),
+            Spec(
+                id: CommandID.newNote,
+                title: "New Note",
+                description: "Create a new note in the current scope",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow && caps.hasActiveWorkspace,
+                reason: hasWindow ? (caps.hasActiveWorkspace ? nil : "No active workspace") : noWindowReason
+            ),
+            Spec(
+                id: CommandID.newNoteRoot,
+                title: "New Note at Root",
+                description: "Create a new note at the group root",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow && caps.hasActiveWorkspace,
+                reason: hasWindow ? (caps.hasActiveWorkspace ? nil : "No active workspace") : noWindowReason
+            ),
+            Spec(
+                id: CommandID.newView,
+                title: "New View",
+                description: "Create a new View in the active workspace",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow && caps.hasNewView,
+                reason: hasWindow ? (caps.hasNewView ? nil : "Views unavailable in current workspace") : noWindowReason
+            ),
+            Spec(
+                id: CommandID.saveNote,
+                title: "Save Note",
+                description: "Explicitly save the active note",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow && caps.hasActiveWorkspace,
+                reason: hasWindow ? (caps.hasActiveWorkspace ? nil : "No active workspace") : noWindowReason
+            ),
+            Spec(
+                id: CommandID.launcher,
+                title: "Open Command Palette",
+                description: "Open the Quick Open / Command Palette launcher",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow && caps.hasActiveWorkspace,
+                reason: hasWindow ? (caps.hasActiveWorkspace ? nil : "No active workspace") : noWindowReason
+            ),
+            Spec(
+                id: CommandID.searchWorkspace,
+                title: "Search Workspace",
+                description: "Focus workspace search",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow && caps.hasActiveWorkspace,
+                reason: hasWindow ? (caps.hasActiveWorkspace ? nil : "No active workspace") : noWindowReason
+            ),
+            Spec(
+                id: CommandID.back,
+                title: "Back",
+                description: "Navigate back in history",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow && caps.canGoBack,
+                reason: hasWindow ? (caps.canGoBack ? nil : "No back history") : noWindowReason
+            ),
+            Spec(
+                id: CommandID.forward,
+                title: "Forward",
+                description: "Navigate forward in history",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow && caps.canGoForward,
+                reason: hasWindow ? (caps.canGoForward ? nil : "No forward history") : noWindowReason
+            ),
+            Spec(
+                id: CommandID.toggleSidebar,
+                title: "Toggle Sidebar",
+                description: "Show or hide the workspace sidebar",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow && caps.hasToggleSidebar,
+                reason: hasWindow ? (caps.hasToggleSidebar ? nil : "Sidebar unavailable") : noWindowReason
+            ),
+            Spec(
+                id: CommandID.toggleProperties,
+                title: "Toggle Properties",
+                description: "Show or hide the Properties inspector",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow && caps.hasToggleProperties,
+                reason: hasWindow ? (caps.hasToggleProperties ? nil : "Properties inspector unavailable") : noWindowReason
+            ),
+            Spec(
+                id: CommandID.newTab,
+                title: "New Tab",
+                description: "Open a new tab in the active window",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow && caps.hasNewTab,
+                reason: hasWindow ? (caps.hasNewTab ? nil : "Tabs unavailable") : noWindowReason
+            ),
+            Spec(
+                id: CommandID.splitVertically,
+                title: "Split Vertically",
+                description: "Split the active pane vertically",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow && caps.hasSplitVertically,
+                reason: hasWindow ? (caps.hasSplitVertically ? nil : "Split panes unavailable") : noWindowReason
+            ),
+            Spec(
+                id: CommandID.splitHorizontally,
+                title: "Split Horizontally",
+                description: "Split the active pane horizontally",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow && caps.hasSplitHorizontally,
+                reason: hasWindow ? (caps.hasSplitHorizontally ? nil : "Split panes unavailable") : noWindowReason
+            ),
+        ]
+
+        var result = specs.map { spec in
+            AppCommandDescriptor(
+                id: spec.id,
+                title: spec.title,
+                description: spec.description,
+                scope: spec.scope,
+                executionMode: spec.mode,
+                inputSchema: [:],
+                producesOutput: spec.producesOutput,
+                available: spec.available,
+                unavailableReason: spec.reason,
+                source: "mac_app"
+            )
+        }
+
+        if let pluginDescs = activeSceneEntry?.catalog?.activePluginCommandDescriptors() {
+            var seen = Set(result.map(\.id))
+            for desc in pluginDescs where seen.insert(desc.id).inserted {
+                result.append(desc)
+            }
+        }
+
+        return result.sorted { $0.id < $1.id }
     }
 
     private var activeSceneEntry: SceneEntry? {

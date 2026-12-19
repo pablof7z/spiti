@@ -7,8 +7,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use spiti_plugin_api::{
-    PluginCapabilities, PluginDescriptor, PluginError, PluginNoteActionContext,
-    PluginNoteActionResult, PluginNoteStore, ResolvedTextAnchor, SpitiRustPlugin, TextAnchor,
+    CommandExecutionMode, CommandScope, PluginActionDescriptor, PluginCapabilities,
+    PluginDescriptor, PluginError, PluginNoteActionContext, PluginNoteActionResult,
+    PluginNoteStore, ResolvedTextAnchor, SpitiRustPlugin, TextAnchor,
 };
 use uuid::Uuid;
 
@@ -82,6 +83,111 @@ impl SpitiRustPlugin for PadPlugin {
                 provides_note_actions: true,
             },
         }
+    }
+
+    fn note_action_descriptors(&self) -> Vec<PluginActionDescriptor> {
+        vec![
+            PluginActionDescriptor {
+                action_id: "list".to_string(),
+                title: "Pad: List Comment Threads".to_string(),
+                description: "List anchored Pad comment threads on a note".to_string(),
+                scope: CommandScope::Path,
+                execution_mode: CommandExecutionMode::Headless,
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "required": ["path"],
+                    "properties": {
+                        "path": { "type": "string", "description": "Logical note path" },
+                        "status": { "type": "string", "enum": ["open", "resolved"] },
+                        "needs_reply": { "type": "boolean" }
+                    }
+                }),
+                produces_output: true,
+            },
+            PluginActionDescriptor {
+                action_id: "create".to_string(),
+                title: "Pad: Create Comment Thread".to_string(),
+                description: "Create a new anchored comment thread on a note".to_string(),
+                scope: CommandScope::Path,
+                execution_mode: CommandExecutionMode::Headless,
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "required": ["path", "body"],
+                    "properties": {
+                        "path": { "type": "string", "description": "Logical note path" },
+                        "body": { "type": "string", "description": "Initial comment body" },
+                        "utf16_start": { "type": "integer", "minimum": 0 },
+                        "utf16_end": { "type": "integer", "minimum": 0 }
+                    }
+                }),
+                produces_output: true,
+            },
+            PluginActionDescriptor {
+                action_id: "reply".to_string(),
+                title: "Pad: Reply to Comment Thread".to_string(),
+                description: "Append a reply message to an existing Pad comment thread".to_string(),
+                scope: CommandScope::Path,
+                execution_mode: CommandExecutionMode::Headless,
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "required": ["path", "thread_id", "body"],
+                    "properties": {
+                        "path": { "type": "string", "description": "Logical note path" },
+                        "thread_id": { "type": "string", "description": "Target thread ID" },
+                        "body": { "type": "string", "description": "Reply body" }
+                    }
+                }),
+                produces_output: true,
+            },
+            PluginActionDescriptor {
+                action_id: "resolve".to_string(),
+                title: "Pad: Resolve Comment Thread".to_string(),
+                description: "Mark an open Pad comment thread as resolved".to_string(),
+                scope: CommandScope::Path,
+                execution_mode: CommandExecutionMode::Headless,
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "required": ["path", "thread_id"],
+                    "properties": {
+                        "path": { "type": "string", "description": "Logical note path" },
+                        "thread_id": { "type": "string", "description": "Target thread ID" }
+                    }
+                }),
+                produces_output: true,
+            },
+            PluginActionDescriptor {
+                action_id: "reopen".to_string(),
+                title: "Pad: Reopen Comment Thread".to_string(),
+                description: "Reopen a resolved Pad comment thread".to_string(),
+                scope: CommandScope::Path,
+                execution_mode: CommandExecutionMode::Headless,
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "required": ["path", "thread_id"],
+                    "properties": {
+                        "path": { "type": "string", "description": "Logical note path" },
+                        "thread_id": { "type": "string", "description": "Target thread ID" }
+                    }
+                }),
+                produces_output: true,
+            },
+            PluginActionDescriptor {
+                action_id: "delete".to_string(),
+                title: "Pad: Delete Comment Thread".to_string(),
+                description: "Delete a Pad comment thread from a note".to_string(),
+                scope: CommandScope::Path,
+                execution_mode: CommandExecutionMode::Headless,
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "required": ["path", "thread_id"],
+                    "properties": {
+                        "path": { "type": "string", "description": "Logical note path" },
+                        "thread_id": { "type": "string", "description": "Target thread ID" }
+                    }
+                }),
+                produces_output: true,
+            },
+        ]
     }
 
     fn invoke_note_action(

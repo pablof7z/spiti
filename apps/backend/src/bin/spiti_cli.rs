@@ -294,14 +294,17 @@ pub(crate) enum Command {
     )]
     Open(OpenArgs),
 
-    /// Run a Command Palette command in the Spiti+ Mac app
+    /// Discover or run a Spiti+ command (core, plugin, or Mac app)
     #[command(
         display_order = 109,
-        long_about = "Execute a Command Palette command ID in the running Spiti+ Mac app over local IPC.\n\nCommands that produce output (such as `app.add-device`, which starts a device pairing offer) print their result to stdout.",
+        long_about = "List or execute Spiti+ commands across the local daemon (compiled plugin actions) and the running Spiti+ Mac app.\n\nUse `--list` (or `--list --json`) to inspect available commands, scopes, execution modes, input schemas, and live availability without launching the Mac app.\n\nCommands that produce output (such as `plugin.pad.list` or `app.add-device`) print their result to stdout.",
         after_long_help = styled_examples(&[
+            "spiti run --list",
+            "spiti run --list --json",
+            "spiti run plugin.pad.list --path /projects/spiti/work/plugins/pad-plugin -g personal",
+            "spiti run plugin.pad.reply --path /projects/spiti/work/plugins/pad-plugin --payload '{\"thread_id\":\"t1\",\"body\":\"Looks good\"}' -g personal",
             "spiti run app.add-device --background",
             "spiti run workspace.new-note",
-            "spiti run app.settings",
         ])
     )]
     Run(RunArgs),
@@ -391,16 +394,6 @@ pub(crate) enum Command {
         action: PresenceCommand,
     },
 
-    /// Invoke a note-scoped action on a compiled Spiti+ plugin
-    #[command(
-        display_order = 304,
-        after_long_help = styled_examples(&[
-            "spiti plugin pad list --path /projects/spiti/work/plugins/pad-plugin -g personal",
-            "spiti plugin pad reply --path /projects/spiti/work/plugins/pad-plugin --payload '{\"thread_id\":\"t1\",\"body\":\"Looks good\"}' -g personal",
-        ])
-    )]
-    Plugin(PluginActionArgs),
-
     /// Generate shell completion scripts
     #[command(
         display_order = 401,
@@ -485,13 +478,47 @@ pub(crate) struct OpenArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct RunArgs {
-    /// Command Palette command ID (e.g. `app.add-device`, `workspace.new-note`)
-    #[arg(value_name = "COMMAND_ID")]
-    pub(crate) command: String,
+    /// Canonical command ID (e.g. `plugin.pad.list`, `app.add-device`, `workspace.new-note`)
+    #[arg(value_name = "COMMAND_ID", required_unless_present_any = ["list", "complete"])]
+    pub(crate) command: Option<String>,
 
-    /// Run without bringing Spiti+ to the foreground
+    /// List available commands from live daemon and Mac app registries without launching the Mac app
+    #[arg(long)]
+    pub(crate) list: bool,
+
+    /// Emit machine-readable JSON output
+    #[arg(long)]
+    pub(crate) json: bool,
+
+    /// Internal dynamic shell completion mode (prints matching command IDs without launching the Mac app)
+    #[arg(long, hide = true)]
+    pub(crate) complete: bool,
+
+    /// Run without bringing Spiti+ to the foreground (fails fast if a window-scoped UI command has no open window)
     #[arg(long)]
     pub(crate) background: bool,
+
+    /// Target logical note path for path-scoped commands (e.g. `plugin.pad.list`)
+    #[arg(long, value_name = "PATH")]
+    pub(crate) path: Option<String>,
+
+    /// Optional JSON payload for parameterized commands (defaults to "{}")
+    #[arg(long, value_name = "JSON")]
+    pub(crate) payload: Option<String>,
+
+    /// Optional author identity for plugin actions (defaults to SPITI_SESSION_ID or "agent")
+    #[arg(long, value_name = "AUTHOR")]
+    pub(crate) author: Option<String>,
+
+    /// Optional author role for plugin actions ("human" or "agent"; defaults to "agent")
+    #[arg(long, value_name = "ROLE")]
+    pub(crate) role: Option<String>,
+
+    #[command(flatten)]
+    pub(crate) group: GroupArgs,
+
+    #[command(flatten)]
+    pub(crate) socket: SocketArgs,
 }
 
 #[derive(Debug, Args)]
@@ -1066,39 +1093,6 @@ pub(crate) struct GroupLeaveArgs {
     pub(crate) daemon: DaemonArgs,
 }
 
-#[derive(Debug, Args)]
-pub(crate) struct PluginActionArgs {
-    /// Compiled plugin ID (e.g. pad)
-    #[arg(value_name = "PLUGIN_ID")]
-    pub(crate) plugin_id: String,
-
-    /// Action name supported by the plugin (e.g. list, create, reply, resolve)
-    #[arg(value_name = "ACTION")]
-    pub(crate) action: String,
-
-    /// Logical path of the target note
-    #[arg(long, value_name = "PATH")]
-    pub(crate) path: String,
-
-    /// Optional JSON payload for the action (defaults to "{}")
-    #[arg(long, value_name = "JSON")]
-    pub(crate) payload: Option<String>,
-
-    /// Optional author identity (defaults to SPITI_SESSION_ID or "agent")
-    #[arg(long, value_name = "AUTHOR")]
-    pub(crate) author: Option<String>,
-
-    /// Optional author role ("human" or "agent"; defaults to "agent")
-    #[arg(long, value_name = "ROLE")]
-    pub(crate) role: Option<String>,
-
-    #[command(flatten)]
-    pub(crate) group: GroupArgs,
-
-    #[command(flatten)]
-    pub(crate) socket: SocketArgs,
-}
-
 #[derive(Debug, Subcommand)]
 pub(crate) enum PresenceCommand {
     /// Publish or renew a TTL-leased external presence entry on a note
@@ -1513,8 +1507,25 @@ where
 }
 
 pub(crate) fn generate_completions(shell: Shell) {
+    use std::io::Write as _;
     let mut cmd = Cli::command();
-    clap_complete::generate(shell, &mut cmd, "spiti", &mut std::io::stdout());
+    let mut out = std::io::stdout().lock();
+    clap_complete::generate(shell, &mut cmd, "spiti", &mut out);
+    match shell {
+        Shell::Zsh => {
+            let _ = writeln!(
+                out,
+                "\n# Dynamic command ID completion for `spiti run`\n_spiti_run_command_ids() {{\n  local -a ids\n  ids=(${{(f)\"$(spiti run --complete \"$PREFIX\" 2>/dev/null)\"}})\n  _describe -t commands 'spiti command' ids\n}}"
+            );
+        }
+        Shell::Fish => {
+            let _ = writeln!(
+                out,
+                "\n# Dynamic command ID completion for `spiti run`\ncomplete -c spiti -n \"__fish_seen_subcommand_from run\" -f -a \"(spiti run --complete (commandline -ct) 2>/dev/null)\""
+            );
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]

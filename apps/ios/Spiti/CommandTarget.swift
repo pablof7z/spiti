@@ -72,6 +72,49 @@ enum CommandID {
     static let focusPaneUp = "panes.focus-up"
     static let focusPaneDown = "panes.focus-down"
 
+    enum PluginCommandValidationError: LocalizedError, Equatable, Sendable {
+        case invalidPluginID(String)
+        case invalidLocalActionID(pluginID: String, actionID: String)
+        case duplicateCanonicalID(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidPluginID(let pluginID):
+                return "Invalid plugin ID '\(pluginID)' (expected lowercase [a-z0-9_-]+)"
+            case .invalidLocalActionID(let pluginID, let actionID):
+                return "Invalid local action ID '\(actionID)' for plugin '\(pluginID)' (expected unqualified lowercase [a-z0-9_-]+ without '.')"
+            case .duplicateCanonicalID(let canonicalID):
+                return "Duplicate canonical plugin command ID '\(canonicalID)'"
+            }
+        }
+    }
+
+    private static func isValidUnqualifiedSegment(_ value: String) -> Bool {
+        guard !value.isEmpty, !value.contains(".") else { return false }
+        return value.unicodeScalars.allSatisfy { scalar in
+            (scalar.value >= 97 && scalar.value <= 122) // a-z
+                || (scalar.value >= 48 && scalar.value <= 57) // 0-9
+                || scalar == "-" || scalar == "_"
+        }
+    }
+
+    /// Validates an unqualified local action ID and constructs `plugin.<pluginID>.<actionID>`.
+    /// Rejects already-qualified IDs (e.g. `pad.comment` or `plugin.pad.comment`).
+    static func validatedPluginCommandID(
+        pluginID: String,
+        localActionID: String
+    ) throws -> String {
+        let p = pluginID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let a = localActionID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidUnqualifiedSegment(p) else {
+            throw PluginCommandValidationError.invalidPluginID(pluginID)
+        }
+        guard isValidUnqualifiedSegment(a) else {
+            throw PluginCommandValidationError.invalidLocalActionID(pluginID: p, actionID: localActionID)
+        }
+        return "plugin.\(p).\(a)"
+    }
+
     static func plugin(pluginID: String, commandID: String) -> String {
         let p = pluginID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let c = commandID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

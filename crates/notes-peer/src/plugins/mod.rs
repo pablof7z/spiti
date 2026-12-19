@@ -13,10 +13,14 @@ pub mod generated_registry;
 pub mod note_data;
 pub mod router;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use spiti_plugin_api::{PathProvider, PluginDescriptor, PluginHookSubscriber, SpitiRustPlugin};
+pub use spiti_plugin_api;
+use spiti_plugin_api::{
+    CommandDescriptor, PathProvider, PluginDescriptor, PluginError, PluginHookSubscriber,
+    SpitiRustPlugin, canonical_plugin_command_id,
+};
 
 /// Registry of all compiled-in Rust plugins for the current target.
 #[derive(Clone, Default)]
@@ -58,5 +62,93 @@ impl PluginRegistry {
                 p.hook_subscriber().map(|sub| (id, sub))
             })
             .collect()
+    }
+
+    /// Returns validated canonical command descriptors for all compiled Rust plugins.
+    pub fn command_descriptors(&self) -> Result<Vec<CommandDescriptor>, PluginError> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for plugin in &self.plugins {
+            let desc = plugin.descriptor();
+            for action in plugin.note_action_descriptors() {
+                let canonical = canonical_plugin_command_id(desc.id, &action.action_id)?;
+                if !seen.insert(canonical.clone()) {
+                    return Err(PluginError::InvalidAction(format!(
+                        "duplicate canonical plugin command ID '{canonical}'"
+                    )));
+                }
+                out.push(CommandDescriptor {
+                    id: canonical,
+                    title: action.title,
+                    description: action.description,
+                    scope: action.scope,
+                    execution_mode: action.execution_mode,
+                    input_schema: action.input_schema,
+                    produces_output: action.produces_output,
+                    available: true,
+                    unavailable_reason: None,
+                    source: Some("daemon".to_string()),
+                });
+            }
+        }
+        out.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spiti_plugin_api::{
+        CommandExecutionMode, CommandScope, PluginActionDescriptor, PluginCapabilities,
+    };
+
+    struct BadActionPlugin;
+
+    impl SpitiRustPlugin for BadActionPlugin {
+        fn descriptor(&self) -> PluginDescriptor {
+            PluginDescriptor {
+                id: "fixture",
+                display_name: "Fixture",
+                capabilities: PluginCapabilities::default(),
+            }
+        }
+
+        fn note_action_descriptors(&self) -> Vec<PluginActionDescriptor> {
+            vec![PluginActionDescriptor {
+                action_id: "fixture.already-qualified".to_string(),
+                title: "Bad".to_string(),
+                description: "Should be rejected".to_string(),
+                scope: CommandScope::Path,
+                execution_mode: CommandExecutionMode::Headless,
+                input_schema: serde_json::json!({}),
+                produces_output: false,
+            }]
+        }
+    }
+
+    #[test]
+    fn compiled_plugins_publish_valid_unique_command_descriptors() {
+        let registry = PluginRegistry::from_compiled();
+        let commands = registry
+            .command_descriptors()
+            .expect("compiled plugins must have valid unique command descriptors");
+        assert!(
+            commands.iter().any(|c| c.id == "plugin.pad.list"),
+            "expected plugin.pad.list in {commands:?}"
+        );
+        assert!(
+            commands.iter().any(|c| c.id == "plugin.pad.reply"),
+            "expected plugin.pad.reply in {commands:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_already_qualified_local_action_id() {
+        let registry = PluginRegistry::new(vec![Arc::new(BadActionPlugin)]);
+        let err = registry
+            .command_descriptors()
+            .expect_err("qualified local action ID must fail validation");
+        assert!(err.to_string().contains("fixture.already-qualified"));
     }
 }

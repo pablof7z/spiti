@@ -754,4 +754,117 @@ final class PluginHostTests: XCTestCase {
         capturedSink.replaceMetadata(byLogicalPath: ["/projects/spiti/work/alpha": [field]])
         XCTAssertTrue(store.pathMetadata.pluginPropertySnapshot().isEmpty)
     }
+
+    func testCompiledSwiftPluginsUseUnqualifiedLocalActionIDsAndUniqueCanonicalIDs() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-plugin-cmd-ids-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        try store.notes.saveNote(path: "review.md", markdown: "# Review\n")
+        try store.reload()
+        store.pluginHost.attach(store: store, openPathHandler: { _ in })
+        store.pluginHost.selectedLogicalPathProvider = { "/review" }
+        try store.pluginHost.setPluginEnabled("pad", enabled: true)
+        try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
+
+        let validated = try store.pluginHost.validatedLauncherCommands()
+        let ids = validated.map(\.canonicalCommandID)
+        XCTAssertTrue(ids.contains("plugin.pad.comment"), "Expected plugin.pad.comment in \(ids)")
+        XCTAssertFalse(ids.contains("plugin.pad.pad.comment"), "Double-prefixed pad ID must not appear")
+        XCTAssertTrue(ids.contains("plugin.mosaico.mount-view"), "Expected plugin.mosaico.mount-view in \(ids)")
+        XCTAssertFalse(ids.contains("plugin.mosaico.mosaico.mount-view"), "Double-prefixed mosaico ID must not appear")
+        XCTAssertEqual(Set(ids).count, ids.count, "Canonical plugin command IDs must be unique")
+    }
+
+    func testRegistryContractRejectsAlreadyQualifiedLocalActionID() throws {
+        final class BadActionFixturePlugin: SpitiUIPlugin {
+            let pluginID = "fixture"
+            let displayName = "Fixture"
+            let systemImage = "hammer"
+
+            func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand] {
+                [
+                    PluginLauncherCommand(
+                        id: "fixture.already-qualified",
+                        title: "Bad Action",
+                        subtitle: nil,
+                        systemImage: "hammer",
+                        perform: { _ in .handled }
+                    )
+                ]
+            }
+        }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-plugin-bad-id-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.pluginHost.attach(store: store, openPathHandler: { _ in })
+
+        XCTAssertThrowsError(
+            try SpitiPluginHost.validatedLauncherCommands(
+                for: [BadActionFixturePlugin()],
+                context: store.pluginHost
+            )
+        ) { error in
+            XCTAssertEqual(
+                error as? CommandID.PluginCommandValidationError,
+                .invalidLocalActionID(pluginID: "fixture", actionID: "fixture.already-qualified")
+            )
+        }
+    }
+
+    func testWorkspaceCommandRouterZeroWindowDescriptorsAndDispatcherWaiter() async {
+        final class MockDispatcher: WorkspaceCommandDispatcher, CommandTargetCatalog {
+            var dispatched: [CommandTarget] = []
+            func dispatch(_ target: CommandTarget, input: String?) -> CommandDispatchResult {
+                dispatched.append(target)
+                return .executed
+            }
+            func resolveInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo {
+                ResolvedCommandTargetInfo(title: "Mock", subtitle: nil, systemImage: "command", isStale: false)
+            }
+        }
+
+        let router = WorkspaceCommandRouter()
+        router.setAppHandler(AppCommandHandler(
+            canOpenSettings: { true },
+            openSettings: {},
+            openNewWindow: {}
+        ))
+
+        // At zero windows: app-scoped commands available; window-scoped commands unavailable with reason.
+        let zeroDescs = router.listCommandDescriptors()
+        let settingsDesc = zeroDescs.first { $0.id == CommandID.settings }
+        let newNoteDesc = zeroDescs.first { $0.id == CommandID.newNote }
+        XCTAssertEqual(settingsDesc?.available, true)
+        XCTAssertEqual(settingsDesc?.scope, "app")
+        XCTAssertEqual(newNoteDesc?.available, false)
+        XCTAssertEqual(newNoteDesc?.scope, "window")
+        XCTAssertEqual(newNoteDesc?.unavailableReason, "No active workspace window")
+
+        // Timeout returns false and removes waiter so late registration does not fire expired wait.
+        let timedOut = await router.waitForActiveDispatcher(timeout: .milliseconds(50))
+        XCTAssertFalse(timedOut)
+
+        // Timely registration wakes waiter and updates listCommandDescriptors availability.
+        let mock = MockDispatcher()
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(25))
+            var caps = CommandMenuCapabilities()
+            caps.hasActiveWorkspace = true
+            router.register(sceneID: "test-scene", dispatcher: mock, capabilities: caps, catalog: mock)
+        }
+        let registered = await router.waitForActiveDispatcher(timeout: .seconds(1))
+        XCTAssertTrue(registered)
+
+        let activeDescs = router.listCommandDescriptors()
+        let activeNewNote = activeDescs.first { $0.id == CommandID.newNote }
+        XCTAssertEqual(activeNewNote?.available, true)
+        XCTAssertNil(activeNewNote?.unavailableReason)
+    }
 }

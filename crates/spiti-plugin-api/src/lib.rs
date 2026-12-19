@@ -43,6 +43,84 @@ pub struct PluginDescriptor {
     pub capabilities: PluginCapabilities,
 }
 
+/// Target scope of a command in the unified Spiti+ command registry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandScope {
+    App,
+    Window,
+    Path,
+}
+
+/// Execution mode declaring whether a command can run headlessly or requires UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandExecutionMode {
+    Headless,
+    Ui,
+}
+
+/// Declarative metadata for a single local action exposed by a compiled plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginActionDescriptor {
+    pub action_id: String,
+    pub title: String,
+    pub description: String,
+    pub scope: CommandScope,
+    pub execution_mode: CommandExecutionMode,
+    pub input_schema: serde_json::Value,
+    pub produces_output: bool,
+}
+
+/// Unified command descriptor returned by live `list-commands` introspection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandDescriptor {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub scope: CommandScope,
+    pub execution_mode: CommandExecutionMode,
+    pub input_schema: serde_json::Value,
+    pub produces_output: bool,
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+/// Validates a plugin's local action ID and constructs its canonical `plugin.<plugin_id>.<action_id>` ID.
+///
+/// Rejects empty, uppercase, already-qualified (containing `.`), or invalid characters so plugins
+/// cannot accidentally double-prefix their own IDs (e.g. `plugin.pad.pad.comment`).
+pub fn canonical_plugin_command_id(
+    plugin_id: &str,
+    action_id: &str,
+) -> Result<String, PluginError> {
+    let plugin = plugin_id.trim();
+    let action = action_id.trim();
+    if plugin.is_empty()
+        || !plugin
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    {
+        return Err(PluginError::InvalidAction(format!(
+            "invalid plugin ID '{plugin_id}' (expected lowercase [a-z0-9_-]+)"
+        )));
+    }
+    if action.is_empty()
+        || action.contains('.')
+        || !action
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    {
+        return Err(PluginError::InvalidAction(format!(
+            "invalid local action ID '{action_id}' for plugin '{plugin}' (expected unqualified lowercase [a-z0-9_-]+ without '.')"
+        )));
+    }
+    Ok(format!("plugin.{plugin}.{action}"))
+}
+
 /// Semantic visual tone for badges or status indicators on virtual nodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -291,6 +369,11 @@ pub trait SpitiRustPlugin: Send + Sync {
         Err(PluginError::NotFound(format!(
             "unsupported plugin query: {query_id}"
         )))
+    }
+
+    /// Declares the note-scoped actions this plugin supports for live command discovery.
+    fn note_action_descriptors(&self) -> Vec<PluginActionDescriptor> {
+        Vec::new()
     }
 
     /// Executes a note-scoped plugin action (for example CLI or UI calls routed

@@ -75,6 +75,7 @@ rust_test(
         "read_concurrency",
         "spiti_groups",
         "tree_edit",
+        "unified_command_discovery",
         "watch_path",
         "workspace_files",
     ]

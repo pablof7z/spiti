@@ -96,7 +96,7 @@ public final class PadUIPlugin: SpitiUIPlugin {
         guard let activePath = context.selectedLogicalPath else { return [] }
         return [
             PluginLauncherCommand(
-                id: "pad.comment",
+                id: "comment",
                 title: "Comment Here",
                 subtitle: "Start an anchored comment thread on the current note",
                 systemImage: "text.bubble",

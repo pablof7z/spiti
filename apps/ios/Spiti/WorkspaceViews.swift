@@ -293,6 +293,7 @@ extension Notification.Name {
 private final class WorkspaceSceneCommandBridge: WorkspaceCommandDispatcher, CommandTargetCatalog {
     var dispatchHandler: ((CommandTarget, String?) -> CommandDispatchResult)?
     var catalogHandler: ((CommandTarget) -> ResolvedCommandTargetInfo)?
+    var pluginDescriptorsHandler: (() -> [AppCommandDescriptor])?
 
     func dispatch(_ target: CommandTarget, input: String?) -> CommandDispatchResult {
         dispatchHandler?(target, input) ?? .unavailable(reason: "Workspace unavailable")
@@ -305,6 +306,10 @@ private final class WorkspaceSceneCommandBridge: WorkspaceCommandDispatcher, Com
             systemImage: "command",
             isStale: false
         )
+    }
+
+    func activePluginCommandDescriptors() -> [AppCommandDescriptor] {
+        pluginDescriptorsHandler?() ?? []
     }
 }
 
@@ -509,6 +514,22 @@ struct WorkspaceRootView: View {
             }
             commandBridge.catalogHandler = { target in
                 resolveCatalogInfo(for: target)
+            }
+            commandBridge.pluginDescriptorsHandler = {
+                store.pluginHost.launcherCommands().map { hostCmd in
+                    AppCommandDescriptor(
+                        id: hostCmd.canonicalCommandID,
+                        title: hostCmd.command.title,
+                        description: hostCmd.command.subtitle ?? hostCmd.command.title,
+                        scope: hostCmd.command.acceptsPathInput ? "path" : "window",
+                        executionMode: "ui",
+                        inputSchema: hostCmd.command.acceptsPathInput ? ["path": "string"] : [:],
+                        producesOutput: false,
+                        available: true,
+                        unavailableReason: nil,
+                        source: "mac_app"
+                    )
+                }
             }
             WorkspaceCommandRouter.shared.register(
                 sceneID: resolvedSceneID,

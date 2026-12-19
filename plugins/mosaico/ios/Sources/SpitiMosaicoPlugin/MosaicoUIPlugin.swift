@@ -340,7 +340,7 @@ public final class MosaicoUIPlugin: SpitiUIPlugin {
         let mounts = context.mountPoints(for: pluginID).filter(\.available)
         var commands: [PluginLauncherCommand] = [
             PluginLauncherCommand(
-                id: "mosaico.mount-view",
+                id: "mount-view",
                 title: "Mount Mosaico View",
                 subtitle: "Attach a live Mosaico view at a new path",
                 systemImage: "plus.rectangle.on.folder",
@@ -385,7 +385,7 @@ public final class MosaicoUIPlugin: SpitiUIPlugin {
         if let primary = mounts.first {
             commands.append(
                 PluginLauncherCommand(
-                    id: "mosaico.open-channels",
+                    id: "open-channels",
                     title: "Open Channels",
                     subtitle: "\(primary.logicalPath)/channels",
                     systemImage: "number",
@@ -397,7 +397,7 @@ public final class MosaicoUIPlugin: SpitiUIPlugin {
             )
             commands.append(
                 PluginLauncherCommand(
-                    id: "mosaico.open-sessions",
+                    id: "open-sessions",
                     title: "Open Sessions",
                     subtitle: "\(primary.logicalPath)/sessions",
                     systemImage: "terminal",
@@ -410,7 +410,7 @@ public final class MosaicoUIPlugin: SpitiUIPlugin {
         }
         commands.append(
             PluginLauncherCommand(
-                id: "mosaico.refresh-roster",
+                id: "refresh-roster",
                 title: "Refresh Roster",
                 subtitle: "Reload active agents and channels",
                 systemImage: "arrow.clockwise",

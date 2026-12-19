@@ -1,0 +1,410 @@
+use std::{
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+use serde_json::Value;
+use tempfile::TempDir;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::UnixListener,
+};
+
+fn spiti_bin() -> PathBuf {
+    let raw = PathBuf::from(env!("CARGO_BIN_EXE_spiti"));
+    if raw.is_absolute() {
+        raw
+    } else {
+        std::env::current_dir().unwrap().join(raw)
+    }
+}
+
+struct DaemonGuard(Child);
+
+impl Drop for DaemonGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn spawn_daemon(state_dir: &Path, cfg_path: &Path, sock_path: &Path) -> DaemonGuard {
+    let child = Command::new(spiti_bin())
+        .args(["daemon"])
+        .env("SPITI_STATE_DIR", state_dir)
+        .env("SPITI_DAEMON_CONFIG", cfg_path)
+        .env("SPITI_PEER_SOCKET", sock_path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn spiti daemon");
+    DaemonGuard(child)
+}
+
+async fn wait_for_socket(sock_path: &Path) {
+    for _ in 0..100 {
+        if sock_path.exists() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("socket {} never appeared", sock_path.display());
+}
+
+async fn start_mock_mac_app(
+    sock_path: &Path,
+    mode: &'static str,
+    run_hits: Arc<AtomicUsize>,
+) -> tokio::task::JoinHandle<()> {
+    let listener = UnixListener::bind(sock_path).unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let run_hits = Arc::clone(&run_hits);
+            tokio::spawn(async move {
+                let (r, mut w) = stream.into_split();
+                let mut reader = BufReader::new(r);
+                let mut line = String::new();
+                if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                let req: Value = serde_json::from_str(&line).unwrap_or_default();
+                let cmd = req.get("command").and_then(Value::as_str).unwrap_or("");
+                let resp = match (mode, cmd) {
+                    ("older", "list-commands") => serde_json::json!({
+                        "ok": false,
+                        "error": "Unknown command: list-commands"
+                    }),
+                    ("collision", "list-commands") => serde_json::json!({
+                        "ok": true,
+                        "commands": [
+                            {
+                                "id": "plugin.pad.list",
+                                "title": "Colliding Pad List",
+                                "description": "Duplicate ID on Mac app",
+                                "scope": "window",
+                                "execution_mode": "ui",
+                                "input_schema": {},
+                                "produces_output": false,
+                                "available": true,
+                                "source": "mac_app"
+                            }
+                        ]
+                    }),
+                    (_, "list-commands") => serde_json::json!({
+                        "ok": true,
+                        "commands": [
+                            {
+                                "id": "app.settings",
+                                "title": "Settings",
+                                "description": "Open Spiti+ Settings",
+                                "scope": "app",
+                                "execution_mode": "ui",
+                                "input_schema": {},
+                                "produces_output": false,
+                                "available": true,
+                                "source": "mac_app"
+                            },
+                            {
+                                "id": "workspace.new-note",
+                                "title": "New Note",
+                                "description": "Create a new note",
+                                "scope": "window",
+                                "execution_mode": "ui",
+                                "input_schema": {},
+                                "produces_output": false,
+                                "available": false,
+                                "unavailable_reason": "No active workspace window",
+                                "source": "mac_app"
+                            }
+                        ]
+                    }),
+                    (_, "run") => {
+                        run_hits.fetch_add(1, Ordering::SeqCst);
+                        let id = req
+                            .pointer("/params/id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        serde_json::json!({
+                            "ok": true,
+                            "result": format!("ran:{id}")
+                        })
+                    }
+                    _ => serde_json::json!({
+                        "ok": false,
+                        "error": format!("Unknown command: {cmd}")
+                    }),
+                };
+                let mut bytes = serde_json::to_vec(&resp).unwrap();
+                bytes.push(b'\n');
+                let _ = w.write_all(&bytes).await;
+            });
+        }
+    })
+}
+
+fn run_spiti(daemon_sock: &Path, app_sock: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(spiti_bin())
+        .args(args)
+        .env("SPITI_PEER_SOCKET", daemon_sock)
+        .env("SPITI_APP_SOCKET", app_sock)
+        .env("SPITI_APP_PATH", "/nonexistent/Spiti+.app")
+        .output()
+        .expect("spawn spiti")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unified_list_json_complete_and_dispatch_across_both_sockets() {
+    let dir = TempDir::new().unwrap();
+    let state_dir = dir.path().join("state");
+    let cfg_path = dir.path().join("config.json");
+    let daemon_sock = dir.path().join("daemon.sock");
+    let app_sock = dir.path().join("app.sock");
+
+    let create_group = Command::new(spiti_bin())
+        .args(["group", "create", "TestGroup", "--display-name", "Tester"])
+        .env("SPITI_STATE_DIR", &state_dir)
+        .env("SPITI_DAEMON_CONFIG", &cfg_path)
+        .env("SPITI_PEER_SOCKET", &daemon_sock)
+        .output()
+        .unwrap();
+    assert!(
+        create_group.status.success(),
+        "group create failed: {}",
+        String::from_utf8_lossy(&create_group.stderr)
+    );
+
+    // Enable the `pad` plugin in this test group's synced settings before booting the daemon.
+    let group_dir = std::fs::read_dir(state_dir.join("groups"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| p.is_dir() && !p.is_symlink())
+        .expect("group directory created");
+    {
+        let peer = notes_peer::LocalNotes::open(
+            group_dir
+                .join("workspace.sqlite")
+                .to_string_lossy()
+                .into_owned(),
+        )
+        .unwrap();
+        peer.set_plugin_enabled("pad".to_string(), true).unwrap();
+    }
+
+    let _daemon = spawn_daemon(&state_dir, &cfg_path, &daemon_sock);
+    wait_for_socket(&daemon_sock).await;
+
+    // Seed a note via CLI edit.
+    let note_file = dir.path().join("review.md");
+    std::fs::write(&note_file, "# Review\n\nBody text here.\n").unwrap();
+    let edit_out = Command::new(spiti_bin())
+        .args([
+            "edit",
+            "/inbox/review",
+            "-g",
+            "testgroup",
+            "--content-file",
+            note_file.to_str().unwrap(),
+        ])
+        .env("SPITI_PEER_SOCKET", &daemon_sock)
+        .output()
+        .unwrap();
+    assert!(
+        edit_out.status.success(),
+        "edit failed: {}",
+        String::from_utf8_lossy(&edit_out.stderr)
+    );
+
+    // 1. Stopped Mac app: `--list --json` and `--complete` still return daemon commands
+    //    and do NOT attempt to launch the Mac app.
+    let stopped_list = run_spiti(&daemon_sock, &app_sock, &["run", "--list", "--json"]);
+    assert!(
+        stopped_list.status.success(),
+        "stopped list failed: {}",
+        String::from_utf8_lossy(&stopped_list.stderr)
+    );
+    let stopped_json: Value = serde_json::from_slice(&stopped_list.stdout).unwrap();
+    assert_eq!(stopped_json["endpoints"]["daemon"]["status"], "ok");
+    assert_eq!(
+        stopped_json["endpoints"]["mac_app"]["status"],
+        "unreachable"
+    );
+    let daemon_ids: Vec<&str> = stopped_json["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["id"].as_str())
+        .collect();
+    assert!(daemon_ids.contains(&"plugin.pad.list"));
+    assert!(daemon_ids.contains(&"plugin.pad.create"));
+
+    // 2. Start mock Mac app: text list, JSON list, and `--complete` agree on canonical IDs
+    //    and JSON preserves descriptor fields including Mac availability + reason.
+    let run_hits = Arc::new(AtomicUsize::new(0));
+    let app_task = start_mock_mac_app(&app_sock, "normal", Arc::clone(&run_hits)).await;
+    wait_for_socket(&app_sock).await;
+
+    let json_out = run_spiti(&daemon_sock, &app_sock, &["run", "--list", "--json"]);
+    assert!(json_out.status.success());
+    let json_val: Value = serde_json::from_slice(&json_out.stdout).unwrap();
+    assert_eq!(json_val["endpoints"]["daemon"]["status"], "ok");
+    assert_eq!(json_val["endpoints"]["mac_app"]["status"], "ok");
+    let cmds = json_val["commands"].as_array().unwrap();
+    let json_ids: Vec<String> = cmds
+        .iter()
+        .map(|c| c["id"].as_str().unwrap().to_string())
+        .collect();
+
+    let pad_list = cmds.iter().find(|c| c["id"] == "plugin.pad.list").unwrap();
+    assert_eq!(pad_list["scope"], "path");
+    assert_eq!(pad_list["execution_mode"], "headless");
+    assert!(pad_list["input_schema"].is_object());
+    assert_eq!(pad_list["available"], true);
+
+    let new_note = cmds
+        .iter()
+        .find(|c| c["id"] == "workspace.new-note")
+        .unwrap();
+    assert_eq!(new_note["scope"], "window");
+    assert_eq!(new_note["execution_mode"], "ui");
+    assert_eq!(new_note["available"], false);
+    assert_eq!(new_note["unavailable_reason"], "No active workspace window");
+
+    let text_out = run_spiti(&daemon_sock, &app_sock, &["run", "--list"]);
+    assert!(text_out.status.success());
+    let text_str = String::from_utf8_lossy(&text_out.stdout);
+    for id in &json_ids {
+        assert!(text_str.contains(id), "text list missing {id}: {text_str}");
+    }
+
+    let comp_out = run_spiti(&daemon_sock, &app_sock, &["run", "--complete"]);
+    assert!(comp_out.status.success());
+    let comp_ids: Vec<String> = String::from_utf8_lossy(&comp_out.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(comp_ids, json_ids);
+
+    // 3. Execute Rust plugin command via unified `spiti run` with `--path` and `--payload`.
+    let pad_create = run_spiti(
+        &daemon_sock,
+        &app_sock,
+        &[
+            "run",
+            "plugin.pad.create",
+            "--path",
+            "/inbox/review",
+            "--payload",
+            r#"{"body":"Unified run works","utf16_start":0,"utf16_end":8}"#,
+            "-g",
+            "testgroup",
+        ],
+    );
+    assert!(
+        pad_create.status.success(),
+        "plugin.pad.create failed: {}",
+        String::from_utf8_lossy(&pad_create.stderr)
+    );
+    assert_eq!(
+        run_hits.load(Ordering::SeqCst),
+        0,
+        "daemon plugin command must not hit Mac app"
+    );
+
+    let pad_list_run = run_spiti(
+        &daemon_sock,
+        &app_sock,
+        &[
+            "run",
+            "plugin.pad.list",
+            "--path",
+            "/inbox/review",
+            "-g",
+            "testgroup",
+        ],
+    );
+    assert!(pad_list_run.status.success());
+    let pad_list_val: Value = serde_json::from_slice(&pad_list_run.stdout).unwrap();
+    assert_eq!(
+        pad_list_val["result"]["threads"].as_array().unwrap().len(),
+        1
+    );
+
+    // 4. Bad input: missing `--path` for path-scoped plugin command fails cleanly.
+    let bad_pad = run_spiti(
+        &daemon_sock,
+        &app_sock,
+        &["run", "plugin.pad.list", "-g", "testgroup"],
+    );
+    assert!(!bad_pad.status.success());
+    assert!(String::from_utf8_lossy(&bad_pad.stderr).contains("--path"));
+
+    // 5. Execute Mac UI command via unified `spiti run`.
+    let ui_run = run_spiti(&daemon_sock, &app_sock, &["run", "app.settings"]);
+    assert!(ui_run.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&ui_run.stdout).trim(),
+        "ran:app.settings"
+    );
+    assert_eq!(run_hits.load(Ordering::SeqCst), 1);
+
+    // 6. Removed `spiti plugin` subcommand is rejected.
+    let removed_subcmd = run_spiti(&daemon_sock, &app_sock, &["plugin", "pad", "list"]);
+    assert!(!removed_subcmd.status.success());
+
+    app_task.abort();
+    let _ = std::fs::remove_file(&app_sock);
+
+    // 7. Older Mac app returning `Unknown command: list-commands` degrades cleanly.
+    let older_task = start_mock_mac_app(&app_sock, "older", Arc::clone(&run_hits)).await;
+    wait_for_socket(&app_sock).await;
+    let older_out = run_spiti(&daemon_sock, &app_sock, &["run", "--list", "--json"]);
+    assert!(older_out.status.success());
+    let older_json: Value = serde_json::from_slice(&older_out.stdout).unwrap();
+    assert_eq!(older_json["endpoints"]["mac_app"]["status"], "unsupported");
+    assert!(
+        older_json["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == "plugin.pad.list")
+    );
+    older_task.abort();
+    let _ = std::fs::remove_file(&app_sock);
+
+    // 8. Duplicate ID collision across daemon & Mac app is flagged and blocked at execution.
+    let coll_task = start_mock_mac_app(&app_sock, "collision", Arc::clone(&run_hits)).await;
+    wait_for_socket(&app_sock).await;
+    let coll_list = run_spiti(&daemon_sock, &app_sock, &["run", "--list", "--json"]);
+    assert!(coll_list.status.success());
+    let coll_json: Value = serde_json::from_slice(&coll_list.stdout).unwrap();
+    assert_eq!(coll_json["ok"], false);
+    assert_eq!(
+        coll_json["collisions"],
+        serde_json::json!(["plugin.pad.list"])
+    );
+
+    let coll_exec = run_spiti(
+        &daemon_sock,
+        &app_sock,
+        &[
+            "run",
+            "plugin.pad.list",
+            "--path",
+            "/inbox/review",
+            "-g",
+            "testgroup",
+        ],
+    );
+    assert!(!coll_exec.status.success());
+    assert!(String::from_utf8_lossy(&coll_exec.stderr).contains("registered by both"));
+
+    coll_task.abort();
+}

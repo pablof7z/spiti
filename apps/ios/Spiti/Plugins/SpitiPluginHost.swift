@@ -362,17 +362,32 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     struct HostPluginLauncherCommand: Sendable {
         let pluginID: String
+        let canonicalCommandID: String
         let command: PluginLauncherCommand
-
-        var canonicalCommandID: String {
-            CommandID.plugin(pluginID: pluginID, commandID: command.id)
-        }
     }
 
-    func launcherCommands() -> [HostPluginLauncherCommand] {
-        enabledUIPlugins.flatMap { plugin in
+    /// Validates all enabled UI plugin launcher command declarations for unqualified local action IDs
+    /// and unique canonical `plugin.<pluginID>.<action>` IDs.
+    func validatedLauncherCommands() throws -> [HostPluginLauncherCommand] {
+        try Self.validatedLauncherCommands(for: enabledUIPlugins, context: self)
+    }
+
+    static func validatedLauncherCommands(
+        for plugins: [any SpitiUIPlugin],
+        context: any PluginHostContext
+    ) throws -> [HostPluginLauncherCommand] {
+        var seen = Set<String>()
+        var results: [HostPluginLauncherCommand] = []
+        for plugin in plugins {
             let prefix = "\(plugin.displayName): "
-            return plugin.launcherCommands(context: self).map { cmd in
+            for cmd in plugin.launcherCommands(context: context) {
+                let canonical = try CommandID.validatedPluginCommandID(
+                    pluginID: plugin.pluginID,
+                    localActionID: cmd.id
+                )
+                guard seen.insert(canonical).inserted else {
+                    throw CommandID.PluginCommandValidationError.duplicateCanonicalID(canonical)
+                }
                 let prefixedTitle = cmd.title.hasPrefix(prefix) ? cmd.title : "\(prefix)\(cmd.title)"
                 let wrapped = PluginLauncherCommand(
                     id: cmd.id,
@@ -382,9 +397,50 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                     acceptsPathInput: cmd.acceptsPathInput,
                     perform: cmd.perform
                 )
-                return HostPluginLauncherCommand(pluginID: plugin.pluginID, command: wrapped)
+                results.append(
+                    HostPluginLauncherCommand(
+                        pluginID: plugin.pluginID,
+                        canonicalCommandID: canonical,
+                        command: wrapped
+                    )
+                )
             }
         }
+        return results
+    }
+
+    func launcherCommands() -> [HostPluginLauncherCommand] {
+        var seen = Set<String>()
+        var results: [HostPluginLauncherCommand] = []
+        for plugin in enabledUIPlugins {
+            let prefix = "\(plugin.displayName): "
+            for cmd in plugin.launcherCommands(context: self) {
+                guard let canonical = try? CommandID.validatedPluginCommandID(
+                    pluginID: plugin.pluginID,
+                    localActionID: cmd.id
+                ), seen.insert(canonical).inserted else {
+                    assertionFailure("Invalid or duplicate plugin launcher command '\(cmd.id)' on plugin '\(plugin.pluginID)'")
+                    continue
+                }
+                let prefixedTitle = cmd.title.hasPrefix(prefix) ? cmd.title : "\(prefix)\(cmd.title)"
+                let wrapped = PluginLauncherCommand(
+                    id: cmd.id,
+                    title: prefixedTitle,
+                    subtitle: cmd.subtitle,
+                    systemImage: cmd.systemImage,
+                    acceptsPathInput: cmd.acceptsPathInput,
+                    perform: cmd.perform
+                )
+                results.append(
+                    HostPluginLauncherCommand(
+                        pluginID: plugin.pluginID,
+                        canonicalCommandID: canonical,
+                        command: wrapped
+                    )
+                )
+            }
+        }
+        return results
     }
 
     func makeMountEditorView(

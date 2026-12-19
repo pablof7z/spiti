@@ -406,6 +406,8 @@ final class WorkspacePool: ObservableObject {
         switch command {
         case .ping:
             return .success
+        case .listCommands:
+            return .success(commands: WorkspaceCommandRouter.shared.listCommandDescriptors())
         case .navigate(let navigate):
             return await handleNavigateCommand(navigate)
         case .run(let run):
@@ -418,7 +420,30 @@ final class WorkspacePool: ObservableObject {
             return await startHeadlessDevicePairingOffer(activate: command.activate)
         }
 
-        let result = WorkspaceCommandRouter.shared.dispatch(CommandTarget.globalCommand(command.id))
+        let router = WorkspaceCommandRouter.shared
+        let target = CommandTarget.globalCommand(command.id)
+        let input = command.path ?? command.payload
+
+        // Zero-window policy:
+        // - App-scoped commands (`window.new`, `app.settings`, `app.add-device`) execute directly.
+        // - Background (`activate == false`) window-scoped commands fail fast with `unavailable`
+        //   and never open a window or steal focus.
+        // - Foreground (`activate == true`) window-scoped commands open one workspace window,
+        //   wait for its dispatcher to register (with cancellation safety), and execute once.
+        if !router.hasActiveDispatcher && !WorkspaceCommandRouter.isAppScopedCommand(command.id) {
+            if !command.activate {
+                return .failure("No active workspace window")
+            }
+            guard router.openNewWindowIfAvailable() else {
+                return .failure("Failed to open workspace window")
+            }
+            let registered = await router.waitForActiveDispatcher(timeout: .seconds(5))
+            guard registered else {
+                return .failure("Timed out waiting for workspace window to become ready")
+            }
+        }
+
+        let result = router.dispatch(target, input: input)
         switch result {
         case .executed:
             if command.activate {

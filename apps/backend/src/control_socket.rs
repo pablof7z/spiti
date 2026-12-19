@@ -40,6 +40,7 @@ pub enum ControlRequest {
         group: Option<String>,
     },
     ListGroups,
+    ListCommands,
     ReloadGroup {
         group_id: String,
     },
@@ -346,6 +347,19 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
             ControlResponse::Ok {
                 ok: true,
                 body: serde_json::json!({ "groups": groups }),
+            }
+        }
+        ControlRequest::ListCommands => {
+            match notes_peer::plugins::PluginRegistry::from_compiled().command_descriptors() {
+                Ok(commands) => ControlResponse::Ok {
+                    ok: true,
+                    body: serde_json::json!({ "commands": commands }),
+                },
+                Err(err) => ControlResponse::Error {
+                    ok: false,
+                    error: "command_registry_invalid".into(),
+                    message: err.to_string(),
+                },
             }
         }
         ControlRequest::ReloadGroup { group_id } => match Uuid::parse_str(group_id.trim()) {
