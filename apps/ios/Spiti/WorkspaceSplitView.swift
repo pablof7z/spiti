@@ -254,35 +254,6 @@ struct WorkspaceSplitView: View {
         store.pluginHost.attach(store: store) { nextPath in
             onSelectHistoryTarget(.note(path: nextPath))
         }
-        store.pluginHost.openInspectorHandler = { tabID, focusPayload in
-            propertiesInspector.open(tabID: tabID, focusPayload: focusPayload)
-        }
-        store.pluginHost.inspectorFocusPayloadProvider = { tabID in
-            propertiesInspector.focusPayload(for: tabID)
-        }
-        store.pluginHost.clearInspectorFocusPayloadHandler = { tabID in
-            propertiesInspector.clearFocusPayload(for: tabID)
-        }
-        store.pluginHost.openNoteHistoryHandler = { logicalPath in
-            let storagePath = store.pathCatalog.resolveStoragePath(forLogical: logicalPath)
-                ?? String(logicalPath.drop(while: { $0 == "/" }))
-            let noteTitle = store.index.entries.first(where: { $0.path == storagePath })?.title
-                ?? WorkspacePath.displayName(for: storagePath)
-            let sheet = NavigationStack {
-                NoteChangesView(store: store, path: storagePath, noteTitle: noteTitle) { restored in
-                    try store.restoreVersion(of: storagePath, markdown: restored)
-                    store.pluginHost.dismissSheet()
-                }
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") {
-                            store.pluginHost.dismissSheet()
-                        }
-                    }
-                }
-            }
-            store.pluginHost.presentSheet(AnyView(sheet))
-        }
     }
 
     private func inspectorPresentedBinding(isActive: Bool = true) -> Binding<Bool> {
@@ -2208,8 +2179,6 @@ final class WorkspacePropertiesInspectorController {
     var isPresented: Bool = false
     var activeTarget: Target?
     var selectedTabID: String = "info"
-    var focusPayloadByTabID: [String: String] = [:]
-    var openRequestTick: Int = 0
 
     @ObservationIgnored private var onPersist: ((Bool) -> Void)?
     @ObservationIgnored private var hasConfiguredPersistence = false
@@ -2231,25 +2200,6 @@ final class WorkspacePropertiesInspectorController {
             isPresented = presented
         }
         onPersist?(presented)
-    }
-
-    func open(tabID: String, focusPayload: String?) {
-        selectedTabID = tabID
-        if let focusPayload {
-            focusPayloadByTabID[tabID] = focusPayload
-        } else {
-            focusPayloadByTabID.removeValue(forKey: tabID)
-        }
-        setPresented(true)
-        openRequestTick &+= 1
-    }
-
-    func focusPayload(for tabID: String) -> String? {
-        focusPayloadByTabID[tabID]
-    }
-
-    func clearFocusPayload(for tabID: String) {
-        focusPayloadByTabID.removeValue(forKey: tabID)
     }
 
     func update(target: Target) {

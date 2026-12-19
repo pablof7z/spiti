@@ -31,7 +31,19 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     @Published var presentedSheet: IdentifiedPluginSheet?
     @Published private(set) var noteDataRevision: Int = 0
     @Published private(set) var editorDecorationsRevision: Int = 0
-    @Published private(set) var inspectorFocusRevision: Int = 0
+
+    enum EditorPaneCommand {
+        case scrollToSourceRange(Range<Int>, pulseHighlight: Bool)
+        case focusDecoration(PluginScopedID)
+        case presentOverlay(PluginEditorOverlay)
+    }
+
+    struct EditorPaneBinding {
+        let logicalPath: String
+        let isActivePane: Bool
+        let selectionProvider: () -> PluginEditorSelection?
+        let handleCommand: (EditorPaneCommand) -> Void
+    }
 
     private let uiPlugins: [any SpitiUIPlugin]
     private weak var store: WorkspaceStore?
@@ -40,12 +52,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     private var localConfigObserver: NSObjectProtocol?
     private var activeComputedMetadataPluginIDs: Set<String> = []
     var selectedLogicalPathProvider: (() -> String?)?
-    var editorSelectionProvider: (() -> PluginEditorSelection?)?
-    var openInspectorHandler: ((String, String?) -> Void)?
-    var inspectorFocusPayloadProvider: ((String) -> String?)?
-    var clearInspectorFocusPayloadHandler: ((String) -> Void)?
-    var scrollToSourceRangeHandlers: [UUID: (String, Range<Int>, Bool) -> Void] = [:]
-    var openNoteHistoryHandler: ((String) -> Void)?
+    var editorPanes: [UUID: EditorPaneBinding] = [:]
 
     private lazy var noteDataBridge: SpitiPluginNoteDataBridge = SpitiPluginNoteDataBridge(host: self)
     private lazy var editorBridge: SpitiPluginEditorBridge = SpitiPluginEditorBridge(host: self)
@@ -722,6 +729,55 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         return result
     }
 
+    func editorAnnotationCard(
+        for key: PluginScopedID,
+        logicalPath: String,
+        isFocused: Bool,
+        onDismiss: @escaping @MainActor () -> Void
+    ) -> AnyView? {
+        guard let plugin = enabledUIPlugins.first(where: { $0.pluginID == key.pluginID }) else { return nil }
+        return plugin.editorAnnotationCard(
+            for: key.id,
+            logicalPath: logicalPath,
+            isFocused: isFocused,
+            context: self,
+            onDismiss: onDismiss
+        )
+    }
+
+    func editorOverlayView(
+        for overlay: PluginEditorOverlay,
+        onDismiss: @escaping @MainActor () -> Void
+    ) -> AnyView? {
+        guard let plugin = enabledUIPlugins.first(where: { $0.pluginID == overlay.pluginID }) else { return nil }
+        return plugin.editorOverlayView(
+            for: overlay,
+            context: self,
+            onDismiss: onDismiss
+        )
+    }
+
+    var currentEditorSelection: PluginEditorSelection? {
+        if let activePath = selectedLogicalPath,
+           let binding = editorPanes.values.first(where: { $0.isActivePane && $0.logicalPath == activePath }) {
+            return binding.selectionProvider()
+        }
+        if let active = editorPanes.values.first(where: { $0.isActivePane }) {
+            return active.selectionProvider()
+        }
+        return nil
+    }
+
+    func dispatchEditorCommand(_ command: EditorPaneCommand, forLogicalPath logicalPath: String) {
+        if let active = editorPanes.values.first(where: { $0.isActivePane && $0.logicalPath == logicalPath }) {
+            active.handleCommand(command)
+            return
+        }
+        if let fallback = editorPanes.values.first(where: { $0.logicalPath == logicalPath }) {
+            fallback.handleCommand(command)
+        }
+    }
+
     func bumpNoteDataRevision() {
         cachedEditorDecorations.removeAll()
         noteDataRevision &+= 1
@@ -731,10 +787,6 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     func bumpEditorDecorationsRevision() {
         cachedEditorDecorations.removeAll()
         editorDecorationsRevision &+= 1
-    }
-
-    func bumpInspectorFocusRevision() {
-        inspectorFocusRevision &+= 1
     }
 
     fileprivate var hostStore: WorkspaceStore? { store }
@@ -794,6 +846,10 @@ final class SpitiPluginNoteDataBridge: PluginNoteDataHost {
 
     var dataRevision: Int {
         host?.noteDataRevision ?? 0
+    }
+
+    var documentRevision: Int {
+        (host?.hostStore?.revisionTick ?? 0) &+ (host?.noteDataRevision ?? 0)
     }
 
     func readEntries(for logicalPath: String, pluginID: String) throws -> [PluginNoteEntry] {
@@ -879,19 +935,21 @@ final class SpitiPluginNoteDataBridge: PluginNoteDataHost {
         payloadJSON: String,
         author: String,
         role: String
-    ) throws -> PluginNoteActionResult {
+    ) async throws -> PluginNoteActionResult {
         guard let peer = host?.hostStore?.notes else {
             throw WorkspaceError.Save
         }
-        let result = try peer.invokePluginNoteAction(
-            logicalPath: logicalPath,
-            pluginId: pluginID,
-            actionId: actionID,
-            payloadJson: payloadJSON,
-            author: author,
-            role: role
-        )
-        if result.didMutate {
+        let result = try await Task.detached(priority: .userInitiated) {
+            try peer.invokePluginNoteAction(
+                logicalPath: logicalPath,
+                pluginId: pluginID,
+                actionId: actionID,
+                payloadJson: payloadJSON,
+                author: author,
+                role: role
+            )
+        }.value
+        if result.didMutate && actionID != "list" && result.ok {
             peer.nudgeSync()
             host?.bumpNoteDataRevision()
         }
@@ -922,7 +980,7 @@ final class SpitiPluginEditorBridge: PluginEditorHost {
     }
 
     var currentSelection: PluginEditorSelection? {
-        host?.editorSelectionProvider?()
+        host?.currentEditorSelection
     }
 
     var currentUserName: String {
@@ -937,35 +995,22 @@ final class SpitiPluginEditorBridge: PluginEditorHost {
         return "You"
     }
 
-    var inspectorFocusRevision: Int {
-        host?.inspectorFocusRevision ?? 0
-    }
-
-    func openInspector(tabID: String, focusPayload: String?) {
-        host?.openInspectorHandler?(tabID, focusPayload)
-        host?.bumpInspectorFocusRevision()
-    }
-
-    func inspectorFocusPayload(for tabID: String) -> String? {
-        host?.inspectorFocusPayloadProvider?(tabID)
-    }
-
-    func clearInspectorFocusPayload(for tabID: String) {
-        host?.clearInspectorFocusPayloadHandler?(tabID)
-    }
-
     func scrollToSourceRange(logicalPath: String, range: Range<Int>, pulseHighlight: Bool) {
-        guard let handlers = host?.scrollToSourceRangeHandlers.values else { return }
-        for handler in handlers {
-            handler(logicalPath, range, pulseHighlight)
-        }
-    }
-
-    func openNoteHistory(logicalPath: String) {
-        host?.openNoteHistoryHandler?(logicalPath)
+        host?.dispatchEditorCommand(
+            .scrollToSourceRange(range, pulseHighlight: pulseHighlight),
+            forLogicalPath: logicalPath
+        )
     }
 
     func invalidateDecorations(for logicalPath: String) {
         host?.bumpEditorDecorationsRevision()
+    }
+
+    func presentEditorOverlay(_ overlay: PluginEditorOverlay) {
+        host?.dispatchEditorCommand(.presentOverlay(overlay), forLogicalPath: overlay.logicalPath)
+    }
+
+    func focusEditorDecoration(_ key: PluginScopedID, logicalPath: String) {
+        host?.dispatchEditorCommand(.focusDecoration(key), forLogicalPath: logicalPath)
     }
 }
