@@ -145,7 +145,11 @@ final class PathShellTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         var actionFired = false
 
-        final class SyntheticPlugin: SpitiUIPlugin {
+        final class SyntheticPlugin:
+            SpitiUIPlugin,
+            PluginPathOverflowActionProviding,
+            PluginPathSettingsSectionProviding
+        {
             let pluginID = "synthetic"
             let displayName = "Synthetic"
             let onFire: @MainActor () -> Void

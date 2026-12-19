@@ -176,13 +176,26 @@ final class PluginHostTests: XCTestCase {
     }
 
     func testEditorDecorationsCacheAvoidsRepeatedPluginCallsUntilRevisionChanges() {
-        final class CountingDecorationPlugin: SpitiUIPlugin {
+        final class CountingDecorationPlugin:
+            SpitiUIPlugin,
+            PluginFencedBlockProviding,
+            PluginEditorDecorationProviding
+        {
             let pluginID = "counting-deco"
             let displayName = "Counting"
             let registeredFenceLanguages: Set<String> = ["CountingLang"]
             var callCount = 0
             var decorationCount = 1
             var bumpOnCall = false
+
+            func makeFencedBlockView(
+                language: String,
+                source: String,
+                noteLogicalPath: String,
+                context: any PluginHostContext
+            ) -> AnyView? {
+                AnyView(Text(source))
+            }
 
             func editorDecorations(
                 for logicalPath: String,
@@ -210,6 +223,8 @@ final class PluginHostTests: XCTestCase {
 
         XCTAssertEqual(host.registeredFenceLanguages(for: []), [])
         XCTAssertEqual(host.registeredFenceLanguages(for: [plugin.pluginID]), ["countinglang"])
+        XCTAssertNotNil(host.makeFencedBlockView(language: "CountingLang", source: "x", noteLogicalPath: "/note"))
+        XCTAssertNil(host.makeFencedBlockView(language: "unknown", source: "x", noteLogicalPath: "/note"))
 
         let first = host.editorDecorations(for: "/note")
         let second = host.editorDecorations(for: "/note")
@@ -951,7 +966,7 @@ final class PluginHostTests: XCTestCase {
     }
 
     func testRegistryContractRejectsAlreadyQualifiedLocalActionID() throws {
-        final class BadActionFixturePlugin: SpitiUIPlugin {
+        final class BadActionFixturePlugin: SpitiUIPlugin, PluginLauncherCommandProviding {
             let pluginID = "fixture"
             let displayName = "Fixture"
             let systemImage = "hammer"
@@ -1597,5 +1612,176 @@ final class PluginHostTests: XCTestCase {
             .milliseconds(25),
             "Combined synchronous @MainActor plugin hooks must stay fast (took \(elapsed))"
         )
+    }
+
+    func testCapabilityProtocolHostDispatchAndLifecycle() throws {
+        // 1. Identity-only plugin exposes Settings and contributes nothing to optional capabilities.
+        final class IdentityOnlyPlugin: SpitiUIPlugin {
+            let pluginID = "identity-only"
+            let displayName = "Identity Only"
+        }
+
+        let identityHost = SpitiPluginHost(
+            uiPlugins: [IdentityOnlyPlugin()],
+            enabledPluginIDs: ["identity-only"]
+        )
+        XCTAssertEqual(identityHost.appSettingsEntries().map(\.id), ["identity-only"])
+        XCTAssertNil(identityHost.makeResourceView(for: "any.kind", logicalPath: "/any"))
+        XCTAssertNil(identityHost.makeMountEditorView(for: "identity-only", binding: nil, suggestedMountPath: "/m", onSave: { _ in }, onCancel: {}))
+        XCTAssertEqual(identityHost.registeredFenceLanguages, [])
+        XCTAssertNil(identityHost.makeFencedBlockView(language: "mosaico", source: "", noteLogicalPath: "/note"))
+        XCTAssertTrue(identityHost.inspectorTabs(for: "/note").isEmpty)
+        XCTAssertTrue(identityHost.mentionEntities(query: "").isEmpty)
+        XCTAssertTrue(identityHost.launcherCommands().isEmpty)
+        XCTAssertTrue(identityHost.pathOverflowActions(for: PluginResourceKind.note, logicalPath: "/note").isEmpty)
+        XCTAssertTrue(identityHost.pathSettingsSections(for: PluginResourceKind.note, logicalPath: "/note").isEmpty)
+        XCTAssertTrue(identityHost.editorDecorations(for: "/note").isEmpty)
+        XCTAssertTrue(identityHost.editorSelectionActions(
+            for: PluginEditorSelection(logicalPath: "/note", utf16SourceRange: 0..<0, selectedText: "")
+        ).isEmpty)
+        XCTAssertNil(identityHost.editorAnnotationCard(
+            for: PluginScopedID(pluginID: "identity-only", id: "d1"),
+            logicalPath: "/note",
+            isFocused: true,
+            onDismiss: {}
+        ))
+        XCTAssertNil(identityHost.editorOverlayView(
+            for: PluginEditorOverlay(id: "o1", pluginID: "identity-only", logicalPath: "/note", anchorRange: 0..<0),
+            onDismiss: {}
+        ))
+        XCTAssertTrue(identityHost.computedPropertyDescriptors.isEmpty)
+
+        // 2. Compiled plugins: mount editors resolve while disabled; enabled capabilities dispatch cleanly.
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-capability-dispatch-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        try store.notes.saveNote(path: "alpha.md", markdown: "# Alpha\n")
+        try store.reload()
+        store.pluginHost.attach(store: store, openPathHandler: { _ in })
+
+        XCTAssertFalse(store.pluginHost.isPluginEnabled("mosaico"))
+        XCTAssertNotNil(
+            store.pluginHost.makeMountEditorView(
+                for: "mosaico",
+                binding: nil,
+                suggestedMountPath: "/mosaico",
+                onSave: { _ in },
+                onCancel: {}
+            ),
+            "Mosaico mount editor must resolve even while plugin is disabled"
+        )
+        XCTAssertNil(
+            store.pluginHost.makeMountEditorView(
+                for: "pad",
+                binding: nil,
+                suggestedMountPath: "/pad",
+                onSave: { _ in },
+                onCancel: {}
+            ),
+            "Pad does not conform to PluginMountEditorProviding"
+        )
+
+        try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
+        XCTAssertNotNil(store.pluginHost.makeResourceView(for: "mosaico.channel", logicalPath: "/mosaico/channels/general"))
+        XCTAssertEqual(store.pluginHost.registeredFenceLanguages, ["mosaico"])
+        XCTAssertNotNil(store.pluginHost.makeFencedBlockView(language: "mosaico", source: "", noteLogicalPath: "/alpha"))
+        XCTAssertTrue(store.pluginHost.inspectorTabs(for: "/alpha").contains { $0.id == "mosaico" })
+
+        // 3. Computed-property lifecycle invokes activation & cleanup callbacks and clears stored metadata on disable and detach.
+        final class LifecycleSpyPlugin: SpitiUIPlugin, PluginComputedPropertyProviding, PluginMentionProviding {
+            let pluginID = "mosaico"
+            let displayName = "Spy"
+            var lifecycleEvents: [Bool] = []
+            var mentionQueries: [String] = []
+
+            var computedPropertyDescriptors: [PluginComputedPropertyDescriptor] {
+                [PluginComputedPropertyDescriptor(key: "spy:flag", label: "Spy Flag", kind: .boolean)]
+            }
+
+            func onComputedMetadataLifecycleChanged(
+                enabled: Bool,
+                context: any PluginHostContext,
+                sink: PluginMetadataSink
+            ) {
+                lifecycleEvents.append(enabled)
+                if enabled {
+                    sink.replaceMetadata(byLogicalPath: [
+                        "/alpha": [PluginNoteMetadataField(key: "spy:flag", label: "Spy Flag", value: "true")]
+                    ])
+                }
+            }
+
+            func mentionEntities(query: String, context: any PluginHostContext) -> [MentionEntity] {
+                mentionQueries.append(query)
+                return [
+                    MentionEntity(
+                        pluginID: pluginID,
+                        entityID: "e1",
+                        handle: "alpha-agent",
+                        displayName: "@alpha-agent",
+                        section: .permanent
+                    )
+                ]
+            }
+        }
+
+        let spyDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-capability-spy-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: spyDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: spyDir) }
+
+        let spyStore = try WorkspaceStore(rootDirectory: spyDir)
+        try spyStore.notes.saveNote(path: "alpha.md", markdown: "# Alpha\n")
+        try spyStore.reload()
+
+        let spy = LifecycleSpyPlugin()
+        let spyHost = SpitiPluginHost(store: spyStore, uiPlugins: [spy])
+        spyHost.attach(store: spyStore, openPathHandler: { _ in })
+
+        try spyHost.setPluginEnabled("mosaico", enabled: true)
+        XCTAssertEqual(spy.lifecycleEvents, [true])
+        XCTAssertEqual(
+            spyStore.pathMetadata.pluginPropertySnapshot()["alpha.md"]?["spy:flag"],
+            "true"
+        )
+
+        // Mount addition triggers refreshFromStore() warm-up with empty query.
+        try spyHost.upsertMount(
+            PluginMountBinding(
+                id: "spy-mount",
+                pluginID: "mosaico",
+                mountPath: "/spy",
+                optionsJSON: "{}"
+            )
+        )
+        XCTAssertTrue(spy.mentionQueries.contains(""), "refreshFromStore() must warm mentions with empty query")
+
+        // Interactive mention lookup passes the user's query separately.
+        let mentions = spyHost.mentionEntities(query: "alp")
+        XCTAssertEqual(mentions.map(\.handle), ["alpha-agent"])
+        XCTAssertEqual(spy.mentionQueries.last, "alp")
+
+        // Disabling fires cleanup callback and clears stored fields.
+        try spyHost.setPluginEnabled("mosaico", enabled: false)
+        XCTAssertEqual(spy.lifecycleEvents.last, false)
+        XCTAssertTrue(spyStore.pathMetadata.pluginPropertySnapshot().isEmpty)
+
+        // Re-enabling then detaching (store == nil refreshFromStore) also fires cleanup callback.
+        let detachDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-detach-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: detachDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: detachDir) }
+        var ephemeralStore: WorkspaceStore? = try WorkspaceStore(rootDirectory: detachDir)
+        let detachSpy = LifecycleSpyPlugin()
+        let detachHost = SpitiPluginHost(store: ephemeralStore, uiPlugins: [detachSpy])
+        detachHost.attach(store: ephemeralStore!, openPathHandler: { _ in })
+        try detachHost.setPluginEnabled("mosaico", enabled: true)
+        XCTAssertEqual(detachSpy.lifecycleEvents, [true])
+        ephemeralStore = nil
+        detachHost.refreshFromStore()
+        XCTAssertEqual(detachSpy.lifecycleEvents, [true, false], "Nil-store refreshFromStore() must notify computed metadata cleanup")
     }
 }

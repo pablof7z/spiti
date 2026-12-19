@@ -4,7 +4,14 @@ import SwiftUI
 
 /// Highlights and discussions anchored to the text of a note.
 @MainActor
-public final class PadUIPlugin: SpitiUIPlugin {
+public final class PadUIPlugin:
+    SpitiUIPlugin,
+    PluginEditorDecorationProviding,
+    PluginEditorOverlayProviding,
+    PluginEditorSelectionActionProviding,
+    PluginPathOverflowActionProviding,
+    PluginLauncherCommandProviding
+{
     public let pluginID: String = "pad"
     public let displayName: String = "Pad"
 

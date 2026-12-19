@@ -159,7 +159,9 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         // Eagerly warm plugin mention caches so the first `@` keystroke has entities ready.
         if !mountPoints.isEmpty {
             for plugin in enabledUIPlugins {
-                _ = plugin.mentionEntities(query: "", context: self)
+                if let provider = plugin as? any PluginMentionProviding {
+                    _ = provider.mentionEntities(query: "", context: self)
+                }
             }
         }
         cachedEditorDecorations.removeAll()
@@ -173,7 +175,9 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     var computedPropertyDescriptors: [PluginComputedPropertyDescriptor] {
-        enabledUIPlugins.flatMap(\.computedPropertyDescriptors)
+        enabledUIPlugins
+            .compactMap { $0 as? any PluginComputedPropertyProviding }
+            .flatMap(\.computedPropertyDescriptors)
     }
 
     func computedPropertyDescriptor(forKey rawKey: String) -> PluginComputedPropertyDescriptor? {
@@ -215,6 +219,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     private func syncComputedMetadataLifecycle(forceNotifyActive: Bool) {
         for plugin in uiPlugins {
+            guard let provider = plugin as? any PluginComputedPropertyProviding else { continue }
             let pluginID = plugin.pluginID
             let isEnabled = enabledPluginIDs.contains(pluginID) && store?.notes != nil
             let wasActive = activeComputedMetadataPluginIDs.contains(pluginID)
@@ -222,11 +227,11 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             if isEnabled {
                 activeComputedMetadataPluginIDs.insert(pluginID)
                 if !wasActive || forceNotifyActive {
-                    plugin.onComputedMetadataLifecycleChanged(enabled: true, context: self, sink: sink)
+                    provider.onComputedMetadataLifecycleChanged(enabled: true, context: self, sink: sink)
                 }
             } else if wasActive {
                 activeComputedMetadataPluginIDs.remove(pluginID)
-                plugin.onComputedMetadataLifecycleChanged(enabled: false, context: self, sink: sink)
+                provider.onComputedMetadataLifecycleChanged(enabled: false, context: self, sink: sink)
                 store?.replacePluginMetadata(pluginID: pluginID, byStoragePath: [:])
             }
         }
@@ -238,8 +243,9 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     func registeredFenceLanguages(for pluginIDs: Set<String>) -> Set<String> {
         var langs = Set<String>()
-        for p in uiPlugins where pluginIDs.contains(p.pluginID) {
-            for lang in p.registeredFenceLanguages {
+        for plugin in uiPlugins where pluginIDs.contains(plugin.pluginID) {
+            guard let provider = plugin as? any PluginFencedBlockProviding else { continue }
+            for lang in provider.registeredFenceLanguages {
                 langs.insert(lang.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
             }
         }
@@ -321,7 +327,8 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     func makeResourceView(for resourceKind: String, logicalPath: String) -> AnyView? {
         for plugin in enabledUIPlugins {
-            if let view = plugin.makeResourceView(
+            guard let provider = plugin as? any PluginResourceProviding else { continue }
+            if let view = provider.makeResourceView(
                 for: resourceKind,
                 logicalPath: logicalPath,
                 context: self
@@ -334,8 +341,13 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     func makeFencedBlockView(language: String, source: String, noteLogicalPath: String) -> AnyView? {
         let lower = language.lowercased()
-        for plugin in enabledUIPlugins where plugin.registeredFenceLanguages.contains(lower) {
-            if let view = plugin.makeFencedBlockView(
+        for plugin in enabledUIPlugins {
+            guard let provider = plugin as? any PluginFencedBlockProviding else { continue }
+            let matches = provider.registeredFenceLanguages.contains {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == lower
+            }
+            guard matches else { continue }
+            if let view = provider.makeFencedBlockView(
                 language: lower,
                 source: source,
                 noteLogicalPath: noteLogicalPath,
@@ -348,23 +360,35 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     func inspectorTabs(for logicalPath: String) -> [PluginInspectorTab] {
-        enabledUIPlugins.compactMap { $0.inspectorTab(for: logicalPath, context: self) }
+        enabledUIPlugins.compactMap { plugin in
+            (plugin as? any PluginInspectorTabProviding)?.inspectorTab(for: logicalPath, context: self)
+        }
     }
 
     func pathOverflowActions(for resourceKind: String, logicalPath: String) -> [PluginPathOverflowAction] {
-        enabledUIPlugins.flatMap {
-            $0.pathOverflowActions(for: resourceKind, logicalPath: logicalPath, context: self)
+        enabledUIPlugins.flatMap { plugin in
+            (plugin as? any PluginPathOverflowActionProviding)?.pathOverflowActions(
+                for: resourceKind,
+                logicalPath: logicalPath,
+                context: self
+            ) ?? []
         }
     }
 
     func pathSettingsSections(for resourceKind: String, logicalPath: String) -> [PluginPathSettingsSection] {
-        enabledUIPlugins.flatMap {
-            $0.pathSettingsSections(for: resourceKind, logicalPath: logicalPath, context: self)
+        enabledUIPlugins.flatMap { plugin in
+            (plugin as? any PluginPathSettingsSectionProviding)?.pathSettingsSections(
+                for: resourceKind,
+                logicalPath: logicalPath,
+                context: self
+            ) ?? []
         }
     }
 
     func mentionEntities(query: String) -> [MentionEntity] {
-        enabledUIPlugins.flatMap { $0.mentionEntities(query: query, context: self) }
+        enabledUIPlugins.flatMap { plugin in
+            (plugin as? any PluginMentionProviding)?.mentionEntities(query: query, context: self) ?? []
+        }
     }
 
     struct HostPluginLauncherCommand: Sendable {
@@ -386,8 +410,9 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         var seen = Set<String>()
         var results: [HostPluginLauncherCommand] = []
         for plugin in plugins {
+            guard let provider = plugin as? any PluginLauncherCommandProviding else { continue }
             let prefix = "\(plugin.displayName): "
-            for cmd in plugin.launcherCommands(context: context) {
+            for cmd in provider.launcherCommands(context: context) {
                 let canonical = try CommandID.validatedPluginCommandID(
                     pluginID: plugin.pluginID,
                     localActionID: cmd.id
@@ -420,8 +445,9 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         var seen = Set<String>()
         var results: [HostPluginLauncherCommand] = []
         for plugin in enabledUIPlugins {
+            guard let provider = plugin as? any PluginLauncherCommandProviding else { continue }
             let prefix = "\(plugin.displayName): "
-            for cmd in plugin.launcherCommands(context: self) {
+            for cmd in provider.launcherCommands(context: self) {
                 guard let canonical = try? CommandID.validatedPluginCommandID(
                     pluginID: plugin.pluginID,
                     localActionID: cmd.id
@@ -457,10 +483,11 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         onSave: @escaping @MainActor (PluginMountBinding) throws -> Void,
         onCancel: @escaping @MainActor () -> Void
     ) -> AnyView? {
-        guard let plugin = uiPlugins.first(where: { $0.pluginID == pluginID }) else {
+        guard let plugin = uiPlugins.first(where: { $0.pluginID == pluginID }),
+              let provider = plugin as? any PluginMountEditorProviding else {
             return nil
         }
-        return plugin.makeMountEditorView(
+        return provider.makeMountEditorView(
             binding: binding,
             suggestedMountPath: suggestedMountPath,
             context: self,
@@ -691,7 +718,8 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         }
         var result: [PluginEditorDecoration] = []
         for plugin in enabledUIPlugins {
-            result.append(contentsOf: plugin.editorDecorations(for: logicalPath, context: self))
+            guard let provider = plugin as? any PluginEditorDecorationProviding else { continue }
+            result.append(contentsOf: provider.editorDecorations(for: logicalPath, context: self))
         }
         if editorDecorationsRevision == startRevision,
            store.map(ObjectIdentifier.init) == startStoreID,
@@ -707,14 +735,16 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     func handleEditorDecorationTap(pluginID: String, decorationID: String, logicalPath: String) {
-        guard let plugin = enabledUIPlugins.first(where: { $0.pluginID == pluginID }) else { return }
-        plugin.onEditorDecorationTapped(decorationID: decorationID, logicalPath: logicalPath, context: self)
+        guard let plugin = enabledUIPlugins.first(where: { $0.pluginID == pluginID }),
+              let provider = plugin as? any PluginEditorDecorationProviding else { return }
+        provider.onEditorDecorationTapped(decorationID: decorationID, logicalPath: logicalPath, context: self)
     }
 
     func editorSelectionActions(for selection: PluginEditorSelection) -> [PluginEditorSelectionAction] {
         var result: [PluginEditorSelectionAction] = []
         for plugin in enabledUIPlugins {
-            result.append(contentsOf: plugin.editorSelectionActions(selection: selection, context: self))
+            guard let provider = plugin as? any PluginEditorSelectionActionProviding else { continue }
+            result.append(contentsOf: provider.editorSelectionActions(selection: selection, context: self))
         }
         return result
     }
@@ -725,8 +755,9 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         isFocused: Bool,
         onDismiss: @escaping @MainActor () -> Void
     ) -> AnyView? {
-        guard let plugin = enabledUIPlugins.first(where: { $0.pluginID == key.pluginID }) else { return nil }
-        return plugin.editorAnnotationCard(
+        guard let plugin = enabledUIPlugins.first(where: { $0.pluginID == key.pluginID }),
+              let provider = plugin as? any PluginEditorDecorationProviding else { return nil }
+        return provider.editorAnnotationCard(
             for: key.id,
             logicalPath: logicalPath,
             isFocused: isFocused,
@@ -739,8 +770,9 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         for overlay: PluginEditorOverlay,
         onDismiss: @escaping @MainActor () -> Void
     ) -> AnyView? {
-        guard let plugin = enabledUIPlugins.first(where: { $0.pluginID == overlay.pluginID }) else { return nil }
-        return plugin.editorOverlayView(
+        guard let plugin = enabledUIPlugins.first(where: { $0.pluginID == overlay.pluginID }),
+              let provider = plugin as? any PluginEditorOverlayProviding else { return nil }
+        return provider.editorOverlayView(
             for: overlay,
             context: self,
             onDismiss: onDismiss

@@ -742,6 +742,10 @@ public extension PluginHostContext {
 
 /// Root UI protocol implemented by every compiled Swift plugin package.
 ///
+/// Plugins conform to `SpitiUIPlugin` for identity, host attachment, and per-group
+/// Settings, and opt into additional host surfaces by conforming to the capability
+/// protocols below.
+///
 /// **Main-actor non-blocking contract:** Synchronous contribution hooks
 /// (`editorDecorations`, `mentionEntities`, `launcherCommands`, `inspectorTab`,
 /// `pathOverflowActions`, `pathSettingsSections`) execute on `@MainActor` and may be
@@ -754,104 +758,15 @@ public extension PluginHostContext {
 public protocol SpitiUIPlugin: AnyObject {
     var pluginID: String { get }
     var displayName: String { get }
-    var registeredFenceLanguages: Set<String> { get }
-    var computedPropertyDescriptors: [PluginComputedPropertyDescriptor] { get }
 
     func onHostAttached(context: any PluginHostContext)
-
-    func onComputedMetadataLifecycleChanged(
-        enabled: Bool,
-        context: any PluginHostContext,
-        sink: PluginMetadataSink
-    )
-
     func appSettingsEntry(context: any PluginHostContext) -> PluginAppSettingsEntry?
-
-    func makeResourceView(
-        for resourceKind: String,
-        logicalPath: String,
-        context: any PluginHostContext
-    ) -> AnyView?
-
-    func makeFencedBlockView(
-        language: String,
-        source: String,
-        noteLogicalPath: String,
-        context: any PluginHostContext
-    ) -> AnyView?
-
-    func makeMountEditorView(
-        binding: PluginMountBinding?,
-        suggestedMountPath: String?,
-        context: any PluginHostContext,
-        onSave: @escaping @MainActor (PluginMountBinding) throws -> Void,
-        onCancel: @escaping @MainActor () -> Void
-    ) -> AnyView?
-
-    func inspectorTab(
-        for logicalPath: String,
-        context: any PluginHostContext
-    ) -> PluginInspectorTab?
-
-    func mentionEntities(query: String, context: any PluginHostContext) -> [MentionEntity]
-
-    func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand]
-
-    func pathOverflowActions(
-        for resourceKind: String,
-        logicalPath: String,
-        context: any PluginHostContext
-    ) -> [PluginPathOverflowAction]
-
-    func pathSettingsSections(
-        for resourceKind: String,
-        logicalPath: String,
-        context: any PluginHostContext
-    ) -> [PluginPathSettingsSection]
-
-    func editorDecorations(
-        for logicalPath: String,
-        context: any PluginHostContext
-    ) -> [PluginEditorDecoration]
-
-    func onEditorDecorationTapped(
-        decorationID: String,
-        logicalPath: String,
-        context: any PluginHostContext
-    )
-
-    func editorSelectionActions(
-        selection: PluginEditorSelection,
-        context: any PluginHostContext
-    ) -> [PluginEditorSelectionAction]
-
-    func editorAnnotationCard(
-        for decorationID: String,
-        logicalPath: String,
-        isFocused: Bool,
-        context: any PluginHostContext,
-        onDismiss: @escaping @MainActor () -> Void
-    ) -> AnyView?
-
-    func editorOverlayView(
-        for overlay: PluginEditorOverlay,
-        context: any PluginHostContext,
-        onDismiss: @escaping @MainActor () -> Void
-    ) -> AnyView?
 }
 
 public extension SpitiUIPlugin {
     var displayName: String { pluginID.capitalized }
-    var registeredFenceLanguages: Set<String> { [] }
-    var computedPropertyDescriptors: [PluginComputedPropertyDescriptor] { [] }
 
     func onHostAttached(context: any PluginHostContext) {}
-
-    func onComputedMetadataLifecycleChanged(
-        enabled: Bool,
-        context: any PluginHostContext,
-        sink: PluginMetadataSink
-    ) {}
 
     func appSettingsEntry(context: any PluginHostContext) -> PluginAppSettingsEntry? {
         PluginAppSettingsEntry(
@@ -867,64 +782,114 @@ public extension SpitiUIPlugin {
             )
         )
     }
+}
 
+/// Opt-in capability for rendering virtual resources owned by a plugin.
+@MainActor
+public protocol PluginResourceProviding: SpitiUIPlugin {
     func makeResourceView(
         for resourceKind: String,
         logicalPath: String,
         context: any PluginHostContext
-    ) -> AnyView? { nil }
+    ) -> AnyView?
+}
 
-    func makeFencedBlockView(
-        language: String,
-        source: String,
-        noteLogicalPath: String,
-        context: any PluginHostContext
-    ) -> AnyView? { nil }
-
+/// Opt-in capability for supplying a custom mount editor sheet for a plugin's mounts.
+@MainActor
+public protocol PluginMountEditorProviding: SpitiUIPlugin {
     func makeMountEditorView(
         binding: PluginMountBinding?,
         suggestedMountPath: String?,
         context: any PluginHostContext,
         onSave: @escaping @MainActor (PluginMountBinding) throws -> Void,
         onCancel: @escaping @MainActor () -> Void
-    ) -> AnyView? { nil }
+    ) -> AnyView?
+}
 
+/// Opt-in capability for registering and rendering fenced code blocks in notes.
+@MainActor
+public protocol PluginFencedBlockProviding: SpitiUIPlugin {
+    var registeredFenceLanguages: Set<String> { get }
+
+    func makeFencedBlockView(
+        language: String,
+        source: String,
+        noteLogicalPath: String,
+        context: any PluginHostContext
+    ) -> AnyView?
+}
+
+/// Opt-in capability for contributing a tab to the native path Inspector.
+@MainActor
+public protocol PluginInspectorTabProviding: SpitiUIPlugin {
     func inspectorTab(
         for logicalPath: String,
         context: any PluginHostContext
-    ) -> PluginInspectorTab? { nil }
+    ) -> PluginInspectorTab?
+}
 
-    func mentionEntities(query: String, context: any PluginHostContext) -> [MentionEntity] { [] }
+/// Opt-in capability for contributing `@`-mention autocomplete entities.
+@MainActor
+public protocol PluginMentionProviding: SpitiUIPlugin {
+    func mentionEntities(query: String, context: any PluginHostContext) -> [MentionEntity]
+}
 
-    func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand] { [] }
+/// Opt-in capability for contributing commands to the unified `⌘P` launcher.
+@MainActor
+public protocol PluginLauncherCommandProviding: SpitiUIPlugin {
+    func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand]
+}
 
+/// Opt-in capability for contributing actions to the host path `...` overflow menu.
+@MainActor
+public protocol PluginPathOverflowActionProviding: SpitiUIPlugin {
     func pathOverflowActions(
         for resourceKind: String,
         logicalPath: String,
         context: any PluginHostContext
-    ) -> [PluginPathOverflowAction] { [] }
+    ) -> [PluginPathOverflowAction]
+}
 
+/// Opt-in capability for contributing sections to the unified Path Property Sheet.
+@MainActor
+public protocol PluginPathSettingsSectionProviding: SpitiUIPlugin {
     func pathSettingsSections(
         for resourceKind: String,
         logicalPath: String,
         context: any PluginHostContext
-    ) -> [PluginPathSettingsSection] { [] }
+    ) -> [PluginPathSettingsSection]
+}
 
+/// Opt-in capability for painting non-destructive inline editor decorations,
+/// handling decoration taps, and rendering margin annotation cards.
+@MainActor
+public protocol PluginEditorDecorationProviding: SpitiUIPlugin {
     func editorDecorations(
         for logicalPath: String,
         context: any PluginHostContext
-    ) -> [PluginEditorDecoration] { [] }
+    ) -> [PluginEditorDecoration]
 
     func onEditorDecorationTapped(
         decorationID: String,
         logicalPath: String,
         context: any PluginHostContext
-    ) {}
+    )
 
-    func editorSelectionActions(
-        selection: PluginEditorSelection,
+    func editorAnnotationCard(
+        for decorationID: String,
+        logicalPath: String,
+        isFocused: Bool,
+        context: any PluginHostContext,
+        onDismiss: @escaping @MainActor () -> Void
+    ) -> AnyView?
+}
+
+public extension PluginEditorDecorationProviding {
+    func onEditorDecorationTapped(
+        decorationID: String,
+        logicalPath: String,
         context: any PluginHostContext
-    ) -> [PluginEditorSelectionAction] { [] }
+    ) {}
 
     func editorAnnotationCard(
         for decorationID: String,
@@ -933,12 +898,38 @@ public extension SpitiUIPlugin {
         context: any PluginHostContext,
         onDismiss: @escaping @MainActor () -> Void
     ) -> AnyView? { nil }
+}
 
+/// Opt-in capability for rendering anchored editor overlays (for example, new-comment popovers).
+@MainActor
+public protocol PluginEditorOverlayProviding: SpitiUIPlugin {
     func editorOverlayView(
         for overlay: PluginEditorOverlay,
         context: any PluginHostContext,
         onDismiss: @escaping @MainActor () -> Void
-    ) -> AnyView? { nil }
+    ) -> AnyView?
+}
+
+/// Opt-in capability for contributing contextual actions to the native editor selection menu.
+@MainActor
+public protocol PluginEditorSelectionActionProviding: SpitiUIPlugin {
+    func editorSelectionActions(
+        selection: PluginEditorSelection,
+        context: any PluginHostContext
+    ) -> [PluginEditorSelectionAction]
+}
+
+/// Opt-in capability for declaring read-only plugin-computed note properties and
+/// pushing live values through `PluginMetadataSink`.
+@MainActor
+public protocol PluginComputedPropertyProviding: SpitiUIPlugin {
+    var computedPropertyDescriptors: [PluginComputedPropertyDescriptor] { get }
+
+    func onComputedMetadataLifecycleChanged(
+        enabled: Bool,
+        context: any PluginHostContext,
+        sink: PluginMetadataSink
+    )
 }
 
 /// Default per-group enable/disable Settings form automatically provided to any

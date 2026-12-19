@@ -4,7 +4,16 @@ import SwiftUI
 
 /// Compiled SwiftUI plugin for Mosaico (`plugins/mosaico/ios`).
 @MainActor
-public final class MosaicoUIPlugin: SpitiUIPlugin {
+public final class MosaicoUIPlugin:
+    SpitiUIPlugin,
+    PluginResourceProviding,
+    PluginMountEditorProviding,
+    PluginFencedBlockProviding,
+    PluginInspectorTabProviding,
+    PluginMentionProviding,
+    PluginLauncherCommandProviding,
+    PluginComputedPropertyProviding
+{
     public let pluginID = "mosaico"
     public let displayName = "Mosaico"
     public let registeredFenceLanguages: Set<String> = ["mosaico"]
