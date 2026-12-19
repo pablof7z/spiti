@@ -1269,7 +1269,9 @@ final class PluginHostTests: XCTestCase {
         }
 
         // 2. Narrow viewport (700x800 on iPad) -> anchored popover
+        wideWindow.rootViewController = nil
         wideWindow.isHidden = true
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         let narrowWindow = makeWindow(frame: CGRect(x: 0, y: 0, width: 700, height: 800))
         let narrowController = UIHostingController(rootView: makeEditor())
         narrowWindow.rootViewController = narrowController
