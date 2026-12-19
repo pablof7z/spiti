@@ -139,6 +139,7 @@ data class PluginMountBinding(
     val mountPath: String?,
     val pattern: String? = null,
     val optionsJson: String = "{}",
+    val sourceToken: String? = null,
 )
 
 data class PluginLauncherPrompt(
@@ -379,6 +380,7 @@ open class NoopPluginEditorHost : PluginEditorHost {
 
 /** Generic host capabilities exposed to compiled Android UI plugins (zero plugin-specific methods). */
 interface PluginHostContext {
+    val activeGroupId: String? get() = null
     val selectedLogicalPath: String? get() = null
     val groupMembers: List<PluginGroupMember> get() = emptyList()
     val noteData: PluginNoteDataHost get() = NoopPluginNoteDataHost()

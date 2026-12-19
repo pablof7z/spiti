@@ -4,6 +4,8 @@ import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.markdown.MemberReference
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.workspace.PathMetadataStore
+import io.f7z.spiti.domain.workspace.NotePresenceSummary
+import io.f7z.spiti.domain.workspace.WorkspaceItemMetadata
 import io.f7z.spiti.domain.workspace.TypoQuery
 import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
@@ -34,12 +36,6 @@ data class ViewEvaluationResult(
     }
 }
 
-data class NotePresenceSummary(
-    val activeCount: Int = 0,
-    val lastSeenMs: Long? = null,
-    val activeNames: List<String> = emptyList(),
-)
-
 object ViewEvaluator {
     class Context(
         val index: WorkspaceIndex,
@@ -54,7 +50,8 @@ object ViewEvaluator {
         pathMetadata: PathMetadataStore = PathMetadataStore(),
     ) {
         val unseenPaths: Set<String> = unseenPaths.map { it.lowercase(Locale.ROOT) }.toSet()
-        val itemSortContext = ItemSortContext(groupPresenceByPath, pathMetadata, zoneId, index.propertyRegistry, roster)
+        val metadata = WorkspaceItemMetadata(groupPresenceByPath, pathMetadata)
+        val itemSortContext = ItemSortContext(metadata, zoneId, index.propertyRegistry, roster)
 
         val today: LocalDate get() = now.atZone(zoneId).toLocalDate()
     }
@@ -558,14 +555,14 @@ object ViewEvaluator {
         FilterField.CreatedAt -> evaluateDateRule(rule.op, rule.value, target.createdAtDay, context)
         FilterField.UpdatedAt -> evaluateDateRule(rule.op, rule.value, target.updatedAtDay, context)
         FilterField.Presence -> {
-            val active = (context.itemSortContext.presenceFor(target.path)?.activeCount ?: 0) > 0
+            val active = (context.metadata.presenceFor(target.path)?.activeCount ?: 0) > 0
             when (rule.op) {
                 FilterOperator.IS_EMPTY -> !active
                 else -> active
             }
         }
         FilterField.LastPresence -> {
-            val lastDay = context.itemSortContext.presenceFor(target.path)?.lastSeenMs?.takeIf { it > 0L }?.let {
+            val lastDay = context.metadata.presenceFor(target.path)?.lastSeenMs?.takeIf { it > 0L }?.let {
                 Instant.ofEpochMilli(it).atZone(context.zoneId).toLocalDate()
             }
             evaluateDateRule(rule.op, rule.value, lastDay, context)
@@ -574,7 +571,7 @@ object ViewEvaluator {
         is FilterField.Property -> evaluatePropertyRule(
             rule.op,
             rule.value,
-            context.itemSortContext.propertyValue(target.path, rule.field.key, target.properties),
+            context.metadata.propertyValue(target.path, rule.field.key, target.properties),
             context,
         )
     }

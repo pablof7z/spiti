@@ -53,6 +53,7 @@ sealed interface KanbanMove {
         val markdown: String,
         val earlierColumnTitle: String? = null,
     ) : KanbanMove
+    data class Relocate(val path: String, val markdown: String, val earlierColumnTitle: String?) : KanbanMove
     data class Rejected(val reason: String) : KanbanMove
 }
 
@@ -213,9 +214,12 @@ object KanbanBoard {
             return KanbanMove.Rejected("This column uses read-only filters and cannot accept moved cards.")
         }
         val targetDirectory = actions.filterIsInstance<KanbanColumnWriteAction.MoveToDirectory>().lastOrNull()?.directory
-        if (targetDirectory != null && !targetDirectory.trim('/').equals(WorkspacePath.parentDirectory(notePath), ignoreCase = true)) {
-            return KanbanMove.Rejected("Move the note to this column’s folder before changing its properties.")
-        }
+        val destination = targetDirectory?.trim('/')?.takeUnless { it.equals(WorkspacePath.parentDirectory(notePath), ignoreCase = true) }
+            ?.let { folder ->
+                val filename = notePath.substringAfterLast('/')
+                WorkspacePath.normalize(listOf(folder, filename).filter(String::isNotEmpty).joinToString("/"))
+                    ?: return KanbanMove.Rejected("This column uses an invalid folder path.")
+            }
         val needsCurrentUser = actions.any {
             it is KanbanColumnWriteAction.SetPropertyToCurrentUser ||
                 (it is KanbanColumnWriteAction.SetAssignee &&
@@ -233,10 +237,10 @@ object KanbanBoard {
                 }
             }
             val probeIndex = WorkspaceIndex.build(
-                paths = listOf(notePath),
+                paths = listOf(destination ?: notePath),
                 textForPath = { edited },
             )
-            val entry = probeIndex.entry(notePath)
+            val entry = probeIndex.entry(destination ?: notePath)
             val earlier = if (entry != null) {
                 val ctx = ViewEvaluator.Context(
                     index = probeIndex,
@@ -247,7 +251,8 @@ object KanbanBoard {
                 )
                 firstMatchingColumn(entry, config, ctx)?.takeIf { it.id != target.id }
             } else null
-            KanbanMove.Edited(edited, earlier?.title)
+            if (destination == null) KanbanMove.Edited(edited, earlier?.title)
+            else KanbanMove.Relocate(destination, edited, earlier?.title)
         } catch (error: NoteDocument.EditException) {
             KanbanMove.Rejected(error.message ?: "Couldn't update this note's properties.")
         }

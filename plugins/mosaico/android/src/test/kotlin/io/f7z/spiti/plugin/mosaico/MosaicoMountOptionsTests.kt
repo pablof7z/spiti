@@ -4,9 +4,11 @@ import io.f7z.spiti.pluginkit.PluginHostContext
 import io.f7z.spiti.pluginkit.PluginMountBinding
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MosaicoMountOptionsTests {
@@ -15,11 +17,25 @@ class MosaicoMountOptionsTests {
         var requestedPath: String? = null
         var canonicalPath = "/mosaico"
         var beforeUpdate: (() -> Unit)? = null
+        var beforePatch: (() -> Unit)? = null
+        var patchResponse = "{}"
+        var patchFailure: Exception? = null
+        var request: JsonObject? = null
+        override var activeGroupId: String? = "group-one"
         var creations = 0
         var edits = 0
 
         override fun mountBindings(pluginId: String): List<PluginMountBinding> =
             listOfNotNull(mount?.takeIf { it.pluginId == pluginId })
+
+        override suspend fun queryPlugin(pluginId: String, queryId: String, paramsJson: String): ByteArray {
+            assertEquals(MOSAICO_PLUGIN_ID, pluginId)
+            assertEquals("patch_mount_options", queryId)
+            request = Json.parseToJsonElement(paramsJson).jsonObject
+            beforePatch?.invoke()
+            patchFailure?.let { throw it }
+            return patchResponse.encodeToByteArray()
+        }
 
         override fun canonicalMountPath(path: String, relativeTo: String?): String {
             requestedPath = path
@@ -51,7 +67,7 @@ class MosaicoMountOptionsTests {
         copy(selections = selections + (filter.key to values))
 
     @Test
-    fun editingPatternMountKeepsMissingSelectionsAndUnrelatedFields() {
+    fun submitsLatestOptionsAndUsesCheckedEditForAPatternMount() = runTest {
         val original = PluginMountBinding(
             id = "shared-board",
             pluginId = MOSAICO_PLUGIN_ID,
@@ -74,22 +90,25 @@ class MosaicoMountOptionsTests {
             "include_workspaces" to listOf("A", "B"),
             "exclude_channels" to listOf("#A/archived"),
         )
-        saveMosaicoMount(
-            host, original, "/ignored", initial,
-            initial.withSelection(MosaicoMountFilter.EXCLUDE_CHANNELS, listOf("#A/archived", "#A/private")),
-        )
-
         val expected = """
             {"relay":"wss://override.example","workspace":"A","include_workspaces":["B"],
              "exclude_channels":["#A/archived","#A/private"],"future":{"flag":[true,1],"new":"value"}}
         """.trimIndent()
+        host.patchResponse = expected
+        saveMosaicoMount(
+            host, original, "/ignored",
+            initial.withSelection(MosaicoMountFilter.EXCLUDE_CHANNELS, listOf("#A/archived", "#A/private")),
+        )
+
+        assertEquals(Json.parseToJsonElement(original.optionsJson), host.request?.get("original"))
+        assertEquals(Json.parseToJsonElement(current.optionsJson), host.request?.get("current"))
         assertEquals(Json.parseToJsonElement(expected), Json.parseToJsonElement(host.mount!!.optionsJson))
         assertEquals(current.copy(optionsJson = ""), host.mount!!.copy(optionsJson = ""))
         assertEquals(1, host.edits)
     }
 
     @Test
-    fun clearingWorkspaceIncludesDoesNotRestoreLegacyWorkspace() {
+    fun forwardsExplicitWorkspaceClearToTheProvider() = runTest {
         val original = PluginMountBinding(
             id = "legacy",
             pluginId = MOSAICO_PLUGIN_ID,
@@ -99,13 +118,16 @@ class MosaicoMountOptionsTests {
         val host = MountHost(original)
         val initial = draft(original, "include_workspaces" to listOf("Alpha", "Beta"))
         val changed = initial.withSelection(MosaicoMountFilter.INCLUDE_WORKSPACES, emptyList())
-        saveMosaicoMount(host, original, "", initial, changed)
+        host.patchResponse = """{"view":"channels"}"""
+        saveMosaicoMount(host, original, "", changed)
 
+        val selections = host.request?.get("draft")?.jsonObject?.get("selections")?.jsonObject
+        assertEquals(Json.parseToJsonElement("[]"), selections?.get("include_workspaces"))
         assertEquals(Json.parseToJsonElement("""{"view":"channels"}"""), Json.parseToJsonElement(host.mount!!.optionsJson))
     }
 
     @Test
-    fun deletingOrChangingTheSameFilterPreventsAStaleSave() {
+    fun providerConflictOrMissingMountNeverFallsBackToCreation() = runTest {
         val original = PluginMountBinding(
             id = "agents",
             pluginId = MOSAICO_PLUGIN_ID,
@@ -116,21 +138,22 @@ class MosaicoMountOptionsTests {
         val changed = initial.withSelection(MosaicoMountFilter.INCLUDE_CHANNELS, listOf("#main/news", "#main/private"))
         val newer = original.copy(optionsJson = """{"include_channels":["#main/releases"]}""")
         val host = MountHost(newer)
-        assertThrows(IllegalStateException::class.java) { saveMosaicoMount(host, original, "", initial, changed) }
+        host.patchFailure = IllegalStateException("Conflict")
+        val conflict = runCatching { saveMosaicoMount(host, original, "", changed) }.exceptionOrNull()
+        assertEquals("Conflict", conflict?.message)
         assertEquals(newer, host.mount)
 
-        host.mount = original.copy(optionsJson = """{"include_channels":["#main/news"],"exclude_channels":["#MAIN/PRIVATE"]}""")
-        assertThrows(IllegalStateException::class.java) { saveMosaicoMount(host, original, "", initial, changed) }
-
         host.mount = null
-        assertThrows(IllegalStateException::class.java) { saveMosaicoMount(host, original, "", initial, changed) }
+        host.patchFailure = null
+        val missing = runCatching { saveMosaicoMount(host, original, "", changed) }.exceptionOrNull()
+        assertEquals("This mount is no longer available.", missing?.message)
         assertNull(host.mount)
         assertEquals(0, host.creations)
         assertEquals(0, host.edits)
     }
 
     @Test
-    fun aChangeDuringTheCheckedWriteDoesNotFallBackToCreatingAMount() {
+    fun aChangeDuringTheCheckedWriteDoesNotFallBackToCreatingAMount() = runTest {
         val original = PluginMountBinding("agents", MOSAICO_PLUGIN_ID, "/agents")
         val host = MountHost(original)
         val newer = original.copy(optionsJson = """{"future":true}""")
@@ -138,12 +161,40 @@ class MosaicoMountOptionsTests {
         val initial = draft(original)
         val changed = initial.withSelection(MosaicoMountFilter.EXCLUDE_CHANNELS, listOf("#main/private"))
 
-        val failure = assertThrows(IllegalStateException::class.java) {
-            saveMosaicoMount(host, original, "", initial, changed)
-        }
+        val failure = runCatching { saveMosaicoMount(host, original, "", changed) }.exceptionOrNull()
 
-        assertEquals("Mount changed after the draft was patched.", failure.message)
+        assertEquals("Mount changed after the draft was patched.", failure?.message)
         assertEquals(newer, host.mount)
+        assertEquals(0, host.creations)
+        assertEquals(0, host.edits)
+    }
+
+    @Test
+    fun identicalBindingFromADifferentSettingsSourceIsRejectedBeforePatching() = runTest {
+        val original = PluginMountBinding("agents", MOSAICO_PLUGIN_ID, "/agents", sourceToken = "nested")
+        val host = MountHost(original.copy(sourceToken = "root"))
+
+        val failure = runCatching {
+            saveMosaicoMount(host, original, "", MosaicoMountDraft())
+        }.exceptionOrNull()
+
+        assertEquals("This mount moved or was replaced. Reopen it before saving.", failure?.message)
+        assertNull(host.request)
+        assertEquals(0, host.creations)
+        assertEquals(0, host.edits)
+    }
+
+    @Test
+    fun changingGroupDuringTheProviderPatchPreventsWritesEvenWithIdenticalBindings() = runTest {
+        val original = PluginMountBinding("agents", MOSAICO_PLUGIN_ID, "/agents")
+        val host = MountHost(original)
+        host.beforePatch = { host.activeGroupId = "group-two" }
+
+        val failure = runCatching {
+            saveMosaicoMount(host, original, "", MosaicoMountDraft())
+        }.exceptionOrNull()
+
+        assertEquals("The active group changed. Reopen the mount before saving.", failure?.message)
         assertEquals(0, host.creations)
         assertEquals(0, host.edits)
     }
@@ -181,17 +232,18 @@ class MosaicoMountOptionsTests {
     }
 
     @Test
-    fun createsOnlyAtAnAvailablePath() {
+    fun createsOnlyAtAnAvailablePath() = runTest {
         val host = MountHost().apply { pathTaken = true }
-        assertThrows(IllegalStateException::class.java) {
-            saveMosaicoMount(host, null, "/mosaico", MosaicoMountDraft(), MosaicoMountDraft())
-        }
+        val collision = runCatching {
+            saveMosaicoMount(host, null, "/mosaico", MosaicoMountDraft())
+        }.exceptionOrNull()
+        assertTrue(collision is IllegalStateException)
         assertEquals(0, host.creations)
 
         host.pathTaken = false
         host.canonicalPath = "/projects/agents"
         val rawPath = " /projects/agents/ "
-        saveMosaicoMount(host, null, rawPath, MosaicoMountDraft(), MosaicoMountDraft())
+        saveMosaicoMount(host, null, rawPath, MosaicoMountDraft())
         assertEquals(rawPath, host.requestedPath)
         assertEquals("/projects/agents", host.mount!!.mountPath)
         assertNull(host.mount!!.pattern)

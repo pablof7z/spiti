@@ -355,6 +355,7 @@ internal suspend fun applyKanbanCardMove(
     save: suspend (String, String, String) -> Boolean,
 ): String? = when (val move = KanbanBoard.move(source, target, config, identity, path, roster)) {
     is KanbanMove.Rejected -> move.reason
+    is KanbanMove.Relocate -> "Move the note to this column’s folder before changing its properties."
     is KanbanMove.Edited -> {
         when {
             source == null || !save(path, source, move.markdown) ->

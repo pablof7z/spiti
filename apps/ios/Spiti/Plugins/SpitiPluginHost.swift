@@ -508,6 +508,8 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     // MARK: - PluginHostContext
 
+    var activeGroupID: String? { store?.groupID?.uuidString }
+
     var selectedLogicalPath: String? {
         selectedLogicalPathProvider?()
     }
@@ -540,14 +542,25 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     func upsertMount(_ binding: PluginMountBinding) throws {
-        try upsertMount(
-            FfiMountBinding(
-                id: binding.id,
-                mountPath: binding.mountPath,
-                pattern: binding.pattern,
-                pluginId: binding.pluginID,
-                optionsJson: binding.optionsJSON
-            )
+        try upsertMount(Self.ffiBinding(binding))
+    }
+
+    func updateMountOptions(_ expected: PluginMountBinding, optionsJSON: String) throws {
+        guard let peer = store?.notes else {
+            throw FfiPluginError.NotFound(detail: "Open the group before editing a mount.")
+        }
+        defer { refreshFromStore() }
+        try peer.updatePluginMountOptions(expected: Self.ffiBinding(expected), optionsJson: optionsJSON)
+    }
+
+    private static func ffiBinding(_ binding: PluginMountBinding) -> FfiMountBinding {
+        FfiMountBinding(
+            id: binding.id,
+            mountPath: binding.mountPath,
+            pattern: binding.pattern,
+            pluginId: binding.pluginID,
+            optionsJson: binding.optionsJSON,
+            sourceToken: binding.sourceToken
         )
     }
 
@@ -819,7 +832,8 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             pluginID: b.pluginId,
             mountPath: b.mountPath,
             pattern: b.pattern,
-            optionsJSON: b.optionsJson
+            optionsJSON: b.optionsJson,
+            sourceToken: b.sourceToken
         )
     }
 

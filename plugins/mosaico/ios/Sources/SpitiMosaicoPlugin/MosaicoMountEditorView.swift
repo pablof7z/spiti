@@ -8,6 +8,7 @@ public struct MosaicoMountEditorView: View {
     public let onSave: @MainActor (PluginMountBinding) throws -> Void
     public let onCancel: @MainActor () -> Void
     public let onRemove: (@MainActor () throws -> Void)?
+    private let editingGroupID: String?
 
     @State private var mountPath: String
     @State private var viewMode: MosaicoViewMode
@@ -17,7 +18,7 @@ public struct MosaicoMountEditorView: View {
     @State private var catalog: MosaicoCatalog = MosaicoCatalog()
     @State private var isLoadingCatalog = false
     @State private var isLoadingFilters = false
-    @State private var initialFilters: [String: [String]]?
+    @State private var saving = false
     @State private var filters: MosaicoMountFilterState?
     @State private var filterError: String?
     @State private var catalogError: String?
@@ -35,6 +36,7 @@ public struct MosaicoMountEditorView: View {
         self.onSave = onSave
         self.onCancel = onCancel
         self.onRemove = onRemove
+        self.editingGroupID = context.activeGroupID
 
         let initialPath = binding?.mountPath ?? binding?.pattern ?? suggestedMountPath ?? "/mosaico"
         let opts = MosaicoMountOptions.decode(fromJSON: binding?.optionsJSON ?? "{}")
@@ -185,16 +187,20 @@ public struct MosaicoMountEditorView: View {
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button(isCreating ? "Mount" : "Save") {
-                    save()
+                    saving = true
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(SpitiPluginTheme.primaryActionTint)
-                .disabled(initialFilters == nil || isLoadingFilters)
+                .disabled(filters == nil || isLoadingFilters || saving)
             }
         }
         .task {
             await loadFilters()
             await loadCatalog()
+        }
+        .task(id: saving) {
+            guard saving else { return }
+            await save()
         }
     }
 
@@ -217,9 +223,6 @@ public struct MosaicoMountEditorView: View {
                 catalog: catalog,
                 edit: filter.map { MosaicoMountFilterEdit(filter: $0, value: value) }
             )
-            if initialFilters == nil {
-                initialFilters = filters?.selections
-            }
             filterError = nil
         } catch {
             filterError = error.localizedDescription
@@ -254,49 +257,31 @@ public struct MosaicoMountEditorView: View {
         }
     }
 
-    private func save() {
+    @MainActor
+    private func save() async {
+        defer { saving = false }
         let normalizedPath = Self.normalizeLogicalPath(mountPath)
-        guard !normalizedPath.isEmpty, normalizedPath != "/" else {
+        if isCreating && (normalizedPath.isEmpty || normalizedPath == "/") {
             errorMessage = "Enter a valid path such as /projects/spiti/mosaico."
             return
         }
-        if isCreating && context.pathExists(normalizedPath) {
-            errorMessage = "\(normalizedPath) already exists. Choose a new path."
-            return
-        }
-
-        guard let initialFilters, let filters else { return }
+        guard let filters else { return }
         do {
-            var options = originalOptions
-            let initial = MosaicoMountOptions.decode(fromJSON: existingBinding?.optionsJSON ?? "{}")
-            if viewMode != initial.view {
-                options["view"] = viewMode.rawValue
-            }
-            if includeStoppedSessions != initial.includeStoppedSessions {
-                options["include_stopped_sessions"] = includeStoppedSessions
-            }
-            for filter in MosaicoMountFilter.allCases {
-                let key = filter.rawValue
-                let values = filters.selections[key] ?? []
-                if values != (initialFilters[key] ?? []) {
-                    options[key] = values.isEmpty ? nil : values
-                    if filter == .includeWorkspaces {
-                        options.removeValue(forKey: "workspace")
-                    }
-                }
-            }
-
-            let id = existingBinding?.id ?? Self.deriveMountID(for: normalizedPath)
-            let isPattern = existingBinding?.pattern != nil
-            let binding = PluginMountBinding(
-                id: id,
-                pluginID: "mosaico",
-                mountPath: isPattern ? nil : normalizedPath,
-                pattern: existingBinding?.pattern,
-                optionsJSON: String(decoding: try JSONSerialization.data(withJSONObject: options), as: UTF8.self)
+            let saved = try await saveMosaicoMount(
+                context: context,
+                original: existingBinding,
+                newPath: normalizedPath,
+                draft: MosaicoMountDraft(
+                    view: viewMode,
+                    includeStoppedSessions: includeStoppedSessions,
+                    selections: filters.selections
+                ),
+                expectedGroupID: editingGroupID
             )
-            try onSave(binding)
+            try onSave(saved)
             errorMessage = nil
+        } catch is CancellationError {
+            return
         } catch {
             errorMessage = error.localizedDescription
         }

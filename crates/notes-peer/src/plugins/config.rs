@@ -70,7 +70,7 @@ pub fn parse_group_config(settings_by_scope: &BTreeMap<String, String>) -> Plugi
     }
 }
 
-fn parse_group_mounts(
+pub(crate) fn parse_group_mounts(
     settings_by_scope: &BTreeMap<String, String>,
 ) -> (Vec<String>, BTreeMap<String, (&str, MountBinding)>) {
     let mut enabled_set = BTreeSet::new();

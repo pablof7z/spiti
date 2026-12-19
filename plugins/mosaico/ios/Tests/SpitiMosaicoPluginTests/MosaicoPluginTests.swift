@@ -22,6 +22,9 @@ private final class MockMosaicoHostContext: PluginHostContext {
     var openedPaths: [String] = []
     var invokedActions: [(String, String, String)] = []
     var upsertedMounts: [PluginMountBinding] = []
+    var checkedMountEdits: [(PluginMountBinding, String)] = []
+    var bindings: [PluginMountBinding] = []
+    var activeGroupID: String? = "synthetic-group-a"
     var groupMembers: [PluginGroupMember] = []
     var upsertedMembers: [(String, String, String?)] = []
     var removedMemberIDs: [String] = []
@@ -84,6 +87,14 @@ private final class MockMosaicoHostContext: PluginHostContext {
 
     func pathExists(_ logicalPath: String) -> Bool {
         existingPaths.contains(logicalPath)
+    }
+
+    func mountBindings(for pluginID: String) -> [PluginMountBinding] {
+        bindings.filter { $0.pluginID == pluginID }
+    }
+
+    func updateMountOptions(_ expected: PluginMountBinding, optionsJSON: String) throws {
+        checkedMountEdits.append((expected, optionsJSON))
     }
 
     func upsertMount(_ binding: PluginMountBinding) throws {
@@ -463,6 +474,70 @@ final class MosaicoPluginTests: XCTestCase {
         XCTAssertTrue(row.selected)
         XCTAssertFalse(row.available)
         XCTAssertEqual(response.selections["exclude_channels"], [])
+    }
+
+    func testExistingMountSavesProviderPatchAgainstTheCurrentBinding() async throws {
+        let context = MockMosaicoHostContext()
+        let original = PluginMountBinding(
+            id: "agent-list", pluginID: "mosaico", mountPath: nil, pattern: "/projects/*/agents",
+            optionsJSON: #"{"future":1}"#, sourceToken: "source-a"
+        )
+        let current = PluginMountBinding(
+            id: original.id, pluginID: original.pluginID, mountPath: nil, pattern: original.pattern,
+            optionsJSON: #"{"future":2}"#, sourceToken: original.sourceToken
+        )
+        context.bindings = [current]
+        let payload = ##"{"future":2,"exclude_channels":["#home/private"]}"##
+        context.queryHandler = { pluginID, queryID, params in
+            XCTAssertEqual(pluginID, "mosaico")
+            XCTAssertEqual(queryID, "patch_mount_options")
+            let request = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(params.utf8)) as? [String: Any]
+            )
+            XCTAssertEqual((request["original"] as? [String: Int])?["future"], 1)
+            XCTAssertEqual((request["current"] as? [String: Int])?["future"], 2)
+            return Data(payload.utf8)
+        }
+
+        let saved = try await saveMosaicoMount(
+            context: context,
+            original: original,
+            newPath: "/ignored",
+            draft: MosaicoMountDraft(
+                view: .all, includeStoppedSessions: false, selections: ["exclude_channels": ["#home/private"]]
+            ),
+            expectedGroupID: context.activeGroupID
+        )
+
+        XCTAssertTrue(context.upsertedMounts.isEmpty)
+        XCTAssertEqual(context.checkedMountEdits.first?.0, current)
+        XCTAssertEqual(context.checkedMountEdits.first?.1, payload)
+        XCTAssertEqual(saved.pattern, original.pattern)
+        XCTAssertEqual(saved.sourceToken, original.sourceToken)
+    }
+
+    func testGroupSwitchDuringMountPatchPreventsEveryWrite() async throws {
+        let context = MockMosaicoHostContext()
+        let original = PluginMountBinding(id: "mosaico", pluginID: "mosaico", mountPath: "/mosaico")
+        context.bindings = [original]
+        context.queryHandler = { _, _, _ in
+            context.activeGroupID = "synthetic-group-b"
+            return Data("{}".utf8)
+        }
+        do {
+            _ = try await saveMosaicoMount(
+                context: context,
+                original: original,
+                newPath: "",
+                draft: MosaicoMountDraft(view: .all, includeStoppedSessions: false, selections: [:]),
+                expectedGroupID: "synthetic-group-a"
+            )
+            XCTFail("Expected the group switch to prevent saving")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("active group changed"))
+        }
+        XCTAssertTrue(context.checkedMountEdits.isEmpty)
+        XCTAssertTrue(context.upsertedMounts.isEmpty)
     }
 
     func testMosaicoQuestionModelsDecodeWithAndWithoutQuestions() throws {

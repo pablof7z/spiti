@@ -5,9 +5,10 @@ import io.f7z.spiti.domain.markdown.PropertyRegistry
 import io.f7z.spiti.domain.markdown.PropertySchema
 import io.f7z.spiti.domain.workspace.DomainCollator
 import io.f7z.spiti.domain.workspace.HouseholdRoster
+import io.f7z.spiti.domain.workspace.NotePresenceSummary
 import io.f7z.spiti.domain.workspace.PathMetadataStore
 import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
-import io.f7z.spiti.domain.workspace.WorkspacePath
+import io.f7z.spiti.domain.workspace.WorkspaceItemMetadata
 import java.time.Instant
 import java.time.ZoneId
 
@@ -26,18 +27,18 @@ data class SortableItem(
 )
 
 class ItemSortContext(
-    presenceByPath: Map<String, NotePresenceSummary> = emptyMap(),
-    private val metadata: PathMetadataStore = PathMetadataStore(),
+    private val metadata: WorkspaceItemMetadata,
     val zone: ZoneId = ZoneId.systemDefault(),
     private val propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
     private val roster: HouseholdRoster? = null,
 ) {
-    private val presenceByPath = presenceByPath.mapKeys { (path, _) -> WorkspacePath.presenceKey(path) }
-
-    fun presenceFor(path: String): NotePresenceSummary? = presenceByPath[WorkspacePath.presenceKey(path)]
-
-    fun propertyValue(path: String, key: String, frontmatter: Map<String, String>): String? =
-        WorkspaceSearchIndex.propertyValue(key, frontmatter) { metadata.pluginProperties(path) }
+    constructor(
+        presenceByPath: Map<String, NotePresenceSummary> = emptyMap(),
+        metadata: PathMetadataStore = PathMetadataStore(),
+        zone: ZoneId = ZoneId.systemDefault(),
+        propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
+        roster: HouseholdRoster? = null,
+    ) : this(WorkspaceItemMetadata(presenceByPath, metadata), zone, propertyRegistry, roster)
 
     fun forEntry(entry: WorkspaceEntrySummary): SortableItem = forPath(
         title = entry.title,
@@ -60,10 +61,10 @@ class ItemSortContext(
             path = path,
             createdAt = createdAt,
             updatedAt = updatedAtMs.takeIf { it > 0L }?.let(Instant::ofEpochMilli),
-            lastPresence = presenceFor(path)?.lastSeenMs?.takeIf { it > 0L }?.let(Instant::ofEpochMilli),
+            lastPresence = metadata.presenceFor(path)?.lastSeenMs?.takeIf { it > 0L }?.let(Instant::ofEpochMilli),
             matchingCount = matchingCount,
             properties = properties,
-            pluginProperties = metadata.pluginProperties(path),
+            pluginProperties = metadata.computedProperties(path),
             propertyRegistry = propertyRegistry,
             roster = roster,
         )
@@ -116,7 +117,7 @@ object ItemSorter {
         SortKey.LastPresence -> item.lastPresence?.let { Value.Date(it) }
         SortKey.MatchingCount -> item.matchingCount?.toDouble()?.let { Value.Number(it) }
         is SortKey.Property -> {
-            val raw = WorkspaceSearchIndex.propertyValue(key.key, item.properties) { item.pluginProperties }
+            val raw = PropertySchema.valueFromFields(key.key, item.properties) { item.pluginProperties }
             raw?.trim()?.takeIf { it.isNotEmpty() }?.let { parse(it, key.key, item, zone) }
         }
     }

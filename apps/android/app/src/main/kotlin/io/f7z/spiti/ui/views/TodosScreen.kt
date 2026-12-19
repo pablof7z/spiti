@@ -141,7 +141,8 @@ fun TodosScreen(
     var filterState by remember(scope.rootPath) { mutableStateOf(WorkspaceFilterState()) }
     var sortOption by remember { mutableStateOf(SortSpec.DEFAULT_RECENT) }
     val effectiveSort = sortOverride ?: sortOption
-    var sessionCompletedIds by remember(scope.rootPath) { mutableStateOf(emptySet<String>()) }
+    val todoSession = rememberTodoSession(scope.rootPath)
+    val sessionCompletedIds = todoSession.completedIds
     var showingHiddenCompleted by remember(scope.rootPath) { mutableStateOf(false) }
     var showFilterSheet by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
@@ -185,7 +186,7 @@ fun TodosScreen(
             scope = scope,
             sessionCompletedIds = sessionCompletedIds,
             includeHiddenCompleted = showingHiddenCompleted,
-            allowedItemIds = allowedItemIds,
+            allowedItemIds = todoSession.allowedItems(allowedItemIds),
             nonMatchingItemIds = nonMatchingItemIds,
             includeMatchedCompletedInSections = includeMatchedCompletedInSections,
         )
@@ -203,15 +204,7 @@ fun TodosScreen(
             showMessage("Workspace is read-only right now.")
             return@toggle
         }
-        val source = notesMap[item.pagePath] ?: return@toggle
-        coroutineScope.launch {
-            val movedTo = onToggleChecklist(item.pagePath, source, item.lineLocation)
-            if (movedTo == null) {
-                showMessage("The todo changed. Review the note and try again.")
-                return@launch
-            }
-            sessionCompletedIds = item.retainCompletion(sessionCompletedIds, movedTo)
-        }
+        todoSession.toggle(item, notesMap[item.pagePath], onToggleChecklist, showMessage)
     }
 
     val deleteBranch: (WorkspaceTodoItem) -> Unit = delete@{ item ->
@@ -719,6 +712,7 @@ fun TodosScreen(
                                             indentDepth = indent,
                                             isNonMatching = row.id in nonMatchingItemIds,
                                             canEdit = isRowEditable,
+                                            canToggle = isRowEditable && todoSession.canToggle(row.item),
                                             showReorderControls = reorderMode,
                                             canMoveUp = canMoveUp,
                                             canMoveDown = canMoveDown,
@@ -824,6 +818,7 @@ fun TodosScreen(
                                     indentDepth = 0,
                                     isNonMatching = false,
                                     canEdit = rowEditable,
+                                    canToggle = rowEditable && todoSession.canToggle(row.item),
                                     showReorderControls = false,
                                     canMoveUp = false,
                                     canMoveDown = false,
@@ -916,6 +911,7 @@ internal fun TodoItemSwipeRow(
     onMoveDown: () -> Unit,
     onDelete: () -> Unit,
     showManagement: Boolean = true,
+    canToggle: Boolean = canEdit,
 ) {
     val content: @Composable () -> Unit = {
         val item = row.item
@@ -940,8 +936,8 @@ internal fun TodoItemSwipeRow(
         ) {
             Checkbox(
                 checked = item.isChecked,
-                onCheckedChange = { if (canEdit) onToggle() },
-                enabled = canEdit,
+                onCheckedChange = { if (canToggle) onToggle() },
+                enabled = canToggle,
                 modifier = Modifier.testTag("todos-checkbox-${item.id}"),
             )
 

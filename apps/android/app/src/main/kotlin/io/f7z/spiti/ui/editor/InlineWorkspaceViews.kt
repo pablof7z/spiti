@@ -48,6 +48,7 @@ import io.f7z.spiti.ui.views.InlineKanbanCards
 import io.f7z.spiti.ui.views.TodoItemSwipeRow
 import io.f7z.spiti.ui.views.ViewScreen
 import io.f7z.spiti.ui.views.applyKanbanCardMove
+import io.f7z.spiti.ui.views.rememberTodoSession
 import kotlinx.coroutines.launch
 
 data class InlineNoteActions(
@@ -206,14 +207,13 @@ private fun EmbeddedTodos(
     onActionError: (String) -> Unit,
     onShowMore: () -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
-    var recentlyCompleted by remember(view.filter, view.todoLayout) { mutableStateOf(emptySet<String>()) }
-    var pending by remember { mutableStateOf(emptySet<String>()) }
+    val todoSession = rememberTodoSession(view.id, view.filter, view.todoLayout)
+    val recentlyCompleted = todoSession.completedIds
     val outline = remember(context, view.sort, matchingItemIds, showMatchedCompleted, recentlyCompleted) {
         context.index.todoOutline(
             filter = WorkspaceFilterState(),
             sort = view.sort,
-            allowedItemIds = matchingItemIds + recentlyCompleted,
+            allowedItemIds = todoSession.allowedItems(matchingItemIds),
             sessionCompletedIds = recentlyCompleted,
             includeMatchedCompletedInSections = showMatchedCompleted,
             sortContext = context.itemSortContext,
@@ -246,25 +246,13 @@ private fun EmbeddedTodos(
                                 row = row,
                                 indentDepth = if (view.todoLayout == TodoViewLayout.NESTED) row.depth else 0,
                                 isNonMatching = false,
-                                canEdit = !readOnly && item.id !in pending,
+                                canEdit = !readOnly,
+                                canToggle = !readOnly && todoSession.canToggle(item),
                                 showReorderControls = false,
                                 canMoveUp = false,
                                 canMoveDown = false,
                                 onToggle = {
-                                    val source = context.textForPath(item.pagePath)
-                                    pending = pending + item.id
-                                    scope.launch {
-                                        try {
-                                            val line = toggle(item.pagePath, source, item.lineLocation)
-                                            if (line == null) {
-                                                onActionError("The todo changed. Review the note and try again.")
-                                            } else {
-                                                recentlyCompleted = item.retainCompletion(recentlyCompleted, line)
-                                            }
-                                        } finally {
-                                            pending = pending - item.id
-                                        }
-                                    }
+                                    todoSession.toggle(item, context.textForPath(item.pagePath), toggle, onActionError)
                                 },
                                 onOpenLinkedOrPromote = { onOpenNote(row.linkedNote?.path ?: item.pagePath) },
                                 onStartEdit = { onOpenNote(item.pagePath) },

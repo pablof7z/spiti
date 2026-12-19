@@ -7,6 +7,7 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.Transient
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
@@ -482,7 +483,9 @@ data class WorkspaceView(
     val order: Int = 0,
     val extendsPath: String? = null,
     val archived: ArchiveFilterMode = ArchiveFilterMode.EXCLUDE,
-    val kanbanConfig: KanbanBoardConfig? = null
+    val kanbanConfig: KanbanBoardConfig? = null,
+    // Null represents a programmatically constructed, fully authored View.
+    @Transient val authoredOptions: Set<ViewDocument.Option>? = null,
 ) {
     val effectiveKanbanConfig: KanbanBoardConfig get() = kanbanConfig ?: KanbanBoardConfig.defaults
 

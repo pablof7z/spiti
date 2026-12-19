@@ -74,7 +74,7 @@ import io.f7z.spiti.domain.views.FilterNode
 import io.f7z.spiti.domain.views.FilterOperator
 import io.f7z.spiti.domain.views.FilterRule
 import io.f7z.spiti.domain.views.FilterValue
-import io.f7z.spiti.domain.views.NotePresenceSummary
+import io.f7z.spiti.domain.workspace.NotePresenceSummary
 import io.f7z.spiti.domain.views.NotesViewLayout
 import io.f7z.spiti.domain.views.QuickOpenHistoryEntry
 import io.f7z.spiti.domain.views.QuickOpenIcon
@@ -225,6 +225,7 @@ fun SearchAndQuickOpenScreen(
             index = index,
             textForPath = { notesMap[it].orEmpty() },
             currentMemberId = roster?.currentMemberId,
+            roster = roster,
             unseenPaths = unseenPaths,
             groupPresenceByPath = groupPresenceByPath,
             pathMetadata = pathMetadata,

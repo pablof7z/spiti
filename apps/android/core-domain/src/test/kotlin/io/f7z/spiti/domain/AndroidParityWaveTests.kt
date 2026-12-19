@@ -12,7 +12,7 @@ import io.f7z.spiti.domain.views.FilterRule
 import io.f7z.spiti.domain.views.FilterValue
 import io.f7z.spiti.domain.views.FolderCollapseWindow
 import io.f7z.spiti.domain.views.LayeredSettingsResolver
-import io.f7z.spiti.domain.views.NotePresenceSummary
+import io.f7z.spiti.domain.workspace.NotePresenceSummary
 import io.f7z.spiti.domain.views.SettingsNode
 import io.f7z.spiti.domain.views.ViewEvaluator
 import io.f7z.spiti.domain.views.ViewPresentation

@@ -61,7 +61,8 @@ internal fun MosaicoMountEditorView(
         mutableStateOf(binding?.mountPath ?: binding?.pattern ?: suggestedMountPath ?: "/mosaico")
     }
     var catalog by remember(binding) { mutableStateOf(MosaicoCatalog()) }
-    var initial by remember(binding) { mutableStateOf<MosaicoMountDraft?>(null) }
+    val editingGroupId = remember(context, binding) { context.activeGroupId }
+    var saving by remember(binding) { mutableStateOf(false) }
     var filters by remember(binding) { mutableStateOf<MosaicoMountFilterState?>(null) }
     var filtering by remember(binding) { mutableStateOf(false) }
     var filterError by remember(binding) { mutableStateOf<String?>(null) }
@@ -82,7 +83,6 @@ internal fun MosaicoMountEditorView(
             try {
                 val input = filters?.filterInput() ?: saved.filterInput
                 val next = loadMosaicoMountFilters(context, input, catalog, edit)
-                if (initial == null) initial = saved.draft(next.selections)
                 draft = draft.copy(selections = next.selections)
                 filters = next
             } catch (cancelled: CancellationException) {
@@ -195,16 +195,22 @@ internal fun MosaicoMountEditorView(
             TextButton(onClick = onCancel) { Text("Cancel") }
             Button(
                 colors = ButtonDefaults.buttonColors(containerColor = SpitiPluginTheme.PrimaryActionLight),
-                enabled = options != null && initial != null && !filtering,
+                enabled = options != null && filters != null && !filtering && !saving,
                 modifier = Modifier.testTag("mosaico-mount-save"),
                 onClick = {
-                    val startingDraft = initial ?: return@Button
-                    try {
-                        val saved = saveMosaicoMount(context, binding, mountPath, startingDraft, draft)
-                        onSaved(saved)
-                        error = null
-                    } catch (failure: Exception) {
-                        error = failure.message ?: "Couldn't save the mount."
+                    saving = true
+                    scope.launch {
+                        try {
+                            val saved = saveMosaicoMount(context, binding, mountPath, draft, editingGroupId)
+                            onSaved(saved)
+                            error = null
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            error = failure.message ?: "Couldn't save the mount."
+                        } finally {
+                            saving = false
+                        }
                     }
                 },
             ) {

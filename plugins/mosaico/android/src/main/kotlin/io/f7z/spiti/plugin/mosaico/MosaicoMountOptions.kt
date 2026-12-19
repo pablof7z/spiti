@@ -2,6 +2,9 @@ package io.f7z.spiti.plugin.mosaico
 
 import io.f7z.spiti.pluginkit.PluginHostContext
 import io.f7z.spiti.pluginkit.PluginMountBinding
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
@@ -77,13 +80,7 @@ internal enum class MosaicoMountFilter(val key: String, val title: String, val e
     INCLUDE_CHANNELS("include_channels", "Include channels", "All"),
     EXCLUDE_CHANNELS("exclude_channels", "Exclude channels", "None");
 
-    val opposite: MosaicoMountFilter
-        get() = when (this) {
-            INCLUDE_WORKSPACES -> EXCLUDE_WORKSPACES
-            EXCLUDE_WORKSPACES -> INCLUDE_WORKSPACES
-            INCLUDE_CHANNELS -> EXCLUDE_CHANNELS
-            EXCLUDE_CHANNELS -> INCLUDE_CHANNELS
-        }
+
 }
 
 internal data class MosaicoMountDraft(
@@ -95,7 +92,7 @@ internal data class MosaicoMountDraft(
 }
 
 /** Preserves the provider's JSON and patches only fields that the draft changed. */
-internal class MosaicoMountOptions private constructor(private val raw: JsonObject) {
+internal class MosaicoMountOptions private constructor(val raw: JsonObject) {
     val relay: String? get() = raw.text("relay")?.trim()?.takeIf(String::isNotEmpty)
 
     val filterInput: JsonObject
@@ -106,31 +103,6 @@ internal class MosaicoMountOptions private constructor(private val raw: JsonObje
         includeStopped = (raw["include_stopped_sessions"] as? JsonPrimitive)?.booleanOrNull == true,
         selections = selections,
     )
-
-    fun applying(initial: MosaicoMountDraft, next: MosaicoMountDraft, to: MosaicoMountOptions): String {
-        val patched = to.raw.toMutableMap()
-
-        fun <T> patch(key: String, baseValue: T, nextValue: T, value: JsonPrimitive) {
-            if (nextValue == baseValue) return
-            check(raw[key] == to.raw[key]) { "This mount changed. Reopen it before saving." }
-            patched[key] = value
-        }
-
-        patch("view", initial.view, next.view, JsonPrimitive(next.view.wireName))
-        patch("include_stopped_sessions", initial.includeStopped, next.includeStopped, JsonPrimitive(next.includeStopped))
-        for (filter in MosaicoMountFilter.entries) {
-            val selected = next[filter]
-            if (selected == initial[filter]) continue
-            val pair = listOf(filter, filter.opposite)
-            val unchanged = pair.all { raw[it.key] == to.raw[it.key] } &&
-                (MosaicoMountFilter.INCLUDE_WORKSPACES !in pair || raw["workspace"] == to.raw["workspace"])
-            check(unchanged) { "${filter.title} changed. Reopen the mount before saving." }
-            if (selected.isEmpty()) patched.remove(filter.key)
-            else patched[filter.key] = JsonArray(selected.map(::JsonPrimitive))
-            if (filter == MosaicoMountFilter.INCLUDE_WORKSPACES) patched.remove("workspace")
-        }
-        return JsonObject(patched).toString()
-    }
 
     companion object {
         fun decode(json: String): MosaicoMountOptions {
@@ -150,32 +122,62 @@ internal suspend fun loadMosaicoCatalog(context: PluginHostContext, relay: Strin
     return MosaicoWireJson.codec.decodeFromString<MosaicoCatalog>(payload.toString(Charsets.UTF_8))
 }
 
-/** Rebase unchanged fields onto the latest snapshot and submit a checked edit. */
-internal fun saveMosaicoMount(
+@Serializable
+private data class MosaicoMountOptionPatch(
+    val original: JsonObject,
+    val current: JsonObject,
+    val draft: MosaicoMountOptionDraft,
+)
+
+@Serializable
+private data class MosaicoMountOptionDraft(
+    val view: String,
+    @SerialName("include_stopped_sessions") val includeStopped: Boolean,
+    val selections: Map<String, List<String>>,
+)
+
+/** Use the provider's raw option patch, then submit it with the same checked binding. */
+internal suspend fun saveMosaicoMount(
     context: PluginHostContext,
     original: PluginMountBinding?,
     enteredPath: String,
-    initial: MosaicoMountDraft,
     next: MosaicoMountDraft,
+    expectedGroupId: String? = context.activeGroupId,
 ): PluginMountBinding {
-    val initialOptions = MosaicoMountOptions.decode(original?.optionsJson ?: "{}")
-    if (original == null) {
-        val path = context.canonicalMountPath(enteredPath)
-        check(!context.pathExists(path)) { "That path already exists. Choose a new path." }
-        val created = PluginMountBinding(
-            id = "mosaico-${UUID.randomUUID()}",
-            pluginId = MOSAICO_PLUGIN_ID,
-            mountPath = path,
-            optionsJson = initialOptions.applying(initial, next, initialOptions),
-        )
-        context.upsertMount(created)
-        return created
+    val groupChanged = "The active group changed. Reopen the mount before saving."
+    check(context.activeGroupId == expectedGroupId) { groupChanged }
+    val startingOptions = MosaicoMountOptions.decode(original?.optionsJson ?: "{}")
+    val current = original?.let {
+        val found = context.mountBindings(MOSAICO_PLUGIN_ID).firstOrNull { binding -> binding.id == it.id }
+            ?: error("This mount is no longer available.")
+        check(found.sourceToken == it.sourceToken) { "This mount moved or was replaced. Reopen it before saving." }
+        found
+    }
+    val currentOptions = current?.let { MosaicoMountOptions.decode(it.optionsJson) } ?: startingOptions
+    val request = MosaicoMountOptionPatch(
+        original = startingOptions.raw,
+        current = currentOptions.raw,
+        draft = MosaicoMountOptionDraft(next.view.wireName, next.includeStopped, next.selections),
+    )
+    val payload = context.queryPlugin(
+        MOSAICO_PLUGIN_ID, "patch_mount_options", MosaicoWireJson.codec.encodeToString(request),
+    )
+    currentCoroutineContext().ensureActive()
+    check(context.activeGroupId == expectedGroupId) { groupChanged }
+    val updated = MosaicoMountOptions.decode(payload.toString(Charsets.UTF_8)).raw.toString()
+    if (current != null) {
+        context.updateMountOptions(current, updated)
+        return current.copy(optionsJson = updated)
     }
 
-    val current = context.mountBindings(MOSAICO_PLUGIN_ID).firstOrNull { it.id == original.id }
-        ?: error("This mount is no longer available.")
-    val currentOptions = MosaicoMountOptions.decode(current.optionsJson)
-    val updated = initialOptions.applying(initial, next, currentOptions)
-    context.updateMountOptions(current, updated)
-    return current.copy(optionsJson = updated)
+    val path = context.canonicalMountPath(enteredPath)
+    check(!context.pathExists(path)) { "That path already exists. Choose a new path." }
+    val created = PluginMountBinding(
+        id = "mosaico-${UUID.randomUUID()}",
+        pluginId = MOSAICO_PLUGIN_ID,
+        mountPath = path,
+        optionsJson = updated,
+    )
+    context.upsertMount(created)
+    return created
 }

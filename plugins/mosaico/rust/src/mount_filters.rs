@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use spiti_plugin_api::PluginError;
 
 use crate::client::strip_hash_prefix;
-use crate::provider::MosaicoCatalogDto;
+use crate::provider::{MosaicoCatalogDto, MosaicoViewMode};
 
 /// Filter state shared by provider matching and both mount editors.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +137,15 @@ impl Filter {
         Self::IncludeChannels,
         Self::ExcludeChannels,
     ];
+
+    fn option_key(self) -> &'static str {
+        match self {
+            Self::IncludeWorkspaces => "include_workspaces",
+            Self::ExcludeWorkspaces => "exclude_workspaces",
+            Self::IncludeChannels => "include_channels",
+            Self::ExcludeChannels => "exclude_channels",
+        }
+    }
 
     fn opposite(self) -> Self {
         match self {
@@ -338,6 +348,101 @@ pub(crate) fn edit_mount_filters(params_json: &str) -> Result<Vec<u8>, PluginErr
     serde_json::to_vec(&response).map_err(|error| PluginError::ProviderFailure(error.to_string()))
 }
 
+#[derive(Deserialize)]
+struct MountOptionDraft {
+    view: MosaicoViewMode,
+    include_stopped_sessions: bool,
+    selections: BTreeMap<Filter, Vec<String>>,
+}
+
+#[derive(Deserialize)]
+struct MountOptionPatch {
+    original: Map<String, Value>,
+    current: Map<String, Value>,
+    draft: MountOptionDraft,
+}
+
+impl MountOptionPatch {
+    fn apply(self) -> Result<Map<String, Value>, PluginError> {
+        let MountOptionPatch {
+            original,
+            current,
+            draft,
+        } = self;
+        let mut patched = current.clone();
+        let base_view = original
+            .get("view")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default();
+        let base_include_stopped = original
+            .get("include_stopped_sessions")
+            .and_then(Value::as_bool)
+            .unwrap_or_default();
+        let original_filters: MosaicoMountFilters =
+            serde_json::from_value(Value::Object(original.clone())).map_err(|error| {
+                PluginError::InvalidConfig(format!("invalid original mount filters: {error}"))
+            })?;
+        let ensure_unchanged = |key| {
+            if current.get(key) == original.get(key) {
+                Ok(())
+            } else {
+                Err(PluginError::InvalidAction(
+                    "This mount changed. Reopen it before saving.".into(),
+                ))
+            }
+        };
+
+        if draft.view != base_view {
+            ensure_unchanged("view")?;
+            patched.insert(
+                "view".into(),
+                serde_json::to_value(draft.view)
+                    .map_err(|error| PluginError::ProviderFailure(error.to_string()))?,
+            );
+        }
+        if draft.include_stopped_sessions != base_include_stopped {
+            let key = "include_stopped_sessions";
+            ensure_unchanged(key)?;
+            patched.insert(key.into(), Value::Bool(draft.include_stopped_sessions));
+        }
+        for (filter, choices) in draft.selections {
+            if original_filters.selections(filter) == choices {
+                continue;
+            }
+
+            // The picker can move a selection across the pair. A subsequent change on either
+            // side may alter that conflict decision, so re-open the editor if that pair changed.
+            let key = filter.option_key();
+            ensure_unchanged(key)?;
+            ensure_unchanged(filter.opposite().option_key())?;
+            if filter.is_workspace() {
+                ensure_unchanged("workspace")?;
+            }
+            if choices.is_empty() {
+                patched.remove(key);
+            } else {
+                patched.insert(
+                    key.into(),
+                    Value::Array(choices.into_iter().map(Value::String).collect()),
+                );
+            }
+            if filter == Filter::IncludeWorkspaces {
+                patched.remove("workspace");
+            }
+        }
+        Ok(patched)
+    }
+}
+
+/// Applies only editor-owned changes to the latest raw options, preserving the provider payload.
+pub(crate) fn patch_mount_options(params_json: &str) -> Result<Vec<u8>, PluginError> {
+    let patch: MountOptionPatch = serde_json::from_str(params_json).map_err(|error| {
+        PluginError::InvalidAction(format!("invalid mount options patch: {error}"))
+    })?;
+    let patched = patch.apply()?;
+    serde_json::to_vec(&patched).map_err(|error| PluginError::ProviderFailure(error.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -345,6 +450,66 @@ mod tests {
 
     use super::*;
     use crate::MosaicoPlugin;
+
+    #[test]
+    fn option_patch_preserves_unedited_current_fields_and_clears_the_single_workspace() {
+        let request = json!({
+            "original": {
+                "view": "channels",
+                "workspace": "Home",
+                "include_workspaces": ["work"],
+                "include_channels": ["#home/offline"],
+                "future": {"enabled": true},
+            },
+            "current": {
+                "view": "channels",
+                "workspace": "Home",
+                "include_workspaces": ["work"],
+                "include_channels": ["#home/offline", "#work/offline"],
+                "future": {"enabled": false},
+                "relay": "wss://new-relay.example",
+            },
+            "draft": {
+                "view": "channels",
+                "include_stopped_sessions": false,
+                "selections": {"include_workspaces": [], "include_channels": ["#home/offline"]}
+            }
+        });
+        let result = patch_mount_options(&request.to_string()).unwrap();
+        let options: Value = serde_json::from_slice(&result).unwrap();
+        assert_eq!(
+            options,
+            json!({
+                "view": "channels",
+                "include_channels": ["#home/offline", "#work/offline"],
+                "future": {"enabled": false},
+                "relay": "wss://new-relay.example",
+            })
+        );
+    }
+
+    #[test]
+    fn option_patch_rejects_changes_to_either_side_of_a_modified_filter_pair() {
+        let mut request = json!({
+            "original": {"include_channels": ["#home/news"]},
+            "current": {"include_channels": ["#home/releases"]},
+            "draft": {
+                "view": "all",
+                "include_stopped_sessions": false,
+                "selections": {"include_channels": ["#home/news", "#home/private"]}
+            }
+        });
+        for current in [
+            json!({"include_channels": ["#home/releases"]}),
+            json!({"include_channels": ["#home/news"], "exclude_channels": ["#HOME/private"]}),
+        ] {
+            request["current"] = current;
+            assert!(matches!(
+                patch_mount_options(&request.to_string()),
+                Err(PluginError::InvalidAction(detail)) if detail.contains("mount changed")
+            ));
+        }
+    }
 
     #[test]
     fn local_picker_uses_the_same_workspace_identity_and_scope_as_mount_matching() {

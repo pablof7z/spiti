@@ -1089,7 +1089,6 @@ private fun flattenSidebarTree(
                 path = node.notePath,
                 createdAt = entry?.createdAt ?: createdAtByPath[node.notePath]?.takeIf { it > 0L }?.let(Instant::ofEpochMilli),
                 updatedAtMs = entry?.updatedAtMs ?: updatedAtByPath[node.notePath] ?: 0L,
-                due = entry?.dueDate?.atStartOfDay(sortContext.zone)?.toInstant(),
                 properties = entry?.frontmatterProperties.orEmpty(),
             )
         }

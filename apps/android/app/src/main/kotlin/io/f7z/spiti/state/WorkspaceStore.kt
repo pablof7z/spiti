@@ -22,7 +22,7 @@ import io.f7z.spiti.domain.views.LocalSettingsStore
 import io.f7z.spiti.domain.views.QuickOpenHistoryEntry
 import io.f7z.spiti.domain.views.QuickOpenHistoryStore
 import io.f7z.spiti.domain.views.QuickOpenItem
-import io.f7z.spiti.domain.views.NotePresenceSummary
+import io.f7z.spiti.domain.workspace.NotePresenceSummary
 import io.f7z.spiti.domain.views.QuickOpenRanker
 import io.f7z.spiti.domain.views.RecentSearchEntry
 import io.f7z.spiti.domain.views.RecentSearchesStore
@@ -383,6 +383,7 @@ class WorkspaceStore(
         pluginHost.attach(
             object : PluginHostStoreAdapter {
                 override val activePeer: LocalNotes? get() = activeNotes
+                override val activeGroupId: String? get() = _uiState.value.activeGroupId
                 override val selectedLogicalPath: String?
                     get() = when (val d = _uiState.value.destination) {
                         is WorkspaceDestination.PluginPath -> d.logicalPath

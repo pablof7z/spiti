@@ -570,3 +570,105 @@ struct MosaicoMountFilterState: Decodable {
         return try JSONDecoder().decode(Self.self, from: data)
     }
 }
+
+
+struct MosaicoMountDraft: Encodable {
+    let view: MosaicoViewMode
+    let includeStoppedSessions: Bool
+    let selections: [String: [String]]
+
+    enum CodingKeys: String, CodingKey {
+        case view, selections
+        case includeStoppedSessions = "include_stopped_sessions"
+    }
+}
+
+private enum MosaicoMountSaveError: LocalizedError {
+    case groupChanged
+    case mountMissing
+    case mountReplaced
+    case invalidOptions
+    case pathTaken(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .groupChanged: "The active group changed. Reopen the mount before saving."
+        case .mountMissing: "This mount is no longer available."
+        case .mountReplaced: "This mount moved or was replaced. Reopen it before saving."
+        case .invalidOptions: "Couldn't read the mount options."
+        case .pathTaken(let path): "\(path) already exists. Choose a new path."
+        }
+    }
+}
+
+@MainActor
+func saveMosaicoMount(
+    context: any PluginHostContext,
+    original: PluginMountBinding?,
+    newPath: String,
+    draft: MosaicoMountDraft,
+    expectedGroupID: String?
+) async throws -> PluginMountBinding {
+    guard context.activeGroupID == expectedGroupID else {
+        throw MosaicoMountSaveError.groupChanged
+    }
+    let current: PluginMountBinding?
+    if let original {
+        guard let found = context.mountBindings(for: "mosaico").first(where: { $0.id == original.id }) else {
+            throw MosaicoMountSaveError.mountMissing
+        }
+        guard found.sourceToken == original.sourceToken else {
+            throw MosaicoMountSaveError.mountReplaced
+        }
+        current = found
+    } else {
+        current = nil
+    }
+
+    func optionObject(_ raw: String) throws -> [String: Any] {
+        let decoded = try JSONSerialization.jsonObject(with: Data(raw.utf8))
+        guard let options = decoded as? [String: Any] else {
+            throw MosaicoMountSaveError.invalidOptions
+        }
+        return options
+    }
+
+    let startingOptions = original?.optionsJSON ?? "{}"
+    let request = [
+        "original": try optionObject(startingOptions),
+        "current": try optionObject(current?.optionsJSON ?? startingOptions),
+        "draft": try JSONSerialization.jsonObject(with: JSONEncoder().encode(draft))
+    ] as [String: Any]
+    let params = String(decoding: try JSONSerialization.data(withJSONObject: request), as: UTF8.self)
+    let payload = try await context.queryPlugin(pluginID: "mosaico", queryID: "patch_mount_options", paramsJSON: params)
+    try Task.checkCancellation()
+    guard context.activeGroupID == expectedGroupID else {
+        throw MosaicoMountSaveError.groupChanged
+    }
+    let options = String(decoding: payload, as: UTF8.self)
+    _ = try optionObject(options)
+
+    if let current {
+        try context.updateMountOptions(current, optionsJSON: options)
+        return PluginMountBinding(
+            id: current.id,
+            pluginID: current.pluginID,
+            mountPath: current.mountPath,
+            pattern: current.pattern,
+            optionsJSON: options,
+            sourceToken: current.sourceToken
+        )
+    }
+
+    guard !context.pathExists(newPath) else {
+        throw MosaicoMountSaveError.pathTaken(newPath)
+    }
+    let created = PluginMountBinding(
+        id: MosaicoMountEditorView.deriveMountID(for: newPath),
+        pluginID: "mosaico",
+        mountPath: newPath,
+        optionsJSON: options
+    )
+    try context.upsertMount(created)
+    return created
+}

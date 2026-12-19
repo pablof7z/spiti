@@ -109,6 +109,7 @@ object PluginRegistrationAudit {
 
 interface PluginHostStoreAdapter {
     val activePeer: LocalNotes?
+    val activeGroupId: String?
     val selectedLogicalPath: String?
     val currentUserName: String
     val groupMembers: List<PluginGroupMember>
@@ -590,6 +591,7 @@ class SpitiPluginHost(
 
     // --- PluginHostContext Implementation ---
 
+    override val activeGroupId: String? get() = adapter?.activeGroupId
     override val selectedLogicalPath: String? get() = adapter?.selectedLogicalPath
     override val groupMembers: List<PluginGroupMember> get() = adapter?.groupMembers.orEmpty()
 
@@ -659,6 +661,7 @@ class SpitiPluginHost(
         pattern = pattern,
         pluginId = pluginId,
         optionsJson = optionsJson,
+        sourceToken = sourceToken,
     )
 
     override fun removeMount(id: String) {
@@ -779,6 +782,7 @@ class SpitiPluginHost(
             mountPath = b.mountPath,
             pattern = b.pattern,
             optionsJson = b.optionsJson,
+            sourceToken = b.sourceToken,
         )
 
         private fun mapNode(n: FfiVirtualNode): PluginVirtualNode = PluginVirtualNode(

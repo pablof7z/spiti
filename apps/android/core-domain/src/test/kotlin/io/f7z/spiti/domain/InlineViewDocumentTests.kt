@@ -13,7 +13,10 @@ import io.f7z.spiti.domain.views.TodoViewLayout
 import io.f7z.spiti.domain.views.ViewDocument
 import io.f7z.spiti.domain.views.ViewPresentation
 import io.f7z.spiti.domain.views.ViewResolution
+import io.f7z.spiti.domain.views.WorkspaceView
 import io.f7z.spiti.domain.workspace.WorkspacePath
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -135,6 +138,68 @@ class InlineViewDocumentTests {
             listOf("Real task"),
             MarkdownBlocks.parse(source).filter { it.isChecklist }.map { it.displayText },
         )
+    }
+
+    @Test
+    fun `file and inline views inherit omitted options without losing explicit defaults on save`() {
+        val basePath = "plans/shared.md"
+        val hostPath = "plans/detail.md"
+        fun note(title: String, payload: String) =
+            "---\ntype: view\n---\n# $title\n\n```spiti-view\n$payload\n```\n"
+
+        val base = checkNotNull(ViewDocument.parse(basePath, note("Shared", """
+            {
+              "viewAs":"todos",
+              "todoLayout":"grouped",
+              "sort":["-property:priority","title"],
+              "archived":"include",
+              "showMatchingCount":false,
+              "showUnreadIndicator":true,
+              "where":{"all":[["property:priority","=","high"]]}
+            }
+        """.trimIndent())))
+        val fields = """{"extends":"shared","where":["status","!=","done"],"future":{"value":true}}"""
+        val original = note("Detail", fields)
+        val fileView = checkNotNull(ViewDocument.parse(hostPath, original))
+        val catalog = WorkspacePath.Catalog(listOf(basePath, hostPath))
+        val lookup: (String) -> WorkspaceView? = { target ->
+            base.takeIf { it.id == target }
+        }
+        fun resolveFile(view: WorkspaceView) =
+            checkNotNull(ViewDocument.resolve(view) { ViewDocument.resolvePath(it, hostPath, catalog, lookup) }.resolvedView)
+
+        val inline = checkNotNull(ViewDocument.parseBlock(fields))
+        val resolvedInline = checkNotNull(ViewDocument.resolveInline(inline, hostPath, catalog, lookup).resolvedView)
+        val resolved = resolveFile(fileView)
+        assertEquals(resolvedInline.viewAs, resolved.viewAs)
+        assertEquals(resolvedInline.todoLayout, resolved.todoLayout)
+        assertEquals(resolvedInline.sort, resolved.sort)
+        assertEquals(resolvedInline.archived, resolved.archived)
+        assertEquals(resolvedInline.filter, resolved.filter)
+        assertTrue(!resolved.showMatchingCount)
+        assertTrue(resolved.showUnreadIndicator)
+
+        val renamed = ViewDocument.serialize(fileView.copy(title = "Renamed"), original)
+        val renamedWire = Json.parseToJsonElement(checkNotNull(ViewDocument.extractViewBlockJSON(renamed))).jsonObject
+        assertTrue("future" in renamedWire)
+        assertTrue("archived" !in renamedWire)
+        assertTrue("sort" !in renamedWire)
+        assertTrue("todoLayout" !in renamedWire)
+        assertEquals(resolved.sort, resolveFile(checkNotNull(ViewDocument.parse(hostPath, renamed))).sort)
+
+        val explicitSource = note("Explicit", """{"extends":"shared","archived":"exclude","viewAs":"notes","showMatchingCount":true}""")
+        val explicit = checkNotNull(ViewDocument.parse(hostPath, explicitSource))
+        val explicitRoundTrip = checkNotNull(ViewDocument.parse(hostPath, ViewDocument.serialize(explicit, explicitSource)))
+        assertEquals(explicit, explicitRoundTrip)
+        val overridden = resolveFile(explicitRoundTrip)
+        assertEquals(ArchiveFilterMode.EXCLUDE, overridden.archived)
+        assertEquals(ViewPresentation.NOTES, overridden.viewAs)
+        assertTrue(overridden.showMatchingCount)
+        assertEquals(resolved.sort, overridden.sort)
+
+        val authorDefault = fileView.copy(authoredOptions = fileView.authoredOptions.orEmpty() + ViewDocument.Option.ARCHIVED)
+        val editedBody = ViewDocument.serialize(authorDefault, original)
+        assertEquals(ArchiveFilterMode.EXCLUDE, resolveFile(checkNotNull(ViewDocument.parse(hostPath, editedBody))).archived)
     }
 
 }

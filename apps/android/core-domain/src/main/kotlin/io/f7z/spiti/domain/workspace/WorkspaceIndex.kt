@@ -225,7 +225,6 @@ class WorkspaceIndex(
     ): List<WorkspaceEntrySummary> {
         if (isContact(documentPath)) return emptyList()
         val dir = WorkspacePath.companionDirectory(documentPath)
-        val lowerPaths = entries.mapTo(mutableSetOf()) { it.path.lowercase(Locale.ROOT) }
         val linkedLowerPaths = if (excludingLinkedInBody != null) {
             MarkdownBlocks.extractLinkedWorkspacePaths(excludingLinkedInBody, documentPath)
                 .mapTo(mutableSetOf()) { it.lowercase(Locale.ROOT) }
@@ -238,13 +237,7 @@ class WorkspaceIndex(
             if (entry.path.lowercase(Locale.ROOT) in linkedLowerPaths) return@filter false
             val parent = WorkspacePath.parentDirectory(entry.path)
             if (parent.equals(dir, ignoreCase = true)) return@filter true
-            if (WorkspacePath.isReadme(entry.path)) {
-                val grandParent = WorkspacePath.parentDirectory(parent)
-                if (grandParent.equals(dir, ignoreCase = true)) {
-                    return@filter "${parent.lowercase(Locale.ROOT)}.md" !in lowerPaths
-                }
-            }
-            false
+            notePaths.isFolderReadme(entry.path) && WorkspacePath.parentDirectory(parent).equals(dir, ignoreCase = true)
         }
         return ItemSorter.sort(children, sort, sortContext.zone, sortContext::forEntry)
     }

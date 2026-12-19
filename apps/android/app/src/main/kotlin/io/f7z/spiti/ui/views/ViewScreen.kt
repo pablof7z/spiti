@@ -131,7 +131,7 @@ import io.f7z.spiti.domain.views.FilterNode
 import io.f7z.spiti.domain.views.FilterOperator
 import io.f7z.spiti.domain.views.FilterRule
 import io.f7z.spiti.domain.views.FilterValue
-import io.f7z.spiti.domain.views.NotePresenceSummary
+import io.f7z.spiti.domain.workspace.NotePresenceSummary
 import io.f7z.spiti.domain.views.NotesViewLayout
 import io.f7z.spiti.domain.views.WorkspaceView
 import io.f7z.spiti.domain.views.ViewAssigneeToken
@@ -400,6 +400,10 @@ internal fun ViewScreen(
     var renameInput by remember(groupId, view.id) { mutableStateOf(view.title) }
     var showFilterPills by remember(groupId, view.id) { mutableStateOf(false) }
 
+    var editedOptions by remember(groupId, view.id) { mutableStateOf(emptySet<ViewDocument.Option>()) }
+
+    fun authoredOptions(): Set<ViewDocument.Option>? = baseline.authoredOptions?.plus(editedOptions)
+
     val stickyRetention = remember(groupId, view.id) { ViewStickyRetention() }
 
     val liveDraftView = remember(
@@ -418,6 +422,7 @@ internal fun ViewScreen(
         draftCalendarLayout,
         draftShowCount,
         draftShowUnread,
+        editedOptions,
     ) {
         baseline.copy(
             title = draftTitle.trim().ifEmpty { baseline.title },
@@ -434,6 +439,7 @@ internal fun ViewScreen(
             calendarLayout = draftCalendarLayout,
             showMatchingCount = draftShowCount,
             showUnreadIndicator = draftShowUnread,
+            authoredOptions = authoredOptions(),
         )
     }
 
@@ -458,6 +464,7 @@ internal fun ViewScreen(
         draftShowUnread = view.showUnreadIndicator
         draftExtendsPath = view.extendsPath
         draftPinned = view.isPinned
+        editedOptions = emptySet()
         saveError = null
     }
 
@@ -513,8 +520,9 @@ internal fun ViewScreen(
     val updateBoardConfig: (KanbanBoardConfig) -> Unit = { config ->
         if (config != boardConfig) {
             draftKanbanConfig = config
-            if (!isDirty && baseline.viewAs == ViewPresentation.KANBAN) {
-                persist(liveDraftView.copy(kanbanConfig = config))
+            editedOptions = editedOptions + ViewDocument.Option.KANBAN_CONFIG
+            if (!isDirty && effectiveView.viewAs == ViewPresentation.KANBAN) {
+                persist(liveDraftView.copy(kanbanConfig = config, authoredOptions = authoredOptions()))
             }
         }
     }
@@ -605,7 +613,7 @@ internal fun ViewScreen(
                                 Text(emoji, style = MaterialTheme.typography.titleMedium)
                             } else {
                                 PresentationIcon(
-                                    presentation = draftViewAs,
+                                    presentation = effectiveView.viewAs,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(20.dp),
                                 )
@@ -634,7 +642,7 @@ internal fun ViewScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (draftShowCount) {
+                            if (effectiveView.showMatchingCount) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.secondaryContainer,
                                     shape = RoundedCornerShape(999.dp),
@@ -648,7 +656,7 @@ internal fun ViewScreen(
                                     )
                                 }
                             }
-                            if (draftShowUnread && evaluation.hasUnread) {
+                            if (effectiveView.showUnreadIndicator && evaluation.hasUnread) {
                                 Box(
                                     modifier = Modifier
                                         .size(8.dp)
@@ -685,24 +693,45 @@ internal fun ViewScreen(
                     }
 
                     ViewDisplayOptionsMenu(
-                        sort = draftSort,
+                        sort = effectiveView.sort,
                         sortFields = sortFields,
-                        onSortChange = { draftSort = it },
-                        viewAs = draftViewAs,
-                        onViewAsChange = { draftViewAs = it },
-                        notesLayout = draftNotesLayout,
-                        onNotesLayoutChange = { draftNotesLayout = it },
-                        todoLayout = draftTodoLayout,
-                        onTodoLayoutChange = { draftTodoLayout = it },
-                        calendarLayout = draftCalendarLayout,
-                        onCalendarLayoutChange = { draftCalendarLayout = it },
-                        showMatchingCount = draftShowCount,
-                        onShowMatchingCountChange = { draftShowCount = it },
-                        showUnreadIndicator = draftShowUnread,
-                        onShowUnreadIndicatorChange = { draftShowUnread = it },
+                        onSortChange = {
+                            draftSort = it
+                            editedOptions = editedOptions + ViewDocument.Option.SORT
+                        },
+                        viewAs = effectiveView.viewAs,
+                        onViewAsChange = {
+                            draftViewAs = it
+                            editedOptions = editedOptions + ViewDocument.Option.PRESENTATION
+                        },
+                        notesLayout = effectiveView.notesLayout,
+                        onNotesLayoutChange = {
+                            draftNotesLayout = it
+                            editedOptions = editedOptions + ViewDocument.Option.NOTES_LAYOUT
+                        },
+                        todoLayout = effectiveView.todoLayout,
+                        onTodoLayoutChange = {
+                            draftTodoLayout = it
+                            editedOptions = editedOptions + ViewDocument.Option.TODO_LAYOUT
+                        },
+                        calendarLayout = effectiveView.calendarLayout,
+                        onCalendarLayoutChange = {
+                            draftCalendarLayout = it
+                            editedOptions = editedOptions + ViewDocument.Option.CALENDAR_LAYOUT
+                        },
+                        showMatchingCount = effectiveView.showMatchingCount,
+                        onShowMatchingCountChange = {
+                            draftShowCount = it
+                            editedOptions = editedOptions + ViewDocument.Option.SHOW_COUNT
+                        },
+                        showUnreadIndicator = effectiveView.showUnreadIndicator,
+                        onShowUnreadIndicatorChange = {
+                            draftShowUnread = it
+                            editedOptions = editedOptions + ViewDocument.Option.SHOW_UNREAD
+                        },
                         showViewSettings = !isReadOnly,
                         kanbanAvailable = true,
-                        onEditKanbanColumns = if (draftViewAs == ViewPresentation.KANBAN && canWrite) {
+                        onEditKanbanColumns = if (effectiveView.viewAs == ViewPresentation.KANBAN && canWrite) {
                             { showKanbanColumns = true }
                         } else null,
                         onOpenViewSettings = { showMetadataSheet = true },
@@ -711,12 +740,12 @@ internal fun ViewScreen(
                             showRenameDialog = true
                         },
                         onEditIcon = { showIconPicker = true },
-                        onManageCalendarMirror = if (view.viewAs == ViewPresentation.CALENDAR &&
+                        onManageCalendarMirror = if (effectiveView.viewAs == ViewPresentation.CALENDAR &&
                             calendarMirror != null && calendarMirrorKey != null
                         ) {
                             { showCalendarMirrorSettings = true }
                         } else null,
-                        onExportIcs = if (draftViewAs == ViewPresentation.CALENDAR && resolved.calendarItems.isNotEmpty()) {
+                        onExportIcs = if (effectiveView.viewAs == ViewPresentation.CALENDAR && resolved.calendarItems.isNotEmpty()) {
                             {
                                 scope.launch {
                                     exportCalendarIcs(
@@ -772,7 +801,7 @@ internal fun ViewScreen(
                         .testTag("view-search-field"),
                 )
 
-                if (!draftFilter.isEmpty && (showFilterPills || draftViewAs == ViewPresentation.NOTES)) {
+                if (!draftFilter.isEmpty && (showFilterPills || effectiveView.viewAs == ViewPresentation.NOTES)) {
                     ActiveFilterPillsBar(
                         filter = draftFilter,
                         roster = roster,
@@ -788,7 +817,7 @@ internal fun ViewScreen(
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            when (draftViewAs) {
+            when (effectiveView.viewAs) {
                 ViewPresentation.TODOS -> {
                     val includeMatchedCompleted = remember(draftFilter) {
                         filterReferencesCompletedStatus(draftFilter)
@@ -798,7 +827,7 @@ internal fun ViewScreen(
                         notesMap = notesMap,
                         roster = roster,
                         scope = activeScope,
-                        todoLayout = draftTodoLayout,
+                        todoLayout = effectiveView.todoLayout,
                         sortOverride = effectiveView.sort,
                         sortContext = evalContext.itemSortContext,
                         allowedItemIds = resolved.allowedTodoItemIds,
@@ -818,9 +847,12 @@ internal fun ViewScreen(
                     CalendarScreen(
                         items = resolved.calendarItems,
                         nonMatchingItemIds = resolved.nonMatchingCalendarItemIds,
-                        hasFilters = !draftFilter.isEmpty || inlineSearchQuery.isNotBlank(),
-                        layout = draftCalendarLayout,
-                        onLayoutChange = { draftCalendarLayout = it },
+                        hasFilters = !effectiveView.filter.isEmpty || inlineSearchQuery.isNotBlank(),
+                        layout = effectiveView.calendarLayout,
+                        onLayoutChange = {
+                            draftCalendarLayout = it
+                            editedOptions = editedOptions + ViewDocument.Option.CALENDAR_LAYOUT
+                        },
                         viewTitle = liveDraftView.title,
                         groupId = groupId,
                         embeddedInView = true,
@@ -880,7 +912,7 @@ internal fun ViewScreen(
                     NotesViewContent(
                         entries = resolved.entries,
                         nonMatchingPaths = resolved.nonMatchingEntryPaths,
-                        layout = draftNotesLayout,
+                        layout = effectiveView.notesLayout,
                         onOpenPage = onOpenPage,
                         onOpenTag = onOpenTagSearch,
                     )
@@ -922,8 +954,11 @@ internal fun ViewScreen(
     if (showFilterSheet) {
         ViewFilterEditorSheet(
             filter = draftFilter,
-            archived = draftArchived,
-            onArchivedChange = { draftArchived = it },
+            archived = effectiveView.archived,
+            onArchivedChange = {
+                draftArchived = it
+                editedOptions = editedOptions + ViewDocument.Option.ARCHIVED
+            },
             index = index,
             roster = roster,
             sidebarNodes = sidebarNodes,
@@ -944,24 +979,31 @@ internal fun ViewScreen(
             initialTitle = liveDraftView.title,
             initialIcon = draftIcon,
             initialPinned = draftPinned,
-            initialShowCount = draftShowCount,
-            initialShowUnread = draftShowUnread,
+            initialShowCount = effectiveView.showMatchingCount,
+            initialShowUnread = effectiveView.showUnreadIndicator,
             showPin = canPin,
             canSave = canWrite && !saving && !hasConflict,
             confirmLabel = "Apply",
             onConfirm = { title, icon, pinToSidebar, showCount, showUnread ->
                 draftTitle = title
                 draftIcon = icon
-                draftShowCount = showCount
-                draftShowUnread = showUnread
+                if (showCount != effectiveView.showMatchingCount) {
+                    draftShowCount = showCount
+                    editedOptions = editedOptions + ViewDocument.Option.SHOW_COUNT
+                }
+                if (showUnread != effectiveView.showUnreadIndicator) {
+                    draftShowUnread = showUnread
+                    editedOptions = editedOptions + ViewDocument.Option.SHOW_UNREAD
+                }
                 draftPinned = pinToSidebar
                 persist(
                     liveDraftView.copy(
                         title = title,
                         icon = icon,
                         isPinned = pinToSidebar,
-                        showMatchingCount = showCount,
-                        showUnreadIndicator = showUnread,
+                        showMatchingCount = draftShowCount,
+                        showUnreadIndicator = draftShowUnread,
+                        authoredOptions = authoredOptions(),
                     )
                 )
                 showMetadataSheet = false

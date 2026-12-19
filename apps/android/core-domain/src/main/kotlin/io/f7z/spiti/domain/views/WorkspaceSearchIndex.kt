@@ -585,8 +585,8 @@ class WorkspaceSearchIndex internal constructor(
     }
 
     private fun planProperty(key: String, op: FilterOperator, value: FilterValue, tables: PlannerTables): CandidatePlan {
-        val canonical = canonicalPropertyKey(key)
-        if (canonical.isEmpty() || isComputedPropertyKey(key)) return CandidatePlan.Unindexed
+        val canonical = PropertySchema.indexKey(key)
+        if (canonical.isEmpty() || PropertySchema.isPluginComputedKey(key)) return CandidatePlan.Unindexed
         return when (op) {
             FilterOperator.EXISTS -> CandidatePlan.Bounded(tables.byPropertyKey[canonical] ?: PostingList.EMPTY)
             FilterOperator.IS_EMPTY -> CandidatePlan.Exclude(tables.byPropertyKey[canonical] ?: PostingList.EMPTY)
@@ -804,26 +804,6 @@ class WorkspaceSearchIndex internal constructor(
     }
 
     companion object {
-        fun isComputedPropertyKey(key: String): Boolean = PropertySchema.isPluginComputedKey(key)
-
-        fun propertyValue(
-            key: String,
-            frontmatter: Map<String, String>,
-            computed: () -> Map<String, String>,
-        ): String? {
-            val values = if (isComputedPropertyKey(key)) computed() else frontmatter
-            return values[canonicalPropertyKey(key)] ?: values[key.trim().lowercase(Locale.ROOT)]
-                ?: values.entries.firstOrNull { PropertySchema.normalizeKey(it.key) == PropertySchema.normalizeKey(key) }?.value
-        }
-
-        fun canonicalPropertyKey(rawKey: String): String = when (val t = rawKey.trim().lowercase(Locale.ROOT)) {
-            "assigned_to", "assigned-to", "assigned to" -> "assigned to"
-            "created_by", "created-by", "created by" -> "created by"
-            "created_at", "created-at", "created at" -> "created_at"
-            "date_range", "date range", "date-range" -> "date-range"
-            else -> t
-        }
-
         private fun pathPrefixKeys(logicalPath: String): List<String> {
             val stem = normalizedPathPrefixQuery(logicalPath)
             if (stem.isEmpty()) return emptyList()
@@ -916,7 +896,7 @@ class WorkspaceSearchIndex internal constructor(
                 for ((rawKey, rawVal) in entry.frontmatterProperties) {
                     val v = rawVal.trim()
                     if (v.isEmpty()) continue
-                    val k = canonicalPropertyKey(rawKey)
+                    val k = PropertySchema.indexKey(rawKey)
                     if (k.isEmpty()) continue
                     byPropertyKey.getOrPut(k) { IntBuf() }.add(i)
                     byPropertyKeyValue.getOrPut(PropertyKeyValue(k, v.lowercase(Locale.ROOT))) { IntBuf() }.add(i)
@@ -996,7 +976,7 @@ class WorkspaceSearchIndex internal constructor(
                 for ((rawKey, rawVal) in g.frontmatterProperties) {
                     val v = rawVal.trim()
                     if (v.isEmpty()) continue
-                    val k = canonicalPropertyKey(rawKey)
+                    val k = PropertySchema.indexKey(rawKey)
                     if (k.isEmpty()) continue
                     todoGroupsByPropertyKey.getOrPut(k) { IntBuf() }.add(i)
                     todoGroupsByPropertyKeyValue.getOrPut(PropertyKeyValue(k, v.lowercase(Locale.ROOT))) { IntBuf() }.add(i)
@@ -1042,7 +1022,7 @@ class WorkspaceSearchIndex internal constructor(
                 for ((rawKey, rawVal) in item.frontmatterProperties) {
                     val v = rawVal.trim()
                     if (v.isEmpty()) continue
-                    val k = canonicalPropertyKey(rawKey)
+                    val k = PropertySchema.indexKey(rawKey)
                     if (k.isEmpty()) continue
                     calItemsByPropertyKey.getOrPut(k) { IntBuf() }.add(i)
                     calItemsByPropertyKeyValue.getOrPut(PropertyKeyValue(k, v.lowercase(Locale.ROOT))) { IntBuf() }.add(i)

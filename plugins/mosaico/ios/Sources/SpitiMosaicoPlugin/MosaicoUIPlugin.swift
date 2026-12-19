@@ -378,7 +378,6 @@ public final class MosaicoUIPlugin:
                                         suggestedMountPath: targetPath,
                                         context: context,
                                         onSave: { binding in
-                                            try context.upsertMount(binding)
                                             context.dismissSheet()
                                             if let path = binding.mountPath {
                                                 context.openPath(path)

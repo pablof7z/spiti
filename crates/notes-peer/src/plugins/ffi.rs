@@ -16,8 +16,9 @@ use crate::ffi::LocalNotes;
 use crate::logical_path::{LogicalPath, PathResolver};
 use crate::plugins::config::{
     MountBinding, MountMatcher, MountOptionsUpdate, active_mount_scope, parse_exact_mount_path,
-    parse_group_config_from_map, remove_mount_in_root_json, set_plugin_enabled_in_root_json,
-    update_mount_options_in_settings_json, upsert_mount_in_root_json,
+    parse_group_config_from_map, parse_group_mounts, remove_mount_in_root_json,
+    set_plugin_enabled_in_root_json, update_mount_options_in_settings_json,
+    upsert_mount_in_root_json,
 };
 use crate::plugins::note_data::LoroPluginNoteStore;
 use crate::plugins::router::{MountPointNode, NamespaceRouter, ResolvedPath, UnavailableReason};
@@ -199,6 +200,12 @@ pub struct FfiMountBinding {
     pub pattern: Option<String>,
     pub plugin_id: String,
     pub options_json: String,
+    #[uniffi(default = None)]
+    pub source_token: Option<String>,
+}
+
+fn mount_source_token(group_id: &str, scope: &str) -> String {
+    serde_json::json!([group_id, scope]).to_string()
 }
 
 /// Validates an exact mount path through the same parser as the stored binding.
@@ -233,6 +240,7 @@ impl From<MountBinding> for FfiMountBinding {
             pattern,
             plugin_id: b.plugin_id,
             options_json: b.options_json,
+            source_token: None,
         }
     }
 }
@@ -516,15 +524,30 @@ impl LocalNotes {
     }
 
     pub fn plugin_group_config(&self) -> Result<FfiPluginGroupConfig, FfiPluginError> {
-        let settings_map = self
-            .path_settings()
-            .map_err(|e| FfiPluginError::ProviderFailure {
-                detail: e.to_string(),
+        let store = self
+            .store
+            .lock()
+            .map_err(|error| FfiPluginError::ProviderFailure {
+                detail: error.to_string(),
             })?;
-        let cfg = parse_group_config_from_map(&settings_map);
+        let settings = Self::path_settings_locked(&store)
+            .map_err(|error| FfiPluginError::ProviderFailure {
+                detail: error.to_string(),
+            })?
+            .into_iter()
+            .collect();
+        let group = Self::group_id_locked(&store);
+        let (enabled, mounts) = parse_group_mounts(&settings);
         Ok(FfiPluginGroupConfig {
-            enabled: cfg.enabled,
-            mounts: cfg.mounts.into_iter().map(Into::into).collect(),
+            enabled,
+            mounts: mounts
+                .into_values()
+                .map(|(scope, binding)| {
+                    let mut binding = FfiMountBinding::from(binding);
+                    binding.source_token = Some(mount_source_token(&group, scope));
+                    binding
+                })
+                .collect(),
         })
     }
 
@@ -561,6 +584,7 @@ impl LocalNotes {
         expected: FfiMountBinding,
         options_json: String,
     ) -> Result<(), FfiPluginError> {
+        let source_token = expected.source_token.clone();
         let expected = MountBinding::try_from(expected)?;
         let store_failure = |e: crate::ffi::WorkspaceError| FfiPluginError::ProviderFailure {
             detail: e.to_string(),
@@ -568,11 +592,19 @@ impl LocalNotes {
         let missing = || FfiPluginError::NotFound {
             detail: "This mount is no longer available.".to_string(),
         };
+        let conflict = || FfiPluginError::Conflict {
+            detail: "This mount changed. Reopen it before saving.".to_string(),
+        };
         self.mutate_settings_json(
             store_failure,
             |store| {
                 let scopes = Self::path_settings_locked(store).map_err(store_failure)?;
-                active_mount_scope(scopes, &expected.id).ok_or_else(missing)
+                let scope = active_mount_scope(scopes, &expected.id).ok_or_else(missing)?;
+                let current_token = mount_source_token(&Self::group_id_locked(store), &scope);
+                if source_token.as_deref() != Some(current_token.as_str()) {
+                    return Err(conflict());
+                }
+                Ok(scope)
             },
             |existing| match update_mount_options_in_settings_json(
                 existing,
@@ -580,9 +612,7 @@ impl LocalNotes {
                 &options_json,
             )? {
                 MountOptionsUpdate::Applied(updated) => Ok(updated),
-                MountOptionsUpdate::Conflict => Err(FfiPluginError::Conflict {
-                    detail: "This mount changed. Reopen it before saving.".to_string(),
-                }),
+                MountOptionsUpdate::Conflict => Err(conflict()),
                 MountOptionsUpdate::Missing => Err(missing()),
             },
         )
@@ -1240,13 +1270,27 @@ mod tests {
         ));
         assert_eq!(notes.path_settings().unwrap(), settings);
 
+        let current = notes
+            .plugin_group_config()
+            .unwrap()
+            .mounts
+            .into_iter()
+            .find(|mount| mount.id == "shared")
+            .unwrap();
+        let fallback =
+            serde_json::json!({"plugins": {"mounts": [nested["plugins"]["mounts"][1].clone()]}});
+        notes
+            .set_path_settings("/".to_string(), Some(fallback.to_string()))
+            .unwrap();
         notes
             .set_path_settings("/projects".to_string(), None)
             .unwrap();
+        let with_fallback = notes.path_settings().unwrap();
         assert!(matches!(
-            notes.update_plugin_mount_options(original.clone(), "{}".to_string()),
+            notes.update_plugin_mount_options(current, "{}".to_string()),
             Err(FfiPluginError::Conflict { .. }),
         ));
+        assert_eq!(notes.path_settings().unwrap(), with_fallback);
         notes.remove_plugin_mount("shared".to_string()).unwrap();
         let after_removal = notes.path_settings().unwrap();
         assert!(matches!(
@@ -1273,6 +1317,7 @@ mod tests {
                 pattern: None,
                 plugin_id: "panic-plugin".to_string(),
                 options_json: "{}".to_string(),
+                source_token: None,
             })
             .expect("upsert mount");
 
