@@ -8,8 +8,8 @@ public struct MosaicoMountEditorView: View {
     public let onSave: @MainActor (PluginMountBinding) throws -> Void
     public let onCancel: @MainActor () -> Void
     public let onRemove: (@MainActor () throws -> Void)?
-    private let editingGroupID: String?
 
+    @State private var editingGroupID: String?
     @State private var mountPath: String
     @State private var viewMode: MosaicoViewMode
     @State private var includeStoppedSessions: Bool
@@ -36,11 +36,11 @@ public struct MosaicoMountEditorView: View {
         self.onSave = onSave
         self.onCancel = onCancel
         self.onRemove = onRemove
-        self.editingGroupID = context.activeGroupID
 
         let initialPath = binding?.mountPath ?? binding?.pattern ?? suggestedMountPath ?? "/mosaico"
         let opts = MosaicoMountOptions.decode(fromJSON: binding?.optionsJSON ?? "{}")
 
+        _editingGroupID = State(initialValue: context.activeGroupID)
         _mountPath = State(initialValue: initialPath)
         _viewMode = State(initialValue: opts.view)
         _includeStoppedSessions = State(initialValue: opts.includeStoppedSessions)
@@ -260,17 +260,12 @@ public struct MosaicoMountEditorView: View {
     @MainActor
     private func save() async {
         defer { saving = false }
-        let normalizedPath = Self.normalizeLogicalPath(mountPath)
-        if isCreating && (normalizedPath.isEmpty || normalizedPath == "/") {
-            errorMessage = "Enter a valid path such as /projects/spiti/mosaico."
-            return
-        }
         guard let filters else { return }
         do {
             let saved = try await saveMosaicoMount(
                 context: context,
                 original: existingBinding,
-                newPath: normalizedPath,
+                newPath: mountPath,
                 draft: MosaicoMountDraft(
                     view: viewMode,
                     includeStoppedSessions: includeStoppedSessions,
@@ -298,31 +293,6 @@ public struct MosaicoMountEditorView: View {
         default:
             return "\(items.count) selected"
         }
-    }
-
-    public static func normalizeLogicalPath(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
-        let segments = trimmed.split(separator: "/").map(String.init).filter { !$0.isEmpty }
-        guard !segments.isEmpty else { return "/" }
-        return "/" + segments.joined(separator: "/")
-    }
-
-    public static func deriveMountID(for logicalPath: String) -> String {
-        let slug = logicalPath
-            .lowercased()
-            .map { ch -> Character in
-                if ch.isASCII && (ch.isLetter || ch.isNumber) {
-                    return ch
-                }
-                return "-"
-            }
-        let collapsed = String(slug)
-            .split(separator: "-")
-            .filter { !$0.isEmpty }
-            .joined(separator: "-")
-        let base = collapsed.isEmpty ? "mosaico" : collapsed
-        return String(base.prefix(48))
     }
 }
 

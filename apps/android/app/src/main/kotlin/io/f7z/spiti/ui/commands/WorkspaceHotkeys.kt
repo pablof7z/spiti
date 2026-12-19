@@ -30,9 +30,8 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import io.f7z.spiti.domain.views.ResolvedQuickAction
+import io.f7z.spiti.domain.views.QuickActionReference
 import io.f7z.spiti.pluginkit.SpitiLocalStore
-import java.util.Locale
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -90,7 +89,7 @@ sealed interface LauncherTarget {
             Open -> WorkspaceCommandID.LAUNCHER
             is Command -> id
             is Path -> "path:$logicalPath"
-            is QuickAction -> "qa:$definedAtScopePath::$actionId@$anchorScopePath"
+            is QuickAction -> "qa:${reference.id}"
             is Preset -> "preset:$id"
         }
 
@@ -104,22 +103,11 @@ sealed interface LauncherTarget {
     data class Path(val logicalPath: String) : LauncherTarget
 
     @Serializable
-    data class QuickAction(
-        val definedAtScopePath: String,
-        val actionId: String,
-        val anchorScopePath: String,
-    ) : LauncherTarget
+    data class QuickAction(val reference: QuickActionReference) : LauncherTarget
 
     @Serializable
     data class Preset(val id: String) : LauncherTarget
 
-    companion object {
-        fun quickAction(resolved: ResolvedQuickAction): QuickAction = QuickAction(
-            definedAtScopePath = resolved.definedAt.lowercase(Locale.ROOT),
-            actionId = resolved.action.id.trim().lowercase(Locale.ROOT),
-            anchorScopePath = resolved.anchor.lowercase(Locale.ROOT),
-        )
-    }
 }
 
 @Serializable

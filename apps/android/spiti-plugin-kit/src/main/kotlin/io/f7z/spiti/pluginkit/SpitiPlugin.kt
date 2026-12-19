@@ -396,8 +396,13 @@ interface PluginHostContext {
     fun mountBindings(pluginId: String): List<PluginMountBinding> = emptyList()
     fun canonicalMountPath(path: String, relativeTo: String? = null): String = error("Mount editing is unavailable.")
     fun upsertMount(binding: PluginMountBinding): Unit = error("Mount editing is unavailable.")
-    fun updateMountOptions(expected: PluginMountBinding, optionsJson: String): Unit =
-        error("Mount editing is unavailable.")
+    suspend fun saveMountOptions(
+        expectedGroupId: String,
+        pluginId: String,
+        original: PluginMountBinding?,
+        path: String?,
+        editsJson: String,
+    ): PluginMountBinding = error("Mount editing is unavailable.")
     fun removeMount(id: String) {}
     fun upsertGroupMember(stableKey: String, name: String, detail: String?): PluginGroupMember =
         PluginGroupMember(id = stableKey, name = name, detail = detail)

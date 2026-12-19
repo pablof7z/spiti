@@ -107,6 +107,13 @@ object WorkspacePath {
         return if (slash < 0) "" else path.substring(0, slash)
     }
 
+    fun relocateNotePath(path: String, directory: String): String? {
+        val source = normalize(path) ?: return null
+        val folder = directory.trim('/')
+        val filename = source.substringAfterLast('/')
+        return normalize(if (folder.isEmpty()) filename else "$folder/$filename")
+    }
+
     /**
      * Option A companion directory for child/unlinked files:
      * - `README.md` -> `""` (workspace root)

@@ -214,12 +214,11 @@ object KanbanBoard {
             return KanbanMove.Rejected("This column uses read-only filters and cannot accept moved cards.")
         }
         val targetDirectory = actions.filterIsInstance<KanbanColumnWriteAction.MoveToDirectory>().lastOrNull()?.directory
-        val destination = targetDirectory?.trim('/')?.takeUnless { it.equals(WorkspacePath.parentDirectory(notePath), ignoreCase = true) }
-            ?.let { folder ->
-                val filename = notePath.substringAfterLast('/')
-                WorkspacePath.normalize(listOf(folder, filename).filter(String::isNotEmpty).joinToString("/"))
-                    ?: return KanbanMove.Rejected("This column uses an invalid folder path.")
-            }
+        val destination = targetDirectory?.let { folder ->
+            val relocated = WorkspacePath.relocateNotePath(notePath, folder)
+                ?: return KanbanMove.Rejected("This column uses an invalid folder path.")
+            relocated.takeUnless { it.equals(notePath, ignoreCase = true) }
+        }
         val needsCurrentUser = actions.any {
             it is KanbanColumnWriteAction.SetPropertyToCurrentUser ||
                 (it is KanbanColumnWriteAction.SetAssignee &&

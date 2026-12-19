@@ -2,8 +2,6 @@ package io.f7z.spiti.plugin.mosaico
 
 import io.f7z.spiti.pluginkit.PluginHostContext
 import io.f7z.spiti.pluginkit.PluginMountBinding
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -11,7 +9,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
-import java.util.UUID
 
 internal const val MOSAICO_PLUGIN_ID = "mosaico"
 
@@ -91,8 +88,7 @@ internal data class MosaicoMountDraft(
     operator fun get(filter: MosaicoMountFilter): List<String> = selections[filter.key].orEmpty()
 }
 
-/** Preserves the provider's JSON and patches only fields that the draft changed. */
-internal class MosaicoMountOptions private constructor(val raw: JsonObject) {
+internal class MosaicoMountOptions private constructor(private val raw: JsonObject) {
     val relay: String? get() = raw.text("relay")?.trim()?.takeIf(String::isNotEmpty)
 
     val filterInput: JsonObject
@@ -123,61 +119,26 @@ internal suspend fun loadMosaicoCatalog(context: PluginHostContext, relay: Strin
 }
 
 @Serializable
-private data class MosaicoMountOptionPatch(
-    val original: JsonObject,
-    val current: JsonObject,
-    val draft: MosaicoMountOptionDraft,
-)
-
-@Serializable
 private data class MosaicoMountOptionDraft(
     val view: String,
     @SerialName("include_stopped_sessions") val includeStopped: Boolean,
     val selections: Map<String, List<String>>,
 )
 
-/** Use the provider's raw option patch, then submit it with the same checked binding. */
 internal suspend fun saveMosaicoMount(
     context: PluginHostContext,
     original: PluginMountBinding?,
     enteredPath: String,
     next: MosaicoMountDraft,
-    expectedGroupId: String? = context.activeGroupId,
+    expectedGroupId: String?,
 ): PluginMountBinding {
-    val groupChanged = "The active group changed. Reopen the mount before saving."
-    check(context.activeGroupId == expectedGroupId) { groupChanged }
-    val startingOptions = MosaicoMountOptions.decode(original?.optionsJson ?: "{}")
-    val current = original?.let {
-        val found = context.mountBindings(MOSAICO_PLUGIN_ID).firstOrNull { binding -> binding.id == it.id }
-            ?: error("This mount is no longer available.")
-        check(found.sourceToken == it.sourceToken) { "This mount moved or was replaced. Reopen it before saving." }
-        found
-    }
-    val currentOptions = current?.let { MosaicoMountOptions.decode(it.optionsJson) } ?: startingOptions
-    val request = MosaicoMountOptionPatch(
-        original = startingOptions.raw,
-        current = currentOptions.raw,
-        draft = MosaicoMountOptionDraft(next.view.wireName, next.includeStopped, next.selections),
-    )
-    val payload = context.queryPlugin(
-        MOSAICO_PLUGIN_ID, "patch_mount_options", MosaicoWireJson.codec.encodeToString(request),
-    )
-    currentCoroutineContext().ensureActive()
-    check(context.activeGroupId == expectedGroupId) { groupChanged }
-    val updated = MosaicoMountOptions.decode(payload.toString(Charsets.UTF_8)).raw.toString()
-    if (current != null) {
-        context.updateMountOptions(current, updated)
-        return current.copy(optionsJson = updated)
-    }
-
-    val path = context.canonicalMountPath(enteredPath)
-    check(!context.pathExists(path)) { "That path already exists. Choose a new path." }
-    val created = PluginMountBinding(
-        id = "mosaico-${UUID.randomUUID()}",
+    checkNotNull(expectedGroupId) { "Open a group before editing a mount." }
+    val draft = MosaicoMountOptionDraft(next.view.wireName, next.includeStopped, next.selections)
+    return context.saveMountOptions(
+        expectedGroupId = expectedGroupId,
         pluginId = MOSAICO_PLUGIN_ID,
-        mountPath = path,
-        optionsJson = updated,
+        original = original,
+        path = if (original == null) enteredPath else null,
+        editsJson = MosaicoWireJson.codec.encodeToString(draft),
     )
-    context.upsertMount(created)
-    return created
 }

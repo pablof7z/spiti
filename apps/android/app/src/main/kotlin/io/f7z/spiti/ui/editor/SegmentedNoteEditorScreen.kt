@@ -159,6 +159,8 @@ private val COLLABORATOR_PALETTE = listOf(
     Color(0xFFDB2777),
 )
 
+private data class InlineViewInsertion(val body: String, val offset: Int)
+
 internal fun collaboratorColorForName(name: String): Color {
     val key = Normalizer.normalize(name, Normalizer.Form.NFC).lowercase(Locale.ROOT)
     var hash = 2166136261u
@@ -540,7 +542,8 @@ private fun LiveDocumentContent(
     var widgetFocused by remember(editorIdentity) { mutableStateOf(false) }
     var requestedWidget by remember(editorIdentity) { mutableStateOf<Pair<Int, Int>?>(null) }
     var titleDraft by remember(editorIdentity) { mutableStateOf("") }
-    var insertViewAt by remember(editorIdentity) { mutableStateOf<Int?>(null) }
+    var pendingViewInsertion by remember(editorIdentity) { mutableStateOf<InlineViewInsertion?>(null) }
+    var inlineViewInsertionFailed by remember(editorIdentity) { mutableStateOf(false) }
     val activeProse = editingProse?.takeIf { !isReadOnly && it.range.endExclusive <= doc.body.length }
     val segmentCache = remember(editorIdentity) { arrayOfNulls<SegmentedDocument>(1) }
     val segmented = remember(doc.body, activeProse) {
@@ -1096,10 +1099,7 @@ private fun LiveDocumentContent(
                                 },
                                 onMoveOutsideSegment = { direction -> moveFocus(index, direction) },
                                 onBodyChanged = ::editBody,
-                                onToggleChecklist = inlineActions?.takeIf { inlineWorkspace?.notesMap?.containsKey(notePath) == true }
-                                    ?.let { actions ->
-                                        { source, line -> actions.toggle(notePath, source, line) }
-                                    },
+                                onToggleChecklist = inlineActions?.toggleEditor,
                                 onSaveNote = onSaveNote,
                                 onSaveLinkedNote = onSaveLinkedNote,
                                 onOpenNote = onOpenNote,
@@ -1179,7 +1179,13 @@ private fun LiveDocumentContent(
                 onApplyValue = ::editProse,
                 onInsertPhoto = { photoPicker.openPicker() },
                 onInsertView = if (inlineWorkspace != null && !isReadOnly) {
-                    { insertViewAt = activeProse.range.start + fieldValue.selection.end }
+                    {
+                        inlineViewInsertionFailed = false
+                        pendingViewInsertion = InlineViewInsertion(
+                            latestDocumentReader().body,
+                            activeProse.range.start + fieldValue.selection.end,
+                        )
+                    }
                 } else null,
                 onDone = ::finish,
             )
@@ -1191,15 +1197,22 @@ private fun LiveDocumentContent(
             }
         }
     }
-    val insertion = insertViewAt
+    if (inlineViewInsertionFailed) {
+        Text("The note changed. Open the View picker again.", color = MaterialTheme.colorScheme.error)
+    }
+    val insertion = pendingViewInsertion
     if (insertion != null && inlineWorkspace != null && !isReadOnly) {
         InsertInlineWorkspaceBlockDialog(
             state = inlineWorkspace,
-            onInsert = { block ->
-                insertViewAt = null
+            onInsert = insert@{ block ->
+                pendingViewInsertion = null
                 val current = latestDocumentReader()
+                if (current.body != insertion.body || insertion.offset !in 0..current.body.length) {
+                    inlineViewInsertionFailed = true
+                    return@insert
+                }
                 val eol = if ("\r\n" in current.body) "\r\n" else "\n"
-                val at = insertion.coerceIn(0, current.body.length)
+                val at = insertion.offset
                 val before = current.body.substring(0, at)
                 val after = current.body.substring(at)
                 val prefix = if (before.isEmpty()) "" else paragraphBreakAfter(before, eol)
@@ -1211,7 +1224,7 @@ private fun LiveDocumentContent(
                 finish()
                 onSourceChanged(current.replacingBody(before + prefix + block.replace("\n", eol) + suffix + after))
             },
-            onDismiss = { insertViewAt = null },
+            onDismiss = { pendingViewInsertion = null },
         )
     }
 

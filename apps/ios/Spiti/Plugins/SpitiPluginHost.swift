@@ -545,12 +545,24 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         try upsertMount(Self.ffiBinding(binding))
     }
 
-    func updateMountOptions(_ expected: PluginMountBinding, optionsJSON: String) throws {
+    func canonicalMountPath(_ path: String, relativeTo: String?) throws -> String {
+        try canonicalPluginMountPath(path: path, relativeTo: relativeTo)
+    }
+
+    func saveMountOptions(
+        expectedGroupID: String, pluginID: String, original: PluginMountBinding?, path: String?, editsJSON: String
+    ) async throws -> PluginMountBinding {
+        guard activeGroupID == expectedGroupID else {
+            throw FfiPluginError.Conflict(detail: "The active group changed. Reopen the mount editor.")
+        }
         guard let peer = store?.notes else {
             throw FfiPluginError.NotFound(detail: "Open the group before editing a mount.")
         }
         defer { refreshFromStore() }
-        try peer.updatePluginMountOptions(expected: Self.ffiBinding(expected), optionsJson: optionsJSON)
+        return Self.mapBinding(try peer.savePluginMountOptions(
+            expectedGroupId: expectedGroupID, pluginId: pluginID, original: original.map(Self.ffiBinding),
+            path: path, editsJson: editsJSON
+        ))
     }
 
     private static func ffiBinding(_ binding: PluginMountBinding) -> FfiMountBinding {

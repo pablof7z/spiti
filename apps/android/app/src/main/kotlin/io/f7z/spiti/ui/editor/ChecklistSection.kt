@@ -477,9 +477,6 @@ fun ChecklistSection(
                                     toggling = false
                                 }
                             }
-                        } else if (source != null) {
-                            MarkdownBlocks.checkedChecklistToggle(persistedBody, persistedBody, source.rawRange.start)
-                                ?.body?.let(onBodyChanged)
                         }
                     }
                 },

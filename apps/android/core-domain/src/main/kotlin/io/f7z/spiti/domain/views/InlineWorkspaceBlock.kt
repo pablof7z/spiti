@@ -116,7 +116,10 @@ data class InlineKanbanColumn(val path: String, val column: String) {
                 val colon = line.indexOf(':')
                 if (colon < 0) return null
                 val rawValue = line.substring(colon + 1).trim()
-                val value = rawValue.removeSurrounding("\"").removeSurrounding("'").trim()
+                val quote = rawValue.firstOrNull()
+                val value = if (
+                    rawValue.length >= 2 && (quote == '"' || quote == '\'') && rawValue.last() == quote
+                ) rawValue.substring(1, rawValue.lastIndex).trim() else rawValue
                 when (line.substring(0, colon).trim().lowercase(java.util.Locale.ROOT)) {
                     "path" -> path = value
                     "column" -> column = value

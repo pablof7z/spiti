@@ -44,7 +44,7 @@ internal fun workspaceLauncherCommands(
                 scope, QuickActionSurface.PALETTE, groupId, state.localSettings, state.sharedPathSettings,
             )) {
                 add(WorkspaceCommand(
-                    LauncherTarget.quickAction(action),
+                    LauncherTarget.QuickAction(action.reference),
                     action.action.name,
                     "Quick Actions",
                     WorkspacePath.logicalDirectoryPath(action.targetDirectory),
@@ -100,8 +100,6 @@ internal fun workspaceLauncherCommands(
 
 internal fun resolveLauncherQuickAction(target: LauncherTarget.QuickAction, state: WorkspaceUiState): ResolvedQuickAction? {
     val groupId = state.activeGroupId ?: return null
-    if (!state.canMutateGroupSettings || !state.index.notePaths.containsLogicalScope(target.anchorScopePath)) return null
-    return PathQuickActions.resolve(
-        target.anchorScopePath, QuickActionSurface.PALETTE, groupId, state.localSettings, state.sharedPathSettings,
-    ).firstOrNull { LauncherTarget.quickAction(it) == target }
+    if (!state.canMutateGroupSettings || !state.index.notePaths.containsLogicalScope(target.reference.anchor)) return null
+    return PathQuickActions.resolvePaletteReference(target.reference, groupId, state.localSettings, state.sharedPathSettings)
 }

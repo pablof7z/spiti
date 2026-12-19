@@ -858,6 +858,9 @@ private fun ShellMainContent(
                                     toggle = { path, expected, line ->
                                         store.toggleWorkspaceChecklist(state.activeGroupId, path, expected, line)
                                     },
+                                    toggleEditor = { expected, line ->
+                                        store.toggleEditorChecklist(state.activeGroupId, editorIdentity, expected, line)
+                                    },
                                     moveNote = { path, expected, markdown ->
                                         store.saveNoteIfUnchanged(state.activeGroupId, path, expected, markdown)
                                     },

@@ -646,10 +646,17 @@ class SpitiPluginHost(
         refreshFromPeer()
     }
 
-    override fun updateMountOptions(expected: PluginMountBinding, optionsJson: String) {
+    override suspend fun saveMountOptions(
+        expectedGroupId: String,
+        pluginId: String,
+        original: PluginMountBinding?,
+        path: String?,
+        editsJson: String,
+    ): PluginMountBinding {
+        check(activeGroupId == expectedGroupId) { "The active group changed. Reopen the mount editor." }
         val peer = checkNotNull(adapter?.activePeer) { "Open the group before editing a mount." }
-        try {
-            peer.updatePluginMountOptions(expected.toFfi(), optionsJson)
+        return try {
+            mapBinding(peer.savePluginMountOptions(expectedGroupId, pluginId, original?.toFfi(), path, editsJson))
         } finally {
             refreshFromPeer()
         }

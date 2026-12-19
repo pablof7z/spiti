@@ -2,6 +2,7 @@ package io.f7z.spiti.domain.views
 
 import io.f7z.spiti.domain.markdown.MarkdownFence
 import io.f7z.spiti.domain.markdown.NoteDocument
+import io.f7z.spiti.domain.markdown.SegmentedDocumentCodec
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
@@ -289,33 +290,85 @@ object ViewDocument {
         } else {
             mapOf("extends" to JsonPrimitive(extending))
         }
-        return fencedBlock(FENCE_LANGUAGE, wireJson.encodeToString(JsonObject(fields)))
+        return writingFence("", JsonObject(fields))
     }
 
     fun serialize(view: WorkspaceView, existingMarkdown: String? = null): String {
         var doc = NoteDocument(existingMarkdown.orEmpty())
-        val priorFields = extractViewBlockJSON(doc.body)?.let { json ->
+        val priorJSON = extractViewBlockJSON(doc.body)
+        val priorFields = priorJSON?.let { json ->
             runCatching { wireJson.parseToJsonElement(json) as? JsonObject }.getOrNull()
         }.orEmpty()
+        val priorPayload = priorJSON?.let(::parseBlock)
         if (!doc.isView) doc = NoteDocument(doc.settingType("view"))
         val icon = view.icon?.trim()?.ifEmpty { null }
         if (icon != doc.propertyValue("icon")) doc = NoteDocument(doc.settingRawIconProperty(icon))
         val payload = view.blockPayload()
         val fields = priorFields.filterKeys { it !in wireKeys }.toMutableMap()
         payload.extendsPath?.takeUnless { it.isBlank() }?.let { fields["extends"] = JsonPrimitive(it) }
-        payload.filter?.let { fields[Option.FILTER.wireKey] = ViewQueryWire.encodeFilter(it) }
+        payload.filter?.let { filter ->
+            val previous = priorFields[Option.FILTER.wireKey].takeIf { filter == priorPayload?.filter }
+            fields[Option.FILTER.wireKey] = previous ?: ViewQueryWire.encodeFilter(filter)
+        }
         payload.archived?.let { fields[Option.ARCHIVED.wireKey] = wireJson.encodeToJsonElement(it) }
         payload.sort?.let { fields[Option.SORT.wireKey] = ViewQueryWire.encodeSort(it) }
         payload.viewAs?.let { fields[Option.PRESENTATION.wireKey] = wireJson.encodeToJsonElement(it) }
         payload.notesLayout?.let { fields[Option.NOTES_LAYOUT.wireKey] = wireJson.encodeToJsonElement(it) }
         payload.todoLayout?.let { fields[Option.TODO_LAYOUT.wireKey] = wireJson.encodeToJsonElement(it) }
         payload.calendarLayout?.let { fields[Option.CALENDAR_LAYOUT.wireKey] = wireJson.encodeToJsonElement(it) }
-        payload.kanbanConfig?.let { fields[Option.KANBAN_CONFIG.wireKey] = encodeKanban(it) }
+        payload.kanbanConfig?.let {
+            fields[Option.KANBAN_CONFIG.wireKey] = encodeKanban(it, priorFields[Option.KANBAN_CONFIG.wireKey] as? JsonObject)
+        }
         payload.showMatchingCount?.let { fields[Option.SHOW_COUNT.wireKey] = JsonPrimitive(it) }
         payload.showUnreadIndicator?.let { fields[Option.SHOW_UNREAD.wireKey] = JsonPrimitive(it) }
-        val canonical = SettingsNode.canonicalizeObject(JsonObject(fields))
         val title = view.title.trim().ifEmpty { WorkspacePath.displayName(view.id) }
-        return doc.replacingBody("# $title\n\n```spiti-view\n${wireJson.encodeToString(canonical)}\n```\n")
+        val eol = newlineOf(doc.body, newlineOf(doc.source))
+        val body = when {
+            doc.title == title -> doc.body
+            doc.title != null -> SegmentedDocumentCodec.updatingLeadingTitleInBody(doc.body, title)
+            doc.body.isEmpty() -> "# $title$eol"
+            else -> "# $title$eol$eol${doc.body}"
+        }
+        return doc.replacingBody(writingFence(body, JsonObject(fields), eol))
+    }
+
+    /** Updates just the payload range of an existing fence, or emits a new fence. */
+    private fun writingFence(body: String, fields: JsonObject, eol: String = "\n"): String {
+        val canonical = SettingsNode.canonicalizeObject(fields)
+        val json = wireJson.encodeToString(canonical)
+        val existing = MarkdownFence.find(body, FENCE_LANGUAGE)
+        if (existing != null) {
+            val previous = existing.body.substring(body)
+            if (runCatching { wireJson.parseToJsonElement(previous) }.getOrNull() == canonical) return body
+            val payloadStart = existing.body.start
+            val fenceEol = if (body.getOrNull(payloadStart - 2) == '\r') "\r\n" else "\n"
+            val separator = if (existing.body.isEmpty && !body.startsWith(fenceEol, payloadStart)) fenceEol else ""
+            val replacement = json.replace("\n", fenceEol) + separator
+            return body.replaceRange(existing.body.start, existing.body.endExclusive, replacement)
+        }
+        val block = fencedBlock(FENCE_LANGUAGE, json).replace("\n", eol)
+        if (body.isEmpty()) return block
+
+        // Add the View before an unfinished code block so it stays a top-level fence.
+        val insertion = MarkdownFence.scan(body).lastOrNull()?.takeUnless { it.isClosed }?.range?.start
+            ?: body.length
+        val before = body.substring(0, insertion)
+        val after = body.substring(insertion)
+        val separator = when {
+            before.isEmpty() || before.endsWith(eol + eol) -> ""
+            before.endsWith(eol) -> eol
+            else -> eol + eol
+        }
+        return before + separator + block + eol + (if (after.isNotEmpty()) eol else "") + after
+    }
+
+    private fun newlineOf(source: String, fallback: String = "\n"): String {
+        val firstNewline = source.indexOf('\n')
+        return when {
+            firstNewline < 0 -> fallback
+            firstNewline > 0 && source[firstNewline - 1] == '\r' -> "\r\n"
+            else -> "\n"
+        }
     }
 
     fun conjoin(base: FilterGroup, overlay: FilterGroup): FilterGroup {
@@ -393,10 +446,14 @@ object ViewDocument {
         return KanbanBoardConfig(columns, childNotes, openTarget)
     }
 
-    private fun encodeKanban(config: KanbanBoardConfig): JsonObject {
+    private fun encodeKanban(config: KanbanBoardConfig, previous: JsonObject?): JsonObject {
+        val previousColumns = (previous?.get("columns") as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
+            .associateBy { it.string("id") }
+        val knownColumnKeys = setOf("id", "title", "color", "startsFolded", "isFallback", "filter", "childPropertyKey")
         val columns = config.columns.map { column ->
             val childPropertyKey = column.childPropertyKey?.trim()?.takeIf(String::isNotEmpty)
             JsonObject(buildMap {
+                previousColumns[column.id]?.filterKeys { it !in knownColumnKeys }?.let { putAll(it) }
                 put("id", JsonPrimitive(column.id))
                 put("title", JsonPrimitive(column.title))
                 put("color", wireJson.encodeToJsonElement(column.color))
@@ -411,7 +468,9 @@ object ViewDocument {
                 }
             })
         }
+        val knownConfigKeys = setOf("columns", "childNotes", "openTarget", "showMaybeColumn", "maybeStartsFolded")
         return JsonObject(buildMap {
+            previous?.filterKeys { it !in knownConfigKeys }?.let { putAll(it) }
             put("columns", JsonArray(columns))
             if (config.childNotes != KanbanChildNotesMode.SEPARATE) {
                 put("childNotes", wireJson.encodeToJsonElement(config.childNotes))

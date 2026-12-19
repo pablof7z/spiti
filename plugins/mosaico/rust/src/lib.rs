@@ -13,7 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use spiti_plugin_api::{
-    PathProvider, PluginCapabilities, PluginDescriptor, PluginError, SpitiRustPlugin,
+    PATCH_MOUNT_OPTIONS_QUERY, PathProvider, PluginCapabilities, PluginDescriptor, PluginError,
+    SpitiRustPlugin,
 };
 
 use crate::client::MosaicoNip29Client;
@@ -89,7 +90,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
     fn query_plugin(&self, query_id: &str, params_json: &str) -> Result<Vec<u8>, PluginError> {
         match query_id {
             "mount_filters" => crate::mount_filters::edit_mount_filters(params_json),
-            "patch_mount_options" => crate::mount_filters::patch_mount_options(params_json),
+            PATCH_MOUNT_OPTIONS_QUERY => crate::mount_filters::patch_mount_options(params_json),
             "catalog" => {
                 let relay_override = if params_json.trim().is_empty() {
                     None

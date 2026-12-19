@@ -702,7 +702,8 @@ public protocol PluginHostContext: AnyObject {
     func mountPoints(for pluginID: String) -> [PluginMountPoint]
     func mountBindings(for pluginID: String) -> [PluginMountBinding]
     func upsertMount(_ binding: PluginMountBinding) throws
-    func updateMountOptions(_ expected: PluginMountBinding, optionsJSON: String) throws
+    func canonicalMountPath(_ path: String, relativeTo: String?) throws -> String
+    func saveMountOptions(expectedGroupID: String, pluginID: String, original: PluginMountBinding?, path: String?, editsJSON: String) async throws -> PluginMountBinding
     func removeMount(id: String) throws
     func upsertGroupMember(stableKey: String, name: String, detail: String?) throws -> PluginGroupMember
     func removeGroupMember(id: String) throws
@@ -736,7 +737,11 @@ public extension PluginHostContext {
     func pathExists(_ logicalPath: String) -> Bool { false }
     func mountBindings(for pluginID: String) -> [PluginMountBinding] { [] }
     func upsertMount(_ binding: PluginMountBinding) throws {}
-    func updateMountOptions(_ expected: PluginMountBinding, optionsJSON: String) throws {
+    func canonicalMountPath(_ path: String) throws -> String { try canonicalMountPath(path, relativeTo: nil) }
+    func canonicalMountPath(_ path: String, relativeTo: String?) throws -> String {
+        throw CocoaError(.featureUnsupported)
+    }
+    func saveMountOptions(expectedGroupID: String, pluginID: String, original: PluginMountBinding?, path: String?, editsJSON: String) async throws -> PluginMountBinding {
         throw CocoaError(.featureUnsupported)
     }
     func removeMount(id: String) throws {}

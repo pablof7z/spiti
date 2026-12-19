@@ -1,5 +1,6 @@
 package io.f7z.spiti.domain
 
+import io.f7z.spiti.domain.markdown.MarkdownFence
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.views.ArchiveFilterMode
 import io.f7z.spiti.domain.views.DateWindowDirection
@@ -10,6 +11,7 @@ import io.f7z.spiti.domain.views.FilterNode
 import io.f7z.spiti.domain.views.FilterOperator
 import io.f7z.spiti.domain.views.FilterRule
 import io.f7z.spiti.domain.views.FilterValue
+import io.f7z.spiti.domain.views.InlineKanbanColumn
 import io.f7z.spiti.domain.views.RecentSearchEntry
 import io.f7z.spiti.domain.views.RecentSearchesStore
 import io.f7z.spiti.domain.views.WorkspaceView
@@ -25,6 +27,8 @@ import io.f7z.spiti.domain.workspace.WorkspacePath
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -65,6 +69,55 @@ class FileBackedViewTests {
         assertEquals(JsonPrimitive("-updatedAt"), wire["sort"])
         assertEquals(Json.parseToJsonElement("""{"a":true}"""), wire["extensionData"])
         assertEquals(edited, ViewDocument.parse(path, serialized))
+    }
+
+    @Test
+    fun `View edits retain surrounding CRLF Markdown and nested wire extensions`() {
+        val source = listOf(
+            "---", "type: view", "---", "", "# Trips", "", "Intro with **formatting**.", "",
+            "~~~~ spiti-view",
+            """{"viewAs":"kanban","future":{"value":1},"kanbanConfig":{"futureBoard":3,"columns":[{"id":"ready","title":"Ready","futureColumn":{"flag":true}}]}}""",
+            "~~~~", "", "Keep this tail with its trailing spaces.  ", "",
+        ).joinToString("\r\n")
+        val path = "views/trips.md"
+        val view = checkNotNull(ViewDocument.parse(path, source))
+        val folded = view.effectiveKanbanConfig.withColumnFolded("ready", true)
+        val saved = ViewDocument.serialize(view.copy(title = "Travel", kanbanConfig = folded), source)
+        val before = checkNotNull(MarkdownFence.find(source, ViewDocument.FENCE_LANGUAGE))
+        val after = checkNotNull(MarkdownFence.find(saved, ViewDocument.FENCE_LANGUAGE))
+
+        assertEquals(source.substring(0, before.body.start).replace("# Trips", "# Travel"), saved.substring(0, after.body.start))
+        assertEquals(source.substring(before.body.endExclusive), saved.substring(after.body.endExclusive))
+        assertFalse(Regex("(?<!\r)\n").containsMatchIn(saved))
+        val fields = Json.parseToJsonElement(after.body.substring(saved)).jsonObject
+        val config = fields.getValue("kanbanConfig").jsonObject
+        val column = config.getValue("columns").jsonArray.single().jsonObject
+        assertEquals(Json.parseToJsonElement("""{"value":1}"""), fields["future"])
+        assertEquals(JsonPrimitive(3), config["futureBoard"])
+        assertEquals(Json.parseToJsonElement("""{"flag":true}"""), column["futureColumn"])
+        assertTrue(checkNotNull(ViewDocument.parse(path, saved)).effectiveKanbanConfig.columns.single().startsFolded)
+    }
+
+    @Test
+    fun `empty View fences are filled without disturbing adjoining prose`() {
+        val prefix = "---\r\ntype: view\r\n---\r\n# Trips\r\n\r\nIntro.\r\n\r\n```spiti-view\r\n"
+        val suffix = "```\r\n\r\nTail."
+        val path = "views/trips.md"
+        for (blankLine in listOf("", "\r\n")) {
+            val source = prefix + blankLine + suffix
+            val view = checkNotNull(ViewDocument.parse(path, source))
+            val saved = ViewDocument.serialize(view.copy(viewAs = ViewPresentation.TODOS), source)
+            val fence = checkNotNull(MarkdownFence.find(saved, ViewDocument.FENCE_LANGUAGE))
+            assertEquals(prefix, saved.substring(0, fence.body.start))
+            assertEquals("\r\n$suffix", saved.substring(fence.body.endExclusive))
+            assertEquals(ViewPresentation.TODOS, ViewDocument.parse(path, saved)?.viewAs)
+        }
+    }
+
+    @Test
+    fun `inline Kanban references remove just one matching outer quote pair`() {
+        val parsed = InlineKanbanColumn.parse("path: 'trips/board'\ncolumn: \"'ready'\"")
+        assertEquals(InlineKanbanColumn("trips/board", "'ready'"), parsed)
     }
 
     @Test

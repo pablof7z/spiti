@@ -21,9 +21,9 @@ private final class MockMosaicoHostContext: PluginHostContext {
     var selectedLogicalPath: String? = "/projects/spiti"
     var openedPaths: [String] = []
     var invokedActions: [(String, String, String)] = []
-    var upsertedMounts: [PluginMountBinding] = []
-    var checkedMountEdits: [(PluginMountBinding, String)] = []
-    var bindings: [PluginMountBinding] = []
+    var saveMountHandler: ((String, String, PluginMountBinding?, String?, String) throws -> PluginMountBinding)?
+    var canonicalMountPaths: [String: String] = [:]
+    var requestedMountScope: String?
     var activeGroupID: String? = "synthetic-group-a"
     var groupMembers: [PluginGroupMember] = []
     var upsertedMembers: [(String, String, String?)] = []
@@ -89,16 +89,16 @@ private final class MockMosaicoHostContext: PluginHostContext {
         existingPaths.contains(logicalPath)
     }
 
-    func mountBindings(for pluginID: String) -> [PluginMountBinding] {
-        bindings.filter { $0.pluginID == pluginID }
+    func canonicalMountPath(_ path: String, relativeTo: String?) throws -> String {
+        requestedMountScope = relativeTo
+        return try XCTUnwrap(canonicalMountPaths[path])
     }
 
-    func updateMountOptions(_ expected: PluginMountBinding, optionsJSON: String) throws {
-        checkedMountEdits.append((expected, optionsJSON))
-    }
-
-    func upsertMount(_ binding: PluginMountBinding) throws {
-        upsertedMounts.append(binding)
+    func saveMountOptions(
+        expectedGroupID: String, pluginID: String, original: PluginMountBinding?, path: String?, editsJSON: String
+    ) async throws -> PluginMountBinding {
+        let save = try XCTUnwrap(saveMountHandler)
+        return try save(expectedGroupID, pluginID, original, path, editsJSON)
     }
 
     func presentSheet(_ view: AnyView) {
@@ -289,6 +289,10 @@ final class MosaicoPluginTests: XCTestCase {
 
     func testMountMosaicoViewPromptsWhenNoNewPathAndOpensSheetForNewPath() {
         let ctx = MockMosaicoHostContext()
+        ctx.canonicalMountPaths = [
+            "/projects/spiti/mosaico": "/projects/spiti/mosaico",
+            "agents": "/projects/spiti/agents"
+        ]
         let plugin = MosaicoUIPlugin()
         let mountCmd = plugin.launcherCommands(context: ctx).first { $0.id == "mount-view" }
         XCTAssertNotNil(mountCmd)
@@ -314,22 +318,12 @@ final class MosaicoPluginTests: XCTestCase {
         XCTAssertEqual(ctx.presentedSheetCount, 0)
 
         // Invoked with a non-existent path -> presents native mount editor sheet
-        XCTAssertEqual(mountCmd?.perform("/projects/spiti/agents"), .handled)
+        XCTAssertEqual(mountCmd?.perform("agents"), .handled)
+        XCTAssertEqual(ctx.requestedMountScope, "/projects/spiti")
         XCTAssertEqual(ctx.presentedSheetCount, 1)
     }
 
-    func testMosaicoMountEditorViewMountsNativeFormAndOptionsRoundTrip() {
-        let opts = MosaicoMountOptions(
-            view: .channels,
-            includeWorkspaces: ["household"],
-            excludeWorkspaces: ["tmp"],
-            includeChannels: ["#household"],
-            excludeChannels: ["#household/noise"],
-            includeStoppedSessions: true
-        )
-        let decoded = MosaicoMountOptions.decode(fromJSON: opts.encodeToJSON())
-        XCTAssertEqual(decoded, opts)
-
+    func testMosaicoMountEditorViewMountsNativeForm() {
         let ctx = MockMosaicoHostContext()
         let (window, controller) = hostInWindow(
             NavigationStack {
@@ -476,68 +470,62 @@ final class MosaicoPluginTests: XCTestCase {
         XCTAssertEqual(response.selections["exclude_channels"], [])
     }
 
-    func testExistingMountSavesProviderPatchAgainstTheCurrentBinding() async throws {
+    func testExistingMountForwardsOriginalBindingAndTypedDraftToHost() async throws {
         let context = MockMosaicoHostContext()
+        context.activeGroupID = "synthetic-group-b"
         let original = PluginMountBinding(
             id: "agent-list", pluginID: "mosaico", mountPath: nil, pattern: "/projects/*/agents",
-            optionsJSON: #"{"future":1}"#, sourceToken: "source-a"
+            optionsJSON: #"{"workspace":"Alpha","future":1}"#, sourceToken: "source-a"
         )
-        let current = PluginMountBinding(
+        let saved = PluginMountBinding(
             id: original.id, pluginID: original.pluginID, mountPath: nil, pattern: original.pattern,
-            optionsJSON: #"{"future":2}"#, sourceToken: original.sourceToken
+            optionsJSON: #"{"view":"sessions","include_stopped_sessions":true,"future":2}"#,
+            sourceToken: original.sourceToken
         )
-        context.bindings = [current]
-        let payload = ##"{"future":2,"exclude_channels":["#home/private"]}"##
-        context.queryHandler = { pluginID, queryID, params in
+        context.saveMountHandler = { groupID, pluginID, binding, path, edits in
+            XCTAssertEqual(groupID, "synthetic-group-a")
             XCTAssertEqual(pluginID, "mosaico")
-            XCTAssertEqual(queryID, "patch_mount_options")
-            let request = try XCTUnwrap(
-                JSONSerialization.jsonObject(with: Data(params.utf8)) as? [String: Any]
-            )
-            XCTAssertEqual((request["original"] as? [String: Int])?["future"], 1)
-            XCTAssertEqual((request["current"] as? [String: Int])?["future"], 2)
-            return Data(payload.utf8)
+            XCTAssertEqual(binding, original)
+            XCTAssertNil(path)
+            let draft = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(edits.utf8)) as? [String: Any])
+            XCTAssertEqual(draft["view"] as? String, "sessions")
+            XCTAssertEqual(draft["include_stopped_sessions"] as? Bool, true)
+            XCTAssertEqual(draft["selections"] as? [String: [String]], ["include_workspaces": []])
+            return saved
         }
 
-        let saved = try await saveMosaicoMount(
+        let result = try await saveMosaicoMount(
             context: context,
             original: original,
             newPath: "/ignored",
             draft: MosaicoMountDraft(
-                view: .all, includeStoppedSessions: false, selections: ["exclude_channels": ["#home/private"]]
+                view: .sessions, includeStoppedSessions: true, selections: ["include_workspaces": []]
             ),
+            expectedGroupID: "synthetic-group-a"
+        )
+
+        XCTAssertEqual(result, saved)
+    }
+
+    func testNewMountForwardsRawPathAndReturnsHostAllocatedBinding() async throws {
+        let context = MockMosaicoHostContext()
+        let rawPath = " /projects/agents/ "
+        let saved = PluginMountBinding(id: "allocated-by-host", pluginID: "mosaico", mountPath: "/projects/agents")
+        context.saveMountHandler = { _, _, original, path, _ in
+            XCTAssertNil(original)
+            XCTAssertEqual(path, rawPath)
+            return saved
+        }
+
+        let result = try await saveMosaicoMount(
+            context: context,
+            original: nil,
+            newPath: rawPath,
+            draft: MosaicoMountDraft(view: .all, includeStoppedSessions: false, selections: [:]),
             expectedGroupID: context.activeGroupID
         )
 
-        XCTAssertTrue(context.upsertedMounts.isEmpty)
-        XCTAssertEqual(context.checkedMountEdits.first?.0, current)
-        XCTAssertEqual(context.checkedMountEdits.first?.1, payload)
-        XCTAssertEqual(saved.pattern, original.pattern)
-        XCTAssertEqual(saved.sourceToken, original.sourceToken)
-    }
-
-    func testGroupSwitchDuringMountPatchPreventsEveryWrite() async throws {
-        let context = MockMosaicoHostContext()
-        let original = PluginMountBinding(id: "mosaico", pluginID: "mosaico", mountPath: "/mosaico")
-        context.bindings = [original]
-        context.queryHandler = { _, _, _ in
-            context.activeGroupID = "synthetic-group-b"
-            return Data("{}".utf8)
-        }
-        do {
-            _ = try await saveMosaicoMount(
-                context: context,
-                original: original,
-                newPath: "",
-                draft: MosaicoMountDraft(view: .all, includeStoppedSessions: false, selections: [:]),
-                expectedGroupID: "synthetic-group-a"
-            )
-            XCTFail("Expected the group switch to prevent saving")
-        } catch {
-            XCTAssertTrue(error.localizedDescription.contains("active group changed"))
-        }
-        XCTAssertTrue(context.checkedMountEdits.isEmpty)
-        XCTAssertTrue(context.upsertedMounts.isEmpty)
+        XCTAssertEqual(result, saved)
     }
 
     func testMosaicoQuestionModelsDecodeWithAndWithoutQuestions() throws {

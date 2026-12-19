@@ -2177,22 +2177,12 @@ class WorkspaceStore(
 
     fun openLogicalPath(logicalPath: String, onResolved: (Boolean) -> Unit = {}) {
         val groupId = _uiState.value.activeGroupId
-        val trimmed = logicalPath.trim()
-        if (trimmed.isEmpty() || groupId == null) {
+        if (logicalPath.isBlank() || groupId == null) {
             onResolved(false)
             return
         }
-        val normalized = if (trimmed.startsWith("/")) trimmed else "/$trimmed"
-        val resolvedStorage = runCatching {
-            currentPathResolver().resolveLogicalNotePath(normalized)
-        }.getOrNull()
-        if (resolvedStorage != null && _uiState.value.notesMap.containsKey(resolvedStorage)) {
-            openNote(resolvedStorage)
-            onResolved(true)
-            return
-        }
         scope.launch {
-            val resolved = pluginHost.resolvePath(normalized)
+            val resolved = pluginHost.resolvePath(logicalPath)
             if (groupId != _uiState.value.activeGroupId) return@launch
             when (resolved) {
                 is uniffi.notes_peer.FfiResolvedPath.Loro -> openNote(resolved.storagePath)
@@ -2556,6 +2546,19 @@ class WorkspaceStore(
         lineLocation: Int,
     ): Int? {
         val path = normalizeNotePath(rawPath) ?: WorkspacePath.normalize(rawPath) ?: return null
+        return toggleChecklist(groupId, path, null, expectedSource, lineLocation)
+    }
+
+    suspend fun toggleEditorChecklist(groupId: String?, identity: String, expectedSource: String, lineLocation: Int): Int? =
+        toggleChecklist(groupId, null, identity, expectedSource, lineLocation)
+
+    private suspend fun toggleChecklist(
+        groupId: String?,
+        storagePath: String?,
+        editorIdentity: String?,
+        expectedSource: String,
+        lineLocation: Int,
+    ): Int? {
         return try {
             storeMutex.withLock {
                 val state = _uiState.value
@@ -2563,8 +2566,15 @@ class WorkspaceStore(
                     return@withLock null
                 }
                 val peer = activeNotes ?: return@withLock null
-                val persisted = state.notesMap[path] ?: return@withLock null
-                val note = activeEditorNote()?.takeIf { path == state.destination.activeNotePath }
+                val activePath = state.destination.activeNotePath
+                val note = activeEditorNote()?.takeIf {
+                    if (editorIdentity == null) storagePath == activePath else it.identity == editorIdentity
+                }
+                if (editorIdentity != null && note == null) return@withLock null
+                val path = storagePath ?: activePath
+                val persisted = path?.let(state.notesMap::get)
+                    ?: (state.destination as? WorkspaceDestination.Draft)?.draft?.initialMarkdown?.takeIf { note != null }
+                    ?: return@withLock null
                 val draft = editorDraft?.takeIf { note != null && it.note == note }
                 val current = draft?.markdown ?: persisted
                 if (expectedSource != current && expectedSource != persisted && expectedSource != draft?.base) {
@@ -2581,7 +2591,7 @@ class WorkspaceStore(
                     draftAutosave?.cancel()
                     editorDraft = EditorDraft(note, draft?.base ?: persisted, updated)
                     if (!flushEditorLocked()) return@withLock null
-                } else if (!saveCheckedNoteLocked(peer, groupId, path, persisted, updated)) {
+                } else if (path == null || !saveCheckedNoteLocked(peer, groupId, path, persisted, updated)) {
                     return@withLock null
                 }
                 mutation.movedToLine

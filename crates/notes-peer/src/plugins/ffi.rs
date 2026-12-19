@@ -12,6 +12,8 @@ use spiti_plugin_api::{
     StatusTone, TextAnchor,
 };
 
+use spiti_plugin_api::PATCH_MOUNT_OPTIONS_QUERY;
+
 use crate::ffi::LocalNotes;
 use crate::logical_path::{LogicalPath, PathResolver};
 use crate::plugins::config::{
@@ -471,8 +473,21 @@ impl LocalNotes {
         let store = self
             .store_lock()
             .map_err(|e| FfiPluginError::ProviderFailure { detail: e })?;
+        Self::namespace_inputs_locked(&store)
+    }
+
+    fn namespace_inputs_locked(
+        store: &crate::checkpoint::CheckpointStore,
+    ) -> Result<
+        (
+            Vec<WorkspacePath>,
+            crate::plugins::config::PluginGroupConfig,
+            String,
+        ),
+        FfiPluginError,
+    > {
         let settings_map =
-            Self::path_settings_locked(&store).map_err(|e| FfiPluginError::ProviderFailure {
+            Self::path_settings_locked(store).map_err(|e| FfiPluginError::ProviderFailure {
                 detail: e.to_string(),
             })?;
         let config = parse_group_config_from_map(&settings_map);
@@ -487,8 +502,69 @@ impl LocalNotes {
                 detail: e.to_string(),
             })?;
         let paths: Vec<WorkspacePath> = catalog.entries().map(|e| e.path.clone()).collect();
-        let group_id = Self::group_id_locked(&store);
+        let group_id = Self::group_id_locked(store);
         Ok((paths, config, group_id))
+    }
+
+    fn check_unoccupied_mount_path(
+        &self,
+        store: &crate::checkpoint::CheckpointStore,
+        path: &LogicalPath,
+    ) -> Result<(), FfiPluginError> {
+        let (paths, config, group) = Self::namespace_inputs_locked(store)?;
+        let resolver = PathResolver::new(&paths);
+        let directories = Self::collect_existing_logical_dirs(&paths);
+        let router = NamespaceRouter::new(&resolver, &config, self.plugin_registry(), group);
+        let occupied = router.resolve(path).is_some()
+            || directories
+                .iter()
+                .any(|directory| directory.comparison_key() == path.comparison_key());
+        if occupied {
+            return Err(FfiPluginError::Conflict {
+                detail: "That path already exists. Choose a new path.".to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Replaces options only if the active binding still matches the caller's snapshot.
+    fn update_plugin_mount_options(
+        &self,
+        expected: FfiMountBinding,
+        options_json: String,
+    ) -> Result<(), FfiPluginError> {
+        let source_token = expected.source_token.clone();
+        let expected = MountBinding::try_from(expected)?;
+        let store_failure = |e: crate::ffi::WorkspaceError| FfiPluginError::ProviderFailure {
+            detail: e.to_string(),
+        };
+        let missing = || FfiPluginError::NotFound {
+            detail: "This mount is no longer available.".to_string(),
+        };
+        let conflict = || FfiPluginError::Conflict {
+            detail: "This mount changed. Reopen it before saving.".to_string(),
+        };
+        self.mutate_settings_json(
+            store_failure,
+            |store| {
+                let scopes = Self::path_settings_locked(store).map_err(store_failure)?;
+                let scope = active_mount_scope(scopes, &expected.id).ok_or_else(missing)?;
+                let current_token = mount_source_token(&Self::group_id_locked(store), &scope);
+                if source_token.as_deref() != Some(current_token.as_str()) {
+                    return Err(conflict());
+                }
+                Ok(scope)
+            },
+            |existing| match update_mount_options_in_settings_json(
+                existing,
+                &expected,
+                &options_json,
+            )? {
+                MountOptionsUpdate::Applied(updated) => Ok(updated),
+                MountOptionsUpdate::Conflict => Err(conflict()),
+                MountOptionsUpdate::Missing => Err(missing()),
+            },
+        )
     }
 
     fn collect_existing_logical_dirs(paths: &[WorkspacePath]) -> Vec<LogicalPath> {
@@ -575,44 +651,110 @@ impl LocalNotes {
         )
     }
 
-    /// Replaces options only if the active binding still matches the caller's snapshot.
-    pub fn update_plugin_mount_options(
+    /// Commits a provider-owned mount draft in the group that opened the editor.
+    pub fn save_plugin_mount_options(
         &self,
-        expected: FfiMountBinding,
-        options_json: String,
-    ) -> Result<(), FfiPluginError> {
-        let source_token = expected.source_token.clone();
-        let expected = MountBinding::try_from(expected)?;
-        let store_failure = |e: crate::ffi::WorkspaceError| FfiPluginError::ProviderFailure {
-            detail: e.to_string(),
+        expected_group_id: String,
+        plugin_id: String,
+        original: Option<FfiMountBinding>,
+        path: Option<String>,
+        edits_json: String,
+    ) -> Result<FfiMountBinding, FfiPluginError> {
+        let changed_group = || FfiPluginError::Conflict {
+            detail: "The active group changed. Reopen the mount editor.".to_owned(),
         };
-        let missing = || FfiPluginError::NotFound {
-            detail: "This mount is no longer available.".to_string(),
-        };
-        let conflict = || FfiPluginError::Conflict {
-            detail: "This mount changed. Reopen it before saving.".to_string(),
-        };
-        self.mutate_settings_json(
-            store_failure,
-            |store| {
-                let scopes = Self::path_settings_locked(store).map_err(store_failure)?;
-                let scope = active_mount_scope(scopes, &expected.id).ok_or_else(missing)?;
-                let current_token = mount_source_token(&Self::group_id_locked(store), &scope);
-                if source_token.as_deref() != Some(current_token.as_str()) {
-                    return Err(conflict());
+        {
+            let store = self
+                .store_lock()
+                .map_err(|detail| FfiPluginError::ProviderFailure { detail })?;
+            if !Self::group_id_locked(&store).eq_ignore_ascii_case(&expected_group_id) {
+                return Err(changed_group());
+            }
+        }
+        let mut current = match original.as_ref() {
+            Some(original) => {
+                let active = self
+                    .plugin_group_config()?
+                    .mounts
+                    .into_iter()
+                    .find(|mount| mount.plugin_id == plugin_id && mount.id == original.id)
+                    .ok_or_else(|| FfiPluginError::NotFound {
+                        detail: "This mount is no longer available.".to_owned(),
+                    })?;
+                if active.source_token != original.source_token
+                    || active.mount_path != original.mount_path
+                    || active.pattern != original.pattern
+                {
+                    return Err(FfiPluginError::Conflict {
+                        detail: "This mount changed. Reopen it before saving.".to_owned(),
+                    });
                 }
-                Ok(scope)
+                active
+            }
+            None => FfiMountBinding {
+                id: uuid::Uuid::new_v4().to_string(),
+                mount_path: Some(canonical_plugin_mount_path(path.unwrap_or_default(), None)?),
+                pattern: None,
+                plugin_id,
+                options_json: "{}".to_owned(),
+                source_token: None,
             },
-            |existing| match update_mount_options_in_settings_json(
-                existing,
-                &expected,
-                &options_json,
-            )? {
-                MountOptionsUpdate::Applied(updated) => Ok(updated),
-                MountOptionsUpdate::Conflict => Err(conflict()),
-                MountOptionsUpdate::Missing => Err(missing()),
-            },
-        )
+        };
+
+        let parse_json = |raw: &str| {
+            serde_json::from_str::<serde_json::Value>(raw).map_err(|error| {
+                FfiPluginError::InvalidConfig {
+                    detail: error.to_string(),
+                }
+            })
+        };
+        let request = serde_json::json!({
+            "original": parse_json(original.as_ref().map_or("{}", |binding| &binding.options_json))?,
+            "current": parse_json(&current.options_json)?,
+            "draft": parse_json(&edits_json)?,
+        });
+        let patched = self.query_plugin(
+            current.plugin_id.clone(),
+            PATCH_MOUNT_OPTIONS_QUERY.to_owned(),
+            request.to_string(),
+        )?;
+        let options =
+            String::from_utf8(patched).map_err(|error| FfiPluginError::InvalidConfig {
+                detail: error.to_string(),
+            })?;
+
+        if original.is_some() {
+            self.update_plugin_mount_options(current.clone(), options.clone())?;
+        } else {
+            let binding = MountBinding::try_from(FfiMountBinding {
+                options_json: options.clone(),
+                ..current.clone()
+            })?;
+            let MountMatcher::Exact(logical_path) = &binding.matcher else {
+                return Err(FfiPluginError::InvalidConfig {
+                    detail: "A new mount requires an exact path.".to_owned(),
+                });
+            };
+            self.mutate_settings_json(
+                |error| FfiPluginError::ProviderFailure {
+                    detail: error.to_string(),
+                },
+                |store| {
+                    if !Self::group_id_locked(store).eq_ignore_ascii_case(&expected_group_id) {
+                        return Err(changed_group());
+                    }
+                    self.check_unoccupied_mount_path(store, logical_path)?;
+                    Ok("/".to_owned())
+                },
+                |existing| Ok(upsert_mount_in_root_json(existing, &binding)?),
+            )?;
+            current.source_token = Some(mount_source_token(
+                &expected_group_id.to_ascii_lowercase(),
+                "/",
+            ));
+        }
+        current.options_json = options;
+        Ok(current)
     }
 
     pub fn remove_plugin_mount(&self, mount_id: String) -> Result<(), FfiPluginError> {
@@ -1206,6 +1348,48 @@ mod tests {
             .expect("from_store")
             .with_plugin_registry(PluginRegistry::new(plugins));
         (dir, notes)
+    }
+
+    #[test]
+    fn mount_editor_owns_creation_and_rejects_repointed_bindings() {
+        let (_dir, notes) = test_local_notes_with_plugins(vec![Arc::new(
+            spiti_plugin_mosaico::MosaicoPlugin::new(),
+        )]);
+        let draft = serde_json::json!({"view": "channels", "include_stopped_sessions": false, "selections": {}}).to_string();
+        let save = |original, path| {
+            notes.save_plugin_mount_options(
+                String::new(),
+                "mosaico".to_owned(),
+                original,
+                path,
+                draft.clone(),
+            )
+        };
+        let created = save(None, Some("/studio".to_owned())).unwrap();
+        assert_eq!(created.mount_path.as_deref(), Some("/studio"));
+        assert!(created.source_token.is_some());
+        assert!(matches!(
+            save(None, Some("/studio".to_owned())),
+            Err(FfiPluginError::Conflict { .. })
+        ));
+        assert_eq!(notes.plugin_group_config().unwrap().mounts.len(), 1);
+
+        notes
+            .upsert_plugin_mount(FfiMountBinding {
+                mount_path: Some("/other-studio".to_owned()),
+                ..created.clone()
+            })
+            .unwrap();
+        assert!(matches!(
+            save(Some(created), None),
+            Err(FfiPluginError::Conflict { .. })
+        ));
+        assert_eq!(
+            notes.plugin_group_config().unwrap().mounts[0]
+                .mount_path
+                .as_deref(),
+            Some("/other-studio")
+        );
     }
 
     #[test]

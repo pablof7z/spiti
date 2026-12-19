@@ -53,6 +53,7 @@ import kotlinx.coroutines.launch
 
 data class InlineNoteActions(
     val toggle: suspend (path: String, expectedSource: String, lineLocation: Int) -> Int?,
+    val toggleEditor: suspend (expectedSource: String, lineLocation: Int) -> Int?,
     val moveNote: suspend (path: String, expectedSource: String, markdown: String) -> Boolean,
 )
 
