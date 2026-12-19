@@ -1630,6 +1630,261 @@ final class KanbanTests: XCTestCase {
         _ = blockID
     }
 
+    func testInsertKanbanColumnAtCursorSplitsProseSurvivesPickerBlurAndRestoresCursorOnUndo() throws {
+        let initial = "# Dashboard\n\n## Needs Decision\n\n## In Progress\n\n## Notes\n"
+        let session = SegmentedEditorSession()
+        session.path = "dashboard.md"
+        session.allowsEditing = true
+        session.persistDebounceNanoseconds = 0
+        var savedBody = initial
+        session.onEdit = { _, updated in
+            savedBody = updated
+            return true
+        }
+        session.loadFromBody(initial, preserveBlockIDs: false)
+        XCTAssertEqual(session.parsed.blocks.count, 1)
+        guard case .prose(let proseID, let proseText) = session.parsed.blocks[0] else {
+            return XCTFail("Expected single prose block")
+        }
+
+        // Put cursor on the blank line between "## Needs Decision" and "## In Progress".
+        let ns = proseText as NSString
+        let afterFirstHeading = ns.range(of: "## Needs Decision\n").upperBound
+        session.setWidgetFocus(.prose(proseID))
+        session.updateProseSelection(blockID: proseID, selection: NSRange(location: afterFirstHeading, length: 0))
+
+        // Simulate opening ⌘P or the "..." picker sheet: editor blurs and loses all live focus.
+        session.resegmentAfterProseBlur(blockID: proseID)
+        session.focusedProseID = nil
+        session.activeFocus = nil
+        XCTAssertFalse(session.isAnyBlockFocused)
+
+        // Insert first column via external snippet (exact path used by ⌘P and "..." picker sheet).
+        let firstSnippet = KanbanColumnBlockParser.formatFencedBlock(
+            KanbanColumnBlockSpec(path: "/work/board", column: "col-needs-decision")
+        )
+        session.insertExternalSnippet(firstSnippet, undoActionName: "Insert Kanban Column")
+
+        XCTAssertEqual(session.parsed.blocks.count, 3)
+        if case .prose(_, let before) = session.parsed.blocks[0],
+           case .kanbanColumn(let firstKanbanID, let firstCode, _) = session.parsed.blocks[1],
+           case .prose(_, let after) = session.parsed.blocks[2] {
+            XCTAssertEqual(before, "## Needs Decision")
+            XCTAssertTrue(firstCode.contains("column: col-needs-decision"))
+            XCTAssertEqual(after, "## In Progress\n\n## Notes")
+            XCTAssertEqual(session.selectedBlockID, firstKanbanID)
+        } else {
+            XCTFail("Expected [prose, kanbanColumn, prose], got \(session.parsed.blocks)")
+        }
+
+        let needsRange = try XCTUnwrap(savedBody.range(of: "## Needs Decision"))
+        let embedRange = try XCTUnwrap(savedBody.range(of: "column: col-needs-decision"))
+        let inProgressRange = try XCTUnwrap(savedBody.range(of: "## In Progress"))
+        XCTAssertLessThan(needsRange.upperBound, embedRange.lowerBound)
+        XCTAssertLessThan(embedRange.upperBound, inProgressRange.lowerBound)
+
+        // Consecutive insert without re-focusing prose stays right after the first embed, before "## In Progress".
+        let secondSnippet = KanbanColumnBlockParser.formatFencedBlock(
+            KanbanColumnBlockSpec(path: "/work/board", column: "col-in-progress")
+        )
+        session.insertExternalSnippet(secondSnippet, undoActionName: "Insert Kanban Column")
+        XCTAssertEqual(session.parsed.blocks.count, 4)
+        if case .kanbanColumn(_, let secondCode, _) = session.parsed.blocks[2] {
+            XCTAssertTrue(secondCode.contains("column: col-in-progress"))
+        } else {
+            XCTFail("Expected second kanban column at index 2, got \(session.parsed.blocks)")
+        }
+
+        // Undo both inserts -> merges prose back cleanly and restores original cursor offset.
+        session.undo()
+        XCTAssertEqual(session.parsed.blocks.count, 3)
+        session.undo()
+        XCTAssertEqual(session.parsed.blocks.count, 1)
+        XCTAssertEqual(savedBody, initial)
+        XCTAssertEqual(session.proseFocusSelection, NSRange(location: afterFirstHeading, length: 0))
+    }
+
+    func testInsertKanbanColumnHonorsProseStartTitleEmptyProseChecklistAndClearsOnNoteSwitch() throws {
+        let snippet = KanbanColumnBlockParser.formatFencedBlock(
+            KanbanColumnBlockSpec(path: "/work/board", column: "col-active")
+        )
+
+        // 1. Cursor at offset 0 of prose (followed by blur) inserts BEFORE the prose block.
+        do {
+            let initial = "# Top Insert\n\nExisting paragraph.\n"
+            let session = SegmentedEditorSession()
+            session.allowsEditing = true
+            session.persistDebounceNanoseconds = 0
+            var saved = initial
+            session.onEdit = { _, updated in saved = updated; return true }
+            session.loadFromBody(initial, preserveBlockIDs: false)
+            let proseID = try XCTUnwrap(session.parsed.blocks.first?.id)
+            session.setWidgetFocus(.prose(proseID))
+            session.updateProseSelection(blockID: proseID, selection: NSRange(location: 0, length: 0))
+            session.resegmentAfterProseBlur(blockID: proseID)
+            session.focusedProseID = nil
+            session.activeFocus = nil
+
+            session.insertExternalSnippet(snippet, undoActionName: "Insert Kanban Column")
+            XCTAssertEqual(session.parsed.blocks.count, 2)
+            if case .kanbanColumn = session.parsed.blocks[0],
+               case .prose(_, let trailing) = session.parsed.blocks[1] {
+                XCTAssertEqual(trailing, "Existing paragraph.")
+            } else {
+                XCTFail("Expected kanban column before prose, got \(session.parsed.blocks)")
+            }
+            let embedIdx = try XCTUnwrap(saved.range(of: "```kanban-column")?.lowerBound)
+            let proseIdx = try XCTUnwrap(saved.range(of: "Existing paragraph.")?.lowerBound)
+            XCTAssertLessThan(embedIdx, proseIdx)
+        }
+
+        // 2. Cursor in Title (followed by blur) inserts at block index 0.
+        do {
+            let initial = "# Title Focus\n\nBody text.\n"
+            let session = SegmentedEditorSession()
+            session.allowsEditing = true
+            session.persistDebounceNanoseconds = 0
+            session.onEdit = { _, _ in true }
+            session.loadFromBody(initial, preserveBlockIDs: false)
+            session.setWidgetFocus(.title)
+            session.activeFocus = nil
+
+            session.insertExternalSnippet(snippet, undoActionName: "Insert Kanban Column")
+            if case .kanbanColumn = session.parsed.blocks.first {} else {
+                XCTFail("Expected kanban column at index 0 when cursor was in title, got \(session.parsed.blocks)")
+            }
+        }
+
+        // 3. Cursor in an empty prose block between two blocks survives resegmentAfterProseBlur removal.
+        do {
+            let initial = "# Middle Empty\n\n```kanban-column\npath: /work/board\ncolumn: col-a\n```\n\n```kanban-column\npath: /work/board\ncolumn: col-b\n```\n"
+            let session = SegmentedEditorSession()
+            session.allowsEditing = true
+            session.persistDebounceNanoseconds = 0
+            session.onEdit = { _, _ in true }
+            session.loadFromBody(initial, preserveBlockIDs: false)
+            XCTAssertEqual(session.parsed.blocks.count, 2)
+
+            let emptyProseID = UUID()
+            session.parsed.blocks.insert(.prose(id: emptyProseID, text: ""), at: 1)
+            session.focusProseBlock(emptyProseID, at: 0)
+            // Blur removes the empty prose block, but must remap anchor to block index 1 (between col-a and col-b).
+            session.resegmentAfterProseBlur(blockID: emptyProseID)
+            session.focusedProseID = nil
+            session.activeFocus = nil
+            XCTAssertEqual(session.parsed.blocks.count, 2)
+
+            session.insertExternalSnippet(snippet, undoActionName: "Insert Kanban Column")
+            XCTAssertEqual(session.parsed.blocks.count, 3)
+            if case .kanbanColumn(_, let first, _) = session.parsed.blocks[0],
+               case .kanbanColumn(_, let middle, _) = session.parsed.blocks[1],
+               case .kanbanColumn(_, let last, _) = session.parsed.blocks[2] {
+                XCTAssertTrue(first.contains("col-a"))
+                XCTAssertTrue(middle.contains("col-active"))
+                XCTAssertTrue(last.contains("col-b"))
+            } else {
+                XCTFail("Expected inserted column between col-a and col-b, got \(session.parsed.blocks)")
+            }
+        }
+
+        // 4. Cursor on a middle checklist item splits the checklist right after that item.
+        do {
+            let initial = "# Checklist Split\n\n- [ ] First\n- [ ] Second\n- [ ] Third\n"
+            let session = SegmentedEditorSession()
+            session.allowsEditing = true
+            session.persistDebounceNanoseconds = 0
+            session.onEdit = { _, _ in true }
+            session.loadFromBody(initial, preserveBlockIDs: false)
+            guard case .checklist(_, let items) = session.parsed.blocks.first, items.count == 3 else {
+                return XCTFail("Expected 3-item checklist")
+            }
+            session.focusChecklistItem(items[0].id)
+            session.focusedItemID = nil
+            session.activeFocus = nil
+
+            session.insertExternalSnippet(snippet, undoActionName: "Insert Kanban Column")
+            XCTAssertEqual(session.parsed.blocks.count, 3)
+            if case .checklist(_, let beforeItems) = session.parsed.blocks[0],
+               case .kanbanColumn = session.parsed.blocks[1],
+               case .checklist(_, let afterItems) = session.parsed.blocks[2] {
+                XCTAssertEqual(beforeItems.map(\.title), ["First"])
+                XCTAssertEqual(afterItems.map(\.title), ["Second", "Third"])
+            } else {
+                XCTFail("Expected [checklist(1), kanbanColumn, checklist(2)], got \(session.parsed.blocks)")
+            }
+        }
+
+        // 5. Switching notes (preserveBlockIDs: false) clears remembered anchor so insert appends cleanly.
+        do {
+            let session = SegmentedEditorSession()
+            session.allowsEditing = true
+            session.persistDebounceNanoseconds = 0
+            session.onEdit = { _, _ in true }
+            session.loadFromBody("# Note A\n\nAlpha\n", preserveBlockIDs: false)
+            session.setWidgetFocus(.title)
+            session.activeFocus = nil
+
+            session.loadFromBody("# Note B\n\nBeta\n", preserveBlockIDs: false)
+            session.insertExternalSnippet(snippet, undoActionName: "Insert Kanban Column")
+            XCTAssertEqual(session.parsed.blocks.count, 2)
+            if case .prose(_, let first) = session.parsed.blocks[0],
+               case .kanbanColumn = session.parsed.blocks[1] {
+                XCTAssertEqual(first, "Beta")
+            } else {
+                XCTFail("Expected append after note switch with no cursor placed, got \(session.parsed.blocks)")
+            }
+        }
+    }
+
+    func testSegmentedProseTextViewReportsFinalCursorBeforeBlur() throws {
+        var markdown = "First paragraph\n\nSecond paragraph"
+        var events: [String] = []
+        var latestSelection: NSRange?
+
+        let view = SegmentedProseTextView(
+            markdown: Binding(get: { markdown }, set: { markdown = $0 }),
+            actionTrigger: .constant(.none),
+            isEditable: true,
+            accentUIColor: .systemBlue,
+            requestFocusToken: 0,
+            workspaceRevisionTick: 0,
+            resolveLinkedEntry: { _ in nil },
+            onFocusChanged: { focused in
+                events.append(focused ? "focus:true" : "focus:false")
+            },
+            onActiveStateChanged: { _ in },
+            onOpenLink: { _ in },
+            onOpenTag: { _ in },
+            onPromoteLine: { _ in nil },
+            onOpenCreatedPage: { _ in },
+            onSpawnChecklist: { _, _, _ in },
+            onAttach: { _ in },
+            onInsertAttachments: { _, _, _ in },
+            onBackspaceAtStart: { false },
+            onSelectionChanged: { range in
+                latestSelection = range
+                events.append("sel:\(range.location)")
+            }
+        )
+
+        let (window, host) = mountInWindow(view, size: CGSize(width: 420, height: 300))
+        defer { window.isHidden = true }
+
+        let tv = try XCTUnwrap(collectSubviews(of: UITextView.self, in: host.view).first)
+        let targetOffset = (markdown as NSString).range(of: "Second").location
+        tv.becomeFirstResponder()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        tv.selectedRange = NSRange(location: targetOffset, length: 0)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        tv.resignFirstResponder()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertEqual(latestSelection?.location, targetOffset)
+        let blurIndex = try XCTUnwrap(events.lastIndex(of: "focus:false"))
+        let selIndex = try XCTUnwrap(events.lastIndex(of: "sel:\(targetOffset)"))
+        XCTAssertLessThan(selIndex, blurIndex, "Final cursor offset must be reported before focus:false clears live focus")
+    }
+
     func testInsertKanbanColumnCommandIsRegistered() {
         let def = CommandRegistry.definition(for: .command(id: CommandID.insertKanbanColumn))
         XCTAssertNotNil(def)

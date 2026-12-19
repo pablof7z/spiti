@@ -68,6 +68,14 @@ final class SegmentedEditorSession {
         let token: Int
     }
 
+    private enum InsertionAnchor: Equatable {
+        case startOfDocument
+        case prose(blockID: UUID, selection: NSRange)
+        case checklistItem(blockID: UUID, itemID: UUID)
+        case afterBlock(UUID)
+        case atBlockIndex(Int)
+    }
+
     var activeFocus: FocusTarget? = nil
     var linkListFocusRequest: LinkListFocusRequest? = nil
     @ObservationIgnored private var linkListFocusCounter: Int = 0
@@ -94,17 +102,24 @@ final class SegmentedEditorSession {
     func setWidgetFocus(_ target: FocusTarget?) {
         activeFocus = target
         switch target {
-        case .table, .linkList, .selectedBlock:
+        case .table(let id), .linkList(let id), .selectedBlock(let id):
+            lastInsertionAnchor = .afterBlock(id)
             focusedProseID = nil
             focusedItemID = nil
             onRequestActiveField?(nil)
         case .title:
+            lastInsertionAnchor = .startOfDocument
             focusedProseID = nil
             focusedItemID = nil
         case .prose(let id):
+            let selection = lastProseSelectionByBlockID[id] ?? defaultProseSelection(for: id)
+            lastInsertionAnchor = .prose(blockID: id, selection: selection)
             focusedProseID = id
             focusedItemID = nil
         case .checklistItem(let id):
+            if let idx = blockIndex(containing: id) {
+                lastInsertionAnchor = .checklistItem(blockID: parsed.blocks[idx].id, itemID: id)
+            }
             focusedProseID = nil
             focusedItemID = id
         case nil:
@@ -152,6 +167,10 @@ final class SegmentedEditorSession {
     var proseFocusTokens: [UUID: Int] = [:]
     var itemFocusTokens: [UUID: Int] = [:]
     @ObservationIgnored private var lastProseSelectionByBlockID: [UUID: NSRange] = [:]
+    /// Remembers the last cursor/focus location within the current note so modal pickers
+    /// (Command Palette, Insert Kanban Column, attachment sheets) that blur the editor
+    /// still insert at the user's cursor instead of appending.
+    @ObservationIgnored private var lastInsertionAnchor: InsertionAnchor? = nil
 
     /// Single document-level undo manager owned exclusively by `SegmentedEditorSession`.
     /// `groupsByEvent` is disabled so structural block mutations never nest inside UIKit runloop groups.
@@ -248,6 +267,7 @@ final class SegmentedEditorSession {
             undoManager.removeAllActions()
             pendingSelectionBeforeTyping = nil
             lastProseSelectionByBlockID.removeAll()
+            lastInsertionAnchor = nil
             activeFocus = nil
             focusedProseID = nil
             focusedItemID = nil
@@ -331,6 +351,15 @@ final class SegmentedEditorSession {
 
     func updateProseSelection(blockID: UUID, selection: NSRange) {
         lastProseSelectionByBlockID[blockID] = selection
+        lastInsertionAnchor = .prose(blockID: blockID, selection: selection)
+    }
+
+    private func defaultProseSelection(for blockID: UUID) -> NSRange {
+        if let block = parsed.blocks.first(where: { $0.id == blockID }),
+           case .prose(_, let text) = block {
+            return NSRange(location: (text as NSString).length, length: 0)
+        }
+        return NSRange(location: 0, length: 0)
     }
 
     func captureCurrentSelection() -> UndoSelection {
@@ -643,42 +672,171 @@ final class SegmentedEditorSession {
         let trimmed = snippet.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         flushPendingPersist()
-        let appended = SegmentedDocumentCodec.parse(
+        let blocks = SegmentedDocumentCodec.parse(
             trimmed,
             pluginFenceLanguages: pluginFenceLanguages
         ).blocks
-        guard !appended.isEmpty else { return }
-        if let insertIndex = preferredInsertionBlockIndex() {
-            parsed.blocks.insert(contentsOf: appended, at: insertIndex)
-        } else {
-            parsed.blocks.append(contentsOf: appended)
-        }
-        persist(
-            scope: .document,
+        guard !blocks.isEmpty else { return }
+        insertBlocksAtCurrentCursor(
+            blocks,
             undoActionName: undoActionName,
             isStructural: undoActionName != nil
         )
     }
 
-    private func preferredInsertionBlockIndex() -> Int? {
-        if let selectedBlockID,
-           let idx = parsed.blocks.firstIndex(where: { $0.id == selectedBlockID }) {
-            return idx + 1
+    private func resolveInsertionAnchor() -> InsertionAnchor? {
+        if activeFocus == .title {
+            return .startOfDocument
         }
-        if let focusedProseID,
-           let idx = parsed.blocks.firstIndex(where: { $0.id == focusedProseID }) {
-            return idx + 1
+        if let selectedBlockID {
+            return .afterBlock(selectedBlockID)
         }
-        if let focusedItemID,
-           let idx = parsed.blocks.firstIndex(where: {
-               if case .checklist(_, let items) = $0 {
-                   return items.contains(where: { $0.id == focusedItemID })
-               }
-               return false
-           }) {
-            return idx + 1
+        if let focusedProseID {
+            let selection = lastProseSelectionByBlockID[focusedProseID]
+                ?? defaultProseSelection(for: focusedProseID)
+            return .prose(blockID: focusedProseID, selection: selection)
         }
-        return nil
+        if let focusedItemID, let idx = blockIndex(containing: focusedItemID) {
+            return .checklistItem(blockID: parsed.blocks[idx].id, itemID: focusedItemID)
+        }
+        if case .table(let id) = activeFocus {
+            return .afterBlock(id)
+        }
+        if case .linkList(let id) = activeFocus {
+            return .afterBlock(id)
+        }
+        return lastInsertionAnchor
+    }
+
+    private func insertBlocksAtCurrentCursor(
+        _ blocks: [SegmentedBlock],
+        undoActionName: String?,
+        isStructural: Bool
+    ) {
+        guard allowsEditing, !blocks.isEmpty else { return }
+        let anchor = resolveInsertionAnchor()
+        var beforeSelection = captureCurrentSelection()
+        var insertedFirstIndex = parsed.blocks.count
+
+        switch anchor {
+        case .startOfDocument:
+            beforeSelection = .title
+            insertedFirstIndex = 0
+            parsed.blocks.insert(contentsOf: blocks, at: 0)
+
+        case .prose(let blockID, let selection):
+            if let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
+               case .prose(_, let proseText) = parsed.blocks[blockIndex] {
+                let maxLen = (proseText as NSString).length
+                let clampedLoc = max(0, min(selection.location, maxLen))
+                let clampedLen = max(0, min(selection.length, maxLen - clampedLoc))
+                beforeSelection = .prose(
+                    blockIndex: blockIndex,
+                    range: NSRange(location: clampedLoc, length: clampedLen)
+                )
+                let split = SegmentedDocumentCodec.splitProseForBlockInsertion(
+                    proseText,
+                    atUTF16Offset: clampedLoc
+                )
+                let cleanBefore = split.before.trimmingCharacters(in: .newlines)
+                let cleanAfter = split.after.trimmingCharacters(in: .newlines)
+                var replacement: [SegmentedBlock] = []
+                if !cleanBefore.isEmpty {
+                    replacement.append(.prose(id: blockID, text: cleanBefore))
+                    insertedFirstIndex = blockIndex + 1
+                    replacement.append(contentsOf: blocks)
+                    if !cleanAfter.isEmpty {
+                        replacement.append(.prose(text: cleanAfter))
+                    }
+                } else {
+                    insertedFirstIndex = blockIndex
+                    replacement.append(contentsOf: blocks)
+                    if !cleanAfter.isEmpty {
+                        replacement.append(.prose(id: blockID, text: cleanAfter))
+                    }
+                }
+                parsed.blocks.replaceSubrange(blockIndex...blockIndex, with: replacement)
+            } else {
+                insertedFirstIndex = parsed.blocks.count
+                parsed.blocks.append(contentsOf: blocks)
+            }
+
+        case .checklistItem(let blockID, let itemID):
+            if let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
+               case .checklist(_, let items) = parsed.blocks[blockIndex] {
+                if let itemIdx = items.firstIndex(where: { $0.id == itemID }),
+                   itemIdx + 1 < items.count {
+                    let beforeItems = Array(items[...itemIdx])
+                    let afterItems = Array(items[(itemIdx + 1)...])
+                    var replacement: [SegmentedBlock] = [.checklist(id: blockID, items: beforeItems)]
+                    insertedFirstIndex = blockIndex + 1
+                    replacement.append(contentsOf: blocks)
+                    replacement.append(.checklist(items: afterItems))
+                    parsed.blocks.replaceSubrange(blockIndex...blockIndex, with: replacement)
+                } else {
+                    insertedFirstIndex = blockIndex + 1
+                    parsed.blocks.insert(contentsOf: blocks, at: insertedFirstIndex)
+                }
+            } else {
+                insertedFirstIndex = parsed.blocks.count
+                parsed.blocks.append(contentsOf: blocks)
+            }
+
+        case .afterBlock(let blockID):
+            if let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }) {
+                if Self.isAtomicBlock(parsed.blocks[blockIndex]) {
+                    beforeSelection = .selectedBlock(blockIndex: blockIndex)
+                }
+                insertedFirstIndex = blockIndex + 1
+                parsed.blocks.insert(contentsOf: blocks, at: insertedFirstIndex)
+            } else {
+                insertedFirstIndex = parsed.blocks.count
+                parsed.blocks.append(contentsOf: blocks)
+            }
+
+        case .atBlockIndex(let rawIndex):
+            insertedFirstIndex = max(0, min(rawIndex, parsed.blocks.count))
+            parsed.blocks.insert(contentsOf: blocks, at: insertedFirstIndex)
+
+        case nil:
+            insertedFirstIndex = parsed.blocks.count
+            parsed.blocks.append(contentsOf: blocks)
+        }
+
+        if blocks.contains(where: { if case .prose = $0 { return true }; return false }) {
+            mergeAdjacentProseBlocks()
+        }
+
+        let singleInsertedAtomic: (id: UUID, index: Int)? = {
+            guard blocks.count == 1, Self.isAtomicBlock(blocks[0]),
+                  let idx = parsed.blocks.firstIndex(where: { $0.id == blocks[0].id }) else {
+                return nil
+            }
+            return (blocks[0].id, idx)
+        }()
+
+        let afterSelection: UndoSelection = singleInsertedAtomic.map { .selectedBlock(blockIndex: $0.index) }
+            ?? captureCurrentSelection()
+
+        if let lastInserted = blocks.last,
+           parsed.blocks.contains(where: { $0.id == lastInserted.id }) {
+            lastInsertionAnchor = .afterBlock(lastInserted.id)
+        } else {
+            lastInsertionAnchor = .atBlockIndex(min(insertedFirstIndex + blocks.count, parsed.blocks.count))
+        }
+
+        persist(
+            scope: .document,
+            undoActionName: undoActionName,
+            isStructural: isStructural,
+            selectionBefore: beforeSelection,
+            selectionAfter: afterSelection
+        )
+
+        if let inserted = singleInsertedAtomic {
+            selectAtomicBlock(inserted.id)
+            requestScrollToBlock(inserted.id)
+        }
     }
 
     enum AttachmentInsertionTarget {
@@ -766,21 +924,50 @@ final class SegmentedEditorSession {
         onDismissKeyboard?()
     }
 
+    private func removeEmptyProseBlock(at blockIndex: Int) {
+        guard parsed.blocks.indices.contains(blockIndex),
+              case .prose(let blockID, _) = parsed.blocks[blockIndex] else { return }
+        let wasAnchor: Bool = {
+            if case .prose(let anchorID, _) = lastInsertionAnchor {
+                return anchorID == blockID
+            }
+            return false
+        }()
+        let surroundingProse: (prevID: UUID, prevLength: Int)? = {
+            guard blockIndex > 0,
+                  blockIndex + 1 < parsed.blocks.count,
+                  case .prose(let prevID, let prevText) = parsed.blocks[blockIndex - 1],
+                  case .prose(_, let nextText) = parsed.blocks[blockIndex + 1],
+                  !prevText.isEmpty, !nextText.isEmpty else {
+                return nil
+            }
+            return (prevID, (prevText as NSString).length)
+        }()
+        parsed.blocks.remove(at: blockIndex)
+        mergeAdjacentProseBlocks()
+        if wasAnchor {
+            if let surrounding = surroundingProse {
+                // mergeAdjacentProseBlocks joins prevText + "\n\n" + nextText;
+                // offset prevLength + 1 sits on the blank separator line between them.
+                let sel = NSRange(location: surrounding.prevLength + 1, length: 0)
+                lastProseSelectionByBlockID[surrounding.prevID] = sel
+                lastInsertionAnchor = .prose(blockID: surrounding.prevID, selection: sel)
+            } else {
+                lastInsertionAnchor = .atBlockIndex(blockIndex)
+            }
+        }
+    }
+
     func pruneEmptyProseBlocks(keeping keptBlockID: UUID? = nil) {
         guard allowsEditing else { return }
-        var removedAny = false
         var idx = parsed.blocks.count - 1
         while idx >= 0 {
             if case .prose(let id, let text) = parsed.blocks[idx],
                id != keptBlockID,
                text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                parsed.blocks.remove(at: idx)
-                removedAny = true
+                removeEmptyProseBlock(at: idx)
             }
             idx -= 1
-        }
-        if removedAny {
-            mergeAdjacentProseBlocks()
         }
     }
 
@@ -799,10 +986,26 @@ final class SegmentedEditorSession {
                 if items.count != beforeCount {
                     changed = true
                     if items.isEmpty {
+                        let wasAnchoredHere: Bool = {
+                            switch lastInsertionAnchor {
+                            case .checklistItem(let anchorBlockID, _), .afterBlock(let anchorBlockID):
+                                return anchorBlockID == id
+                            default:
+                                return false
+                            }
+                        }()
                         parsed.blocks.remove(at: idx)
                         mergeAdjacentProseBlocks()
+                        if wasAnchoredHere {
+                            lastInsertionAnchor = .atBlockIndex(idx)
+                        }
                     } else {
                         parsed.blocks[idx] = .checklist(id: id, items: items)
+                        if case .checklistItem(let anchorBlockID, let anchorItemID) = lastInsertionAnchor,
+                           anchorBlockID == id,
+                           !items.contains(where: { $0.id == anchorItemID }) {
+                            lastInsertionAnchor = .afterBlock(id)
+                        }
                     }
                 }
             }
@@ -1052,6 +1255,9 @@ final class SegmentedEditorSession {
             }
         }
         let entering = focusedItemID != itemID || quickNoteBaseline?.itemID != itemID
+        if let blockIdx = blockIndex(containing: itemID) {
+            lastInsertionAnchor = .checklistItem(blockID: parsed.blocks[blockIdx].id, itemID: itemID)
+        }
         withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
             focusedItemID = itemID
             focusedProseID = nil
@@ -1129,6 +1335,9 @@ final class SegmentedEditorSession {
     func focusProseBlock(_ blockID: UUID, at offset: Int? = nil) {
         proseFocusOffset = offset
         proseFocusSelection = offset.map { NSRange(location: $0, length: 0) }
+        let resolvedSelection = proseFocusSelection ?? defaultProseSelection(for: blockID)
+        lastProseSelectionByBlockID[blockID] = resolvedSelection
+        lastInsertionAnchor = .prose(blockID: blockID, selection: resolvedSelection)
         focusedItemID = nil
         onRequestActiveField?(nil)
         activeFocus = .prose(blockID)
@@ -1139,6 +1348,8 @@ final class SegmentedEditorSession {
     func focusProseBlock(_ blockID: UUID, selection: NSRange) {
         proseFocusOffset = selection.location
         proseFocusSelection = selection
+        lastProseSelectionByBlockID[blockID] = selection
+        lastInsertionAnchor = .prose(blockID: blockID, selection: selection)
         focusedItemID = nil
         onRequestActiveField?(nil)
         activeFocus = .prose(blockID)
@@ -1153,6 +1364,7 @@ final class SegmentedEditorSession {
         flushPendingPersist()
         commitQuickNoteIfNeeded()
         isTransitioningToSelectedBlock = true
+        lastInsertionAnchor = .afterBlock(blockID)
         activeFocus = .selectedBlock(blockID)
         focusedProseID = nil
         focusedItemID = nil
@@ -1343,6 +1555,9 @@ final class SegmentedEditorSession {
     }
 
     func focusChecklistItem(_ itemID: UUID) {
+        if let blockIdx = blockIndex(containing: itemID) {
+            lastInsertionAnchor = .checklistItem(blockID: parsed.blocks[blockIdx].id, itemID: itemID)
+        }
         focusedProseID = nil
         focusedItemID = itemID
         onRequestActiveField?(.checklistItem(itemID))
@@ -1361,6 +1576,7 @@ final class SegmentedEditorSession {
 
     func focusLinkList(blockID: UUID, target: LinkListFocusTarget) {
         guard allowsEditing else { return }
+        lastInsertionAnchor = .afterBlock(blockID)
         focusedProseID = nil
         focusedItemID = nil
         onRequestActiveField?(nil)
@@ -1481,8 +1697,7 @@ final class SegmentedEditorSession {
             if isTransitioningToSelectedBlock || selectedBlockID != nil {
                 return
             }
-            parsed.blocks.remove(at: blockIndex)
-            mergeAdjacentProseBlocks()
+            removeEmptyProseBlock(at: blockIndex)
             return
         }
 
@@ -1495,12 +1710,21 @@ final class SegmentedEditorSession {
             }
         }
         if promotedWidget {
+            let wasAnchoredHere: Bool = {
+                if case .prose(let anchorID, _) = lastInsertionAnchor {
+                    return anchorID == blockID
+                }
+                return false
+            }()
             parsed = SegmentedDocumentCodec.parse(
                 persistedBody,
                 preservingIDsFrom: parsed.blocks,
                 pluginFenceLanguages: fenceLanguages
             )
             persistedDocument = parsed
+            if wasAnchoredHere && !parsed.blocks.contains(where: { $0.id == blockID }) {
+                lastInsertionAnchor = .atBlockIndex(min(blockIndex + 1, parsed.blocks.count))
+            }
         } else {
             mergeAdjacentProseBlocks()
         }
@@ -2339,13 +2563,11 @@ final class SegmentedEditorSession {
         let trimmed = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         flushPendingPersist()
-        let block = SegmentedBlock.kanbanColumn(rawCode: trimmed)
-        if let insertIndex = preferredInsertionBlockIndex() {
-            parsed.blocks.insert(block, at: insertIndex)
-        } else {
-            parsed.blocks.append(block)
-        }
-        persist(scope: .document, undoActionName: "Insert Kanban Column", isStructural: true)
+        insertBlocksAtCurrentCursor(
+            [.kanbanColumn(rawCode: trimmed)],
+            undoActionName: "Insert Kanban Column",
+            isStructural: true
+        )
     }
 
     func updateKanbanColumnBlock(blockID: UUID, rawCode: String) {

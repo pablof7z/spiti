@@ -1954,6 +1954,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
             isApplyingInternalEdit = true
             parent.markdown = updated
             isApplyingInternalEdit = false
+            if textView?.isFirstResponder == true {
+                parent.onSelectionChanged?(edit.selection)
+            }
             reportActiveState()
             if let tv = textView, tv.isFirstResponder {
                 scheduleSourceSelectionReport()
@@ -2306,6 +2309,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             lastReportedActiveState = nil
             parent.onFocusChanged(true)
             let sel = sourceSelection
+            parent.onSelectionChanged?(sel)
             let nextIdx = fencedCodeBlocks.firstIndex(where: { $0.intersects(selection: sel) })
             if nextIdx != activeCodeBlockIndex {
                 show(projection.source, selection: sel)
@@ -2326,6 +2330,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
             } else {
                 finishNativeEdit()
             }
+            let finalSelection = sourceSelection
+            parent.onSelectionChanged?(finalSelection)
             pendingSelectionTask?.cancel()
             pendingSelectionTask = nil
             lastReportedActiveState = nil
@@ -2355,7 +2361,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 }
             }
             let currentSourceSel = sourceSelection
-            parent.onSelectionChanged?(currentSourceSel)
+            if textView.isFirstResponder {
+                parent.onSelectionChanged?(currentSourceSel)
+            }
             let nextCodeIdx = textView.isFirstResponder
                 ? fencedCodeBlocks.firstIndex(where: { $0.intersects(selection: currentSourceSel) })
                 : nil
@@ -3153,13 +3161,17 @@ struct SegmentedProseTextView: UIViewRepresentable {
                     in: tv
                 )
             }
-            sourceCaret = fastEdit.sourceRange.location + fastEdit.replacement.utf16.count
+            let newCaret = fastEdit.sourceRange.location + fastEdit.replacement.utf16.count
+            sourceCaret = newCaret
             nativeFastPathEditCount &+= 1
             layoutGeneration &+= 1
 
             isApplyingInternalEdit = true
             parent.markdown = fastEdit.updatedSource
             isApplyingInternalEdit = false
+            if tv.isFirstResponder {
+                parent.onSelectionChanged?(NSRange(location: newCaret, length: 0))
+            }
 
             reportActiveState()
             if tv.isFirstResponder {

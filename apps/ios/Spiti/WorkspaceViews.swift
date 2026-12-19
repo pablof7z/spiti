@@ -3429,6 +3429,7 @@ struct WorkspaceDocumentScreen: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .spitiInsertKanbanColumn)) { notification in
+            guard isActivePane else { return }
             if let senderStore = notification.object as? WorkspaceStore, senderStore !== store {
                 return
             }
