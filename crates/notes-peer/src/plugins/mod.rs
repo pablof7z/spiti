@@ -10,6 +10,7 @@
 pub mod config;
 pub mod ffi;
 pub mod generated_registry;
+pub mod guard;
 pub mod note_data;
 pub mod router;
 
@@ -19,14 +20,21 @@ use std::sync::Arc;
 pub use spiti_plugin_api;
 use spiti_plugin_api::{
     CommandDescriptor, PathProvider, PluginDescriptor, PluginError, PluginHookSubscriber,
-    SpitiRustPlugin, canonical_plugin_command_id,
+    PluginNoteActionContext, PluginNoteActionResult, PluginNoteStore, SpitiRustPlugin,
+    canonical_plugin_command_id,
+};
+
+use self::guard::{
+    GuardedHookSubscriber, GuardedPathProvider, call_plugin, call_plugin_infallible,
 };
 
 /// Registry of all compiled-in Rust plugins for the current target.
 #[derive(Clone, Default)]
 pub struct PluginRegistry {
     plugins: Vec<Arc<dyn SpitiRustPlugin>>,
+    descriptors: Vec<PluginDescriptor>,
     by_id: HashMap<&'static str, Arc<dyn SpitiRustPlugin>>,
+    descriptors_by_id: HashMap<&'static str, PluginDescriptor>,
 }
 
 impl PluginRegistry {
@@ -35,15 +43,34 @@ impl PluginRegistry {
     }
 
     pub fn new(plugins: Vec<Arc<dyn SpitiRustPlugin>>) -> Self {
+        let mut live_plugins = Vec::with_capacity(plugins.len());
+        let mut descriptors = Vec::with_capacity(plugins.len());
         let mut by_id = HashMap::new();
-        for p in &plugins {
-            by_id.insert(p.descriptor().id, Arc::clone(p));
+        let mut descriptors_by_id = HashMap::new();
+        for p in plugins {
+            let Ok(desc) = call_plugin_infallible("<unknown>", "descriptor", || p.descriptor())
+            else {
+                continue;
+            };
+            by_id.insert(desc.id, Arc::clone(&p));
+            descriptors_by_id.insert(desc.id, desc.clone());
+            live_plugins.push(p);
+            descriptors.push(desc);
         }
-        Self { plugins, by_id }
+        Self {
+            plugins: live_plugins,
+            descriptors,
+            by_id,
+            descriptors_by_id,
+        }
     }
 
     pub fn descriptors(&self) -> Vec<PluginDescriptor> {
-        self.plugins.iter().map(|p| p.descriptor()).collect()
+        self.descriptors.clone()
+    }
+
+    pub fn descriptor(&self, plugin_id: &str) -> Option<&PluginDescriptor> {
+        self.descriptors_by_id.get(plugin_id)
     }
 
     pub fn get(&self, plugin_id: &str) -> Option<Arc<dyn SpitiRustPlugin>> {
@@ -51,26 +78,93 @@ impl PluginRegistry {
     }
 
     pub fn path_provider(&self, plugin_id: &str) -> Option<Arc<dyn PathProvider>> {
-        self.by_id.get(plugin_id).and_then(|p| p.path_provider())
+        let plugin = self.by_id.get(plugin_id)?;
+        let desc = self.descriptors_by_id.get(plugin_id)?;
+        let provider = call_plugin_infallible(desc.id, "path_provider", || plugin.path_provider())
+            .ok()
+            .flatten()?;
+        Some(Arc::new(GuardedPathProvider::new(desc.id, provider)))
     }
 
     pub fn hook_subscribers(&self) -> Vec<(String, Arc<dyn PluginHookSubscriber>)> {
         self.plugins
             .iter()
-            .filter_map(|p| {
-                let id = p.descriptor().id.to_string();
-                p.hook_subscriber().map(|sub| (id, sub))
+            .zip(self.descriptors.iter())
+            .filter_map(|(p, desc)| {
+                let sub =
+                    call_plugin_infallible(desc.id, "hook_subscriber", || p.hook_subscriber())
+                        .ok()
+                        .flatten()?;
+                let guarded: Arc<dyn PluginHookSubscriber> =
+                    Arc::new(GuardedHookSubscriber::new(desc.id, sub));
+                Some((desc.id.to_string(), guarded))
             })
             .collect()
+    }
+
+    /// Applies device-local configuration to a compiled plugin with panic containment.
+    pub fn update_local_config(
+        &self,
+        plugin_id: &str,
+        config_json: &str,
+    ) -> Result<(), PluginError> {
+        let plugin = self
+            .get(plugin_id)
+            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
+        call_plugin(plugin_id, "update_local_config", || {
+            plugin.update_local_config(config_json)
+        })
+    }
+
+    /// Runs a mount-independent read-only query against a compiled plugin with panic containment.
+    pub fn query_plugin(
+        &self,
+        plugin_id: &str,
+        query_id: &str,
+        params_json: &str,
+    ) -> Result<Vec<u8>, PluginError> {
+        let plugin = self
+            .get(plugin_id)
+            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
+        call_plugin(plugin_id, "query_plugin", || {
+            plugin.query_plugin(query_id, params_json)
+        })
+    }
+
+    /// Runs a note-scoped plugin action with capability check and panic containment.
+    pub fn invoke_note_action(
+        &self,
+        plugin_id: &str,
+        ctx: &PluginNoteActionContext,
+        store: &dyn PluginNoteStore,
+        action_id: &str,
+        payload_json: &str,
+    ) -> Result<PluginNoteActionResult, PluginError> {
+        let plugin = self
+            .get(plugin_id)
+            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
+        let desc = self
+            .descriptor(plugin_id)
+            .ok_or_else(|| PluginError::NotFound(plugin_id.to_string()))?;
+        if !desc.capabilities.provides_note_actions {
+            return Err(PluginError::CapabilityDenied(format!(
+                "Plugin `{plugin_id}` does not support note actions"
+            )));
+        }
+        call_plugin(plugin_id, "invoke_note_action", || {
+            plugin.invoke_note_action(ctx, store, action_id, payload_json)
+        })
     }
 
     /// Returns validated canonical command descriptors for all compiled Rust plugins.
     pub fn command_descriptors(&self) -> Result<Vec<CommandDescriptor>, PluginError> {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        for plugin in &self.plugins {
-            let desc = plugin.descriptor();
-            for action in plugin.note_action_descriptors() {
+        for (plugin, desc) in self.plugins.iter().zip(self.descriptors.iter()) {
+            let actions = call_plugin_infallible(desc.id, "note_action_descriptors", || {
+                plugin.note_action_descriptors()
+            })?;
+            for action in actions {
                 let canonical = canonical_plugin_command_id(desc.id, &action.action_id)?;
                 if !seen.insert(canonical.clone()) {
                     return Err(PluginError::InvalidAction(format!(

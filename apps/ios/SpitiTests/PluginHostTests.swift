@@ -1,5 +1,6 @@
 import NotesPeer
 import SpitiMosaicoPlugin
+import SpitiPadPlugin
 import SpitiPluginKit
 import SwiftUI
 import UIKit
@@ -1328,5 +1329,273 @@ final class PluginHostTests: XCTestCase {
         )
 
         capture(narrowWindow, named: "Pad highlight and properties")
+    }
+
+    func testPadEditorDecorationsStayNonBlockingWhileLoadInFlightAndDiscardStaleResults() async throws {
+        @MainActor
+        final class GatedPadNoteDataHost: PluginNoteDataHost {
+            var dataRevision: Int = 1
+            var documentRevision: Int = 1
+            private var pendingContinuations: [(String, CheckedContinuation<PluginNoteActionResult, Error>)] = []
+
+            func readEntries(for logicalPath: String, pluginID: String) throws -> [PluginNoteEntry] { [] }
+            func upsertEntry(for logicalPath: String, pluginID: String, key: String, valueJSON: String) throws {}
+            func deleteEntry(for logicalPath: String, pluginID: String, key: String) throws -> Bool { false }
+            func createTextAnchor(for logicalPath: String, utf16Start: UInt32, utf16End: UInt32) throws -> PluginTextAnchor {
+                PluginTextAnchor(startCursor: Data(), endCursor: Data(), exact: "", prefix: "", suffix: "", hintUTF16Start: utf16Start)
+            }
+            func resolveTextAnchors(for logicalPath: String, anchors: [PluginTextAnchor]) throws -> [PluginResolvedTextAnchor] { [] }
+            func invokeNoteAction(
+                for logicalPath: String,
+                pluginID: String,
+                actionID: String,
+                payloadJSON: String,
+                author: String,
+                role: String
+            ) async throws -> PluginNoteActionResult {
+                try await withCheckedThrowingContinuation { continuation in
+                    pendingContinuations.append((logicalPath, continuation))
+                }
+            }
+
+            var pendingCount: Int { pendingContinuations.count }
+
+            func resumeFirst(with payloadJSON: String) {
+                guard !pendingContinuations.isEmpty else { return }
+                let (_, cont) = pendingContinuations.removeFirst()
+                cont.resume(returning: PluginNoteActionResult(ok: true, payloadJSON: payloadJSON))
+            }
+        }
+
+        @MainActor
+        final class RecordingEditorHost: PluginEditorHost {
+            var currentSelection: PluginEditorSelection?
+            var currentUserName: String = "Tester"
+            var invalidatedPaths: [String] = []
+            func scrollToSourceRange(logicalPath: String, range: Range<Int>, pulseHighlight: Bool) {}
+            func invalidateDecorations(for logicalPath: String) {
+                invalidatedPaths.append(logicalPath)
+            }
+            func presentEditorOverlay(_ overlay: PluginEditorOverlay) {}
+            func focusEditorDecoration(_ key: PluginScopedID, logicalPath: String) {}
+        }
+
+        @MainActor
+        final class ControlledPadContext: PluginHostContext {
+            var selectedLogicalPath: String? = "/note-a"
+            let gatedNoteData = GatedPadNoteDataHost()
+            let recordingEditor = RecordingEditorHost()
+            var noteData: any PluginNoteDataHost { gatedNoteData }
+            var editor: any PluginEditorHost { recordingEditor }
+            func mountPoints(for pluginID: String) -> [PluginMountPoint] { [] }
+            func noteProperties(for logicalPath: String) -> [String: String] { [:] }
+            func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> PluginVirtualPage {
+                PluginVirtualPage(nodes: [], nextCursor: nil)
+            }
+            func readVirtualResource(at logicalPath: String) async throws -> PluginArtifactPayload {
+                PluginArtifactPayload(resourceKind: "", contentType: "application/json", bytes: Data())
+            }
+            func invokeVirtualAction(at logicalPath: String, actionID: String, payloadJSON: String) async throws -> PluginActionResult {
+                PluginActionResult(ok: true)
+            }
+            func pollVirtualDelta(at logicalPath: String, sinceCursor: String?, timeoutMs: UInt32) async throws -> PluginProviderDelta? { nil }
+            func openPath(_ logicalPath: String) {}
+        }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-pad-nonblocking-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+        try store.notes.saveNote(path: "note-a.md", markdown: "# Note A\nInitial text")
+
+        let plugin = PadUIPlugin()
+        let ctx = ControlledPadContext()
+
+        // 1. Cold cache returns immediately (< 10ms) with [] while async load is held open.
+        let t0 = ContinuousClock.now
+        let cold = plugin.editorDecorations(for: "/note-a", context: ctx)
+        let coldElapsed = ContinuousClock.now - t0
+        XCTAssertTrue(cold.isEmpty)
+        XCTAssertLessThan(coldElapsed, .milliseconds(10), "Cold Pad editorDecorations must return promptly on @MainActor")
+
+        // Give the spawned Task a turn to suspend on the gated continuation.
+        await Task.yield()
+        XCTAssertEqual(ctx.gatedNoteData.pendingCount, 1)
+
+        // 2. Typing/saving a real note completes while the Pad load is still held open.
+        let saveStart = ContinuousClock.now
+        try store.notes.saveNote(path: "note-a.md", markdown: "# Note A\nTyped while Pad load is suspended")
+        let saveElapsed = ContinuousClock.now - saveStart
+        XCTAssertLessThan(saveElapsed, .milliseconds(500))
+        let savedNotes = try store.notes.notes()
+        XCTAssertEqual(
+            savedNotes.first(where: { $0.path == "note-a.md" })?.markdown,
+            "# Note A\nTyped while Pad load is suspended"
+        )
+        XCTAssertEqual(ctx.gatedNoteData.pendingCount, 1, "Pad load is still suspended while typing/saving finished")
+
+        // 3. Bumping documentRevision while rev-1 load is in flight: releasing rev-1 must discard stale results and trigger rev-2.
+        ctx.gatedNoteData.documentRevision = 2
+        let stalePayload = #"{"threads":[{"id":"t-stale","metadata":{},"created_at_ms":1,"resolved_anchor":{"status":"resolved","utf16_start":0,"utf16_end":4,"exact":"Note"},"messages":[{"id":"m1","role":"human","author":"A","body":"stale","at_ms":1}]}]}"#
+        let freshPayload = #"{"threads":[{"id":"t-fresh","metadata":{},"created_at_ms":2,"resolved_anchor":{"status":"resolved","utf16_start":2,"utf16_end":8,"exact":"Fresh"},"messages":[{"id":"m2","role":"human","author":"A","body":"fresh","at_ms":2}]}]}"#
+
+        // Release stale rev-1 -> must be discarded and loop to request rev-2.
+        ctx.gatedNoteData.resumeFirst(with: stalePayload)
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertTrue(plugin.editorDecorations(for: "/note-a", context: ctx).isEmpty, "Stale revision result must be discarded")
+        XCTAssertEqual(ctx.gatedNoteData.pendingCount, 1, "Loop should now be awaiting rev-2 load")
+
+        // Release fresh rev-2 -> decorations populate and invalidateDecorations fires.
+        ctx.gatedNoteData.resumeFirst(with: freshPayload)
+        try await Task.sleep(for: .milliseconds(60))
+        let loaded = plugin.editorDecorations(for: "/note-a", context: ctx)
+        XCTAssertEqual(loaded.map(\.id), ["t-fresh"])
+        XCTAssertEqual(ctx.recordingEditor.invalidatedPaths, ["/note-a"])
+    }
+
+    func testMosaicoMentionEntitiesStayNonBlockingOnLargeStaleRosterAndDiscardOldMount() async throws {
+        @MainActor
+        final class GatedMosaicoContext: PluginHostContext {
+            var activeMounts: [PluginMountPoint] = [
+                PluginMountPoint(
+                    mountID: "m1",
+                    logicalPath: "/mosaico-a",
+                    parentLogicalPath: "/",
+                    title: "mosaico-a",
+                    pluginID: "mosaico",
+                    available: true
+                )
+            ]
+            private var pendingReads: [(String, CheckedContinuation<PluginArtifactPayload, Error>)] = []
+
+            func mountPoints(for pluginID: String) -> [PluginMountPoint] {
+                pluginID == "mosaico" ? activeMounts : []
+            }
+            func noteProperties(for logicalPath: String) -> [String: String] { [:] }
+            func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> PluginVirtualPage {
+                PluginVirtualPage(nodes: [], nextCursor: nil)
+            }
+            func readVirtualResource(at logicalPath: String) async throws -> PluginArtifactPayload {
+                try await withCheckedThrowingContinuation { continuation in
+                    pendingReads.append((logicalPath, continuation))
+                }
+            }
+            func invokeVirtualAction(at logicalPath: String, actionID: String, payloadJSON: String) async throws -> PluginActionResult {
+                PluginActionResult(ok: true)
+            }
+            func pollVirtualDelta(at logicalPath: String, sinceCursor: String?, timeoutMs: UInt32) async throws -> PluginProviderDelta? { nil }
+            func openPath(_ logicalPath: String) {}
+
+            var pendingCount: Int { pendingReads.count }
+
+            func resumeFirst(bytes: Data) {
+                guard !pendingReads.isEmpty else { return }
+                let (_, cont) = pendingReads.removeFirst()
+                cont.resume(returning: PluginArtifactPayload(
+                    resourceKind: "mosaico.roster",
+                    contentType: "application/json",
+                    bytes: bytes
+                ))
+            }
+        }
+
+        // Build a large synthetic roster (500 active sessions + 100 permanent agents).
+        func makeRosterJSON(prefix: String, sessionCount: Int, agentCount: Int) throws -> Data {
+            let sessions = (0..<sessionCount).map { i in
+                MosaicoSessionSummary(
+                    handle: "\(prefix)-session-\(i)",
+                    agent: "codex",
+                    state: "working",
+                    title: "Working on task \(i)"
+                )
+            }
+            let agents = (0..<agentCount).map { i in
+                MosaicoPermanentAgent(
+                    slug: "\(prefix)-agent-\(i)",
+                    harness: "codex",
+                    useCriteria: "Criteria \(i)"
+                )
+            }
+            return try JSONEncoder().encode(
+                MosaicoRosterPayload(workspace: prefix, sessions: sessions, permanentAgents: agents)
+            )
+        }
+
+        let largeRosterA = try makeRosterJSON(prefix: "old", sessionCount: 500, agentCount: 100)
+        let largeRosterB = try makeRosterJSON(prefix: "new", sessionCount: 500, agentCount: 100)
+
+        let plugin = MosaicoUIPlugin()
+        let ctx = GatedMosaicoContext()
+
+        // 1. First `@` query on cold cache returns immediately (< 10ms) while fetch is suspended.
+        let t0 = ContinuousClock.now
+        let cold = plugin.mentionEntities(query: "agent-42", context: ctx)
+        let coldElapsed = ContinuousClock.now - t0
+        XCTAssertTrue(cold.isEmpty)
+        XCTAssertLessThan(coldElapsed, .milliseconds(10), "First-@ mentionEntities must return promptly on @MainActor")
+        await Task.yield()
+        XCTAssertEqual(ctx.pendingCount, 1)
+
+        // 2. Switch mounts while mount A's fetch is still in flight; mount B starts a new fetch.
+        ctx.activeMounts = [
+            PluginMountPoint(
+                mountID: "m2",
+                logicalPath: "/mosaico-b",
+                parentLogicalPath: "/",
+                title: "mosaico-b",
+                pluginID: "mosaico",
+                available: true
+            )
+        ]
+        _ = plugin.mentionEntities(query: "agent-42", context: ctx)
+        await Task.yield()
+        XCTAssertEqual(ctx.pendingCount, 2)
+
+        // Release stale mount A first -> must be discarded!
+        ctx.resumeFirst(bytes: largeRosterA)
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertTrue(
+            plugin.mentionEntities(query: "old-agent-42", context: ctx).isEmpty,
+            "Stale mount roster must not overwrite current mount cache"
+        )
+
+        // Release mount B -> decoded off-main and available for fast filtering (< 10ms).
+        ctx.resumeFirst(bytes: largeRosterB)
+        try await Task.sleep(for: .milliseconds(80))
+        let filterStart = ContinuousClock.now
+        let matches = plugin.mentionEntities(query: "new-agent-42", context: ctx)
+        let filterElapsed = ContinuousClock.now - filterStart
+        XCTAssertLessThan(filterElapsed, .milliseconds(10), "Filtering 600 cached mention entities must stay < 10ms")
+        XCTAssertEqual(matches.map(\.handle), ["new-agent-42"])
+    }
+
+    func testAllCompiledUIPluginContributionHooksMeetMainActorLatencyBudget() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-hook-budget-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.pluginHost.attach(store: store, openPathHandler: { _ in })
+        try store.notes.saveNote(path: "sample.md", markdown: "# Sample\nBody")
+        for plugin in GeneratedPluginRegistry.compiledUIPlugins() {
+            try store.pluginHost.setPluginEnabled(plugin.pluginID, enabled: true)
+        }
+
+        let start = ContinuousClock.now
+        _ = store.pluginHost.editorDecorations(for: "/sample")
+        _ = store.pluginHost.mentionEntities(query: "agent")
+        _ = store.pluginHost.launcherCommands()
+        _ = store.pluginHost.inspectorTabs(for: "/sample")
+        _ = store.pluginHost.pathOverflowActions(for: "note", logicalPath: "/sample")
+        _ = store.pluginHost.pathSettingsSections(for: "note", logicalPath: "/sample")
+        let elapsed = ContinuousClock.now - start
+
+        XCTAssertLessThan(
+            elapsed,
+            .milliseconds(25),
+            "Combined synchronous @MainActor plugin hooks must stay fast (took \(elapsed))"
+        )
     }
 }

@@ -29,6 +29,8 @@ public final class MosaicoUIPlugin: SpitiUIPlugin {
     private var cachedEntities: [MentionEntity] = []
     private var lastFetchAt: Date?
     private var isFetching = false
+    private var rosterFetchGeneration: UInt64 = 0
+    private var rosterFetchTask: Task<Void, Never>?
     private var metadataSyncTask: Task<Void, Never>?
     private var watchedSessionBindings: [SessionNoteBinding] = []
     private var watchedSettingsRevision: Int = -1
@@ -37,6 +39,7 @@ public final class MosaicoUIPlugin: SpitiUIPlugin {
     public init() {}
 
     deinit {
+        rosterFetchTask?.cancel()
         metadataSyncTask?.cancel()
     }
 
@@ -317,6 +320,10 @@ public final class MosaicoUIPlugin: SpitiUIPlugin {
         let mounts = context.mountPoints(for: pluginID).filter(\.available)
         let mountKey = mounts.map(\.logicalPath).sorted().joined(separator: "|")
         if mountKey != cachedMountKey {
+            rosterFetchTask?.cancel()
+            rosterFetchTask = nil
+            rosterFetchGeneration &+= 1
+            isFetching = false
             cachedMountKey = mountKey
             cachedEntities = []
             lastFetchAt = nil
@@ -324,8 +331,15 @@ public final class MosaicoUIPlugin: SpitiUIPlugin {
         let stale = lastFetchAt.map { Date().timeIntervalSince($0) > 15 } ?? true
         if stale && !isFetching && !mounts.isEmpty {
             isFetching = true
-            Task { @MainActor [weak self] in
-                await self?.refreshRosterCache(mounts: mounts, mountKey: mountKey, context: context)
+            rosterFetchGeneration &+= 1
+            let generation = rosterFetchGeneration
+            rosterFetchTask = Task { @MainActor [weak self] in
+                await self?.refreshRosterCache(
+                    mounts: mounts,
+                    mountKey: mountKey,
+                    generation: generation,
+                    context: context
+                )
             }
         }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -418,8 +432,17 @@ public final class MosaicoUIPlugin: SpitiUIPlugin {
                     guard let self else { return .handled }
                     let currentMounts = context.mountPoints(for: self.pluginID).filter(\.available)
                     let key = currentMounts.map(\.logicalPath).sorted().joined(separator: "|")
-                    Task { @MainActor in
-                        await self.refreshRosterCache(mounts: currentMounts, mountKey: key, context: context)
+                    self.rosterFetchTask?.cancel()
+                    self.rosterFetchGeneration &+= 1
+                    let generation = self.rosterFetchGeneration
+                    self.isFetching = true
+                    self.rosterFetchTask = Task { @MainActor in
+                        await self.refreshRosterCache(
+                            mounts: currentMounts,
+                            mountKey: key,
+                            generation: generation,
+                            context: context
+                        )
                     }
                     return .handled
                 }
@@ -463,14 +486,45 @@ public final class MosaicoUIPlugin: SpitiUIPlugin {
     private func refreshRosterCache(
         mounts: [PluginMountPoint],
         mountKey: String,
+        generation: UInt64,
         context: any PluginHostContext
     ) async {
-        defer { isFetching = false }
+        defer {
+            if generation == rosterFetchGeneration {
+                isFetching = false
+            }
+        }
+        var rawPayloads: [Data] = []
+        rawPayloads.reserveCapacity(mounts.count)
+        for mount in mounts {
+            guard !Task.isCancelled else { return }
+            if let payload = try? await context.readVirtualResource(at: mount.logicalPath) {
+                rawPayloads.append(payload.bytes)
+            }
+        }
+        guard !Task.isCancelled else { return }
+        let pluginID = self.pluginID
+        let entities = await Task.detached(priority: .userInitiated) {
+            Self.decodeMentionEntities(from: rawPayloads, pluginID: pluginID)
+        }.value
+        guard !Task.isCancelled,
+              mountKey == cachedMountKey,
+              generation == rosterFetchGeneration else {
+            return
+        }
+        cachedEntities = entities
+        lastFetchAt = Date()
+    }
+
+    private nonisolated static func decodeMentionEntities(
+        from payloads: [Data],
+        pluginID: String
+    ) -> [MentionEntity] {
         var seenHandles = Set<String>()
         var entities: [MentionEntity] = []
-        for mount in mounts {
-            guard let payload = try? await context.readVirtualResource(at: mount.logicalPath),
-                  let roster = try? JSONDecoder().decode(MosaicoRosterPayload.self, from: payload.bytes) else {
+        let decoder = JSONDecoder()
+        for bytes in payloads {
+            guard let roster = try? decoder.decode(MosaicoRosterPayload.self, from: bytes) else {
                 continue
             }
             for s in roster.sessions where seenHandles.insert(s.handle).inserted {
@@ -500,9 +554,6 @@ public final class MosaicoUIPlugin: SpitiUIPlugin {
                 )
             }
         }
-        if mountKey == cachedMountKey {
-            cachedEntities = entities
-            lastFetchAt = Date()
-        }
+        return entities
     }
 }

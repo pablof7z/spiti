@@ -218,6 +218,12 @@ impl LocalNotes {
         &self.plugins
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_plugin_registry(mut self, plugins: crate::plugins::PluginRegistry) -> Self {
+        self.plugins = plugins;
+        self
+    }
+
     pub(crate) fn path_settings_locked(
         store: &CheckpointStore,
     ) -> Result<std::collections::HashMap<String, String>, WorkspaceError> {

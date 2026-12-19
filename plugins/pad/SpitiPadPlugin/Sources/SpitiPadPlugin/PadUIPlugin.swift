@@ -263,6 +263,10 @@ public final class PadUIPlugin: SpitiUIPlugin {
                 let startRevision = context.noteData.documentRevision
                 let fetched = await Self.fetchThreads(logicalPath: logicalPath, context: context)
                 guard !Task.isCancelled else { return }
+                if context.noteData.documentRevision != startRevision {
+                    // Discard stale results from an older revision and immediately load the latest.
+                    continue
+                }
                 let previous = self.threadCache[key]?.threads
                 let changed = (previous != fetched)
                 self.threadCache[key] = CacheEntry(
@@ -272,9 +276,7 @@ public final class PadUIPlugin: SpitiUIPlugin {
                 if changed {
                     context.editor.invalidateDecorations(for: logicalPath)
                 }
-                if context.noteData.documentRevision == startRevision {
-                    break
-                }
+                break
             }
         }
     }
@@ -346,9 +348,18 @@ public final class PadUIPlugin: SpitiUIPlugin {
             payloadJSON: "{}",
             author: context.editor.currentUserName,
             role: "human"
-        ),
-        let data = res.payloadJSON.data(using: .utf8),
-        let decoded = try? JSONDecoder().decode(PadListResponseDTO.self, from: data) else {
+        ) else {
+            return []
+        }
+        let payloadJSON = res.payloadJSON
+        return await Task.detached(priority: .userInitiated) {
+            Self.decodeThreads(from: payloadJSON)
+        }.value
+    }
+
+    private nonisolated static func decodeThreads(from payloadJSON: String) -> [PadThreadDTO] {
+        guard let data = payloadJSON.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(PadListResponseDTO.self, from: data) else {
             return []
         }
         return decoded.threads

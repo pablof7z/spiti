@@ -1801,6 +1801,38 @@ pub(crate) fn parse_note_room_uuid(room: &str) -> Option<Uuid> {
         .and_then(|raw| Uuid::parse_str(raw).ok())
 }
 
+/// Delivers a note event to every enabled compiled `PluginHookSubscriber` with
+/// per-subscriber panic containment so one panicking or failing subscriber
+/// never blocks delivery to healthy subscribers.
+fn deliver_plugin_hook_event(
+    subscribers: &[(
+        String,
+        Arc<dyn notes_peer::spiti_plugin_api::PluginHookSubscriber>,
+    )],
+    enabled: &[String],
+    ctx: &notes_peer::spiti_plugin_api::PluginHookContext,
+) -> Vec<(String, notes_peer::spiti_plugin_api::PluginError)> {
+    let mut failures = Vec::new();
+    for (plugin_id, sub) in subscribers {
+        if !enabled.iter().any(|id| id == plugin_id) {
+            continue;
+        }
+        let result = notes_peer::plugins::guard::call_plugin(
+            plugin_id,
+            "hook_subscriber.on_note_event",
+            || sub.on_note_event(ctx),
+        );
+        if let Err(err) = result {
+            eprintln!(
+                "spiti daemon: plugin hook subscriber `{plugin_id}` failed for {}: {err}",
+                ctx.logical_path
+            );
+            failures.push((plugin_id.clone(), err));
+        }
+    }
+    failures
+}
+
 fn dispatch_plugin_hook_subscribers(
     group_id: Uuid,
     peer: &Arc<LocalNotes>,
@@ -1862,11 +1894,7 @@ fn dispatch_plugin_hook_subscribers(
                 is_local_edit: !saw_remote,
                 is_agent_edit: false,
             };
-            for (plugin_id, sub) in subscribers {
-                if enabled.iter().any(|id| id == &plugin_id) {
-                    let _ = sub.on_note_event(&ctx);
-                }
-            }
+            let _ = deliver_plugin_hook_event(&subscribers, &enabled, &ctx);
         })
         .await;
     });
@@ -4083,5 +4111,77 @@ mod tests {
         assert_ne!(result.entry.status, "ok");
         assert!(!errors_file.exists());
         Ok(())
+    }
+
+    #[test]
+    fn plugin_hook_subscriber_panic_does_not_block_healthy_subscribers() {
+        use notes_peer::spiti_plugin_api::{PluginError, PluginHookContext, PluginHookSubscriber};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct PanickingSubscriber;
+        impl PluginHookSubscriber for PanickingSubscriber {
+            fn subscriber_id(&self) -> &'static str {
+                "panicker"
+            }
+            fn on_note_event(&self, _ctx: &PluginHookContext) -> Result<(), PluginError> {
+                panic!("subscriber exploded")
+            }
+        }
+
+        struct FailingSubscriber;
+        impl PluginHookSubscriber for FailingSubscriber {
+            fn subscriber_id(&self) -> &'static str {
+                "failer"
+            }
+            fn on_note_event(&self, _ctx: &PluginHookContext) -> Result<(), PluginError> {
+                Err(PluginError::ProviderFailure("transient failure".into()))
+            }
+        }
+
+        struct HealthySubscriber {
+            seen: Arc<AtomicUsize>,
+        }
+        impl PluginHookSubscriber for HealthySubscriber {
+            fn subscriber_id(&self) -> &'static str {
+                "healthy"
+            }
+            fn on_note_event(&self, _ctx: &PluginHookContext) -> Result<(), PluginError> {
+                self.seen.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+
+        let healthy_seen = Arc::new(AtomicUsize::new(0));
+        let subscribers: Vec<(String, Arc<dyn PluginHookSubscriber>)> = vec![
+            ("panicker".to_string(), Arc::new(PanickingSubscriber)),
+            ("failer".to_string(), Arc::new(FailingSubscriber)),
+            (
+                "healthy".to_string(),
+                Arc::new(HealthySubscriber {
+                    seen: Arc::clone(&healthy_seen),
+                }),
+            ),
+        ];
+        let enabled = vec![
+            "panicker".to_string(),
+            "failer".to_string(),
+            "healthy".to_string(),
+        ];
+        let ctx = PluginHookContext {
+            group_id: "g1".to_string(),
+            event: "note.updated".to_string(),
+            logical_path: "/notes/test".to_string(),
+            properties_json: "{}".to_string(),
+            is_local_edit: true,
+            is_agent_edit: false,
+        };
+
+        let failures = deliver_plugin_hook_event(&subscribers, &enabled, &ctx);
+        assert_eq!(healthy_seen.load(Ordering::SeqCst), 1);
+        assert_eq!(failures.len(), 2);
+        assert_eq!(failures[0].0, "panicker");
+        assert!(failures[0].1.to_string().contains("panicked"));
+        assert_eq!(failures[1].0, "failer");
+        assert!(failures[1].1.to_string().contains("transient failure"));
     }
 }

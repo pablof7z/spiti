@@ -741,6 +741,15 @@ public extension PluginHostContext {
 }
 
 /// Root UI protocol implemented by every compiled Swift plugin package.
+///
+/// **Main-actor non-blocking contract:** Synchronous contribution hooks
+/// (`editorDecorations`, `mentionEntities`, `launcherCommands`, `inspectorTab`,
+/// `pathOverflowActions`, `pathSettingsSections`) execute on `@MainActor` and may be
+/// called on typing or navigation hot paths. Implementations MUST stay bounded to
+/// fast in-memory lookups — never perform blocking I/O, synchronous Rust FFI, or
+/// heavy JSON decoding on `@MainActor`. Load/decode asynchronously off `@MainActor`,
+/// discard stale results if path/group/revision changed, and publish/invalidate on
+/// `@MainActor` once ready.
 @MainActor
 public protocol SpitiUIPlugin: AnyObject {
     var pluginID: String { get }

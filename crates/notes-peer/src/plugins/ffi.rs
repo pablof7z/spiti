@@ -681,13 +681,13 @@ impl LocalNotes {
         let resolver = PathResolver::new(&paths);
         let router = NamespaceRouter::new(&resolver, &config, self.plugin_registry(), group_id);
         let (provider, ctx, _mount_root, rel_path) = router.resolve_provider(&lp)?;
-        let plugin = self
+        let descriptor = self
             .plugin_registry()
-            .get(provider.provider_id())
+            .descriptor(provider.provider_id())
             .ok_or_else(|| FfiPluginError::NotFound {
                 detail: provider.provider_id().to_string(),
             })?;
-        if !plugin.descriptor().capabilities.supports_write_back {
+        if !descriptor.capabilities.supports_write_back {
             return Err(FfiPluginError::CapabilityDenied {
                 detail: format!(
                     "Plugin `{}` does not support write-back actions",
@@ -735,11 +735,8 @@ impl LocalNotes {
         plugin_id: String,
         config_json: String,
     ) -> Result<(), FfiPluginError> {
-        let plugin = self
-            .plugin_registry()
-            .get(&plugin_id)
-            .ok_or_else(|| FfiPluginError::NotFound { detail: plugin_id })?;
-        plugin.update_local_config(&config_json)?;
+        self.plugin_registry()
+            .update_local_config(&plugin_id, &config_json)?;
         Ok(())
     }
 
@@ -750,11 +747,9 @@ impl LocalNotes {
         query_id: String,
         params_json: String,
     ) -> Result<Vec<u8>, FfiPluginError> {
-        let plugin = self
+        let bytes = self
             .plugin_registry()
-            .get(&plugin_id)
-            .ok_or_else(|| FfiPluginError::NotFound { detail: plugin_id })?;
-        let bytes = plugin.query_plugin(&query_id, &params_json)?;
+            .query_plugin(&plugin_id, &query_id, &params_json)?;
         Ok(bytes)
     }
 
@@ -854,17 +849,6 @@ impl LocalNotes {
                 detail: format!("Plugin `{plugin_id}` is not enabled for this group"),
             });
         }
-        let plugin =
-            self.plugin_registry()
-                .get(&plugin_id)
-                .ok_or_else(|| FfiPluginError::NotFound {
-                    detail: plugin_id.clone(),
-                })?;
-        if !plugin.descriptor().capabilities.provides_note_actions {
-            return Err(FfiPluginError::CapabilityDenied {
-                detail: format!("Plugin `{plugin_id}` does not support note actions"),
-            });
-        }
         let note_store =
             LoroPluginNoteStore::new(self.store_mutex(), note_id, canonical_path.clone());
         let ctx = PluginNoteActionContext {
@@ -873,12 +857,19 @@ impl LocalNotes {
             author,
             role,
         };
-        let result = plugin.invoke_note_action(&ctx, &note_store, &action_id, &payload_json)?;
+        let action_result = self.plugin_registry().invoke_note_action(
+            &plugin_id,
+            &ctx,
+            &note_store,
+            &action_id,
+            &payload_json,
+        );
         let did_mutate = note_store.did_mutate();
         if did_mutate {
             self.notify_local_data_changed();
             self.nudge_sync();
         }
+        let result = action_result?;
         Ok(FfiPluginNoteActionResult {
             ok: result.ok,
             payload_json: result.payload_json,
@@ -946,5 +937,392 @@ impl LocalNotes {
                 detail: format!("note catalog entry missing: {}", lp.as_str()),
             })?;
         Ok((entry.document, lp.as_str().to_string(), group_id, config))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spiti_plugin_api::{
+        PathProvider, PluginActionDescriptor, PluginCapabilities, PluginDescriptor, PluginError,
+        PluginHookContext, PluginHookSubscriber, PluginNoteActionContext, PluginNoteActionResult,
+        PluginNoteStore, ProviderAction, ProviderActionResult, ProviderContext, ProviderDelta,
+        SpitiRustPlugin, VirtualNode, VirtualPage,
+    };
+    use std::sync::{Arc, Mutex};
+
+    use crate::checkpoint::CheckpointStore;
+    use crate::plugins::PluginRegistry;
+
+    struct PanickingPathProvider;
+
+    impl PathProvider for PanickingPathProvider {
+        fn provider_id(&self) -> &'static str {
+            "panic-plugin"
+        }
+
+        fn list_children(
+            &self,
+            _ctx: &ProviderContext,
+            _rel_path: &str,
+            _cursor: Option<&str>,
+            _limit: usize,
+        ) -> Result<VirtualPage, PluginError> {
+            panic!("boom in list_children")
+        }
+
+        fn stat(
+            &self,
+            _ctx: &ProviderContext,
+            _rel_path: &str,
+        ) -> Result<VirtualNode, PluginError> {
+            panic!("boom in stat")
+        }
+
+        fn read(
+            &self,
+            _ctx: &ProviderContext,
+            _rel_path: &str,
+        ) -> Result<ArtifactPayload, PluginError> {
+            panic!("boom in read")
+        }
+
+        fn poll_delta(
+            &self,
+            _ctx: &ProviderContext,
+            _rel_path: &str,
+            _since_cursor: Option<&str>,
+            _timeout: Duration,
+        ) -> Result<Option<ProviderDelta>, PluginError> {
+            panic!("boom in poll_delta")
+        }
+
+        fn invoke(
+            &self,
+            _ctx: &ProviderContext,
+            _rel_path: &str,
+            _action: ProviderAction,
+        ) -> Result<ProviderActionResult, PluginError> {
+            panic!("boom in invoke")
+        }
+    }
+
+    struct PanickingHookSub;
+
+    impl PluginHookSubscriber for PanickingHookSub {
+        fn subscriber_id(&self) -> &'static str {
+            "panic-plugin"
+        }
+
+        fn on_note_event(&self, _ctx: &PluginHookContext) -> Result<(), PluginError> {
+            panic!("boom in on_note_event")
+        }
+    }
+
+    struct PanickingPlugin;
+
+    impl SpitiRustPlugin for PanickingPlugin {
+        fn descriptor(&self) -> PluginDescriptor {
+            PluginDescriptor {
+                id: "panic-plugin",
+                display_name: "Panic Plugin",
+                capabilities: PluginCapabilities {
+                    provides_paths: true,
+                    supports_write_back: true,
+                    provides_hooks: true,
+                    provides_note_actions: true,
+                },
+            }
+        }
+
+        fn path_provider(&self) -> Option<Arc<dyn PathProvider>> {
+            Some(Arc::new(PanickingPathProvider))
+        }
+
+        fn hook_subscriber(&self) -> Option<Arc<dyn PluginHookSubscriber>> {
+            Some(Arc::new(PanickingHookSub))
+        }
+
+        fn update_local_config(&self, _config_json: &str) -> Result<(), PluginError> {
+            panic!("boom in update_local_config")
+        }
+
+        fn query_plugin(
+            &self,
+            _query_id: &str,
+            _params_json: &str,
+        ) -> Result<Vec<u8>, PluginError> {
+            panic!("boom in query_plugin")
+        }
+
+        fn invoke_note_action(
+            &self,
+            _ctx: &PluginNoteActionContext,
+            store: &dyn PluginNoteStore,
+            action_id: &str,
+            payload_json: &str,
+        ) -> Result<PluginNoteActionResult, PluginError> {
+            match action_id {
+                "panic-before-write" => panic!("boom before write"),
+                "panic-after-write" => {
+                    store.upsert_entry("panic-plugin", "partial", r#"{"step":"committed"}"#)?;
+                    panic!("boom after write")
+                }
+                "ok-write" => {
+                    store.upsert_entry("panic-plugin", "healthy", payload_json)?;
+                    Ok(PluginNoteActionResult {
+                        ok: true,
+                        payload_json: r#"{"status":"ok"}"#.to_string(),
+                    })
+                }
+                other => Err(PluginError::NotFound(other.to_string())),
+            }
+        }
+    }
+
+    struct PanickingLookupPlugin;
+
+    impl SpitiRustPlugin for PanickingLookupPlugin {
+        fn descriptor(&self) -> PluginDescriptor {
+            PluginDescriptor {
+                id: "panic-lookup",
+                display_name: "Panic Lookup",
+                capabilities: PluginCapabilities::default(),
+            }
+        }
+
+        fn path_provider(&self) -> Option<Arc<dyn PathProvider>> {
+            panic!("boom in path_provider lookup")
+        }
+
+        fn hook_subscriber(&self) -> Option<Arc<dyn PluginHookSubscriber>> {
+            panic!("boom in hook_subscriber lookup")
+        }
+
+        fn note_action_descriptors(&self) -> Vec<PluginActionDescriptor> {
+            panic!("boom in note_action_descriptors")
+        }
+    }
+
+    struct PanickingDescriptorPlugin;
+
+    impl SpitiRustPlugin for PanickingDescriptorPlugin {
+        fn descriptor(&self) -> PluginDescriptor {
+            panic!("boom in descriptor")
+        }
+    }
+
+    fn test_local_notes_with_plugins(
+        plugins: Vec<Arc<dyn SpitiRustPlugin>>,
+    ) -> (tempfile::TempDir, LocalNotes) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(Mutex::new(
+            CheckpointStore::open(&dir.path().join("notes.sqlite")).expect("open store"),
+        ));
+        let notes = LocalNotes::from_store(store)
+            .expect("from_store")
+            .with_plugin_registry(PluginRegistry::new(plugins));
+        (dir, notes)
+    }
+
+    #[test]
+    fn panicking_path_provider_and_queries_return_structured_errors_without_crashing() {
+        let (_dir, notes) = test_local_notes_with_plugins(vec![
+            Arc::new(PanickingPlugin),
+            Arc::new(PanickingLookupPlugin),
+            Arc::new(PanickingDescriptorPlugin),
+        ]);
+        notes
+            .set_plugin_enabled("panic-plugin".to_string(), true)
+            .expect("enable plugin");
+        notes
+            .upsert_plugin_mount(FfiMountBinding {
+                id: "m-panic".to_string(),
+                mount_path: Some("/virtual/panic".to_string()),
+                pattern: None,
+                plugin_id: "panic-plugin".to_string(),
+                options_json: "{}".to_string(),
+            })
+            .expect("upsert mount");
+
+        // resolve_path calls provider.stat -> panic is contained and falls back to `<plugin_id>.resource`.
+        let resolved = notes
+            .resolve_path("/virtual/panic/item".to_string())
+            .expect("resolve_path must not fail on stat panic");
+        match resolved {
+            FfiResolvedPath::Plugin {
+                plugin_id,
+                resource_kind,
+                ..
+            } => {
+                assert_eq!(plugin_id, "panic-plugin");
+                assert_eq!(resource_kind, "panic-plugin.resource");
+            }
+            other => panic!("expected FfiResolvedPath::Plugin, got {other:?}"),
+        }
+
+        for (label, err) in [
+            (
+                "list_virtual_children",
+                notes
+                    .list_virtual_children("/virtual/panic".to_string(), None, 10)
+                    .unwrap_err(),
+            ),
+            (
+                "read_virtual_resource",
+                notes
+                    .read_virtual_resource("/virtual/panic/item".to_string())
+                    .unwrap_err(),
+            ),
+            (
+                "invoke_virtual_action",
+                notes
+                    .invoke_virtual_action(
+                        "/virtual/panic/item".to_string(),
+                        "act".to_string(),
+                        "{}".to_string(),
+                    )
+                    .unwrap_err(),
+            ),
+            (
+                "poll_virtual_delta",
+                notes
+                    .poll_virtual_delta("/virtual/panic/item".to_string(), None, 10)
+                    .unwrap_err(),
+            ),
+            (
+                "query_plugin",
+                notes
+                    .query_plugin(
+                        "panic-plugin".to_string(),
+                        "q".to_string(),
+                        "{}".to_string(),
+                    )
+                    .unwrap_err(),
+            ),
+            (
+                "set_plugin_local_config",
+                notes
+                    .set_plugin_local_config("panic-plugin".to_string(), "{}".to_string())
+                    .unwrap_err(),
+            ),
+        ] {
+            match err {
+                FfiPluginError::ProviderFailure { detail } => {
+                    assert!(
+                        detail.contains("panicked"),
+                        "{label}: expected panic detail, got {detail:?}"
+                    );
+                }
+                other => panic!("{label}: expected ProviderFailure, got {other:?}"),
+            }
+        }
+
+        // Lookup panics are contained cleanly.
+        assert!(
+            notes
+                .plugin_registry()
+                .path_provider("panic-lookup")
+                .is_none()
+        );
+        let subs = notes.plugin_registry().hook_subscribers();
+        assert_eq!(subs.len(), 1);
+        let sub_err = subs[0]
+            .1
+            .on_note_event(&PluginHookContext {
+                group_id: "g".to_string(),
+                event: "note.updated".to_string(),
+                logical_path: "/note".to_string(),
+                properties_json: "{}".to_string(),
+                is_local_edit: true,
+                is_agent_edit: false,
+            })
+            .unwrap_err();
+        assert!(sub_err.to_string().contains("panicked"));
+
+        let cmd_err = notes.plugin_registry().command_descriptors().unwrap_err();
+        assert!(cmd_err.to_string().contains("panicked"));
+    }
+
+    #[test]
+    fn panicking_note_action_preserves_store_health_and_allows_continued_writes() {
+        let (_dir, notes) = test_local_notes_with_plugins(vec![Arc::new(PanickingPlugin)]);
+        notes
+            .save_note("note.md".to_string(), "# Hello\nInitial body".to_string())
+            .expect("create note");
+        notes
+            .set_plugin_enabled("panic-plugin".to_string(), true)
+            .expect("enable plugin");
+
+        // 1. Panic before mutation returns ProviderFailure.
+        let err_before = notes
+            .invoke_plugin_note_action(
+                "/note".to_string(),
+                "panic-plugin".to_string(),
+                "panic-before-write".to_string(),
+                "{}".to_string(),
+                "tester".to_string(),
+                "human".to_string(),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            err_before,
+            FfiPluginError::ProviderFailure { ref detail } if detail.contains("boom before write")
+        ));
+
+        // 2. Panic after mutating sidecar state returns ProviderFailure without poisoning store lock.
+        let err_after = notes
+            .invoke_plugin_note_action(
+                "/note".to_string(),
+                "panic-plugin".to_string(),
+                "panic-after-write".to_string(),
+                "{}".to_string(),
+                "tester".to_string(),
+                "human".to_string(),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            err_after,
+            FfiPluginError::ProviderFailure { ref detail } if detail.contains("boom after write")
+        ));
+
+        // Pre-panic committed sidecar entry is readable and store is completely usable.
+        let entries = notes
+            .read_plugin_note_entries("/note".to_string(), "panic-plugin".to_string())
+            .expect("read sidecar entries after panic");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].key, "partial");
+
+        // Normal prose note reads and writes continue unaffected.
+        notes
+            .save_note(
+                "note.md".to_string(),
+                "# Hello\nEdited after panic".to_string(),
+            )
+            .expect("save note after panic");
+        let all_notes = notes.notes().expect("list notes after panic");
+        let saved = all_notes
+            .iter()
+            .find(|n| n.path == "note.md")
+            .expect("note.md must still exist");
+        assert_eq!(saved.markdown, "# Hello\nEdited after panic");
+
+        // Subsequent healthy plugin note action succeeds cleanly.
+        let ok = notes
+            .invoke_plugin_note_action(
+                "/note".to_string(),
+                "panic-plugin".to_string(),
+                "ok-write".to_string(),
+                r#"{"ok":true}"#.to_string(),
+                "tester".to_string(),
+                "human".to_string(),
+            )
+            .expect("subsequent healthy action must succeed");
+        assert!(ok.ok);
+        assert!(ok.did_mutate);
+        let entries_after = notes
+            .read_plugin_note_entries("/note".to_string(), "panic-plugin".to_string())
+            .expect("read entries after healthy write");
+        assert_eq!(entries_after.len(), 2);
     }
 }

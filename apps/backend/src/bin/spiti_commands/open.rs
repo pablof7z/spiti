@@ -224,8 +224,8 @@ fn parse_compiled_daemon_plugin_command(command_id: &str) -> Option<(String, Str
         return None;
     }
     let registry = notes_peer::plugins::PluginRegistry::from_compiled();
-    let plugin = registry.get(plugin_id)?;
-    if plugin.descriptor().capabilities.provides_note_actions {
+    let desc = registry.descriptor(plugin_id)?;
+    if desc.capabilities.provides_note_actions {
         Some((plugin_id.to_owned(), action.to_owned()))
     } else {
         None
