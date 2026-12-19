@@ -112,7 +112,8 @@ class PluginHostInstrumentedTest {
                 (disabledRes as FfiResolvedPath.UnavailablePlugin).reason,
             )
 
-            // Uncompiled synced plugin -> UnavailablePlugin(NOT_COMPILED)
+            // Uncompiled synced plugin (enabled in group on another device) -> UnavailablePlugin(NOT_COMPILED)
+            peer.setPluginEnabled("unknown-ext", true)
             val missingRes = peer.resolvePath("/synced-ext")
             assertTrue("Expected UnavailablePlugin, got $missingRes", missingRes is FfiResolvedPath.UnavailablePlugin)
             assertEquals(
