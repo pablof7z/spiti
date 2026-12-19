@@ -40,8 +40,8 @@ class SortConformanceTests {
         assertEquals(decoded.sort, reopened.sort)
 
         val notes = mapOf(
-            "a.md" to "---\npriority: 2\n---\n# First\n",
-            "b.md" to "---\npriority: 10\n---\n# Second\n",
+            "a.md" to "---\npriority: \"2\"\n---\n# First\n",
+            "b.md" to "---\npriority: \"10\"\n---\n# Second\n",
             "c.md" to "# Third\n",
         )
         val index = WorkspaceIndex.build(notes.keys.toList(), { notes[it].orEmpty() }, { 100L })

@@ -387,7 +387,7 @@ private fun LauncherPromptBody(prompt: LauncherCommandPrompt, onSubmit: (String)
             label = { Text(request.verb) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-            keyboardActions = KeyboardActions(onGo = submit),
+            keyboardActions = KeyboardActions(onGo = { submit() }),
             modifier = Modifier.fillMaxWidth().focusRequester(focus)
                 .onPreviewKeyEvent { event ->
                     if (event.type == KeyEventType.KeyDown && (event.key == Key.Enter || event.key == Key.NumPadEnter)) {

@@ -87,7 +87,7 @@ internal fun WorkspaceCommandPalette(
             label = { Text("Find a command") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-            keyboardActions = KeyboardActions(onGo = ::runSelection),
+            keyboardActions = KeyboardActions(onGo = { runSelection() }),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
                 .focusRequester(focus)
                 .onPreviewKeyEvent { event ->
