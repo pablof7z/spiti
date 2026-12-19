@@ -1822,7 +1822,7 @@ struct FilterCriterionEditorView: View {
                         Text(preview)
                             .font(.footnote)
                             .foregroundStyle(state.isNegated ? Color.red : Color.secondary)
-                            .lineLimit(2)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                             .accessibilityIdentifier("criterion-english-preview")
                         Spacer(minLength: 4)
                         Button("Clear") {
@@ -1923,6 +1923,9 @@ struct FilterCriterionEditorView: View {
         }
         .foregroundStyle(.secondary)
         .accessibilityLabel("Path Options")
+        .accessibilityValue(state.maxPathDepth.map {
+            $0 == 1 ? "Immediate Children" : "Up to \($0) Levels"
+        } ?? "All Levels")
         .accessibilityIdentifier("criterion-path-options")
     }
 

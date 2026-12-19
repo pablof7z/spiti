@@ -114,13 +114,13 @@ def exercise_search(cli, socket, group, root):
         return json.loads(run([cli, "search", *args, *rpc_flags], data=query).stdout)
 
     bounded_result = search(["--view", "/views/bounded-depth"])
-    assert bounded_result["matchingNotePaths"] == ["depth-check/child.md"], bounded_result
+    assert bounded_result["matchingNotePaths"] == ["/depth-check/child"], bounded_result
     excluded_result = search(["--view", "-"], json.dumps(
         {"viewAs": "notes", "where": ["path", "not in", bounded]}
     ))
     excluded_paths = set(excluded_result["matchingNotePaths"])
-    assert "depth-check/child.md" not in excluded_paths, excluded_result
-    assert "depth-check/child/deep.md" in excluded_paths, excluded_result
+    assert "/depth-check/child" not in excluded_paths, excluded_result
+    assert "/depth-check/child/deep" in excluded_paths, excluded_result
 
     query = {
         "viewAs": "todos",
