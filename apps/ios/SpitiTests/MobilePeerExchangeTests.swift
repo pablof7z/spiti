@@ -81,8 +81,8 @@ final class MobilePeerExchangeTests: XCTestCase {
                       let view = ViewDocument.parse(path: viewPath, markdown: source),
                       view.title == "Android priorities" else { return false }
                 XCTAssertEqual(view.sort.clauses.map(\.wireToken), sortTokens)
-                XCTAssertTrue(source.contains(""fixtureExtension""))
-                XCTAssertTrue(source.contains(""kept""))
+                XCTAssertTrue(source.contains(#""fixtureExtension""#))
+                XCTAssertTrue(source.contains(#""kept""#))
                 return true
             }
             try notes.saveNote(path: "Exchange/Verified.md", markdown: "# iPhone verified the Android changes\n")
