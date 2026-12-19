@@ -264,6 +264,38 @@ struct PerformanceRollupBucket: Codable, Equatable, Identifiable, Sendable {
         return calendar.date(from: DateComponents(year: year, month: month, day: day, hour: 12))
     }
 
+    static func hourKey(for date: Date, timeZone: TimeZone = .current) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let comps = calendar.dateComponents([.year, .month, .day, .hour], from: date)
+        return String(
+            format: "%04d-%02d-%02d %02d",
+            comps.year ?? 0,
+            comps.month ?? 0,
+            comps.day ?? 0,
+            comps.hour ?? 0
+        )
+    }
+
+    static func date(fromHourKey hourKey: String, timeZone: TimeZone = .current) -> Date? {
+        let sections = hourKey.split(separator: " ")
+        guard sections.count == 2,
+              let hour = Int(sections[1]),
+              (0...23).contains(hour) else {
+            return nil
+        }
+        let dateParts = sections[0].split(separator: "-")
+        guard dateParts.count == 3,
+              let year = Int(dateParts[0]),
+              let month = Int(dateParts[1]),
+              let day = Int(dateParts[2]) else {
+            return nil
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: 0))
+    }
+
     static func buildID(appVersion: String, buildNumber: String) -> String {
         "\(appVersion) (\(buildNumber))"
     }
@@ -312,15 +344,44 @@ struct PerformanceRollupBucket: Codable, Equatable, Identifiable, Sendable {
 }
 
 struct PerformanceHistorySnapshot: Codable, Equatable, Sendable {
+    static let maxHourlyBuckets = 48
     static let maxDailyBuckets = 90
     static let maxBuildBuckets = 20
 
+    var hourly: [PerformanceRollupBucket]
     var daily: [PerformanceRollupBucket]
     var builds: [PerformanceRollupBucket]
 
-    static let empty = PerformanceHistorySnapshot(daily: [], builds: [])
+    static let empty = PerformanceHistorySnapshot(hourly: [], daily: [], builds: [])
+
+    enum CodingKeys: String, CodingKey {
+        case hourly
+        case daily
+        case builds
+    }
+
+    init(
+        hourly: [PerformanceRollupBucket] = [],
+        daily: [PerformanceRollupBucket] = [],
+        builds: [PerformanceRollupBucket] = []
+    ) {
+        self.hourly = hourly
+        self.daily = daily
+        self.builds = builds
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.hourly = try container.decodeIfPresent([PerformanceRollupBucket].self, forKey: .hourly) ?? []
+        self.daily = try container.decodeIfPresent([PerformanceRollupBucket].self, forKey: .daily) ?? []
+        self.builds = try container.decodeIfPresent([PerformanceRollupBucket].self, forKey: .builds) ?? []
+    }
 
     mutating func normalize() {
+        hourly.sort { $0.id > $1.id }
+        if hourly.count > Self.maxHourlyBuckets {
+            hourly = Array(hourly.prefix(Self.maxHourlyBuckets))
+        }
         daily.sort { $0.id > $1.id }
         if daily.count > Self.maxDailyBuckets {
             daily = Array(daily.prefix(Self.maxDailyBuckets))
@@ -330,6 +391,53 @@ struct PerformanceHistorySnapshot: Codable, Equatable, Sendable {
             builds = Array(builds.prefix(Self.maxBuildBuckets))
         }
     }
+}
+
+enum PerformanceTimeRange: String, CaseIterable, Identifiable, Sendable {
+    case hours24 = "24H"
+    case days7 = "7D"
+    case days30 = "30D"
+
+    var id: String { rawValue }
+
+    var windowSeconds: TimeInterval {
+        switch self {
+        case .hours24: 24 * 3600
+        case .days7: 7 * 86400
+        case .days30: 30 * 86400
+        }
+    }
+}
+
+struct CpuSampleSummary: Identifiable, Equatable, Hashable, Sendable {
+    let id: String
+    let timestamp: String
+    let triggerCpuPercent: Double
+    let pid: Int
+    let sampleDurationSeconds: Int
+    let sampleFilePath: String
+}
+
+struct LatencyHistogramBin: Identifiable, Equatable, Sendable {
+    let id: String
+    let label: String
+    let count: Int
+    let severity: PerformanceHealthBand
+}
+
+struct BuildAnnotationMarker: Identifiable, Equatable, Sendable {
+    let id: String
+    let date: Date
+    let buildNumber: String
+    let label: String
+}
+
+struct TimelineBucketPoint: Identifiable, Equatable, Sendable {
+    let id: String
+    let date: Date
+    let bucket: PerformanceRollupBucket
+    let ratio: Double
+    let worstExemplar: MainThreadHitchWatchdog.HitchReport?
 }
 
 enum PerformanceTrendDirection: String, Equatable, Sendable {
@@ -386,6 +494,7 @@ struct PerformanceDiagnosticsSummary: Equatable, Sendable {
     let buildSummaries: [BuildHitchSummary]
     let signatureGroups: [HitchSignatureGroup]
     let recentReports: [MainThreadHitchWatchdog.HitchReport]
+    let hourlyHistory: [PerformanceRollupBucket]
     let dailyHistory: [PerformanceRollupBucket]
     let buildHistory: [PerformanceRollupBucket]
     let trend: PerformanceTrend?
@@ -506,19 +615,58 @@ enum PerformanceDiagnosticsAnalyzer {
         }
         let buildHistory = mergedBuildsByID.values.sorted(by: PerformanceRollupBucket.isNewerBuild(_:than:))
 
-        // Daily history: last 14 days sorted chronologically (oldest -> newest) for chart rendering
+        // Hourly history: up to 48 hours sorted chronologically (oldest -> newest)
+        let hourlyHistory = Array(
+            history.hourly
+                .sorted { $0.id > $1.id }
+                .prefix(PerformanceHistorySnapshot.maxHourlyBuckets)
+                .reversed()
+        )
+
+        // Daily history: last 30 days sorted chronologically (oldest -> newest) for chart rendering
         let dailyHistory = Array(
             history.daily
                 .sorted { $0.id > $1.id }
-                .prefix(14)
+                .prefix(30)
                 .reversed()
         )
 
         let trend = computeTrend(history: history, referenceDate: referenceDate)
+        let signatureGroups = signatureGroups(from: sortedReports)
 
-        // Group by blame stack signature
+        return PerformanceDiagnosticsSummary(
+            totalHitches: sortedReports.count,
+            totalHitchDurationMs: totalDurationMs,
+            p50DurationMs: percentile(0.50, of: durations),
+            p95DurationMs: percentile(0.95, of: durations),
+            maxDurationMs: durations.last,
+            activeMonitoredSeconds: monitored,
+            hitchTimeRatioMsPerSec: ratio,
+            healthBand: healthBand,
+            buildSummaries: buildSummaries,
+            signatureGroups: signatureGroups,
+            recentReports: sortedReports,
+            hourlyHistory: hourlyHistory,
+            dailyHistory: dailyHistory,
+            buildHistory: buildHistory,
+            trend: trend
+        )
+    }
+
+    static func signatureKey(for report: MainThreadHitchWatchdog.HitchReport) -> String {
+        let frame = blameFrame(for: report) ?? ParsedStackFrame(
+            index: 0,
+            module: "Unknown",
+            symbol: "<no stack>",
+            isAppFrame: false,
+            raw: ""
+        )
+        return "\(frame.module)::\(frame.symbol)"
+    }
+
+    static func signatureGroups(from reports: [MainThreadHitchWatchdog.HitchReport]) -> [HitchSignatureGroup] {
         var reportsBySignature: [String: (frame: ParsedStackFrame, reports: [MainThreadHitchWatchdog.HitchReport])] = [:]
-        for report in sortedReports {
+        for report in reports {
             let frame = blameFrame(for: report) ?? ParsedStackFrame(
                 index: 0,
                 module: "Unknown",
@@ -535,7 +683,7 @@ enum PerformanceDiagnosticsAnalyzer {
             }
         }
 
-        let signatureGroups: [HitchSignatureGroup] = reportsBySignature.map { key, entry in
+        return reportsBySignature.map { key, entry in
             let ordered = entry.reports.sorted { $0.timestamp > $1.timestamp }
             let d = ordered.map(\.durationMs).sorted()
             return HitchSignatureGroup(
@@ -558,23 +706,280 @@ enum PerformanceDiagnosticsAnalyzer {
             }
             return lhs.id < rhs.id
         }
+    }
 
-        return PerformanceDiagnosticsSummary(
-            totalHitches: sortedReports.count,
-            totalHitchDurationMs: totalDurationMs,
-            p50DurationMs: percentile(0.50, of: durations),
-            p95DurationMs: percentile(0.95, of: durations),
-            maxDurationMs: durations.last,
-            activeMonitoredSeconds: monitored,
-            hitchTimeRatioMsPerSec: ratio,
-            healthBand: healthBand,
-            buildSummaries: buildSummaries,
-            signatureGroups: signatureGroups,
-            recentReports: sortedReports,
-            dailyHistory: dailyHistory,
-            buildHistory: buildHistory,
-            trend: trend
-        )
+    static func filteredReports(
+        _ reports: [MainThreadHitchWatchdog.HitchReport],
+        in range: PerformanceTimeRange,
+        referenceDate: Date = Date()
+    ) -> [MainThreadHitchWatchdog.HitchReport] {
+        let cutoff = referenceDate.addingTimeInterval(-range.windowSeconds)
+        return reports.filter { report in
+            guard let date = parseISODate(report.timestamp) else { return false }
+            return date >= cutoff && date <= referenceDate.addingTimeInterval(60)
+        }
+    }
+
+    static func latencyHistogram(
+        from reports: [MainThreadHitchWatchdog.HitchReport]
+    ) -> [LatencyHistogramBin] {
+        var counts = [0, 0, 0, 0, 0]
+        for report in reports {
+            let ms = max(0, report.durationMs)
+            if ms < 200 {
+                counts[0] += 1
+            } else if ms < 300 {
+                counts[1] += 1
+            } else if ms < 500 {
+                counts[2] += 1
+            } else if ms < 1000 {
+                counts[3] += 1
+            } else {
+                counts[4] += 1
+            }
+        }
+        return makeHistogramBins(from: counts)
+    }
+
+    static func latencyHistogram(
+        from buckets: [PerformanceRollupBucket]
+    ) -> [LatencyHistogramBin] {
+        var counts = [0, 0, 0, 0, 0]
+        for bucket in buckets {
+            let bins = bucket.histogramBins
+            if bins.count >= 1 { counts[0] += max(0, bins[0]) }
+            if bins.count >= 2 { counts[1] += max(0, bins[1]) }
+            if bins.count >= 3 { counts[2] += max(0, bins[2]) }
+            if bins.count >= 4 { counts[3] += max(0, bins[3]) }
+            if bins.count >= 5 { counts[4] += max(0, bins[4]) }
+            if bins.count >= 6 { counts[4] += max(0, bins[5]) }
+        }
+        return makeHistogramBins(from: counts)
+    }
+
+    private static func makeHistogramBins(from counts: [Int]) -> [LatencyHistogramBin] {
+        let spec: [(id: String, label: String, severity: PerformanceHealthBand)] = [
+            ("150-200", "150–200", .good),
+            ("200-300", "200–300", .good),
+            ("300-500", "300–500", .fair),
+            ("500-1s", "500–1s", .fair),
+            ("1s+", "1s+", .needsAttention),
+        ]
+        return spec.enumerated().map { index, item in
+            LatencyHistogramBin(
+                id: item.id,
+                label: item.label,
+                count: index < counts.count ? counts[index] : 0,
+                severity: item.severity
+            )
+        }
+    }
+
+    static func buildAnnotations(
+        from reports: [MainThreadHitchWatchdog.HitchReport],
+        in range: PerformanceTimeRange,
+        referenceDate: Date = Date()
+    ) -> [BuildAnnotationMarker] {
+        let cutoff = referenceDate.addingTimeInterval(-range.windowSeconds)
+        var earliestByBuild: [String: Date] = [:]
+        for report in reports {
+            guard !report.buildNumber.isEmpty,
+                  let date = parseISODate(report.timestamp),
+                  date >= cutoff else {
+                continue
+            }
+            if let existing = earliestByBuild[report.buildNumber] {
+                if date < existing {
+                    earliestByBuild[report.buildNumber] = date
+                }
+            } else {
+                earliestByBuild[report.buildNumber] = date
+            }
+        }
+        return earliestByBuild
+            .map { buildNumber, date in
+                BuildAnnotationMarker(
+                    id: buildNumber,
+                    date: date,
+                    buildNumber: buildNumber,
+                    label: "b\(buildNumber)"
+                )
+            }
+            .sorted { lhs, rhs in
+                if lhs.date != rhs.date {
+                    return lhs.date < rhs.date
+                }
+                return lhs.buildNumber < rhs.buildNumber
+            }
+    }
+
+    static func timelinePoints(
+        from summary: PerformanceDiagnosticsSummary,
+        reports: [MainThreadHitchWatchdog.HitchReport],
+        range: PerformanceTimeRange,
+        referenceDate: Date = Date(),
+        timeZone: TimeZone = .current
+    ) -> [TimelineBucketPoint] {
+        let cutoff = referenceDate.addingTimeInterval(-range.windowSeconds)
+        var worstByBucketKey: [String: MainThreadHitchWatchdog.HitchReport] = [:]
+        for report in reports {
+            guard let date = parseISODate(report.timestamp), date >= cutoff else { continue }
+            let key: String = switch range {
+            case .hours24: PerformanceRollupBucket.hourKey(for: date, timeZone: timeZone)
+            case .days7, .days30: PerformanceRollupBucket.dayKey(for: date, timeZone: timeZone)
+            }
+            if let existing = worstByBucketKey[key] {
+                if report.durationMs > existing.durationMs {
+                    worstByBucketKey[key] = report
+                }
+            } else {
+                worstByBucketKey[key] = report
+            }
+        }
+
+        switch range {
+        case .hours24:
+            return summary.hourlyHistory.compactMap { bucket -> TimelineBucketPoint? in
+                guard let date = PerformanceRollupBucket.date(fromHourKey: bucket.id, timeZone: timeZone),
+                      date >= cutoff.addingTimeInterval(-3600),
+                      let ratio = bucket.hitchTimeRatioMsPerSec else {
+                    return nil
+                }
+                return TimelineBucketPoint(
+                    id: bucket.id,
+                    date: date,
+                    bucket: bucket,
+                    ratio: ratio,
+                    worstExemplar: worstByBucketKey[bucket.id]
+                )
+            }
+        case .days7, .days30:
+            let dayLimit = range == .days7 ? 7 : 30
+            let recentDays = Array(summary.dailyHistory.suffix(dayLimit))
+            return recentDays.compactMap { bucket -> TimelineBucketPoint? in
+                guard let date = PerformanceRollupBucket.date(fromDayKey: bucket.id, timeZone: timeZone),
+                      date >= cutoff.addingTimeInterval(-86400),
+                      let ratio = bucket.hitchTimeRatioMsPerSec else {
+                    return nil
+                }
+                return TimelineBucketPoint(
+                    id: bucket.id,
+                    date: date,
+                    bucket: bucket,
+                    ratio: ratio,
+                    worstExemplar: worstByBucketKey[bucket.id]
+                )
+            }
+        }
+    }
+
+    // MARK: - Direct CPU Sample Reader (Mac Catalyst)
+
+    static var defaultCpuSamplesDirectory: URL {
+        URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+            .appendingPathComponent(".spiti", isDirectory: true)
+            .appendingPathComponent("diagnostics", isDirectory: true)
+            .appendingPathComponent("cpu-samples", isDirectory: true)
+    }
+
+    private struct CpuSampleMetaPayload: Decodable {
+        let timestamp: String
+        let triggerCpuPercent: Double
+        let pid: Int
+        let sampleDurationSeconds: Int
+        let sampleFile: String?
+    }
+
+    static func loadCpuSamples(
+        from directory: URL = defaultCpuSamplesDirectory,
+        limit: Int = 20
+    ) -> [CpuSampleSummary] {
+        guard limit > 0,
+              let urls = try? FileManager.default.contentsOfDirectory(
+                  at: directory,
+                  includingPropertiesForKeys: nil,
+                  options: [.skipsHiddenFiles]
+              ) else {
+            return []
+        }
+
+        let decoder = JSONDecoder()
+        let decoded: [CpuSampleSummary] = urls.compactMap { url -> CpuSampleSummary? in
+            let name = url.lastPathComponent
+            guard name.hasPrefix("sample-"), name.hasSuffix(".meta.json") else {
+                return nil
+            }
+            guard let data = try? Data(contentsOf: url),
+                  let meta = try? decoder.decode(CpuSampleMetaPayload.self, from: data) else {
+                return nil
+            }
+            let samplePath: String
+            if let rawPath = meta.sampleFile, !rawPath.isEmpty {
+                samplePath = rawPath
+            } else {
+                let stem = String(name.dropLast(".meta.json".count))
+                samplePath = directory.appendingPathComponent("\(stem).txt").path
+            }
+            return CpuSampleSummary(
+                id: name,
+                timestamp: meta.timestamp,
+                triggerCpuPercent: meta.triggerCpuPercent,
+                pid: meta.pid,
+                sampleDurationSeconds: meta.sampleDurationSeconds,
+                sampleFilePath: samplePath
+            )
+        }
+
+        let sorted = decoded.sorted { lhs, rhs in
+            if let ld = parseISODate(lhs.timestamp), let rd = parseISODate(rhs.timestamp), ld != rd {
+                return ld > rd
+            }
+            if lhs.timestamp != rhs.timestamp {
+                return lhs.timestamp > rhs.timestamp
+            }
+            return lhs.id > rhs.id
+        }
+        return Array(sorted.prefix(limit))
+    }
+
+    static func loadCpuSamplePreview(at path: String, maxLines: Int = 80) -> String? {
+        guard !path.isEmpty, maxLines > 0 else { return nil }
+        let url = URL(fileURLWithPath: path)
+        guard let content = try? String(contentsOf: url, encoding: .utf8) else {
+            return nil
+        }
+        let lines = content.components(separatedBy: .newlines)
+        return lines.prefix(maxLines).joined(separator: "\n")
+    }
+
+    static func markdownCpuSample(for sample: CpuSampleSummary, preview: String?) -> String {
+        var lines: [String] = []
+        lines.append("# Spiti+ CPU Spike Sample (\(String(format: "%.1f", sample.triggerCpuPercent))% CPU)")
+        lines.append("")
+        lines.append("- **Timestamp:** `\(sample.timestamp)`")
+        lines.append("- **PID:** \(sample.pid)")
+        lines.append("- **Sample Duration:** \(sample.sampleDurationSeconds)s")
+        lines.append("- **File:** `\(sample.sampleFilePath)`")
+        if let preview, !preview.isEmpty {
+            lines.append("")
+            lines.append("## Sample Preview")
+            lines.append("```")
+            lines.append(preview)
+            lines.append("```")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    static func relativeOffsetText(from eventISO: String, to referenceISO: String) -> String {
+        guard let eventDate = parseISODate(eventISO),
+              let refDate = parseISODate(referenceISO) else {
+            return shortTimestamp(eventISO)
+        }
+        let delta = eventDate.timeIntervalSince(refDate)
+        if abs(delta) < 0.05 {
+            return "0.0s"
+        }
+        return String(format: "%+.1fs", delta)
     }
 
     private static func computeTrend(
@@ -796,7 +1201,24 @@ enum PerformanceDiagnosticsAnalyzer {
         }
         let fallback = ISO8601DateFormatter()
         fallback.formatOptions = [.withInternetDateTime]
-        return fallback.date(from: iso)
+        if let date = fallback.date(from: iso) {
+            return date
+        }
+        let utcNoZoneFractional = ISO8601DateFormatter()
+        utcNoZoneFractional.timeZone = TimeZone(secondsFromGMT: 0)
+        utcNoZoneFractional.formatOptions = [
+            .withFullDate,
+            .withTime,
+            .withColonSeparatorInTime,
+            .withFractionalSeconds,
+        ]
+        if let date = utcNoZoneFractional.date(from: iso) {
+            return date
+        }
+        let utcNoZone = ISO8601DateFormatter()
+        utcNoZone.timeZone = TimeZone(secondsFromGMT: 0)
+        utcNoZone.formatOptions = [.withFullDate, .withTime, .withColonSeparatorInTime]
+        return utcNoZone.date(from: iso)
     }
 
     static func shortTimestamp(_ iso: String) -> String {

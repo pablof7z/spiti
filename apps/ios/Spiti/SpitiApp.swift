@@ -554,6 +554,14 @@ struct SpitiApp: App {
         }
         .defaultSize(width: 640, height: 520)
 
+        WindowGroup("Performance Dashboard", id: "performance-dashboard") {
+            NavigationStack {
+                PerformanceDiagnosticsView()
+            }
+            .frame(minWidth: 720, minHeight: 540)
+        }
+        .defaultSize(width: 980, height: 700)
+
         WindowGroup(id: "detached", for: DetachedWindowTarget.self) { $target in
             if let target {
                 DetachedWorkspaceWindowHost(

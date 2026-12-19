@@ -7,7 +7,6 @@ public struct TTS29SettingsView: View {
     @ObservedObject private var localStore: SpitiLocalStore
 
     @State private var enabledInGroup: Bool
-    @State private var relayDraft: String
     @State private var groupIDDraft: String
     @State private var blossomDraft: String
     @State private var mounts: [PluginMountBinding] = []
@@ -21,14 +20,12 @@ public struct TTS29SettingsView: View {
         self._localStore = ObservedObject(wrappedValue: context.localStore)
         let store = TTS29LocalSettingsStore.shared
         self._enabledInGroup = State(initialValue: context.isPluginEnabled("tts29"))
-        self._relayDraft = State(initialValue: store.relayURL)
         self._groupIDDraft = State(initialValue: store.groupID)
         self._blossomDraft = State(initialValue: store.blossomURLsText)
     }
 
     private var hasUnsavedChanges: Bool {
-        relayDraft.trimmingCharacters(in: .whitespacesAndNewlines) != settings.relayURL
-            || groupIDDraft.trimmingCharacters(in: .whitespacesAndNewlines) != settings.groupID
+        groupIDDraft.trimmingCharacters(in: .whitespacesAndNewlines) != settings.groupID
             || blossomDraft.trimmingCharacters(in: .whitespacesAndNewlines) != settings.blossomURLsText
     }
 
@@ -51,10 +48,6 @@ public struct TTS29SettingsView: View {
             }
 
             Section {
-                TextField("Relay URL (wss://…)", text: $relayDraft)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .accessibilityIdentifier("tts29-settings-relay")
                 TextField("Default NIP-29 Group ID", text: $groupIDDraft)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -63,14 +56,23 @@ public struct TTS29SettingsView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .accessibilityIdentifier("tts29-settings-blossom")
+            } header: {
+                Text("TTS29")
+            }
+
+            Section {
+                LabeledContent(
+                    "Relay",
+                    value: localStore.string(forKey: SpitiLocalStore.Keys.nostrRelay) ?? "Not Set"
+                )
                 LabeledContent(
                     "Signing Key",
                     value: localStore.hasSecret(forKey: SpitiLocalStore.Keys.nostrNsec) ? "Configured" : "Not Set"
                 )
             } header: {
-                Text("Connection")
+                Text("Nostr")
             } footer: {
-                Text("Manage your Nostr signing key in Settings → Nostr.")
+                Text("Manage your Nostr relay and signing key in Settings → Nostr.")
             }
 
             if enabledInGroup {
@@ -161,7 +163,6 @@ public struct TTS29SettingsView: View {
     private func saveConnection() {
         do {
             try settings.save(
-                relayURL: relayDraft,
                 groupID: groupIDDraft,
                 blossomURLsText: blossomDraft,
                 context: context

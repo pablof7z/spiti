@@ -4,6 +4,7 @@ import Security
 public enum SpitiLocalStoreError: LocalizedError, Equatable {
     case osStatus(OSStatus)
     case invalidNsec
+    case invalidRelayURL
 
     public var errorDescription: String? {
         switch self {
@@ -11,6 +12,8 @@ public enum SpitiLocalStoreError: LocalizedError, Equatable {
             return "Keychain error (\(status))."
         case .invalidNsec:
             return "Invalid signing key. Expected nsec1… or 64-character hex."
+        case .invalidRelayURL:
+            return "Invalid relay URL. Expected ws:// or wss://."
         }
     }
 }
@@ -134,6 +137,7 @@ public final class SpitiLocalStore: ObservableObject {
 
     public enum Keys {
         public static let nostrNsec = "nostr.nsec"
+        public static let nostrRelay = "nostr.relay"
     }
 
     private let defaults: UserDefaults
@@ -193,7 +197,21 @@ public final class SpitiLocalStore: ObservableObject {
         broadcastChange()
     }
 
-    // MARK: - Nostr Key Validation
+    // MARK: - Nostr Validation
+
+    /// Validates that a non-empty relay URL uses `ws://` or `wss://` with a non-empty host.
+    public static func isValidRelayURL(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        guard let components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "wss" || scheme == "ws",
+              let host = components.host,
+              !host.isEmpty else {
+            return false
+        }
+        return true
+    }
 
     /// Validates that a non-empty signing key is either a bech32 `nsec1…` string (63 chars)
     /// or a 64-character hexadecimal private key.

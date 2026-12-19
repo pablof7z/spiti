@@ -751,6 +751,293 @@ final class PerformanceDiagnosticsTests: XCTestCase {
         XCTAssertEqual(singleBucket.estimatedP95DurationMs, 165)
     }
 
+    // MARK: - Hourly Rollups & History Schema Decoding
+
+    func testHourlyRollupCapAndDecodingWithoutHourlyField() throws {
+        // Decoding an existing performance-history.json without "hourly" defaults cleanly to []
+        let jsonWithoutHourly = """
+        {
+          "builds": [
+            {
+              "hitchCount": 2,
+              "histogramBins": [1, 1, 0, 0, 0, 0],
+              "id": "1.0 (26)",
+              "label": "v1.0 (26)",
+              "maxHitchMs": 260,
+              "monitoredSeconds": 120,
+              "totalHitchMs": 430
+            }
+          ],
+          "daily": [
+            {
+              "hitchCount": 2,
+              "histogramBins": [1, 1, 0, 0, 0, 0],
+              "id": "2026-12-19",
+              "label": "2026-12-19",
+              "maxHitchMs": 260,
+              "monitoredSeconds": 120,
+              "totalHitchMs": 430
+            }
+          ]
+        }
+        """
+        let decoded = try JSONDecoder().decode(
+            PerformanceHistorySnapshot.self,
+            from: Data(jsonWithoutHourly.utf8)
+        )
+        XCTAssertTrue(decoded.hourly.isEmpty)
+        XCTAssertEqual(decoded.daily.count, 1)
+        XCTAssertEqual(decoded.builds.count, 1)
+
+        // Hourly buckets cap at 48 newest hours after normalize()
+        let utc = TimeZone(secondsFromGMT: 0)!
+        let start = try XCTUnwrap(PerformanceRollupBucket.date(fromHourKey: "2026-12-17 00", timeZone: utc))
+        var snapshot = PerformanceHistorySnapshot.empty
+        for offset in 0..<60 {
+            let date = start.addingTimeInterval(TimeInterval(offset * 3600))
+            let key = PerformanceRollupBucket.hourKey(for: date, timeZone: utc)
+            snapshot.hourly.append(
+                PerformanceRollupBucket(
+                    id: key,
+                    label: key,
+                    monitoredSeconds: 60,
+                    hitchCount: 1,
+                    totalHitchMs: 200,
+                    maxHitchMs: 200
+                )
+            )
+        }
+        snapshot.normalize()
+        XCTAssertEqual(snapshot.hourly.count, PerformanceHistorySnapshot.maxHourlyBuckets)
+        // Newest hour is index 59 (2026-12-19 11), oldest retained is index 12 (2026-12-17 12)
+        XCTAssertEqual(snapshot.hourly.first?.id, "2026-12-19 11")
+        XCTAssertEqual(snapshot.hourly.last?.id, "2026-12-17 12")
+    }
+
+    func testWatchdogSeedsAndAccumulatesHourlyRollups() throws {
+        let reportJSON = """
+        {
+          "appVersion": "1.0",
+          "buildNumber": "26",
+          "durationMs": 320,
+          "frames": [" 0 Spiti 0x000104a1b2c0 work + 16"],
+          "platform": "macCatalyst",
+          "thresholdMs": 150,
+          "timestamp": "2026-12-19T14:25:00.000Z"
+        }
+        """
+        try reportJSON.write(
+            to: tempDir.appendingPathComponent("hitch-20261219-142500-000-320ms.json"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let watchdog = MainThreadHitchWatchdog(
+            preferences: defaults,
+            reportsDirectoryProvider: { self.tempDir }
+        )
+        let history = watchdog.loadHistory()
+        XCTAssertEqual(history.hourly.count, 1)
+        XCTAssertEqual(history.hourly[0].hitchCount, 1)
+        XCTAssertEqual(history.hourly[0].totalHitchMs, 320)
+        XCTAssertEqual(history.hourly[0].maxHitchMs, 320)
+        XCTAssertNotNil(PerformanceRollupBucket.date(fromHourKey: history.hourly[0].id))
+    }
+
+    // MARK: - Direct CPU Sample Reader
+
+    func testLoadCpuSamplesParsesSortsAndHandlesCorruptOrMissingFiles() throws {
+        let samplesDir = tempDir.appendingPathComponent("cpu-samples", isDirectory: true)
+        try FileManager.default.createDirectory(at: samplesDir, withIntermediateDirectories: true)
+
+        let txtNewer = samplesDir.appendingPathComponent("sample-20261218-152811-pid20837-cpu184.txt")
+        let sampleLines = (1...100).map { "line \($0) Thread_1 main" }.joined(separator: "\n")
+        try sampleLines.write(to: txtNewer, atomically: true, encoding: .utf8)
+
+        let metaOlder = """
+        {
+          "pid": 50989,
+          "sampleDurationSeconds": 5,
+          "sampleFile": "\(samplesDir.path)/sample-20261218-130727-pid50989-cpu77.txt",
+          "sampleIntervalMs": 2,
+          "sustainedSeconds": 6.0,
+          "timestamp": "2026-12-18T13:07:27.120000+00:00",
+          "triggerCpuPercent": 77.4
+        }
+        """
+        let metaNewer = """
+        {
+          "pid": 20837,
+          "sampleDurationSeconds": 5,
+          "sampleFile": "\(txtNewer.path)",
+          "sampleIntervalMs": 2,
+          "sustainedSeconds": 6.0,
+          "timestamp": "2026-12-18T15:28:11.745086+00:00",
+          "triggerCpuPercent": 184.2
+        }
+        """
+
+        try metaOlder.write(
+            to: samplesDir.appendingPathComponent("sample-20261218-130727-pid50989-cpu77.meta.json"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try metaNewer.write(
+            to: samplesDir.appendingPathComponent("sample-20261218-152811-pid20837-cpu184.meta.json"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try "{ broken json".write(
+            to: samplesDir.appendingPathComponent("sample-20261218-160000-pid99-cpu50.meta.json"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try "ignored".write(
+            to: samplesDir.appendingPathComponent("unrelated.json"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let loaded = PerformanceDiagnosticsAnalyzer.loadCpuSamples(from: samplesDir, limit: 10)
+        XCTAssertEqual(loaded.count, 2)
+        XCTAssertEqual(loaded[0].pid, 20837)
+        XCTAssertEqual(loaded[0].triggerCpuPercent, 184.2, accuracy: 0.01)
+        XCTAssertEqual(loaded[0].sampleDurationSeconds, 5)
+        XCTAssertEqual(loaded[0].sampleFilePath, txtNewer.path)
+        XCTAssertEqual(loaded[1].pid, 50989)
+        XCTAssertEqual(loaded[1].triggerCpuPercent, 77.4, accuracy: 0.01)
+
+        // Limit caps output
+        let limited = PerformanceDiagnosticsAnalyzer.loadCpuSamples(from: samplesDir, limit: 1)
+        XCTAssertEqual(limited.count, 1)
+        XCTAssertEqual(limited[0].pid, 20837)
+
+        // Preview reads bounded line count and returns nil for missing path
+        let preview = PerformanceDiagnosticsAnalyzer.loadCpuSamplePreview(at: txtNewer.path, maxLines: 15)
+        XCTAssertEqual(preview?.components(separatedBy: .newlines).count, 15)
+        XCTAssertTrue(preview?.hasPrefix("line 1 ") == true)
+        XCTAssertNil(PerformanceDiagnosticsAnalyzer.loadCpuSamplePreview(at: samplesDir.appendingPathComponent("missing.txt").path))
+
+        // Non-existent directory returns [] cleanly
+        let missingDir = tempDir.appendingPathComponent("does-not-exist", isDirectory: true)
+        XCTAssertTrue(PerformanceDiagnosticsAnalyzer.loadCpuSamples(from: missingDir).isEmpty)
+    }
+
+    // MARK: - Latency Histogram & Cross-Filtering
+
+    func testLatencyHistogramCountsMatchFilteredReportsAndCrossFilter() {
+        let stackA = [" 0 Spiti                        0x000104a1b2c0 editor_layout + 12"]
+        let stackB = [" 0 Spiti                        0x000104a1b2d0 sidebar_diff + 24"]
+        let reports = [
+            makeReport(timestamp: "2026-12-19T12:00:00.000Z", durationMs: 175, frames: stackA),
+            makeReport(timestamp: "2026-12-19T12:01:00.000Z", durationMs: 240, frames: stackA),
+            makeReport(timestamp: "2026-12-19T12:02:00.000Z", durationMs: 380, frames: stackB),
+            makeReport(timestamp: "2026-12-19T12:03:00.000Z", durationMs: 720, frames: stackA),
+            makeReport(timestamp: "2026-12-19T12:04:00.000Z", durationMs: 1450, frames: stackB),
+        ]
+
+        let allBins = PerformanceDiagnosticsAnalyzer.latencyHistogram(from: reports)
+        XCTAssertEqual(allBins.map(\.label), ["150–200", "200–300", "300–500", "500–1s", "1s+"])
+        XCTAssertEqual(allBins.map(\.count), [1, 1, 1, 1, 1])
+        XCTAssertEqual(allBins.map(\.severity), [.good, .good, .fair, .fair, .needsAttention])
+
+        // Cross-filter to stackA culprit
+        let keyA = PerformanceDiagnosticsAnalyzer.signatureKey(for: reports[0])
+        let filteredA = reports.filter { PerformanceDiagnosticsAnalyzer.signatureKey(for: $0) == keyA }
+        let binsA = PerformanceDiagnosticsAnalyzer.latencyHistogram(from: filteredA)
+        XCTAssertEqual(binsA.map(\.count), [1, 1, 0, 1, 0])
+    }
+
+    // MARK: - Build Annotation Markers & Timeline Exemplars
+
+    func testBuildAnnotationsCaptureBuildTransitionsInTimeRange() throws {
+        let refDate = try XCTUnwrap(PerformanceDiagnosticsAnalyzer.parseISODate("2026-12-19T18:00:00.000Z"))
+        let reports = [
+            // Outside 24H window (3 days old) -> excluded from 24H, included in 7D
+            makeReport(timestamp: "2026-12-16T10:00:00.000Z", durationMs: 250, buildNumber: "24"),
+            // Inside 24H window: build 25 appears twice, earliest is 08:00Z
+            makeReport(timestamp: "2026-12-19T10:00:00.000Z", durationMs: 220, buildNumber: "25"),
+            makeReport(timestamp: "2026-12-19T08:00:00.000Z", durationMs: 310, buildNumber: "25"),
+            // Build 26 appears at 15:00Z and 16:00Z
+            makeReport(timestamp: "2026-12-19T16:00:00.000Z", durationMs: 190, buildNumber: "26"),
+            makeReport(timestamp: "2026-12-19T15:00:00.000Z", durationMs: 410, buildNumber: "26"),
+        ]
+
+        let markers24H = PerformanceDiagnosticsAnalyzer.buildAnnotations(
+            from: reports,
+            in: .hours24,
+            referenceDate: refDate
+        )
+        XCTAssertEqual(markers24H.map(\.label), ["b25", "b26"])
+        XCTAssertEqual(
+            markers24H[0].date,
+            PerformanceDiagnosticsAnalyzer.parseISODate("2026-12-19T08:00:00.000Z")
+        )
+        XCTAssertEqual(
+            markers24H[1].date,
+            PerformanceDiagnosticsAnalyzer.parseISODate("2026-12-19T15:00:00.000Z")
+        )
+
+        let markers7D = PerformanceDiagnosticsAnalyzer.buildAnnotations(
+            from: reports,
+            in: .days7,
+            referenceDate: refDate
+        )
+        XCTAssertEqual(markers7D.map(\.label), ["b24", "b25", "b26"])
+    }
+
+    func testTimelinePointsAttachWorstExemplarPerHourlyBucket() throws {
+        let utc = TimeZone(secondsFromGMT: 0)!
+        let refDate = try XCTUnwrap(PerformanceDiagnosticsAnalyzer.parseISODate("2026-12-19T16:30:00.000Z"))
+        let history = PerformanceHistorySnapshot(
+            hourly: [
+                PerformanceRollupBucket(
+                    id: "2026-12-19 15",
+                    label: "2026-12-19 15",
+                    monitoredSeconds: 100,
+                    hitchCount: 2,
+                    totalHitchMs: 700,
+                    maxHitchMs: 500
+                ),
+            ],
+            daily: [],
+            builds: []
+        )
+        let reports = [
+            makeReport(timestamp: "2026-12-19T15:10:00.000Z", durationMs: 200, buildNumber: "26"),
+            makeReport(timestamp: "2026-12-19T15:45:00.000Z", durationMs: 500, buildNumber: "26"),
+        ]
+        let summary = PerformanceDiagnosticsAnalyzer.analyze(
+            reports: reports,
+            activeMonitoredSeconds: 100,
+            history: history,
+            referenceDate: refDate
+        )
+        let points = PerformanceDiagnosticsAnalyzer.timelinePoints(
+            from: summary,
+            reports: reports,
+            range: .hours24,
+            referenceDate: refDate,
+            timeZone: utc
+        )
+        XCTAssertEqual(points.count, 1)
+        XCTAssertEqual(points[0].ratio, 7.0, accuracy: 0.001)
+        XCTAssertEqual(points[0].worstExemplar?.durationMs, 500)
+    }
+
+    func testParseISODateHandlesZOffsetAndZonelessUTCTimestamps() {
+        let withZ = PerformanceDiagnosticsAnalyzer.parseISODate("2026-12-19T14:45:51.627Z")
+        let withOffset = PerformanceDiagnosticsAnalyzer.parseISODate("2026-12-19T14:45:51.627000+00:00")
+        let withoutZone = PerformanceDiagnosticsAnalyzer.parseISODate("2026-12-19T14:45:51.627")
+        XCTAssertNotNil(withZ)
+        XCTAssertNotNil(withOffset)
+        XCTAssertNotNil(withoutZone)
+        if let withZ, let withOffset, let withoutZone {
+            XCTAssertEqual(withZ.timeIntervalSince1970, withOffset.timeIntervalSince1970, accuracy: 0.001)
+            XCTAssertEqual(withZ.timeIntervalSince1970, withoutZone.timeIntervalSince1970, accuracy: 0.001)
+        }
+    }
+
     // MARK: - Helpers
 
     private func makeReport(

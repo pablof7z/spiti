@@ -4,12 +4,9 @@ import SwiftUI
 /// Native Apple-style Settings pane rendered at **Settings → Mosaico**.
 public struct MosaicoSettingsView: View {
     public let context: any PluginHostContext
-    @ObservedObject private var settings: MosaicoLocalSettingsStore
     @ObservedObject private var localStore: SpitiLocalStore
 
     @State private var enabledInGroup: Bool
-    @State private var relayDraft: String
-    @State private var relayError: String?
     @State private var groupError: String?
     @State private var editingMount: PluginMountBinding?
     @State private var showingCreateMount = false
@@ -19,24 +16,10 @@ public struct MosaicoSettingsView: View {
         context: any PluginHostContext,
         settings: MosaicoLocalSettingsStore? = nil
     ) {
-        let resolvedSettings = settings ?? .shared
+        _ = settings
         self.context = context
-        self._settings = ObservedObject(wrappedValue: resolvedSettings)
         self._localStore = ObservedObject(wrappedValue: context.localStore)
         self._enabledInGroup = State(initialValue: context.isPluginEnabled("mosaico"))
-        self._relayDraft = State(initialValue: resolvedSettings.relayURL)
-    }
-
-    private var hasUnsavedRelay: Bool {
-        relayDraft.trimmingCharacters(in: .whitespacesAndNewlines) != settings.relayURL
-    }
-
-    private var isMacCatalyst: Bool {
-        #if targetEnvironment(macCatalyst)
-        return true
-        #else
-        return false
-        #endif
     }
 
     private var mounts: [PluginMountBinding] {
@@ -66,35 +49,18 @@ public struct MosaicoSettingsView: View {
             }
 
             Section {
-                LabeledContent("Relay") {
-                    TextField(
-                        "Relay",
-                        text: $relayDraft,
-                        prompt: Text("wss://nip29.f7z.io")
-                    )
-                    .labelsHidden()
-                    .multilineTextAlignment(isMacCatalyst ? .trailing : .leading)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-                    .submitLabel(.done)
-                    .onSubmit(commitRelay)
-                    .onChange(of: relayDraft) { _, _ in relayError = nil }
-                }
-                if let relayError {
-                    Text(relayError)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                }
-
+                LabeledContent(
+                    "Relay",
+                    value: localStore.string(forKey: SpitiLocalStore.Keys.nostrRelay) ?? "Not Set"
+                )
                 LabeledContent(
                     "Signing Key",
                     value: localStore.hasSecret(forKey: SpitiLocalStore.Keys.nostrNsec) ? "Configured" : "Not Set"
                 )
             } header: {
-                Text("Connection")
+                Text("Nostr")
             } footer: {
-                Text("Manage your Nostr signing key in Settings → Nostr.")
+                Text("Manage your Nostr relay and signing key in Settings → Nostr.")
             }
 
             if enabledInGroup {
@@ -145,18 +111,8 @@ public struct MosaicoSettingsView: View {
         .formStyle(.grouped)
         .navigationTitle("Mosaico")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Save", action: commitRelay)
-                    .disabled(!hasUnsavedRelay)
-            }
-        }
         .onAppear {
             enabledInGroup = context.isPluginEnabled("mosaico")
-            relayDraft = settings.relayURL
-        }
-        .onChange(of: settings.revision) { _, _ in
-            relayDraft = settings.relayURL
         }
         .sheet(isPresented: $showingCreateMount) {
             NavigationStack {
@@ -196,18 +152,6 @@ public struct MosaicoSettingsView: View {
                     }
                 )
             }
-        }
-    }
-
-    private func commitRelay() {
-        let trimmed = relayDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed != settings.relayURL else { return }
-        do {
-            try settings.saveRelayURL(trimmed, context: context)
-            relayDraft = settings.relayURL
-            relayError = nil
-        } catch {
-            relayError = error.localizedDescription
         }
     }
 
