@@ -224,3 +224,46 @@ struct LauncherPresentationState: Equatable, Sendable {
         self.commandPrompt = commandPrompt
     }
 }
+
+/// Owns the optional active `LauncherPresentationState` together with the frozen last-active snapshot.
+/// While a compact `.sheet` is animating out (`active == nil`), SwiftUI keeps reading and occasionally
+/// writing to the presentation binding (for example `TabView` paging layout during keyboard dismissal).
+/// Freezing `presentedValue` avoids regenerating `selectionToken` or flash-resetting UI mid-dismissal,
+/// and ignoring writes while `active == nil` guarantees a dismissing sheet can never resurrect itself.
+struct LauncherSessionState: Equatable, Sendable {
+    private(set) var active: LauncherPresentationState?
+    private(set) var lastActive: LauncherPresentationState
+
+    static let dismissedFallback = LauncherPresentationState(
+        spec: LauncherPresetSpec(),
+        querySelection: .end,
+        selectionToken: UUID(uuidString: "00000000-0000-0000-0000-000000000000")!,
+        commandPrompt: nil
+    )
+
+    init(active: LauncherPresentationState? = nil) {
+        self.active = active
+        self.lastActive = active ?? Self.dismissedFallback
+    }
+
+    var isOpen: Bool { active != nil }
+
+    var presentedValue: LauncherPresentationState {
+        active ?? lastActive
+    }
+
+    mutating func open(_ state: LauncherPresentationState = LauncherPresentationState()) {
+        active = state
+        lastActive = state
+    }
+
+    mutating func dismiss() {
+        active = nil
+    }
+
+    mutating func updateIfOpen(_ next: LauncherPresentationState) {
+        guard active != nil else { return }
+        active = next
+        lastActive = next
+    }
+}

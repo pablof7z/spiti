@@ -400,7 +400,7 @@ struct LauncherView: View {
                 onSelectTab: { tab in
                     selectTab(tab)
                 },
-                onCancel: onDismiss
+                onCancel: dismissLauncher
             )
             .frame(minWidth: 140, maxWidth: .infinity)
             .layoutPriority(1)
@@ -418,7 +418,7 @@ struct LauncherView: View {
             }
 
             if horizontalSizeClass == .compact {
-                Button("Cancel", action: onDismiss)
+                Button("Cancel", action: dismissLauncher)
                     .font(.body)
             }
         }
@@ -804,12 +804,19 @@ struct LauncherView: View {
         }
     }
 
+    private func dismissLauncher() {
+        isSearchFocused = false
+        onDismiss()
+    }
+
     private func selectTab(_ tab: LauncherTab) {
         let nextScope = LauncherScope.resolvedScope(forSwitchingTo: tab, current: activeScope)
         let nextScopePath = nextScope.map { CanonicalLogicalPath("/\($0.directoryPath)") }
         guard presentation.spec.tab != tab || presentation.spec.scopePath != nextScopePath else { return }
-        presentation.spec.scopePath = nextScopePath
-        presentation.spec.tab = tab
+        var next = presentation
+        next.spec.scopePath = nextScopePath
+        next.spec.tab = tab
+        presentation = next
     }
 
     private func moveSelection(by delta: Int) {
@@ -847,6 +854,7 @@ struct LauncherView: View {
 
     private func submitPromptCommand(_ prompt: LauncherCommandPrompt) {
         clearMacKeyModifiers()
+        isSearchFocused = false
         onRunPromptCommand(prompt, presentation.spec.scopePath, presentation.spec.query)
     }
 
@@ -887,9 +895,11 @@ struct LauncherView: View {
         }
         if let existing = store.paths.first(where: { $0.caseInsensitiveCompare(createPath) == .orderedSame }) {
             historyStore.recordUse(target: LauncherRanker.pathTarget(forStoragePath: existing, pathCatalog: store.pathCatalog))
+            isSearchFocused = false
             onOpenNote(existing)
         } else {
             clearMacKeyModifiers()
+            isSearchFocused = false
             onCreateNote(createPath)
         }
     }
@@ -916,23 +926,28 @@ struct LauncherView: View {
         switch item.kind {
         case .note(let path, _, _):
             historyStore.recordUse(target: LauncherRanker.pathTarget(forStoragePath: path, pathCatalog: store.pathCatalog))
+            isSearchFocused = false
             onOpenNote(path)
         case .folder(let path):
             let dir = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             let logical = dir.isEmpty ? WorkspacePath.rootLogicalPath : "/\(dir)"
             if let existing = store.pathCatalog.resolveStoragePath(forLogical: logical) {
                 historyStore.recordUse(target: LauncherRanker.pathTarget(forStoragePath: existing, pathCatalog: store.pathCatalog))
+                isSearchFocused = false
                 onOpenNote(existing)
             } else if dir.isEmpty {
                 historyStore.recordUse(target: .path(.root))
+                isSearchFocused = false
                 onOpenNote(WorkspacePath.rootStoragePath)
             } else {
                 clearMacKeyModifiers()
                 historyStore.recordUse(target: .logicalPath(dir))
+                isSearchFocused = false
                 onCreateNote("\(dir).md")
             }
         case .create(let path):
             clearMacKeyModifiers()
+            isSearchFocused = false
             onCreateNote(path)
         case .command(let descriptor, let typedTitle):
             clearMacKeyModifiers()
@@ -942,6 +957,11 @@ struct LauncherView: View {
             }
             historyStore.recordUse(target: descriptor.target)
             if let cmd = lookupExecutableCommand(for: descriptor) {
+                if case .launcherPreset = descriptor.target {
+                    // Preset keeps the Launcher open and updates in place.
+                } else {
+                    isSearchFocused = false
+                }
                 onRunCommand(cmd, typedTitle)
             }
         }

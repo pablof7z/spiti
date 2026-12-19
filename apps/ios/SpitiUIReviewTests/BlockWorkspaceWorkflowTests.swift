@@ -3759,4 +3759,149 @@ extension BlockWorkspaceWorkflowTests {
         XCTAssertEqual(headerButton.label, "Home")
         XCTAssertFalse(app.buttons["nav-back-button"].exists)
     }
+
+    @MainActor
+    func testCompactLauncherDismissesCleanlyWithoutReopening() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Compact launcher sheet is iPhone-specific")
+        continueAfterFailure = false
+
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sidebar-showcase"
+        app.launch()
+
+        let headerButton = app.buttons["compact-page-header-button"].firstMatch
+        XCTAssertTrue(headerButton.waitForExistence(timeout: 15), app.debugDescription)
+
+        func openLauncherViaSidebar() {
+            let drawerBtn = app.buttons["scope-title-button"].firstMatch
+            XCTAssertTrue(drawerBtn.waitForExistence(timeout: 5), app.debugDescription)
+            drawerBtn.tap()
+            let launcherBtn = app.buttons["sidebar-drawer-launcher-button"].firstMatch
+            XCTAssertTrue(launcherBtn.waitForExistence(timeout: 5), app.debugDescription)
+            launcherBtn.tap()
+            let modal = app.descendants(matching: .any)["launcher-modal"].firstMatch
+            XCTAssertTrue(modal.waitForExistence(timeout: 5), app.debugDescription)
+        }
+
+        func assertLauncherStaysDismissed(_ context: String) {
+            let modal = app.descendants(matching: .any)["launcher-modal"].firstMatch
+            let gonePredicate = NSPredicate(format: "exists == false")
+            let goneExp = expectation(for: gonePredicate, evaluatedWith: modal)
+            let result = XCTWaiter.wait(for: [goneExp], timeout: 3.0)
+            XCTAssertEqual(result, .completed, "Launcher did not dismiss (\(context)):\n\(app.debugDescription)")
+            // Wait 1.5s to ensure the sheet does NOT slide back in!
+            Thread.sleep(forTimeInterval: 1.5)
+            XCTAssertFalse(modal.exists, "Launcher reopened unexpectedly after dismissal (\(context)):\n\(app.debugDescription)")
+        }
+
+        // Case 1: Open via sidebar drawer, tap Cancel.
+        openLauncherViaSidebar()
+        capture("iPhone Launcher open", in: app)
+        let cancelBtn = app.buttons["Cancel"].firstMatch
+        XCTAssertTrue(cancelBtn.waitForExistence(timeout: 5), app.debugDescription)
+        cancelBtn.tap()
+        assertLauncherStaysDismissed("sidebar open -> Cancel")
+        capture("iPhone Launcher dismissed after Cancel", in: app)
+
+        // Case 2: Open via sidebar drawer, switch tab via switcher to Paths, tap a note.
+        openLauncherViaSidebar()
+        let switcher = app.buttons["launcher-view-switcher"].firstMatch
+        XCTAssertTrue(switcher.waitForExistence(timeout: 5), app.debugDescription)
+        switcher.tap()
+        let pathsOption = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Paths")).firstMatch
+        XCTAssertTrue(pathsOption.waitForExistence(timeout: 5), app.debugDescription)
+        pathsOption.tap()
+
+        let projectsRow = app.descendants(matching: .any)["launcher-row-note:projects.md"].buttons.firstMatch
+        XCTAssertTrue(projectsRow.waitForExistence(timeout: 5), app.debugDescription)
+        projectsRow.tap()
+        assertLauncherStaysDismissed("sidebar open -> Paths tab -> tap Projects")
+        XCTAssertEqual(headerButton.label, "Projects")
+        capture("iPhone Projects opened cleanly from Launcher", in: app)
+
+        // Case 3: Open via sidebar drawer, switch to Commands tab, tap a command (Toggle Hidden Paths).
+        openLauncherViaSidebar()
+        XCTAssertTrue(switcher.waitForExistence(timeout: 5), app.debugDescription)
+        switcher.tap()
+        let commandsOption = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Commands")).firstMatch
+        XCTAssertTrue(commandsOption.waitForExistence(timeout: 5), app.debugDescription)
+        commandsOption.tap()
+        let firstCmdRow = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'launcher-row-cmd:'")).firstMatch
+        XCTAssertTrue(firstCmdRow.waitForExistence(timeout: 5), app.debugDescription)
+        firstCmdRow.buttons.firstMatch.tap()
+        assertLauncherStaysDismissed("sidebar open -> Commands tab -> tap command")
+
+        // Case 4: Open via sidebar drawer, type query in search field, tap a note.
+        openLauncherViaSidebar()
+        let input = app.textFields["launcher-input"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
+        input.tap()
+        input.typeText("Tile samples")
+        let tileRow = app.descendants(matching: .any)["launcher-row-note:projects/project-1/tile-samples.md"].buttons.firstMatch
+        XCTAssertTrue(tileRow.waitForExistence(timeout: 5), app.debugDescription)
+        tileRow.tap()
+        assertLauncherStaysDismissed("sidebar open -> typed query -> tap result")
+
+        // Case 5: Pull down on note to open Launcher, tap a result.
+        let topCoord = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+        let bottomCoord = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+        topCoord.press(forDuration: 0.05, thenDragTo: bottomCoord)
+        let modalAfterPull = app.descendants(matching: .any)["launcher-modal"].firstMatch
+        XCTAssertTrue(modalAfterPull.waitForExistence(timeout: 5), "Pull-down did not open launcher:\n\(app.debugDescription)")
+        let firstRowAfterPull = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'launcher-row-'")).firstMatch
+        XCTAssertTrue(firstRowAfterPull.waitForExistence(timeout: 5), app.debugDescription)
+        firstRowAfterPull.buttons.firstMatch.tap()
+        assertLauncherStaysDismissed("pull-down open -> tap first row")
+
+        // Case 6: Open via sidebar drawer, swipe horizontally in TabView to change tab, tap a row.
+        openLauncherViaSidebar()
+        let modal = app.descendants(matching: .any)["launcher-modal"].firstMatch
+        modal.swipeLeft()
+        Thread.sleep(forTimeInterval: 0.5)
+        let firstRow = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'launcher-row-'")).firstMatch
+        XCTAssertTrue(firstRow.waitForExistence(timeout: 5), app.debugDescription)
+        firstRow.buttons.firstMatch.tap()
+        assertLauncherStaysDismissed("sidebar open -> swipe tab -> tap first row")
+
+        // Case 7: Open via sidebar drawer, type '>' (command mode -> hides TabView!), tap a command.
+        openLauncherViaSidebar()
+        let input2 = app.textFields["launcher-input"].firstMatch
+        XCTAssertTrue(input2.waitForExistence(timeout: 5), app.debugDescription)
+        input2.tap()
+        input2.typeText(">")
+        let cmdRow2 = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'launcher-row-cmd:'")).firstMatch
+        XCTAssertTrue(cmdRow2.waitForExistence(timeout: 5), app.debugDescription)
+        cmdRow2.buttons.firstMatch.tap()
+        assertLauncherStaysDismissed("sidebar open -> '>' command mode -> tap command")
+
+        // Case 8: Open via sidebar drawer, swipe down on sheet to interactively dismiss.
+        openLauncherViaSidebar()
+        let sheetTop = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12))
+        let sheetBottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92))
+        sheetTop.press(forDuration: 0.05, thenDragTo: sheetBottom)
+        assertLauncherStaysDismissed("sidebar open -> swipe down dismiss")
+
+        // Case 9: Push a child page via header subtree, then pull down to open Launcher and tap a note.
+        let headerBtn = app.buttons["compact-page-header-button"].firstMatch
+        XCTAssertTrue(headerBtn.waitForExistence(timeout: 5), app.debugDescription)
+        headerBtn.tap()
+        let subtreeSheet = app.descendants(matching: .any)["focused-subtree-sheet"].firstMatch
+        if subtreeSheet.waitForExistence(timeout: 3) {
+            let proj = subtreeSheet.staticTexts["Projects"].firstMatch
+            if proj.waitForExistence(timeout: 3) {
+                proj.tap()
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+        }
+        topCoord.press(forDuration: 0.05, thenDragTo: bottomCoord)
+        let modalOnChild = app.descendants(matching: .any)["launcher-modal"].firstMatch
+        if modalOnChild.waitForExistence(timeout: 3) {
+            let anyRow = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'launcher-row-'")).firstMatch
+            if anyRow.waitForExistence(timeout: 5) {
+                anyRow.buttons.firstMatch.tap()
+                assertLauncherStaysDismissed("pushed child -> pull-down -> tap row")
+            }
+        }
+    }
 }

@@ -402,8 +402,8 @@ struct WorkspaceRootView: View {
     @State private var sidebarHistoryIndex = 0
     @State private var isNavigatingSidebarHistory = false
     @State private var pendingAutoFocusPath: String?
-    @State private var launcherPresentation: LauncherPresentationState? = nil
-    private var isLauncherOpen: Bool { launcherPresentation != nil }
+    @State private var launcherSession = LauncherSessionState()
+    private var isLauncherOpen: Bool { launcherSession.isOpen }
     @State private var pendingLauncherAction: (@MainActor () -> Void)? = nil
     @State private var commandPaletteToast: String? = nil
     @State private var commandPaletteToastTask: Task<Void, Never>? = nil
@@ -546,7 +546,7 @@ struct WorkspaceRootView: View {
                     onShowSettings: openSettings,
                     onShowSearch: openSearch(tag:focusField:),
                     onOpenLauncher: {
-                        launcherPresentation = LauncherPresentationState()
+                        launcherSession.open()
                     },
                     onOpenEntry: openEntry,
                     onCreateNote: createNewNote(inDirectory:),
@@ -582,7 +582,7 @@ struct WorkspaceRootView: View {
                                   !isLauncherOpen,
                                   sidebarSelection != .search,
                                   compactNavPath.last != .search else { return }
-                            launcherPresentation = LauncherPresentationState()
+                            launcherSession.open()
                         })
                         .simultaneousGesture(
                             DragGesture(minimumDistance: 20, coordinateSpace: .global)
@@ -634,7 +634,7 @@ struct WorkspaceRootView: View {
                             openSearch(tag: nil, focusField: false)
                         },
                         onOpenLauncher: {
-                            launcherPresentation = LauncherPresentationState()
+                            launcherSession.open()
                         },
                         onOpenSettings: {
                             showingTreeSheet = false
@@ -897,12 +897,10 @@ struct WorkspaceRootView: View {
 
     private var compactLauncherSheetBinding: Binding<Bool> {
         Binding(
-            get: { !usesSidebarNavigation && isLauncherOpen },
+            get: { !usesSidebarNavigation && launcherSession.isOpen },
             set: { isPresented in
                 if !isPresented {
-                    launcherPresentation = nil
-                } else if launcherPresentation == nil {
-                    launcherPresentation = LauncherPresentationState()
+                    launcherSession.dismiss()
                 }
             }
         )
@@ -910,8 +908,8 @@ struct WorkspaceRootView: View {
 
     private var activeLauncherPresentationBinding: Binding<LauncherPresentationState> {
         Binding(
-            get: { launcherPresentation ?? LauncherPresentationState() },
-            set: { launcherPresentation = $0 }
+            get: { launcherSession.presentedValue },
+            set: { launcherSession.updateIfOpen($0) }
         )
     }
 
@@ -921,7 +919,7 @@ struct WorkspaceRootView: View {
             FloatingPaletteOverlay(
                 idealWidth: 600,
                 idealHeight: 480,
-                onDismiss: { launcherPresentation = nil }
+                onDismiss: { launcherSession.dismiss() }
             ) {
                 launcherContent()
             }
@@ -937,11 +935,11 @@ struct WorkspaceRootView: View {
             activeFolder: activeQuickOpenFolder,
             presentation: activeLauncherPresentationBinding,
             onOpenNote: { path in
-                launcherPresentation = nil
+                launcherSession.dismiss()
                 openEntry(path)
             },
             onCreateNote: { path in
-                launcherPresentation = nil
+                launcherSession.dismiss()
                 if let normalized = WorkspacePath.normalize(path),
                    let existing = store.paths.first(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) {
                     openEntry(existing)
@@ -968,7 +966,7 @@ struct WorkspaceRootView: View {
                     if case .launcherPreset = command.target {
                         command.perform(typedTitle)
                     } else {
-                        launcherPresentation = nil
+                        launcherSession.dismiss()
                         command.perform(typedTitle)
                     }
                 } else if case .launcherPreset = command.target {
@@ -977,7 +975,7 @@ struct WorkspaceRootView: View {
                     pendingLauncherAction = {
                         command.perform(typedTitle)
                     }
-                    launcherPresentation = nil
+                    launcherSession.dismiss()
                 }
             },
             onRunPromptCommand: { prompt, scopePath, rawQuery in
@@ -986,16 +984,16 @@ struct WorkspaceRootView: View {
                     input: rawQuery
                 )?.rawValue
                 if usesSidebarNavigation {
-                    launcherPresentation = nil
+                    launcherSession.dismiss()
                     _ = dispatchCommandTarget(prompt.target, input: resolvedInput)
                 } else {
                     pendingLauncherAction = {
                         _ = dispatchCommandTarget(prompt.target, input: resolvedInput)
                     }
-                    launcherPresentation = nil
+                    launcherSession.dismiss()
                 }
             },
-            onDismiss: { launcherPresentation = nil }
+            onDismiss: { launcherSession.dismiss() }
         )
     }
 
@@ -1201,7 +1199,7 @@ struct WorkspaceRootView: View {
             return
         }
         showingTreeSheet = false
-        launcherPresentation = nil
+        launcherSession.dismiss()
         openDeepLinkSelection(target, disposition: deepLink.disposition)
     }
 
@@ -2230,7 +2228,7 @@ struct WorkspaceRootView: View {
             break
         case .promptLauncher(let prompt):
             let scopePath = prompt.scopePath.map { CanonicalLogicalPath($0) }
-            launcherPresentation = LauncherPresentationState(
+            launcherSession.open(LauncherPresentationState(
                 spec: LauncherPresetSpec(tab: .paths, scopePath: scopePath, query: prompt.query),
                 querySelection: prompt.selectQuery ? .selectAll : .end,
                 selectionToken: UUID(),
@@ -2239,7 +2237,7 @@ struct WorkspaceRootView: View {
                     title: hostCmd.command.title,
                     verb: prompt.verb
                 )
-            )
+            ))
         }
     }
 
@@ -2325,15 +2323,15 @@ struct WorkspaceRootView: View {
         case .command(let id):
             if id == CommandID.launcher {
                 if isLauncherOpen {
-                    launcherPresentation = nil
+                    launcherSession.dismiss()
                 } else {
-                    launcherPresentation = LauncherPresentationState()
+                    launcherSession.open()
                 }
                 return .executed
             }
             // Dismiss any open Launcher before executing non-launcher commands.
             if isLauncherOpen {
-                launcherPresentation = nil
+                launcherSession.dismiss()
             }
             switch id {
             case CommandID.newNote:
@@ -2477,24 +2475,24 @@ struct WorkspaceRootView: View {
         case .path(let canonicalPath):
             switch resolveWorkspacePath(canonicalPath) {
             case .note(let storagePath, _):
-                launcherPresentation = nil
+                launcherSession.dismiss()
                 openEntry(storagePath)
                 return .executed
             case .root:
-                launcherPresentation = nil
+                launcherSession.dismiss()
                 openEntry(WorkspacePath.rootStoragePath)
                 return .executed
             case .plugin(let logicalPath):
-                launcherPresentation = nil
+                launcherSession.dismiss()
                 openEntry(logicalPath)
                 return .executed
             case .folder:
-                launcherPresentation = LauncherPresentationState(
+                launcherSession.open(LauncherPresentationState(
                     spec: LauncherPresetSpec(tab: .paths, scopePath: canonicalPath, query: ""),
                     querySelection: .end,
                     selectionToken: UUID(),
                     commandPrompt: nil
-                )
+                ))
                 return .executed
             case .missing:
                 showCommandPaletteToast("Target not found: \(canonicalPath.rawValue)")
@@ -2503,7 +2501,7 @@ struct WorkspaceRootView: View {
 
         case .scopedCommand, .quickAction:
             if let cmd = resolveLauncherCommand(for: target) {
-                launcherPresentation = nil
+                launcherSession.dismiss()
                 cmd.perform(input)
                 return .executed
             }
@@ -2517,12 +2515,12 @@ struct WorkspaceRootView: View {
                 showCommandPaletteToast("Preset not found: \(label)")
                 return .staleTarget(label: label)
             }
-            launcherPresentation = LauncherPresentationState(
+            launcherSession.open(LauncherPresentationState(
                 spec: preset.spec,
                 querySelection: .end,
                 selectionToken: UUID(),
                 commandPrompt: nil
-            )
+            ))
             return .executed
         }
     }
