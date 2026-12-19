@@ -280,7 +280,8 @@ internal fun WorkspaceLauncher(
                                     state.index.allPropertyKeys, store.pluginHost.computedPropertyDescriptors,
                                 ),
                                 sidebarNodes = state.sidebarTree,
-                                activeFolder = currentStorage?.let(WorkspacePath::parentDirectory)?.ifEmpty { null },
+                                activeFolder = state.destination.activeNotePath?.let(WorkspacePath::parentDirectory)
+                                    ?.takeIf { it.isNotEmpty() },
                                 activeScope = scope,
                                 recentSearches = recentSearches,
                                 readIconAsset = readIconAsset,
