@@ -17,4 +17,6 @@ dependencyResolutionManagement {
 rootProject.name = "SpitiAndroid"
 include(":core-peer")
 include(":core-domain")
+include(":spiti-plugin-kit")
 include(":app")
+apply(from = "generated-plugins.settings.gradle.kts")

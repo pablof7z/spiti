@@ -31,6 +31,8 @@ rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 spiti-plugin-api = { path = "../spiti-plugin-api" }
+spiti-plugin-mosaico = { path = "../../plugins/mosaico/rust" }
+spiti-plugin-pad = { path = "../../plugins/pad/rust" }
 thiserror = "2"
 tokio = { version = "1", features = ["io-util", "macros", "rt-multi-thread", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["codec"] }
@@ -38,10 +40,6 @@ uniffi = { version = "=0.32.2", features = ["tokio"] }
 unicode-casefold = "0.2"
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["serde", "v4"] }
-
-[target.'cfg(not(target_os = "android"))'.dependencies]
-spiti-plugin-mosaico = { path = "../../plugins/mosaico/rust" }
-spiti-plugin-pad = { path = "../../plugins/pad/rust" }
 
 [dev-dependencies]
 spiti-plugin-echo-test = { path = "../../plugins/echo-test/rust" }

@@ -36,6 +36,8 @@ import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.ExtensionOff
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image
@@ -55,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -133,8 +136,11 @@ fun SidebarTreeContent(
     var contextNode by remember { mutableStateOf<WorkspaceSidebarNode?>(null) }
     var moveNodeTarget by remember { mutableStateOf<WorkspaceSidebarNode?>(null) }
     var deleteNodeTarget by remember { mutableStateOf<WorkspaceSidebarNode?>(null) }
+    val pluginHostState by store.pluginHost.state.collectAsState()
+    var expandedMountPaths by remember(state.activeGroupId) { mutableStateOf(setOf<String>()) }
 
     val activePath = state.destination.activeNotePath
+    val activePluginPath = (state.destination as? WorkspaceDestination.PluginPath)?.logicalPath
     LaunchedEffect(activePath, state.sidebarTree) {
         if (activePath != null) {
             val ancestors = findAncestorIds(state.sidebarTree, activePath)
@@ -264,6 +270,73 @@ fun SidebarTreeContent(
                         },
                         modifier = Modifier.testTag("sidebar-view-${view.id}"),
                     )
+                }
+            }
+
+            if (pluginHostState.mountPoints.isNotEmpty()) {
+                item(key = "section-mounts") {
+                    SidebarSectionLabel(title = "Mounts")
+                }
+
+                for (mount in pluginHostState.mountPoints) {
+                    val isSelected = activePluginPath?.equals(mount.logicalPath, ignoreCase = true) == true
+                    val isExpanded = mount.logicalPath in expandedMountPaths
+                    item(key = "mount-${mount.id}") {
+                        SidebarDestinationRow(
+                            label = mount.title.ifBlank { mount.logicalPath },
+                            selected = isSelected,
+                            badgeText = if (mount.available) null else "Off",
+                            leadingContent = {
+                                Icon(
+                                    imageVector = if (mount.available) Icons.Default.Extension else Icons.Default.ExtensionOff,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            onClick = {
+                                if (mount.available) {
+                                    if (isExpanded) {
+                                        expandedMountPaths = expandedMountPaths - mount.logicalPath
+                                    } else {
+                                        expandedMountPaths = expandedMountPaths + mount.logicalPath
+                                        store.pluginHost.loadVirtualChildrenIfNeeded(mount.logicalPath)
+                                    }
+                                }
+                                onSelectDestination(WorkspaceDestination.PluginPath(mount.logicalPath))
+                            },
+                            modifier = Modifier.testTag("sidebar-mount-${mount.mountId}"),
+                        )
+                    }
+                    if (mount.available && isExpanded) {
+                        val children = pluginHostState.virtualChildrenByPath[mount.logicalPath].orEmpty()
+                        items(
+                            items = children,
+                            key = { "vchild-${mount.mountId}-${it.logicalPath}" },
+                        ) { child ->
+                            val childSelected = activePluginPath?.equals(child.logicalPath, ignoreCase = true) == true
+                            SidebarDestinationRow(
+                                label = child.title,
+                                selected = childSelected,
+                                badgeText = child.badgeText,
+                                leadingContent = {
+                                    Icon(
+                                        imageVector = if (child.isContainer) Icons.Default.Folder else Icons.Default.Description,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                onClick = {
+                                    if (child.isContainer) {
+                                        store.pluginHost.loadVirtualChildrenIfNeeded(child.logicalPath)
+                                    }
+                                    onSelectDestination(WorkspaceDestination.PluginPath(child.logicalPath))
+                                },
+                                modifier = Modifier
+                                    .padding(start = 16.dp)
+                                    .testTag("sidebar-vchild-${child.logicalPath}"),
+                            )
+                        }
+                    }
                 }
             }
 

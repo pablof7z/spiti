@@ -38,8 +38,10 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
@@ -72,6 +74,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -91,6 +94,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.f7z.spiti.domain.workspace.HouseholdMember
+import io.f7z.spiti.pluginkit.PluginAppSettingsEntry
+import io.f7z.spiti.pluginkit.SpitiLocalStore
 import io.f7z.spiti.state.WorkspaceStore
 import io.f7z.spiti.state.WorkspaceUiState
 import io.f7z.spiti.ui.commands.WorkspaceHotkeySettings
@@ -113,6 +118,8 @@ private enum class SettingsRoute {
     GROUP_MEMBERS,
     GROUP_PROPERTIES,
     DEVICES,
+    NOSTR,
+    PLUGIN_DETAIL,
     CREATE_GROUP,
     JOIN_GROUP,
 }
@@ -124,6 +131,7 @@ fun SettingsScreen(
     onClose: () -> Unit,
 ) {
     var route by rememberSaveable { mutableStateOf(SettingsRoute.ROOT) }
+    var selectedPluginId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val navigateBack: () -> Unit = {
         route = when (route) {
@@ -131,7 +139,7 @@ fun SettingsScreen(
                 onClose()
                 SettingsRoute.ROOT
             }
-            SettingsRoute.PROFILE, SettingsRoute.APPEARANCE, SettingsRoute.GROUPS, SettingsRoute.DEVICES -> SettingsRoute.ROOT
+            SettingsRoute.PROFILE, SettingsRoute.APPEARANCE, SettingsRoute.GROUPS, SettingsRoute.DEVICES, SettingsRoute.NOSTR, SettingsRoute.PLUGIN_DETAIL -> SettingsRoute.ROOT
             SettingsRoute.GROUP_DETAIL, SettingsRoute.CREATE_GROUP, SettingsRoute.JOIN_GROUP -> SettingsRoute.GROUPS
             SettingsRoute.GROUP_MEMBERS, SettingsRoute.GROUP_PROPERTIES -> SettingsRoute.GROUP_DETAIL
         }
@@ -143,6 +151,7 @@ fun SettingsScreen(
 
     when (route) {
         SettingsRoute.ROOT -> SettingsRootPage(
+            store = store,
             state = state,
             onClose = onClose,
             onOpenProfile = { route = SettingsRoute.PROFILE },
@@ -151,6 +160,11 @@ fun SettingsScreen(
             onOpenDevices = {
                 store.refreshLinkedDevices()
                 route = SettingsRoute.DEVICES
+            },
+            onOpenNostr = { route = SettingsRoute.NOSTR },
+            onOpenPlugin = { pluginId ->
+                selectedPluginId = pluginId
+                route = SettingsRoute.PLUGIN_DETAIL
             },
         )
         SettingsRoute.PROFILE -> ProfileEditorPage(
@@ -202,6 +216,18 @@ fun SettingsScreen(
             state = state,
             onBack = navigateBack,
         )
+        SettingsRoute.NOSTR -> NostrSettingsPage(
+            localStore = store.localStore,
+            onBack = navigateBack,
+        )
+        SettingsRoute.PLUGIN_DETAIL -> {
+            val entries = store.pluginHost.appSettingsEntries()
+            val entry = entries.firstOrNull { it.id == selectedPluginId }
+            PluginSettingsDetailPage(
+                entry = entry,
+                onBack = navigateBack,
+            )
+        }
         SettingsRoute.CREATE_GROUP -> CreateGroupScreen(
             existingProfileName = state.displayName,
             isBusy = state.isBusy,
@@ -241,15 +267,23 @@ fun SettingsScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsRootPage(
+    store: WorkspaceStore,
     state: WorkspaceUiState,
     onClose: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenGroups: () -> Unit,
     onOpenDevices: () -> Unit,
+    onOpenNostr: () -> Unit,
+    onOpenPlugin: (String) -> Unit,
 ) {
     val isWide = LocalConfiguration.current.smallestScreenWidthDp >= 600
     var showHotkeys by remember { mutableStateOf(false) }
+    val pluginHostState by store.pluginHost.state.collectAsState()
+    val localStoreRevision by store.localStore.revision.collectAsState()
+    val pluginEntries = remember(pluginHostState.compiledPluginIds) {
+        store.pluginHost.appSettingsEntries()
+    }
     if (showHotkeys && isWide) WorkspaceHotkeySettings(onDismiss = { showHotkeys = false })
 
     Scaffold(
@@ -419,6 +453,248 @@ private fun SettingsRootPage(
                     }
                     Icon(Icons.Default.ChevronRight, contentDescription = null)
                 }
+            }
+
+            Card(
+                onClick = onOpenNostr,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings-nostr-row"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Key,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    val relayConfigured = remember(localStoreRevision) {
+                        store.localStore.string(SpitiLocalStore.Keys.NOSTR_RELAY)
+                    }
+                    val hasKey = remember(localStoreRevision) {
+                        store.localStore.hasSecret(SpitiLocalStore.Keys.NOSTR_NSEC)
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Nostr",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = when {
+                                relayConfigured != null && hasKey -> "Relay & signing key configured"
+                                relayConfigured != null -> relayConfigured
+                                hasKey -> "Signing key configured"
+                                else -> "Shared relay & device-local signing key"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Icon(Icons.Default.ChevronRight, contentDescription = null)
+                }
+            }
+
+            if (pluginEntries.isNotEmpty()) {
+                Text(
+                    text = "Plugins (${state.resolvedGroupTitle})",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp, start = 4.dp),
+                )
+                for (entry in pluginEntries) {
+                    val isEnabled = entry.id in pluginHostState.enabledPluginIds
+                    Card(
+                        onClick = { onOpenPlugin(entry.id) },
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings-plugin-row-${entry.id}"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Icon(
+                                imageVector = entry.icon,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = entry.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = if (isEnabled) "Enabled in this group" else "Off in this group",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Icon(Icons.Default.ChevronRight, contentDescription = null)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NostrSettingsPage(
+    localStore: SpitiLocalStore,
+    onBack: () -> Unit,
+) {
+    var relayInput by rememberSaveable {
+        mutableStateOf(localStore.string(SpitiLocalStore.Keys.NOSTR_RELAY).orEmpty())
+    }
+    var nsecInput by remember { mutableStateOf("") }
+    var hasSavedKey by remember { mutableStateOf(localStore.hasSecret(SpitiLocalStore.Keys.NOSTR_NSEC)) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Nostr") },
+                navigationIcon = {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("nostr-settings-back")) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+            )
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(16.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Text(
+                text = "Stored only on this device. Never synced to Loro or group settings.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = relayInput,
+                onValueChange = {
+                    relayInput = it
+                    errorMessage = null
+                    statusMessage = null
+                },
+                label = { Text("Relay URL (wss://…)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("nostr-relay-input"),
+            )
+            OutlinedTextField(
+                value = nsecInput,
+                onValueChange = {
+                    nsecInput = it
+                    errorMessage = null
+                    statusMessage = null
+                },
+                label = { Text(if (hasSavedKey) "Replace signing key (nsec1… or hex)" else "Signing key (nsec1… or hex)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("nostr-nsec-input"),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(
+                    onClick = {
+                        if (!SpitiLocalStore.isValidRelayUrl(relayInput)) {
+                            errorMessage = "Invalid relay URL. Expected ws:// or wss://."
+                            return@Button
+                        }
+                        if (nsecInput.isNotBlank() && !SpitiLocalStore.isValidNsec(nsecInput)) {
+                            errorMessage = "Invalid signing key. Expected nsec1… or 64-char hex."
+                            return@Button
+                        }
+                        try {
+                            localStore.set(relayInput, SpitiLocalStore.Keys.NOSTR_RELAY)
+                            if (nsecInput.isNotBlank()) {
+                                localStore.setSecret(nsecInput, SpitiLocalStore.Keys.NOSTR_NSEC)
+                                hasSavedKey = true
+                                nsecInput = ""
+                            }
+                            errorMessage = null
+                            statusMessage = "Saved on this device."
+                        } catch (e: Throwable) {
+                            errorMessage = e.message ?: "Failed to save Nostr settings"
+                        }
+                    },
+                    modifier = Modifier.testTag("nostr-save-button"),
+                ) {
+                    Text("Save")
+                }
+                if (hasSavedKey) {
+                    OutlinedButton(
+                        onClick = {
+                            localStore.setSecret(null, SpitiLocalStore.Keys.NOSTR_NSEC)
+                            hasSavedKey = false
+                            statusMessage = "Signing key cleared."
+                        },
+                    ) {
+                        Text("Clear Key")
+                    }
+                }
+            }
+            errorMessage?.let {
+                Text(text = it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+            statusMessage?.let {
+                Text(text = it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PluginSettingsDetailPage(
+    entry: PluginAppSettingsEntry?,
+    onBack: () -> Unit,
+) {
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(entry?.title ?: "Plugin") },
+                navigationIcon = {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("plugin-settings-back")) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+            )
+        },
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+        ) {
+            if (entry != null) {
+                entry.content()
+            } else {
+                Text(
+                    text = "Plugin settings unavailable.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.align(Alignment.Center),
+                )
             }
         }
     }

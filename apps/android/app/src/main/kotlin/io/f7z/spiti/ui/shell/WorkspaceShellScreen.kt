@@ -33,6 +33,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.PermanentDrawerSheet
@@ -46,6 +47,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,6 +78,7 @@ import io.f7z.spiti.domain.views.ViewDocument
 import io.f7z.spiti.domain.views.ViewResolution
 import io.f7z.spiti.domain.workspace.NoteChangeEntry
 import io.f7z.spiti.domain.workspace.WorkspacePath
+import io.f7z.spiti.plugins.WorkspacePluginContentView
 import io.f7z.spiti.state.SyncStatus
 import io.f7z.spiti.state.WorkspaceDestination
 import io.f7z.spiti.state.WorkspaceStore
@@ -438,10 +441,13 @@ private fun ShellMainContent(
         return
     }
 
+    val pluginHostState by store.pluginHost.state.collectAsState()
+
     val topTitle = remember(state.destination, state.resolvedGroupTitle, parsedDoc, activeView) {
         when (val dest = state.destination) {
             WorkspaceDestination.Home -> state.resolvedGroupTitle
             is WorkspaceDestination.Draft -> parsedDoc.title?.takeIf(String::isNotBlank) ?: dest.draft.displayTitle
+            is WorkspaceDestination.PluginPath -> dest.logicalPath.trimEnd('/').substringAfterLast('/').ifBlank { dest.logicalPath }
             is WorkspaceDestination.Note -> {
                 if (activeView != null) {
                     activeView.title
@@ -602,6 +608,21 @@ private fun ShellMainContent(
                                             clipboard.setText(AnnotatedString(noteDeepLink))
                                         },
                                     )
+                                }
+                                val currentLogicalPath = store.pluginHost.selectedLogicalPath
+                                if (currentLogicalPath != null) {
+                                    val resourceKind = if (activeView != null) "spiti.view" else "spiti.note"
+                                    val pluginActions = store.pluginHost.pathOverflowActions(resourceKind, currentLogicalPath)
+                                    for (pluginAction in pluginActions) {
+                                        DropdownMenuItem(
+                                            text = { Text(pluginAction.title) },
+                                            leadingIcon = { Icon(pluginAction.icon, contentDescription = null) },
+                                            onClick = {
+                                                overflowExpanded = false
+                                                pluginAction.perform()
+                                            },
+                                        )
+                                    }
                                 }
                                 if (!activeNotePath.equals(WorkspacePath.ROOT_README, ignoreCase = true) &&
                                     state.canMutateGroupSettings
@@ -769,7 +790,13 @@ private fun ShellMainContent(
                                             }
                                         }
                                         is ResolvedWorkspaceLink.Note -> store.openNote(resolved.storagePath)
-                                        else -> store.openNote(target)
+                                        else -> {
+                                            if (store.pluginHost.isKnownVirtualOrUnavailablePath(target)) {
+                                                store.openLogicalPath(target)
+                                            } else {
+                                                store.openNote(target)
+                                            }
+                                        }
                                     }
                                 },
                                 onOpenTag = onOpenSearchTag,
@@ -787,7 +814,25 @@ private fun ShellMainContent(
                         }
                     }
                 }
+                is WorkspaceDestination.PluginPath -> {
+                    WorkspacePluginContentView(
+                        logicalPath = dest.logicalPath,
+                        host = store.pluginHost,
+                        onRedirectToRealNote = { storagePath -> store.openNote(storagePath) },
+                        onOpenSettings = onOpenSettings,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
+        }
+    }
+
+    val presentedPluginSheet = pluginHostState.presentedSheet
+    if (presentedPluginSheet != null) {
+        ModalBottomSheet(
+            onDismissRequest = { store.pluginHost.dismissSheet() },
+        ) {
+            presentedPluginSheet()
         }
     }
 
@@ -834,6 +879,16 @@ private fun ShellMainContent(
             }
             for (group in state.joinedGroups) {
                 addCommand("group:${group.id}", group.name, "Groups") { store.switchGroup(group.id) }
+            }
+            for (pluginCmd in store.pluginHost.launcherCommands()) {
+                addCommand(
+                    id = pluginCmd.canonicalCommandId,
+                    title = pluginCmd.command.title,
+                    category = "Plugins",
+                    subtitle = pluginCmd.command.subtitle,
+                ) {
+                    pluginCmd.command.perform(null)
+                }
             }
             addCommand("open-settings", "Settings", "Settings", perform = onOpenSettings)
         }

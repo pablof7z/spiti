@@ -56,6 +56,11 @@ import io.f7z.spiti.peer.JoinedGroupEntry
 import io.f7z.spiti.peer.LocalStorageLayout
 import io.f7z.spiti.peer.UserProfile
 import io.f7z.spiti.peer.WorkspaceSyncCoordinator
+import io.f7z.spiti.pluginkit.PluginGroupMember
+import io.f7z.spiti.pluginkit.PluginNoteMetadataField
+import io.f7z.spiti.pluginkit.SpitiLocalStore
+import io.f7z.spiti.plugins.PluginHostStoreAdapter
+import io.f7z.spiti.plugins.SpitiPluginHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -117,12 +122,16 @@ sealed interface WorkspaceDestination {
         val path: String,
         val startInEditing: Boolean = false,
     ) : WorkspaceDestination
+    data class PluginPath(
+        val logicalPath: String,
+    ) : WorkspaceDestination
 
     val activeNotePath: String?
         get() = when (this) {
             Home -> WorkspacePath.ROOT_README
             is Note -> path
             is Draft -> persistedPath
+            is PluginPath -> null
         }
 }
 
@@ -322,6 +331,9 @@ class WorkspaceStore(
     private val storeMutex = Mutex()
     private var indexCache = WorkspaceIndex.PageCache()
 
+    val localStore: SpitiLocalStore = SpitiLocalStore.forContext(context)
+    val pluginHost: SpitiPluginHost = SpitiPluginHost(localStore = localStore, scope = scope)
+
     private val _uiState = MutableStateFlow(WorkspaceUiState())
     val uiState: StateFlow<WorkspaceUiState> = _uiState.asStateFlow()
 
@@ -368,6 +380,131 @@ class WorkspaceStore(
     private var editingForPresence: Boolean = false
 
     init {
+        pluginHost.attach(
+            object : PluginHostStoreAdapter {
+                override val activePeer: LocalNotes? get() = activeNotes
+                override val selectedLogicalPath: String?
+                    get() = when (val d = _uiState.value.destination) {
+                        is WorkspaceDestination.PluginPath -> d.logicalPath
+                        else -> d.activeNotePath?.let { storagePath ->
+                            runCatching { currentPathResolver().logicalPath(storagePath) }.getOrNull()
+                        }
+                    }
+                override val currentUserName: String
+                    get() = _uiState.value.resolvedDisplayName
+                override val groupMembers: List<PluginGroupMember>
+                    get() = _uiState.value.roster?.members.orEmpty().map {
+                        PluginGroupMember(
+                            id = it.id.lowercase(Locale.ROOT),
+                            name = it.name,
+                            detail = it.detail,
+                            active = it.active,
+                            hidden = it.hidden,
+                        )
+                    }
+
+                override fun pathExists(logicalPath: String): Boolean {
+                    val normalized = if (logicalPath.startsWith("/")) logicalPath else "/$logicalPath"
+                    val resolvedStorage = runCatching {
+                        currentPathResolver().resolveLogicalPath(normalized)
+                    }.getOrNull()
+                    if (resolvedStorage != null && _uiState.value.notesMap.containsKey(resolvedStorage)) {
+                        return true
+                    }
+                    val dirPrefix = normalized.removePrefix("/").lowercase(Locale.ROOT) + "/"
+                    return _uiState.value.notesMap.keys.any {
+                        it.lowercase(Locale.ROOT).startsWith(dirPrefix)
+                    }
+                }
+
+                override fun noteProperties(logicalPath: String): Map<String, String> {
+                    val storagePath = runCatching {
+                        currentPathResolver().resolveLogicalPath(logicalPath)
+                    }.getOrNull() ?: return emptyMap()
+                    return _uiState.value.index.entry(storagePath)?.frontmatterProperties.orEmpty()
+                }
+
+                override fun noteBindings(propertyKey: String): List<Pair<String, String>> {
+                    val keyLower = propertyKey.trim().lowercase(Locale.ROOT)
+                    if (keyLower.isEmpty()) return emptyList()
+                    val resolver = currentPathResolver()
+                    val results = mutableListOf<Pair<String, String>>()
+                    for (entry in _uiState.value.index.entries) {
+                        val value = entry.frontmatterProperties.entries
+                            .firstOrNull { it.key.trim().lowercase(Locale.ROOT) == keyLower }
+                            ?.value
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                            ?: continue
+                        val lp = runCatching { resolver.logicalPath(entry.path) }.getOrNull() ?: continue
+                        results += lp to value
+                    }
+                    return results
+                }
+
+                override fun openPath(logicalPath: String) {
+                    this@WorkspaceStore.openLogicalPath(logicalPath)
+                }
+
+                override fun upsertVirtualMember(
+                    stableKey: String,
+                    name: String,
+                    detail: String?,
+                ): PluginGroupMember {
+                    val peer = activeNotes ?: return PluginGroupMember(stableKey, name, detail)
+                    val person = peer.upsertVirtualMember(stableKey, name, detail)
+                    peer.nudgeSync()
+                    return PluginGroupMember(
+                        id = person.id.lowercase(Locale.ROOT),
+                        name = person.name,
+                        detail = person.detail,
+                        active = person.active,
+                        hidden = person.hidden,
+                    )
+                }
+
+                override fun removeGroupMember(id: String) {
+                    val peer = activeNotes ?: return
+                    peer.removeMember(id)
+                    peer.nudgeSync()
+                }
+
+                override fun replacePluginMetadata(
+                    pluginId: String,
+                    byLogicalPath: Map<String, List<PluginNoteMetadataField>>,
+                ) {
+                    val resolver = currentPathResolver()
+                    val byStorage = LinkedHashMap<String, List<PathMetadataField>>()
+                    for ((lp, fields) in byLogicalPath) {
+                        val storagePath = runCatching { resolver.resolveLogicalPath(lp) }.getOrNull() ?: continue
+                        val mapped = fields.mapNotNull { field ->
+                            val k = field.key.trim()
+                            val v = field.value.trim()
+                            if (k.isEmpty() || v.isEmpty()) null
+                            else PathMetadataField(
+                                key = k,
+                                label = field.label.ifBlank { k },
+                                value = PathMetadataValue.Text(v),
+                                source = PathMetadataSource.Plugin(pluginId),
+                            )
+                        }
+                        if (mapped.isNotEmpty()) byStorage[storagePath] = mapped
+                    }
+                    _uiState.update { current ->
+                        current.copy(
+                            pathMetadata = current.pathMetadata.replaceSource(
+                                PathMetadataSource.Plugin(pluginId),
+                                byStorage,
+                            ),
+                        )
+                    }
+                }
+
+                override fun onPluginStateChanged() {
+                    // PluginHost exposes its own StateFlow; no extra store mutation required.
+                }
+            },
+        )
         Handler(Looper.getMainLooper()).post {
             ProcessLifecycleOwner.get().lifecycle.addObserver(this)
         }
@@ -726,6 +863,7 @@ class WorkspaceStore(
         quickOpenHistoryStore = null
         navigationBack.clear()
         navigationForward.clear()
+        pluginHost.refreshFromPeer()
     }
 
     private suspend fun closePeer(notes: LocalNotes?, coordinator: WorkspaceSyncCoordinator?) {
@@ -1065,6 +1203,7 @@ class WorkspaceStore(
                 assetRevision = if (assetChanged) current.assetRevision + 1 else current.assetRevision,
             )
         }
+        pluginHost.refreshFromPeer()
     }
 
     private suspend fun syncRegistryNameIfChanged(
@@ -2030,6 +2169,33 @@ class WorkspaceStore(
         openPathForPresence = path
         updatePresenceLocked()
         return true
+    }
+
+    fun openLogicalPath(logicalPath: String) {
+        val trimmed = logicalPath.trim()
+        if (trimmed.isEmpty()) return
+        val normalized = if (trimmed.startsWith("/")) trimmed else "/$trimmed"
+        val resolvedStorage = runCatching {
+            currentPathResolver().resolveLogicalPath(normalized)
+        }.getOrNull()
+        if (resolvedStorage != null && _uiState.value.notesMap.containsKey(resolvedStorage)) {
+            openNote(resolvedStorage)
+            return
+        }
+        if (pluginHost.isKnownVirtualOrUnavailablePath(normalized)) {
+            selectDestination(WorkspaceDestination.PluginPath(normalized))
+            return
+        }
+        scope.launch {
+            val resolved = pluginHost.resolvePath(normalized)
+            when (resolved) {
+                is uniffi.notes_peer.FfiResolvedPath.Loro -> openNote(resolved.storagePath)
+                is uniffi.notes_peer.FfiResolvedPath.Plugin,
+                is uniffi.notes_peer.FfiResolvedPath.UnavailablePlugin,
+                -> selectDestination(WorkspaceDestination.PluginPath(normalized))
+                else -> {}
+            }
+        }
     }
 
     fun openNote(path: String, startInEditing: Boolean = false) {

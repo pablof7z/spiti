@@ -14,7 +14,10 @@ plugins:
     swift_module: SpitiMosaicoPlugin
     swift_class: MosaicoUIPlugin
     swift_tests: plugins/mosaico/ios/Tests/SpitiMosaicoPluginTests
-    platforms: [macos, ios, daemon]
+    android_project: ":plugin-mosaico"
+    android_gradle_dir: plugins/mosaico/android
+    android_class: io.f7z.spiti.plugin.mosaico.MosaicoUIPlugin
+    platforms: [macos, ios, android, daemon]
     macos_entitlements:
       home_relative_read_write: ["/.mosaico/"]
       home_relative_read_only: ["/.spiti/daemon/"]
@@ -26,5 +29,8 @@ plugins:
     swift_package: plugins/pad/SpitiPadPlugin
     swift_module: SpitiPadPlugin
     swift_class: PadUIPlugin
-    platforms: [macos, ios, daemon]
+    android_project: ":plugin-pad"
+    android_gradle_dir: plugins/pad/android
+    android_class: io.f7z.spiti.plugin.pad.PadUIPlugin
+    platforms: [macos, ios, android, daemon]
     test_only: false

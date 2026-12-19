@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pathlib
 import re
+import subprocess
 import sys
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
@@ -328,6 +329,23 @@ def check_no_uniffi_error_message_field(errors: list[str], root: pathlib.Path = 
                 in_error_enum = False
 
 
+def check_plugin_registry_sync(errors: list[str], root: pathlib.Path = REPO_ROOT) -> None:
+    sync_script = root / "tools" / "sync-plugins.py"
+    if not sync_script.is_file():
+        return
+    res = subprocess.run(
+        [sys.executable, str(sync_script), "--check"],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout or "").strip()
+        errors.append(
+            f"[plugin-registry-sync] Generated plugin files are out of sync with plugins.yaml: {detail}"
+        )
+
+
 def main() -> int:
     errors: list[str] = []
     check_manifest_backup(errors)
@@ -346,6 +364,7 @@ def main() -> int:
     check_no_saved_view_terminology(errors)
     check_path_layer_guardrails(errors)
     check_no_uniffi_error_message_field(errors)
+    check_plugin_registry_sync(errors)
 
     if errors:
         print("Android guardrails FAILED:", file=sys.stderr)
