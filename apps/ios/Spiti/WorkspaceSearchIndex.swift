@@ -155,7 +155,11 @@ struct DayBucketIndex {
     static let empty = DayBucketIndex(buckets: [], presentDocIDs: [])
 
     static func utcDayKey(for date: Date) -> Int32 {
-        Int32(floor(date.timeIntervalSince1970 / 86_400.0))
+        let day = floor(date.timeIntervalSince1970 / 86_400.0)
+        // Keep one spare day at both ends for the planner's timezone padding.
+        let lower = Double(Int32.min + 1)
+        let upper = Double(Int32.max - 1)
+        return Int32(min(max(day, lower), upper))
     }
 
     static func build(from pairs: [(Date, Int32)]) -> DayBucketIndex {
