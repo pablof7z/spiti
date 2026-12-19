@@ -4,6 +4,9 @@ import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -115,8 +118,9 @@ class LauncherUiTest {
     private fun assertScopedSearch() {
         compose.onNodeWithTag("search-query-field").assertTextContains("weekendmap")
         compose.onNodeWithTag("launcher-scope-menu").assertTextContains("Trip plans")
-        compose.onNodeWithText("Packing list").assertIsDisplayed()
-        compose.onNodeWithText("Local errands").assertDoesNotExist()
+        val inLauncher = hasAnyAncestor(hasTestTag("workspace-launcher"))
+        compose.onNode(inLauncher and hasText("Packing list")).assertIsDisplayed()
+        compose.onNode(inLauncher and hasText("Local errands")).assertDoesNotExist()
     }
 
     private fun pressF9() {
