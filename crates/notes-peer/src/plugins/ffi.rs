@@ -210,9 +210,10 @@ pub fn canonical_plugin_mount_path(
     let path = path.trim();
     let target = match relative_to {
         Some(scope) if !path.is_empty() && !path.starts_with('/') => {
-            let scope = LogicalPath::parse(&scope).map_err(|error| FfiPluginError::InvalidConfig {
-                detail: error.to_string(),
-            })?;
+            let scope =
+                LogicalPath::parse(&scope).map_err(|error| FfiPluginError::InvalidConfig {
+                    detail: error.to_string(),
+                })?;
             format!("{}/{}", scope.as_str().trim_end_matches('/'), path)
         }
         _ => path.to_owned(),
