@@ -148,17 +148,9 @@ fun WorkspaceShellScreen(
         if (groupId == null || groupId != current.activeGroupId) return
         when (target) {
             LauncherTarget.Open -> launcher.open(LauncherMode.COMMANDS)
-            is LauncherTarget.Path -> {
-                val path = current.index.notePaths.resolveLogical(target.logicalPath)
-                if (path != null) {
-                    launcher.close()
-                    store.openNote(path)
-                } else if (store.pluginHost.isKnownVirtualOrUnavailablePath(target.logicalPath)) {
-                    launcher.close()
-                    store.openLogicalPath(target.logicalPath)
-                } else {
-                    launcherError = "This path is unavailable in the active workspace."
-                }
+            is LauncherTarget.Path -> store.openLogicalPath(target.logicalPath) { exists ->
+                if (exists) launcher.close()
+                else launcherError = "This path is unavailable in the active workspace."
             }
             is LauncherTarget.Preset -> {
                 val preset = hotkeys.keymap.presets.firstOrNull { it.id == target.id }
@@ -688,9 +680,7 @@ private fun ShellMainContent(
                                         )
                                     }
                                 }
-                                if (!activeNotePath.equals(WorkspacePath.ROOT_README, ignoreCase = true) &&
-                                    state.canMutateGroupSettings
-                                ) {
+                                if (store.canDeleteNote(activeNotePath, state)) {
                                     DropdownMenuItem(
                                         text = { Text("Delete Note", color = MaterialTheme.colorScheme.error) },
                                         leadingIcon = {
@@ -852,7 +842,9 @@ private fun ShellMainContent(
                                     toggle = { path, expected, line ->
                                         store.toggleWorkspaceChecklist(state.activeGroupId, path, expected, line)
                                     },
-                                    moveNote = store::saveNoteIfUnchanged,
+                                    moveNote = { path, expected, markdown ->
+                                        store.saveNoteIfUnchanged(state.activeGroupId, path, expected, markdown)
+                                    },
                                 ),
                                 directorySort = LayeredSettingsResolver.resolveFolderSort(
                                     LayeredSettingsResolver.scopePath(currentPath),
@@ -860,7 +852,9 @@ private fun ShellMainContent(
                                     state.sharedPathSettings,
                                     state.localSettings,
                                 ),
-                                directorySortContext = ItemSortContext(state.groupPresenceByPath, state.pathMetadata),
+                                directorySortContext = remember(state.groupPresenceByPath, state.pathMetadata) {
+                                    ItemSortContext(state.groupPresenceByPath, state.pathMetadata)
+                                },
                                 initialMarkdown = if (isUnwritten) draftDestination?.draft?.initialMarkdown else null,
                                 acknowledgedSource = draftDestination?.acknowledgedSource,
                                 onDraftChange = { _, base, markdown ->
@@ -1029,7 +1023,9 @@ private fun WorkspaceViewContent(
         onCreateContactNote = { path, markdown -> store.createNoteAtPath(path, markdown) },
         onCreateCalendarNote = { path, markdown -> store.createViewNote(state.activeGroupId, path, markdown) },
         onOpenTagSearch = onOpenTag,
-        onMoveKanbanNote = store::saveNoteIfUnchanged,
+        onMoveKanbanNote = { path, expected, markdown ->
+            store.saveNoteIfUnchanged(state.activeGroupId, path, expected, markdown)
+        },
         resolveForEvaluation = resolve,
         baseViewCandidates = state.baseViewCandidates(definition.id),
         canPin = canPin,

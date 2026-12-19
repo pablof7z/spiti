@@ -79,10 +79,8 @@ import io.f7z.spiti.domain.views.NotesViewLayout
 import io.f7z.spiti.domain.views.QuickOpenHistoryEntry
 import io.f7z.spiti.domain.views.QuickOpenIcon
 import io.f7z.spiti.domain.views.QuickOpenItem
-import io.f7z.spiti.domain.views.QuickOpenPathFormatting
 import io.f7z.spiti.domain.views.QuickOpenRanker
 import io.f7z.spiti.domain.views.RecentSearchEntry
-import io.f7z.spiti.domain.views.RecentSearchesStore
 import io.f7z.spiti.domain.views.WorkspaceView
 import io.f7z.spiti.domain.views.ViewEvaluationResult
 import io.f7z.spiti.domain.views.ViewEvaluator
@@ -93,7 +91,6 @@ import io.f7z.spiti.domain.views.ViewStickyRetention
 import io.f7z.spiti.domain.views.TodoViewLayout
 import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.workspace.PathMetadataStore
-import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
 import io.f7z.spiti.ui.commands.LauncherMode
 import io.f7z.spiti.ui.editor.LocalResolveEmbedAsset
@@ -109,7 +106,6 @@ import io.f7z.spiti.ui.views.SaveViewSheet
 import io.f7z.spiti.ui.views.ViewFilterEditorSheet
 import io.f7z.spiti.ui.views.TodosScreen
 import io.f7z.spiti.ui.views.ViewDisplayOptionsMenu
-import java.util.Locale
 
 @Composable
 fun SearchAndQuickOpenScreen(
@@ -122,13 +118,10 @@ fun SearchAndQuickOpenScreen(
     sidebarNodes: List<WorkspaceSidebarNode> = emptyList(),
     activeFolder: String? = null,
     activeScope: WorkspaceScope = WorkspaceScope.home,
-    recentSearchesStore: RecentSearchesStore? = null,
-    recentSearches: List<RecentSearchEntry> = recentSearchesStore?.entries ?: emptyList(),
+    recentSearches: List<RecentSearchEntry> = emptyList(),
     quickOpenHistory: Map<String, QuickOpenHistoryEntry> = emptyMap(),
     readIconAsset: (String) -> ByteArray? = { null },
-    initialQuery: String = "",
-    initialTags: Set<String> = emptySet(),
-    launcher: WorkspaceLauncherSession? = null,
+    launcher: WorkspaceLauncherSession,
     canMutateHouseholdViews: Boolean = true,
     groupId: String? = null,
     onOpenNote: (String) -> Unit,
@@ -140,17 +133,16 @@ fun SearchAndQuickOpenScreen(
     onClearRecentSearches: () -> Unit = {},
     onSaveView: (WorkspaceView) -> Unit = {},
     onSaveNote: (path: String, markdown: String) -> Unit = { _, _ -> },
+    onToggleChecklist: (suspend (String, String, Int) -> Int?)? = null,
     onCreateCalendarNote: suspend (path: String, markdown: String) -> String? = { p, m -> onSaveNote(p, m); null },
-    onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var localQuery by remember { mutableStateOf(TextFieldValue(initialQuery, TextRange(initialQuery.length))) }
-    val queryField = launcher?.searchField ?: localQuery
+    val queryField = launcher.searchField
     val query = queryField.text
     fun updateQuery(value: TextFieldValue) {
-        if (launcher == null) localQuery = value else launcher.searchField = value
+        launcher.searchField = value
     }
-    val options = launcher?.searchOptions ?: remember { LauncherSearchOptions(initialTags) }
+    val options = launcher.searchOptions
     var filterGroup by options.filterGroup
     var sort by options.sort
     var viewAs by options.viewAs
@@ -158,15 +150,11 @@ fun SearchAndQuickOpenScreen(
     var todoLayout by options.todoLayout
     var calendarLayout by options.calendarLayout
     val queryFocus = remember { FocusRequester() }
-    LaunchedEffect(launcher) {
-        if (launcher != null) queryFocus.requestFocus()
-    }
+    LaunchedEffect(Unit) { queryFocus.requestFocus() }
     var dummyShowCount by remember { mutableStateOf(true) }
     var dummyShowUnread by remember { mutableStateOf(false) }
 
-    var storeEntries by remember(recentSearchesStore, recentSearches) {
-        mutableStateOf(recentSearchesStore?.entries ?: recentSearches)
-    }
+    var storeEntries by remember(recentSearches) { mutableStateOf(recentSearches) }
     var showFilterSheet by remember { mutableStateOf(false) }
     var editingRule by remember { mutableStateOf<FilterRule?>(null) }
     var showSaveViewSheet by remember { mutableStateOf(false) }
@@ -184,28 +172,17 @@ fun SearchAndQuickOpenScreen(
                 todoLayout = todoLayout,
                 calendarLayout = calendarLayout,
             )
-            if (recentSearchesStore != null) {
-                storeEntries = recentSearchesStore.record(entry)
-            }
             onRecordRecentSearch(entry)
         }
     }
 
     val deleteRecent: (String) -> Unit = { id ->
-        if (recentSearchesStore != null) {
-            storeEntries = recentSearchesStore.delete(id)
-        } else {
-            storeEntries = storeEntries.filterNot { it.id == id }
-        }
+        storeEntries = storeEntries.filterNot { it.id == id }
         onDeleteRecentSearch(id)
     }
 
     val clearRecent: () -> Unit = {
-        if (recentSearchesStore != null) {
-            storeEntries = recentSearchesStore.clear()
-        } else {
-            storeEntries = emptyList()
-        }
+        storeEntries = emptyList()
         onClearRecentSearches()
     }
 
@@ -214,14 +191,12 @@ fun SearchAndQuickOpenScreen(
     }
 
     val hasActiveSearch = query.isNotBlank() || (
-        launcher?.mode != LauncherMode.QUICK_OPEN &&
+        launcher.mode != LauncherMode.QUICK_OPEN &&
             (!filterGroup.isEmpty || viewAs != ViewPresentation.NOTES ||
                 notesLayout != NotesViewLayout.LIST || sort != SortSpec.DEFAULT_RECENT)
         )
 
-    val isPureQuickOpenMode = launcher?.mode == LauncherMode.QUICK_OPEN ||
-        (launcher == null && filterGroup.isEmpty && viewAs == ViewPresentation.NOTES &&
-            sort == SortSpec.DEFAULT_RECENT && notesLayout == NotesViewLayout.LIST)
+    val isPureQuickOpenMode = launcher.mode == LauncherMode.QUICK_OPEN
 
     val previewView = remember(
         composedFilter,
@@ -302,22 +277,6 @@ fun SearchAndQuickOpenScreen(
         }
     }
 
-    val fullTextFallbackEntries = remember(query, index, activeScope, notesMap, quickOpenItems, isPureQuickOpenMode, launcher) {
-        val trimmed = query.trim()
-        if (launcher != null || !isPureQuickOpenMode || trimmed.isEmpty()) {
-            emptyList()
-        } else {
-            val quickPaths = quickOpenItems.mapNotNull { it.notePath?.lowercase(Locale.ROOT) }.toSet()
-            index.search(
-                query = trimmed,
-                selectedTags = emptySet(),
-                contactsOnly = false,
-                scope = activeScope,
-                textForPath = { notesMap[it].orEmpty() },
-            ).filter { it.path.lowercase(Locale.ROOT) !in quickPaths }
-        }
-    }
-
     val activateQuickOpenItem: (QuickOpenItem) -> Unit = { item ->
         recordSearchIfMeaningful()
         when (val k = item.kind) {
@@ -356,24 +315,11 @@ fun SearchAndQuickOpenScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    if (launcher == null) {
-                        IconButton(
-                            onClick = onDismiss,
-                            modifier = Modifier.testTag("search-close-button"),
-                        ) {
-                            Icon(Icons.Default.Close, contentDescription = "Close search")
-                        }
-                    }
-
                     OutlinedTextField(
                         value = queryField,
                         onValueChange = ::updateQuery,
                         placeholder = {
-                            Text(when (launcher?.mode) {
-                                LauncherMode.QUICK_OPEN -> "Find a title or path"
-                                LauncherMode.SEARCH -> "Search note contents"
-                                else -> "Jump to note, search text, or #tag…"
-                            })
+                            Text(if (isPureQuickOpenMode) "Find a title or path" else "Search note contents")
                         },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                         trailingIcon = if (query.isNotEmpty()) {
@@ -404,7 +350,7 @@ fun SearchAndQuickOpenScreen(
                             .testTag("search-query-field"),
                     )
 
-                    if (launcher?.mode != LauncherMode.QUICK_OPEN) {
+                    if (launcher.mode != LauncherMode.QUICK_OPEN) {
                         IconButton(
                             onClick = {
                                 editingRule = null
@@ -458,7 +404,7 @@ fun SearchAndQuickOpenScreen(
                     }
                 }
 
-                if (launcher?.mode != LauncherMode.QUICK_OPEN && !filterGroup.isEmpty) {
+                if (launcher.mode != LauncherMode.QUICK_OPEN && !filterGroup.isEmpty) {
                     ActiveFilterPillsBar(
                         filter = filterGroup,
                         roster = roster,
@@ -485,7 +431,7 @@ fun SearchAndQuickOpenScreen(
                         quickOpenItems = quickOpenItems,
                         onRestoreRecent = { entry ->
                             updateQuery(TextFieldValue(entry.query, TextRange(entry.query.length)))
-                            if (launcher != null) launcher.mode = LauncherMode.SEARCH
+                            launcher.mode = LauncherMode.SEARCH
                             filterGroup = entry.filter
                             sort = entry.sort
                             viewAs = entry.viewAs
@@ -503,17 +449,12 @@ fun SearchAndQuickOpenScreen(
                 }
 
                 isPureQuickOpenMode -> {
-                    QuickOpenAndTextResultsBody(
+                    QuickOpenResultsBody(
                         quickOpenItems = quickOpenItems,
-                        fullTextMatches = fullTextFallbackEntries,
                         onActivateQuickItem = activateQuickOpenItem,
                         readIconAsset = readIconAsset,
                         onTogglePin = onTogglePin,
                         onAssignPathShortcut = onAssignPathShortcut,
-                        onOpenFullTextEntry = { entry ->
-                            recordSearchIfMeaningful()
-                            onOpenNote(entry.path)
-                        },
                     )
                 }
 
@@ -533,6 +474,7 @@ fun SearchAndQuickOpenScreen(
                                 nonMatchingGroupPaths = resolved.nonMatchingTodoGroupPaths,
                                 embeddedInView = true,
                                 searchQueryOverride = query,
+                                onToggleChecklist = onToggleChecklist,
                                 onOpenPage = { path ->
                                     recordSearchIfMeaningful()
                                     onOpenNote(path)
@@ -786,16 +728,14 @@ private fun QuickOpenIdleAndRecentBody(
 }
 
 @Composable
-private fun QuickOpenAndTextResultsBody(
+private fun QuickOpenResultsBody(
     quickOpenItems: List<QuickOpenItem>,
-    fullTextMatches: List<WorkspaceEntrySummary>,
     onActivateQuickItem: (QuickOpenItem) -> Unit,
     readIconAsset: (String) -> ByteArray?,
     onTogglePin: ((path: String, pinned: Boolean) -> Unit)?,
     onAssignPathShortcut: ((path: String, title: String) -> Unit)?,
-    onOpenFullTextEntry: (WorkspaceEntrySummary) -> Unit,
 ) {
-    if (quickOpenItems.isEmpty() && fullTextMatches.isEmpty()) {
+    if (quickOpenItems.isEmpty()) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -819,81 +759,14 @@ private fun QuickOpenAndTextResultsBody(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (quickOpenItems.isNotEmpty()) {
-            item(key = "qo-header") {
-                Text(
-                    text = "Quick Open",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            items(
-                items = quickOpenItems,
-                key = { "qo-${it.id}" },
-            ) { item ->
-                QuickOpenResultRow(
-                    item = item,
-                    onClick = { onActivateQuickItem(item) },
-                    onTogglePin = onTogglePin,
-                    onAssignPathShortcut = onAssignPathShortcut,
-                    readIconAsset = readIconAsset,
-                )
-            }
-        }
-
-        if (fullTextMatches.isNotEmpty()) {
-            item(key = "fulltext-header") {
-                Text(
-                    text = "Content & Property Matches",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-            }
-            items(
-                items = fullTextMatches,
-                key = { "ft-${it.path}" },
-            ) { entry ->
-                Card(
-                    onClick = { onOpenFullTextEntry(entry) },
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("search-fulltext-row-${entry.path}"),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = if (entry.icon != null) "${entry.icon} ${entry.title}" else entry.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        val preview = entry.shortDescription ?: entry.preview
-                        if (!preview.isNullOrBlank()) {
-                            Text(
-                                text = preview,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Text(
-                            text = QuickOpenPathFormatting.stripMarkdownExtension(entry.path),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
+        items(quickOpenItems, key = { it.id }) { item ->
+            QuickOpenResultRow(
+                item = item,
+                onClick = { onActivateQuickItem(item) },
+                onTogglePin = onTogglePin,
+                onAssignPathShortcut = onAssignPathShortcut,
+                readIconAsset = readIconAsset,
+            )
         }
     }
 }

@@ -15,8 +15,9 @@ use spiti_plugin_api::{
 use crate::ffi::LocalNotes;
 use crate::logical_path::{LogicalPath, PathResolver};
 use crate::plugins::config::{
-    MountBinding, MountMatcher, parse_group_config_from_map, remove_mount_in_root_json,
-    set_plugin_enabled_in_root_json, upsert_mount_in_root_json,
+    MountBinding, MountMatcher, MountOptionsUpdate, active_mount_scope, parse_exact_mount_path,
+    parse_group_config_from_map, remove_mount_in_root_json, set_plugin_enabled_in_root_json,
+    update_mount_options_in_settings_json, upsert_mount_in_root_json,
 };
 use crate::plugins::note_data::LoroPluginNoteStore;
 use crate::plugins::router::{MountPointNode, NamespaceRouter, ResolvedPath, UnavailableReason};
@@ -27,6 +28,8 @@ use crate::workspace_path::WorkspacePath;
 pub enum FfiPluginError {
     #[error("not found: {detail}")]
     NotFound { detail: String },
+    #[error("conflict: {detail}")]
+    Conflict { detail: String },
     #[error("capability denied: {detail}")]
     CapabilityDenied { detail: String },
     #[error("invalid config: {detail}")]
@@ -196,6 +199,12 @@ pub struct FfiMountBinding {
     pub pattern: Option<String>,
     pub plugin_id: String,
     pub options_json: String,
+}
+
+/// Validates an exact mount path through the same parser as the stored binding.
+#[uniffi::export]
+pub fn canonical_plugin_mount_path(path: String) -> Result<String, FfiPluginError> {
+    Ok(parse_exact_mount_path(&path)?.as_str().to_string())
 }
 
 impl From<MountBinding> for FfiMountBinding {
@@ -529,6 +538,39 @@ impl LocalNotes {
                 detail: e.to_string(),
             },
             |existing| Ok(upsert_mount_in_root_json(existing, &binding)?),
+        )
+    }
+
+    /// Replaces options only if the active binding still matches the caller's snapshot.
+    pub fn update_plugin_mount_options(
+        &self,
+        expected: FfiMountBinding,
+        options_json: String,
+    ) -> Result<(), FfiPluginError> {
+        let expected = MountBinding::try_from(expected)?;
+        let store_failure = |e: crate::ffi::WorkspaceError| FfiPluginError::ProviderFailure {
+            detail: e.to_string(),
+        };
+        let missing = || FfiPluginError::NotFound {
+            detail: "This mount is no longer available.".to_string(),
+        };
+        self.mutate_settings_json(
+            store_failure,
+            |store| {
+                let scopes = Self::path_settings_locked(store).map_err(store_failure)?;
+                active_mount_scope(scopes, &expected.id).ok_or_else(missing)
+            },
+            |existing| match update_mount_options_in_settings_json(
+                existing,
+                &expected,
+                &options_json,
+            )? {
+                MountOptionsUpdate::Applied(updated) => Ok(updated),
+                MountOptionsUpdate::Conflict => Err(FfiPluginError::Conflict {
+                    detail: "This mount changed. Reopen it before saving.".to_string(),
+                }),
+                MountOptionsUpdate::Missing => Err(missing()),
+            },
         )
     }
 
@@ -1123,6 +1165,81 @@ mod tests {
             .expect("from_store")
             .with_plugin_registry(PluginRegistry::new(plugins));
         (dir, notes)
+    }
+
+    #[test]
+    fn checked_mount_edit_preserves_the_active_scope_and_unknown_fields() {
+        let (_dir, notes) = test_local_notes_with_plugins(vec![]);
+        let root = serde_json::json!({
+            "plugins": {
+                "mounts": [{"id": "shared", "plugin": "mosaico", "mount_path": "/root-agents"}]
+            }
+        });
+        let mut nested = serde_json::json!({
+            "unrelated": {"threshold": 5},
+            "plugins": {
+                "schema-extension": "retained",
+                "mounts": [
+                    {"id": "companion", "plugin": "mosaico", "mount_path": "/companion"},
+                    {"id": "shared", "plugin": "mosaico", "pattern": "/projects/*/agents",
+                     "options": {"include_channels": ["#alpha/news"], "future": {"version": 1}},
+                     "binding-extension": {"retain": true}}
+                ]
+            }
+        });
+        notes
+            .set_path_settings("/".to_string(), Some(root.to_string()))
+            .unwrap();
+        notes
+            .set_path_settings("/projects".to_string(), Some(nested.to_string()))
+            .unwrap();
+        let original = notes
+            .plugin_group_config()
+            .unwrap()
+            .mounts
+            .into_iter()
+            .find(|mount| mount.id == "shared")
+            .unwrap();
+        assert_eq!(original.pattern.as_deref(), Some("/projects/*/agents"));
+
+        let next = serde_json::json!({
+            "include_channels": ["#alpha/news"], "exclude_channels": ["#alpha/private"],
+            "future": {"version": 1}
+        });
+        notes
+            .update_plugin_mount_options(original.clone(), next.to_string())
+            .unwrap();
+        nested["plugins"]["mounts"][1]["options"] = next;
+        let settings = notes.path_settings().unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&settings["/"]).unwrap(),
+            root
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&settings["/projects"]).unwrap(),
+            nested
+        );
+
+        assert!(matches!(
+            notes.update_plugin_mount_options(original.clone(), "{}".to_string()),
+            Err(FfiPluginError::Conflict { .. }),
+        ));
+        assert_eq!(notes.path_settings().unwrap(), settings);
+
+        notes
+            .set_path_settings("/projects".to_string(), None)
+            .unwrap();
+        assert!(matches!(
+            notes.update_plugin_mount_options(original.clone(), "{}".to_string()),
+            Err(FfiPluginError::Conflict { .. }),
+        ));
+        notes.remove_plugin_mount("shared".to_string()).unwrap();
+        let after_removal = notes.path_settings().unwrap();
+        assert!(matches!(
+            notes.update_plugin_mount_options(original, "{}".to_string()),
+            Err(FfiPluginError::NotFound { .. }),
+        ));
+        assert_eq!(notes.path_settings().unwrap(), after_removal);
     }
 
     #[test]

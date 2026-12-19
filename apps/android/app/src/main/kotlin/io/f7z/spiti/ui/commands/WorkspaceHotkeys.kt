@@ -236,11 +236,11 @@ fun ShortcutRecorder(
                     }.focusable().testTag("hotkey-capture"),
                 ) { Text("Press a modifier and a key, or a function key.") }
                 error?.let { Text(it, modifier = Modifier.testTag("hotkey-conflict")) }
+                LaunchedEffect(Unit) { focus.requestFocus() }
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
-    LaunchedEffect(Unit) { focus.requestFocus() }
 }
 
 @Composable

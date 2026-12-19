@@ -2,6 +2,8 @@ package io.f7z.spiti.domain
 
 import io.f7z.spiti.domain.markdown.MarkdownBlocks
 import io.f7z.spiti.domain.markdown.MarkdownFence
+import io.f7z.spiti.domain.markdown.ChecklistSegment
+import io.f7z.spiti.domain.markdown.SegmentedDocumentCodec
 import io.f7z.spiti.domain.views.ArchiveFilterMode
 import io.f7z.spiti.domain.views.InlineKanbanColumn
 import io.f7z.spiti.domain.views.KanbanBucket
@@ -98,4 +100,40 @@ class InlineViewDocumentTests {
         assertNull(MarkdownBlocks.checkedChecklistToggle(original, original.replace("dog", "cat"), toggledLine))
         assertNull(MarkdownBlocks.checkedChecklistToggle(original, original + "- [ ] Walk the dog\n", toggledLine))
     }
+
+    @Test
+    fun `toggling preserves CRLF fences and moves the intended line`() {
+        val original = "# Plan\r\n\r\n~~~spiti-view\r\n{"viewAs":"todos","future":true}\r\n~~~\r\n\r\n" +
+            "- [ ] Walk the dog\r\n- [ ] Pack lunch\r\n"
+        val expected = original.replace(
+            "- [ ] Walk the dog\r\n- [ ] Pack lunch",
+            "- [ ] Pack lunch\r\n- [x] Walk the dog",
+        )
+        val result = checkNotNull(MarkdownBlocks.checkedChecklistToggle(original, original, original.indexOf("- [ ]")))
+        assertEquals(expected, result.body)
+        assertEquals(expected.indexOf("- [x]"), result.movedToLine)
+    }
+
+    @Test
+    fun `four-space marker remains inside every fence reader`() {
+        val source = "~~~spiti-view\n{}\n    ~~~\n- [ ] Code stays code\n~~~\n\n- [ ] Real task"
+        val fence = checkNotNull(MarkdownFence.find(source, ViewDocument.FENCE_LANGUAGE))
+        assertTrue(fence.body.substring(source).contains("    ~~~"))
+        assertTrue(fence.body.substring(source).contains("Code stays code"))
+        assertEquals(
+            listOf(fence.lineRange),
+            SegmentedDocumentCodec.fencedCodeRanges(source),
+        )
+        assertEquals(
+            listOf("Real task"),
+            SegmentedDocumentCodec.parse(source).segments.filterIsInstance<ChecklistSegment>().flatMap { section ->
+                section.items.map { it.title }
+            },
+        )
+        assertEquals(
+            listOf("Real task"),
+            MarkdownBlocks.parse(source).filter { it.isChecklist }.map { it.displayText },
+        )
+    }
+
 }

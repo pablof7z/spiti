@@ -65,6 +65,7 @@ import uniffi.notes_peer.FfiStatusTone
 import uniffi.notes_peer.FfiTextAnchor
 import uniffi.notes_peer.FfiVirtualNode
 import uniffi.notes_peer.LocalNotes
+import uniffi.notes_peer.canonicalPluginMountPath
 
 data class PluginHostState(
     val enabledPluginIds: Set<String> = emptySet(),
@@ -432,7 +433,7 @@ class SpitiPluginHost(
         pluginId: String,
         binding: PluginMountBinding?,
         suggestedMountPath: String?,
-        onSave: (PluginMountBinding) -> Unit,
+        onSaved: (PluginMountBinding) -> Unit,
         onCancel: () -> Unit,
     ): (@Composable () -> Unit)? {
         val plugin = uiPlugins
@@ -440,7 +441,7 @@ class SpitiPluginHost(
             .firstOrNull { it.pluginId == pluginId }
             ?: return null
         return runPluginHookSafely(null) {
-            plugin.makeMountEditorView(binding, suggestedMountPath, this, onSave, onCancel)
+            plugin.makeMountEditorView(binding, suggestedMountPath, this, onSaved, onCancel)
         }
     }
 
@@ -634,20 +635,30 @@ class SpitiPluginHost(
     override fun mountBindings(pluginId: String): List<PluginMountBinding> =
         _state.value.mounts.filter { it.pluginId == pluginId }
 
+    override fun canonicalMountPath(path: String): String = canonicalPluginMountPath(path)
+
     override fun upsertMount(binding: PluginMountBinding) {
-        val peer = adapter?.activePeer ?: return
-        peer.upsertPluginMount(
-            FfiMountBinding(
-                id = binding.id,
-                mountPath = binding.mountPath,
-                pattern = binding.pattern,
-                pluginId = binding.pluginId,
-                optionsJson = binding.optionsJson,
-            ),
-        )
-        peer.nudgeSync()
+        val peer = checkNotNull(adapter?.activePeer) { "Open the group before creating a mount." }
+        peer.upsertPluginMount(binding.toFfi())
         refreshFromPeer()
     }
+
+    override fun updateMountOptions(expected: PluginMountBinding, optionsJson: String) {
+        val peer = checkNotNull(adapter?.activePeer) { "Open the group before editing a mount." }
+        try {
+            peer.updatePluginMountOptions(expected.toFfi(), optionsJson)
+        } finally {
+            refreshFromPeer()
+        }
+    }
+
+    private fun PluginMountBinding.toFfi(): FfiMountBinding = FfiMountBinding(
+        id = id,
+        mountPath = mountPath,
+        pattern = pattern,
+        pluginId = pluginId,
+        optionsJson = optionsJson,
+    )
 
     override fun removeMount(id: String) {
         val peer = adapter?.activePeer ?: return

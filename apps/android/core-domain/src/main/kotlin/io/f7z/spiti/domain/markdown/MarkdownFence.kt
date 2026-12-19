@@ -1,64 +1,67 @@
 package io.f7z.spiti.domain.markdown
 
-/** Source ranges for a Markdown fence. An unfinished fence remains readable,
- * but only closed fences can become interactive document blocks. */
+/** The lexical and source-range authority for a fenced Markdown block. */
 data class MarkdownFence(
     val language: String?,
     val body: Utf16Range,
     val range: Utf16Range,
+    val lineRange: Utf16Range,
     val isClosed: Boolean,
-    val nextLine: Int,
 ) {
     companion object {
-        private val opener = Regex("""^[ \t]{0,3}(`{3,}|~{3,})(.*)$""")
+        private val opener = Regex("""^ {0,3}(`{3,}|~{3,})(.*)$""")
 
-        fun read(lines: List<String>, offsets: IntArray, start: Int): MarkdownFence? {
-            val opening = opener.matchEntire(lines[start]) ?: return null
+        fun read(source: String, start: Int): MarkdownFence? {
+            val openingLine = Utf16Lines.boundsAt(source, start)
+            if (openingLine.lineStart != start) return null
+            val opening = opener.matchEntire(openingLine.rawRange.substring(source)) ?: return null
             val marker = opening.groupValues[1]
-            val language = opening.groupValues[2].trim().ifEmpty { null }
-            val close = ((start + 1) until lines.size).firstOrNull { index ->
-                val candidate = lines[index].trim()
-                candidate.length >= marker.length && candidate.all { it == marker.first() }
-            }
-            val endLine = close ?: lines.lastIndex
-            val sourceEnd = offsets[endLine] + lines[endLine].length
-            val firstBodyLine = start + 1
-            val lastBodyLine = (close ?: lines.size) - 1
-            val bodyStart = offsets.getOrElse(firstBodyLine) { sourceEnd }
-            val bodyEnd = if (lastBodyLine >= firstBodyLine) {
-                offsets[lastBodyLine] + lines[lastBodyLine].length
-            } else {
-                bodyStart
+            val info = opening.groupValues[2].trim()
+            if (marker.first() == '`' && '`' in info) return null
+            val bodyStart = openingLine.lineEnd
+            var end = openingLine
+            var bodyEnd = bodyStart
+            var closed = false
+            while (end.lineEnd < source.length) {
+                val line = Utf16Lines.boundsAt(source, end.lineEnd)
+                end = line
+                val candidate = line.rawRange.substring(source)
+                if (isClosing(candidate, marker)) {
+                    closed = true
+                    break
+                }
+                bodyEnd = line.contentsEnd
             }
             return MarkdownFence(
-                language,
-                Utf16Range(bodyStart, bodyEnd),
-                Utf16Range(offsets[start], sourceEnd),
-                isClosed = close != null,
-                nextLine = endLine + 1,
+                language = info.ifEmpty { null },
+                body = Utf16Range(bodyStart, bodyEnd),
+                range = Utf16Range(start, end.contentsEnd),
+                lineRange = Utf16Range(start, end.lineEnd),
+                isClosed = closed,
             )
         }
 
-        fun find(source: String, language: String): MarkdownFence? {
-            val rawLines = source.split('\n')
-            val lines = rawLines.map { it.removeSuffix("\r") }
+        fun scan(source: String): Sequence<MarkdownFence> = sequence {
             var offset = 0
-            val offsets = IntArray(rawLines.size) { index ->
-                val start = offset
-                offset += rawLines[index].length + 1
-                start
-            }
-            var line = 0
-            while (line < lines.size) {
-                val fence = read(lines, offsets, line)
+            while (offset < source.length) {
+                val fence = read(source, offset)
                 if (fence == null) {
-                    line++
+                    offset = Utf16Lines.boundsAt(source, offset).lineEnd
                 } else {
-                    if (fence.isClosed && fence.language.equals(language, ignoreCase = true)) return fence
-                    line = fence.nextLine
+                    yield(fence)
+                    offset = fence.lineRange.endExclusive
                 }
             }
-            return null
+        }
+
+        fun find(source: String, language: String): MarkdownFence? =
+            scan(source).firstOrNull { it.isClosed && it.language.equals(language, ignoreCase = true) }
+
+        private fun isClosing(line: String, marker: String): Boolean {
+            val prefix = line.takeWhile { it == ' ' }.length
+            if (prefix > 3) return false
+            val candidate = line.substring(prefix).trimEnd(' ', '\t')
+            return candidate.length >= marker.length && candidate.all { it == marker.first() }
         }
     }
 }

@@ -36,7 +36,16 @@ data class WorkspaceTodoItem(
     val siblingGroup: String = "",
     val linkTarget: String? = null,
     val effectiveMentionedMemberIds: Set<String> = mentionedMemberIds.toSet(),
-)
+) {
+    fun retainCompletion(previous: Set<String>, movedToLine: Int): Set<String> {
+        val moved = idAt(pagePath, movedToLine)
+        return if (isChecked) previous - id - moved else previous - id + moved
+    }
+
+    companion object {
+        fun idAt(pagePath: String, lineLocation: Int): String = "$pagePath#$lineLocation"
+    }
+}
 
 data class WorkspaceTodoPageGroup(
     val pagePath: String,
@@ -229,7 +238,7 @@ internal object WorkspaceTodoExtractor {
             metadata.assignedToMemberId?.let { effectiveMemberIds.add(it) }
 
             val rawLocation = block.rawRange.start
-            val id = "${summary.path}#$rawLocation"
+            val id = WorkspaceTodoItem.idAt(summary.path, rawLocation)
             var parent = structure.parents[index]
             while (parent != null && parent !in knownChecklists) {
                 parent = structure.parents[parent]

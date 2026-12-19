@@ -123,7 +123,6 @@ import io.f7z.spiti.domain.views.KanbanBoardConfig
 import io.f7z.spiti.domain.views.KanbanBoardResult
 import io.f7z.spiti.domain.views.KanbanCreation
 import io.f7z.spiti.domain.views.KanbanIdentity
-import io.f7z.spiti.domain.views.KanbanMove
 import io.f7z.spiti.domain.views.FilterDateValue
 import io.f7z.spiti.domain.views.FilterField
 import io.f7z.spiti.domain.views.FilterGroup
@@ -361,8 +360,8 @@ internal fun ViewScreen(
     resolveForEvaluation: (WorkspaceView) -> ViewResolution = { ViewResolution.Resolved(it) },
     baseViewCandidates: List<WorkspaceView> = emptyList(),
     canPin: Boolean = true,
-    onMoveKanbanNote: (path: String, previousMarkdown: String, markdown: String) -> Unit =
-        { path, _, markdown -> onSaveNote(path, markdown) },
+    onMoveKanbanNote: suspend (path: String, previousMarkdown: String, markdown: String) -> Boolean =
+        { path, _, markdown -> onSaveNote(path, markdown); true },
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -503,14 +502,7 @@ internal fun ViewScreen(
         return
     }
 
-    val kanbanIdentity = remember(roster) {
-        val member = roster?.currentMember
-        KanbanIdentity(
-            memberId = roster?.currentMemberId,
-            names = setOfNotNull(member?.name, member?.let { roster?.let(it::choiceLabel) }),
-            reference = member?.let { roster?.let(it::reference) },
-        )
-    }
+    val kanbanIdentity = remember(roster) { KanbanIdentity.fromRoster(roster) }
     val boardConfig = effectiveView.effectiveKanbanConfig
     val kanbanIssues = remember(boardConfig, effectiveView.filter, kanbanIdentity) {
         boardConfig.columns.mapNotNull { column ->
@@ -860,17 +852,10 @@ internal fun ViewScreen(
                         readOnly = isReadOnly,
                         onOpenPage = onOpenPage,
                         onMove = { path, target ->
-                            val markdown = notesMap[path]
-                            when (val move = KanbanBoard.move(markdown, target, boardConfig, kanbanIdentity)) {
-                                is KanbanMove.Edited -> {
-                                    if (markdown != null && markdown != move.markdown) {
-                                        onMoveKanbanNote(path, markdown, move.markdown)
-                                    }
-                                    move.earlierColumnTitle?.let { title ->
-                                        kanbanMessage = "The note’s properties were updated, but it matches “$title” first."
-                                    }
-                                }
-                                is KanbanMove.Rejected -> kanbanMessage = move.reason
+                            scope.launch {
+                                kanbanMessage = applyKanbanCardMove(
+                                    path, notesMap[path], target, boardConfig, kanbanIdentity, roster, onMoveKanbanNote,
+                                )
                             }
                         },
                         onSetFolded = { column, folded ->

@@ -1,5 +1,99 @@
 package io.f7z.spiti.domain.views
 
+sealed interface InlineWorkspaceBlock {
+    data class View(val payload: ViewDocument.BlockPayload?) : InlineWorkspaceBlock
+    data class Column(val spec: InlineKanbanColumn?) : InlineWorkspaceBlock
+
+    companion object {
+        fun parse(language: String?, source: String): InlineWorkspaceBlock? = when {
+            language.equals(ViewDocument.FENCE_LANGUAGE, ignoreCase = true) -> View(ViewDocument.parseBlock(source))
+            language.equals(InlineKanbanColumn.LANGUAGE, ignoreCase = true) -> Column(InlineKanbanColumn.parse(source))
+            else -> null
+        }
+    }
+
+    fun resolve(
+        hostPath: String,
+        context: ViewEvaluator.Context,
+        lookupView: (String) -> WorkspaceView?,
+    ): InlineWorkspaceContent {
+        val catalog = context.index.notePaths
+        var boardPath: String? = null
+        val resolution = when (this) {
+            is View -> {
+                val definition = payload ?: return InlineWorkspaceContent.Unavailable(InlineWorkspaceIssue.InvalidView)
+                ViewDocument.resolveInline(definition, hostPath, catalog, lookupView)
+            }
+            is Column -> {
+                val column = spec ?: return InlineWorkspaceContent.Unavailable(InlineWorkspaceIssue.InvalidColumn)
+                val board = ViewDocument.resolvePath(column.path, hostPath, catalog, lookupView)
+                    ?: return InlineWorkspaceContent.Unavailable(InlineWorkspaceIssue.MissingBoard)
+                boardPath = board.id
+                ViewDocument.resolve(board) { ViewDocument.resolvePath(it, board.id, catalog, lookupView) }
+            }
+        }
+        val view = when (resolution) {
+            is ViewResolution.Resolved -> resolution.view
+            is ViewResolution.UnresolvedBase -> return InlineWorkspaceContent.Unavailable(
+                InlineWorkspaceIssue.MissingBase(resolution.missingPath),
+                boardPath,
+            )
+            is ViewResolution.ChainedExtensionNotAllowed -> return InlineWorkspaceContent.Unavailable(
+                InlineWorkspaceIssue.ChainedBase,
+                boardPath,
+            )
+        }
+        return when (this) {
+            is View -> {
+                val base = (resolution as ViewResolution.Resolved).basePath?.let(lookupView)
+                val fullPath = base?.id?.takeIf {
+                    payload?.filter?.isEmpty != false && view.archived == base.archived && view.sort == base.sort &&
+                        view.viewAs == base.viewAs && view.todoLayout == base.todoLayout &&
+                        view.notesLayout == base.notesLayout && view.calendarLayout == base.calendarLayout &&
+                        view.kanbanConfig == base.kanbanConfig
+                }
+                val evaluation = if (view.viewAs == ViewPresentation.TODOS) ViewEvaluator.evaluate(view, context = context) else null
+                InlineWorkspaceContent.View(view, evaluation, fullPath, checkNotNull(payload).effectiveLimit)
+            }
+            is Column -> {
+                if (view.viewAs != ViewPresentation.KANBAN) {
+                    return InlineWorkspaceContent.Unavailable(InlineWorkspaceIssue.NotKanban, boardPath)
+                }
+                val buckets = ViewEvaluator.evaluate(view, context = context).kanbanBoard?.buckets.orEmpty()
+                val bucket = checkNotNull(spec).match(buckets)
+                    ?: return InlineWorkspaceContent.Unavailable(InlineWorkspaceIssue.MissingColumn, boardPath)
+                InlineWorkspaceContent.Column(view, bucket)
+            }
+        }
+    }
+}
+
+sealed interface InlineWorkspaceContent {
+    data class View(
+        val view: WorkspaceView,
+        val evaluation: ViewEvaluationResult?,
+        val fullViewPath: String?,
+        val limit: Int,
+    ) : InlineWorkspaceContent
+
+    data class Column(val view: WorkspaceView, val bucket: KanbanBucket) : InlineWorkspaceContent
+
+    data class Unavailable(
+        val issue: InlineWorkspaceIssue,
+        val boardPath: String? = null,
+    ) : InlineWorkspaceContent
+}
+
+sealed interface InlineWorkspaceIssue {
+    data object InvalidView : InlineWorkspaceIssue
+    data object InvalidColumn : InlineWorkspaceIssue
+    data object MissingBoard : InlineWorkspaceIssue
+    data class MissingBase(val path: String) : InlineWorkspaceIssue
+    data object ChainedBase : InlineWorkspaceIssue
+    data object NotKanban : InlineWorkspaceIssue
+    data object MissingColumn : InlineWorkspaceIssue
+}
+
 /** The Kanban column wire shared with Apple. Unknown keyed lines remain in the
  * source fence because reading a block never serializes it. */
 data class InlineKanbanColumn(val path: String, val column: String) {

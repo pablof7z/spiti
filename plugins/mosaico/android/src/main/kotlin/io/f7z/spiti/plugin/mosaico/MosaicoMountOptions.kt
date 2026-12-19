@@ -158,31 +158,37 @@ internal suspend fun loadMosaicoCatalog(context: PluginHostContext, relay: Strin
     return MosaicoWireJson.codec.decodeFromString<MosaicoCatalog>(payload.toString(Charsets.UTF_8))
 }
 
-/** Resolve the same binding just before the host's upsert, preserving newer unrelated changes. */
+internal fun normalizeMosaicoMountPath(raw: String): String? {
+    val parts = raw.trim().split('/').filter(String::isNotEmpty)
+    if (parts.isEmpty() || parts.any { it == "." || it == ".." }) return null
+    return parts.joinToString("/", prefix = "/")
+}
+
+/** Rebase unchanged fields onto the latest snapshot and submit a checked edit. */
 internal fun saveMosaicoMount(
     context: PluginHostContext,
     original: PluginMountBinding?,
     enteredPath: String,
     next: MosaicoMountDraft,
-    persist: (PluginMountBinding) -> Unit = context::upsertMount,
-) {
+): PluginMountBinding {
     val initialOptions = MosaicoMountOptions.decode(original?.optionsJson ?: "{}")
-    val saved = if (original == null) {
-        val parts = enteredPath.trim().split('/').filter(String::isNotEmpty)
-        require(parts.isNotEmpty() && parts.none { it == "." || it == ".." }) { "Enter a valid path such as /mosaico." }
-        val path = parts.joinToString("/", prefix = "/")
+    if (original == null) {
+        val path = context.canonicalMountPath(enteredPath)
         check(!context.pathExists(path)) { "That path already exists. Choose a new path." }
-        PluginMountBinding(
+        val created = PluginMountBinding(
             id = "mosaico-${UUID.randomUUID()}",
             pluginId = MOSAICO_PLUGIN_ID,
             mountPath = path,
             optionsJson = initialOptions.applying(next, initialOptions),
         )
-    } else {
-        val current = context.mountBindings(MOSAICO_PLUGIN_ID).firstOrNull { it.id == original.id }
-            ?: error("This mount is no longer available.")
-        val currentOptions = MosaicoMountOptions.decode(current.optionsJson)
-        current.copy(optionsJson = initialOptions.applying(next, currentOptions))
+        context.upsertMount(created)
+        return created
     }
-    persist(saved)
+
+    val current = context.mountBindings(MOSAICO_PLUGIN_ID).firstOrNull { it.id == original.id }
+        ?: error("This mount is no longer available.")
+    val currentOptions = MosaicoMountOptions.decode(current.optionsJson)
+    val updated = initialOptions.applying(next, currentOptions)
+    context.updateMountOptions(current, updated)
+    return current.copy(optionsJson = updated)
 }

@@ -217,9 +217,7 @@ fun TodosScreen(
                 showMessage("The todo changed. Review the note and try again.")
                 return@launch
             }
-            val newId = "${item.pagePath}#$movedTo"
-            sessionCompletedIds = if (!item.isChecked) sessionCompletedIds + newId + item.id
-            else sessionCompletedIds - item.id - newId
+            sessionCompletedIds = item.retainCompletion(sessionCompletedIds, movedTo)
         }
     }
 

@@ -63,8 +63,18 @@ pub fn validate_plugin_id(id: &str) -> Result<(), PluginError> {
 
 /// Parses `PluginGroupConfig` from all synced `.settings.json` entries in a group.
 pub fn parse_group_config(settings_by_scope: &BTreeMap<String, String>) -> PluginGroupConfig {
+    let (enabled, mounts) = parse_group_mounts(settings_by_scope);
+    PluginGroupConfig {
+        enabled,
+        mounts: mounts.into_values().map(|(_, binding)| binding).collect(),
+    }
+}
+
+fn parse_group_mounts(
+    settings_by_scope: &BTreeMap<String, String>,
+) -> (Vec<String>, BTreeMap<String, (&str, MountBinding)>) {
     let mut enabled_set = BTreeSet::new();
-    let mut mounts_by_id: BTreeMap<String, MountBinding> = BTreeMap::new();
+    let mut mounts_by_id = BTreeMap::new();
 
     for (scope, raw_json) in settings_by_scope {
         let Ok(Value::Object(root)) = serde_json::from_str::<Value>(raw_json) else {
@@ -87,27 +97,31 @@ pub fn parse_group_config(settings_by_scope: &BTreeMap<String, String>) -> Plugi
         if let Some(Value::Array(arr)) = plugins_obj.get("mounts") {
             for item in arr {
                 if let Ok(binding) = parse_mount_value(item) {
-                    mounts_by_id.insert(binding.id.clone(), binding);
+                    mounts_by_id.insert(binding.id.clone(), (scope.as_str(), binding));
                 }
             }
         }
     }
 
-    PluginGroupConfig {
-        enabled: enabled_set.into_iter().collect(),
-        mounts: mounts_by_id.into_values().collect(),
-    }
+    (enabled_set.into_iter().collect(), mounts_by_id)
 }
 
 /// Reads `PluginGroupConfig` from a `SettingsCatalog` snapshot map.
 pub fn parse_group_config_from_map(
     settings_by_scope: &std::collections::HashMap<String, String>,
 ) -> PluginGroupConfig {
-    let ordered: BTreeMap<String, String> = settings_by_scope
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
+    let ordered = settings_by_scope.clone().into_iter().collect();
     parse_group_config(&ordered)
+}
+
+/// Returns the source scope of the binding currently visible under this ID.
+pub(crate) fn active_mount_scope(
+    settings_by_scope: std::collections::HashMap<String, String>,
+    mount_id: &str,
+) -> Option<String> {
+    let ordered = settings_by_scope.into_iter().collect();
+    let (_, mut mounts) = parse_group_mounts(&ordered);
+    mounts.remove(mount_id).map(|(scope, _)| scope.to_string())
 }
 
 /// Validates a mount pattern (must start with '/', have non-empty segments, and not match root '/' or '/*').
@@ -130,6 +144,31 @@ pub fn validate_mount_pattern(raw: &str) -> Result<String, PluginError> {
         ));
     }
     Ok(pat.to_string())
+}
+
+pub(crate) fn parse_exact_mount_path(raw: &str) -> Result<LogicalPath, PluginError> {
+    let logical = LogicalPath::parse(raw)
+        .map_err(|_| PluginError::InvalidConfig(format!("invalid mount_path: {raw}")))?;
+    if logical.is_root() {
+        return Err(PluginError::InvalidConfig(
+            "mount_path cannot be root '/'".to_string(),
+        ));
+    }
+    Ok(logical)
+}
+
+fn parse_mount_options(raw: &str) -> Result<Value, PluginError> {
+    if raw.trim().is_empty() {
+        return Ok(Value::Object(Map::new()));
+    }
+    let val: Value = serde_json::from_str(raw)
+        .map_err(|e| PluginError::InvalidConfig(format!("invalid options_json: {e}")))?;
+    if !val.is_object() {
+        return Err(PluginError::InvalidConfig(
+            "mount options must be a JSON object".to_string(),
+        ));
+    }
+    Ok(val)
 }
 
 impl MountBinding {
@@ -156,16 +195,7 @@ impl MountBinding {
         let mount_path_raw = raw_mount_path.map(str::trim).filter(|s| !s.is_empty());
         let pattern_raw = raw_pattern.map(str::trim).filter(|s| !s.is_empty());
         let matcher = match (mount_path_raw, pattern_raw) {
-            (Some(mp), None) => {
-                let logical = LogicalPath::parse(mp)
-                    .map_err(|_| PluginError::InvalidConfig(format!("invalid mount_path: {mp}")))?;
-                if logical.is_root() {
-                    return Err(PluginError::InvalidConfig(
-                        "mount_path cannot be root '/'".to_string(),
-                    ));
-                }
-                MountMatcher::Exact(logical)
-            }
+            (Some(mp), None) => MountMatcher::Exact(parse_exact_mount_path(mp)?),
             (None, Some(pat)) => MountMatcher::Pattern(validate_mount_pattern(pat)?),
             _ => {
                 return Err(PluginError::InvalidConfig(
@@ -174,19 +204,8 @@ impl MountBinding {
             }
         };
 
-        let options_json = if raw_options_json.trim().is_empty() {
-            "{}".to_string()
-        } else {
-            let val: Value = serde_json::from_str(raw_options_json)
-                .map_err(|e| PluginError::InvalidConfig(format!("invalid options_json: {e}")))?;
-            if !val.is_object() {
-                return Err(PluginError::InvalidConfig(
-                    "mount options must be a JSON object".to_string(),
-                ));
-            }
-            serde_json::to_string(&val)
-                .map_err(|e| PluginError::InvalidConfig(format!("invalid options: {e}")))?
-        };
+        let options_json = serde_json::to_string(&parse_mount_options(raw_options_json)?)
+            .map_err(|e| PluginError::InvalidConfig(format!("invalid options: {e}")))?;
 
         Ok(Self {
             id: id.to_string(),
@@ -312,6 +331,46 @@ pub fn upsert_mount_in_root_json(
 
     serde_json::to_string_pretty(&Value::Object(root))
         .map_err(|e| PluginError::InvalidConfig(e.to_string()))
+}
+
+pub(crate) enum MountOptionsUpdate {
+    Applied(String),
+    Conflict,
+    Missing,
+}
+
+/// Changes only the options of the active mount in its settings scope.
+pub(crate) fn update_mount_options_in_settings_json(
+    existing: Option<&str>,
+    expected: &MountBinding,
+    options_json: &str,
+) -> Result<MountOptionsUpdate, PluginError> {
+    let mut root = parse_root_object(existing)?;
+    let Some(mounts) = root
+        .get_mut("plugins")
+        .and_then(|plugins| plugins.get_mut("mounts"))
+        .and_then(Value::as_array_mut)
+    else {
+        return Ok(MountOptionsUpdate::Missing);
+    };
+    for entry in mounts.iter_mut().rev() {
+        let Ok(binding) = parse_mount_value(entry) else {
+            continue;
+        };
+        if binding.id != expected.id {
+            continue;
+        }
+        if &binding != expected {
+            return Ok(MountOptionsUpdate::Conflict);
+        }
+        if let Some(fields) = entry.as_object_mut() {
+            fields.insert("options".to_string(), parse_mount_options(options_json)?);
+        }
+        let updated = serde_json::to_string_pretty(&Value::Object(root))
+            .map_err(|e| PluginError::InvalidConfig(e.to_string()))?;
+        return Ok(MountOptionsUpdate::Applied(updated));
+    }
+    Ok(MountOptionsUpdate::Missing)
 }
 
 /// Removes a mount by `mount_id` from root `.settings.json`.

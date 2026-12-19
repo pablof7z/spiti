@@ -43,7 +43,9 @@ import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
 import io.f7z.spiti.domain.workspace.WorkspaceSidebarTree
 import io.f7z.spiti.ui.settings.AppearanceSettingsScreen
+import io.f7z.spiti.ui.commands.LauncherMode
 import io.f7z.spiti.ui.shell.SearchAndQuickOpenScreen
+import io.f7z.spiti.ui.shell.WorkspaceLauncherSession
 import io.f7z.spiti.ui.theme.SpitiTheme
 import io.f7z.spiti.ui.views.ContactsScreen
 import io.f7z.spiti.ui.views.ViewScreen
@@ -329,6 +331,7 @@ class ViewsAndSearchUiTest {
             "trips/README.md" to "# Travel Plans\n",
             "trips/packing.md" to "# Packing List\n\nBring sunblock #travel\n",
         )
+        val launcher = WorkspaceLauncherSession()
         var openedPath: String? = null
         val viewNotes = mutableMapOf<String, String>()
 
@@ -341,14 +344,14 @@ class ViewsAndSearchUiTest {
                     index = index,
                     notesMap = notes,
                     roster = testRoster(),
-                    recentSearchesStore = recentStore,
+                    launcher = launcher,
+                    onRecordRecentSearch = { recentStore.record(it) },
                     onOpenNote = { openedPath = it },
                     onCreateNote = {},
                     onSaveView = { view ->
                         val path = "views/${view.title.lowercase().replace(' ', '-')}.md"
                         viewNotes[path] = ViewDocument.serialize(view.copy(id = path))
                     },
-                    onDismiss = {},
                 )
             }
         }
@@ -359,6 +362,7 @@ class ViewsAndSearchUiTest {
         composeRule.onNodeWithText("Travel Plans").assertIsDisplayed()
 
         // Save search as a file-backed view note.
+        composeRule.runOnIdle { launcher.mode = LauncherMode.SEARCH }
         composeRule.onNodeWithTag("search-save-view-button").performClick()
         composeRule.onNodeWithTag("save-view-title-input").performTextReplacement("Packing Search")
         composeRule.onNodeWithTag("save-view-confirm-button").performScrollTo().performClick()
@@ -370,6 +374,7 @@ class ViewsAndSearchUiTest {
         assertTrue(recentStore.entries.isNotEmpty())
 
         // Tapping Quick Open result opens it
+        composeRule.runOnIdle { launcher.mode = LauncherMode.QUICK_OPEN }
         composeRule.onNodeWithTag("quick-open-note-trips/packing.md").performClick()
         assertEquals("trips/packing.md", openedPath)
 

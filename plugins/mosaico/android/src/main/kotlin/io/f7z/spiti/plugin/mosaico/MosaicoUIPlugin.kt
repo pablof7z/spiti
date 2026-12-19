@@ -56,6 +56,7 @@ import io.f7z.spiti.pluginkit.PluginFencedBlockProviding
 import io.f7z.spiti.pluginkit.PluginHostContext
 import io.f7z.spiti.pluginkit.PluginLauncherCommand
 import io.f7z.spiti.pluginkit.PluginLauncherCommandProviding
+import io.f7z.spiti.pluginkit.PluginLauncherPrompt
 import io.f7z.spiti.pluginkit.PluginMentionProviding
 import io.f7z.spiti.pluginkit.PluginMetadataSink
 import io.f7z.spiti.pluginkit.PluginMountBinding
@@ -147,14 +148,14 @@ class MosaicoUIPlugin(
         binding: PluginMountBinding?,
         suggestedMountPath: String?,
         context: PluginHostContext,
-        onSave: (PluginMountBinding) -> Unit,
+        onSaved: (PluginMountBinding) -> Unit,
         onCancel: () -> Unit,
     ): (@Composable () -> Unit) = {
         MosaicoMountEditorView(
             binding = binding,
             suggestedMountPath = suggestedMountPath,
             context = context,
-            onSave = onSave,
+            onSaved = onSaved,
             onCancel = onCancel,
         )
     }
@@ -197,25 +198,39 @@ class MosaicoUIPlugin(
             }
             add(
                 PluginLauncherCommand(
-                    id = "add-mount",
-                    title = "Add Mount",
-                    subtitle = "Mount a Mosaico workspace in this group",
+                    id = "mount-view",
+                    title = "Mount Mosaico View",
+                    subtitle = "Attach a live Mosaico view at a new path",
                     icon = Icons.Default.Hub,
-                    perform = { suggestedPath ->
-                        context.presentSheet {
-                            MosaicoMountEditorView(
-                                binding = null,
-                                suggestedMountPath = suggestedPath,
-                                context = context,
-                                onSave = {
-                                    context.persistMosaicoMount(it)
-                                    context.dismissSheet()
-                                    it.mountPath?.let(context::openPath)
-                                },
-                                onCancel = context::dismissSheet,
-                            )
+                    acceptsPathInput = true,
+                    perform = { input ->
+                        val scopePath = context.selectedLogicalPath?.let(::normalizeMosaicoMountPath)
+                        val raw = input?.trim().orEmpty()
+                        val target = raw.takeIf { it.isNotEmpty() }?.let {
+                            val candidate = if (it.startsWith('/') || scopePath == null) it else "$scopePath/$it"
+                            normalizeMosaicoMountPath(candidate)?.takeUnless(context::pathExists)
                         }
-                        PluginCommandOutcome.Handled
+                        if (target == null) {
+                            PluginCommandOutcome.PromptLauncher(PluginLauncherPrompt(
+                                scopePath = scopePath,
+                                query = raw.ifEmpty { "mosaico" },
+                                verb = "Mount Mosaico View",
+                            ))
+                        } else {
+                            context.presentSheet {
+                                MosaicoMountEditorView(
+                                    binding = null,
+                                    suggestedMountPath = target,
+                                    context = context,
+                                    onSaved = {
+                                        context.dismissSheet()
+                                        it.mountPath?.let(context::openPath)
+                                    },
+                                    onCancel = context::dismissSheet,
+                                )
+                            }
+                            PluginCommandOutcome.Handled
+                        }
                     },
                 ),
             )
@@ -448,7 +463,11 @@ private fun MosaicoSettingsView(
                             Text(mount.mountPath ?: mount.pattern ?: mount.id, style = MaterialTheme.typography.titleSmall)
                         }
                         TextButton(
-                            onClick = { mountEdit = MosaicoMountEdit(mount) },
+                            onClick = {
+                                val current = context.mountBindings(plugin.pluginId)
+                                mounts = current
+                                mountEdit = current.firstOrNull { it.id == mount.id }?.let(::MosaicoMountEdit)
+                            },
                             modifier = Modifier.testTag("mosaico-settings-edit-mount"),
                         ) {
                             Text("Edit")
@@ -477,8 +496,7 @@ private fun MosaicoSettingsView(
                 binding = editing.original,
                 suggestedMountPath = null,
                 context = context,
-                onSave = {
-                    context.persistMosaicoMount(it)
+                onSaved = {
                     mounts = context.mountBindings(plugin.pluginId)
                     mountEdit = null
                 },

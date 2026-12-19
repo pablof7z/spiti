@@ -131,10 +131,9 @@ import io.f7z.spiti.domain.markdown.Utf16Range
 import io.f7z.spiti.domain.markdown.WorkspaceHashtags
 import io.f7z.spiti.domain.markdown.MarkdownFence
 import io.f7z.spiti.domain.views.AppearanceSettings
-import io.f7z.spiti.domain.views.InlineKanbanColumn
+import io.f7z.spiti.domain.views.InlineWorkspaceBlock
 import io.f7z.spiti.domain.views.ItemSortContext
 import io.f7z.spiti.domain.views.SortSpec
-import io.f7z.spiti.domain.views.ViewDocument
 import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.workspace.PathMetadataField
 import io.f7z.spiti.domain.workspace.PresenceInput
@@ -610,7 +609,7 @@ private fun LiveDocumentContent(
             val visible = visibleSegments[index]
             when (val target = visible.segment) {
                 is ProseSegment -> when (visible.widget) {
-                    EditorWidget.Cards, EditorWidget.InlineView -> Unit
+                    EditorWidget.Cards, is EditorWidget.InlineView -> Unit
                     EditorWidget.Table, EditorWidget.Links -> {
                         val removed = blurProse()
                         focusedItemId = null
@@ -998,24 +997,18 @@ private fun LiveDocumentContent(
                                         if (editingProse?.id == segment.id) blurProse()
                                     },
                                 )
-                            } else if (visible.widget == EditorWidget.InlineView && inlineWorkspace != null && inlineActions != null) {
-                                val block = remember(segment.markdown) {
-                                    GfmReadParser.parse(segment.markdown).filterIsInstance<GfmBlock.CodeBlock>().firstOrNull()
-                                }
-                                val language = block?.language
-                                if (block != null && language != null) {
-                                    InlineWorkspaceViewCard(
-                                        language = language,
-                                        rawCode = block.code,
-                                        hostPath = notePath,
-                                        state = inlineWorkspace,
-                                        actions = inlineActions,
-                                        onOpenNote = onOpenNote,
-                                        onEditSource = if (isReadOnly) null else {
-                                            { focusProse(segment.id, segmentRange) }
-                                        },
-                                    )
-                                }
+                            } else if (visible.widget is EditorWidget.InlineView && inlineWorkspace != null && inlineActions != null) {
+                                InlineWorkspaceViewCard(
+                                    block = visible.widget.block,
+                                    rawSource = segment.markdown,
+                                    hostPath = notePath,
+                                    state = inlineWorkspace,
+                                    actions = inlineActions,
+                                    onOpenNote = onOpenNote,
+                                    onEditSource = if (isReadOnly) null else {
+                                        { focusProse(segment.id, segmentRange) }
+                                    },
+                                )
                             } else if (visible.range.isEmpty) {
                                 Text(
                                     text = "Write here",
@@ -2173,7 +2166,12 @@ private sealed interface GfmBlock {
     data class Heading(val level: Int, val text: String) : GfmBlock
     data class Paragraph(val text: String, val offset: Int, val crlf: Boolean) : GfmBlock
     data class Blockquote(val children: List<GfmBlock>) : GfmBlock
-    data class CodeBlock(val language: String?, val code: String, val inlineRange: Utf16Range? = null) : GfmBlock
+    data class CodeBlock(
+        val language: String?,
+        val code: String,
+        val inline: InlineWorkspaceBlock? = null,
+        val inlineRange: Utf16Range? = null,
+    ) : GfmBlock
     data class Cards(
         val spec: MarkdownCards,
         val code: String,
@@ -2199,7 +2197,12 @@ private fun paragraphBreakAfter(text: String, eol: String): String = when {
     else -> eol + eol
 }
 
-private enum class EditorWidget { Table, Links, Cards, InlineView }
+private sealed interface EditorWidget {
+    data object Table : EditorWidget
+    data object Links : EditorWidget
+    data object Cards : EditorWidget
+    data class InlineView(val block: InlineWorkspaceBlock) : EditorWidget
+}
 
 private data class EditorSegment(
     val segment: NoteSegment,
@@ -2236,7 +2239,7 @@ private fun SegmentedDocument.splitWidgetSegments(activeId: String?): List<Edito
                 is GfmBlock.Table -> block.range to EditorWidget.Table
                 is GfmBlock.LinkList -> block.range to EditorWidget.Links
                 is GfmBlock.Cards -> block.fenceRange to EditorWidget.Cards
-                is GfmBlock.CodeBlock -> block.inlineRange?.let { it to EditorWidget.InlineView }
+                is GfmBlock.CodeBlock -> block.inline?.let { checkNotNull(block.inlineRange) to EditorWidget.InlineView(it) }
                 else -> null
             }
         }
@@ -2307,21 +2310,18 @@ private object GfmReadParser {
                 continue
             }
 
-            val fence = MarkdownFence.read(lines, offsets, i)
+            val fence = MarkdownFence.read(markdown, offsets[i])
             if (fence != null) {
                 flushParagraph()
-                i = fence.nextLine
+                while (i < lines.size && offsets[i] < fence.lineRange.endExclusive) i++
                 val rawCode = fence.body.substring(markdown)
                 val lang = fence.language
                 val cards = if (lang.equals("cards", ignoreCase = true) && fence.isClosed) MarkdownCards.parse(rawCode) else null
                 if (cards != null) {
                     out.add(GfmBlock.Cards(cards, rawCode, fence.body, fence.range))
                 } else {
-                    val inlineRange = fence.range.takeIf {
-                        fence.isClosed && (lang.equals(ViewDocument.FENCE_LANGUAGE, ignoreCase = true) ||
-                            lang.equals(InlineKanbanColumn.LANGUAGE, ignoreCase = true))
-                    }
-                    out.add(GfmBlock.CodeBlock(lang, rawCode.replace("\r\n", "\n"), inlineRange))
+                    val inline = if (fence.isClosed) InlineWorkspaceBlock.parse(lang, rawCode) else null
+                    out.add(GfmBlock.CodeBlock(lang, rawCode.replace("\r\n", "\n"), inline, fence.range.takeIf { inline != null }))
                 }
                 continue
             }

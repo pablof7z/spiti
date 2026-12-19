@@ -90,6 +90,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.f7z.spiti.domain.workspace.HouseholdRoster
+import io.f7z.spiti.domain.views.KanbanMove
+import io.f7z.spiti.domain.views.KanbanIdentity
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.views.FilterField
 import io.f7z.spiti.domain.views.FilterGroup
@@ -338,6 +341,28 @@ private fun KanbanColumnHeader(
                     Icon(Icons.Default.Add, contentDescription = "Add card")
                 }
             }
+        }
+    }
+}
+
+/** Shared board interaction. A column warning describes only a committed move. */
+internal suspend fun applyKanbanCardMove(
+    path: String,
+    source: String?,
+    target: KanbanColumn,
+    config: KanbanBoardConfig,
+    identity: KanbanIdentity,
+    roster: HouseholdRoster?,
+    save: suspend (String, String, String) -> Boolean,
+): String? = when (val move = KanbanBoard.move(source, target, config, identity, path, roster)) {
+    is KanbanMove.Rejected -> move.reason
+    is KanbanMove.Edited -> {
+        when {
+            move.targetDirectory?.trim('/')?.let { !it.equals(WorkspacePath.parentDirectory(path), ignoreCase = true) } == true ->
+                "Move the note to this column’s folder before changing its properties."
+            source == null || !save(path, source, move.markdown) ->
+                "The note changed or can’t be edited. Open the latest copy and try again."
+            else -> move.earlierColumnTitle?.let { "The note’s properties were updated, but it matches “$it” first." }
         }
     }
 }

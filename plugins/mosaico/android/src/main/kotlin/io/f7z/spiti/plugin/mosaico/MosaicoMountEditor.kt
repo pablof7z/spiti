@@ -41,19 +41,12 @@ import io.f7z.spiti.pluginkit.PluginMountBinding
 import io.f7z.spiti.pluginkit.SpitiPluginTheme
 import kotlinx.coroutines.CancellationException
 
-internal fun PluginHostContext.persistMosaicoMount(updated: PluginMountBinding) {
-    upsertMount(updated)
-    check(mountBindings(MOSAICO_PLUGIN_ID).any { it.id == updated.id }) {
-        "Could not save this mount. Check that the group is open."
-    }
-}
-
 @Composable
 internal fun MosaicoMountEditorView(
     binding: PluginMountBinding?,
     suggestedMountPath: String?,
     context: PluginHostContext,
-    onSave: (PluginMountBinding) -> Unit,
+    onSaved: (PluginMountBinding) -> Unit,
     onCancel: () -> Unit,
 ) {
     val options = remember(binding) {
@@ -168,7 +161,8 @@ internal fun MosaicoMountEditorView(
                 modifier = Modifier.testTag("mosaico-mount-save"),
                 onClick = {
                     try {
-                        saveMosaicoMount(context, binding, mountPath, draft, persist = onSave)
+                        val saved = saveMosaicoMount(context, binding, mountPath, draft)
+                        onSaved(saved)
                         error = null
                     } catch (failure: Exception) {
                         error = failure.message ?: "Couldn't save the mount."

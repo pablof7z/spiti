@@ -55,20 +55,20 @@ internal fun workspaceLauncherCommands(
         if (activeNotePath != null && currentNote != null && logicalPath != null) {
             if (state.canMutateGroupSettings) {
                 addCommand("note.save", "Save note", "Note") { store.setEditingMode(false) }
-                addCommand("launcher.toggle-pin", if (state.isPinned(activeNotePath)) "Unpin note" else "Pin note", "Note") {
+                addCommand("toggle-pin-note", if (state.isPinned(activeNotePath)) "Unpin note" else "Pin note", "Note") {
                     store.togglePin(activeNotePath)
                 }
-                if (!activeNotePath.equals(WorkspacePath.ROOT_README, ignoreCase = true)) {
+                if (store.canDeleteNote(activeNotePath, state)) {
                     addCommand("delete-note", "Delete note", "Note") { onPageAction(LauncherPageAction.DELETE) }
                 }
             }
-            addCommand("note-settings", "Page Settings", "Note") { onPageAction(LauncherPageAction.SETTINGS) }
+            addCommand("page-settings", "Page Settings", "Note") { onPageAction(LauncherPageAction.SETTINGS) }
             addCommand("note-history", "Changes", "Note") { onPageAction(LauncherPageAction.CHANGES) }
             addCommand("copy-markdown", "Copy Markdown", "Clipboard") { onCopy(currentNote) }
-            addCommand("copy-path", "Copy path", "Clipboard") { onCopy(activeNotePath) }
+            addCommand("copy-relative-path", "Copy relative file path", "Clipboard") { onCopy(activeNotePath) }
             addCommand("copy-wikilink", "Copy wikilink", "Clipboard") { onCopy("[[$logicalPath]]") }
             NotesInviteLinkParser.buildNoteDeepLinkUrl(groupId, activeNotePath)?.let { link ->
-                addCommand("copy-note-link", "Copy Spiti link", "Clipboard") { onCopy(link) }
+                addCommand("copy-spiti-link", "Copy Spiti link", "Clipboard") { onCopy(link) }
             }
         }
         addCommand("launcher.open", "Quick Open", "Navigation") { onOpenLauncher(LauncherMode.QUICK_OPEN) }

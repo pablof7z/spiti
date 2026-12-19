@@ -12,16 +12,35 @@ import org.junit.Test
 class MosaicoMountOptionsTests {
     private class MountHost(var mount: PluginMountBinding? = null) : PluginHostContext {
         var pathTaken = false
-        var saves = 0
+        var requestedPath: String? = null
+        var canonicalPath = "/mosaico"
+        var beforeUpdate: (() -> Unit)? = null
+        var creations = 0
+        var edits = 0
 
         override fun mountBindings(pluginId: String): List<PluginMountBinding> =
             listOfNotNull(mount?.takeIf { it.pluginId == pluginId })
 
-        override fun pathExists(logicalPath: String): Boolean = pathTaken
+        override fun canonicalMountPath(path: String): String {
+            requestedPath = path
+            return canonicalPath
+        }
+
+        override fun pathExists(logicalPath: String): Boolean {
+            assertEquals(canonicalPath, logicalPath)
+            return pathTaken
+        }
 
         override fun upsertMount(binding: PluginMountBinding) {
             mount = binding
-            saves++
+            creations++
+        }
+
+        override fun updateMountOptions(expected: PluginMountBinding, optionsJson: String) {
+            beforeUpdate?.invoke()
+            check(mount == expected) { "Mount changed after the draft was patched." }
+            mount = expected.copy(optionsJson = optionsJson)
+            edits++
         }
     }
 
@@ -58,7 +77,7 @@ class MosaicoMountOptionsTests {
         """.trimIndent()
         assertEquals(Json.parseToJsonElement(expected), Json.parseToJsonElement(host.mount!!.optionsJson))
         assertEquals(current.copy(optionsJson = ""), host.mount!!.copy(optionsJson = ""))
-        assertEquals(1, host.saves)
+        assertEquals(1, host.edits)
     }
 
     @Test
@@ -99,7 +118,26 @@ class MosaicoMountOptionsTests {
         host.mount = null
         assertThrows(IllegalStateException::class.java) { saveMosaicoMount(host, original, "", changed) }
         assertNull(host.mount)
-        assertEquals(0, host.saves)
+        assertEquals(0, host.creations)
+        assertEquals(0, host.edits)
+    }
+
+    @Test
+    fun aChangeDuringTheCheckedWriteDoesNotFallBackToCreatingAMount() {
+        val original = PluginMountBinding("agents", MOSAICO_PLUGIN_ID, "/agents")
+        val host = MountHost(original)
+        val newer = original.copy(optionsJson = """{"future":true}""")
+        host.beforeUpdate = { host.mount = newer }
+        val changed = draft(original).toggle(MosaicoMountFilter.EXCLUDE_CHANNELS, "#main/private")
+
+        val failure = assertThrows(IllegalStateException::class.java) {
+            saveMosaicoMount(host, original, "", changed)
+        }
+
+        assertEquals("Mount changed after the draft was patched.", failure.message)
+        assertEquals(newer, host.mount)
+        assertEquals(0, host.creations)
+        assertEquals(0, host.edits)
     }
 
     @Test
@@ -131,13 +169,17 @@ class MosaicoMountOptionsTests {
         assertThrows(IllegalStateException::class.java) {
             saveMosaicoMount(host, null, "/mosaico", MosaicoMountDraft())
         }
-        assertEquals(0, host.saves)
+        assertEquals(0, host.creations)
 
         host.pathTaken = false
-        saveMosaicoMount(host, null, " /projects//agents ", MosaicoMountDraft())
+        host.canonicalPath = "/projects/agents"
+        val rawPath = " /projects/agents/ "
+        saveMosaicoMount(host, null, rawPath, MosaicoMountDraft())
+        assertEquals(rawPath, host.requestedPath)
         assertEquals("/projects/agents", host.mount!!.mountPath)
         assertNull(host.mount!!.pattern)
-        assertEquals(1, host.saves)
+        assertEquals(1, host.creations)
+        assertEquals(0, host.edits)
     }
 
     @Test

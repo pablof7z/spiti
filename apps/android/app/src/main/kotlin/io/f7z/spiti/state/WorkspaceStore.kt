@@ -14,8 +14,6 @@ import io.f7z.spiti.domain.invites.ParsedSpitiLink
 import io.f7z.spiti.domain.markdown.MarkdownBlocks
 import io.f7z.spiti.domain.markdown.ChecklistSegment
 import io.f7z.spiti.domain.markdown.NoteDocument
-import io.f7z.spiti.domain.markdown.SegmentedDocument
-import io.f7z.spiti.domain.markdown.SegmentedDocumentCodec
 import io.f7z.spiti.domain.views.AppearanceSettings
 import io.f7z.spiti.domain.views.LayeredSettingsResolver
 import io.f7z.spiti.domain.views.LocalSettingsDocument
@@ -2175,30 +2173,36 @@ class WorkspaceStore(
         return true
     }
 
-    fun openLogicalPath(logicalPath: String) {
+    fun openLogicalPath(logicalPath: String, onResolved: (Boolean) -> Unit = {}) {
+        val groupId = _uiState.value.activeGroupId
         val trimmed = logicalPath.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty() || groupId == null) {
+            onResolved(false)
+            return
+        }
         val normalized = if (trimmed.startsWith("/")) trimmed else "/$trimmed"
         val resolvedStorage = runCatching {
             currentPathResolver().resolveLogicalNotePath(normalized)
         }.getOrNull()
         if (resolvedStorage != null && _uiState.value.notesMap.containsKey(resolvedStorage)) {
             openNote(resolvedStorage)
-            return
-        }
-        if (pluginHost.isKnownVirtualOrUnavailablePath(normalized)) {
-            selectDestination(WorkspaceDestination.PluginPath(normalized))
+            onResolved(true)
             return
         }
         scope.launch {
             val resolved = pluginHost.resolvePath(normalized)
+            if (groupId != _uiState.value.activeGroupId) return@launch
             when (resolved) {
                 is uniffi.notes_peer.FfiResolvedPath.Loro -> openNote(resolved.storagePath)
                 is uniffi.notes_peer.FfiResolvedPath.Plugin,
                 is uniffi.notes_peer.FfiResolvedPath.UnavailablePlugin,
                 -> selectDestination(WorkspaceDestination.PluginPath(normalized))
-                else -> {}
+                else -> {
+                    onResolved(false)
+                    return@launch
+                }
             }
+            onResolved(true)
         }
     }
 
@@ -2647,26 +2651,26 @@ class WorkspaceStore(
         }
     }
 
+    fun canDeleteNote(path: String, state: WorkspaceUiState = _uiState.value): Boolean =
+        state.canMutateGroupSettings && !path.equals(WorkspacePath.ROOT_README, ignoreCase = true) &&
+            state.notesMap.containsKey(path)
+
     fun deleteNotes(rawPaths: List<String>) {
-        val normalizedPaths = rawPaths.mapNotNull { normalizeNotePath(it) ?: WorkspacePath.normalize(it) }
+        val state = _uiState.value
+        val gid = state.activeGroupId ?: return
+        val initialDeletable = rawPaths.mapNotNull { normalizeNotePath(it) ?: WorkspacePath.normalize(it) }
             .distinct()
-        val initialDeletable = normalizedPaths.filter { path ->
-            !path.equals(WorkspacePath.ROOT_README, ignoreCase = true) &&
-                _uiState.value.notesMap.containsKey(path)
-        }
+            .filter { canDeleteNote(it, state) }
         if (initialDeletable.isEmpty()) return
 
         scope.launch {
             try {
                 storeMutex.withLock {
-                    val currentNotesMap = _uiState.value.notesMap
-                    val deletable = initialDeletable.filter { path ->
-                        !path.equals(WorkspacePath.ROOT_README, ignoreCase = true) &&
-                            currentNotesMap.containsKey(path)
-                    }
+                    val current = _uiState.value
+                    if (current.activeGroupId != gid) return@withLock
+                    val deletable = initialDeletable.filter { canDeleteNote(it, current) }
                     if (deletable.isEmpty()) return@withLock
                     val notes = activeNotes ?: return@withLock
-                    val gid = _uiState.value.activeGroupId ?: return@withLock
                     withContext(Dispatchers.IO) {
                         notes.deleteNotesWithAssets(paths = deletable)
                         notes.nudgeSync()
@@ -3215,30 +3219,25 @@ class WorkspaceStore(
             created
         }
 
-    fun saveNoteIfUnchanged(path: String, expected: String, markdown: String) {
-        val groupId = _uiState.value.activeGroupId ?: return
-        if (expected == markdown) return
-        scope.launch {
-            try {
-                storeMutex.withLock {
-                    if (_uiState.value.activeGroupId != groupId) return@withLock
-                    val notes = activeNotes ?: return@withLock
-                    val saved = withContext(Dispatchers.IO) {
-                        notes.saveNoteIfUnchanged(path, expected, markdown)
-                    }
-                    if (!saved) {
-                        setError("This note changed. Open the latest copy and try again.")
-                        return@withLock
-                    }
-                    _uiState.update { it.copy(pathMetadata = optimisticLoroMetadata(it, path)) }
-                    withContext(Dispatchers.IO) { notes.nudgeSync() }
-                    reloadActiveStateLocked(notes, groupId, _uiState.value.activeGroupName)
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                setError("Couldn't save the note. Try again.")
+    suspend fun saveNoteIfUnchanged(groupId: String?, path: String, expected: String, markdown: String): Boolean {
+        return try {
+            storeMutex.withLock {
+                val state = _uiState.value
+                if (groupId == null || state.activeGroupId != groupId || !state.canMutateGroupSettings) return@withLock false
+                val notes = activeNotes ?: return@withLock false
+                if (state.destination.activeNotePath == path && editorDraft != null) return@withLock false
+                if (expected == markdown) return@withLock state.notesMap[path] == expected
+                val saved = withContext(Dispatchers.IO) { notes.saveNoteIfUnchanged(path, expected, markdown) }
+                if (!saved) return@withLock false
+                _uiState.update { it.copy(pathMetadata = optimisticLoroMetadata(it, path)) }
+                withContext(Dispatchers.IO) { runCatching { notes.nudgeSync() } }
+                reloadActiveStateLocked(notes, groupId, state.activeGroupName)
+                true
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
         }
     }
 

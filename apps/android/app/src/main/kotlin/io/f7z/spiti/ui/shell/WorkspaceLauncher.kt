@@ -98,7 +98,7 @@ class WorkspaceLauncherSession {
     }
 
     fun requestInput(command: LauncherTarget.Command, request: PluginLauncherPrompt) {
-        mode = LauncherMode.COMMANDS
+        if (!isOpen) mode = LauncherMode.COMMANDS
         prompt = LauncherCommandPrompt(command, request)
         isOpen = true
     }
@@ -309,8 +309,10 @@ internal fun WorkspaceLauncher(
                                 onClearRecentSearches = { store.clearRecentSearches() },
                                 onSaveView = { view -> store.upsertView(view) },
                                 onSaveNote = { path, markdown -> store.saveNote(path, markdown) },
+                                onToggleChecklist = { path, expected, line ->
+                                    store.toggleWorkspaceChecklist(groupId, path, expected, line)
+                                },
                                 onCreateCalendarNote = { path, markdown -> store.createViewNote(groupId, path, markdown) },
-                                onDismiss = dismiss,
                             )
                         }
                     }
@@ -334,7 +336,7 @@ internal fun WorkspaceLauncher(
                 )
             },
             confirmButton = {
-                TextButton(enabled = name.isNotBlank(), onClick = {
+                TextButton(enabled = name.isNotBlank(), modifier = Modifier.testTag("launcher-save-preset"), onClick = {
                     val preset = launcher.preset(name.trim())
                     hotkeys.savePreset(preset)
                     savingPreset = false
@@ -361,7 +363,10 @@ internal fun WorkspaceLauncher(
                                 }
                             },
                             trailingContent = {
-                                TextButton(onClick = { hotkeys.removePreset(preset.id) }) { Text("Remove") }
+                                TextButton(
+                                    onClick = { hotkeys.removePreset(preset.id) },
+                                    modifier = Modifier.testTag("launcher-remove-preset-${preset.name}"),
+                                ) { Text("Remove") }
                             },
                         )
                     }
@@ -400,7 +405,7 @@ private fun LauncherPromptBody(prompt: LauncherCommandPrompt, onSubmit: (String)
         Button(
             enabled = input.text.isNotBlank(),
             onClick = submit,
-            modifier = Modifier.align(Alignment.End).padding(top = 8.dp),
+            modifier = Modifier.align(Alignment.End).padding(top = 8.dp).testTag("launcher-plugin-submit"),
         ) { Text(request.verb) }
     }
     LaunchedEffect(Unit) { focus.requestFocus() }

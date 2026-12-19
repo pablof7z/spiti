@@ -392,7 +392,10 @@ interface PluginHostContext {
     fun pathExists(logicalPath: String): Boolean = false
     fun mountPoints(pluginId: String): List<PluginMountPoint> = emptyList()
     fun mountBindings(pluginId: String): List<PluginMountBinding> = emptyList()
-    fun upsertMount(binding: PluginMountBinding) {}
+    fun canonicalMountPath(path: String): String = error("Mount editing is unavailable.")
+    fun upsertMount(binding: PluginMountBinding): Unit = error("Mount editing is unavailable.")
+    fun updateMountOptions(expected: PluginMountBinding, optionsJson: String): Unit =
+        error("Mount editing is unavailable.")
     fun removeMount(id: String) {}
     fun upsertGroupMember(stableKey: String, name: String, detail: String?): PluginGroupMember =
         PluginGroupMember(id = stableKey, name = name, detail = detail)
@@ -463,7 +466,7 @@ interface PluginMountEditorProviding : SpitiUIPlugin {
         binding: PluginMountBinding?,
         suggestedMountPath: String?,
         context: PluginHostContext,
-        onSave: (PluginMountBinding) -> Unit,
+        onSaved: (PluginMountBinding) -> Unit,
         onCancel: () -> Unit,
     ): (@Composable () -> Unit)?
 }

@@ -24,6 +24,18 @@ data class KanbanIdentity(
         val name = HouseholdMember.fallbackName(raw).trim()
         return names.any { it.equals(raw, ignoreCase = true) || it.equals(name, ignoreCase = true) }
     }
+
+    companion object {
+        fun fromRoster(roster: HouseholdRoster?): KanbanIdentity {
+            if (roster == null) return KanbanIdentity()
+            val member = roster.currentMember
+            return KanbanIdentity(
+                memberId = roster.currentMemberId,
+                names = setOfNotNull(member?.name, member?.choiceLabel(roster)),
+                reference = member?.reference(roster),
+            )
+        }
+    }
 }
 
 data class KanbanChildCard(val entry: WorkspaceEntrySummary, val propertyValue: String?)
