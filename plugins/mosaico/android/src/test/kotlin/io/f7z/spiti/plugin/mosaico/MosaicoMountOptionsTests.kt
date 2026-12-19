@@ -110,7 +110,7 @@ class MosaicoMountOptionsTests {
     @Test
     fun forwardsExplicitWorkspaceClearToTheProvider() = runTest {
         val original = PluginMountBinding(
-            id = "legacy",
+            id = "workspace-selection",
             pluginId = MOSAICO_PLUGIN_ID,
             mountPath = "/agents",
             optionsJson = """{"workspace":"Alpha","include_workspaces":["alpha","Beta"],"view":"channels"}""",

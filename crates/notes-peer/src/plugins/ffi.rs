@@ -525,11 +525,8 @@ impl LocalNotes {
 
     pub fn plugin_group_config(&self) -> Result<FfiPluginGroupConfig, FfiPluginError> {
         let store = self
-            .store
-            .lock()
-            .map_err(|error| FfiPluginError::ProviderFailure {
-                detail: error.to_string(),
-            })?;
+            .store_lock()
+            .map_err(|detail| FfiPluginError::ProviderFailure { detail })?;
         let settings = Self::path_settings_locked(&store)
             .map_err(|error| FfiPluginError::ProviderFailure {
                 detail: error.to_string(),
