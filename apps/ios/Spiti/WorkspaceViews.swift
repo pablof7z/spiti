@@ -2954,7 +2954,6 @@ struct WorkspaceDocumentScreen: View {
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var pendingInsertToken = 0
     @State private var pendingInsertText: String?
-    @State private var showingInsertKanbanColumnPicker = false
     @State private var lightboxItem: PhotoLightboxItem?
     @State private var quickLookItem: QuickLookPreviewItem?
 
@@ -3442,17 +3441,6 @@ struct WorkspaceDocumentScreen: View {
             pendingInsertText = payload.markdown
             pendingInsertToken += 1
         }
-        .sheet(isPresented: $showingInsertKanbanColumnPicker) {
-            KanbanColumnPickerSheet(
-                store: store,
-                initialBoardPath: nil,
-                initialColumnID: nil,
-                mode: .insert
-            ) { spec in
-                pendingInsertText = KanbanColumnBlockParser.formatFencedBlock(spec)
-                pendingInsertToken += 1
-            }
-        }
     }
 
     private func flushAndCommitDraftIfNeeded(notifyRoute: Bool = true) {
@@ -3687,7 +3675,6 @@ struct WorkspaceDocumentScreen: View {
                 usesInspectorSidebar: usesInspectorSidebar,
                 isPropertiesPresented: isPropertiesPresented,
                 showsContactEdit: showsContactEdit,
-                showsInsertKanbanColumn: !documentIsContact && !document.isView,
                 pluginOverflowActions: resolvedPluginOverflowActions.map {
                     DocumentPluginOverflowActionDescriptor(
                         id: $0.id,
@@ -3749,9 +3736,6 @@ struct WorkspaceDocumentScreen: View {
             toolbarActions.onStartContactEdit = {
                 isEditing = true
                 focusEditorTrigger += 1
-            }
-            toolbarActions.onInsertKanbanColumn = {
-                showingInsertKanbanColumnPicker = true
             }
             toolbarActions.pluginOverflowPerformByID = Dictionary(
                 uniqueKeysWithValues: resolvedPluginOverflowActions.map { ($0.id, $0.perform) }
@@ -4484,7 +4468,6 @@ private struct DocumentToolbarState: Equatable {
     let usesInspectorSidebar: Bool
     let isPropertiesPresented: Bool
     let showsContactEdit: Bool
-    let showsInsertKanbanColumn: Bool
     let pluginOverflowActions: [DocumentPluginOverflowActionDescriptor]
 
     static let inactive = DocumentToolbarState(
@@ -4506,7 +4489,6 @@ private struct DocumentToolbarState: Equatable {
         usesInspectorSidebar: false,
         isPropertiesPresented: false,
         showsContactEdit: false,
-        showsInsertKanbanColumn: false,
         pluginOverflowActions: []
     )
 }
@@ -4530,7 +4512,6 @@ private final class DocumentToolbarActionsBox {
     var onOpenSettings: () -> Void = {}
     var onRequestDelete: (String) -> Void = { _ in }
     var onStartContactEdit: () -> Void = {}
-    var onInsertKanbanColumn: () -> Void = {}
     var pluginOverflowPerformByID: [String: @MainActor () -> Void] = [:]
 }
 
@@ -4600,7 +4581,7 @@ private struct DocumentToolbarModifier: ViewModifier {
                             archivedAncestorPath: state.archivedAncestorPath,
                             usesInspectorSidebar: state.usesInspectorSidebar,
                             isPropertiesPresented: state.isPropertiesPresented,
-                            hasViewContributions: state.showsContactEdit || state.showsInsertKanbanColumn,
+                            hasViewContributions: state.showsContactEdit,
                             pluginActions: pluginMenuActions,
                             onToggleProperties: { actions.onToggleProperties() },
                             onTogglePinned: { path, pinned in actions.onTogglePinned(path, pinned) },
@@ -4616,14 +4597,6 @@ private struct DocumentToolbarModifier: ViewModifier {
                                     Label("Edit", systemImage: "pencil")
                                 }
                                 .accessibilityIdentifier("note-edit-toggle")
-                            }
-                            if state.showsInsertKanbanColumn {
-                                Button {
-                                    actions.onInsertKanbanColumn()
-                                } label: {
-                                    Label("Insert Kanban Column…", systemImage: "rectangle.split.3x1")
-                                }
-                                .accessibilityIdentifier("note-insert-kanban-column")
                             }
                         }
                     }
