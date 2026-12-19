@@ -101,7 +101,7 @@ struct EditorMarginRailView: View {
             guard seen.insert(key).inserted else { continue }
             guard let measured = anchorRects[key] else { continue }
             let height = cardHeights[key] ?? Self.estimatedCardHeight
-            items.append(MarginAnchorItem(key: key, anchorY: max(0, measured.minY), cardHeight: height))
+            items.append(MarginAnchorItem(key: key, anchorY: max(0, measured.minY), anchorX: max(0, measured.minX), cardHeight: height))
         }
 
         if let overlay = activeOverlay {
@@ -113,7 +113,7 @@ struct EditorMarginRailView: View {
                     contentWidth: EditorMarginLayout.defaultContentMaxWidth
                 )
                 let height = cardHeights[key] ?? Self.estimatedCardHeight
-                items.append(MarginAnchorItem(key: key, anchorY: max(0, rect.minY), cardHeight: height))
+                items.append(MarginAnchorItem(key: key, anchorY: max(0, rect.minY), anchorX: max(0, rect.minX), cardHeight: height))
             }
         }
 
@@ -295,30 +295,25 @@ struct EditorAnchoredPopoverHostView: View {
             }
         )
 
-        ZStack(alignment: .topLeading) {
-            Color.clear
-                .frame(width: max(1, rect.width), height: max(1, rect.height))
-                .offset(x: rect.minX, y: rect.minY)
-                .allowsHitTesting(false)
-                .popover(item: popoverBinding, attachmentAnchor: .rect(.bounds), arrowEdge: .top) { item in
-                    EditorAnnotationCardSlotView(
-                        key: item.key,
-                        logicalPath: logicalPath,
-                        isFocused: true,
-                        decorationsRevision: decorationsRevision,
-                        overlay: item.overlay,
-                        pluginHost: pluginHost,
-                        onDismiss: onDismissAnnotation
-                    )
-                    .equatable()
-                    .padding(12)
-                    .frame(minWidth: 280, idealWidth: 320, maxWidth: 360)
-                    .presentationDetents([.medium, .large])
-                }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .allowsHitTesting(false)
-        .onAppear {
+        Color.clear
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .allowsHitTesting(false)
+            .popover(item: popoverBinding, attachmentAnchor: .rect(.rect(rect)), arrowEdge: .top) { item in
+                EditorAnnotationCardSlotView(
+                    key: item.key,
+                    logicalPath: logicalPath,
+                    isFocused: true,
+                    decorationsRevision: decorationsRevision,
+                    overlay: item.overlay,
+                    pluginHost: pluginHost,
+                    onDismiss: onDismissAnnotation
+                )
+                .equatable()
+                .padding(12)
+                .frame(minWidth: 280, idealWidth: 320, maxWidth: 360)
+                .presentationDetents([.medium, .large])
+            }
+            .onAppear {
             syncPresentationReadiness(for: annotationFocus.anchorKey)
         }
         .onChange(of: annotationFocus.anchorKey) { _, nextKey in

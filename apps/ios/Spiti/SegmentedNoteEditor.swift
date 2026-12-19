@@ -1220,7 +1220,7 @@ struct SegmentedNoteEditor: View {
                         .frame(maxWidth: EditorMarginLayout.defaultContentMaxWidth, minHeight: geo.size.height, alignment: .topLeading)
                         .coordinateSpace(name: "segmented-editor-content")
                         .overlay(alignment: .topLeading) {
-                            if !showsMarginRail && annotationFocus != .none {
+                            if !showsMarginRail {
                                 EditorAnchoredPopoverHostView(
                                     logicalPath: logicalNotePath,
                                     contentWidth: min(geo.size.width, EditorMarginLayout.defaultContentMaxWidth),
