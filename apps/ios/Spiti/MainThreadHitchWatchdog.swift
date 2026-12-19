@@ -17,12 +17,20 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
     static let shared = MainThreadHitchWatchdog()
 
     static let enabledDefaultsKey = "spiti.diagnostics.hitchWatchdogEnabled"
+    static let monitoredSecondsKeyPrefix = "spiti.diagnostics.monitoredSeconds."
     static let defaultThresholdMs: Int = 150
     static let defaultPollIntervalMs: Int = 75
     static let defaultCooldownSeconds: TimeInterval = 5.0
     static let maxRetainedReports: Int = 50
+    static let maxBreadcrumbs: Int = 16
 
-    struct HitchReport: Codable, Equatable {
+    struct HitchBreadcrumb: Codable, Equatable, Hashable, Sendable {
+        let timestamp: String
+        let category: String
+        let detail: String
+    }
+
+    struct HitchReport: Codable, Equatable, Hashable, Identifiable, Sendable {
         let timestamp: String
         let durationMs: Int
         let thresholdMs: Int
@@ -30,6 +38,31 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
         let buildNumber: String
         let platform: String
         let frames: [String]
+        let breadcrumbs: [HitchBreadcrumb]?
+
+        var id: String {
+            "\(timestamp)|\(durationMs)|\(buildNumber)|\(frames.first ?? "")"
+        }
+
+        init(
+            timestamp: String,
+            durationMs: Int,
+            thresholdMs: Int,
+            appVersion: String,
+            buildNumber: String,
+            platform: String,
+            frames: [String],
+            breadcrumbs: [HitchBreadcrumb]? = nil
+        ) {
+            self.timestamp = timestamp
+            self.durationMs = durationMs
+            self.thresholdMs = thresholdMs
+            self.appVersion = appVersion
+            self.buildNumber = buildNumber
+            self.platform = platform
+            self.frames = frames
+            self.breadcrumbs = breadcrumbs
+        }
     }
 
     private struct State {
@@ -43,6 +76,9 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
         var mainMachThread: mach_port_t = 0
         var mainStackTop: UInt64 = 0
         var mainStackBottom: UInt64 = 0
+        var breadcrumbs: [HitchBreadcrumb] = []
+        var activeMonitoredSeconds: TimeInterval = 0
+        var lastPersistedMonitoredSeconds: TimeInterval = 0
     }
 
     private let lock = OSAllocatedUnfairLock(initialState: State())
@@ -71,10 +107,19 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
         self.cooldownNs = UInt64(max(0.1, cooldownSeconds) * 1_000_000_000)
         self.maxReports = max(1, maxReports)
         self.reportsDirectoryProvider = reportsDirectoryProvider
+        loadPersistedMonitoredSeconds(from: preferences)
     }
 
     deinit {
         stopInternal()
+    }
+
+    static var currentBuildNumber: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+    }
+
+    static func monitoredSecondsDefaultsKey(buildNumber: String = currentBuildNumber) -> String {
+        "\(monitoredSecondsKeyPrefix)\(buildNumber)"
     }
 
     static func defaultReportsDirectory() -> URL {
@@ -93,10 +138,35 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
         lock.withLock { $0.isEnabled }
     }
 
+    var activeMonitoredSeconds: TimeInterval {
+        lock.withLock { $0.activeMonitoredSeconds }
+    }
+
+    var recentBreadcrumbs: [HitchBreadcrumb] {
+        lock.withLock { $0.breadcrumbs }
+    }
+
+    /// Fast-path no-op when disabled (zero allocation or timestamp formatting).
+    func recordBreadcrumb(category: String, detail: @autoclosure () -> String) {
+        guard isEnabled else { return }
+        let resolvedDetail = detail()
+        let timestamp = Self.isoTimestamp()
+        lock.withLock { state in
+            guard state.isEnabled else { return }
+            state.breadcrumbs.append(
+                HitchBreadcrumb(timestamp: timestamp, category: category, detail: resolvedDetail)
+            )
+            if state.breadcrumbs.count > Self.maxBreadcrumbs {
+                state.breadcrumbs.removeFirst(state.breadcrumbs.count - Self.maxBreadcrumbs)
+            }
+        }
+    }
+
     /// Configures the watchdog with the resolved app `UserDefaults` and starts it
     /// only if the user explicitly opted in.
     func configure(preferences: UserDefaults) {
         self.preferences = preferences
+        loadPersistedMonitoredSeconds(from: preferences)
         let optedIn = preferences.bool(forKey: Self.enabledDefaultsKey)
         setEnabled(optedIn, persist: false)
     }
@@ -105,15 +175,21 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
         if persist {
             preferences.set(enabled, forKey: Self.enabledDefaultsKey)
         }
-        let changed = lock.withLock { state -> Bool in
-            if state.isEnabled == enabled { return false }
+        let (changed, secondsToPersist): (Bool, TimeInterval?) = lock.withLock { state in
+            if state.isEnabled == enabled { return (false, nil) }
             state.isEnabled = enabled
+            var toPersist: TimeInterval?
             if !enabled {
                 state.pendingPingSentNs = nil
                 state.capturedForCurrentPing = false
+                if state.activeMonitoredSeconds > state.lastPersistedMonitoredSeconds {
+                    state.lastPersistedMonitoredSeconds = state.activeMonitoredSeconds
+                    toPersist = state.activeMonitoredSeconds
+                }
             }
-            return true
+            return (true, toPersist)
         }
+        persistMonitoredSecondsIfNeeded(secondsToPersist)
         guard changed else { return }
         if enabled {
             startInternal()
@@ -136,18 +212,56 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
             .sorted { $0.lastPathComponent > $1.lastPathComponent }
     }
 
+    func loadReports() -> [HitchReport] {
+        let decoder = JSONDecoder()
+        return reportFiles()
+            .compactMap { url -> HitchReport? in
+                guard let data = try? Data(contentsOf: url) else { return nil }
+                return try? decoder.decode(HitchReport.self, from: data)
+            }
+            .sorted { $0.timestamp > $1.timestamp }
+    }
+
     func clearReports() {
         let dir = reportsDirectoryProvider()
-        guard let urls = try? FileManager.default.contentsOfDirectory(
+        if let urls = try? FileManager.default.contentsOfDirectory(
             at: dir,
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
-        ) else {
-            return
+        ) {
+            for url in urls {
+                try? FileManager.default.removeItem(at: url)
+            }
         }
-        for url in urls {
-            try? FileManager.default.removeItem(at: url)
+        lock.withLock { state in
+            state.activeMonitoredSeconds = 0
+            state.lastPersistedMonitoredSeconds = 0
+            state.breadcrumbs.removeAll(keepingCapacity: false)
         }
+        preferences.removeObject(forKey: Self.monitoredSecondsDefaultsKey())
+    }
+
+    private func loadPersistedMonitoredSeconds(from defaults: UserDefaults) {
+        let persisted = max(0, defaults.double(forKey: Self.monitoredSecondsDefaultsKey()))
+        lock.withLock { state in
+            state.activeMonitoredSeconds = persisted
+            state.lastPersistedMonitoredSeconds = persisted
+        }
+    }
+
+    private func persistMonitoredSecondsIfNeeded(_ seconds: TimeInterval?) {
+        guard let seconds else { return }
+        preferences.set(seconds, forKey: Self.monitoredSecondsDefaultsKey())
+    }
+
+    private static func isoTimestamp(_ date: Date = Date()) -> String {
+        date.ISO8601Format(
+            .iso8601
+                .year()
+                .month()
+                .day()
+                .time(includingFractionalSeconds: true)
+        )
     }
 
     // MARK: - Lifecycle
@@ -217,11 +331,18 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
             object: nil,
             queue: nil
         ) { [weak self] _ in
-            self?.lock.withLock {
-                $0.isSuspendedForBackground = true
-                $0.pendingPingSentNs = nil
-                $0.capturedForCurrentPing = false
+            guard let self else { return }
+            let secondsToPersist: TimeInterval? = self.lock.withLock { state in
+                state.isSuspendedForBackground = true
+                state.pendingPingSentNs = nil
+                state.capturedForCurrentPing = false
+                if state.activeMonitoredSeconds > state.lastPersistedMonitoredSeconds {
+                    state.lastPersistedMonitoredSeconds = state.activeMonitoredSeconds
+                    return state.activeMonitoredSeconds
+                }
+                return nil
             }
+            self.persistMonitoredSecondsIfNeeded(secondsToPersist)
         }
         let fg = center.addObserver(
             forName: UIApplication.willEnterForegroundNotification,
@@ -256,25 +377,39 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
         enum TickAction {
             case ignore
             case sendPing(UInt64)
-            case captureHitch(durationMs: Int, thread: mach_port_t, stackBottom: UInt64, stackTop: UInt64)
+            case captureHitch(
+                durationMs: Int,
+                thread: mach_port_t,
+                stackBottom: UInt64,
+                stackTop: UInt64,
+                breadcrumbs: [HitchBreadcrumb]
+            )
         }
 
-        let action: TickAction = lock.withLock { state in
+        let (action, secondsToPersist): (TickAction, TimeInterval?) = lock.withLock { state in
             guard state.isEnabled, !state.isSuspendedForBackground else {
-                return .ignore
+                return (.ignore, nil)
             }
-            if state.lastTickUptimeNs > 0, now > state.lastTickUptimeNs,
-               (now - state.lastTickUptimeNs) > maxGapForSleepNs {
-                // System woke from sleep or was paused in a debugger; reset without false positive.
-                state.lastTickUptimeNs = now
-                state.pendingPingSentNs = nil
-                state.capturedForCurrentPing = false
-                return .ignore
+            var toPersist: TimeInterval?
+            if state.lastTickUptimeNs > 0, now > state.lastTickUptimeNs {
+                let deltaNs = now - state.lastTickUptimeNs
+                if deltaNs > maxGapForSleepNs {
+                    // System woke from sleep or was paused in a debugger; reset without false positive.
+                    state.lastTickUptimeNs = now
+                    state.pendingPingSentNs = nil
+                    state.capturedForCurrentPing = false
+                    return (.ignore, nil)
+                }
+                state.activeMonitoredSeconds += Double(deltaNs) / 1_000_000_000.0
+                if state.activeMonitoredSeconds - state.lastPersistedMonitoredSeconds >= 5.0 {
+                    state.lastPersistedMonitoredSeconds = state.activeMonitoredSeconds
+                    toPersist = state.activeMonitoredSeconds
+                }
             }
             state.lastTickUptimeNs = now
 
             if let sentNs = state.pendingPingSentNs {
-                guard now >= sentNs else { return .ignore }
+                guard now >= sentNs else { return (.ignore, toPersist) }
                 let elapsedNs = now - sentNs
                 if elapsedNs >= thresholdNs,
                    !state.capturedForCurrentPing,
@@ -282,21 +417,31 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
                    state.mainMachThread != 0 {
                     state.capturedForCurrentPing = true
                     state.lastCaptureUptimeNs = now
-                    return .captureHitch(
-                        durationMs: Int(elapsedNs / 1_000_000),
-                        thread: state.mainMachThread,
-                        stackBottom: state.mainStackBottom,
-                        stackTop: state.mainStackTop
+                    if state.activeMonitoredSeconds > state.lastPersistedMonitoredSeconds {
+                        state.lastPersistedMonitoredSeconds = state.activeMonitoredSeconds
+                        toPersist = state.activeMonitoredSeconds
+                    }
+                    return (
+                        .captureHitch(
+                            durationMs: Int(elapsedNs / 1_000_000),
+                            thread: state.mainMachThread,
+                            stackBottom: state.mainStackBottom,
+                            stackTop: state.mainStackTop,
+                            breadcrumbs: state.breadcrumbs
+                        ),
+                        toPersist
                     )
                 }
-                return .ignore
+                return (.ignore, toPersist)
             } else {
                 state.pendingPingID &+= 1
                 state.pendingPingSentNs = now
                 state.capturedForCurrentPing = false
-                return .sendPing(state.pendingPingID)
+                return (.sendPing(state.pendingPingID), toPersist)
             }
         }
+
+        persistMonitoredSecondsIfNeeded(secondsToPersist)
 
         switch action {
         case .ignore:
@@ -310,14 +455,14 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
                     }
                 }
             }
-        case .captureHitch(let durationMs, let thread, let stackBottom, let stackTop):
+        case .captureHitch(let durationMs, let thread, let stackBottom, let stackTop, let breadcrumbs):
             let pcs = Self.captureCallStackAddresses(
                 machThread: thread,
                 stackBottom: stackBottom,
                 stackTop: stackTop
             )
             let frames = Self.symbolicate(addresses: pcs)
-            writeReport(durationMs: durationMs, frames: frames)
+            writeReport(durationMs: durationMs, frames: frames, breadcrumbs: breadcrumbs)
         }
     }
 
@@ -411,7 +556,7 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
 
     // MARK: - Persistence
 
-    private func writeReport(durationMs: Int, frames: [String]) {
+    private func writeReport(durationMs: Int, frames: [String], breadcrumbs: [HitchBreadcrumb]) {
         let dir = reportsDirectoryProvider()
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -420,12 +565,10 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
         }
 
         let now = Date()
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let timestamp = iso.string(from: now)
+        let timestamp = Self.isoTimestamp(now)
 
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+        let build = Self.currentBuildNumber
         #if targetEnvironment(macCatalyst)
         let platform = "macCatalyst"
         #else
@@ -439,7 +582,8 @@ final class MainThreadHitchWatchdog: @unchecked Sendable {
             appVersion: version,
             buildNumber: build,
             platform: platform,
-            frames: frames
+            frames: frames,
+            breadcrumbs: breadcrumbs.isEmpty ? nil : breadcrumbs
         )
 
         let formatter = DateFormatter()

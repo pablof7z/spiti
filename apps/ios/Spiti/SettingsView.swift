@@ -71,10 +71,18 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        if usesSplitLayout {
-            splitBody
-        } else {
-            compactBody
+        Group {
+            if usesSplitLayout {
+                splitBody
+            } else {
+                compactBody
+            }
+        }
+        .onAppear {
+            MainThreadHitchWatchdog.shared.recordBreadcrumb(
+                category: "settings",
+                detail: "Opened Settings"
+            )
         }
     }
 
@@ -762,6 +770,7 @@ struct StorageSettingsView: View {
 struct AdvancedSettingsView: View {
     @State private var hitchWatchdogEnabled: Bool = MainThreadHitchWatchdog.shared.isEnabled
     @State private var reportCount: Int = MainThreadHitchWatchdog.shared.reportFiles().count
+    @State private var diagnosticsBadge: String = ""
     @State private var copiedLogsPath = false
 
     private var logsPath: String {
@@ -775,13 +784,20 @@ struct AdvancedSettingsView: View {
                     .accessibilityIdentifier("advanced-hitch-watchdog-toggle")
                     .onChange(of: hitchWatchdogEnabled) { _, enabled in
                         MainThreadHitchWatchdog.shared.setEnabled(enabled)
-                        reportCount = MainThreadHitchWatchdog.shared.reportFiles().count
+                        refreshDiagnosticsState()
                     }
 
-                if hitchWatchdogEnabled || reportCount > 0 {
-                    LabeledContent("Captured Hitches", value: "\(reportCount)")
-                        .accessibilityIdentifier("advanced-hitch-count")
+                NavigationLink {
+                    PerformanceDiagnosticsView()
+                } label: {
+                    LabeledContent("Performance Diagnostics") {
+                        Text(diagnosticsBadge)
+                            .foregroundStyle(HighContrastTint.secondaryText)
+                    }
+                }
+                .accessibilityIdentifier("advanced-performance-diagnostics-row")
 
+                if hitchWatchdogEnabled || reportCount > 0 {
                     if DevicePlatform.isMac {
                         Button {
                             UIPasteboard.general.string = logsPath
@@ -799,7 +815,7 @@ struct AdvancedSettingsView: View {
                     if reportCount > 0 {
                         Button("Clear Hitch Logs", role: .destructive) {
                             MainThreadHitchWatchdog.shared.clearReports()
-                            reportCount = 0
+                            refreshDiagnosticsState()
                         }
                         .accessibilityIdentifier("advanced-clear-hitch-logs")
                     }
@@ -815,8 +831,27 @@ struct AdvancedSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             hitchWatchdogEnabled = MainThreadHitchWatchdog.shared.isEnabled
-            reportCount = MainThreadHitchWatchdog.shared.reportFiles().count
+            refreshDiagnosticsState()
             copiedLogsPath = false
+        }
+    }
+
+    private func refreshDiagnosticsState() {
+        let watchdog = MainThreadHitchWatchdog.shared
+        let reports = watchdog.loadReports()
+        reportCount = reports.count
+        let summary = PerformanceDiagnosticsAnalyzer.analyze(
+            reports: reports,
+            activeMonitoredSeconds: watchdog.activeMonitoredSeconds,
+            currentBuildNumber: MainThreadHitchWatchdog.currentBuildNumber
+        )
+        let countLabel = reportCount == 1 ? "1 hitch" : "\(reportCount) hitches"
+        if let ratio = summary.hitchTimeRatioMsPerSec, reportCount > 0 {
+            diagnosticsBadge = "\(countLabel) · \(PerformanceDiagnosticsAnalyzer.formattedHitchRatio(ratio))"
+        } else if let band = summary.healthBand, reportCount == 0 {
+            diagnosticsBadge = band.label
+        } else {
+            diagnosticsBadge = countLabel
         }
     }
 }

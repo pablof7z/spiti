@@ -597,6 +597,10 @@ final class WorkspaceSyncCoordinator: ObservableObject {
                 if snapshot.dataRevision != lastDataRevision {
                     lastDataRevision = snapshot.dataRevision
                     lastCoverageRevision = snapshot.coverageRevision
+                    MainThreadHitchWatchdog.shared.recordBreadcrumb(
+                        category: "sync",
+                        detail: "Applied sync rev \(snapshot.dataRevision)"
+                    )
                     await self.store.reconcileFolderAsync(forceReload: true, notifyExternalEdit: false)
                     self.refreshActivity()
                 } else if snapshot.coverageRevision != lastCoverageRevision {
