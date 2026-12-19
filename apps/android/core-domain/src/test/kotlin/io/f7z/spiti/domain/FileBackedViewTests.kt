@@ -168,9 +168,9 @@ class FileBackedViewTests {
             val view = WorkspaceView(title = "Depth", filter = filter)
             return ViewEvaluator.evaluate(view, context = context).matchingNotePaths
         }
-        assertEquals(setOf("work/child/README.md", "personal/child.md"), paths("in", 1))
-        assertEquals(setOf("work/child/README.md", "work/child/deep.md", "personal/child.md"), paths("in", 2))
-        assertEquals(setOf("work/README.md", "work/child/deep.md", "workshop/child.md"), paths("not in", 1))
+        assertEquals(setOf("work/child/readme.md", "personal/child.md"), paths("in", 1))
+        assertEquals(setOf("work/child/readme.md", "work/child/deep.md", "personal/child.md"), paths("in", 2))
+        assertEquals(setOf("work/readme.md", "work/child/deep.md", "workshop/child.md"), paths("not in", 1))
     }
 
     @Test

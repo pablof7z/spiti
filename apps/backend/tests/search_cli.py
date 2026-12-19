@@ -80,6 +80,17 @@ def exercise_search(cli, socket, group, root):
             '```spiti-view\n{"viewAs":"notes","where":["path","under","/projects/move"]}\n```\n'
         ),
     }
+    bounded = {"paths": ["/depth-check"], "maxDepth": 1}
+    entries.update({
+        "/depth-check": "# Scope",
+        "/depth-check/child": "# Child",
+        "/depth-check/child/deep": "# Deep",
+        "/depth-check-other/child": "# Outside",
+        "/views/bounded-depth": (
+            "---\ntype: view\n---\n# Bounded Depth\n\n```spiti-view\n" +
+            json.dumps({"viewAs": "notes", "where": ["path", "in", bounded]}) + "\n```\n"
+        ),
+    })
     patches = {path: {"content": markdown} for path, markdown in entries.items()}
     run([cli, "apply", "-", *rpc_flags], data=json.dumps(patches))
 
@@ -101,6 +112,15 @@ def exercise_search(cli, socket, group, root):
 
     def search(args, query=None):
         return json.loads(run([cli, "search", *args, *rpc_flags], data=query).stdout)
+
+    bounded_result = search(["--view", "/views/bounded-depth"])
+    assert bounded_result["matchingNotePaths"] == ["depth-check/child.md"], bounded_result
+    excluded_result = search(["--view", "-"], json.dumps(
+        {"viewAs": "notes", "where": ["path", "not in", bounded]}
+    ))
+    excluded_paths = set(excluded_result["matchingNotePaths"])
+    assert "depth-check/child.md" not in excluded_paths, excluded_result
+    assert "depth-check/child/deep.md" in excluded_paths, excluded_result
 
     query = {
         "viewAs": "todos",

@@ -27,7 +27,7 @@ final class ViewsTests: XCTestCase {
             textForPath: { _ in "# Test note" },
             modifiedAtForPath: { _ in Date() }
         )
-        let context = ViewEvaluator.Context(index: index, textForPath: { _ in "# Test note" })
+        let context = ViewEvaluator.Context(index: index, textForPath: { _ in "# Test note" }, currentMemberID: nil)
         for (op, depth, expected) in [
             ("in", 1, ["work/child.md"]),
             ("in", 2, ["work/child.md", "work/nested/deep.md"]),
