@@ -82,18 +82,6 @@ data class WorkspaceTodoPageGroup(
     }
 }
 
-enum class TodoSortOption(val id: String, val label: String, val systemImage: String) {
-    MOST_RECENT("mostRecent", "Most Recent", "clock"),
-    OLDEST_FIRST("oldestFirst", "Oldest First", "clock.arrow.circlepath"),
-    DUE_DATE("dueDate", "Due Date", "calendar"),
-    PAGE_NAME("pageName", "Page Name", "textformat.abc"),
-    MOST_TODOS("mostTodos", "Most Todos", "number");
-
-    companion object {
-        const val STORAGE_KEY = "todos-sort-order"
-    }
-}
-
 data class CompletedTodoUndo(
     val id: String = UUID.randomUUID().toString(),
     val pagePath: String,
@@ -118,7 +106,7 @@ data class WorkspaceTodoSnapshot(
 
     fun filteredAndSorted(
         filter: WorkspaceFilterState,
-        sort: TodoSortOption,
+        sort: SortSpec,
         includeCompleted: Boolean = false,
         today: LocalDate = LocalDate.now()
     ): List<WorkspaceTodoPageGroup> {
@@ -179,51 +167,10 @@ data class WorkspaceTodoSnapshot(
 
     fun sortGroups(
         groups: List<WorkspaceTodoPageGroup>,
-        by: TodoSortOption,
-        openCounts: Map<String, Int> = emptyMap()
-    ): List<WorkspaceTodoPageGroup> = groups.sortedWith { lhs, rhs ->
-        when (by) {
-            TodoSortOption.MOST_RECENT -> {
-                if (lhs.updatedAtMs != rhs.updatedAtMs) {
-                    rhs.updatedAtMs.compareTo(lhs.updatedAtMs)
-                } else {
-                    compareTitleThenPath(lhs, rhs)
-                }
-            }
-            TodoSortOption.OLDEST_FIRST -> {
-                if (lhs.updatedAtMs != rhs.updatedAtMs) {
-                    lhs.updatedAtMs.compareTo(rhs.updatedAtMs)
-                } else {
-                    compareTitleThenPath(lhs, rhs)
-                }
-            }
-            TodoSortOption.DUE_DATE -> {
-                val l = lhs.dueDate
-                val r = rhs.dueDate
-                when {
-                    l != null && r != null && l != r -> l.compareTo(r)
-                    l != null && r == null -> -1
-                    l == null && r != null -> 1
-                    lhs.updatedAtMs != rhs.updatedAtMs -> rhs.updatedAtMs.compareTo(lhs.updatedAtMs)
-                    else -> compareTitleThenPath(lhs, rhs)
-                }
-            }
-            TodoSortOption.PAGE_NAME -> compareTitleThenPath(lhs, rhs)
-            TodoSortOption.MOST_TODOS -> {
-                val lhsOpen = openCounts[lhs.pagePath] ?: lhs.items.count { !it.isChecked }
-                val rhsOpen = openCounts[rhs.pagePath] ?: rhs.items.count { !it.isChecked }
-                when {
-                    lhsOpen != rhsOpen -> rhsOpen.compareTo(lhsOpen)
-                    lhs.updatedAtMs != rhs.updatedAtMs -> rhs.updatedAtMs.compareTo(lhs.updatedAtMs)
-                    else -> compareTitleThenPath(lhs, rhs)
-                }
-            }
-        }
-    }
-
-    private fun compareTitleThenPath(lhs: WorkspaceTodoPageGroup, rhs: WorkspaceTodoPageGroup): Int {
-        val titleOrder = DomainCollator.compareCaseInsensitive(lhs.title, rhs.title)
-        return if (titleOrder != 0) titleOrder else DomainCollator.compareCaseInsensitive(lhs.pagePath, rhs.pagePath)
+        by: SortSpec,
+        openCounts: Map<String, Int> = emptyMap(),
+    ): List<WorkspaceTodoPageGroup> = ItemSorter.sort(groups, by) { group ->
+        group.sortableItem(matchingCount = openCounts[group.pagePath] ?: group.items.count { !it.isChecked })
     }
 
     companion object {
@@ -430,7 +377,7 @@ fun checklistPreview(note: WorkspaceEntrySummary?, itemTitle: String): String? {
 
 fun WorkspaceIndex.todoOutline(
     filter: WorkspaceFilterState,
-    sort: TodoSortOption,
+    sort: SortSpec,
     scope: WorkspaceScope = WorkspaceScope.home,
     sessionCompletedIds: Set<String> = emptySet(),
     includeHiddenCompleted: Boolean = false,

@@ -4,6 +4,9 @@ import io.f7z.spiti.domain.markdown.MarkdownBlockKind
 import io.f7z.spiti.domain.markdown.MarkdownBlocks
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.markdown.WorkspaceHashtags
+import io.f7z.spiti.domain.views.ItemSortContext
+import io.f7z.spiti.domain.views.ItemSorter
+import io.f7z.spiti.domain.views.SortSpec
 import io.f7z.spiti.domain.views.WorkspaceCalendarExtractor
 import io.f7z.spiti.domain.views.WorkspaceCalendarSnapshot
 import io.f7z.spiti.domain.views.WorkspacePageFilterMetadata
@@ -213,7 +216,9 @@ class WorkspaceIndex(
 
     fun directoryCards(
         documentPath: String,
-        excludingLinkedInBody: String? = null
+        excludingLinkedInBody: String? = null,
+        sort: SortSpec = SortSpec.DEFAULT_RECENT,
+        sortContext: ItemSortContext = ItemSortContext(),
     ): List<WorkspaceEntrySummary> {
         if (isContact(documentPath)) return emptyList()
         val dir = WorkspacePath.companionDirectory(documentPath)
@@ -224,28 +229,21 @@ class WorkspaceIndex(
         } else {
             emptySet()
         }
-        return entries
-            .filter { entry ->
-                if (entry.path.equals(documentPath, ignoreCase = true)) return@filter false
-                if (entry.isContact) return@filter false
-                if (entry.path.lowercase(Locale.ROOT) in linkedLowerPaths) return@filter false
-                val parent = WorkspacePath.parentDirectory(entry.path)
-                if (parent.equals(dir, ignoreCase = true)) return@filter true
-                if (WorkspacePath.isReadme(entry.path)) {
-                    val grandParent = WorkspacePath.parentDirectory(parent)
-                    if (grandParent.equals(dir, ignoreCase = true)) {
-                        return@filter "${parent.lowercase(Locale.ROOT)}.md" !in lowerPaths
-                    }
-                }
-                false
-            }
-            .sortedWith { lhs, rhs ->
-                if (lhs.updatedAtMs != rhs.updatedAtMs) {
-                    rhs.updatedAtMs.compareTo(lhs.updatedAtMs)
-                } else {
-                    DomainCollator.compareCaseInsensitive(lhs.title, rhs.title)
+        val children = entries.filter { entry ->
+            if (entry.path.equals(documentPath, ignoreCase = true)) return@filter false
+            if (entry.isContact) return@filter false
+            if (entry.path.lowercase(Locale.ROOT) in linkedLowerPaths) return@filter false
+            val parent = WorkspacePath.parentDirectory(entry.path)
+            if (parent.equals(dir, ignoreCase = true)) return@filter true
+            if (WorkspacePath.isReadme(entry.path)) {
+                val grandParent = WorkspacePath.parentDirectory(parent)
+                if (grandParent.equals(dir, ignoreCase = true)) {
+                    return@filter "${parent.lowercase(Locale.ROOT)}.md" !in lowerPaths
                 }
             }
+            false
+        }
+        return ItemSorter.sort(children, sort, sortContext.zone, sortContext::forEntry)
     }
 
     fun directoryCardsForReadme(readmePath: String): List<WorkspaceEntrySummary> {
