@@ -18,9 +18,9 @@
       "rationale": "Uses Android ContactsContract system picker instead of CNContactPickerViewController."
     },
     "mosaico-plugin": {
-      "status": "intentional-divergence",
+      "status": "implemented",
       "spec": "specs/055-mosaico-plugin",
-      "rationale": "Spec 055 explicitly scopes Mosaico plugin runtime to macOS Catalyst + daemon (no iOS or Android runtime)."
+      "rationale": "Compiled Rust + Kotlin MosaicoUIPlugin (direct NIP-29 via Fava2 with vendored OpenSSL) enabled on Android."
     },
     "mac-detached-windows-and-ipc-open": {
       "status": "intentional-divergence",
@@ -32,9 +32,9 @@
       "rationale": "Android currently keeps Search/Quick Open and Command Palette separate; unify on CommandRegistry + open keymap in next parity wave."
     },
     "compiled-plugin-host": {
-      "status": "deferred-wave-2",
+      "status": "implemented",
       "spec": "specs/054-plugin-architecture",
-      "rationale": "Add Android UnavailablePlugin(NotCompiled) graceful fallback for synced plugin mounts in next parity wave."
+      "rationale": "Full Kotlin SpitiPluginKit (12 opt-in capability interfaces), SpitiPluginHost, UnavailablePlugin fallback, per-group Settings, and Pad + Mosaico compiled plugins."
     },
     "inlined-spiti-view-blocks": {
       "status": "deferred-wave-2",

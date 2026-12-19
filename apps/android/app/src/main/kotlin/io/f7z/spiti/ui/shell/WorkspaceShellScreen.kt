@@ -829,7 +829,7 @@ private fun ShellMainContent(
                                     store.stageEditorDraft(state.activeGroupId, editorIdentity, base, markdown)
                                 },
                                 onPresenceSelectionChange = { start, end ->
-                                    lastSelectionRange = start to end
+                                    lastSelectionRange = (start ?: 0) to (end ?: start ?: 0)
                                     store.updatePresenceSelection(start, end)
                                 },
                             )

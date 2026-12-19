@@ -349,7 +349,7 @@ interface PluginEditorHost {
     fun focusEditorDecoration(key: PluginScopedId, logicalPath: String)
 }
 
-class NoopPluginNoteDataHost : PluginNoteDataHost {
+open class NoopPluginNoteDataHost : PluginNoteDataHost {
     override val dataRevision: Int = 0
     override val documentRevision: Int = 0
     override fun readEntries(logicalPath: String, pluginId: String): List<PluginNoteEntry> = emptyList()
@@ -368,7 +368,7 @@ class NoopPluginNoteDataHost : PluginNoteDataHost {
     ): PluginNoteActionResult = PluginNoteActionResult(ok = false, payloadJson = "{}")
 }
 
-class NoopPluginEditorHost : PluginEditorHost {
+open class NoopPluginEditorHost : PluginEditorHost {
     override val currentSelection: PluginEditorSelection? = null
     override val currentUserName: String = "User"
     override fun scrollToSourceRange(logicalPath: String, utf16Start: Int, utf16EndExclusive: Int, pulseHighlight: Boolean) {}
