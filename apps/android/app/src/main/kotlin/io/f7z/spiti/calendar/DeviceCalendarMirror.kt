@@ -168,7 +168,7 @@ class DeviceCalendarMirror(
         state.viewDefinition(key.viewId) ?: state.allViews.firstOrNull { it.id == key.viewId }
 
     private fun resolve(key: CalendarMirrorKey, state: WorkspaceUiState, definition: WorkspaceView): WorkspaceView? =
-        ViewDocument.resolve(definition, state::viewDefinition).resolvedView
+        ViewDocument.resolve(definition) { state.viewDefinition(it, definition.id) }.resolvedView
 
     private fun removePending(key: CalendarMirrorKey) {
         if (!hasPermissions()) {

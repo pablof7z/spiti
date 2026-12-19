@@ -52,7 +52,6 @@ sealed interface KanbanMove {
     data class Edited(
         val markdown: String,
         val earlierColumnTitle: String? = null,
-        val targetDirectory: String? = null,
     ) : KanbanMove
     data class Rejected(val reason: String) : KanbanMove
 }
@@ -213,6 +212,10 @@ object KanbanBoard {
         if (actions.isEmpty()) {
             return KanbanMove.Rejected("This column uses read-only filters and cannot accept moved cards.")
         }
+        val targetDirectory = actions.filterIsInstance<KanbanColumnWriteAction.MoveToDirectory>().lastOrNull()?.directory
+        if (targetDirectory != null && !targetDirectory.trim('/').equals(WorkspacePath.parentDirectory(notePath), ignoreCase = true)) {
+            return KanbanMove.Rejected("Move the note to this column’s folder before changing its properties.")
+        }
         val needsCurrentUser = actions.any {
             it is KanbanColumnWriteAction.SetPropertyToCurrentUser ||
                 (it is KanbanColumnWriteAction.SetAssignee &&
@@ -224,23 +227,16 @@ object KanbanBoard {
         }
         return try {
             var edited: String = sourceMarkdown
-            var targetDir: String? = null
             for (action in actions) {
-                if (action is KanbanColumnWriteAction.MoveToDirectory) {
-                    targetDir = action.directory
-                } else {
+                if (action !is KanbanColumnWriteAction.MoveToDirectory) {
                     edited = applyWriteAction(edited, action, identity, roster)
                 }
             }
-            val effectivePath = if (targetDir != null) {
-                val filename = notePath.substringAfterLast('/')
-                WorkspacePath.normalize("$targetDir/$filename") ?: notePath
-            } else notePath
             val probeIndex = WorkspaceIndex.build(
-                paths = listOf(effectivePath),
+                paths = listOf(notePath),
                 textForPath = { edited },
             )
-            val entry = probeIndex.entry(effectivePath)
+            val entry = probeIndex.entry(notePath)
             val earlier = if (entry != null) {
                 val ctx = ViewEvaluator.Context(
                     index = probeIndex,
@@ -251,7 +247,7 @@ object KanbanBoard {
                 )
                 firstMatchingColumn(entry, config, ctx)?.takeIf { it.id != target.id }
             } else null
-            KanbanMove.Edited(edited, earlier?.title, targetDir)
+            KanbanMove.Edited(edited, earlier?.title)
         } catch (error: NoteDocument.EditException) {
             KanbanMove.Rejected(error.message ?: "Couldn't update this note's properties.")
         }

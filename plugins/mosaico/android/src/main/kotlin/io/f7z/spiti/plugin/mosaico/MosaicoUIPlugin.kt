@@ -204,11 +204,11 @@ class MosaicoUIPlugin(
                     icon = Icons.Default.Hub,
                     acceptsPathInput = true,
                     perform = { input ->
-                        val scopePath = context.selectedLogicalPath?.let(::normalizeMosaicoMountPath)
+                        val scopePath = context.selectedLogicalPath
                         val raw = input?.trim().orEmpty()
                         val target = raw.takeIf { it.isNotEmpty() }?.let {
-                            val candidate = if (it.startsWith('/') || scopePath == null) it else "$scopePath/$it"
-                            normalizeMosaicoMountPath(candidate)?.takeUnless(context::pathExists)
+                            runCatching { context.canonicalMountPath(it, relativeTo = scopePath) }
+                                .getOrNull()?.takeUnless(context::pathExists)
                         }
                         if (target == null) {
                             PluginCommandOutcome.PromptLauncher(PluginLauncherPrompt(
@@ -460,7 +460,7 @@ private fun MosaicoSettingsView(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(mount.mountPath ?: mount.pattern ?: mount.id, style = MaterialTheme.typography.titleSmall)
+                            Text(mount.mountPath ?: mount.pattern ?: "Mount", style = MaterialTheme.typography.titleSmall)
                         }
                         TextButton(
                             onClick = {

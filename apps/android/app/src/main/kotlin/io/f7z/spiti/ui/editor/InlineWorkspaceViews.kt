@@ -81,7 +81,7 @@ internal fun InlineWorkspaceViewCard(
         )
     }
     val content = remember(block, hostPath, context, state.fileViews) {
-        block.resolve(hostPath, context, state::viewDefinition)
+        block.resolve(hostPath, context, state::viewDefinitionForStorage)
     }
     val scope = rememberCoroutineScope()
     var expanded by remember(block) { mutableStateOf(false) }
@@ -231,14 +231,14 @@ private fun EmbeddedTodos(
                     ListItem(
                         headlineContent = { Text(section.page.title) },
                         trailingContent = { Text(section.openCount.toString()) },
-                        modifier = Modifier.fillMaxWidth().clickable { onOpenNote(section.id) },
+                        modifier = Modifier.fillMaxWidth().clickable { onOpenNote(section.page.pagePath) },
                     )
                     remaining--
                 } else hidden++
             } else {
                 val displayed = rows.take(remaining.coerceAtLeast(0))
                 if (displayed.isNotEmpty()) {
-                    TextButton(onClick = { onOpenNote(section.id) }) { Text(section.page.title) }
+                    TextButton(onClick = { onOpenNote(section.page.pagePath) }) { Text(section.page.title) }
                     displayed.forEach { row ->
                         val item = row.item
                         key(item.id) {
@@ -335,7 +335,7 @@ internal fun InsertInlineWorkspaceBlockDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (chooseBoard != null) {
-                    val resolved = ViewDocument.resolve(chooseBoard, state::viewDefinition).resolvedView
+                    val resolved = ViewDocument.resolve(chooseBoard) { state.viewDefinition(it, chooseBoard.id) }.resolvedView
                     resolved?.effectiveKanbanConfig?.columns.orEmpty().forEach { column ->
                         TextButton(onClick = {
                             val path = state.index.notePaths.logicalPath(chooseBoard.id)

@@ -136,6 +136,7 @@ fun TodosScreen(
 ) {
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val canEdit = !isReadOnly && onToggleChecklist != null
 
     var filterState by remember(scope.rootPath) { mutableStateOf(WorkspaceFilterState()) }
     var sortOption by remember { mutableStateOf(SortSpec.DEFAULT_RECENT) }
@@ -198,21 +199,13 @@ fun TodosScreen(
     }
 
     val toggleItem: (WorkspaceTodoItem) -> Unit = toggle@{ item ->
-        if (isReadOnly) {
+        if (isReadOnly || onToggleChecklist == null) {
             showMessage("Workspace is read-only right now.")
             return@toggle
         }
         val source = notesMap[item.pagePath] ?: return@toggle
         coroutineScope.launch {
-            val movedTo = if (onToggleChecklist != null) {
-                onToggleChecklist(item.pagePath, source, item.lineLocation)
-            } else {
-                val doc = NoteDocument(source)
-                MarkdownBlocks.checkedChecklistToggle(doc.body, doc.body, item.lineLocation)?.let { result ->
-                    onSaveNote(item.pagePath, doc.replacingBody(result.body))
-                    result.movedToLine
-                }
-            }
+            val movedTo = onToggleChecklist(item.pagePath, source, item.lineLocation)
             if (movedTo == null) {
                 showMessage("The todo changed. Review the note and try again.")
                 return@launch
@@ -222,7 +215,7 @@ fun TodosScreen(
     }
 
     val deleteBranch: (WorkspaceTodoItem) -> Unit = delete@{ item ->
-        if (isReadOnly) {
+        if (!canEdit) {
             showMessage("Workspace is read-only right now.")
             return@delete
         }
@@ -257,7 +250,7 @@ fun TodosScreen(
     }
 
     val moveBranch: (WorkspaceTodoItem, Int) -> Unit = move@{ item, delta ->
-        if (isReadOnly || delta == 0) return@move
+        if (!canEdit || delta == 0) return@move
         val source = notesMap[item.pagePath] ?: return@move
         val doc = NoteDocument(source)
         val blocks = MarkdownBlocks.parse(doc.body)
@@ -395,7 +388,7 @@ fun TodosScreen(
                             Spacer(modifier = Modifier.weight(1f))
                         }
 
-                        if (!isReadOnly && todoLayout != TodoViewLayout.LIST) {
+                        if (canEdit && todoLayout != TodoViewLayout.LIST) {
                             IconButton(
                                 onClick = { reorderMode = !reorderMode },
                                 modifier = Modifier.testTag("todos-reorder-toggle"),
@@ -464,7 +457,7 @@ fun TodosScreen(
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            } else if (!isReadOnly && todoLayout != TodoViewLayout.LIST && outline.sections.isNotEmpty()) {
+            } else if (canEdit && todoLayout != TodoViewLayout.LIST && outline.sections.isNotEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -609,7 +602,7 @@ fun TodosScreen(
                             items = outline.sections,
                             key = { "todo-section-${it.id}" },
                         ) { section ->
-                            val sectionEditable = !isReadOnly
+                            val sectionEditable = canEdit
                             val breadcrumb = scope.relativeBreadcrumb(section.page.pagePath, index)
                             val dueLabel = section.page.dueLabel()
 
@@ -702,7 +695,7 @@ fun TodosScreen(
 
                                     val allSectionRows = section.rows + section.recentlyCompletedRows
                                     allSectionRows.forEach { row ->
-                                        val isRowEditable = !isReadOnly
+                                        val isRowEditable = canEdit
                                         val indent = if (todoLayout == TodoViewLayout.NESTED) row.depth else 0
                                         val blocksForFile = remember(notesMap[row.item.pagePath]) {
                                             val b = NoteDocument(notesMap[row.item.pagePath].orEmpty()).body
@@ -825,7 +818,7 @@ fun TodosScreen(
                                 items = outline.hiddenCompletedRows,
                                 key = { "hidden-completed-${it.id}" },
                             ) { row ->
-                                val rowEditable = !isReadOnly
+                                val rowEditable = canEdit
                                 TodoItemSwipeRow(
                                     row = row,
                                     indentDepth = 0,

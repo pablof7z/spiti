@@ -168,6 +168,14 @@ object WorkspacePath {
         fun existingLink(rawTarget: String, fromSourcePath: String): String? =
             resolveLink(rawTarget, fromSourcePath)?.let { storage[comparisonKey(it)] }
 
+        fun existingDocumentReference(rawTarget: String, fromSourcePath: String): String? {
+            val target = rawTarget.trim()
+            if (target.startsWith("./") || target.startsWith("../")) {
+                return existingLink(target, fromSourcePath)
+            }
+            return existingLink(target, ROOT_README) ?: existingLink(target, fromSourcePath)
+        }
+
         fun linkedNote(rawTarget: String, fromSourcePath: String): String? =
             existingLink(rawTarget, fromSourcePath)
                 ?: rawTarget.trim().takeIf { '/' !in it && !isExternalURL(it) }

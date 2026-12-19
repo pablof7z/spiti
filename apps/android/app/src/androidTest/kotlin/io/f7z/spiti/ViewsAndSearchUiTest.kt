@@ -170,6 +170,7 @@ class ViewsAndSearchUiTest {
                     todoLayout = TodoViewLayout.NESTED,
                     onOpenPage = {},
                     onSaveNote = { path, markdown -> notes[path] = markdown },
+                    onToggleChecklist = { _, _, _ -> error("This test does not toggle a checklist item") },
                 )
             }
         }

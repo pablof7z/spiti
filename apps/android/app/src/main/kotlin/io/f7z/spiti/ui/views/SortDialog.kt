@@ -36,25 +36,31 @@ import io.f7z.spiti.domain.views.SortClause
 import io.f7z.spiti.domain.views.SortDirection
 import io.f7z.spiti.domain.views.SortKey
 import io.f7z.spiti.domain.views.SortSpec
+import io.f7z.spiti.pluginkit.PluginComputedPropertyDescriptor
+
+internal fun buildSortFields(
+    propertyKeys: Collection<String>,
+    computed: List<PluginComputedPropertyDescriptor>,
+): Map<SortKey, String> = buildMap {
+    (SortSpec.STANDARD_KEYS + SortKey.LastPresence).forEach { put(it, it.label) }
+    propertyKeys.map { SortKey.canonicalPropertyKey(it) }.filter(String::isNotBlank).sorted().forEach { key ->
+        put(SortKey.Property(key), key)
+    }
+    computed.sortedBy { it.label }.forEach { property ->
+        put(SortKey.Property(SortKey.canonicalPropertyKey(property.key)), property.label)
+    }
+}
 
 @Composable
 internal fun SortDialog(
     sort: SortSpec,
-    propertyKeys: Collection<String>,
+    fields: Map<SortKey, String>,
     onApply: (SortSpec) -> Unit,
     onDismiss: () -> Unit,
     title: String = "Custom Sort",
 ) {
     var clauses by remember(sort) { mutableStateOf(sort.clauses) }
-    val keys = remember(propertyKeys) {
-        SortSpec.STANDARD_KEYS + SortKey.LastPresence + propertyKeys
-            .map { SortKey.canonicalPropertyKey(it) }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .sorted()
-            .map { SortKey.Property(it) }
-    }
-    val unused = keys.filter { key -> clauses.none { it.key == key } }
+    val unused = fields.filterKeys { key -> clauses.none { it.key == key } }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -65,12 +71,13 @@ internal fun SortDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 clauses.forEachIndexed { index, clause ->
+                    val keyLabel = fields[clause.key] ?: "Unavailable property"
                     Column(Modifier.fillMaxWidth()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.weight(1f)) {
                                 SortKeyMenu(
-                                    label = "${index + 1}. ${clause.key.label}",
-                                    keys = listOf(clause.key) + unused,
+                                    label = "${index + 1}. $keyLabel",
+                                    fields = mapOf(clause.key to keyLabel) + unused,
                                     selected = clause.key,
                                     onSelect = { key ->
                                         clauses = clauses.toMutableList().apply { set(index, clause.copy(key = key)) }
@@ -81,14 +88,14 @@ internal fun SortDialog(
                                 IconButton(onClick = {
                                     clauses = clauses.toMutableList().apply { add(index - 1, removeAt(index)) }
                                 }) {
-                                    Icon(Icons.Default.ArrowUpward, "Move ${clause.key.label} up")
+                                    Icon(Icons.Default.ArrowUpward, "Move $keyLabel up")
                                 }
                             }
                             if (clauses.size > 1) {
                                 IconButton(onClick = {
                                     clauses = clauses.filterIndexed { position, _ -> position != index }
                                 }) {
-                                    Icon(Icons.Default.Close, "Remove ${clause.key.label}")
+                                    Icon(Icons.Default.Close, "Remove $keyLabel")
                                 }
                             }
                         }
@@ -107,7 +114,7 @@ internal fun SortDialog(
                     }
                 }
                 if (unused.isNotEmpty()) {
-                    SortKeyMenu(label = "Add sort field", keys = unused, onSelect = { key ->
+                    SortKeyMenu(label = "Add sort field", fields = unused, onSelect = { key ->
                         clauses = clauses + SortClause(key, key.defaultDirection)
                     })
                 }
@@ -126,7 +133,7 @@ internal fun SortDialog(
 @Composable
 private fun SortKeyMenu(
     label: String,
-    keys: List<SortKey>,
+    fields: Map<SortKey, String>,
     onSelect: (SortKey) -> Unit,
     selected: SortKey? = null,
 ) {
@@ -134,9 +141,9 @@ private fun SortKeyMenu(
     Box {
         TextButton(onClick = { expanded = true }) { Text(label) }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            keys.forEach { key ->
+            fields.forEach { (key, fieldLabel) ->
                 DropdownMenuItem(
-                    text = { Text(key.label) },
+                    text = { Text(fieldLabel) },
                     leadingIcon = if (key == selected) {
                         { Checkbox(checked = true, onCheckedChange = null) }
                     } else null,

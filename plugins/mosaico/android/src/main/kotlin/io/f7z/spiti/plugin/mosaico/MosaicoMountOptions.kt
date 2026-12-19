@@ -158,12 +158,6 @@ internal suspend fun loadMosaicoCatalog(context: PluginHostContext, relay: Strin
     return MosaicoWireJson.codec.decodeFromString<MosaicoCatalog>(payload.toString(Charsets.UTF_8))
 }
 
-internal fun normalizeMosaicoMountPath(raw: String): String? {
-    val parts = raw.trim().split('/').filter(String::isNotEmpty)
-    if (parts.isEmpty() || parts.any { it == "." || it == ".." }) return null
-    return parts.joinToString("/", prefix = "/")
-}
-
 /** Rebase unchanged fields onto the latest snapshot and submit a checked edit. */
 internal fun saveMosaicoMount(
     context: PluginHostContext,

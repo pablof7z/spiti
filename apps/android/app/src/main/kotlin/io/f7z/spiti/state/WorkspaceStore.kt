@@ -243,12 +243,11 @@ data class WorkspaceUiState(
     fun readOnlyMetadataFields(path: String): List<PathMetadataField> =
         pathMetadata.readOnlyFields(path)
 
-    fun viewDefinition(path: String): WorkspaceView? {
-        val resolved = index.notePaths.existingLink(path, WorkspacePath.ROOT_README)
-            ?: index.notePaths.resolveLogical(path)
-            ?: path.trim().trimStart('/')
-        return fileViews[resolved.lowercase(Locale.ROOT)]
-    }
+    fun viewDefinition(path: String, fromSourcePath: String = WorkspacePath.ROOT_README): WorkspaceView? =
+        index.notePaths.existingDocumentReference(path, fromSourcePath)?.let(::viewDefinitionForStorage)
+
+    fun viewDefinitionForStorage(storagePath: String): WorkspaceView? =
+        fileViews[storagePath.lowercase(Locale.ROOT)]
 
     fun resolvedAppearance(forNotePath: String? = destination.activeNotePath): AppearanceSettings {
         val scope = forNotePath?.let { LayeredSettingsResolver.scopePath(it) } ?: "/"
@@ -2194,9 +2193,10 @@ class WorkspaceStore(
             if (groupId != _uiState.value.activeGroupId) return@launch
             when (resolved) {
                 is uniffi.notes_peer.FfiResolvedPath.Loro -> openNote(resolved.storagePath)
-                is uniffi.notes_peer.FfiResolvedPath.Plugin,
-                is uniffi.notes_peer.FfiResolvedPath.UnavailablePlugin,
-                -> selectDestination(WorkspaceDestination.PluginPath(normalized))
+                is uniffi.notes_peer.FfiResolvedPath.Plugin ->
+                    selectDestination(WorkspaceDestination.PluginPath(resolved.logicalPath))
+                is uniffi.notes_peer.FfiResolvedPath.UnavailablePlugin ->
+                    selectDestination(WorkspaceDestination.PluginPath(resolved.logicalPath))
                 else -> {
                     onResolved(false)
                     return@launch
@@ -2578,12 +2578,8 @@ class WorkspaceStore(
                     draftAutosave?.cancel()
                     editorDraft = EditorDraft(note, draft?.base ?: persisted, updated)
                     if (!flushEditorLocked()) return@withLock null
-                } else {
-                    val saved = withContext(Dispatchers.IO) { peer.saveNoteIfUnchanged(path, persisted, updated) }
-                    if (!saved) return@withLock null
-                    _uiState.update { it.copy(pathMetadata = optimisticLoroMetadata(it, path)) }
-                    withContext(Dispatchers.IO) { runCatching { peer.nudgeSync() } }
-                    reloadActiveStateLocked(peer, groupId, state.activeGroupName)
+                } else if (!saveCheckedNoteLocked(peer, groupId, path, persisted, updated)) {
+                    return@withLock null
                 }
                 mutation.movedToLine
             }
@@ -3118,23 +3114,29 @@ class WorkspaceStore(
         scopePath: String,
         node: SettingsNode?,
         expectedGroupId: String? = _uiState.value.activeGroupId,
-    ) = updatePathSettings(expectedGroupId) { scopePath to node }
+    ) = updatePathSettings(expectedGroupId) { notes ->
+        notes.setPathSettings(scopePath, node?.takeUnless { it.isEmpty }?.toJsonString())
+        notes.nudgeSync()
+        true
+    }
 
     fun updateFolderSort(target: SettingsPathTarget, sort: SortSpec, expectedGroupId: String?) =
-        updatePathSettings(expectedGroupId) { state ->
-            LayeredSettingsResolver.updatedSharedDirectoryNode(
+        updatePathSettings(expectedGroupId) { notes ->
+            val settings = notes.pathSettings()
+            val (path, node) = LayeredSettingsResolver.updatedSharedDirectoryNode(
                 value = sort,
                 getter = SettingsNode::folderSort,
                 setter = SettingsNode::withFolderSort,
                 defaultValue = SortSpec.DEFAULT_FOLDER,
                 target = target,
-                shared = state.sharedPathSettings,
+                shared = settings.mapValues { (_, json) -> checkNotNull(SettingsNode.fromJson(json)) },
             )
+            notes.setPathSettingsIfUnchanged(path, settings[path], node?.toJsonString())
         }
 
     private fun updatePathSettings(
         expectedGroupId: String?,
-        resolveUpdate: (WorkspaceUiState) -> Pair<String, SettingsNode?>,
+        update: (LocalNotes) -> Boolean,
     ) {
         val groupId = expectedGroupId ?: return
         scope.launch {
@@ -3143,13 +3145,9 @@ class WorkspaceStore(
                     val state = _uiState.value
                     if (state.activeGroupId != groupId || !state.canMutateGroupSettings) return@withLock
                     val notes = activeNotes ?: return@withLock
-                    val (scopePath, node) = resolveUpdate(state)
-                    val json = node?.takeUnless { it.isEmpty }?.toJsonString()
-                    withContext(Dispatchers.IO) {
-                        notes.setPathSettings(scopePath, json)
-                        notes.nudgeSync()
-                    }
+                    val saved = withContext(Dispatchers.IO) { update(notes) }
                     reloadActiveStateLocked(notes, groupId, state.activeGroupName)
+                    if (!saved) setError("Folder settings changed. Open the latest settings and try again.")
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -3227,18 +3225,28 @@ class WorkspaceStore(
                 val notes = activeNotes ?: return@withLock false
                 if (state.destination.activeNotePath == path && editorDraft != null) return@withLock false
                 if (expected == markdown) return@withLock state.notesMap[path] == expected
-                val saved = withContext(Dispatchers.IO) { notes.saveNoteIfUnchanged(path, expected, markdown) }
-                if (!saved) return@withLock false
-                _uiState.update { it.copy(pathMetadata = optimisticLoroMetadata(it, path)) }
-                withContext(Dispatchers.IO) { runCatching { notes.nudgeSync() } }
-                reloadActiveStateLocked(notes, groupId, state.activeGroupName)
-                true
+                saveCheckedNoteLocked(notes, groupId, path, expected, markdown)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             false
         }
+    }
+
+    private suspend fun saveCheckedNoteLocked(
+        notes: LocalNotes,
+        groupId: String,
+        path: String,
+        expected: String,
+        markdown: String,
+    ): Boolean {
+        val saved = withContext(Dispatchers.IO) { notes.saveNoteIfUnchanged(path, expected, markdown) }
+        if (!saved) return false
+        _uiState.update { it.copy(pathMetadata = optimisticLoroMetadata(it, path)) }
+        withContext(Dispatchers.IO) { runCatching { notes.nudgeSync() } }
+        reloadActiveStateLocked(notes, groupId, _uiState.value.activeGroupName)
+        return true
     }
 
     fun clearError() {

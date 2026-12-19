@@ -140,6 +140,7 @@ import io.f7z.spiti.domain.views.ViewPresentation
 import io.f7z.spiti.domain.views.ViewResolution
 import io.f7z.spiti.domain.views.ViewRuleFormatter
 import io.f7z.spiti.domain.views.SortDirection
+import io.f7z.spiti.domain.views.SortKey
 import io.f7z.spiti.domain.views.SortSpec
 import io.f7z.spiti.domain.workspace.PathMetadataStore
 import io.f7z.spiti.domain.views.ViewStickyRetention
@@ -360,8 +361,8 @@ internal fun ViewScreen(
     resolveForEvaluation: (WorkspaceView) -> ViewResolution = { ViewResolution.Resolved(it) },
     baseViewCandidates: List<WorkspaceView> = emptyList(),
     canPin: Boolean = true,
-    onMoveKanbanNote: suspend (path: String, previousMarkdown: String, markdown: String) -> Boolean =
-        { path, _, markdown -> onSaveNote(path, markdown); true },
+    onMoveKanbanNote: (suspend (path: String, previousMarkdown: String, markdown: String) -> Boolean)? = null,
+    sortFields: Map<SortKey, String> = buildSortFields(index.allPropertyKeys, emptyList()),
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -685,7 +686,7 @@ internal fun ViewScreen(
 
                     ViewDisplayOptionsMenu(
                         sort = draftSort,
-                        sortPropertyKeys = index.allPropertyKeys + pathMetadata.pluginPropertyKeys(),
+                        sortFields = sortFields,
                         onSortChange = { draftSort = it },
                         viewAs = draftViewAs,
                         onViewAsChange = { draftViewAs = it },
@@ -849,12 +850,13 @@ internal fun ViewScreen(
                         board = evaluation.kanbanBoard ?: KanbanBoardResult(emptyList()),
                         notesMap = notesMap,
                         issues = kanbanIssues,
-                        readOnly = isReadOnly,
+                        readOnly = isReadOnly || onMoveKanbanNote == null,
                         onOpenPage = onOpenPage,
-                        onMove = { path, target ->
+                        onMove = move@{ path, target ->
+                            val save = onMoveKanbanNote ?: return@move
                             scope.launch {
                                 kanbanMessage = applyKanbanCardMove(
-                                    path, notesMap[path], target, boardConfig, kanbanIdentity, roster, onMoveKanbanNote,
+                                    path, notesMap[path], target, boardConfig, kanbanIdentity, roster, save,
                                 )
                             }
                         },
@@ -1202,14 +1204,14 @@ fun ViewDisplayOptionsMenu(
     onEditKanbanColumns: (() -> Unit)? = null,
     kanbanAvailable: Boolean = false,
     onManageCalendarMirror: (() -> Unit)? = null,
-    sortPropertyKeys: Collection<String> = emptyList(),
+    sortFields: Map<SortKey, String> = buildSortFields(emptyList(), emptyList()),
 ) {
     var expanded by remember { mutableStateOf(false) }
     var editingSort by remember { mutableStateOf(false) }
     if (editingSort) {
         SortDialog(
             sort = sort,
-            propertyKeys = sortPropertyKeys,
+            fields = sortFields,
             onApply = { next -> onSortChange(next); editingSort = false },
             onDismiss = { editingSort = false },
         )

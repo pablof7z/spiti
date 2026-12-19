@@ -700,15 +700,6 @@ object SegmentedDocumentCodec {
         return MarkdownBlocks.editChecklistBranch(inBody, blocks, from = fromIdx, to = toIdx)
     }
 
-    fun toggleAndSortChecklist(
-        inBody: String,
-        persistedDocument: SegmentedDocument,
-        itemId: String,
-    ): String? {
-        val source = sourceChecklistBlock(inBody, persistedDocument, itemId) ?: return null
-        return MarkdownBlocks.toggleAndSortChecklist(inBody, source.rawRange.start)?.body
-    }
-
     // --- Interactive Checklist Mutations (parity with SegmentedEditorSession + MarkdownBlocks) ---
 
     fun updateChecklistItemTitle(
@@ -2033,8 +2024,7 @@ class NoteMarkdown(val source: String) {
             if (isLit(full) || overlapsMention(full) || overlapsImage(full)) continue
             val target = linkMatcher.group(2).trim { it == ' ' || it == '\t' }
             if (target.startsWith("household-member:")) continue
-            val lower = target.lowercase(Locale.ROOT)
-            val isExternal = lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("mailto:")
+            val isExternal = WorkspacePath.isExternalURL(target)
             val lineRange = Utf16Lines.lineRangeFor(source, Utf16Range(full.start, full.start))
             detectedLinks.add(
                 LinkSpan(

@@ -87,6 +87,7 @@ import io.f7z.spiti.domain.views.ViewEvaluator
 import io.f7z.spiti.domain.views.ViewPresentation
 import io.f7z.spiti.domain.views.ViewRuleFormatter
 import io.f7z.spiti.domain.views.SortSpec
+import io.f7z.spiti.domain.views.SortKey
 import io.f7z.spiti.domain.views.ViewStickyRetention
 import io.f7z.spiti.domain.views.TodoViewLayout
 import io.f7z.spiti.domain.workspace.HouseholdRoster
@@ -135,6 +136,7 @@ fun SearchAndQuickOpenScreen(
     onSaveNote: (path: String, markdown: String) -> Unit = { _, _ -> },
     onToggleChecklist: (suspend (String, String, Int) -> Int?)? = null,
     onCreateCalendarNote: suspend (path: String, markdown: String) -> String? = { p, m -> onSaveNote(p, m); null },
+    sortFields: Map<SortKey, String> = io.f7z.spiti.ui.views.buildSortFields(index.allPropertyKeys, emptyList()),
     modifier: Modifier = Modifier,
 ) {
     val queryField = launcher.searchField
@@ -371,7 +373,7 @@ fun SearchAndQuickOpenScreen(
 
                         ViewDisplayOptionsMenu(
                             sort = sort,
-                            sortPropertyKeys = index.allPropertyKeys + pathMetadata.pluginPropertyKeys(),
+                            sortFields = sortFields,
                             onSortChange = { sort = it },
                             viewAs = viewAs,
                             onViewAsChange = { viewAs = it },

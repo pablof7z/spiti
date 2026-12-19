@@ -88,7 +88,7 @@ internal fun MosaicoSessionView(logicalPath: String, context: PluginHostContext)
                 subtitle = listOf(session.state, session.host, session.activity)
                     .filter(String::isNotBlank).joinToString(" · "),
                 messages = session.messages,
-                targets = if (handle.isEmpty()) emptyList() else listOf(MosaicoReplyTarget(handle, "@$handle")),
+                targets = if (handle.isEmpty()) emptyList() else listOf(MosaicoReplyTarget(session.handle, "@$handle")),
             )
         }
     }

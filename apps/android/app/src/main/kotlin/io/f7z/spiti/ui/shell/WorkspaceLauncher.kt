@@ -284,6 +284,9 @@ internal fun WorkspaceLauncher(
                                 unseenPaths = state.unseenPaths,
                                 groupPresenceByPath = state.groupPresenceByPath,
                                 pathMetadata = state.pathMetadata,
+                                sortFields = io.f7z.spiti.ui.views.buildSortFields(
+                                    state.index.allPropertyKeys, store.pluginHost.computedPropertyDescriptors,
+                                ),
                                 sidebarNodes = state.sidebarTree,
                                 activeFolder = currentStorage?.let(WorkspacePath::parentDirectory)?.ifEmpty { null },
                                 activeScope = scope,

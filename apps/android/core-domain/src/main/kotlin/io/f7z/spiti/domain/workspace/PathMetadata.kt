@@ -166,11 +166,6 @@ data class PathMetadataStore(
         return result
     }
 
-    fun pluginPropertyKeys(): Set<String> =
-        slicesByPath.values.flatMapTo(sortedSetOf()) { slices ->
-            pluginFields(slices).map { it.key }
-        }
-
     fun pluginProperties(path: String): Map<String, String> =
         pluginFields(slicesByPath[path].orEmpty()).asReversed().mapNotNull { field ->
             val text = (field.value as? PathMetadataValue.Text)?.value ?: return@mapNotNull null

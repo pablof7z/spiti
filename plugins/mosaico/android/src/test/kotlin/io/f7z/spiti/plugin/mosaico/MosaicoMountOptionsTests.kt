@@ -21,7 +21,7 @@ class MosaicoMountOptionsTests {
         override fun mountBindings(pluginId: String): List<PluginMountBinding> =
             listOfNotNull(mount?.takeIf { it.pluginId == pluginId })
 
-        override fun canonicalMountPath(path: String): String {
+        override fun canonicalMountPath(path: String, relativeTo: String?): String {
             requestedPath = path
             return canonicalPath
         }

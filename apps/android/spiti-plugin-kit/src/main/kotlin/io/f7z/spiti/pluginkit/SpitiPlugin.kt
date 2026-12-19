@@ -392,7 +392,7 @@ interface PluginHostContext {
     fun pathExists(logicalPath: String): Boolean = false
     fun mountPoints(pluginId: String): List<PluginMountPoint> = emptyList()
     fun mountBindings(pluginId: String): List<PluginMountBinding> = emptyList()
-    fun canonicalMountPath(path: String): String = error("Mount editing is unavailable.")
+    fun canonicalMountPath(path: String, relativeTo: String? = null): String = error("Mount editing is unavailable.")
     fun upsertMount(binding: PluginMountBinding): Unit = error("Mount editing is unavailable.")
     fun updateMountOptions(expected: PluginMountBinding, optionsJson: String): Unit =
         error("Mount editing is unavailable.")

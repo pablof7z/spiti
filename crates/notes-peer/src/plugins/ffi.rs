@@ -203,8 +203,21 @@ pub struct FfiMountBinding {
 
 /// Validates an exact mount path through the same parser as the stored binding.
 #[uniffi::export]
-pub fn canonical_plugin_mount_path(path: String) -> Result<String, FfiPluginError> {
-    Ok(parse_exact_mount_path(&path)?.as_str().to_string())
+pub fn canonical_plugin_mount_path(
+    path: String,
+    relative_to: Option<String>,
+) -> Result<String, FfiPluginError> {
+    let path = path.trim();
+    let target = match relative_to {
+        Some(scope) if !path.is_empty() && !path.starts_with('/') => {
+            let scope = LogicalPath::parse(&scope).map_err(|error| FfiPluginError::InvalidConfig {
+                detail: error.to_string(),
+            })?;
+            format!("{}/{}", scope.as_str().trim_end_matches('/'), path)
+        }
+        _ => path.to_owned(),
+    };
+    Ok(parse_exact_mount_path(&target)?.as_str().to_string())
 }
 
 impl From<MountBinding> for FfiMountBinding {

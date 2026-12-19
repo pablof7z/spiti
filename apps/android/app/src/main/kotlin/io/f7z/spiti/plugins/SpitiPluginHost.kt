@@ -635,7 +635,8 @@ class SpitiPluginHost(
     override fun mountBindings(pluginId: String): List<PluginMountBinding> =
         _state.value.mounts.filter { it.pluginId == pluginId }
 
-    override fun canonicalMountPath(path: String): String = canonicalPluginMountPath(path)
+    override fun canonicalMountPath(path: String, relativeTo: String?): String =
+        canonicalPluginMountPath(path, relativeTo)
 
     override fun upsertMount(binding: PluginMountBinding) {
         val peer = checkNotNull(adapter?.activePeer) { "Open the group before creating a mount." }

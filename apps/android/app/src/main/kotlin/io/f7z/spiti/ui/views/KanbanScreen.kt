@@ -112,7 +112,6 @@ import io.f7z.spiti.domain.views.KanbanColumn
 import io.f7z.spiti.domain.views.KanbanColumnColor
 import io.f7z.spiti.domain.views.ViewAssigneeToken
 import io.f7z.spiti.ui.editor.WorkspaceMedia
-import io.f7z.spiti.domain.workspace.WorkspacePath
 import java.util.UUID
 import kotlinx.coroutines.launch
 
@@ -358,8 +357,6 @@ internal suspend fun applyKanbanCardMove(
     is KanbanMove.Rejected -> move.reason
     is KanbanMove.Edited -> {
         when {
-            move.targetDirectory?.trim('/')?.let { !it.equals(WorkspacePath.parentDirectory(path), ignoreCase = true) } == true ->
-                "Move the note to this column’s folder before changing its properties."
             source == null || !save(path, source, move.markdown) ->
                 "The note changed or can’t be edited. Open the latest copy and try again."
             else -> move.earlierColumnTitle?.let { "The note’s properties were updated, but it matches “$it” first." }

@@ -676,6 +676,36 @@ impl LocalNotes {
         self.update_path_settings(requested_path, |_, _, _| Ok(parsed_map))
     }
 
+    pub fn set_path_settings_if_unchanged(
+        &self,
+        path: String,
+        expected_json: Option<String>,
+        settings_json: Option<String>,
+    ) -> Result<bool, WorkspaceError> {
+        let expected: serde_json::Value =
+            serde_json::from_str(expected_json.as_deref().unwrap_or("{}"))
+                .map_err(|_| WorkspaceError::Save)?;
+        if !expected.is_object() {
+            return Err(WorkspaceError::Save);
+        }
+        match self.mutate_settings_json(
+            Some,
+            |_| Ok(path),
+            |current| {
+                let current: serde_json::Value = serde_json::from_str(current.unwrap_or("{}"))
+                    .map_err(|_| Some(WorkspaceError::Save))?;
+                if current != expected {
+                    return Err(None);
+                }
+                Ok(settings_json.unwrap_or_else(|| "{}".to_owned()))
+            },
+        ) {
+            Ok(()) => Ok(true),
+            Err(None) => Ok(false),
+            Err(Some(error)) => Err(error),
+        }
+    }
+
     /// Update one path in the current member's pin list using the live root settings.
     /// The caller's initial pins are used only when this member has no stored list yet.
     pub fn set_note_pinned(

@@ -997,7 +997,7 @@ private fun WorkspaceViewContent(
         store.saveView(state.activeGroupId, draft, baseline, expectedSource)
     },
     resolve: (WorkspaceView) -> ViewResolution = { draft ->
-        ViewDocument.resolve(draft, state::viewDefinition)
+        ViewDocument.resolve(draft) { state.viewDefinition(it, draft.id) }
     },
 ) {
     ViewScreen(
@@ -1008,6 +1008,7 @@ private fun WorkspaceViewContent(
         unseenPaths = state.unseenPaths,
         groupPresenceByPath = state.groupPresenceByPath,
         pathMetadata = state.pathMetadata,
+        sortFields = io.f7z.spiti.ui.views.buildSortFields(state.index.allPropertyKeys, store.pluginHost.computedPropertyDescriptors),
         sidebarNodes = state.sidebarTree,
         groupId = state.activeGroupId,
         canMutateHouseholdViews = state.canMutateGroupSettings,

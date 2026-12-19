@@ -34,13 +34,14 @@ class InlineViewDocumentTests {
              "where":{"any":[["path","under","plans"],["path","under","kitchen"]]}}
             ```
         """.trimIndent()))
-        val paths = WorkspacePath.Catalog(listOf(basePath, hostPath))
+        val root = base.copy(id = "shared.md", title = "Workspace checklist")
+        val paths = WorkspacePath.Catalog(listOf(basePath, hostPath, root.id))
         val inline = checkNotNull(ViewDocument.parseBlock("""
-            {"extends":"shared","title":"Open work","archived":"exclude","limit":2,
+            {"extends":"./shared","title":"Open work","archived":"exclude","limit":2,
              "where":{"all":[["status","!=","done"]]}}
         """.trimIndent()))
         val resolution = ViewDocument.resolveInline(inline, hostPath, paths) { target ->
-            base.takeIf { it.id == target }
+            listOf(base, root).firstOrNull { it.id == target }
         } as ViewResolution.Resolved
         assertEquals(basePath, resolution.basePath)
         assertEquals("Open work", resolution.view.title)
@@ -103,7 +104,7 @@ class InlineViewDocumentTests {
 
     @Test
     fun `toggling preserves CRLF fences and moves the intended line`() {
-        val original = "# Plan\r\n\r\n~~~spiti-view\r\n{"viewAs":"todos","future":true}\r\n~~~\r\n\r\n" +
+        val original = "# Plan\r\n\r\n~~~spiti-view\r\n{\"viewAs\":\"todos\",\"future\":true}\r\n~~~\r\n\r\n" +
             "- [ ] Walk the dog\r\n- [ ] Pack lunch\r\n"
         val expected = original.replace(
             "- [ ] Walk the dog\r\n- [ ] Pack lunch",

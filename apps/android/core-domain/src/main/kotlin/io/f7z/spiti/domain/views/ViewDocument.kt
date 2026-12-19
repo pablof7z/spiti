@@ -201,9 +201,7 @@ object ViewDocument {
         hostPath: String,
         catalog: WorkspacePath.Catalog,
         lookupView: (String) -> WorkspaceView?,
-    ): WorkspaceView? = lookupView(target)
-        ?: WorkspacePath.normalize(target)?.let(lookupView)
-        ?: catalog.existingLink(target, hostPath)?.let(lookupView)
+    ): WorkspaceView? = catalog.existingDocumentReference(target, hostPath)?.let(lookupView)
 
     fun resolveInline(
         payload: BlockPayload,
