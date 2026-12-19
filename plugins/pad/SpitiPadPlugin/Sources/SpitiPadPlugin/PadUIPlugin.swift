@@ -158,7 +158,7 @@ public final class PadUIPlugin: SpitiUIPlugin {
                 }
             ),
             PluginLauncherCommand(
-                id: "pad.all-comments",
+                id: "all-comments",
                 title: "All Comments",
                 subtitle: "Browse anchored and orphaned comments on this note",
                 systemImage: "text.bubble.fill",
