@@ -1080,7 +1080,7 @@ final class WorkspaceStoreTests: XCTestCase {
         lastTopology = store.directoryTopologyRevision
 
         try store.setPersonalPathFolderSort(
-            FolderSortSetting(field: .createdAt, direction: .ascending),
+            SortSpec(key: .createdAt, direction: .ascending),
             forScopePath: "/projects/spiti"
         )
         XCTAssertGreaterThan(store.directoryTopologyRevision, lastTopology)

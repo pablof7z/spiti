@@ -240,7 +240,7 @@ final class InlineViewBlockTests: XCTestCase {
         - [ ] Drop off library books
         """)
 
-        let fullOutline = store.index.todoOutline(sort: .pageName, scope: .home)
+        let fullOutline = store.index.todoOutline(sort: .todoPageName, scope: .home)
 
         // Nested bounded to 3 items out of 5
         let nestedSlice = InlineTodoViewSlice.slice(
@@ -285,7 +285,7 @@ final class InlineViewBlockTests: XCTestCase {
         XCTAssertTrue(store.text(for: firstItem.pagePath).contains("- [x] \(firstItem.displayText)"))
 
         let postToggleOutline = store.index.todoOutline(
-            sort: .pageName,
+            sort: .todoPageName,
             scope: .home,
             sessionCompletedIDs: [firstItem.id]
         )
@@ -307,7 +307,7 @@ final class InlineViewBlockTests: XCTestCase {
         XCTAssertFalse(allowedWithSession.contains(firstItem.id))
         allowedWithSession.formUnion([firstItem.id])
         let filteredPostToggle = store.index.todoOutline(
-            sort: .pageName,
+            sort: .todoPageName,
             scope: .home,
             sessionCompletedIDs: [firstItem.id],
             allowedItemIDs: allowedWithSession

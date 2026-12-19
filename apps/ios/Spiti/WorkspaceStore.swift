@@ -186,7 +186,7 @@ final class WorkspaceStore: ObservableObject {
         let documentLowerPath: String
         let includeHidden: Bool
         let includeArchived: Bool
-        let sort: FolderSortSetting?
+        let sort: SortSpec?
     }
 
     private var linkMetadataCache = WorkspaceLinkMetadataIndex.Cache()
@@ -617,7 +617,18 @@ final class WorkspaceStore: ObservableObject {
 
     // MARK: - Folder Sort & Archived Visibility
 
-    func folderSort(forScopePath scopePath: String) -> FolderSortSetting {
+    var currentItemSortContext: ItemSortContext {
+        ItemSortContext(
+            pluginPropertiesByPath: pathMetadata.pluginPropertySnapshot(),
+            presenceByPath: presenceByPath
+        )
+    }
+
+    var availableCustomSortOptions: [CustomSortKeyOption] {
+        CustomSortKeyOption.availableOptions(index: index, pluginHost: pluginHost)
+    }
+
+    func folderSort(forScopePath scopePath: String) -> SortSpec {
         LayeredSettingsResolver.resolveFolderSort(
             groupKey: settingsGroupKey,
             path: scopePath,
@@ -626,12 +637,12 @@ final class WorkspaceStore: ObservableObject {
         )
     }
 
-    func folderSort(forNotePath notePath: String) -> FolderSortSetting {
+    func folderSort(forNotePath notePath: String) -> SortSpec {
         let scope = LayeredSettingsResolver.scopePath(forNotePath: notePath, in: pathCatalog)
         return folderSort(forScopePath: scope)
     }
 
-    func setPersonalPathFolderSort(_ sort: FolderSortSetting, forScopePath scopePath: String) throws {
+    func setPersonalPathFolderSort(_ sort: SortSpec, forScopePath scopePath: String) throws {
         var next = localSettings
         LayeredSettingsResolver.setPersonalPathFolderSort(
             sort,
@@ -1662,7 +1673,7 @@ final class WorkspaceStore: ObservableObject {
         excludingLinkedStoragePaths linkedPaths: Set<String> = [],
         includeHidden: Bool = false,
         includeArchived: Bool = false,
-        sort: FolderSortSetting? = nil
+        sort: SortSpec? = nil
     ) -> [WorkspaceEntrySummary] {
         let cacheKey = currentLinkMetadataCacheKey
         if cachedDirectoryCardsKey != cacheKey {
@@ -1688,7 +1699,8 @@ final class WorkspaceStore: ObservableObject {
                 excludingLinkedStoragePaths: [],
                 includeHidden: includeHidden,
                 includeArchived: includeArchived,
-                sort: sort
+                sort: sort,
+                sortContext: currentItemSortContext
             )
             cachedDirectoryCards[entryKey] = unfiltered
         }
@@ -1768,6 +1780,7 @@ final class WorkspaceStore: ObservableObject {
                     let scope = dir.isEmpty ? "/" : "/\(dir)"
                     return self.folderSort(forScopePath: scope)
                 },
+                sortContext: currentItemSortContext,
                 showArchivedDirectories: showArchivedDirs
             )
             cachedSidebarTree = WorkspaceSidebarTree.insertingPluginMounts(
@@ -2472,7 +2485,9 @@ final class WorkspaceStore: ObservableObject {
             if !sidebarChanged {
                 let writtenScope = LayeredSettingsResolver.scopePath(forNotePath: path, in: pathCatalog)
                 let ancestors = LayeredSettingsResolver.ancestors(of: writtenScope).dropLast()
-                if ancestors.contains(where: { folderSort(forScopePath: $0).field == .updatedAt }) {
+                if ancestors.contains(where: {
+                    folderSort(forScopePath: $0).clauses.contains { $0.key == .updatedAt || $0.key.isCustomProperty }
+                }) {
                     sidebarChanged = true
                 }
             }

@@ -30,10 +30,21 @@ object ViewQueryWire {
 
     fun decodeSort(wire: JsonElement): ViewSort {
         if (wire is JsonObject) return SettingsNode.settingsJson.decodeFromJsonElement(wire)
-        val raw = wire.requiredString("sort")
-        val field = ViewSortField.entries.firstOrNull { it.rawValue == raw.removePrefix("-") }
-            ?: throw SerializationException("Unknown sort: $raw")
-        val direction = if (raw.startsWith("-")) ViewSortDirection.DESCENDING else ViewSortDirection.ASCENDING
+        val spec = SortSpec.decodeStrict(wire)
+        val primary = spec.primary
+        val field = when (primary.key) {
+            SortKey.UpdatedAt -> ViewSortField.UPDATED_AT
+            SortKey.CreatedAt -> ViewSortField.CREATED_AT
+            SortKey.Due -> ViewSortField.DUE
+            SortKey.Title -> ViewSortField.TITLE
+            SortKey.MatchingCount -> ViewSortField.MATCHING_COUNT
+            SortKey.LastPresence, is SortKey.Property -> ViewSortField.UPDATED_AT
+        }
+        val direction = if (primary.direction == SortDirection.DESCENDING) {
+            ViewSortDirection.DESCENDING
+        } else {
+            ViewSortDirection.ASCENDING
+        }
         return ViewSort(field, direction)
     }
 

@@ -262,9 +262,9 @@ struct SegmentedInlineViewSection: View {
             var allowedIDs = Set(evaluation.todoGroups.flatMap(\.items).map(\.id))
             allowedIDs.formUnion(sessionCompletedIDs)
             includesCompleted = evaluation.todoGroups.contains { $0.items.contains(where: \.isChecked) }
-            let sortOption = ViewResultsView<EmptyView>.todoSortOption(for: view.sort)
             let computed = store.index.todoOutline(
-                sort: sortOption,
+                sort: view.sort,
+                sortContext: store.currentItemSortContext,
                 scope: .home,
                 sessionCompletedIDs: sessionCompletedIDs,
                 includeHiddenCompleted: false,
@@ -1167,7 +1167,7 @@ struct InlineViewBlockEditorSheet: View {
     @State private var unresolvedInitialBasePath: String?
     @State private var customTitle: String
     @State private var todoLayout: TodoViewLayout
-    @State private var sortOption: TodoSortOption
+    @State private var sortSpec: SortSpec
     @State private var didEditSort = false
     @State private var limit: Int
     @State private var filter: FilterGroup
@@ -1249,7 +1249,7 @@ struct InlineViewBlockEditorSheet: View {
         _unresolvedInitialBasePath = State(initialValue: missingOrChainedBase)
         _customTitle = State(initialValue: parsed.title ?? "")
         _todoLayout = State(initialValue: effectiveLayout)
-        _sortOption = State(initialValue: ViewResultsView<EmptyView>.todoSortOption(for: effectiveSort))
+        _sortSpec = State(initialValue: effectiveSort)
         _limit = State(initialValue: parsed.effectiveLimit)
         _filter = State(initialValue: parsed.filter ?? FilterGroup(id: "where"))
         _archived = State(initialValue: parsed.archived ?? resolvedBaseView?.archived ?? .exclude)
@@ -1286,7 +1286,7 @@ struct InlineViewBlockEditorSheet: View {
         let basePath = selectedBasePath == Self.customSourceTag ? nil : selectedBasePath
         let baseView = basePath.flatMap { store.view(at: $0) }
         let trimmedTitle = customTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        let savedSort = Self.viewSort(for: sortOption)
+        let savedSort = sortSpec
 
         var spec = preservedSpec
         spec.extendsPath = basePath
@@ -1378,7 +1378,7 @@ struct InlineViewBlockEditorSheet: View {
                             }
                         } else if let base = store.view(at: newValue) {
                             todoLayout = base.todoLayout
-                            sortOption = ViewResultsView<EmptyView>.todoSortOption(for: base.sort)
+                            sortSpec = base.sort
                             didEditSort = false
                             archived = base.archived
                         }
@@ -1404,12 +1404,15 @@ struct InlineViewBlockEditorSheet: View {
                         .pickerStyle(.segmented)
                         .onChange(of: todoLayout) { _, _ in syncRawJSONFromForm() }
 
-                        Picker("Sort", selection: $sortOption) {
-                            ForEach(TodoSortOption.allCases) { option in
-                                Text(option.label).tag(option)
+                        Picker("Sort", selection: $sortSpec) {
+                            ForEach(SortSpec.todoPresets, id: \.spec) { preset in
+                                Text(preset.label).tag(preset.spec)
+                            }
+                            if !SortSpec.todoPresets.contains(where: { $0.spec == sortSpec }) {
+                                Text(sortSpec.shortSummary).tag(sortSpec)
                             }
                         }
-                        .onChange(of: sortOption) { _, _ in
+                        .onChange(of: sortSpec) { _, _ in
                             didEditSort = true
                             syncRawJSONFromForm()
                         }
@@ -1531,15 +1534,5 @@ struct InlineViewBlockEditorSheet: View {
         let serialized = InlineViewBlockParser.serialize(buildSpecFromForm())
         lastSyncedJSON = serialized
         rawJSONText = serialized
-    }
-
-    private static func viewSort(for option: TodoSortOption) -> ViewSort {
-        switch option {
-        case .mostRecent: return ViewSort(field: .updatedAt, direction: .descending)
-        case .oldestFirst: return ViewSort(field: .updatedAt, direction: .ascending)
-        case .dueDate: return ViewSort(field: .due, direction: .ascending)
-        case .pageName: return ViewSort(field: .title, direction: .ascending)
-        case .mostTodos: return ViewSort(field: .matchingCount, direction: .descending)
-        }
     }
 }

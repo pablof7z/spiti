@@ -13,13 +13,13 @@ struct SegmentedLinkListSection: View {
     let allowsEditing: Bool
     var isNoteActivelyEditing: Bool = false
     var focusRequest: SegmentedEditorSession.LinkListFocusRequest? = nil
-    var folderSort: FolderSortSetting = .default
+    var folderSort: SortSpec = .defaultFolder
     var collapseWindow: FolderCollapseWindow = .default
     var showArchived: Bool = false
     var showsFolderSortControls: Bool = false
     var dimmedTargets: Set<String> = []
     var rowAccessibilityIDPrefix: String? = nil
-    var onChangeFolderSort: ((FolderSortSetting) -> Void)? = nil
+    var onChangeFolderSort: ((SortSpec) -> Void)? = nil
     var onChangeCollapseWindow: ((FolderCollapseWindow) -> Void)? = nil
     var onToggleShowArchived: (() -> Void)? = nil
 
@@ -59,22 +59,21 @@ struct SegmentedLinkListSection: View {
             return visible
         }
 
-        return visible.sorted { lhs, rhs in
-            let lhsResolved = store.linkedNoteSummary(lhs.target, from: parentPath)
-            let rhsResolved = store.linkedNoteSummary(rhs.target, from: parentPath)
-            let lhsKey = FolderSortKey(
-                title: displayTitle(for: lhs, resolved: lhsResolved),
-                createdAt: lhsResolved?.createdAt,
-                updatedAt: lhsResolved?.updatedAt,
-                tieBreaker: lhsResolved?.path ?? lhs.target
+        let sortContext = store.currentItemSortContext
+        return ItemSorter.sort(visible, by: folderSort) { item in
+            let resolved = store.linkedNoteSummary(item.target, from: parentPath)
+            let itemPath = resolved?.path ?? item.target
+            return SortableItem(
+                title: displayTitle(for: item, resolved: resolved),
+                canonicalPath: itemPath,
+                createdAt: resolved?.createdAt,
+                updatedAt: resolved?.updatedAt,
+                dueDate: resolved?.dueDate,
+                lastPresence: sortContext.lastPresence(forPath: itemPath),
+                matchingCount: nil,
+                properties: resolved?.frontmatterProperties ?? [:],
+                pluginProperties: sortContext.pluginProperties(forPath: itemPath)
             )
-            let rhsKey = FolderSortKey(
-                title: displayTitle(for: rhs, resolved: rhsResolved),
-                createdAt: rhsResolved?.createdAt,
-                updatedAt: rhsResolved?.updatedAt,
-                tieBreaker: rhsResolved?.path ?? rhs.target
-            )
-            return folderSort.isOrderedBefore(lhsKey, rhsKey)
         }
     }
 
@@ -187,6 +186,7 @@ struct SegmentedLinkListSection: View {
                         sort: folderSort,
                         collapseWindow: collapseWindow,
                         showArchived: showArchived,
+                        propertyOptions: store.availableCustomSortOptions,
                         onSelectSort: { newSort in
                             onChangeFolderSort?(newSort)
                         },

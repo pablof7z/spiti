@@ -527,7 +527,7 @@ final class ArchiveItemsTests: XCTestCase {
         let ctx = ViewEvaluator.Context(index: index, textForPath: { files[$0] ?? "" }, currentMemberID: nil)
         let todosResult = ViewEvaluator.evaluate(view: WorkspaceView(title: "Todos", viewAs: .todos), context: ctx)
         let allowedIDs = Set(todosResult.todoGroups.flatMap(\.allItems).map(\.id))
-        let outline = index.todoOutline(sort: .mostRecent, allowedItemIDs: allowedIDs)
+        let outline = index.todoOutline(sort: .todoMostRecent, allowedItemIDs: allowedIDs)
         XCTAssertFalse(outline.sections.contains(where: { $0.page.pagePath == "old.md" }), "Archived parent checklist must not leak into default Todos outline")
 
         let calOnly = ViewEvaluator.evaluate(view: WorkspaceView(title: "Cal", archived: .only, viewAs: .calendar), context: ctx)

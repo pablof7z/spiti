@@ -5,7 +5,7 @@ struct RecentSearchEntry: Codable, Equatable, Hashable, Identifiable {
     var summary: String
     var query: String
     var filter: FilterGroup
-    var sort: ViewSort
+    var sort: SortSpec
     var viewAs: ViewPresentation
     var notesLayout: NotesViewLayout
     var todoLayout: TodoViewLayout
@@ -17,7 +17,7 @@ struct RecentSearchEntry: Codable, Equatable, Hashable, Identifiable {
         summary: String,
         query: String,
         filter: FilterGroup,
-        sort: ViewSort = .defaultRecent,
+        sort: SortSpec = .defaultRecent,
         viewAs: ViewPresentation = .notes,
         notesLayout: NotesViewLayout = .list,
         todoLayout: TodoViewLayout = .nested,

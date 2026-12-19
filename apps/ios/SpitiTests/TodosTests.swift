@@ -133,19 +133,19 @@ final class TodosTests: XCTestCase {
             modifiedAtForPath: { dates[$0] ?? now }
         )
 
-        let mostRecent = index.todos.sortGroups(index.todos.groups, by: .mostRecent)
+        let mostRecent = index.todos.sortGroups(index.todos.groups, by: .todoMostRecent)
         XCTAssertEqual(mostRecent.map(\.pagePath), ["gamma.md", "beta.md", "alpha.md"])
 
-        let oldest = index.todos.sortGroups(index.todos.groups, by: .oldestFirst)
+        let oldest = index.todos.sortGroups(index.todos.groups, by: .todoOldestFirst)
         XCTAssertEqual(oldest.map(\.pagePath), ["alpha.md", "beta.md", "gamma.md"])
 
-        let dueDate = index.todos.sortGroups(index.todos.groups, by: .dueDate)
+        let dueDate = index.todos.sortGroups(index.todos.groups, by: .todoDueDate)
         XCTAssertEqual(dueDate.map(\.pagePath), ["beta.md", "alpha.md", "gamma.md"])
 
-        let pageName = index.todos.sortGroups(index.todos.groups, by: .pageName)
+        let pageName = index.todos.sortGroups(index.todos.groups, by: .todoPageName)
         XCTAssertEqual(pageName.map(\.pagePath), ["alpha.md", "beta.md", "gamma.md"])
 
-        let mostTodos = index.todos.sortGroups(index.todos.groups, by: .mostTodos)
+        let mostTodos = index.todos.sortGroups(index.todos.groups, by: .todoMostTodos)
         XCTAssertEqual(mostTodos.map(\.pagePath), ["beta.md", "gamma.md", "alpha.md"])
     }
 
@@ -160,7 +160,7 @@ final class TodosTests: XCTestCase {
             textForPath: { files[$0] ?? "" },
             modifiedAtForPath: { _ in .distantPast }
         )
-        let outline = index.todoOutline(sort: .pageName)
+        let outline = index.todoOutline(sort: .todoPageName)
         XCTAssertEqual(outline.completedCount, 2)
         XCTAssertEqual(outline.sections.map(\.page.pagePath), ["projects.md"])
         XCTAssertEqual(outline.sections.first?.completedCount, 1)
@@ -173,7 +173,7 @@ final class TodosTests: XCTestCase {
         XCTAssertEqual(WorkspaceIndex.checklistPreview(for: linked, itemTitle: "Research"), "Compare options first.")
 
         let thingID = try XCTUnwrap(rows.first { $0.item.displayText == "Thing 1.2" }?.item.id)
-        let filtered = index.todoOutline(sort: .pageName, allowedItemIDs: [thingID])
+        let filtered = index.todoOutline(sort: .todoPageName, allowedItemIDs: [thingID])
         XCTAssertEqual(filtered.completedCount, 0)
         XCTAssertEqual(filtered.openCount, 1)
         XCTAssertEqual(filtered.sections.first?.rows.map(\.item.displayText), ["Research", "Thing 1.2"])
@@ -333,7 +333,7 @@ final class TodosTests: XCTestCase {
         // - Pick paint moves into projects.md recentlyCompletedRows
         // - Check permit and Old done task are hiddenCompleted (2)
         let homeOutline = index.todoOutline(
-            sort: .pageName,
+            sort: .todoPageName,
             scope: .home,
             sessionCompletedIDs: [pickPaintID],
             includeHiddenCompleted: false
@@ -347,7 +347,7 @@ final class TodosTests: XCTestCase {
 
         // Including hidden completed materializes the 2 older completed rows
         let expandedOutline = index.todoOutline(
-            sort: .pageName,
+            sort: .todoPageName,
             scope: .home,
             sessionCompletedIDs: [pickPaintID],
             includeHiddenCompleted: true
@@ -357,7 +357,7 @@ final class TodosTests: XCTestCase {
 
         // Section with 0 open items stays visible if one of its items is in sessionCompletedIDs
         let recentOnlySectionOutline = index.todoOutline(
-            sort: .pageName,
+            sort: .todoPageName,
             scope: .home,
             sessionCompletedIDs: [oldDoneID]
         )
@@ -369,7 +369,7 @@ final class TodosTests: XCTestCase {
         // Scoping directly to the linked child file shows it as its own section
         let childScope = WorkspaceScope(rootPath: "projects/research.md")
         let childOutline = index.todoOutline(
-            sort: .pageName,
+            sort: .todoPageName,
             scope: childScope,
             includeHiddenCompleted: true
         )
@@ -404,7 +404,7 @@ final class TodosTests: XCTestCase {
             textForPath: { files[$0] ?? "" },
             modifiedAtForPath: { _ in .distantPast }
         )
-        let outline = index.todoOutline(sort: .pageName, scope: .home)
+        let outline = index.todoOutline(sort: .todoPageName, scope: .home)
         let row = try XCTUnwrap(outline.sections.first?.rows.first)
         XCTAssertEqual(row.linkedNote?.path, "groceries/olive-oil.md")
         XCTAssertEqual(row.displayTitle, "Extra Virgin Olive Oil")
@@ -466,7 +466,7 @@ final class TodosTests: XCTestCase {
 
         let outlineStart = CFAbsoluteTimeGetCurrent()
         let outline = store.index.todoOutline(
-            sort: .mostRecent,
+            sort: .todoMostRecent,
             scope: .home,
             allowedItemIDs: allowedIDs
         )
@@ -493,7 +493,7 @@ final class TodosTests: XCTestCase {
             onJumpToNotes: {},
             customTitle: "Todos",
             allowedItemIDs: allowedIDs,
-            initialSortOption: .mostRecent,
+            initialSort: .todoMostRecent,
             todoLayout: .nested
         )
         let mountStart = CFAbsoluteTimeGetCurrent()
@@ -544,7 +544,7 @@ final class TodosTests: XCTestCase {
         """
         store.edit("tasks.md", text: source)
 
-        let outline = store.index.todoOutline(sort: .pageName)
+        let outline = store.index.todoOutline(sort: .todoPageName)
         let rows = try XCTUnwrap(outline.sections.first { $0.page.pagePath == "tasks.md" }?.rows)
         XCTAssertEqual(rows.count, 4)
 

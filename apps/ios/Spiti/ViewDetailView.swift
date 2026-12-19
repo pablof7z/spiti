@@ -51,7 +51,7 @@ struct ViewDetailView: View {
         let viewID: String
         let filter: FilterGroup
         let archived: ArchiveFilterMode
-        let sort: ViewSort
+        let sort: SortSpec
         let viewAs: ViewPresentation
         let notesLayout: NotesViewLayout
         let todoLayout: TodoViewLayout
@@ -670,28 +670,37 @@ struct ViewDetailView: View {
             }
 
             Menu {
-                ForEach(ViewSortField.allCases) { field in
+                ForEach(SortKey.standardViewKeys) { key in
                     Button {
-                        if draftView.sort.field == field {
-                            draftView.sort.direction = (draftView.sort.direction == .descending) ? .ascending : .descending
+                        if draftView.sort.primary.key == key && !draftView.sort.isCompound {
+                            draftView.sort.direction = draftView.sort.direction.toggled
                         } else {
-                            draftView.sort.field = field
+                            draftView.sort = SortSpec(key: key, direction: key.defaultDirection)
                         }
                     } label: {
-                        if draftView.sort.field == field {
+                        if draftView.sort.primary.key == key && !draftView.sort.isCompound {
                             Label(
-                                field.label,
-                                systemImage: draftView.sort.direction == .descending ? "arrow.down" : "arrow.up"
+                                key.label,
+                                systemImage: draftView.sort.direction.systemImage
                             )
                         } else {
-                            Text(field.label)
+                            Text(key.label)
                         }
                     }
                 }
+
+                Divider()
+
+                CustomSortSubmenu(
+                    currentSort: draftView.sort,
+                    standardKeys: SortKey.standardViewKeys,
+                    propertyOptions: store.availableCustomSortOptions,
+                    onSelectSort: { draftView.sort = $0 }
+                )
             } label: {
                 Label(
-                    "Sort: \(draftView.sort.field.label)",
-                    systemImage: draftView.sort.direction == .descending ? "arrow.down" : "arrow.up"
+                    "Sort: \(draftView.sort.shortSummary)",
+                    systemImage: draftView.sort.direction.systemImage
                 )
             }
 
@@ -1165,7 +1174,7 @@ struct ViewResultsView<FilterBar: View>: View {
                     nonMatchingItemIDs: resolved.nonMatchingTodoItemIDs,
                     nonMatchingGroupPaths: resolved.nonMatchingTodoGroupPaths,
                     includeMatchedCompletedInSections: includesCompleted,
-                    initialSortOption: Self.todoSortOption(for: activeView.sort),
+                    initialSort: activeView.sort,
                     todoLayout: activeView.todoLayout,
                     editableTitle: editableTitle
                 )
@@ -1428,16 +1437,6 @@ struct ViewResultsView<FilterBar: View>: View {
         }
         .listStyle(.plain)
     }
-
-    static func todoSortOption(for sort: ViewSort) -> TodoSortOption {
-        switch sort.field {
-        case .due: return .dueDate
-        case .title: return .pageName
-        case .matchingCount: return .mostTodos
-        case .updatedAt, .createdAt:
-            return sort.direction == .ascending ? .oldestFirst : .mostRecent
-        }
-    }
 }
 
 struct ViewInlineTitle: View {
@@ -1543,15 +1542,18 @@ private struct ViewDisplaySettingsContentView: View {
                     EmptyView()
                 }
 
-                Picker("Sort By", selection: $draftView.sort.field) {
-                    ForEach(ViewSortField.allCases) { field in
-                        Text(field.label).tag(field)
+                Picker("Sort By", selection: $draftView.sort.key) {
+                    ForEach(SortKey.standardViewKeys) { key in
+                        Text(key.label).tag(key)
+                    }
+                    if draftView.sort.key.isCustomProperty || draftView.sort.key == .lastPresence {
+                        Text(draftView.sort.key.label).tag(draftView.sort.key)
                     }
                 }
 
                 Picker("Order", selection: $draftView.sort.direction) {
-                    Text("Descending").tag(ViewSortDirection.descending)
-                    Text("Ascending").tag(ViewSortDirection.ascending)
+                    Text("Descending").tag(SortDirection.descending)
+                    Text("Ascending").tag(SortDirection.ascending)
                 }
             }
 

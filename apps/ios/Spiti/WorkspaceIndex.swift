@@ -689,7 +689,8 @@ struct WorkspaceIndex {
         excludingLinkedInBody body: String? = nil,
         includeHidden: Bool = false,
         includeArchived: Bool = false,
-        sort: FolderSortSetting? = nil
+        sort: SortSpec? = nil,
+        sortContext: ItemSortContext = .empty
     ) -> [WorkspaceEntrySummary] {
         let linkedPaths: Set<String> = body.map {
             MarkdownBlocks.extractLinkedWorkspacePaths(from: $0, sourcePath: documentPath, catalog: pathCatalog)
@@ -702,7 +703,8 @@ struct WorkspaceIndex {
             excludingLinkedStoragePaths: linkedPaths,
             includeHidden: includeHidden,
             includeArchived: includeArchived,
-            sort: sort
+            sort: sort,
+            sortContext: sortContext
         )
     }
 
@@ -729,7 +731,8 @@ struct WorkspaceIndex {
         excludingLinkedStoragePaths linkedPaths: Set<String> = [],
         includeHidden: Bool = false,
         includeArchived: Bool = false,
-        sort: FolderSortSetting? = nil
+        sort: SortSpec? = nil,
+        sortContext: ItemSortContext = .empty
     ) -> [WorkspaceEntrySummary] {
         guard !isDocumentContact else { return [] }
         let dir = pathCatalog.companionDirectory(forStorage: documentPath)
@@ -825,24 +828,17 @@ struct WorkspaceIndex {
             )
         }
 
-        return sortDirectoryCards(results, sort: sort)
+        return sortDirectoryCards(results, sort: sort, sortContext: sortContext)
     }
 
     static func sortDirectoryCards(
         _ cards: [WorkspaceEntrySummary],
-        sort: FolderSortSetting?
+        sort: SortSpec?,
+        sortContext: ItemSortContext = .empty
     ) -> [WorkspaceEntrySummary] {
-        if let sort {
-            return cards.sorted { lhs, rhs in
-                sort.isOrderedBefore(
-                    FolderSortKey(title: lhs.title, createdAt: lhs.createdAt, updatedAt: lhs.updatedAt, tieBreaker: lhs.path),
-                    FolderSortKey(title: rhs.title, createdAt: rhs.createdAt, updatedAt: rhs.updatedAt, tieBreaker: rhs.path)
-                )
-            }
-        }
-        return cards.sorted { lhs, rhs in
-            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
-            return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+        let effectiveSort = sort ?? .defaultRecent
+        return ItemSorter.sort(cards, by: effectiveSort) { entry in
+            sortContext.sortableItem(for: entry)
         }
     }
 

@@ -273,8 +273,24 @@ data class SettingsNode(
         return SettingsNode(raw + ("pinned_by_person" to updated))
     }
 
+    val folderSortSpec: SortSpec?
+        get() = raw["sort"]?.let { SortSpec.decode(it, strict = false) }
+
     val folderSort: FolderSortSetting?
-        get() = (raw["sort"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content?.let(FolderSortSetting::parse)
+        get() = folderSortSpec?.primary?.let { primary ->
+            val field = when (primary.key) {
+                SortKey.Title -> FolderSortField.ALPHABETICAL
+                SortKey.CreatedAt -> FolderSortField.CREATED_AT
+                SortKey.UpdatedAt -> FolderSortField.UPDATED_AT
+                else -> return@let null
+            }
+            val direction = if (primary.direction == SortDirection.DESCENDING) {
+                FolderSortDirection.DESCENDING
+            } else {
+                FolderSortDirection.ASCENDING
+            }
+            FolderSortSetting(field, direction)
+        }
 
     fun withFolderSort(sort: FolderSortSetting?): SettingsNode =
         if (sort == null) SettingsNode(raw - "sort") else SettingsNode(raw + ("sort" to JsonPrimitive(sort.rawValue)))

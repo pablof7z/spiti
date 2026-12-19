@@ -545,69 +545,6 @@ enum CalendarViewLayout: String, Codable, CaseIterable, Identifiable, Hashable, 
     }
 }
 
-enum ViewSortField: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
-    case updatedAt
-    case createdAt
-    case due
-    case title
-    case matchingCount
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .updatedAt: return "Updated Date"
-        case .createdAt: return "Created Date"
-        case .due: return "Due Date"
-        case .title: return "Name"
-        case .matchingCount: return "Item Count"
-        }
-    }
-}
-
-enum ViewSortDirection: String, Codable, CaseIterable, Hashable, Sendable {
-    case ascending
-    case descending
-
-    var label: String {
-        switch self {
-        case .ascending: return "Ascending"
-        case .descending: return "Descending"
-        }
-    }
-}
-
-struct ViewSort: Codable, Equatable, Hashable, Sendable {
-    var field: ViewSortField
-    var direction: ViewSortDirection
-
-    static let defaultRecent = ViewSort(field: .updatedAt, direction: .descending)
-    static let defaultDueAscending = ViewSort(field: .due, direction: .ascending)
-    static let defaultTitle = ViewSort(field: .title, direction: .ascending)
-
-    init(field: ViewSortField, direction: ViewSortDirection) {
-        self.field = field
-        self.direction = direction
-    }
-
-    init(from decoder: Decoder) throws {
-        guard let value = try? decoder.singleValueContainer().decode(String.self) else {
-            throw ViewQueryError.invalid("Expected a sort name such as due or -updatedAt.")
-        }
-        let descending = value.hasPrefix("-")
-        let name = descending ? String(value.dropFirst()) : value
-        guard let field = ViewSortField(rawValue: name) else {
-            throw ViewQueryError.invalid("Unknown sort '\(value)'. Use updatedAt, createdAt, due, title, or matchingCount.")
-        }
-        self.init(field: field, direction: descending ? .descending : .ascending)
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var value = encoder.singleValueContainer()
-        try value.encode((direction == .descending ? "-" : "") + field.rawValue)
-    }
-}
-
 enum FilterMatchMode: String, Codable, CaseIterable, Hashable, Sendable {
     case all
     case any
@@ -1442,7 +1379,7 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
     var extendsPath: String?
     var filter: FilterGroup
     var archived: ArchiveFilterMode
-    var sort: ViewSort
+    var sort: SortSpec
     var viewAs: ViewPresentation
     var notesLayout: NotesViewLayout
     var todoLayout: TodoViewLayout
@@ -1458,7 +1395,7 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
         extendsPath: String? = nil,
         filter: FilterGroup = FilterGroup(),
         archived: ArchiveFilterMode = .exclude,
-        sort: ViewSort = .defaultRecent,
+        sort: SortSpec = .defaultRecent,
         viewAs: ViewPresentation = .notes,
         notesLayout: NotesViewLayout = .list,
         todoLayout: TodoViewLayout = .nested,
@@ -1526,7 +1463,7 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
         } else {
             filter = FilterGroup(id: "where")
         }
-        sort = try c.decodeIfPresent(ViewSort.self, forKey: .sort) ?? .defaultRecent
+        sort = try c.decodeIfPresent(SortSpec.self, forKey: .sort) ?? .defaultRecent
         archived = try c.decodeIfPresent(ArchiveFilterMode.self, forKey: .archived) ?? .exclude
         viewAs = try c.decodeIfPresent(ViewPresentation.self, forKey: .viewAs) ?? .notes
         notesLayout = try c.decodeIfPresent(NotesViewLayout.self, forKey: .notesLayout) ?? .list
@@ -1651,7 +1588,7 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
             rules.append(.rule(FilterRule(id: "new-view-path-scope", field: .path, op: .inList, value: .stringList([cleanDir]))))
         }
 
-        let sort: ViewSort
+        let sort: SortSpec
         switch viewAs {
         case .calendar: sort = .defaultDueAscending
         case .contacts: sort = .defaultTitle
@@ -1700,7 +1637,7 @@ enum ViewDocument {
         var extendsPath: String?
         var filter: FilterGroup?
         var archived: ArchiveFilterMode?
-        var sort: ViewSort?
+        var sort: SortSpec?
         var viewAs: ViewPresentation?
         var notesLayout: NotesViewLayout?
         var todoLayout: TodoViewLayout?
@@ -1716,7 +1653,7 @@ enum ViewDocument {
             extendsPath: String? = nil,
             filter: FilterGroup? = nil,
             archived: ArchiveFilterMode? = nil,
-            sort: ViewSort? = nil,
+            sort: SortSpec? = nil,
             viewAs: ViewPresentation? = nil,
             notesLayout: NotesViewLayout? = nil,
             todoLayout: TodoViewLayout? = nil,
@@ -1789,7 +1726,7 @@ enum ViewDocument {
                 filter = nil
             }
             archived = try c.decodeIfPresent(ArchiveFilterMode.self, forKey: .archived)
-            sort = try c.decodeIfPresent(ViewSort.self, forKey: .sort)
+            sort = try c.decodeIfPresent(SortSpec.self, forKey: .sort)
             viewAs = try c.decodeIfPresent(ViewPresentation.self, forKey: .viewAs)
             notesLayout = try c.decodeIfPresent(NotesViewLayout.self, forKey: .notesLayout)
             todoLayout = try c.decodeIfPresent(TodoViewLayout.self, forKey: .todoLayout)
@@ -2920,7 +2857,7 @@ extension CodingUserInfoKey {
     static let requireCanonicalViewQuery = CodingUserInfoKey(rawValue: "requireCanonicalViewQuery")!
 }
 
-private extension Decoder {
+extension Decoder {
     var requiresCanonicalViewQuery: Bool { userInfo[.requireCanonicalViewQuery] as? Bool == true }
 
     // Rule IDs drive the editor, not query evaluation. Positions keep those IDs
@@ -2935,7 +2872,7 @@ private struct ViewQueryKey: CodingKey {
     init?(intValue: Int) { nil }
 }
 
-private enum ViewQueryError: LocalizedError {
+enum ViewQueryError: LocalizedError {
     case invalid(String)
 
     var errorDescription: String? {

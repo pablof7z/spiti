@@ -104,7 +104,7 @@ final class ViewsTests: XCTestCase {
         let view = WorkspaceView(
             title: "Move Tasks",
             filter: filter,
-            sort: ViewSort(field: .due, direction: .descending),
+            sort: SortSpec(key: .due, direction: .descending),
             viewAs: .todos,
             todoLayout: .nested,
             showMatchingCount: true,
@@ -374,7 +374,7 @@ final class ViewsTests: XCTestCase {
 
         let allowedIDs = Set(eval.todoGroups.flatMap(\.allItems).map(\.id))
         let outline = store.index.todoOutline(
-            sort: .mostRecent,
+            sort: .todoMostRecent,
             allowedItemIDs: allowedIDs,
             includeMatchedCompletedInSections: true
         )
@@ -547,7 +547,7 @@ final class ViewsTests: XCTestCase {
 
         // Verify TodoOutline keeps the checked item inline in section.rows with openCount == 1
         let outline = store.index.todoOutline(
-            sort: .mostRecent,
+            sort: .todoMostRecent,
             allowedItemIDs: resolvedAfterToggle.allowedTodoItemIDs,
             nonMatchingItemIDs: resolvedAfterToggle.nonMatchingTodoItemIDs
         )
@@ -570,7 +570,7 @@ final class ViewsTests: XCTestCase {
         )
         XCTAssertEqual(resolvedAllDone.nonMatchingTodoItemIDs, [milkItem.id, eggsItem.id])
         let allDoneOutline = store.index.todoOutline(
-            sort: .mostRecent,
+            sort: .todoMostRecent,
             allowedItemIDs: resolvedAllDone.allowedTodoItemIDs,
             nonMatchingItemIDs: resolvedAllDone.nonMatchingTodoItemIDs
         )
@@ -818,7 +818,7 @@ final class ViewsTests: XCTestCase {
         XCTAssertTrue(resolvedPartial.nonMatchingTodoGroupPaths.isEmpty)
 
         let partialOutline = store.index.todoOutline(
-            sort: .mostRecent,
+            sort: .todoMostRecent,
             allowedItemIDs: resolvedPartial.allowedTodoItemIDs,
             nonMatchingItemIDs: resolvedPartial.nonMatchingTodoItemIDs
         )
@@ -928,7 +928,7 @@ final class ViewsTests: XCTestCase {
 
         let completedIDs = Set(store.index.todos.sourceGroups.flatMap(\.allItems).filter(\.isChecked).map(\.id))
         let outline = store.index.todoOutline(
-            sort: .mostRecent,
+            sort: .todoMostRecent,
             scope: .home,
             allowedItemIDs: completedIDs,
             includeMatchedCompletedInSections: true
@@ -1041,21 +1041,13 @@ final class ViewsTests: XCTestCase {
         XCTAssertEqual(exactPrefix.first?.tag, "kitchen")
     }
 
-    func testViewResultsViewMapsTodoSortOptions() {
-        XCTAssertEqual(ViewResultsView<EmptyView>.todoSortOption(for: .defaultDueAscending), .dueDate)
-        XCTAssertEqual(ViewResultsView<EmptyView>.todoSortOption(for: .defaultTitle), .pageName)
-        XCTAssertEqual(
-            ViewResultsView<EmptyView>.todoSortOption(for: ViewSort(field: .matchingCount, direction: .descending)),
-            .mostTodos
-        )
-        XCTAssertEqual(
-            ViewResultsView<EmptyView>.todoSortOption(for: ViewSort(field: .updatedAt, direction: .ascending)),
-            .oldestFirst
-        )
-        XCTAssertEqual(
-            ViewResultsView<EmptyView>.todoSortOption(for: ViewSort(field: .updatedAt, direction: .descending)),
-            .mostRecent
-        )
+    func testStoredTodoSortDecodesLegacyAndCanonicalSpecs() {
+        XCTAssertEqual(SortSpec.fromStoredTodoSort("dueDate"), .todoDueDate)
+        XCTAssertEqual(SortSpec.fromStoredTodoSort("pageName"), .todoPageName)
+        XCTAssertEqual(SortSpec.fromStoredTodoSort("mostTodos"), .todoMostTodos)
+        XCTAssertEqual(SortSpec.fromStoredTodoSort("oldestFirst"), .todoOldestFirst)
+        XCTAssertEqual(SortSpec.fromStoredTodoSort("mostRecent"), .todoMostRecent)
+        XCTAssertEqual(SortSpec.fromStoredTodoSort("-property:priority"), SortSpec(key: .property("priority"), direction: .descending))
     }
 
     func testMentionsFilterAndStrictDecouplingFromAssigned() {

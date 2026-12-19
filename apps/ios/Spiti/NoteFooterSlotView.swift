@@ -15,11 +15,11 @@ struct NoteFooterSlotView: View, Equatable {
     let assetRevisionTick: Int
     let showHiddenPaths: Bool
     let showArchived: Bool
-    let folderSort: FolderSortSetting
+    let folderSort: SortSpec
     var collapseWindow: FolderCollapseWindow = .default
     let appearance: AppearanceSettings
     let onOpenPage: (String) -> Void
-    var onChangeFolderSort: ((FolderSortSetting) -> Void)? = nil
+    var onChangeFolderSort: ((SortSpec) -> Void)? = nil
     var onChangeCollapseWindow: ((FolderCollapseWindow) -> Void)? = nil
     var onToggleShowArchived: (() -> Void)? = nil
     #if DEBUG
@@ -82,11 +82,11 @@ struct UnlinkedChildrenFooterView: View, Equatable {
     let assetRevisionTick: Int
     let showHiddenPaths: Bool
     let showArchived: Bool
-    let folderSort: FolderSortSetting
+    let folderSort: SortSpec
     var collapseWindow: FolderCollapseWindow = .default
     let appearance: AppearanceSettings
     let onOpenPage: (String) -> Void
-    var onChangeFolderSort: ((FolderSortSetting) -> Void)? = nil
+    var onChangeFolderSort: ((SortSpec) -> Void)? = nil
     var onChangeCollapseWindow: ((FolderCollapseWindow) -> Void)? = nil
     var onToggleShowArchived: (() -> Void)? = nil
     #if DEBUG
@@ -133,7 +133,7 @@ struct UnlinkedChildrenFooterView: View, Equatable {
         bodyLinkedTargets: Set<String>,
         showHiddenPaths: Bool,
         showArchived: Bool,
-        folderSort: FolderSortSetting,
+        folderSort: SortSpec,
         collapseWindow: FolderCollapseWindow,
         isExpandedForCollapsedItems: Bool,
         now: Date = Date()
@@ -234,6 +234,7 @@ struct UnlinkedChildrenFooterView: View, Equatable {
                             sort: folderSort,
                             collapseWindow: collapseWindow,
                             showArchived: showArchived,
+                            propertyOptions: store.availableCustomSortOptions,
                             onSelectSort: onChangeFolderSort,
                             onSelectCollapseWindow: onChangeCollapseWindow,
                             onToggleShowArchived: onToggleShowArchived

@@ -18,7 +18,7 @@ struct WorkspaceSearchView: View {
     @State private var showingSaveViewSheet = false
     @State private var filterGroup = FilterGroup()
     @State private var archivedFilter: ArchiveFilterMode = .exclude
-    @State private var sort = ViewSort.defaultRecent
+    @State private var sort = SortSpec.defaultRecent
     @State private var viewAs = ViewPresentation.notes
     @State private var notesLayout = NotesViewLayout.list
     @State private var todoLayout = TodoViewLayout.nested
@@ -181,6 +181,7 @@ struct WorkspaceSearchView: View {
                     notesLayout: $notesLayout,
                     todoLayout: $todoLayout,
                     calendarLayout: $calendarLayout,
+                    propertyOptions: store.availableCustomSortOptions,
                     showSidebarToggles: false,
                     onEditKanbanColumns: viewAs == .kanban
                         ? {

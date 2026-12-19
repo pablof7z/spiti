@@ -606,47 +606,56 @@ struct PathAdvancedContentView: View {
 
 /// Subtle icon-only dropdown button hinting at the current folder sort and archived visibility.
 struct FolderSortMenuButton: View {
-    let sort: FolderSortSetting
+    let sort: SortSpec
     var collapseWindow: FolderCollapseWindow = .default
     let showArchived: Bool
-    let onSelectSort: (FolderSortSetting) -> Void
+    var propertyOptions: [CustomSortKeyOption] = []
+    let onSelectSort: (SortSpec) -> Void
     var onSelectCollapseWindow: ((FolderCollapseWindow) -> Void)? = nil
     let onToggleShowArchived: () -> Void
 
     var body: some View {
         Menu {
             Section("Sort By") {
-                ForEach(FolderSortField.allCases) { field in
+                ForEach(SortKey.standardFolderKeys) { key in
                     Button {
-                        if sort.field == field {
-                            let toggled: FolderSortDirection = sort.direction == .ascending ? .descending : .ascending
-                            onSelectSort(FolderSortSetting(field: field, direction: toggled))
+                        if sort.primary.key == key && !sort.isCompound {
+                            onSelectSort(SortSpec(key: key, direction: sort.direction.toggled))
                         } else {
-                            onSelectSort(FolderSortSetting(field: field, direction: field.defaultDirection))
+                            onSelectSort(SortSpec(key: key, direction: key.defaultDirection))
                         }
                     } label: {
-                        if sort.field == field {
-                            Label(field.displayName, systemImage: "checkmark")
+                        if sort.primary.key == key && !sort.isCompound {
+                            Label(key.folderDisplayName, systemImage: "checkmark")
                         } else {
-                            Text(field.displayName)
+                            Text(key.folderDisplayName)
                         }
                     }
                 }
             }
 
             Section("Order") {
-                ForEach(FolderSortDirection.allCases) { direction in
+                ForEach(SortDirection.allCases) { direction in
                     Button {
-                        onSelectSort(FolderSortSetting(field: sort.field, direction: direction))
+                        var updated = sort
+                        updated.direction = direction
+                        onSelectSort(updated)
                     } label: {
                         if sort.direction == direction {
-                            Label(sort.field.directionDisplayName(direction), systemImage: "checkmark")
+                            Label(sort.primary.key.directionDisplayName(direction), systemImage: "checkmark")
                         } else {
-                            Text(sort.field.directionDisplayName(direction))
+                            Text(sort.primary.key.directionDisplayName(direction))
                         }
                     }
                 }
             }
+
+            CustomSortSubmenu(
+                currentSort: sort,
+                standardKeys: SortKey.standardFolderKeys,
+                propertyOptions: propertyOptions,
+                onSelectSort: onSelectSort
+            )
 
             if let onSelectCollapseWindow {
                 Menu("Collapse Inactive") {
@@ -677,7 +686,7 @@ struct FolderSortMenuButton: View {
             }
         } label: {
             HStack(spacing: 2) {
-                Image(systemName: sort.field.systemImage)
+                Image(systemName: sort.primary.key.systemImage)
                     .font(.system(size: 11, weight: .regular))
                 Image(systemName: sort.direction.systemImage)
                     .font(.system(size: 9, weight: .medium))
@@ -706,7 +715,7 @@ struct PathSortContentView: View {
 
     @State private var errorMessage: String?
 
-    private var currentSort: FolderSortSetting {
+    private var currentSort: SortSpec {
         store.folderSort(forScopePath: target.scopePath)
     }
 
@@ -728,27 +737,34 @@ struct PathSortContentView: View {
     var body: some View {
         List {
             Section {
-                ForEach(FolderSortField.allCases) { field in
+                ForEach(SortKey.standardFolderKeys) { key in
                     Button {
-                        let nextDirection = (currentSort.field == field) ? currentSort.direction : field.defaultDirection
-                        applySort(FolderSortSetting(field: field, direction: nextDirection))
+                        let nextDirection = (currentSort.primary.key == key) ? currentSort.direction : key.defaultDirection
+                        applySort(SortSpec(key: key, direction: nextDirection))
                     } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: field.systemImage)
+                            Image(systemName: key.systemImage)
                                 .foregroundStyle(.secondary)
                                 .frame(width: 20)
-                            Text(field.displayName)
+                            Text(key.folderDisplayName)
                                 .foregroundStyle(.primary)
                             Spacer(minLength: 8)
-                            if currentSort.field == field {
+                            if currentSort.primary.key == key && !currentSort.isCompound {
                                 Image(systemName: "checkmark")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.tint)
                             }
                         }
                     }
-                    .accessibilityIdentifier("path-sort-field-\(field.rawValue)")
+                    .accessibilityIdentifier("path-sort-field-\(key.wireKey)")
                 }
+
+                CustomSortSubmenu(
+                    currentSort: currentSort,
+                    standardKeys: SortKey.standardFolderKeys,
+                    propertyOptions: store.availableCustomSortOptions,
+                    onSelectSort: applySort
+                )
             } header: {
                 Text("Sort By")
             } footer: {
@@ -756,15 +772,17 @@ struct PathSortContentView: View {
             }
 
             Section("Order") {
-                ForEach(FolderSortDirection.allCases) { direction in
+                ForEach(SortDirection.allCases) { direction in
                     Button {
-                        applySort(FolderSortSetting(field: currentSort.field, direction: direction))
+                        var updated = currentSort
+                        updated.direction = direction
+                        applySort(updated)
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: direction.systemImage)
                                 .foregroundStyle(.secondary)
                                 .frame(width: 20)
-                            Text(currentSort.field.directionDisplayName(direction))
+                            Text(currentSort.primary.key.directionDisplayName(direction))
                                 .foregroundStyle(.primary)
                             Spacer(minLength: 8)
                             if currentSort.direction == direction {
@@ -834,7 +852,7 @@ struct PathSortContentView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func applySort(_ sort: FolderSortSetting) {
+    private func applySort(_ sort: SortSpec) {
         guard sort != currentSort else { return }
         errorMessage = nil
         do {

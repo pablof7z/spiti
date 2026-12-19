@@ -281,10 +281,12 @@ enum WorkspaceSidebarTree {
         textForPath: ((String) -> String)? = nil,
         includeHidden: Bool = false,
         isHiddenDirectory: ((String) -> Bool)? = nil,
-        sortForDirectory: ((String) -> FolderSortSetting)? = nil,
+        sortForDirectory: ((String) -> SortSpec)? = nil,
+        sortContext: ItemSortContext = .empty,
         showArchivedDirectories: Set<String> = []
     ) -> [WorkspaceSidebarNode] {
         let catalog = pathCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
+        let entryByLowerPath = Dictionary(entries.map { ($0.path.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
         let root = FolderBucket(segment: "", fullDirPath: "")
         var contactPaths: Set<String> = []
         let normalizedShowArchived = Set(showArchivedDirectories.map {
@@ -343,7 +345,9 @@ enum WorkspaceSidebarTree {
             contactPaths: contactPaths,
             parentChecklistLinks: rootChecklistLinks,
             isHiddenDirectory: isHiddenDirectory,
-            sortForDirectory: sortForDirectory
+            sortForDirectory: sortForDirectory,
+            entryByLowerPath: entryByLowerPath,
+            sortContext: sortContext
         )
     }
 
@@ -1011,7 +1015,9 @@ enum WorkspaceSidebarTree {
         insideChecklist: Bool = false,
         parentChecklistLinks: Set<String> = [],
         isHiddenDirectory: ((String) -> Bool)? = nil,
-        sortForDirectory: ((String) -> FolderSortSetting)? = nil
+        sortForDirectory: ((String) -> SortSpec)? = nil,
+        entryByLowerPath: [String: WorkspaceEntrySummary],
+        sortContext: ItemSortContext
     ) -> [WorkspaceSidebarNode] {
         var nodes: [WorkspaceSidebarNode] = []
         var absorbedSubfolders: Set<String> = []
@@ -1050,7 +1056,9 @@ enum WorkspaceSidebarTree {
                         insideChecklist: childInsideChecklist,
                         parentChecklistLinks: parentChecklistLinks,
                         isHiddenDirectory: isHiddenDirectory,
-                        sortForDirectory: sortForDirectory
+                        sortForDirectory: sortForDirectory,
+                        entryByLowerPath: entryByLowerPath,
+                        sortContext: sortContext
                     )
                 )
             }
@@ -1112,7 +1120,9 @@ enum WorkspaceSidebarTree {
                 insideChecklist: childInsideChecklist,
                 parentChecklistLinks: subParentChecklistLinks,
                 isHiddenDirectory: isHiddenDirectory,
-                sortForDirectory: sortForDirectory
+                sortForDirectory: sortForDirectory,
+                entryByLowerPath: entryByLowerPath,
+                sortContext: sortContext
             )
             let folderIsHidden = subfolder.readmeEntry?.isHidden
                 ?? (isHiddenDirectory?(subfolder.fullDirPath) ?? false)
@@ -1142,8 +1152,21 @@ enum WorkspaceSidebarTree {
             )
         }
 
-        let sortSetting = sortForDirectory?(bucket.fullDirPath) ?? .default
-        return nodes.sorted { sortNodes($0, $1, using: sortSetting) }
+        let sortSpec = sortForDirectory?(bucket.fullDirPath) ?? .defaultFolder
+        return ItemSorter.sort(nodes, by: sortSpec) { node in
+            let entry = entryByLowerPath[node.notePath.lowercased()]
+            return SortableItem(
+                title: node.title,
+                canonicalPath: node.notePath,
+                createdAt: node.createdAt ?? entry?.createdAt,
+                updatedAt: node.updatedAt ?? entry?.updatedAt,
+                dueDate: entry?.dueDate,
+                lastPresence: sortContext.lastPresence(forPath: node.notePath),
+                matchingCount: nil,
+                properties: entry?.frontmatterProperties ?? [:],
+                pluginProperties: sortContext.pluginProperties(forPath: node.notePath)
+            )
+        }
     }
 
     private static func checklistLinkedTargetPaths(
@@ -1207,17 +1230,6 @@ enum WorkspaceSidebarTree {
             return false
         }
         return !hasOwnChecklist
-    }
-
-    private static func sortNodes(
-        _ lhs: WorkspaceSidebarNode,
-        _ rhs: WorkspaceSidebarNode,
-        using sort: FolderSortSetting = .default
-    ) -> Bool {
-        sort.isOrderedBefore(
-            FolderSortKey(title: lhs.title, createdAt: lhs.createdAt, updatedAt: lhs.updatedAt, tieBreaker: lhs.notePath),
-            FolderSortKey(title: rhs.title, createdAt: rhs.createdAt, updatedAt: rhs.updatedAt, tieBreaker: rhs.notePath)
-        )
     }
 
     // MARK: - Sibling Collapsing

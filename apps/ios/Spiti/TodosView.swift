@@ -15,7 +15,7 @@ struct TodosView: View {
     let nonMatchingItemIDs: Set<String>
     let nonMatchingGroupPaths: Set<String>
     let includeMatchedCompletedInSections: Bool
-    let externalSortOption: TodoSortOption?
+    let externalSort: SortSpec?
     let todoLayout: TodoViewLayout
     let editableTitle: ViewInlineTitle?
 
@@ -27,7 +27,7 @@ struct TodosView: View {
     @Environment(\.workspaceOpenWebLink) private var openWebLink
     #endif
 
-    @State private var sortOption: TodoSortOption
+    @State private var sortSpec: SortSpec
     private struct Undo {
         let edit: WorkspaceStore.TodoBranchEdit
         let message: String
@@ -59,7 +59,7 @@ struct TodosView: View {
 
     private struct PreparedCacheKey: Equatable {
         let todosRevisionTick: Int
-        let sort: TodoSortOption
+        let sort: SortSpec
         let scopeRootPath: String?
         let sessionCompletedIDs: Set<String>
         let includeHiddenCompleted: Bool
@@ -140,7 +140,7 @@ struct TodosView: View {
     private func cachedPreparedModel() -> PreparedModel {
         let key = PreparedCacheKey(
             todosRevisionTick: store.todosRevisionTick,
-            sort: effectiveSortOption,
+            sort: effectiveSort,
             scopeRootPath: activeScope.rootPath,
             sessionCompletedIDs: sessionCompletedIDs,
             includeHiddenCompleted: showingHiddenCompleted,
@@ -154,7 +154,8 @@ struct TodosView: View {
         }
 
         let outline = store.index.todoOutline(
-            sort: effectiveSortOption,
+            sort: effectiveSort,
+            sortContext: store.currentItemSortContext,
             scope: activeScope,
             sessionCompletedIDs: sessionCompletedIDs,
             includeHiddenCompleted: showingHiddenCompleted,
@@ -269,7 +270,7 @@ struct TodosView: View {
         nonMatchingItemIDs: Set<String> = [],
         nonMatchingGroupPaths: Set<String> = [],
         includeMatchedCompletedInSections: Bool = false,
-        initialSortOption: TodoSortOption? = nil,
+        initialSort: SortSpec? = nil,
         todoLayout: TodoViewLayout = .nested,
         editableTitle: ViewInlineTitle? = nil
     ) {
@@ -286,10 +287,10 @@ struct TodosView: View {
         self.nonMatchingItemIDs = nonMatchingItemIDs
         self.nonMatchingGroupPaths = nonMatchingGroupPaths
         self.includeMatchedCompletedInSections = includeMatchedCompletedInSections
-        self.externalSortOption = initialSortOption
+        self.externalSort = initialSort
         self.todoLayout = todoLayout
         self.editableTitle = editableTitle
-        _sortOption = State(initialValue: initialSortOption ?? Self.loadInitialSortOption())
+        _sortSpec = State(initialValue: initialSort ?? Self.loadInitialSort())
     }
 
     private static var sortPreferences: UserDefaults {
@@ -302,20 +303,16 @@ struct TodosView: View {
         return .standard
     }
 
-    private static func loadInitialSortOption() -> TodoSortOption {
-        guard let raw = sortPreferences.string(forKey: TodoSortOption.storageKey),
-              let option = TodoSortOption(rawValue: raw) else {
-            return .mostRecent
-        }
-        return option
+    private static func loadInitialSort() -> SortSpec {
+        SortSpec.fromStoredTodoSort(sortPreferences.string(forKey: TodoSortStorage.storageKey))
     }
 
     private var deviceLabel: String {
         DevicePlatform.deviceName
     }
 
-    private var effectiveSortOption: TodoSortOption {
-        externalSortOption ?? sortOption
+    private var effectiveSort: SortSpec {
+        externalSort ?? sortSpec
     }
 
     var body: some View {
@@ -599,8 +596,8 @@ struct TodosView: View {
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .onChange(of: sortOption) { _, next in
-            Self.sortPreferences.set(next.rawValue, forKey: TodoSortOption.storageKey)
+        .onChange(of: sortSpec) { _, next in
+            Self.sortPreferences.set(next.encodedForStoredPreference(), forKey: TodoSortStorage.storageKey)
         }
         .onDisappear {
             undoDismissTask?.cancel()

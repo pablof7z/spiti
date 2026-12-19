@@ -66,36 +66,8 @@ struct WorkspaceTodoPageGroup: Equatable, Identifiable, Hashable {
     }()
 }
 
-enum TodoSortOption: String, CaseIterable, Identifiable, Hashable {
-    case mostRecent
-    case oldestFirst
-    case dueDate
-    case pageName
-    case mostTodos
-
+enum TodoSortStorage {
     static let storageKey = "todos-sort-order"
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .mostRecent: return "Most Recent"
-        case .oldestFirst: return "Oldest First"
-        case .dueDate: return "Due Date"
-        case .pageName: return "Page Name"
-        case .mostTodos: return "Most Todos"
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .mostRecent: return "clock"
-        case .oldestFirst: return "clock.arrow.circlepath"
-        case .dueDate: return "calendar"
-        case .pageName: return "textformat.abc"
-        case .mostTodos: return "number"
-        }
-    }
 }
 
 struct CompletedTodoUndo: Equatable, Identifiable {
@@ -124,45 +96,28 @@ struct WorkspaceTodoSnapshot: Equatable {
         self.totalOpenCount = totalOpenCount
     }
 
-    func sortGroups(_ groups: [WorkspaceTodoPageGroup], by option: TodoSortOption, openCounts: [String: Int] = [:]) -> [WorkspaceTodoPageGroup] {
-        groups.sorted { lhs, rhs in
-            switch option {
-            case .mostRecent:
-                if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
-                return compareTitleThenPath(lhs, rhs)
-            case .oldestFirst:
-                if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt < rhs.updatedAt }
-                return compareTitleThenPath(lhs, rhs)
-            case .dueDate:
-                switch (lhs.dueDate, rhs.dueDate) {
-                case let (l?, r?) where l != r:
-                    return l < r
-                case (.some, .none):
-                    return true
-                case (.none, .some):
-                    return false
-                default:
-                    if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
-                    return compareTitleThenPath(lhs, rhs)
-                }
-            case .pageName:
-                return compareTitleThenPath(lhs, rhs)
-            case .mostTodos:
-                let lhsOpen = openCounts[lhs.pagePath] ?? lhs.items.count { !$0.isChecked }
-                let rhsOpen = openCounts[rhs.pagePath] ?? rhs.items.count { !$0.isChecked }
-                if lhsOpen != rhsOpen { return lhsOpen > rhsOpen }
-                if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
-                return compareTitleThenPath(lhs, rhs)
-            }
+    func sortGroups(
+        _ groups: [WorkspaceTodoPageGroup],
+        by spec: SortSpec,
+        openCounts: [String: Int] = [:],
+        index: WorkspaceIndex? = nil,
+        sortContext: ItemSortContext = .empty
+    ) -> [WorkspaceTodoPageGroup] {
+        ItemSorter.sort(groups, by: spec) { group in
+            let entry = index?.entry(forPath: group.pagePath)
+            let count = openCounts[group.pagePath] ?? group.items.count { !$0.isChecked }
+            return SortableItem(
+                title: group.title,
+                canonicalPath: group.pagePath,
+                createdAt: entry?.createdAt,
+                updatedAt: group.updatedAt,
+                dueDate: group.dueDate,
+                lastPresence: sortContext.lastPresence(forPath: group.pagePath),
+                matchingCount: count,
+                properties: entry?.frontmatterProperties ?? [:],
+                pluginProperties: sortContext.pluginProperties(forPath: group.pagePath)
+            )
         }
-    }
-
-    private func compareTitleThenPath(_ lhs: WorkspaceTodoPageGroup, _ rhs: WorkspaceTodoPageGroup) -> Bool {
-        let titleOrder = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
-        if titleOrder != .orderedSame {
-            return titleOrder == .orderedAscending
-        }
-        return lhs.pagePath.localizedCaseInsensitiveCompare(rhs.pagePath) == .orderedAscending
     }
 }
 
@@ -338,7 +293,8 @@ extension WorkspaceIndex {
     }
 
     func todoOutline(
-        sort: TodoSortOption,
+        sort: SortSpec,
+        sortContext: ItemSortContext = .empty,
         scope: WorkspaceScope = .home,
         sessionCompletedIDs: Set<String> = [],
         includeHiddenCompleted: Bool = false,
@@ -466,7 +422,9 @@ extension WorkspaceIndex {
         let orderedPages = todos.sortGroups(
             activePagePaths.compactMap { pagesByPath[$0] },
             by: sort,
-            openCounts: openByFile
+            openCounts: openByFile,
+            index: self,
+            sortContext: sortContext
         )
         let sections = orderedPages.map { page -> WorkspaceTodoOutline.Section in
             let path = page.pagePath
@@ -500,7 +458,9 @@ extension WorkspaceIndex {
             let hiddenPages = todos.sortGroups(
                 hiddenCompletedByFile.keys.compactMap { pagesByPath[$0] },
                 by: sort,
-                openCounts: openByFile
+                openCounts: openByFile,
+                index: self,
+                sortContext: sortContext
             )
             hiddenRows = hiddenPages.flatMap { page in
                 (hiddenCompletedByFile[page.pagePath] ?? []).sorted {

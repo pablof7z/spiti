@@ -52,10 +52,10 @@ struct SegmentedNoteEditor: View {
     var onOpenSubNote: ((PendingSubNote) -> Void)? = nil
     let onOpenTag: (String) -> Void
     var onArchiveLink: ((String) -> Void)? = nil
-    var folderSort: FolderSortSetting = .default
+    var folderSort: SortSpec = .defaultFolder
     var collapseWindow: FolderCollapseWindow = .default
     var showArchived: Bool = false
-    var onChangeFolderSort: ((FolderSortSetting) -> Void)? = nil
+    var onChangeFolderSort: ((SortSpec) -> Void)? = nil
     var onChangeCollapseWindow: ((FolderCollapseWindow) -> Void)? = nil
     var onToggleShowArchived: (() -> Void)? = nil
     let onTapImage: (String, String) -> Void

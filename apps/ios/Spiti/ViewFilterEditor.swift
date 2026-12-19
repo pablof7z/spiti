@@ -728,11 +728,12 @@ private struct FilterCriterionPill: View {
 
 /// Single clean native toolbar menu consolidating Sort (with direction flip), View As, Layout, and Sidebar options.
 struct ViewDisplayToolbarControls: View {
-    @Binding var sort: ViewSort
+    @Binding var sort: SortSpec
     @Binding var viewAs: ViewPresentation
     @Binding var notesLayout: NotesViewLayout
     @Binding var todoLayout: TodoViewLayout
     @Binding var calendarLayout: CalendarViewLayout
+    var propertyOptions: [CustomSortKeyOption] = []
     var showSidebarToggles: Bool = false
     @Binding var showMatchingCount: Bool
     @Binding var showUnreadIndicator: Bool
@@ -751,11 +752,12 @@ struct ViewDisplayToolbarControls: View {
     @Binding var showHiddenPaths: Bool
 
     init(
-        sort: Binding<ViewSort>,
+        sort: Binding<SortSpec>,
         viewAs: Binding<ViewPresentation>,
         notesLayout: Binding<NotesViewLayout>,
         todoLayout: Binding<TodoViewLayout>,
         calendarLayout: Binding<CalendarViewLayout>,
+        propertyOptions: [CustomSortKeyOption] = [],
         showSidebarToggles: Bool = false,
         showMatchingCount: Binding<Bool> = .constant(true),
         showUnreadIndicator: Binding<Bool> = .constant(false),
@@ -778,6 +780,7 @@ struct ViewDisplayToolbarControls: View {
         self._notesLayout = notesLayout
         self._todoLayout = todoLayout
         self._calendarLayout = calendarLayout
+        self.propertyOptions = propertyOptions
         self.showSidebarToggles = showSidebarToggles
         self._showMatchingCount = showMatchingCount
         self._showUnreadIndicator = showUnreadIndicator
@@ -813,28 +816,37 @@ struct ViewDisplayToolbarControls: View {
             }
 
             Menu {
-                ForEach(ViewSortField.allCases) { field in
+                ForEach(SortKey.standardViewKeys) { key in
                     Button {
-                        if sort.field == field {
-                            sort.direction = (sort.direction == .descending) ? .ascending : .descending
+                        if sort.primary.key == key && !sort.isCompound {
+                            sort.direction = sort.direction.toggled
                         } else {
-                            sort.field = field
+                            sort = SortSpec(key: key, direction: key.defaultDirection)
                         }
                     } label: {
-                        if sort.field == field {
+                        if sort.primary.key == key && !sort.isCompound {
                             Label(
-                                field.label,
-                                systemImage: sort.direction == .descending ? "arrow.down" : "arrow.up"
+                                key.label,
+                                systemImage: sort.direction.systemImage
                             )
                         } else {
-                            Text(field.label)
+                            Text(key.label)
                         }
                     }
                 }
+
+                Divider()
+
+                CustomSortSubmenu(
+                    currentSort: sort,
+                    standardKeys: SortKey.standardViewKeys,
+                    propertyOptions: propertyOptions,
+                    onSelectSort: { sort = $0 }
+                )
             } label: {
                 Label(
-                    "Sort: \(sort.field.label)",
-                    systemImage: sort.direction == .descending ? "arrow.down" : "arrow.up"
+                    "Sort: \(sort.shortSummary)",
+                    systemImage: sort.direction.systemImage
                 )
             }
 

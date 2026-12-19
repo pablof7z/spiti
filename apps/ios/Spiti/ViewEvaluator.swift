@@ -167,6 +167,13 @@ enum ViewEvaluator {
             self.includeHidden = includeHidden
             self.isScopeHidden = isScopeHidden
         }
+
+        var itemSortContext: ItemSortContext {
+            ItemSortContext(
+                pluginPropertiesByPath: pluginPropertiesByPath,
+                presenceByPath: presenceByPath
+            )
+        }
     }
 
     static func evaluate(
@@ -292,7 +299,7 @@ enum ViewEvaluator {
     static func evaluateKanban(
         group: FilterGroup,
         archived: ArchiveFilterMode = .exclude,
-        sort: ViewSort,
+        sort: SortSpec,
         config: KanbanBoardConfig,
         context: Context
     ) -> ViewEvaluationResult {
@@ -684,7 +691,7 @@ enum ViewEvaluator {
     private static func evaluateTodos(
         group: FilterGroup,
         archived: ArchiveFilterMode = .exclude,
-        sort: ViewSort,
+        sort: SortSpec,
         context: Context
     ) -> ViewEvaluationResult {
         var matchedGroups: [WorkspaceTodoPageGroup] = []
@@ -800,7 +807,7 @@ enum ViewEvaluator {
             }
         }
 
-        let sortedGroups = sortTodoGroups(matchedGroups, by: sort, index: context.index)
+        let sortedGroups = sortTodoGroups(matchedGroups, by: sort, index: context.index, sortContext: context.itemSortContext)
         let hasUnread = !matchingPaths.isDisjoint(with: context.unseenPaths)
         return ViewEvaluationResult(
             entries: sortedGroups.compactMap { context.index.entry(forPath: $0.pagePath) },
@@ -817,7 +824,7 @@ enum ViewEvaluator {
     private static func evaluateCalendar(
         group: FilterGroup,
         archived: ArchiveFilterMode = .exclude,
-        sort: ViewSort,
+        sort: SortSpec,
         context: Context
     ) -> ViewEvaluationResult {
         var matched: [WorkspaceCalendarItem] = []
@@ -886,7 +893,7 @@ enum ViewEvaluator {
             }
         }
 
-        let sorted = sortCalendarItems(matched, by: sort, index: context.index)
+        let sorted = sortCalendarItems(matched, by: sort, index: context.index, sortContext: context.itemSortContext)
         let hasUnread = !matchingPaths.isDisjoint(with: context.unseenPaths)
         return ViewEvaluationResult(
             entries: [],
@@ -903,7 +910,7 @@ enum ViewEvaluator {
     private static func evaluateEntries(
         group: FilterGroup,
         archived: ArchiveFilterMode = .exclude,
-        sort: ViewSort,
+        sort: SortSpec,
         contactsOnlyDefault: Bool,
         context: Context
     ) -> ViewEvaluationResult {
@@ -999,7 +1006,7 @@ enum ViewEvaluator {
             }
         }
 
-        let sorted = sortEntries(matched, by: sort)
+        let sorted = sortEntries(matched, by: sort, sortContext: context.itemSortContext)
         let hasUnread = !matchingPaths.isDisjoint(with: context.unseenPaths)
         return ViewEvaluationResult(
             entries: sorted,
@@ -1626,122 +1633,57 @@ enum ViewEvaluator {
 
     // MARK: - Sorting
 
-    static func sortEntries(_ entries: [WorkspaceEntrySummary], by sort: ViewSort) -> [WorkspaceEntrySummary] {
-        let asc = sort.direction == .ascending
-        return entries.sorted { lhs, rhs in
-            switch sort.field {
-            case .updatedAt, .matchingCount:
-                if lhs.updatedAt != rhs.updatedAt {
-                    return asc ? lhs.updatedAt < rhs.updatedAt : lhs.updatedAt > rhs.updatedAt
-                }
-            case .createdAt:
-                if lhs.createdAt != rhs.createdAt {
-                    switch (lhs.createdAt, rhs.createdAt) {
-                    case let (l?, r?): return asc ? l < r : l > r
-                    case (_?, nil): return true
-                    case (nil, _?): return false
-                    case (nil, nil): break
-                    }
-                }
-            case .due:
-                if lhs.dueDate != rhs.dueDate {
-                    switch (lhs.dueDate, rhs.dueDate) {
-                    case let (l?, r?): return asc ? l < r : l > r
-                    case (_?, nil): return true
-                    case (nil, _?): return false
-                    case (nil, nil): break
-                    }
-                }
-            case .title:
-                let cmp = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
-                if cmp != .orderedSame {
-                    return asc ? cmp == .orderedAscending : cmp == .orderedDescending
-                }
-            }
-            return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+    static func sortEntries(
+        _ entries: [WorkspaceEntrySummary],
+        by sort: SortSpec,
+        sortContext: ItemSortContext = .empty
+    ) -> [WorkspaceEntrySummary] {
+        ItemSorter.sort(entries, by: sort) { entry in
+            sortContext.sortableItem(for: entry)
         }
     }
 
     static func sortTodoGroups(
         _ groups: [WorkspaceTodoPageGroup],
-        by sort: ViewSort,
-        index: WorkspaceIndex
+        by sort: SortSpec,
+        index: WorkspaceIndex,
+        sortContext: ItemSortContext = .empty
     ) -> [WorkspaceTodoPageGroup] {
-        let asc = sort.direction == .ascending
-        return groups.sorted { lhs, rhs in
-            switch sort.field {
-            case .updatedAt:
-                if lhs.updatedAt != rhs.updatedAt {
-                    return asc ? lhs.updatedAt < rhs.updatedAt : lhs.updatedAt > rhs.updatedAt
-                }
-            case .createdAt:
-                let lCreated = index.entry(forPath: lhs.pagePath)?.createdAt
-                let rCreated = index.entry(forPath: rhs.pagePath)?.createdAt
-                if lCreated != rCreated {
-                    switch (lCreated, rCreated) {
-                    case let (l?, r?): return asc ? l < r : l > r
-                    case (_?, nil): return true
-                    case (nil, _?): return false
-                    case (nil, nil): break
-                    }
-                }
-            case .due:
-                if lhs.dueDate != rhs.dueDate {
-                    switch (lhs.dueDate, rhs.dueDate) {
-                    case let (l?, r?): return asc ? l < r : l > r
-                    case (_?, nil): return true
-                    case (nil, _?): return false
-                    case (nil, nil): break
-                    }
-                }
-            case .matchingCount:
-                if lhs.items.count != rhs.items.count {
-                    return asc ? lhs.items.count < rhs.items.count : lhs.items.count > rhs.items.count
-                }
-            case .title:
-                let cmp = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
-                if cmp != .orderedSame {
-                    return asc ? cmp == .orderedAscending : cmp == .orderedDescending
-                }
-            }
-            return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+        ItemSorter.sort(groups, by: sort) { group in
+            let entry = index.entry(forPath: group.pagePath)
+            return SortableItem(
+                title: group.title,
+                canonicalPath: group.pagePath,
+                createdAt: entry?.createdAt,
+                updatedAt: group.updatedAt,
+                dueDate: group.dueDate,
+                lastPresence: sortContext.lastPresence(forPath: group.pagePath),
+                matchingCount: group.items.count,
+                properties: entry?.frontmatterProperties ?? [:],
+                pluginProperties: sortContext.pluginProperties(forPath: group.pagePath)
+            )
         }
     }
 
     static func sortCalendarItems(
         _ items: [WorkspaceCalendarItem],
-        by sort: ViewSort,
-        index: WorkspaceIndex
+        by sort: SortSpec,
+        index: WorkspaceIndex,
+        sortContext: ItemSortContext = .empty
     ) -> [WorkspaceCalendarItem] {
-        let asc = sort.direction == .ascending
-        return items.sorted { lhs, rhs in
-            switch sort.field {
-            case .due:
-                if lhs.startDate != rhs.startDate {
-                    return asc ? lhs.startDate < rhs.startDate : lhs.startDate > rhs.startDate
-                }
-            case .updatedAt, .matchingCount:
-                if lhs.updatedAt != rhs.updatedAt {
-                    return asc ? lhs.updatedAt < rhs.updatedAt : lhs.updatedAt > rhs.updatedAt
-                }
-            case .createdAt:
-                let lCreated = index.entry(forPath: lhs.pagePath)?.createdAt
-                let rCreated = index.entry(forPath: rhs.pagePath)?.createdAt
-                if lCreated != rCreated {
-                    switch (lCreated, rCreated) {
-                    case let (l?, r?): return asc ? l < r : l > r
-                    case (_?, nil): return true
-                    case (nil, _?): return false
-                    case (nil, nil): break
-                    }
-                }
-            case .title:
-                let cmp = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
-                if cmp != .orderedSame {
-                    return asc ? cmp == .orderedAscending : cmp == .orderedDescending
-                }
-            }
-            return lhs.startDate < rhs.startDate
+        ItemSorter.sort(items, by: sort) { item in
+            let entry = index.entry(forPath: item.pagePath)
+            return SortableItem(
+                title: item.title,
+                canonicalPath: "\(item.pagePath)#\(item.id)",
+                createdAt: entry?.createdAt,
+                updatedAt: item.updatedAt,
+                dueDate: item.startDate,
+                lastPresence: sortContext.lastPresence(forPath: item.pagePath),
+                matchingCount: nil,
+                properties: entry?.frontmatterProperties ?? [:],
+                pluginProperties: sortContext.pluginProperties(forPath: item.pagePath)
+            )
         }
     }
 }

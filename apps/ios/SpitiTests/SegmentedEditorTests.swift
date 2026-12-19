@@ -2823,7 +2823,7 @@ final class SegmentedEditorTests: XCTestCase {
         struct HostWrapper: View {
             @ObservedObject var store: WorkspaceStore
             let bodyLinkedTargets: Set<String>
-            let folderSort: FolderSortSetting
+            let folderSort: SortSpec
             let showArchived: Bool
             let onEvaluate: () -> Void
             let onOpen: (String) -> Void
@@ -2876,7 +2876,7 @@ final class SegmentedEditorTests: XCTestCase {
         let host = UIHostingController(rootView: HostWrapper(
             store: store,
             bodyLinkedTargets: [],
-            folderSort: FolderSortSetting(field: .alphabetical, direction: .ascending),
+            folderSort: SortSpec(key: .title, direction: .ascending),
             showArchived: false,
             onEvaluate: { bodyEvalCount += 1 },
             onOpen: { _ in }
@@ -2907,7 +2907,7 @@ final class SegmentedEditorTests: XCTestCase {
         host.rootView = HostWrapper(
             store: store,
             bodyLinkedTargets: [],
-            folderSort: FolderSortSetting(field: .alphabetical, direction: .descending),
+            folderSort: SortSpec(key: .title, direction: .descending),
             showArchived: false,
             onEvaluate: { bodyEvalCount += 1 },
             onOpen: { _ in }
@@ -2923,7 +2923,7 @@ final class SegmentedEditorTests: XCTestCase {
         host.rootView = HostWrapper(
             store: store,
             bodyLinkedTargets: [],
-            folderSort: FolderSortSetting(field: .alphabetical, direction: .ascending),
+            folderSort: SortSpec(key: .title, direction: .ascending),
             showArchived: true,
             onEvaluate: { bodyEvalCount += 1 },
             onOpen: { _ in }

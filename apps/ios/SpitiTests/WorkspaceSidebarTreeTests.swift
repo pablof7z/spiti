@@ -951,38 +951,38 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
     }
 
     func testFolderSortSettingRoundTripAndComparator() {
-        XCTAssertEqual(FolderSortSetting(rawValue: "alphabetical"), FolderSortSetting(field: .alphabetical, direction: .ascending))
-        XCTAssertEqual(FolderSortSetting(rawValue: "-alphabetical"), FolderSortSetting(field: .alphabetical, direction: .descending))
-        XCTAssertEqual(FolderSortSetting(rawValue: "created_at"), FolderSortSetting(field: .createdAt, direction: .ascending))
-        XCTAssertEqual(FolderSortSetting(rawValue: "-created_at"), FolderSortSetting(field: .createdAt, direction: .descending))
-        XCTAssertEqual(FolderSortSetting(rawValue: "updated_at"), FolderSortSetting(field: .updatedAt, direction: .ascending))
-        XCTAssertEqual(FolderSortSetting(rawValue: "-updated_at"), FolderSortSetting(field: .updatedAt, direction: .descending))
+        XCTAssertEqual(SortSpec(rawValue: "alphabetical"), SortSpec(key: .title, direction: .ascending))
+        XCTAssertEqual(SortSpec(rawValue: "-alphabetical"), SortSpec(key: .title, direction: .descending))
+        XCTAssertEqual(SortSpec(rawValue: "created_at"), SortSpec(key: .createdAt, direction: .ascending))
+        XCTAssertEqual(SortSpec(rawValue: "-created_at"), SortSpec(key: .createdAt, direction: .descending))
+        XCTAssertEqual(SortSpec(rawValue: "updated_at"), SortSpec(key: .updatedAt, direction: .ascending))
+        XCTAssertEqual(SortSpec(rawValue: "-updated_at"), SortSpec(key: .updatedAt, direction: .descending))
 
         let t1 = Date(timeIntervalSince1970: 1_700_000_000)
         let t2 = Date(timeIntervalSince1970: 1_700_001_000)
         let t3 = Date(timeIntervalSince1970: 1_700_002_000)
         let keys = [
-            FolderSortKey(title: "Bravo", createdAt: t3, updatedAt: t1, tieBreaker: "work/bravo.md"),
-            FolderSortKey(title: "Alpha", createdAt: t1, updatedAt: t3, tieBreaker: "work/alpha.md"),
-            FolderSortKey(title: "Charlie", createdAt: t2, updatedAt: t2, tieBreaker: "work/charlie.md"),
+            SortableItem(title: "Bravo", canonicalPath: "work/bravo.md", createdAt: t3, updatedAt: t1),
+            SortableItem(title: "Alpha", canonicalPath: "work/alpha.md", createdAt: t1, updatedAt: t3),
+            SortableItem(title: "Charlie", canonicalPath: "work/charlie.md", createdAt: t2, updatedAt: t2),
         ]
 
-        let alphaAsc = FolderSortSetting(field: .alphabetical, direction: .ascending)
-        XCTAssertEqual(keys.sorted { alphaAsc.isOrderedBefore($0, $1) }.map(\.title), ["Alpha", "Bravo", "Charlie"])
+        let alphaAsc = SortSpec(key: .title, direction: .ascending)
+        XCTAssertEqual(ItemSorter.sort(keys, by: alphaAsc) { $0 }.map(\.title), ["Alpha", "Bravo", "Charlie"])
 
-        let alphaDesc = FolderSortSetting(field: .alphabetical, direction: .descending)
-        XCTAssertEqual(keys.sorted { alphaDesc.isOrderedBefore($0, $1) }.map(\.title), ["Charlie", "Bravo", "Alpha"])
+        let alphaDesc = SortSpec(key: .title, direction: .descending)
+        XCTAssertEqual(ItemSorter.sort(keys, by: alphaDesc) { $0 }.map(\.title), ["Charlie", "Bravo", "Alpha"])
 
-        let createdDesc = FolderSortSetting(field: .createdAt, direction: .descending)
-        XCTAssertEqual(keys.sorted { createdDesc.isOrderedBefore($0, $1) }.map(\.title), ["Bravo", "Charlie", "Alpha"])
+        let createdDesc = SortSpec(key: .createdAt, direction: .descending)
+        XCTAssertEqual(ItemSorter.sort(keys, by: createdDesc) { $0 }.map(\.title), ["Bravo", "Charlie", "Alpha"])
 
-        let updatedAsc = FolderSortSetting(field: .updatedAt, direction: .ascending)
-        XCTAssertEqual(keys.sorted { updatedAsc.isOrderedBefore($0, $1) }.map(\.title), ["Bravo", "Charlie", "Alpha"])
+        let updatedAsc = SortSpec(key: .updatedAt, direction: .ascending)
+        XCTAssertEqual(ItemSorter.sort(keys, by: updatedAsc) { $0 }.map(\.title), ["Bravo", "Charlie", "Alpha"])
     }
 
     func testFolderSortSettingDoesNotInheritAndPrunesDefault() {
         let target = SettingsPathTarget(scopePath: "/projects/spiti/work", isDirectory: true, displayTitle: "Work")
-        let customSort = FolderSortSetting(field: .updatedAt, direction: .descending)
+        let customSort = SortSpec(key: .updatedAt, direction: .descending)
         let updated = LayeredSettingsResolver.updatedSharedDirectoryNodeForFolderSort(customSort, target: target, shared: [:])
         XCTAssertEqual(updated.directoryPath, "/projects/spiti/work")
         let shared = [updated.directoryPath: updated.node!]
@@ -994,11 +994,11 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         // Subfolder does not inherit parent's custom sort
         XCTAssertEqual(
             LayeredSettingsResolver.resolveFolderSort(groupKey: "g", path: "/projects/spiti/work/sub", local: LocalSettingsDocument(), shared: shared),
-            .default
+            .defaultFolder
         )
 
         // Resetting back to default prunes the settings node
-        let reset = LayeredSettingsResolver.updatedSharedDirectoryNodeForFolderSort(.default, target: target, shared: shared)
+        let reset = LayeredSettingsResolver.updatedSharedDirectoryNodeForFolderSort(.defaultFolder, target: target, shared: shared)
         XCTAssertNil(reset.node)
     }
 
@@ -1031,12 +1031,12 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             createdAtForPath: { createdDates[$0] }
         )
 
-        let createdDesc = FolderSortSetting(field: .createdAt, direction: .descending)
+        let createdDesc = SortSpec(key: .createdAt, direction: .descending)
         let sidebarWithoutArchived = WorkspaceSidebarTree.build(
             from: index.entries,
             pathCatalog: index.pathCatalog,
             textForPath: { files[$0] ?? "" },
-            sortForDirectory: { dir in dir.lowercased() == "work" ? createdDesc : .default },
+            sortForDirectory: { dir in dir.lowercased() == "work" ? createdDesc : .defaultFolder },
             showArchivedDirectories: []
         )
         let workChildrenNoArch = try XCTUnwrap(sidebarWithoutArchived.first?.children)
@@ -1054,7 +1054,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             from: index.entries,
             pathCatalog: index.pathCatalog,
             textForPath: { files[$0] ?? "" },
-            sortForDirectory: { dir in dir.lowercased() == "work" ? createdDesc : .default },
+            sortForDirectory: { dir in dir.lowercased() == "work" ? createdDesc : .defaultFolder },
             showArchivedDirectories: ["/work"]
         )
         let workChildrenWithArch = try XCTUnwrap(sidebarWithArchived.first?.children)
@@ -1534,7 +1534,7 @@ final class FolderSortRegressionTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.03)
         store.edit("work/beta.md", text: "# Beta\nInitial.\n")
         try store.setPersonalPathFolderSort(
-            FolderSortSetting(field: .updatedAt, direction: .descending),
+            SortSpec(key: .updatedAt, direction: .descending),
             forScopePath: "/work"
         )
 
@@ -1585,12 +1585,12 @@ final class FolderSortRegressionTests: XCTestCase {
             createdAtForPath: { createdDates[$0] }
         )
 
-        let createdAsc = FolderSortSetting(field: .createdAt, direction: .ascending)
+        let createdAsc = SortSpec(key: .createdAt, direction: .ascending)
         let sidebar = WorkspaceSidebarTree.build(
             from: index.entries,
             pathCatalog: index.pathCatalog,
             textForPath: { files[$0] ?? "" },
-            sortForDirectory: { dir in dir.isEmpty ? createdAsc : .default },
+            sortForDirectory: { dir in dir.isEmpty ? createdAsc : .defaultFolder },
             showArchivedDirectories: ["/"]
         )
         let cards = index.directoryCards(
@@ -1611,7 +1611,7 @@ final class FolderSortRegressionTests: XCTestCase {
 
         // 1. Set non-default sort & collapse window on /work (stored under shared["/"].children["work"])
         for u in LayeredSettingsResolver.updatedSharedDirectoryNodesForFolderSort(
-            FolderSortSetting(field: .updatedAt, direction: .descending),
+            SortSpec(key: .updatedAt, direction: .descending),
             target: folderTarget,
             shared: shared
         ) {
@@ -1627,11 +1627,11 @@ final class FolderSortRegressionTests: XCTestCase {
 
         // 2. Personal override can reset non-default shared setting back to default
         var local = LocalSettingsDocument()
-        LayeredSettingsResolver.setPersonalPathFolderSort(.default, groupKey: "g", path: "/work", local: &local, shared: shared)
+        LayeredSettingsResolver.setPersonalPathFolderSort(.defaultFolder, groupKey: "g", path: "/work", local: &local, shared: shared)
         LayeredSettingsResolver.setPersonalPathFolderCollapseWindow(.oneHour, groupKey: "g", path: "/work", local: &local, shared: shared)
         XCTAssertEqual(
             LayeredSettingsResolver.resolveFolderSort(groupKey: "g", path: "/work", local: local, shared: shared),
-            .default
+            .defaultFolder
         )
         XCTAssertEqual(
             LayeredSettingsResolver.resolveFolderCollapseWindow(groupKey: "g", path: "/work", local: local, shared: shared),
@@ -1642,7 +1642,7 @@ final class FolderSortRegressionTests: XCTestCase {
         if let u3 = LayeredSettingsResolver.updatedSharedDirectoryNodeForHidden(true, target: childTarget, shared: shared) {
             shared[u3.directoryPath] = u3.node
         }
-        for u in LayeredSettingsResolver.updatedSharedDirectoryNodesForFolderSort(.default, target: folderTarget, shared: shared) {
+        for u in LayeredSettingsResolver.updatedSharedDirectoryNodesForFolderSort(.defaultFolder, target: folderTarget, shared: shared) {
             if let n = u.node { shared[u.directoryPath] = n } else { shared.removeValue(forKey: u.directoryPath) }
         }
         for u in LayeredSettingsResolver.updatedSharedDirectoryNodesForFolderCollapseWindow(.default, target: folderTarget, shared: shared) {
@@ -1650,7 +1650,7 @@ final class FolderSortRegressionTests: XCTestCase {
         }
         XCTAssertEqual(
             LayeredSettingsResolver.resolveFolderSort(groupKey: "g", path: "/work", local: LocalSettingsDocument(), shared: shared),
-            .default
+            .defaultFolder
         )
         XCTAssertEqual(
             LayeredSettingsResolver.resolveFolderCollapseWindow(groupKey: "g", path: "/work", local: LocalSettingsDocument(), shared: shared),
@@ -1686,7 +1686,7 @@ final class FolderSortRegressionTests: XCTestCase {
             bodyLinkedTargets: [],
             showHiddenPaths: false,
             showArchived: false,
-            folderSort: .default,
+            folderSort: .defaultFolder,
             collapseWindow: .oneHour,
             isExpandedForCollapsedItems: false
         )
@@ -1719,7 +1719,7 @@ final class FolderSortRegressionTests: XCTestCase {
             bodyLinkedTargets: [],
             showHiddenPaths: false,
             showArchived: false,
-            folderSort: .default,
+            folderSort: .defaultFolder,
             collapseWindow: .oneHour,
             isExpandedForCollapsedItems: false
         )
@@ -1736,7 +1736,7 @@ final class FolderSortRegressionTests: XCTestCase {
             bodyLinkedTargets: [],
             showHiddenPaths: false,
             showArchived: true,
-            folderSort: .default,
+            folderSort: .defaultFolder,
             collapseWindow: .oneHour,
             isExpandedForCollapsedItems: false
         )
