@@ -30,7 +30,9 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import io.f7z.spiti.domain.views.ResolvedQuickAction
 import io.f7z.spiti.pluginkit.SpitiLocalStore
+import java.util.Locale
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -58,8 +60,40 @@ data class WorkspaceShortcut(val keyCode: Int, val modifiers: Int) {
     }
 }
 
+/** Command identifiers shared with the Apple launcher. Plugin commands use the host's canonical ID. */
+internal object WorkspaceCommandID {
+    const val NEW_NOTE = "workspace.new-note"
+    const val NEW_NOTE_ROOT = "workspace.new-note-root"
+    const val SAVE_NOTE = "note.save"
+    const val TOGGLE_PIN = "toggle-pin-note"
+    const val DELETE_NOTE = "delete-note"
+    const val PAGE_SETTINGS = "page-settings"
+    const val NOTE_HISTORY = "note-history"
+    const val COPY_MARKDOWN = "copy-markdown"
+    const val COPY_RELATIVE_PATH = "copy-relative-path"
+    const val COPY_WIKILINK = "copy-wikilink"
+    const val COPY_SPITI_LINK = "copy-spiti-link"
+    const val LAUNCHER = "launcher.open"
+    const val SEARCH = "workspace.search"
+    const val HOME = "navigation.home"
+    const val BACK = "navigation.back"
+    const val FORWARD = "navigation.forward"
+    const val SETTINGS = "app.settings"
+
+    fun switchGroup(groupId: String): String = "switch-group-$groupId"
+}
+
 @Serializable
 sealed interface LauncherTarget {
+    val historyId: String
+        get() = when (this) {
+            Open -> WorkspaceCommandID.LAUNCHER
+            is Command -> id
+            is Path -> "path:$logicalPath"
+            is QuickAction -> "qa:$definedAtScopePath::$actionId@$anchorScopePath"
+            is Preset -> "preset:$id"
+        }
+
     @Serializable
     data object Open : LauncherTarget
 
@@ -70,7 +104,22 @@ sealed interface LauncherTarget {
     data class Path(val logicalPath: String) : LauncherTarget
 
     @Serializable
+    data class QuickAction(
+        val definedAtScopePath: String,
+        val actionId: String,
+        val anchorScopePath: String,
+    ) : LauncherTarget
+
+    @Serializable
     data class Preset(val id: String) : LauncherTarget
+
+    companion object {
+        fun quickAction(resolved: ResolvedQuickAction): QuickAction = QuickAction(
+            definedAtScopePath = resolved.definedAt.lowercase(Locale.ROOT),
+            actionId = resolved.action.id.trim().lowercase(Locale.ROOT),
+            anchorScopePath = resolved.anchor.lowercase(Locale.ROOT),
+        )
+    }
 }
 
 @Serializable

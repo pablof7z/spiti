@@ -8,6 +8,9 @@ import java.util.Locale
 
 object WorkspacePath {
     const val ROOT_README = "README.md"
+    const val ROOT_LOGICAL_PATH = "/"
+
+    fun logicalDirectoryPath(relativeDirectory: String): String = "/${relativeDirectory.trim('/')}"
 
     private val externalSchemes: Set<String> = setOf(
         "http", "https", "mailto", "tel", "sms", "household-member", "spiti", "tts29"
@@ -155,6 +158,12 @@ object WorkspacePath {
         fun companionDirectory(path: String): String = logicalPath(path).trimStart('/')
 
         fun resolveLogical(path: String): String? = logical[comparisonKey("/${path.trim('/')}")]
+
+        fun containsLogicalScope(path: String): Boolean {
+            val relative = comparisonKey(path.trim('/'))
+            return relative.isEmpty() || resolveLogical(path) != null ||
+                storage.keys.any { it.startsWith("$relative/") }
+        }
 
         fun resolveLink(rawTarget: String, fromSourcePath: String): String? {
             val target = relativeNoteTarget(rawTarget, fromSourcePath) ?: return null

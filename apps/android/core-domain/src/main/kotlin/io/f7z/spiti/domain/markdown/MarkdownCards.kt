@@ -1,5 +1,9 @@
 package io.f7z.spiti.domain.markdown
 
+fun formatWikilink(target: String, alias: String? = null): String {
+    val separatorAndAlias = alias?.takeIf { it.isNotBlank() }?.let { "|$it" }.orEmpty()
+    return "[[$target$separatorAndAlias]]"
+}
 
 data class MarkdownCard(
     val target: String,
@@ -10,8 +14,7 @@ data class MarkdownCard(
 ) {
     fun markdownLine(): String {
         val link = if (usesWikilink && !target.startsWith("https://") && !target.startsWith("http://")) {
-            val alias = label?.takeIf { it.isNotBlank() }?.let { "|$it" }.orEmpty()
-            "[[$target$alias]]"
+            formatWikilink(target, label)
         } else {
             "[${label?.takeIf { it.isNotBlank() } ?: target}]($target)"
         }

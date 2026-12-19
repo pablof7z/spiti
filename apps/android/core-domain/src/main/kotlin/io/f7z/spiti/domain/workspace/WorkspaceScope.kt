@@ -2,12 +2,12 @@ package io.f7z.spiti.domain.workspace
 
 import io.f7z.spiti.domain.markdown.NoteDocument
 
-data class WorkspaceScope(val rootPath: String) {
+data class WorkspaceScope(
+    val rootPath: String,
+    val companionDirectory: String = WorkspacePath.companionDirectory(rootPath),
+) {
     val isHome: Boolean
         get() = rootPath.equals(WorkspacePath.ROOT_README, ignoreCase = true)
-
-    val companionDirectory: String
-        get() = WorkspacePath.companionDirectory(rootPath)
 
     fun contains(path: String): Boolean {
         if (isHome) return true
@@ -80,6 +80,18 @@ data class WorkspaceScope(val rootPath: String) {
 
     companion object {
         val home: WorkspaceScope = WorkspaceScope(WorkspacePath.ROOT_README)
+
+        fun fromLogicalPath(path: String?, catalog: WorkspacePath.Catalog): WorkspaceScope? =
+            when (path) {
+                null, WorkspacePath.ROOT_LOGICAL_PATH -> home
+                else -> catalog.resolveLogical(path)?.let { storagePath ->
+                    WorkspaceScope(storagePath, catalog.companionDirectory(storagePath))
+                }
+            }
+
+        fun logicalPathForSelection(storagePath: String?, catalog: WorkspacePath.Catalog): String? =
+            storagePath?.takeIf(catalog::containsStorage)?.let(catalog::logicalPath)
+                ?.takeUnless { it == WorkspacePath.ROOT_LOGICAL_PATH }
 
         fun create(rawRootPath: String): WorkspaceScope {
             val trimmed = rawRootPath.trim()

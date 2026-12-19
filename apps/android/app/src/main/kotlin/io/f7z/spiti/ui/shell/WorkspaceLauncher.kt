@@ -126,12 +126,6 @@ data class LauncherCommandPrompt(val command: LauncherTarget.Command, val reques
 private fun launcherField(text: String, select: Boolean = false): TextFieldValue =
     TextFieldValue(text, if (select) TextRange(0, text.length) else TextRange(text.length))
 
-internal fun resolveLauncherScope(state: WorkspaceUiState, scopePath: String?): WorkspaceScope? {
-    if (scopePath == null || scopePath == "/") return WorkspaceScope.home
-    val storagePath = state.index.notePaths.resolveLogical(scopePath) ?: return null
-    return WorkspaceScope.create(storagePath)
-}
-
 @Composable
 internal fun WorkspaceLauncher(
     launcher: WorkspaceLauncherSession,
@@ -152,10 +146,8 @@ internal fun WorkspaceLauncher(
     val recentSearches = remember(groupId) { store.recentSearchesStoreOrNull()?.entries.orEmpty() }
     val quickOpenHistory = remember(groupId) { store.quickOpenHistory() }
     val catalog = state.index.notePaths
-    val currentStorage = state.destination.activeNotePath
-    val currentPath = currentStorage?.takeIf(catalog::containsStorage)?.let(catalog::logicalPath)
-        ?.takeUnless { it == "/" }
-    val scope = resolveLauncherScope(state, launcher.scopePath)
+    val currentPath = WorkspaceScope.logicalPathForSelection(state.destination.activeNotePath, catalog)
+    val scope = WorkspaceScope.fromLogicalPath(launcher.scopePath, catalog)
     val readIconAsset = remember(store, groupId, state.assetRevision) {
         { path: String -> store.readAssetBytes(path) }
     }

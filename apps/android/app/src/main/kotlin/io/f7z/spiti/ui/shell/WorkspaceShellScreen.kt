@@ -75,6 +75,7 @@ import io.f7z.spiti.domain.views.ViewDocument
 import io.f7z.spiti.domain.views.ViewResolution
 import io.f7z.spiti.domain.workspace.NoteChangeEntry
 import io.f7z.spiti.domain.workspace.WorkspacePath
+import io.f7z.spiti.domain.workspace.WorkspaceScope
 import io.f7z.spiti.pluginkit.PluginCommandOutcome
 import io.f7z.spiti.pluginkit.PluginEditorSelection
 import io.f7z.spiti.plugins.WorkspacePluginContentView
@@ -136,7 +137,6 @@ fun WorkspaceShellScreen(
     fun commands(current: WorkspaceUiState) = workspaceLauncherCommands(
         state = current,
         store = store,
-        onRunQuickAction = runAction,
         onOpenLauncher = { launcher.open(it) },
         onOpenSettings = onOpenSettings,
         onPageAction = { pageAction = it },
@@ -148,36 +148,52 @@ fun WorkspaceShellScreen(
         if (groupId == null || groupId != current.activeGroupId) return
         when (target) {
             LauncherTarget.Open -> launcher.open(LauncherMode.COMMANDS)
-            is LauncherTarget.Path -> store.openLogicalPath(target.logicalPath) { exists ->
-                if (exists) launcher.close()
-                else launcherError = "This path is unavailable in the active workspace."
+            is LauncherTarget.Path -> {
+                val revision = launcher.revision
+                store.openLogicalPath(target.logicalPath) { exists ->
+                    if (exists) commandHistory?.record(target.historyId)
+                    if (launcher.revision == revision) {
+                        if (exists) launcher.close()
+                        else launcherError = "This path is unavailable in the active workspace."
+                    }
+                }
             }
             is LauncherTarget.Preset -> {
                 val preset = hotkeys.keymap.presets.firstOrNull { it.id == target.id }
                 when {
                     preset == null -> launcherError = "This launcher preset is unavailable."
-                    resolveLauncherScope(current, preset.scopePath) == null ->
+                    WorkspaceScope.fromLogicalPath(preset.scopePath, current.index.notePaths) == null ->
                         launcherError = "This preset’s scope is unavailable in the active workspace."
                     else -> launcher.open(preset.mode, preset.query, preset.scopePath)
                 }
             }
+            is LauncherTarget.QuickAction -> {
+                val action = resolveLauncherQuickAction(target, current)
+                if (action == null) {
+                    launcherError = "This Quick Action is unavailable in the active workspace."
+                    return
+                }
+                runAction(action)
+                commandHistory?.record(target.historyId)
+                launcher.close()
+            }
             is LauncherTarget.Command -> {
-                val command = commands(current).firstOrNull { it.item.id == target.id }
-                if (command == null) {
+                val perform = commands(current).firstOrNull { it.target == target }?.perform
+                if (perform == null) {
                     launcher.cancelPrompt()
                     launcherError = "This command is unavailable in the active workspace."
                     return
                 }
                 val revision = launcher.revision
                 val result = try {
-                    command.perform(input)
+                    perform(input)
                 } catch (_: Exception) {
                     launcherError = "Couldn’t run this command."
                     return
                 }
                 when (result) {
                     PluginCommandOutcome.Handled -> {
-                        commandHistory?.record(target.id)
+                        commandHistory?.record(target.historyId)
                         if (launcher.revision == revision) launcher.close()
                     }
                     is PluginCommandOutcome.PromptLauncher -> launcher.requestInput(target, result.prompt)
@@ -402,7 +418,7 @@ private fun ShellMainContent(
     val parsedDoc = remember(persistedMarkdown) { NoteDocument(persistedMarkdown) }
 
     val groupId = state.activeGroupId
-    val scopePath = activeNotePath?.let(LayeredSettingsResolver::scopePath) ?: "/"
+    val scopePath = LayeredSettingsResolver.scopePath(activeNotePath.orEmpty())
     val pageActions = remember(scopePath, groupId, state.localSettings, state.sharedPathSettings, state.canMutateGroupSettings) {
         if (groupId == null || !state.canMutateGroupSettings) emptyList() else PathQuickActions.resolve(
             scopePath, QuickActionSurface.PAGE, groupId, state.localSettings, state.sharedPathSettings,

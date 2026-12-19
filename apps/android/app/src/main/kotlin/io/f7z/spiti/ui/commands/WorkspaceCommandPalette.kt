@@ -49,9 +49,14 @@ import io.f7z.spiti.domain.views.CommandSearchItem
 import io.f7z.spiti.pluginkit.PluginCommandOutcome
 
 internal data class WorkspaceCommand(
-    val item: CommandSearchItem,
-    val perform: (String?) -> PluginCommandOutcome,
-)
+    val target: LauncherTarget,
+    val title: String,
+    val category: String,
+    val subtitle: String? = null,
+    val perform: ((String?) -> PluginCommandOutcome)? = null,
+) {
+    val item: CommandSearchItem = CommandSearchItem(target.historyId, title, category, subtitle)
+}
 
 @Composable
 internal fun WorkspaceCommandPalette(
@@ -59,18 +64,19 @@ internal fun WorkspaceCommandPalette(
     recent: List<String>,
     query: TextFieldValue,
     onQueryChange: (TextFieldValue) -> Unit,
-    onRun: (LauncherTarget.Command) -> Unit,
+    onRun: (LauncherTarget) -> Unit,
     onAssignShortcut: (ShortcutAssignment) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var selectedId by remember { mutableStateOf<String?>(null) }
+    val commandsById = commands.associateBy { it.item.id }
     val matches = CommandPalette.filter(commands.map { it.item }, query.text, recent)
     val selection = selectedId?.takeIf { id -> matches.any { it.item.id == id } } ?: matches.firstOrNull()?.item?.id
     val focus = remember { FocusRequester() }
     val list = rememberLazyListState()
 
     fun runSelection() {
-        selection?.let { onRun(LauncherTarget.Command(it)) }
+        selection?.let(commandsById::get)?.target?.let(onRun)
     }
 
     LaunchedEffect(selection) {
@@ -113,7 +119,7 @@ internal fun WorkspaceCommandPalette(
                 items(matches, key = { it.item.id }) { match ->
                     val item = match.item
                     val isSelected = item.id == selection
-                    val target = LauncherTarget.Command(item.id)
+                    val target = commandsById.getValue(item.id).target
                     ListItem(
                         headlineContent = {
                             Text(buildAnnotatedString {
