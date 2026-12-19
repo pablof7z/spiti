@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for tools/xcode-verify queue, warm slot, and flag management."""
+"""Unit tests for tools/xcode-verify queue, warm slot, export, and log pruning."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import pathlib
 import signal
 import stat
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
@@ -28,6 +27,21 @@ import json, os, pathlib, sys, time
 args = sys.argv[1:]
 mode = os.environ.get("FAKE_MODE", "record")
 record_path = os.environ.get("FAKE_RECORD")
+
+dd = None
+if "-derivedDataPath" in args:
+    dd = pathlib.Path(args[args.index("-derivedDataPath") + 1])
+
+if dd is not None:
+    if os.environ.get("FAKE_CREATE_LOGS") == "1":
+        log_dir = dd / "Logs" / "Test" / "fake.xcresult"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        (log_dir / "data.bin").write_text("unretained-log")
+    if os.environ.get("FAKE_CREATE_PRODUCT") == "1":
+        app = dd / "Build" / "Products" / "Release-maccatalyst" / "Spiti.app" / "Contents" / "MacOS"
+        app.mkdir(parents=True, exist_ok=True)
+        (app / "Spiti").write_text("binary-payload")
+        (dd / "Build" / "Products" / "SpitiUIReview.xctestrun").write_text("xctestrun-payload")
 
 start = time.monotonic()
 if mode == "sleep":
@@ -87,7 +101,6 @@ class XcodeVerifyTests(unittest.TestCase):
         self.assertIn("-jobs", args)
         self.assertEqual(args[args.index("-jobs") + 1], "6")
         self.assertIn("COMPILER_INDEX_STORE_ENABLE=NO", args)
-        # Warm slot persists after run.
         self.assertTrue((self.cache_dir / "slot-0").is_dir())
 
     def test_respects_explicit_jobs_and_index_setting(self) -> None:
@@ -146,6 +159,55 @@ class XcodeVerifyTests(unittest.TestCase):
         self.assertFalse((slot / "stale.txt").exists())
         self.assertTrue((spm / "keep.txt").exists())
 
+    def test_prunes_unretained_slot_logs_after_run(self) -> None:
+        subprocess.run(
+            [str(XCODE_VERIFY), "test", "-scheme", "Spiti"],
+            env=self.base_env(FAKE_CREATE_LOGS="1"),
+            check=True,
+        )
+        self.assertFalse((self.cache_dir / "slot-0" / "Logs").exists())
+
+    def test_export_product_clones_app_and_full_products_under_lock(self) -> None:
+        exported_app = self.tmp_path / "out" / "Spiti.app"
+        exported_all = self.tmp_path / "all-products"
+        subprocess.run(
+            [
+                str(XCODE_VERIFY),
+                "--export-product",
+                f"Release-maccatalyst/Spiti.app={exported_app}",
+                "--export-product",
+                f".={exported_all}",
+                "build",
+                "-scheme",
+                "Spiti",
+            ],
+            env=self.base_env(FAKE_CREATE_PRODUCT="1"),
+            check=True,
+        )
+        self.assertEqual(
+            (exported_app / "Contents" / "MacOS" / "Spiti").read_text(),
+            "binary-payload",
+        )
+        self.assertEqual(
+            (exported_all / "SpitiUIReview.xctestrun").read_text(),
+            "xctestrun-payload",
+        )
+
+    def test_export_product_rejects_traversal(self) -> None:
+        res = subprocess.run(
+            [
+                str(XCODE_VERIFY),
+                "--export-product",
+                f"../escape={self.tmp_path / 'out'}",
+                "build",
+            ],
+            env=self.base_env(),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("Invalid --export-product", res.stderr)
+
     def test_sigint_releases_lock_for_next_run(self) -> None:
         p1 = subprocess.Popen(
             [str(XCODE_VERIFY), "test"],
@@ -153,10 +215,16 @@ class XcodeVerifyTests(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
-        time.sleep(0.15)
-        p1.send_signal(signal.SIGINT)
-        p1.wait(timeout=5)
-        self.assertEqual(p1.returncode, 128 + signal.SIGINT)
+        try:
+            time.sleep(0.15)
+            p1.send_signal(signal.SIGINT)
+            p1.wait(timeout=5)
+            self.assertEqual(p1.returncode, 128 + signal.SIGINT)
+        finally:
+            if p1.stdout:
+                p1.stdout.close()
+            if p1.stderr:
+                p1.stderr.close()
 
         rec = self.tmp_path / "after-sigint.json"
         res = subprocess.run(

@@ -248,22 +248,23 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True)
     fixture_executable = fixture_binary()
-    derived = Path(tempfile.mkdtemp(prefix="spiti-idle-render-dd.", dir="/tmp"))
+    exported_products = Path(tempfile.mkdtemp(prefix="spiti-idle-render-products.", dir="/tmp"))
     simulator = run("xcrun", "simctl", "create", "Spiti Idle Render Review",
                     args.device_type, args.runtime, capture=True).strip()
     try:
         run("xcrun", "simctl", "boot", simulator)
-        run("xcodebuild", "build-for-testing", "-project", PROJECT, "-scheme", "SpitiUIReview",
+        run(str(ROOT / "tools/xcode-verify"), "--export-product", f".={exported_products}",
+            "build-for-testing", "-project", PROJECT, "-scheme", "SpitiUIReview",
             "-configuration", "Debug", "-destination", f"platform=iOS Simulator,id={simulator}",
-            "-derivedDataPath", derived, "-parallel-testing-enabled", "NO", "CODE_SIGNING_ALLOWED=NO")
+            "-parallel-testing-enabled", "NO", "CODE_SIGNING_ALLOWED=NO")
         run("xcrun", "simctl", "bootstatus", simulator, "-b", timeout=600)
-        test_run, = (derived / "Build/Products").glob("*.xctestrun")
+        test_run, = exported_products.glob("*.xctestrun")
         exercise(simulator, output, test_run, fixture_executable)
         report(output)
     finally:
         subprocess.run(["xcrun", "simctl", "shutdown", simulator], check=False)
         subprocess.run(["xcrun", "simctl", "delete", simulator], check=False)
-        shutil.rmtree(derived, ignore_errors=True)
+        shutil.rmtree(exported_products, ignore_errors=True)
 
 
 if __name__ == "__main__":

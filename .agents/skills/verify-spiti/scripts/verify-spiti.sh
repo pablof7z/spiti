@@ -517,7 +517,7 @@ cmd_drive() {
   if [[ -n "$EXPLICIT_DERIVED_DATA_PATH" ]]; then
     echo "DerivedData: $EXPLICIT_DERIVED_DATA_PATH (explicit override)"
   else
-    echo "DerivedData: managed per-run scratch via tools/xcode-verify (auto-cleaned on exit)"
+    echo "DerivedData: managed warm slot via tools/xcode-verify (serialized, bounded, internal Logs auto-pruned)"
   fi
   echo "Evidence:    $evidence_dir"
 

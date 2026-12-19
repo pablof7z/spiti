@@ -146,27 +146,43 @@ class FloatingHUD:
                 self.proc.kill()
 
 
-def build_mac_catalyst_app(derived_data: Path) -> Path:
-    cmd = [
-        "xcodebuild",
-        "build",
-        "-project", str(REPO_ROOT / "apps/ios/Spiti.xcodeproj"),
-        "-scheme", "Spiti",
-        "-configuration", "Debug",
-        "-destination", "platform=macOS,variant=Mac Catalyst",
-        "-derivedDataPath", str(derived_data),
-        "SWIFT_OPTIMIZATION_LEVEL=-O",
-        "CODE_SIGNING_ALLOWED=NO",
-    ]
-    print(f"[bench] Building Mac Catalyst Spiti.app (-O, isolated DD={derived_data})...", flush=True)
+def build_mac_catalyst_app(derived_data: Path | None, export_app_path: Path | None = None) -> Path:
+    if derived_data is not None:
+        cmd = [
+            "xcodebuild",
+            "build",
+            "-project", str(REPO_ROOT / "apps/ios/Spiti.xcodeproj"),
+            "-scheme", "Spiti",
+            "-configuration", "Debug",
+            "-destination", "platform=macOS,variant=Mac Catalyst",
+            "-derivedDataPath", str(derived_data),
+            "SWIFT_OPTIMIZATION_LEVEL=-O",
+            "CODE_SIGNING_ALLOWED=NO",
+        ]
+        print(f"[bench] Building Mac Catalyst Spiti.app (-O, explicit DD={derived_data})...", flush=True)
+        expected_app = derived_data / "Build/Products/Debug-maccatalyst/Spiti.app"
+    else:
+        assert export_app_path is not None
+        cmd = [
+            str(REPO_ROOT / "tools/xcode-verify"),
+            "--export-product", f"Debug-maccatalyst/Spiti.app={export_app_path}",
+            "build",
+            "-project", str(REPO_ROOT / "apps/ios/Spiti.xcodeproj"),
+            "-scheme", "Spiti",
+            "-configuration", "Debug",
+            "-destination", "platform=macOS,variant=Mac Catalyst",
+            "SWIFT_OPTIMIZATION_LEVEL=-O",
+            "CODE_SIGNING_ALLOWED=NO",
+        ]
+        print(f"[bench] Building Mac Catalyst Spiti.app (-O, warm queue via tools/xcode-verify)...", flush=True)
+        expected_app = export_app_path
     res = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True)
     if res.returncode != 0:
         tail = "\n".join(res.stdout.splitlines()[-40:] + res.stderr.splitlines()[-20:])
         raise RuntimeError(f"xcodebuild failed (exit {res.returncode}):\n{tail}")
-    app_path = derived_data / "Build/Products/Debug-maccatalyst/Spiti.app"
-    if not app_path.exists():
-        raise RuntimeError(f"Built app not found at {app_path}")
-    return app_path
+    if not expected_app.exists():
+        raise RuntimeError(f"Built app not found at {expected_app}")
+    return expected_app
 
 
 def analyze_sample(sample_path: Path) -> dict:
@@ -292,7 +308,7 @@ def main() -> int:
     parser.add_argument("--hover-stride", type=int, default=5, help="Send a pointer hover move every N keys (0=off)")
     parser.add_argument("--notes", type=int, default=200, help="Number of seeded notes in synthetic workspace")
     parser.add_argument("--app", type=Path, default=None, help="Prebuilt Mac Catalyst Spiti.app path")
-    parser.add_argument("--derived-data", type=Path, default=None, help="Explicit DerivedData path (omit for isolated per-run scratch DerivedData that auto-cleans on exit)")
+    parser.add_argument("--derived-data", type=Path, default=None, help="Explicit DerivedData path (omit to reuse tools/xcode-verify warm queue without allocating duplicate DerivedData)")
     parser.add_argument("--out", type=Path, default=None, help="Evidence output directory")
     parser.add_argument("--label", type=str, default="run", help="Run label (e.g. before, after)")
     parser.add_argument("--compare", nargs=2, metavar=("BEFORE_JSON", "AFTER_JSON"), help="Compare two report.json files")
@@ -337,13 +353,12 @@ def main() -> int:
     if args.app:
         app_path = args.app
     else:
-        if args.derived_data is not None:
-            build_dd = args.derived_data
-        else:
-            owned_derived_data = Path(tempfile.mkdtemp(prefix="spiti-typing-bench-dd.", dir="/tmp"))
-            build_dd = owned_derived_data
         try:
-            app_path = build_mac_catalyst_app(build_dd)
+            if args.derived_data is not None:
+                app_path = build_mac_catalyst_app(args.derived_data)
+            else:
+                owned_derived_data = Path(tempfile.mkdtemp(prefix="spiti-typing-bench-app.", dir="/tmp"))
+                app_path = build_mac_catalyst_app(None, owned_derived_data / "Spiti.app")
         except BaseException:
             if owned_derived_data is not None:
                 shutil.rmtree(owned_derived_data, ignore_errors=True)

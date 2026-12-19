@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Managed local Xcode verification wrapper for Spiti+.
+"""Managed local Xcode verification and delivery build wrapper for Spiti+.
 
 Serializes concurrent local `xcodebuild` runs via an OS `flock` build queue,
 caps parallel compiler jobs so interactive apps stay responsive, disables
-throwaway index-store writes, shares SPM checkouts, and reuses a single bounded
-warm DerivedData slot for fast incremental rebuilds.
+throwaway index-store writes, shares SPM checkouts, prunes unretained internal
+`Logs/` after each run, and reuses a single bounded warm DerivedData slot for
+fast incremental rebuilds.
 
-Use this for disposable local builds and tests. Keep explicitly retained review
-artifacts (for example `-resultBundlePath <dir>/run.xcresult`) and release
-archives outside the managed cache directory.
+Use `--export-product <relpath>=<dest>` to APFS-clone signed `.app` bundles or
+`Build/Products` out of the warm slot while still holding the build lock, so
+delivery and benchmark callers never allocate duplicate DerivedData trees and
+concurrent builds never clobber exported products.
 """
 
 from __future__ import annotations
@@ -30,27 +32,33 @@ DEFAULT_MAX_SLOT_BYTES = 6 * 1024 * 1024 * 1024  # 6 GiB
 
 def usage() -> str:
     return (
-        "Usage: tools/xcode-verify [--clean] <xcodebuild-args...>\n"
+        "Usage: tools/xcode-verify [--clean] [--export-product <rel>=<dest>]... <xcodebuild-args...>\n"
         "\n"
         "Runs xcodebuild through a 1-slot flock build queue with a bounded warm\n"
-        "DerivedData slot, shared SPM checkout cache, capped -jobs, and\n"
-        "COMPILER_INDEX_STORE_ENABLE=NO.\n"
+        "DerivedData slot, shared SPM checkout cache, capped -jobs,\n"
+        "COMPILER_INDEX_STORE_ENABLE=NO, and automatic pruning of unretained slot Logs/.\n"
         "\n"
         "Examples:\n"
         "  tools/xcode-verify test -project apps/ios/Spiti.xcodeproj -scheme Spiti \\\n"
         "    -destination 'platform=macOS,variant=Mac Catalyst,arch=arm64' \\\n"
         "    -only-testing:SpitiTests/MacRestartCoordinatorTests CODE_SIGNING_ALLOWED=NO\n"
         "\n"
+        "  tools/xcode-verify --export-product Release-maccatalyst/Spiti.app=/tmp/out/Spiti.app \\\n"
+        "    build -project apps/ios/Spiti.xcodeproj -scheme Spiti -configuration Release \\\n"
+        "    -destination 'platform=macOS,arch=arm64,variant=Mac Catalyst' -allowProvisioningUpdates\n"
+        "\n"
         "Options / Env:\n"
         "  --clean / SPITI_XCODE_VERIFY_CLEAN=1   Wipe warm DerivedData slot before building.\n"
+        "  --export-product <rel>=<dest>          Clone Build/Products/<rel> to <dest> under lock\n"
+        "                                         (use '.' to clone all of Build/Products).\n"
         "  SPITI_XCODE_VERIFY_JOBS=<N>            Override default -jobs cap.\n"
         "  SPITI_XCODE_VERIFY_CACHE_DIR=<DIR>     Override cache directory.\n"
         "  SPITI_XCODE_VERIFY_MAX_CACHE_GB=<GB>   Auto-wipe warm slot when larger than GB (default 6).\n"
         "\n"
         "Notes:\n"
         "  - Do not pass -derivedDataPath (managed automatically).\n"
-        "  - Pass -resultBundlePath <retained-path> to keep .xcresult output outside cache.\n"
-        "  - For release archives/exports or remote M1 simulator runs, use their dedicated workflows.\n"
+        "  - Pass -resultBundlePath <retained-path> to keep .xcresult output outside the warm slot.\n"
+        "  - For TestFlight .xcarchive exports or remote M1 simulator runs, use their dedicated workflows.\n"
     )
 
 
@@ -93,6 +101,70 @@ def resolve_cache_dir() -> pathlib.Path:
         raise ValueError(f"Refusing to place xcode-verify cache inside live container: {base}")
     base.mkdir(parents=True, exist_ok=True)
     return base
+
+
+def parse_export_spec(spec: str) -> tuple[pathlib.PurePosixPath, pathlib.Path]:
+    if "=" not in spec:
+        raise ValueError(f"Invalid --export-product value {spec!r}; expected <relpath>=<dest>")
+    rel_raw, dest_raw = spec.split("=", 1)
+    rel_clean = rel_raw.strip()
+    dest_clean = dest_raw.strip()
+    if not rel_clean or not dest_clean:
+        raise ValueError(f"Invalid --export-product value {spec!r}; expected <relpath>=<dest>")
+    rel_path = pathlib.PurePosixPath(rel_clean)
+    if rel_path.is_absolute() or ".." in rel_path.parts:
+        raise ValueError(f"Invalid --export-product relative path {rel_raw!r}")
+    dest_path = pathlib.Path(dest_clean).expanduser().resolve()
+    if dest_path == LIVE_CONTAINER or LIVE_CONTAINER in dest_path.parents:
+        raise ValueError(f"Refusing to export product into live container: {dest_path}")
+    return rel_path, dest_path
+
+
+def export_product(slot_dd: pathlib.Path, rel_path: pathlib.PurePosixPath, dest_path: pathlib.Path) -> None:
+    products_root = (slot_dd / "Build" / "Products").resolve()
+    src = products_root if str(rel_path) == "." else (products_root / str(rel_path)).resolve()
+    if src != products_root and products_root not in src.parents:
+        raise ValueError(f"Export source escapes Build/Products: {src}")
+    if not src.exists():
+        raise FileNotFoundError(f"Built product not found at {src}")
+
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    if dest_path.exists() or dest_path.is_symlink():
+        if dest_path.is_dir() and not dest_path.is_symlink():
+            remove_tree_reliable(dest_path)
+        else:
+            dest_path.unlink()
+
+    # Prefer APFS copy-on-write clone (`cp -cRp`) on macOS: preserves code signatures,
+    # symlinks, and xattrs while allocating near-zero extra disk blocks. Fall back to
+    # `ditto` (cross-volume) or shutil.copy2/copytree on non-macOS.
+    if sys.platform == "darwin":
+        clone_res = subprocess.run(
+            ["/bin/cp", "-cRp", str(src), str(dest_path)],
+            capture_output=True,
+            text=True,
+        )
+        if clone_res.returncode == 0:
+            return
+        if dest_path.exists():
+            if dest_path.is_dir() and not dest_path.is_symlink():
+                remove_tree_reliable(dest_path)
+            else:
+                dest_path.unlink()
+        ditto_res = subprocess.run(
+            ["/usr/bin/ditto", str(src), str(dest_path)],
+            capture_output=True,
+            text=True,
+        )
+        if ditto_res.returncode != 0:
+            raise RuntimeError(
+                f"Failed to export {src} -> {dest_path}: {ditto_res.stderr.strip() or clone_res.stderr.strip()}"
+            )
+    else:
+        if src.is_dir():
+            shutil.copytree(src, dest_path, symlinks=True)
+        else:
+            shutil.copy2(src, dest_path)
 
 
 def directory_size_bytes(path: pathlib.Path, limit: int) -> int:
@@ -169,12 +241,32 @@ def main(argv: list[str]) -> int:
         return 0 if argv else 2
 
     clean_requested = os.environ.get("SPITI_XCODE_VERIFY_CLEAN", "").strip() in ("1", "true", "yes")
+    exports: list[tuple[pathlib.PurePosixPath, pathlib.Path]] = []
     xcode_args: list[str] = []
-    for arg in argv:
-        if arg == "--clean" and not xcode_args:
-            clean_requested = True
-            continue
-        xcode_args.append(arg)
+
+    idx = 0
+    try:
+        while idx < len(argv):
+            arg = argv[idx]
+            if not xcode_args and arg == "--clean":
+                clean_requested = True
+                idx += 1
+                continue
+            if not xcode_args and arg == "--export-product":
+                if idx + 1 >= len(argv):
+                    raise ValueError("--export-product requires a <relpath>=<dest> argument")
+                exports.append(parse_export_spec(argv[idx + 1]))
+                idx += 2
+                continue
+            if not xcode_args and arg.startswith("--export-product="):
+                exports.append(parse_export_spec(arg.split("=", 1)[1]))
+                idx += 1
+                continue
+            xcode_args.extend(argv[idx:])
+            break
+    except ValueError as exc:
+        print(f"tools/xcode-verify: {exc}", file=sys.stderr)
+        return 2
 
     if not xcode_args:
         print(usage(), end="", file=sys.stderr)
@@ -261,12 +353,25 @@ def main(argv: list[str]) -> int:
             received_signal = sig
             terminate_process_group(proc, sig)
             rc = 128 + sig
+
         if received_signal is not None:
             return 128 + received_signal
+
+        if rc == 0 and exports:
+            try:
+                for rel_path, dest_path in exports:
+                    export_product(slot_dd, rel_path, dest_path)
+            except Exception as exc:
+                print(f"tools/xcode-verify: export failed: {exc}", file=sys.stderr)
+                return 1
+
         return rc
     finally:
         if proc is not None and proc.poll() is None:
             terminate_process_group(proc, signal.SIGTERM)
+        # Prune unretained internal xcodebuild Logs/ (e.g. default .xcresult bundles)
+        # while never touching caller-supplied -resultBundlePath outputs outside slot-0.
+        remove_tree_reliable(slot_dd / "Logs")
         try:
             fcntl.flock(lock_fd, fcntl.LOCK_UN)
         except OSError:
