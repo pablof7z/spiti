@@ -751,7 +751,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     @MainActor
     func testSearchPathDepthIsDisclosedAfterSelectingPath() {
         continueAfterFailure = false
-        let app = launchFilterReview()
+        let app = launchFilterReview(scenario: "sidebar-showcase")
         openSearchScreen(in: app)
         let closeKeyboard = app.buttons["close"].firstMatch
         if closeKeyboard.waitForExistence(timeout: 2) {
@@ -770,9 +770,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let options = app.buttons["criterion-path-options"]
         XCTAssertFalse(options.exists)
         capture("Path filter before selecting a folder", in: app)
-        let contacts = app.cells.containing(.staticText, identifier: "Contacts").firstMatch
-        XCTAssertTrue(contacts.waitForExistence(timeout: 5), app.debugDescription)
-        contacts.tap()
+        let projects = app.cells.matching(NSPredicate(format: "label == %@", "Projects")).firstMatch
+        XCTAssertTrue(projects.waitForExistence(timeout: 5), app.debugDescription)
+        projects.tap()
         XCTAssertTrue(options.waitForExistence(timeout: 5), app.debugDescription)
         options.tap()
         let immediateChildren = app.buttons["Immediate Children"].firstMatch
@@ -944,10 +944,10 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
-    private func launchFilterReview() -> XCUIApplication {
+    private func launchFilterReview(scenario: String = "sample-workspace") -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
-        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = scenario
         app.launch()
         return app
     }
