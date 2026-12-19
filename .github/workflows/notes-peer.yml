@@ -16,6 +16,8 @@ on:
       - tools/worktree-rm
       - crates/notes-peer/BUILD.bazel
       - crates/notes-peer/**
+      - crates/spiti-host/BUILD.bazel
+      - crates/spiti-host/**
       - apps/backend/Cargo.toml
       - apps/backend/BUILD.bazel
       - apps/backend/src/**/*.rs

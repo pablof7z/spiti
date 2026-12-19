@@ -18,7 +18,13 @@ use notes_peer::{
     group::{GroupInvite, PEOPLE_ROOM, People, label},
     workspace::{CATALOG_ROOM, Catalog},
 };
-use spiti::{
+use spiti_cli::{
+    ApplyArgs, AttachArgs, Cli, Command, DeviceCommand, EditArgs, GroupCommand, GroupJoinArgs,
+    GroupLeaveArgs, GroupListArgs, HookCommand, HookLogArgs, HookTestArgs, ListArgs, MoveArgs,
+    ParseOutcome, PresenceCommand, PropCommand, ReadArgs, WatchArgs, build_cli_command, cli_styles,
+    generate_completions, parse_cli_from,
+};
+use spiti_host::{
     cli_path::{
         display_path_without_catalog, load_path_resolver, missing_note_error,
         resolve_existing_with_hint,
@@ -34,12 +40,6 @@ use spiti::{
     },
     outline::{ContentInput, ItemInput, NodePatch, OrderedPatches, ReplaceSpec},
     write_tx::EditSession,
-};
-use spiti_cli::{
-    ApplyArgs, AttachArgs, Cli, Command, DeviceCommand, EditArgs, GroupCommand, GroupJoinArgs,
-    GroupLeaveArgs, GroupListArgs, HookCommand, HookLogArgs, HookTestArgs, ListArgs, MoveArgs,
-    ParseOutcome, PresenceCommand, PropCommand, ReadArgs, WatchArgs, build_cli_command, cli_styles,
-    generate_completions, parse_cli_from,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -276,8 +276,8 @@ pub(crate) async fn send_rpc(socket: &Path, request: &ControlRequest) -> Result<
 
 async fn run_daemon(cfg: &ResolvedConfig) -> Result<()> {
     let _lock = DaemonLock::acquire(&cfg.lock_path)?;
-    if let Some(qos) = spiti::daemon::macos_thread_qos_class()
-        && spiti::daemon::is_throttled_macos_qos(qos)
+    if let Some(qos) = spiti_host::daemon::macos_thread_qos_class()
+        && spiti_host::daemon::is_throttled_macos_qos(qos)
     {
         eprintln!(
             "WARNING: spiti daemon started with throttled macOS QoS (0x{qos:x}); set ProcessType=Interactive in LaunchAgent plist to avoid multi-second CLI stalls under load"
@@ -467,7 +467,7 @@ async fn run_groups(cfg: &ResolvedConfig, args: GroupListArgs) -> Result<()> {
     }
 
     let scanned = scan_disk_groups(&cfg.groups_dir)?;
-    let slugs = spiti::config::compute_group_slugs(&scanned);
+    let slugs = spiti_host::config::compute_group_slugs(&scanned);
     if as_json {
         let items: Vec<serde_json::Value> = scanned
             .iter()
@@ -516,7 +516,7 @@ async fn run_leave(cfg: &ResolvedConfig, args: GroupLeaveArgs) -> Result<()> {
     let _lock = lock_group_changes(&cfg.groups_dir)?;
     let group_id = resolve_disk_group_id(&cfg.groups_dir, selector)?;
     let scanned = scan_disk_groups(&cfg.groups_dir)?;
-    let slugs = spiti::config::compute_group_slugs(&scanned);
+    let slugs = spiti_host::config::compute_group_slugs(&scanned);
     let label = slugs
         .get(&group_id)
         .cloned()
@@ -588,7 +588,7 @@ async fn run_group(action: GroupCommand) -> Result<()> {
             fs::rename(&staging, &final_dir)?;
             refresh_disk_symlinks(&cfg.groups_dir)?;
             let scanned = scan_disk_groups(&cfg.groups_dir)?;
-            let slugs = spiti::config::compute_group_slugs(&scanned);
+            let slugs = spiti_host::config::compute_group_slugs(&scanned);
             let label = slugs
                 .get(&parsed_id)
                 .cloned()
@@ -729,7 +729,7 @@ async fn run_hooks_test(cfg: &ResolvedConfig, args: HookTestArgs) -> Result<()> 
                 [] => bail!("no groups are joined yet; run 'spiti group join <invite>' first"),
                 [(only, _)] => *only,
                 many => {
-                    let slugs = spiti::config::compute_group_slugs(many);
+                    let slugs = spiti_host::config::compute_group_slugs(many);
                     let mut available: Vec<String> = many
                         .iter()
                         .map(|(id, name)| {
@@ -751,7 +751,7 @@ async fn run_hooks_test(cfg: &ResolvedConfig, args: HookTestArgs) -> Result<()> 
         }
     };
     let scanned_for_label = scan_disk_groups(&cfg.groups_dir)?;
-    let group_sel = spiti::config::compute_group_slugs(&scanned_for_label)
+    let group_sel = spiti_host::config::compute_group_slugs(&scanned_for_label)
         .get(&group_id)
         .cloned()
         .flatten()

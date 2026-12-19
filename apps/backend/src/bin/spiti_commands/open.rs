@@ -13,7 +13,7 @@ use notes_peer::{
     plugins::spiti_plugin_api::{CommandDescriptor, CommandExecutionMode, CommandScope},
 };
 use serde::{Deserialize, Serialize};
-use spiti::control_socket::ControlRequest;
+use spiti_host::control_socket::ControlRequest;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,

@@ -1,5 +1,4 @@
 use std::{
-    env,
     io::{Read, Write, stdin},
     path::Path,
     process::{Command, Stdio},
@@ -8,7 +7,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use notes_peer::{logical_path::PathResolver, workspace_path::WorkspacePath};
 use serde_json::Value;
-use spiti::{
+use spiti_host::{
     cli_path::{missing_note_error, resolve_existing_with_hint, sanitize_search_result},
     control_socket::ControlRequest,
 };
@@ -38,11 +37,7 @@ pub(crate) async fn search(socket: &Path, selector: Option<&str>, args: SearchAr
         "supply --view FILE_OR_PATH or non-empty --text TEXT"
     );
 
-    let engine = env::current_exe()?.with_file_name("spiti-search-engine");
-    ensure!(
-        engine.is_file(),
-        "search evaluator is missing beside spiti; build it with apps/backend/scripts/build-search-engine.sh"
-    );
+    let engine = spiti_host::hooks::resolve_search_engine_path()?;
     let (group_id, group_label) = resolve_group(socket, selector).await?;
     let mut snapshot = rpc(
         socket,

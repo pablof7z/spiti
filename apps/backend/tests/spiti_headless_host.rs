@@ -7,7 +7,7 @@ use std::{
 };
 
 use serde_json::Value;
-use spiti::{
+use spiti_host::{
     config::{HookConfig, HookEvent},
     force::ForceFlags,
     hooks::{

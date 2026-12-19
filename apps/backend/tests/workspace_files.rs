@@ -82,7 +82,7 @@ fn kind2_handoff_is_on_disk_and_survives_reopen() -> Result<()> {
         checkpoint::RoomStore,
         workspace::{CATALOG_ROOM, Catalog},
     };
-    use spiti::workspace_peer::FolderWorkspace;
+    use spiti_host::workspace_peer::FolderWorkspace;
 
     let directory = tempdir()?;
     let markdown = directory.path().join("notes");
@@ -133,7 +133,7 @@ fn external_delete_and_recreation_never_reuse_the_old_note() -> Result<()> {
         checkpoint::RoomStore,
         workspace::{CATALOG_ROOM, Catalog},
     };
-    use spiti::workspace_peer::FolderWorkspace;
+    use spiti_host::workspace_peer::FolderWorkspace;
 
     let directory = tempdir()?;
     let state = directory.path().join("checkpoint.sqlite");
@@ -177,7 +177,7 @@ fn recovers_an_external_save_displaced_by_projection() -> Result<()> {
         checkpoint::{CheckpointStore, RoomStore},
         workspace::{CATALOG_ROOM, Catalog},
     };
-    use spiti::workspace_peer::FolderWorkspace;
+    use spiti_host::workspace_peer::FolderWorkspace;
 
     let directory = tempdir()?;
     let markdown = directory.path().join("notes");
@@ -232,7 +232,7 @@ fn recovers_an_external_save_displaced_by_projection() -> Result<()> {
 #[test]
 fn projects_the_shared_people_file_and_merges_external_changes() -> Result<()> {
     use notes_peer::group::PeopleFile;
-    use spiti::workspace_peer::FolderWorkspace;
+    use spiti_host::workspace_peer::FolderWorkspace;
 
     let fixture = tempdir()?;
     let folder_path = fixture.path().join("notes");
@@ -266,7 +266,7 @@ fn projects_the_shared_people_file_and_merges_external_changes() -> Result<()> {
 #[test]
 fn tombstoned_notes_are_removed_from_disk_when_unmodified() -> Result<()> {
     use notes_peer::PeerNoteWrite;
-    use spiti::workspace_peer::FolderWorkspace;
+    use spiti_host::workspace_peer::FolderWorkspace;
 
     let fixture = tempdir()?;
     let folder_path = fixture.path().join("notes");
@@ -298,7 +298,7 @@ fn tombstoned_notes_are_removed_from_disk_when_unmodified() -> Result<()> {
 
 #[test]
 fn folder_workspace_reconcile_files_yields_store_mutex_across_chunks() -> Result<()> {
-    use spiti::workspace_peer::FolderWorkspace;
+    use spiti_host::workspace_peer::FolderWorkspace;
     use std::{
         sync::{Arc, Barrier},
         time::{Duration, Instant},
@@ -353,7 +353,7 @@ fn folder_workspace_reconcile_files_yields_store_mutex_across_chunks() -> Result
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn control_socket_reads_stay_responsive_during_reconcile_files() -> Result<()> {
-    use spiti::{
+    use spiti_host::{
         control_socket::{ControlRequest, ControlSocketServer},
         daemon::GroupManager,
         workspace_peer::FolderWorkspace,

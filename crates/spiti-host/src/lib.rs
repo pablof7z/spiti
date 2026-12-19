@@ -1,3 +1,5 @@
+uniffi::setup_scaffolding!();
+
 pub mod cli_path;
 pub mod cli_session;
 pub mod config;
@@ -8,6 +10,7 @@ mod frontmatter;
 pub mod guarded_edit;
 pub mod hooks;
 pub use notes_peer::link_rewrite;
+pub mod mac_ipc;
 pub mod outline;
 pub mod tree_edit;
 pub mod watch;

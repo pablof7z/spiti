@@ -1061,6 +1061,7 @@ def check_no_saved_view_terminology(root: pathlib.Path) -> list[str]:
     for rel_dir, glob in (
         ("apps/ios/SpitiUIReviewTests", "*.swift"),
         ("apps/backend/src", "*.rs"),
+        ("crates/spiti-host/src", "*.rs"),
         ("apps/backend/search-engine", "*.swift"),
         (".agents/skills", "*.md"),
     ):

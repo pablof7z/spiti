@@ -10,7 +10,7 @@ use notes_peer::{
     LocalNotes, group::label, is_valid_pairing_token, linked_devices_at_state_path,
     pair_with_device, remove_device_at_state_path,
 };
-use spiti::{config::ResolvedConfig, control_socket::ControlRequest};
+use spiti_host::{config::ResolvedConfig, control_socket::ControlRequest};
 use uuid::Uuid;
 
 use crate::{
@@ -145,7 +145,7 @@ pub(super) fn run_list(cfg: &ResolvedConfig, args: DeviceListArgs) -> Result<()>
     };
 
     let all_groups = scan_disk_groups(&cfg.groups_dir)?;
-    let slugs = spiti::config::compute_group_slugs(&all_groups);
+    let slugs = spiti_host::config::compute_group_slugs(&all_groups);
     let mut rows = Vec::new();
     for (group_id, group_name) in target_groups {
         let group_label = slugs
@@ -231,7 +231,7 @@ pub(super) async fn run_remove(cfg: &ResolvedConfig, args: DeviceRemoveArgs) -> 
     );
 
     let all_groups = scan_disk_groups(&cfg.groups_dir)?;
-    let slugs = spiti::config::compute_group_slugs(&all_groups);
+    let slugs = spiti_host::config::compute_group_slugs(&all_groups);
     let mut removed_groups = Vec::new();
     for group_id in target_groups {
         let group_label = slugs

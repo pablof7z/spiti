@@ -7,28 +7,44 @@ output="$root/build/notes-peer"
 products="$root/target"
 generated="$output/generated"
 package="$output/NotesPeer"
-mkdir -p "$generated" "$package/Sources/NotesPeer" "$output/Headers"
+rm -rf "$output/Headers" "$generated"
+mkdir -p \
+    "$generated" \
+    "$package/Sources/NotesPeer" \
+    "$package/Sources/SpitiHost" \
+    "$output/Headers"
 export CARGO_TARGET_DIR="$products"
 export IPHONEOS_DEPLOYMENT_TARGET=17.5
 export MACOSX_DEPLOYMENT_TARGET=14.5
 
-cargo rustc --locked -p notes-peer --lib --crate-type cdylib
-cargo run --locked -p notes-peer --features bindgen --bin notes-peer-bindgen -- \
-    generate "$products/debug/libnotes_peer.dylib" --library --language swift --out-dir "$generated"
-cargo build --locked -p notes-peer --release --lib --target aarch64-apple-ios
-cargo build --locked -p notes-peer --release --lib --target aarch64-apple-ios-sim
-cargo build --locked -p notes-peer --release --lib --target aarch64-apple-ios-macabi
+# Build spiti-host once (which embeds notes-peer) and generate both Swift UniFFI bindings
+# from the single staticlib so Apple targets avoid duplicate Rust runtime symbols and
+# duplicate XCFramework modulemap collisions.
+cargo rustc --locked -p spiti-host --lib --crate-type cdylib
+cargo run --locked -p spiti-host --features bindgen --bin spiti-host-bindgen -- \
+    generate "$products/debug/libspiti_host.dylib" --library --language swift --out-dir "$generated"
+cargo build --locked -p spiti-host --release --lib --target aarch64-apple-ios
+cargo build --locked -p spiti-host --release --lib --target aarch64-apple-ios-sim
+cargo build --locked -p spiti-host --release --lib --target aarch64-apple-ios-macabi
 
 cp "$generated/notes_peer.swift" "$package/Sources/NotesPeer/"
+cp "$generated/spiti_host.swift" "$package/Sources/SpitiHost/"
 cp "$generated/notes_peerFFI.h" "$output/Headers/"
-cp "$generated/notes_peerFFI.modulemap" "$output/Headers/module.modulemap"
+cp "$generated/spiti_hostFFI.h" "$output/Headers/"
+{
+    cat "$generated/notes_peerFFI.modulemap"
+    printf '\n'
+    cat "$generated/spiti_hostFFI.modulemap"
+    printf '\n'
+} > "$output/Headers/module.modulemap"
+
 if [ -d "$package/NotesPeerFFI.xcframework" ]; then
     rm -r "$package/NotesPeerFFI.xcframework"
 fi
 xcodebuild -create-xcframework \
-    -library "$products/aarch64-apple-ios/release/libnotes_peer.a" -headers "$output/Headers" \
-    -library "$products/aarch64-apple-ios-sim/release/libnotes_peer.a" -headers "$output/Headers" \
-    -library "$products/aarch64-apple-ios-macabi/release/libnotes_peer.a" -headers "$output/Headers" \
+    -library "$products/aarch64-apple-ios/release/libspiti_host.a" -headers "$output/Headers" \
+    -library "$products/aarch64-apple-ios-sim/release/libspiti_host.a" -headers "$output/Headers" \
+    -library "$products/aarch64-apple-ios-macabi/release/libspiti_host.a" -headers "$output/Headers" \
     -output "$package/NotesPeerFFI.xcframework"
 
 cat > "$package/Package.swift" <<'SWIFT'
@@ -38,7 +54,10 @@ import PackageDescription
 let package = Package(
     name: "NotesPeer",
     platforms: [.iOS("17.5"), .macCatalyst("17.5")],
-    products: [.library(name: "NotesPeer", targets: ["NotesPeer"])],
+    products: [
+        .library(name: "NotesPeer", targets: ["NotesPeer"]),
+        .library(name: "SpitiHost", targets: ["SpitiHost"]),
+    ],
     targets: [
         .binaryTarget(name: "notes_peerFFI", path: "NotesPeerFFI.xcframework"),
         .target(
@@ -48,7 +67,15 @@ let package = Package(
                 .linkedFramework("Network"), .linkedFramework("SystemConfiguration"),
                 .linkedLibrary("resolv")
             ]
-        )
+        ),
+        .target(
+            name: "SpitiHost",
+            dependencies: ["notes_peerFFI"],
+            linkerSettings: [
+                .linkedFramework("Network"), .linkedFramework("SystemConfiguration"),
+                .linkedLibrary("resolv")
+            ]
+        ),
     ]
 )
 SWIFT

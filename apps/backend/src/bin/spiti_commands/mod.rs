@@ -13,7 +13,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::Value;
-use spiti::{
+use spiti_host::{
     control_socket::ControlRequest,
     guarded_edit::{GuardedRequest, PropertyAction},
 };
@@ -86,7 +86,7 @@ fn group_display_label(group: &Group) -> String {
     if let Some(slug) = group.slug.as_deref().filter(|s| !s.is_empty()) {
         return slug.to_owned();
     }
-    let slug = spiti::config::slugify_group_name(&group.name);
+    let slug = spiti_host::config::slugify_group_name(&group.name);
     if !slug.is_empty() {
         return slug;
     }

@@ -38,6 +38,8 @@ targets:
         product: Markdown
       - package: NotesPeer
         product: NotesPeer
+      - package: NotesPeer
+        product: SpitiHost
       - package: SpitiPluginKit
         product: SpitiPluginKit
       - package: SpitiMosaicoPlugin
@@ -99,6 +101,8 @@ targets:
       - target: Spiti
       - package: NotesPeer
         product: NotesPeer
+      - package: NotesPeer
+        product: SpitiHost
       - package: SpitiPluginKit
         product: SpitiPluginKit
       - package: SpitiMosaicoPlugin

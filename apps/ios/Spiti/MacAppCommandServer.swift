@@ -1,6 +1,6 @@
 #if targetEnvironment(macCatalyst)
-import Darwin
 import Foundation
+import SpitiHost
 import UIKit
 
 struct MacAppNavigateCommand: Equatable, Sendable {
@@ -185,9 +185,36 @@ struct MacAppCommandResponse: Codable, Equatable, Sendable {
     }
 }
 
-/// Local Unix-domain socket command server for the Mac Catalyst app.
-/// Listens inside the app's sandbox container (`tmp/spiti.sock`) with 0600 permissions
-/// and dispatches newline-delimited JSON commands to the running app instance.
+private final class SwiftMacUiCommandBridge: MacUiCommandBridge, @unchecked Sendable {
+    private let handler: @MainActor (MacAppCommand) async -> MacAppCommandResponse
+
+    init(handler: @escaping @MainActor (MacAppCommand) async -> MacAppCommandResponse) {
+        self.handler = handler
+    }
+
+    func handleCommandJson(requestJson: String) async -> String {
+        let response: MacAppCommandResponse
+        do {
+            let data = Data(requestJson.utf8)
+            let command = try JSONDecoder().decode(MacAppCommand.self, from: data)
+            response = await handler(command)
+        } catch let error as MacAppCommandError {
+            response = .failure(error.localizedDescription)
+        } catch {
+            response = .failure("Invalid command payload: \(error.localizedDescription)")
+        }
+
+        guard let encoded = try? JSONEncoder().encode(response),
+              let str = String(data: encoded, encoding: .utf8)
+        else {
+            return #"{"ok":false,"error":"Failed to encode command response"}"#
+        }
+        return str
+    }
+}
+
+/// Local Unix-domain socket command server for the Mac Catalyst app, backed by
+/// the shared Rust `spiti-host` (`SpitiHost.MacHostServer`) Tokio Unix socket server.
 final class MacAppCommandServer: @unchecked Sendable {
     static let shared = MacAppCommandServer()
 
@@ -197,11 +224,7 @@ final class MacAppCommandServer: @unchecked Sendable {
             .path
     }
 
-    private let lock = NSLock()
-    private let acceptQueue = DispatchQueue(label: "app.pfer.spiti.command-server", qos: .userInitiated)
-    private var listenFD: Int32 = -1
-    private var activeSocketPath: String?
-    private var commandHandler: (@MainActor (MacAppCommand) async -> MacAppCommandResponse)?
+    private let hostServer = MacHostServer()
 
     init() {}
 
@@ -214,178 +237,12 @@ final class MacAppCommandServer: @unchecked Sendable {
         socketPath: String = defaultSocketPath,
         handler: @escaping @MainActor (MacAppCommand) async -> MacAppCommandResponse
     ) -> Bool {
-        lock.lock()
-        commandHandler = handler
-        if listenFD >= 0 {
-            lock.unlock()
-            return true
-        }
-        lock.unlock()
-
-        let parentURL = URL(fileURLWithPath: socketPath).deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: parentURL, withIntermediateDirectories: true)
-
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-        let maxPathLen = MemoryLayout.size(ofValue: addr.sun_path)
-        let pathBytes = Array(socketPath.utf8)
-        guard pathBytes.count < maxPathLen else {
-            return false
-        }
-        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
-            raw.initializeMemory(as: UInt8.self, repeating: 0)
-            for (index, byte) in pathBytes.enumerated() {
-                raw[index] = byte
-            }
-        }
-
-        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return false }
-
-        var nosigpipe: Int32 = 1
-        _ = Darwin.setsockopt(
-            fd,
-            SOL_SOCKET,
-            SO_NOSIGPIPE,
-            &nosigpipe,
-            socklen_t(MemoryLayout<Int32>.size)
-        )
-
-        _ = Darwin.unlink(socketPath)
-        let bindResult = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                Darwin.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
-        }
-        guard bindResult == 0 else {
-            Darwin.close(fd)
-            return false
-        }
-        _ = Darwin.chmod(socketPath, 0o600)
-        guard Darwin.listen(fd, 16) == 0 else {
-            Darwin.close(fd)
-            _ = Darwin.unlink(socketPath)
-            return false
-        }
-
-        lock.lock()
-        listenFD = fd
-        activeSocketPath = socketPath
-        lock.unlock()
-
-        acceptQueue.async { [weak self] in
-            self?.acceptLoop(listenFD: fd)
-        }
-        return true
+        let bridge = SwiftMacUiCommandBridge(handler: handler)
+        return hostServer.start(socketPath: socketPath, bridge: bridge)
     }
 
     func stop() {
-        lock.lock()
-        let fd = listenFD
-        let path = activeSocketPath
-        listenFD = -1
-        activeSocketPath = nil
-        lock.unlock()
-
-        if fd >= 0 {
-            Darwin.shutdown(fd, SHUT_RDWR)
-            Darwin.close(fd)
-        }
-        if let path {
-            _ = Darwin.unlink(path)
-        }
-    }
-
-    private func acceptLoop(listenFD: Int32) {
-        while true {
-            let clientFD = Darwin.accept(listenFD, nil, nil)
-            if clientFD < 0 {
-                if errno == EINTR { continue }
-                break
-            }
-            var nosigpipe: Int32 = 1
-            _ = Darwin.setsockopt(
-                clientFD,
-                SOL_SOCKET,
-                SO_NOSIGPIPE,
-                &nosigpipe,
-                socklen_t(MemoryLayout<Int32>.size)
-            )
-            var timeout = timeval(tv_sec: 5, tv_usec: 0)
-            _ = Darwin.setsockopt(
-                clientFD,
-                SOL_SOCKET,
-                SO_RCVTIMEO,
-                &timeout,
-                socklen_t(MemoryLayout<timeval>.size)
-            )
-            Task.detached(priority: .userInitiated) { [weak self] in
-                await self?.handleClient(clientFD)
-            }
-        }
-    }
-
-    private func handleClient(_ clientFD: Int32) async {
-        defer { Darwin.close(clientFD) }
-
-        let maxBytes = 64 * 1024
-        var buffer = Data()
-        var chunk = [UInt8](repeating: 0, count: 4096)
-        while buffer.count < maxBytes {
-            let n = Darwin.read(clientFD, &chunk, chunk.count)
-            if n > 0 {
-                buffer.append(contentsOf: chunk[0..<n])
-                if buffer.contains(0x0A) { break }
-            } else if n == 0 {
-                break
-            } else if errno == EINTR {
-                continue
-            } else {
-                break
-            }
-        }
-
-        let lineData: Data = {
-            if let nl = buffer.firstIndex(of: 0x0A) {
-                return buffer[..<nl]
-            }
-            return buffer
-        }()
-
-        let response: MacAppCommandResponse
-        do {
-            let command = try JSONDecoder().decode(MacAppCommand.self, from: lineData)
-            lock.lock()
-            let handler = commandHandler
-            lock.unlock()
-            if let handler {
-                response = await handler(command)
-            } else {
-                response = .failure("App command handler is not ready.")
-            }
-        } catch let error as MacAppCommandError {
-            response = .failure(error.localizedDescription)
-        } catch {
-            response = .failure("Invalid command payload: \(error.localizedDescription)")
-        }
-
-        if var encoded = try? JSONEncoder().encode(response) {
-            encoded.append(0x0A)
-            encoded.withUnsafeBytes { raw in
-                guard let base = raw.baseAddress else { return }
-                var written = 0
-                while written < encoded.count {
-                    let n = Darwin.write(clientFD, base.advanced(by: written), encoded.count - written)
-                    if n > 0 {
-                        written += n
-                    } else if n < 0 && errno == EINTR {
-                        continue
-                    } else {
-                        break
-                    }
-                }
-            }
-        }
+        hostServer.stop()
     }
 
     @MainActor

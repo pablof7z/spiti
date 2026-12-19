@@ -4614,9 +4614,32 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "spiti-host",
  "tempfile",
  "tokio",
  "unicode-normalization",
+ "uuid",
+ "yaml-edit",
+]
+
+[[package]]
+name = "spiti-host"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "blake3",
+ "iroh",
+ "loro",
+ "notes-peer",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "unicode-normalization",
+ "uniffi",
  "uuid",
  "yaml-edit",
 ]

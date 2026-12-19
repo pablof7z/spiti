@@ -12,7 +12,7 @@ use clap::{
 };
 use clap_complete::Shell;
 use serde_json::Value;
-use spiti::{
+use spiti_host::{
     config::{HookEvent, ResolvedConfig},
     force::ForceOption,
 };
@@ -94,9 +94,9 @@ pub(crate) struct SocketArgs {
 impl SocketArgs {
     pub(crate) fn resolve_socket_path(&self) -> Result<PathBuf> {
         if let Some(p) = self.socket.as_deref().filter(|p| !p.as_os_str().is_empty()) {
-            spiti::config::expand_tilde(&p.to_string_lossy())
+            spiti_host::config::expand_tilde(&p.to_string_lossy())
         } else if let Some(env_sock) = env::var_os("SPITI_PEER_SOCKET").filter(|v| !v.is_empty()) {
-            spiti::config::expand_tilde(&env_sock.to_string_lossy())
+            spiti_host::config::expand_tilde(&env_sock.to_string_lossy())
         } else {
             Ok(ResolvedConfig::load(None, None, None)?.socket_path)
         }
@@ -1280,8 +1280,8 @@ pub(crate) struct HookTestArgs {
     #[arg(long, value_name = "PATH")]
     pub(crate) path: String,
 
-    /// Simulated lifecycle event
-    #[arg(long, value_name = "EVENT", value_enum, default_value_t = HookEvent::NoteUpdated)]
+    /// Simulated lifecycle event (note.created, note.updated, note.saved, note.deleted, plugin.updated)
+    #[arg(long, value_name = "EVENT", value_parser = HookEvent::parse, default_value = "note.updated")]
     pub(crate) event: HookEvent,
 
     /// Evaluate filters and print payload without executing the hook command

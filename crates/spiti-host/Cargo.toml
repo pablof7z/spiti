@@ -1,0 +1,38 @@
+[package]
+name = "spiti-host"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[[bin]]
+name = "spiti-host-bindgen"
+path = "src/bin/bindgen.rs"
+required-features = ["bindgen"]
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+base64 = "0.22"
+blake3 = "1"
+iroh = "=1.6.0"
+loro = "=1.20.0"
+notes-peer = { path = "../notes-peer" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+unicode-normalization = "0.1"
+uniffi = { version = "=0.32.2", features = ["tokio"] }
+uuid = { version = "1", features = ["v4"] }
+yaml-edit = "=0.3.6"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["process"] }

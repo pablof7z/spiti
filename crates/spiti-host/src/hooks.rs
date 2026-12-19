@@ -605,22 +605,45 @@ pub struct SearchNoteInput {
 }
 
 /// Resolves the `spiti-search-engine` executable path, checking `SPITI_SEARCH_ENGINE`
-/// first and falling back to a sibling binary beside the current executable.
+/// first, then a sibling binary beside the current executable, and on macOS/Catalyst
+/// standard local CLI install directories.
 pub fn resolve_search_engine_path() -> Result<PathBuf> {
-    let path =
-        if let Some(override_path) = env::var_os("SPITI_SEARCH_ENGINE").filter(|v| !v.is_empty()) {
-            PathBuf::from(override_path)
-        } else {
-            env::current_exe()
-                .context("resolve current executable path")?
-                .with_file_name("spiti-search-engine")
-        };
-    ensure!(
-        path.is_file(),
+    if let Some(override_path) = env::var_os("SPITI_SEARCH_ENGINE").filter(|v| !v.is_empty()) {
+        let path = PathBuf::from(override_path);
+        ensure!(
+            path.is_file(),
+            "spiti-search-engine not found at {} (set SPITI_SEARCH_ENGINE or install beside spiti)",
+            path.display()
+        );
+        return Ok(path);
+    }
+
+    let sibling = env::current_exe()
+        .context("resolve current executable path")?
+        .with_file_name("spiti-search-engine");
+    if sibling.is_file() {
+        return Ok(sibling);
+    }
+
+    #[cfg(any(target_os = "macos", target_abi = "macabi"))]
+    {
+        let mut candidates = Vec::new();
+        if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
+            candidates.push(PathBuf::from(home).join(".local/bin/spiti-search-engine"));
+        }
+        candidates.push(PathBuf::from("/opt/homebrew/bin/spiti-search-engine"));
+        candidates.push(PathBuf::from("/usr/local/bin/spiti-search-engine"));
+        for candidate in candidates {
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    bail!(
         "spiti-search-engine not found at {} (set SPITI_SEARCH_ENGINE or install beside spiti)",
-        path.display()
+        sibling.display()
     );
-    Ok(path)
 }
 
 /// Normalizes a View path by trimming whitespace and leading/trailing `/`
@@ -1236,6 +1259,7 @@ fn now_epoch_ms() -> i64 {
         .unwrap_or(0)
 }
 
+#[cfg(any(target_os = "macos", target_abi = "macabi", test))]
 fn enrich_hook_path(current_path: Option<&str>, home: Option<&str>) -> String {
     let mut parts: Vec<String> = current_path
         .unwrap_or("")

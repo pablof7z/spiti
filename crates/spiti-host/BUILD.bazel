@@ -1,0 +1,26 @@
+load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "lib",
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = ["src/bin/**/*.rs"],
+    ),
+    aliases = aliases(),
+    compile_data = ["Cargo.toml"],
+    crate_name = "spiti_host",
+    edition = crate_edition(),
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    deps = ["//crates/notes-peer:lib"] + all_crate_deps(normal = True),
+    visibility = ["//visibility:public"],
+)
+
+rust_test(
+    name = "unit_test",
+    crate = ":lib",
+    aliases = aliases(normal_dev = True, proc_macro_dev = True),
+    compile_data = ["Cargo.toml"],
+    proc_macro_deps = all_crate_deps(proc_macro_dev = True),
+    deps = ["//crates/notes-peer:lib"] + all_crate_deps(normal_dev = True),
+)

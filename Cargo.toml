@@ -2,6 +2,7 @@
 members = [
     "apps/backend",
     "crates/notes-peer",
+    "crates/spiti-host",
     "crates/spiti-plugin-api",
     "plugins/echo-test/rust",
     "plugins/mosaico/rust",

@@ -14,7 +14,7 @@ use notes_peer::{
     workspace::{CATALOG_ROOM, Catalog},
     workspace_path::WorkspacePath,
 };
-use spiti::{
+use spiti_host::{
     control_socket::{ControlRequest, ControlSocketServer},
     daemon::GroupManager,
     outline::OrderedPatches,
