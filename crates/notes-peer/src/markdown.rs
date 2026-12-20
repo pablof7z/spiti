@@ -134,19 +134,18 @@ pub struct FrontmatterProperty {
 }
 
 impl FrontmatterProperty {
-    fn authored_type(&self) -> Option<FfiPropertyType> {
-        match &self.value {
-            Some(FrontmatterScalar::Text(_)) => Some(FfiPropertyType::String),
-            Some(FrontmatterScalar::Boolean(_)) => Some(FfiPropertyType::Boolean),
-            Some(FrontmatterScalar::Number(_)) => Some(FfiPropertyType::Number),
-            Some(FrontmatterScalar::Null) => None,
-            None => match self.semantic.as_ref()?.scalar_type() {
-                ScalarType::String => Some(FfiPropertyType::String),
-                ScalarType::Boolean => Some(FfiPropertyType::Boolean),
-                ScalarType::Integer | ScalarType::Float => Some(FfiPropertyType::Number),
-                _ => None,
-            },
-        }
+    fn authored_scalar(&self) -> Option<EditorAuthoredScalar> {
+        let authored = self.semantic.as_ref()?;
+        let property_type = match authored.scalar_type() {
+            ScalarType::String => FfiPropertyType::String,
+            ScalarType::Boolean => FfiPropertyType::Boolean,
+            ScalarType::Integer | ScalarType::Float => FfiPropertyType::Number,
+            _ => return None,
+        };
+        Some(EditorAuthoredScalar {
+            value: authored.value().to_owned(),
+            property_type,
+        })
     }
 
     fn semantic_text(&self) -> Option<&str> {
@@ -244,7 +243,13 @@ pub struct EditorFrontmatterProperty {
     pub value: Option<String>,
     pub searchable_value: Option<String>,
     pub text: Option<String>,
-    pub authored_type: Option<FfiPropertyType>,
+    pub authored_scalar: Option<EditorAuthoredScalar>,
+}
+
+#[derive(uniffi::Record)]
+pub struct EditorAuthoredScalar {
+    pub value: String,
+    pub property_type: FfiPropertyType,
 }
 
 pub enum FrontmatterScalar {
@@ -815,7 +820,7 @@ fn editor_property(property: &FrontmatterProperty) -> EditorFrontmatterProperty 
         value: property.editable_scalar(),
         searchable_value: property.semantic_scalar(),
         text: property.semantic_text().map(str::to_owned),
-        authored_type: property.authored_type(),
+        authored_scalar: property.authored_scalar(),
     }
 }
 
@@ -1059,6 +1064,8 @@ pub enum EditorPropertyError {
     MissingProperty,
     #[error("property value cannot be edited as a scalar")]
     UnsupportedProperty,
+    #[error("this property requires the template variable editor")]
+    ReservedProperty,
 }
 
 /// Update a scalar property using the same lossless writer as the CLI.
@@ -1071,16 +1078,100 @@ pub fn editor_set_scalar_frontmatter(
     property_type: FfiPropertyType,
     allows_structured_replacement: bool,
 ) -> std::result::Result<String, EditorPropertyError> {
-    let header = parse_frontmatter(&markdown).map_err(|_| EditorPropertyError::Unavailable)?;
+    let encoded = value
+        .map(|value| encode_editor_scalar(&value, property_type))
+        .transpose()?;
+    replace_editor_scalar(
+        &markdown,
+        &key,
+        replacing_key.as_deref(),
+        encoded.as_deref(),
+        allows_structured_replacement,
+    )
+}
+
+/// Copy a scalar using its parsed YAML kind without inferring a new kind from its text.
+#[uniffi::export]
+pub fn editor_set_authored_scalar(
+    markdown: String,
+    key: String,
+    replacing_key: Option<String>,
+    authored: EditorAuthoredScalar,
+) -> std::result::Result<String, EditorPropertyError> {
+    let value = &authored.value;
+    let encoded = match authored.property_type {
+        FfiPropertyType::Number | FfiPropertyType::Boolean => {
+            if value.contains(['\n', '\r']) {
+                return Err(EditorPropertyError::UnsupportedProperty);
+            }
+            let yaml: Document = format!("value: {value}\n")
+                .parse()
+                .map_err(|_| EditorPropertyError::UnsupportedProperty)?;
+            let decoded = yaml
+                .get_resolved("value")
+                .map_err(|_| EditorPropertyError::UnsupportedProperty)?;
+            let Some(YamlValue::Scalar(scalar)) = decoded else {
+                return Err(EditorPropertyError::UnsupportedProperty);
+            };
+            if !matches!(
+                (authored.property_type, scalar.scalar_type()),
+                (FfiPropertyType::Boolean, ScalarType::Boolean)
+                    | (
+                        FfiPropertyType::Number,
+                        ScalarType::Integer | ScalarType::Float
+                    )
+            ) {
+                return Err(EditorPropertyError::UnsupportedProperty);
+            }
+            scalar.value().to_owned()
+        }
+        other => encode_editor_scalar(value, other)?,
+    };
+    replace_editor_scalar(
+        &markdown,
+        &key,
+        replacing_key.as_deref(),
+        Some(&encoded),
+        false,
+    )
+}
+
+fn encode_editor_scalar(
+    value: &str,
+    property_type: FfiPropertyType,
+) -> std::result::Result<String, EditorPropertyError> {
+    format_property_yaml_scalar_str(value, property_type)
+        .map_or_else(|| serde_json::to_string(value), Ok)
+        .map_err(|_| EditorPropertyError::Unavailable)
+}
+
+fn template_variables_property(properties: &[FrontmatterProperty], key: &str) -> bool {
+    is_template_variables_key_str(key)
+        && semantic_document_kind(properties) == Some(DocumentKind::Template)
+}
+
+fn replace_editor_scalar(
+    markdown: &str,
+    key: &str,
+    replacing_key: Option<&str>,
+    encoded: Option<&str>,
+    allows_structured_replacement: bool,
+) -> std::result::Result<String, EditorPropertyError> {
+    let header = parse_frontmatter(markdown).map_err(|_| EditorPropertyError::Unavailable)?;
     let properties = header
         .semantic_properties()
         .ok_or(EditorPropertyError::Unavailable)?;
     if !header.has_editable_layout(&properties) {
         return Err(EditorPropertyError::Unavailable);
     }
+    if template_variables_property(&properties, key)
+        || replacing_key.is_some_and(|key| template_variables_property(&properties, key))
+    {
+        return Err(EditorPropertyError::ReservedProperty);
+    }
     let existing = match replacing_key {
         Some(key) => {
-            Some(property_matching(&properties, &key).ok_or(EditorPropertyError::MissingProperty)?)
+            Some(property_matching(&properties, key).ok_or(EditorPropertyError::MissingProperty)?)
         }
         None => None,
     };
@@ -1089,26 +1180,13 @@ pub fn editor_set_scalar_frontmatter(
     {
         return Err(EditorPropertyError::UnsupportedProperty);
     }
-    if property_matching(&properties, &key)
+    if property_matching(&properties, key)
         .is_some_and(|property| !existing.is_some_and(|existing| existing.key == property.key))
     {
         return Err(EditorPropertyError::DuplicateKey);
     }
-    let encoded = value
-        .map(|value| {
-            format_property_yaml_scalar_str(&value, property_type)
-                .map_or_else(|| serde_json::to_string(&value), Ok)
-        })
-        .transpose()
-        .map_err(|_| EditorPropertyError::Unavailable)?;
     header
-        .changing_encoded_property(
-            &key,
-            existing,
-            existing.map(|_| key.as_str()),
-            encoded.as_deref(),
-            false,
-        )
+        .changing_encoded_property(key, existing, existing.map(|_| key), encoded, false)
         .map_err(|_| EditorPropertyError::Unavailable)
 }
 
@@ -1173,9 +1251,9 @@ impl FrontmatterSource<'_> {
             None => None,
         };
         if is_template_variables_key_str(key)
-            && self.semantic_properties().is_some_and(|properties| {
-                semantic_document_kind(&properties) == Some(DocumentKind::Template)
-            })
+            && self
+                .semantic_properties()
+                .is_some_and(|properties| template_variables_property(&properties, key))
         {
             ensure!(scalar.is_none(), "template vars must be a YAML list");
             return self.changing_template_variables(&[]);

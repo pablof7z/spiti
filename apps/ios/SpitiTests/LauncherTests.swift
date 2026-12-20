@@ -398,7 +398,7 @@ final class LauncherTests: XCTestCase {
             query: "open",
             entries: entries,
             scopedCommands: scopedCommands,
-            scopeDirectory: scope.directoryPath
+            scope: scope.logicalPath
         )
 
         XCTAssertTrue(scopedOpen.contains(where: { $0.notePath == "projects/pod0/ideas/agent/open-questions.md" }))
@@ -1525,7 +1525,7 @@ final class LauncherTests: XCTestCase {
                         history: history,
                         globalCommands: globalCommands,
                         activeFolder: sampleScopeDir,
-                        scopeDirectory: tc.scopeDir,
+                        scope: tc.scopeDir.map(catalog.scope(forStorageDirectory:)),
                         limit: 50,
                         pathCatalog: catalog
                     )

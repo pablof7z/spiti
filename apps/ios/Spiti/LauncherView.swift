@@ -342,7 +342,7 @@ struct LauncherView: View {
                 scopedCommands: scopedDescriptors,
                 resolvedKeyCommands: targetDescriptors,
                 activeFolder: activeFolder,
-                scopeDirectory: scope?.directoryPath,
+                scope: scope?.logicalPath,
                 limit: 50,
                 includeHidden: store.showHiddenPaths,
                 isHiddenFolder: { store.isHidden(in: $0) },

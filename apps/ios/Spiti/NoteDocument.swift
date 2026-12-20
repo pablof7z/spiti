@@ -250,7 +250,7 @@ struct NoteDocument {
         let key: String?
         let value: String?
         let searchableValue: String?
-        let authoredType: PropertyType?
+        let authoredScalar: EditorAuthoredScalar?
 
         var id: String? { key.map(NoteDocument.normalizedKey) }
     }
@@ -280,7 +280,7 @@ struct NoteDocument {
                 property.text.map { (Self.normalizedKey(property.key), $0) }
             })
             let rows = properties.map {
-                Row(key: $0.key, value: $0.value, searchableValue: $0.searchableValue, authoredType: $0.authoredType.map(PropertyType.init(ffi:)))
+                Row(key: $0.key, value: $0.value, searchableValue: $0.searchableValue, authoredScalar: $0.authoredScalar)
             }
             header = .parsed(frontmatter, rows: rows, editable: editable)
         case let .absent(preamble, body):
@@ -356,18 +356,19 @@ struct NoteDocument {
 
     struct AuthoredProperty: Equatable, Sendable {
         let key: String
-        let value: String
-        let type: PropertyType
+        let scalar: EditorAuthoredScalar
 
         var id: String { NoteDocument.normalizedKey(key) }
+        var value: String { scalar.value }
+        var type: PropertyType { PropertyType(ffi: scalar.propertyType) }
     }
 
     /// Authored scalars, including values whose source cannot be edited in one inspector row.
     var authoredUserProperties: [AuthoredProperty] {
         rows.compactMap { row in
-            guard let key = row.key, let value = row.searchableValue, let type = row.authoredType,
+            guard let key = row.key, let scalar = row.authoredScalar,
                   !isReservedUserPropertyKey(key) else { return nil }
-            return AuthoredProperty(key: key, value: value, type: type)
+            return AuthoredProperty(key: key, scalar: scalar)
         }
     }
 
@@ -640,11 +641,15 @@ struct NoteDocument {
         case .icon: return try settingRawIconProperty(value)
         case .user(let key):
             let existing = propertyKey(matching: key)
-            let type = authoredType == .string && registry.registeredType(forKey: key) == .entityMember
-                ? .entityMember : authoredType
+            if let authoredType, !(authoredType == .string && registry.registeredType(forKey: key) == .entityMember) {
+                return try editorSetAuthoredScalar(
+                    markdown: source, key: existing ?? key, replacingKey: existing,
+                    authored: EditorAuthoredScalar(value: value, propertyType: authoredType.ffi)
+                )
+            }
             return try settingTypedProperty(
                 key: existing ?? key, value: authoredType == nil && value.isEmpty ? nil : value,
-                propertyType: type, renaming: existing, registry: registry, roster: roster,
+                renaming: existing, registry: registry, roster: roster,
                 renderingMemberValue: { renderingMemberValue() }
             )
         }
@@ -653,13 +658,12 @@ struct NoteDocument {
     func settingTypedProperty(
         key: String,
         value: String?,
-        propertyType: PropertyType? = nil,
         renaming oldKey: String?,
         registry: PropertyRegistry,
         roster: HouseholdRoster?,
         renderingMemberValue: () -> String? = { nil }
     ) throws -> String {
-        let type = propertyType ?? registry.resolvedType(forKey: key, sampleRawValue: value)
+        let type = registry.resolvedType(forKey: key, sampleRawValue: value)
         let normalized = value.map { raw in
             switch type {
             case .date: return Self.parseFlexibleISODate(from: raw) ?? raw
@@ -856,6 +860,8 @@ struct NoteDocument {
             throw EditError.missingProperty
         } catch EditorPropertyError.UnsupportedProperty {
             throw EditError.unsupportedProperty
+        } catch EditorPropertyError.ReservedProperty {
+            throw EditError.reservedKey
         } catch {
             throw EditError.unavailable
         }

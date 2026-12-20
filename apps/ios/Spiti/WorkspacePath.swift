@@ -110,15 +110,41 @@ struct LogicalPathCatalog {
         CanonicalLogicalPath(directory)
     }
 
-    func resolveScope(_ scope: CanonicalLogicalPath) -> (directory: String, ownerPath: String?) {
+    struct ResolvedScope {
+        let directory: String
+        let ownerPath: String?
+        private let descendantPrefix: String
+
+        init(directory: String, ownerPath: String?) {
+            self.directory = directory
+            self.ownerPath = ownerPath
+            descendantPrefix = directory.isEmpty ? "" : directory.lowercased() + "/"
+        }
+
+        func contains(storagePath: String) -> Bool {
+            storagePath.lowercased().hasPrefix(descendantPrefix)
+        }
+    }
+
+    func resolveScope(_ scope: CanonicalLogicalPath) -> ResolvedScope {
         let ownerPath = resolveStoragePath(for: scope)
-        guard !scope.isRoot else { return ("", ownerPath) }
+        guard !scope.isRoot else { return ResolvedScope(directory: "", ownerPath: ownerPath) }
         if let ownerPath {
             let directory = companionDirectory(forStorage: ownerPath)
-            if !directory.isEmpty { return (directory, ownerPath) }
+            if !directory.isEmpty { return ResolvedScope(directory: directory, ownerPath: ownerPath) }
         }
         let directory = existingFolderDirectory(for: scope) ?? scope.relativeDirectoryPath
-        return (directory, ownerPath)
+        return ResolvedScope(directory: directory, ownerPath: ownerPath)
+    }
+
+    func scopeAncestors(forStorageDirectory directory: String) -> [(directory: String, scope: CanonicalLogicalPath)] {
+        var current = directory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        var ancestors: [(directory: String, scope: CanonicalLogicalPath)] = []
+        while !current.isEmpty {
+            ancestors.append((current, scope(forStorageDirectory: current)))
+            current = WorkspacePath.parentDirectory(of: current)
+        }
+        return Array(ancestors.reversed())
     }
 
     func existingFolderDirectory(

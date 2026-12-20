@@ -231,6 +231,7 @@ final class TemplateTests: XCTestCase {
         status: open
         code: "true"
         confirmed: true
+        estimate: 1e3
         empty: ""
         icon: |-
           {{badge}}
@@ -273,6 +274,7 @@ final class TemplateTests: XCTestCase {
         let authored = Dictionary(uniqueKeysWithValues: doc.authoredUserProperties.map { ($0.id, $0.type) })
         XCTAssertEqual(authored["code"], .string)
         XCTAssertEqual(authored["confirmed"], .boolean)
+        XCTAssertEqual(authored["estimate"], .number)
         XCTAssertEqual(doc.propertyValue(forKey: "empty"), "")
         XCTAssertEqual(doc.propertyValue(forKey: "description"), "Owner: Clicking cancel")
         XCTAssertEqual(doc.icon, "🐛")

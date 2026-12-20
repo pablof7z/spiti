@@ -1848,7 +1848,7 @@ struct NotePropertiesInspectorView: View {
                             layoutStyle: .inspector,
                             onChangePropertyType: onChangePropertyType,
                             onOpenPath: onOpenPath,
-                            onChange: onChange,
+                            onChange: { _ = try onChange($0) },
                             onHide: onDismiss
                         )
                     }
@@ -1926,7 +1926,7 @@ struct NotePropertiesInspectorView: View {
                     layoutStyle: .inspector,
                     onChangePropertyType: onChangePropertyType,
                     onOpenPath: onOpenPath,
-                    onChange: onChange,
+                    onChange: { _ = try onChange($0) },
                     onHide: onDismiss
                 )
 
