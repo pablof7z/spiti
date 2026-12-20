@@ -45,8 +45,8 @@ private struct NotePreviewCard: View {
                     Text(icon)
                         .font(.subheadline)
                         .accessibilityHidden(true)
-                } else if entry.icon == nil && entry.isTemplate {
-                    Image(systemName: entry.defaultSystemIcon)
+                } else if let icon = entry.defaultContentIcon {
+                    Image(systemName: icon)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .accessibilityHidden(true)

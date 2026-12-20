@@ -907,7 +907,7 @@ final class WorkspaceStore: ObservableObject {
 
     private func loadTemplate(at path: CanonicalLogicalPath) -> (path: String, markdown: String, document: NoteDocument)? {
         guard let storagePath = pathCatalog.resolveStoragePath(forLogical: path.rawValue),
-              exists(storagePath) else { return nil }
+              exists(storagePath), !isArchived(path: storagePath) else { return nil }
         let markdown = text(for: storagePath)
         let document = NoteDocument(markdown)
         guard document.isTemplate, !document.isArchived else { return nil }

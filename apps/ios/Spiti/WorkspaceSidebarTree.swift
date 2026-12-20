@@ -14,6 +14,7 @@ extension NoteDocument.DocumentKind {
 
 extension WorkspaceEntrySummary {
     var defaultSystemIcon: String { documentKind.defaultSystemIcon }
+    var defaultContentIcon: String? { isTemplate ? defaultSystemIcon : nil }
 }
 
 enum WorkspaceHierarchyTarget: Hashable {

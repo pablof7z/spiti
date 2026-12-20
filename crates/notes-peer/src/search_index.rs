@@ -8,7 +8,10 @@ use serde_json::Value as JsonValue;
 use crate::{
     logical_path::LogicalPath,
     markdown::parse_frontmatter,
-    property_schema::{is_plugin_computed_property_key_str, normalize_property_key_str},
+    property_schema::{
+        is_plugin_computed_property_key_str, normalize_property_key_str,
+        parse_property_yaml_scalar_str,
+    },
     workspace_path::WorkspacePath,
 };
 
@@ -418,7 +421,9 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
             if raw.is_empty() || raw.contains(['\r', '\n']) || raw.starts_with(['|', '>']) {
                 continue;
             }
-            let value = value.as_string();
+            let Some(value) = parse_property_yaml_scalar_str(raw) else {
+                continue;
+            };
             let value = value.trim();
             if value.is_empty() {
                 continue;
@@ -1877,6 +1882,26 @@ type: template
             "---\nvars: [{name: topic, default: don't forget}]\ntype: template\n---\n# Example\n",
         );
         assert_eq!(meta.document_kind, DocumentKind::Template);
+    }
+
+    #[test]
+    fn search_index_treats_bare_null_as_empty_and_quoted_null_as_text() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("notes.db");
+        let notes = LocalNotes::open(db_path.to_string_lossy().into_owned()).unwrap();
+        for (path, owner) in [("empty.md", "null"), ("quoted.md", "\"null\"")] {
+            notes
+                .save_note(path.into(), format!("---\nowner: {owner}\n---\n# Note\n"))
+                .unwrap();
+        }
+
+        let empty = json!({"where": {"all": [["property:owner", "empty"]]}});
+        let quoted = json!({"where": {"all": [["property:owner", "=", "null"]]}});
+        for (query, expected) in [(empty, "empty.md"), (quoted, "quoted.md")] {
+            let result = notes.notes_for_search_view(Some(&query), None).unwrap();
+            assert_eq!(result.notes.len(), 1);
+            assert_eq!(result.notes[0].path, expected);
+        }
     }
 
     #[test]

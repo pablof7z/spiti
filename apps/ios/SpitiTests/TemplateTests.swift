@@ -354,6 +354,11 @@ final class TemplateTests: XCTestCase {
         let createdPath = try store.commitNewNoteDraft(draft, markdown: draft.initialMarkdown)
         XCTAssertEqual(createdPath, "projects/spiti/briefs/brief-templates.md")
         XCTAssertFalse(NoteDocument(store.text(for: createdPath)).isTemplate)
+        store.edit("templates/README.md", text: "# Templates\n")
+        try store.setArchived(true, path: "templates/README.md")
+        XCTAssertNil(store.resolveQuickActionLaunch(resolvedAction))
+        try store.setArchived(false, path: "templates/README.md")
+        XCTAssertNotNil(store.resolveQuickActionLaunch(resolvedAction))
         store.edit("templates/brief.md", text: "# Changed into an ordinary note\n")
         XCTAssertNil(store.resolveQuickActionLaunch(resolvedAction))
         XCTAssertNil(store.resolveTemplateLaunch(
