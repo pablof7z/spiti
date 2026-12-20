@@ -794,6 +794,40 @@ final class SegmentedEditorTests: XCTestCase {
     }
 
     @MainActor
+    func testRemoteReloadCommitsPendingProseAgainstDisplayedVersion() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try WorkspaceStore(rootDirectory: directory)
+        let path = "concurrent.md"
+        let initial = "# Test\n\nAlpha old-span Omega\n\nSecond paragraph."
+        let remote = "# Test\n\nAlpha old-span Omega [burst]\n\nSecond paragraph."
+        let edited = "Alpha Omega\n\nSecond paragraph."
+        let expected = "# Test\n\nAlpha Omega [burst]\n\nSecond paragraph."
+        store.edit(path, text: initial)
+
+        let session = SegmentedEditorSession()
+        session.store = store
+        session.path = path
+        session.onEdit = { [weak session] _, updated in
+            guard let base = session?.editSnapshot else { return false }
+            store.applyEditorEdit(path, from: base, markdown: updated)
+            return true
+        }
+        session.loadFromBody(initial)
+        let block = try XCTUnwrap(session.parsed.blocks.first)
+        session.updateProse(blockID: block.id, text: edited)
+        XCTAssertTrue(session.hasPendingPersist)
+
+        try store.notes.saveNote(path: path, markdown: remote)
+        try store.reload()
+        session.receiveExternalBody(remote)
+
+        XCTAssertFalse(session.hasPendingPersist)
+        XCTAssertEqual(store.text(for: path), expected)
+        XCTAssertEqual(session.persistedBody, expected)
+        XCTAssertEqual(session.parsed.blocks.first?.id, block.id)
+    }
+
     func testFlushPendingPersistPreservesFastDebouncedEditsBeforeLeavingEditMode() {
         let session = SegmentedEditorSession()
         var saved = "# Title\n\nInitial prose\n"
@@ -2127,7 +2161,7 @@ final class SegmentedEditorTests: XCTestCase {
                 onHideProperties: {},
                 onPropertyChange: { _ in },
                 imageProvider: { _ in nil },
-                onEdit: { _, updated in
+                onEdit: { _, updated, _ in
                     edits.append((path, updated))
                     return true
                 },
@@ -2987,7 +3021,7 @@ final class SegmentedEditorTests: XCTestCase {
                     onHideProperties: {},
                     onPropertyChange: { _ in },
                     imageProvider: { _ in nil },
-                    onEdit: { _, updated in
+                    onEdit: { _, updated, _ in
                         driver.body = updated
                         store.edit("hub.md", text: updated)
                         return true

@@ -77,6 +77,16 @@ pub struct PeerNote {
     pub note_id: String,
     pub remote_version: String,
     pub content_hash: String,
+    pub edit_version: Vec<u8>,
+}
+
+/// The snapshot an editor used to produce an edit. The note ID prevents a
+/// draft for a deleted note from being applied to its replacement.
+#[derive(Clone, uniffi::Record)]
+pub struct PeerNoteEditSnapshot {
+    pub note_id: String,
+    pub version: Vec<u8>,
+    pub markdown: String,
 }
 
 pub struct SearchNoteSnapshot {
@@ -1232,6 +1242,33 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::Save)
     }
 
+    pub fn note_edit_snapshot(&self, path: String) -> Result<PeerNoteEditSnapshot, WorkspaceError> {
+        (|| -> Result<_> {
+            let path = WorkspacePath::parse(&path)?;
+            let store = self
+                .store
+                .lock()
+                .map_err(|_| anyhow::anyhow!("store unavailable"))?;
+            let entry = editor_note_entry(&store, &path)?;
+            let checkpoint = store.load(&format!("note/{}", entry.document))?;
+            Ok(editor_note_snapshot(entry.document, &checkpoint.document))
+        })()
+        .map_err(|_| WorkspaceError::Read)
+    }
+
+    /// Apply the user's edit to the source they saw, then merge those operations
+    /// into the latest note. A remote insert remains independent of a deletion
+    /// of text that was visible to the editor.
+    pub fn apply_note_edit(
+        &self,
+        path: String,
+        snapshot: PeerNoteEditSnapshot,
+        markdown: String,
+    ) -> Result<PeerNoteEditSnapshot, WorkspaceError> {
+        self.apply_note_edit_inner(&path, snapshot, &markdown)
+            .map_err(|_| WorkspaceError::Save)
+    }
+
     /// Commits an editor draft only if the existing note still matches its base.
     pub fn save_note_if_unchanged(
         &self,
@@ -1701,6 +1738,7 @@ impl LocalNotes {
                     note_id: entry.document.to_string(),
                     remote_version,
                     content_hash,
+                    edit_version: vv.encode(),
                 });
             }
         }
@@ -1940,6 +1978,95 @@ impl LocalNotes {
                 removed_lines: change.removed_lines,
             })
             .collect())
+    }
+
+    fn apply_note_edit_inner(
+        &self,
+        raw_path: &str,
+        snapshot: PeerNoteEditSnapshot,
+        markdown: &str,
+    ) -> Result<PeerNoteEditSnapshot> {
+        let path = WorkspacePath::parse(raw_path)?;
+        if let Some(folder) = &self.folder {
+            folder.validate_writable_note(&path, markdown)?;
+        }
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("store unavailable"))?;
+        if let Some(people) = GroupMobile::people(&store)? {
+            ensure!(
+                people.is_active_peer(&self.peer.endpoint_id()),
+                "workspace approval is required"
+            );
+        }
+        let entry = editor_note_entry(&store, &path)?;
+        ensure!(
+            entry.document.to_string() == snapshot.note_id,
+            "note was replaced"
+        );
+        let room = format!("note/{}", entry.document);
+        let checkpoint = store.load(&room)?;
+        let base = loro::VersionVector::decode(&snapshot.version)?;
+        let latest = checkpoint.document.oplog_vv();
+        ensure!(latest.includes_vv(&base), "editor version is unavailable");
+
+        // Match the exact source even on the fast path. Two documents can have
+        // equal visible text while retaining different operation identities.
+        let branch;
+        let edited = if base == latest {
+            &checkpoint.document
+        } else {
+            branch = checkpoint
+                .document
+                .fork_at(&checkpoint.document.vv_to_frontiers(&base))?;
+            let author = checkpoint.document.peer_id();
+            if latest.get(&author) == base.get(&author) {
+                branch.set_peer_id(author)?;
+            }
+            branch.set_record_timestamp(true);
+            branch.set_change_merge_interval(30);
+            &branch
+        };
+        let text = edited.get_text("content");
+        ensure!(
+            text.to_string() == snapshot.markdown,
+            "editor source does not match version"
+        );
+        if snapshot.markdown == markdown {
+            return Ok(editor_note_snapshot(entry.document, &checkpoint.document));
+        }
+        text.update(markdown, Default::default())
+            .context("update editor Markdown")?;
+        edited
+            .get_map("note")
+            .insert("updated_at_ms", unix_timestamp_ms())?;
+        edited.commit();
+        if base != latest {
+            checkpoint
+                .document
+                .import(&edited.export(loro::ExportMode::updates(&base))?)?;
+            let fork_author = edited.peer_id();
+            if fork_author != checkpoint.document.peer_id() {
+                store.record_local_fork_author(fork_author)?;
+                let _ = group::register_fork_author(&mut store, fork_author);
+            }
+        }
+        store.save_all(&[(&room, &checkpoint)])?;
+        if let Some(folder) = &self.folder {
+            // The edit is durable now. Retrying from the old version because
+            // projection failed could insert the same draft twice.
+            if let Err(error) = FolderProjection::new(&mut store, folder)
+                .project_or_reconcile_room_at_path(&room, &path, &checkpoint)
+            {
+                eprintln!("[notes-peer] deferred editor Markdown projection: {error:#}");
+            }
+            // Projection can itself reconcile an external file edit.
+            if let Ok(projected) = store.load(&room) {
+                return Ok(editor_note_snapshot(entry.document, &projected.document));
+            }
+        }
+        Ok(editor_note_snapshot(entry.document, &checkpoint.document))
     }
 
     fn save_notes(&self, notes: &[(String, String)]) -> Result<()> {
@@ -2246,6 +2373,31 @@ impl LocalNotes {
         drop(store);
         self.peer.nudge_sync();
         Ok(())
+    }
+}
+
+fn editor_note_entry(store: &CheckpointStore, path: &WorkspacePath) -> Result<CatalogEntry> {
+    let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+    let mut matching = catalog
+        .entries()
+        .filter(|entry| entry.path.comparison_key() == path.comparison_key());
+    let entry = matching.next().context("note no longer exists")?;
+    ensure!(
+        entry.path == *path && matching.next().is_none(),
+        "note path changed"
+    );
+    ensure!(
+        store.contains(&format!("note/{}", entry.document))?,
+        "note room is missing"
+    );
+    Ok(entry)
+}
+
+fn editor_note_snapshot(note_id: Uuid, doc: &loro::LoroDoc) -> PeerNoteEditSnapshot {
+    PeerNoteEditSnapshot {
+        note_id: note_id.to_string(),
+        version: doc.oplog_vv().encode(),
+        markdown: crate::workspace::read_note_content(doc),
     }
 }
 

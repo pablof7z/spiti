@@ -27,7 +27,8 @@ use crate::{
     },
     workspace_peer::FolderWorkspace,
     write_tx::{
-        EditSession, StagedWrite, commit_staged_writes, sha256_hex, validate_staged_writes,
+        EditSession, NoteSplice, StagedWrite, commit_staged_writes, sha256_hex,
+        validate_staged_writes,
     },
 };
 
@@ -94,6 +95,7 @@ struct StagedNote {
     original: Option<String>,
     current: Option<String>,
     dirty: bool,
+    splice: Option<NoteSplice>,
 }
 
 #[derive(Debug)]
@@ -188,6 +190,7 @@ impl WorkspaceOverlay {
                         original: Some(text.clone()),
                         current: Some(text),
                         dirty: false,
+                        splice: None,
                     },
                 );
             }
@@ -276,6 +279,7 @@ impl WorkspaceOverlay {
             Some(entry) => {
                 entry.path = path;
                 entry.current = Some(text);
+                entry.splice = None;
                 entry.dirty = true;
             }
             None => {
@@ -287,6 +291,7 @@ impl WorkspaceOverlay {
                         original: None,
                         current: Some(text),
                         dirty: true,
+                        splice: None,
                     },
                 );
             }
@@ -296,6 +301,7 @@ impl WorkspaceOverlay {
     fn mark_deleted(&mut self, path: &WorkspacePath) {
         if let Some(entry) = self.notes.get_mut(&path.comparison_key()) {
             entry.current = None;
+            entry.splice = None;
             entry.dirty = true;
         }
     }
@@ -1744,6 +1750,7 @@ fn apply_note_patch(
     blocked: &mut Vec<TreeEditResult>,
 ) -> Result<()> {
     let mut updated = current_text;
+    let mut splice = None;
     if let Some(replace) = &patch.replace {
         let fm = Frontmatter::parse(&updated)?;
         let body = fm.body();
@@ -1777,6 +1784,19 @@ fn apply_note_patch(
         }
         let replaced_body = body.replacen(&replace.old, &replace.new, 1);
         ensure_no_leading_frontmatter(&replaced_body, fm.has_frontmatter())?;
+        if patch.content.is_none()
+            && patch.add.is_none()
+            && fm_props.is_empty()
+            && let Some(entry) = overlay.notes.get(&note_path.comparison_key())
+            && entry.original.as_deref() == Some(updated.as_str())
+            && let Some(offset) = body.find(&replace.old)
+        {
+            splice = Some(NoteSplice::for_replacement(
+                fm_prefix.len() + offset,
+                &replace.old,
+                &replace.new,
+            ));
+        }
         updated = format!("{fm_prefix}{replaced_body}");
     }
     if let Some(new_content) = &patch.content {
@@ -1842,6 +1862,9 @@ fn apply_note_patch(
         updated = append_items_to_note(overlay, note_path, &updated, items_to_add)?;
     }
     overlay.set_text(note_path.clone(), updated);
+    if let Some(entry) = overlay.notes.get_mut(&note_path.comparison_key()) {
+        entry.splice = splice;
+    }
     Ok(())
 }
 
@@ -1903,12 +1926,14 @@ fn build_staged_writes<'a>(dirty_notes: &'a [StagedNote]) -> Vec<StagedWrite<'a>
                 path: orig_path,
                 original: n.original.as_deref(),
                 current: None,
+                splice: None,
             });
             if let Some(curr) = n.current.as_deref() {
                 staged.push(StagedWrite {
                     path: &n.path,
                     original: None,
                     current: Some(curr),
+                    splice: None,
                 });
             }
         } else {
@@ -1916,6 +1941,7 @@ fn build_staged_writes<'a>(dirty_notes: &'a [StagedNote]) -> Vec<StagedWrite<'a>
                 path: &n.path,
                 original: n.original.as_deref(),
                 current: n.current.as_deref(),
+                splice: n.splice.as_ref(),
             });
         }
     }

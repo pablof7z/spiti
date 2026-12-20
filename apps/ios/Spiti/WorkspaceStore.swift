@@ -145,6 +145,8 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private var markdown: [String: String] = [:]
+    private var editorSnapshots: [String: PeerNoteEditSnapshot] = [:]
+    private var failedEditorBases: [String: PeerNoteEditSnapshot] = [:]
     private var createdAtByPath: [String: Date] = [:]
     private var modifiedAtByPath: [String: Date] = [:]
     @Published private(set) var propertyRegistry: PropertyRegistry = .empty
@@ -1185,6 +1187,9 @@ final class WorkspaceStore: ObservableObject {
         let saved = snapshot.saved
         let previous = markdown
         let files = Dictionary(saved.map { ($0.path, $0.markdown) }, uniquingKeysWith: { first, _ in first })
+        editorSnapshots = Dictionary(saved.map { note in
+            (note.path, PeerNoteEditSnapshot(noteId: note.noteId, version: note.editVersion, markdown: note.markdown))
+        }, uniquingKeysWith: { first, _ in first })
         var dates: [String: Date] = [:]
         var createdDates: [String: Date] = [:]
         var loroFieldsByPath: [String: [PathMetadataField]] = [:]
@@ -2288,6 +2293,32 @@ final class WorkspaceStore: ObservableObject {
         didWrite([path: savedText])
     }
 
+    func editorSnapshot(for rawPath: String) -> PeerNoteEditSnapshot? {
+        guard let path = notePath(rawPath), let expected = markdown[path] else { return nil }
+        if let snapshot = editorSnapshots[path], snapshot.markdown.utf16.elementsEqual(expected.utf16) {
+            return snapshot
+        }
+        guard let snapshot = try? notes.noteEditSnapshot(path: path),
+              snapshot.markdown.utf16.elementsEqual(expected.utf16) else { return nil }
+        editorSnapshots[path] = snapshot
+        return snapshot
+    }
+
+    func applyEditorEdit(_ rawPath: String, from snapshot: PeerNoteEditSnapshot, markdown newText: String) {
+        guard let path = notePath(rawPath) else { return }
+        let base = failedEditorBases[path] ?? snapshot
+        do {
+            try beforeSave?(newText)
+            let saved = try notes.applyNoteEdit(path: path, snapshot: base, markdown: newText)
+            folderWatcher?.recordLocalWrite(relativePath: path, expectedByteCount: saved.markdown.utf8.count)
+            didWrite([path: saved.markdown])
+            editorSnapshots[path] = saved
+        } catch {
+            failedEditorBases[path] = base
+            didFail(error, path: path, draft: newText)
+        }
+    }
+
     func edit(_ rawPath: String, text newText: String) {
         guard let path = notePath(rawPath) else { return }
         guard markdown[path] != newText || failedDrafts[path] != nil else { return }
@@ -2560,6 +2591,8 @@ final class WorkspaceStore: ObservableObject {
                 )
             )
             failedDrafts.removeValue(forKey: path)
+            failedEditorBases.removeValue(forKey: path)
+            editorSnapshots.removeValue(forKey: path)
             failedLinkSaves.removeValue(forKey: path)
             if !pendingPaths.contains(path) { pendingPaths.insert(path) }
             if !sidebarChanged {
@@ -2608,7 +2641,11 @@ final class WorkspaceStore: ObservableObject {
     func retrySave(_ rawPath: String) {
         guard let path = notePath(rawPath),
               let draft = failedDrafts[path] else { return }
-        edit(path, text: draft)
+        if let base = failedEditorBases[path] {
+            applyEditorEdit(path, from: base, markdown: draft)
+        } else {
+            edit(path, text: draft)
+        }
     }
 
     @discardableResult

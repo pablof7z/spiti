@@ -4385,15 +4385,24 @@ struct WorkspaceDocumentScreen: View {
             onHideProperties: {},
             onPropertyChange: handlePropertyChange,
             imageProvider: { store.image(for: $0, relativeTo: effectivePath) },
-            onEdit: { original, body in
-                let latest = NoteDocument(currentSource)
-                guard !hasSavedDocument || store.exists(effectivePath) else { return false }
-                guard latest.body.utf16.elementsEqual(original.utf16) ||
+            onEdit: { original, body, snapshot in
+                let baseSource: String
+                if hasSavedDocument || (activePath != nil && store.exists(effectivePath)) {
+                    guard store.exists(effectivePath), let snapshot else {
+                        noteActionIssue = "This note changed during editing. Please try that edit again."
+                        return false
+                    }
+                    baseSource = store.didFailSave(effectivePath) ? currentSource : snapshot.markdown
+                } else {
+                    baseSource = currentSource
+                }
+                let base = NoteDocument(baseSource)
+                guard base.body.utf16.elementsEqual(original.utf16) ||
                     (!hasSavedDocument && hasSyntheticBody && editorBody.utf16.elementsEqual(original.utf16)) else {
                     noteActionIssue = "This note changed during editing. Please try that edit again."
                     return false
                 }
-                handleBodyEdit(body)
+                handleBodyEdit(body, base: base, snapshot: snapshot)
                 return true
             },
             onOpenLinkedTarget: handleOpenLinkedTarget,
@@ -4601,7 +4610,7 @@ struct WorkspaceDocumentScreen: View {
         pendingInsertToken += 1
     }
 
-    private func handleBodyEdit(_ newBody: String) {
+    private func handleBodyEdit(_ newBody: String, base: NoteDocument, snapshot: PeerNoteEditSnapshot?) {
         if let pendingSubNote, isDraft {
             draftSource = newBody
             let content = newBody.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -4620,22 +4629,20 @@ struct WorkspaceDocumentScreen: View {
             return
         }
         if let activePath {
-            let doc = NoteDocument(currentSource)
-            if let promoted = doc.promotingLeadingInlineProperty(
+            let promoted = base.promotingLeadingInlineProperty(
                 in: newBody,
-                previousBody: doc.body,
-                isContact: isContact,
+                previousBody: base.body,
+                isContact: base.isContact,
                 roster: store.roster,
                 registry: store.propertyRegistry
-            ) {
-                let promotedDoc = NoteDocument(promoted.source)
-                sync.recordLocalBodyEdit(from: doc.body, to: promotedDoc.body, for: activePath)
-                store.edit(activePath, text: promoted.source)
-                hasEditedSinceLastExplicitSave = true
-                return
+            )
+            let updated = promoted?.source ?? base.replacingBody(with: newBody)
+            sync.recordLocalBodyEdit(from: base.body, to: NoteDocument(updated).body, for: activePath)
+            if let snapshot {
+                store.applyEditorEdit(activePath, from: snapshot, markdown: updated)
+            } else {
+                store.edit(activePath, text: updated)
             }
-            sync.recordLocalBodyEdit(from: doc.body, to: newBody, for: activePath)
-            store.edit(activePath, text: doc.replacingBody(with: newBody))
             hasEditedSinceLastExplicitSave = true
             return
         }

@@ -1,4 +1,5 @@
 import Foundation
+import NotesPeer
 import Observation
 import SwiftUI
 import UIKit
@@ -335,6 +336,7 @@ final class SegmentedEditorSession {
     }
 
     @ObservationIgnored var onEdit: ((_ original: String, _ updated: String) -> Bool)?
+    @ObservationIgnored private(set) var editSnapshot: PeerNoteEditSnapshot?
     @ObservationIgnored var onHideProperties: (() -> Void)?
     @ObservationIgnored var onOpenLinkedTarget: ((String) -> Void)?
     @ObservationIgnored var onOpenPendingSubNote: ((MarkdownBlock) -> Void)?
@@ -393,7 +395,43 @@ final class SegmentedEditorSession {
             : SegmentedDocumentCodec.parse(text, pluginFenceLanguages: fenceLanguages)
         persistedBody = text
         persistedDocument = parsed
+        refreshEditSnapshot()
         reconcileSelection()
+    }
+
+    private func refreshEditSnapshot() {
+        if let snapshot = store?.editorSnapshot(for: path),
+           NoteDocument(snapshot.markdown).body.utf16.elementsEqual(persistedBody.utf16) {
+            editSnapshot = snapshot
+        } else if store?.didFailSave(path) != true {
+            editSnapshot = nil
+        }
+    }
+
+    /// Keep a pending edit based on the text the user saw. The save may
+    /// return a newer merged body than the SwiftUI update that triggered it.
+    func receiveExternalBody(_ body: String) {
+        guard persistedBody != (storedEditorBody ?? body) else { return }
+        if let scope = pendingPersistScope, !persist(scope: scope) {
+            return
+        }
+        let latest = storedEditorBody ?? body
+        if latest != persistedBody {
+            loadFromBody(latest)
+        }
+    }
+
+    private var storedEditorBody: String? {
+        guard let store, store.exists(path) else { return nil }
+        return NoteDocument(store.text(for: path)).body
+    }
+
+    private func adoptSavedEditorBody() {
+        if editSnapshot != nil, let body = storedEditorBody, body != persistedBody {
+            loadFromBody(body)
+        } else {
+            refreshEditSnapshot()
+        }
     }
 
     func updateProseSelection(blockID: UUID, selection: NSRange) {
@@ -646,6 +684,7 @@ final class SegmentedEditorSession {
         )
         persistedDocument = parsed
         restoreSelection(selectionToRestore)
+        adoptSavedEditorBody()
     }
 
     func undo() {
@@ -689,20 +728,21 @@ final class SegmentedEditorSession {
         persist(scope: scope)
     }
 
+    @discardableResult
     func persist(
         scope: PersistenceScope = .document,
         undoActionName: String? = nil,
         isStructural: Bool = false,
         selectionBefore: UndoSelection? = nil,
         selectionAfter: UndoSelection? = nil
-    ) {
+    ) -> Bool {
         pendingPersistTask?.cancel()
         pendingPersistTask = nil
         let effectiveScope: PersistenceScope = (pendingPersistScope == .document || scope == .document) ? .document : .checklist
         pendingPersistScope = nil
         _ = effectiveScope
 
-        commitParsedDocument(
+        return commitParsedDocument(
             parsed, undoActionName: undoActionName, isStructural: isStructural,
             selectionBefore: selectionBefore, selectionAfter: selectionAfter
         )
@@ -748,6 +788,7 @@ final class SegmentedEditorSession {
             selectionBefore: beforeSel,
             selectionAfter: afterSel
         )
+        adoptSavedEditorBody()
         return true
     }
 
