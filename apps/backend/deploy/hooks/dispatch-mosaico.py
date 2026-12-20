@@ -93,7 +93,14 @@ def dispatch(group: str, path: str) -> str:
             if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{1,63}", handle):
                 raise ValueError("Mosaico returned an invalid session handle")
             return handle
-        if "does not exist" not in result.stderr or "publish: channel" not in result.stderr or attempt == 4:
+        stderr_lower = result.stderr.lower()
+        retryable_channel = "does not exist" in result.stderr and "publish: channel" in result.stderr
+        retryable_relay = (
+            "relay not connected" in stderr_lower
+            or "connection reset" in stderr_lower
+            or "broken pipe" in stderr_lower
+        )
+        if (not retryable_channel and not retryable_relay) or attempt == 4:
             raise RuntimeError(result.stderr.strip() or "Mosaico dispatch failed")
         time.sleep(2)
     raise RuntimeError("Mosaico dispatch failed")
