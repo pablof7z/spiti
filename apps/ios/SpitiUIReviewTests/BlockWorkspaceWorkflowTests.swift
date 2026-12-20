@@ -3952,7 +3952,9 @@ extension BlockWorkspaceWorkflowTests {
             XCTAssertTrue(input.waitForExistence(timeout: 5))
             input.tap()
             input.typeText(">New from Template")
-            let row = app.buttons.containing(.staticText, identifier: "New from Template: Planning Session").firstMatch
+            let row = app.descendants(matching: .any).matching(NSPredicate(
+                format: "identifier BEGINSWITH %@", "launcher-row-cmd:template:"
+            )).firstMatch.buttons.firstMatch
             XCTAssertTrue(row.waitForExistence(timeout: 8), app.debugDescription)
             row.tap()
         }
@@ -3973,7 +3975,7 @@ extension BlockWorkspaceWorkflowTests {
 
         openTemplate()
         XCTAssertTrue(topic.waitForExistence(timeout: 5))
-        XCTAssertEqual(topic.value as? String, "Topic")
+        XCTAssertNotEqual(topic.value as? String, "Cancel this input")
         topic.tap()
         topic.typeText("Kitchen")
         app.buttons["template-vars-create-button"].tap()

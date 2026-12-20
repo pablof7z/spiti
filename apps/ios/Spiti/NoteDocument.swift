@@ -226,15 +226,6 @@ struct NoteDocument {
             } ?? .note
         }
 
-        var defaultSystemIcon: String {
-            switch self {
-            case .note: return "doc.text"
-            case .contact: return "person.crop.circle"
-            case .view: return "rectangle.grid.1x2"
-            case .template: return "doc.on.doc"
-            }
-        }
-
         /// Non-content document types (`view`, `template`) are hidden from default content
         /// Views, Todos, Calendar, and tag/property suggestions unless explicitly queried.
         var excludesFromContentViews: Bool {
@@ -1042,10 +1033,13 @@ struct NoteDocument {
         let valueRange = match.range(at: 2)
         let rawValue = valueRange.location == NSNotFound ? "" : source.substring(with: valueRange)
         let value = rawValue.trimmingCharacters(in: horizontalWhitespace)
-        if !isCompleteValue(value) {
-            guard value.first == "[" || value.first == "{" else { return nil }
+        if value.first == "[" || value.first == "{" {
+            if (try? Yams.load(yaml: line.source)) is [String: Any] {
+                return Row(line: line, key: key, value: nil)
+            }
             return consumeMultilineFlowRow(startingWith: line, key: key, remaining: &bytes)
         }
+        guard isCompleteValue(value) else { return nil }
         let blockIndicator = value.isEmpty || ["#", "|", ">"].contains(where: value.hasPrefix)
         if blockIndicator {
             return consumeMultilineBlockRow(startingWith: line, key: key, remaining: &bytes)
@@ -1101,44 +1095,8 @@ struct NoteDocument {
         switch value.first {
         case "\"": return quotedValuePattern.firstMatch(in: value, range: range) != nil
         case "'": return singleQuotedValuePattern.firstMatch(in: value, range: range) != nil
-        case "[", "{": return isCompleteCollection(value)
         default: return true
         }
-    }
-
-    private static func isCompleteCollection(_ value: String) -> Bool {
-        let bytes = value.utf8
-        var expectedClosings: [UInt8] = []
-        var quote: UInt8?
-        var escaped = false
-        var previous: UInt8?
-        for index in bytes.indices {
-            let byte = bytes[index]
-            defer { previous = byte }
-            if let delimiter = quote {
-                if escaped { escaped = false }
-                else if delimiter == UInt8(ascii: "\"") && byte == UInt8(ascii: "\\") { escaped = true }
-                else if byte == delimiter { quote = nil }
-                continue
-            }
-            switch byte {
-            case UInt8(ascii: "["), UInt8(ascii: "{"):
-                expectedClosings.append(byte == UInt8(ascii: "[") ? UInt8(ascii: "]") : UInt8(ascii: "}"))
-            case UInt8(ascii: "]"), UInt8(ascii: "}"):
-                guard expectedClosings.popLast() == byte else { return false }
-                if expectedClosings.isEmpty {
-                    let remainder = String(decoding: bytes.suffix(from: bytes.index(after: index)), as: UTF8.self)
-                    let suffix = remainder.trimmingCharacters(in: horizontalWhitespace)
-                    return suffix.isEmpty || (suffix.hasPrefix("#") && remainder != suffix)
-                }
-            case UInt8(ascii: "\""), UInt8(ascii: "'"):
-                quote = byte
-            case UInt8(ascii: "#") where previous.map({ " \t,[{".utf8.contains($0) }) == true:
-                return false
-            default: break
-            }
-        }
-        return false
     }
 
     private static func parseValue(_ value: String) -> String? {

@@ -80,6 +80,29 @@ final class TemplateTests: XCTestCase {
         XCTAssertEqual(TemplateRenderer.substitutePlaceholders("{{café}}", context: context), "Planning")
     }
 
+    func testFlowVariableDefaultCanContainApostrophe() {
+        let template = NoteDocument("""
+        ---
+        vars: [{name: topic, default: don't forget}]
+        type: template
+        ---
+        # Example
+        """)
+        XCTAssertTrue(template.isTemplate)
+        XCTAssertEqual(template.templateVariables.first?.defaultValue, "don't forget")
+    }
+
+    func testQuickActionSuppliesBodyWhenTemplateOnlyHasATitle() {
+        let result = TemplateRenderer.render(
+            templateMarkdown: "---\ntype: template\n---\n# Planning\n",
+            quickAction: PathQuickAction(id: "plan", name: "Plan", bodyTemplate: "List next steps."),
+            fallbackName: "Plan",
+            context: TemplateRenderContext(anchorDisplayName: "Home", anchorSlug: "", currentUserDisplayName: "Alex")
+        )
+        XCTAssertEqual(result.title, "Planning")
+        XCTAssertEqual(result.markdown, "# Planning\n\nList next steps.\n")
+    }
+
     // MARK: - Unified TemplateRenderer
 
     func testTemplateRendererSubstitutesSinglePassStripsTemplateMetadataAndMapsNoteType() {

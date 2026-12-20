@@ -4,13 +4,11 @@ use anyhow::Result;
 use loro::{LoroDoc, LoroValue};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::Value as JsonValue;
+use yaml_edit::{Document, Mapping};
 
 use crate::{
     logical_path::LogicalPath,
-    property_schema::{
-        is_plugin_computed_property_key_str, normalize_property_key_str,
-        parse_property_yaml_scalar_str,
-    },
+    property_schema::{is_plugin_computed_property_key_str, normalize_property_key_str},
     workspace_path::WorkspacePath,
 };
 
@@ -241,101 +239,6 @@ impl ExtractedMetadata {
     }
 }
 
-fn strip_yaml_inline_comment(raw: &str) -> &str {
-    let bytes = raw.as_bytes();
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_double {
-            if b == b'\\' && i + 1 < bytes.len() {
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
-                in_double = false;
-            }
-        } else if in_single {
-            if b == b'\'' {
-                if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
-                    i += 2;
-                    continue;
-                }
-                in_single = false;
-            }
-        } else if b == b'"' {
-            in_double = true;
-        } else if b == b'\'' {
-            in_single = true;
-        } else if b == b'#' && (i == 0 || bytes[i - 1] == b' ' || bytes[i - 1] == b'\t') {
-            return &raw[..i];
-        }
-        i += 1;
-    }
-    raw
-}
-
-fn is_yaml_block_scalar_indicator(val: &str) -> bool {
-    let mut chars = val.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if first != '|' && first != '>' {
-        return false;
-    }
-    chars.all(|c| matches!(c, '-' | '+' | '1'..='9'))
-}
-
-#[derive(Default)]
-struct FlowCollection {
-    closing: Vec<u8>,
-    quote: Option<u8>,
-    escaped: bool,
-}
-
-impl FlowCollection {
-    fn consume(&mut self, line: &str) -> bool {
-        let mut previous = b' ';
-        for byte in line.bytes() {
-            if let Some(quote) = self.quote {
-                if self.escaped {
-                    self.escaped = false;
-                } else if quote == b'"' && byte == b'\\' {
-                    self.escaped = true;
-                } else if byte == quote {
-                    self.quote = None;
-                }
-            } else {
-                match byte {
-                    b'#' if previous.is_ascii_whitespace() => break,
-                    b'"' | b'\'' => self.quote = Some(byte),
-                    b'[' => self.closing.push(b']'),
-                    b'{' => self.closing.push(b'}'),
-                    b']' | b'}' if self.closing.last() == Some(&byte) => {
-                        self.closing.pop();
-                    }
-                    _ => {}
-                }
-            }
-            previous = byte;
-        }
-        self.escaped = false;
-        self.closing.is_empty() && self.quote.is_none()
-    }
-}
-
-fn unquote_scalar(raw: &str) -> Option<String> {
-    let stripped = strip_yaml_inline_comment(raw);
-    let decoded = parse_property_yaml_scalar_str(stripped)?;
-    let clean = decoded.trim();
-    if clean.is_empty() {
-        None
-    } else {
-        Some(clean.to_owned())
-    }
-}
-
 fn is_hashtag_trailing_punct(c: char) -> bool {
     matches!(c, '.' | ',' | ';' | ':' | '!' | '?')
 }
@@ -498,93 +401,51 @@ fn extract_hashtags(body: &str, out: &mut BTreeSet<String>) {
     }
 }
 
+fn parse_frontmatter(markdown: &str) -> Option<(Mapping, &str)> {
+    let source = markdown
+        .strip_prefix("---\n")
+        .or_else(|| markdown.strip_prefix("---\r\n"))?;
+    let mut offset = 0;
+    for line in source.split_inclusive('\n') {
+        if line.trim_end_matches(['\r', '\n']) == "---" {
+            let document: Document = source[..offset].parse().ok()?;
+            return Some((document.as_mapping()?, &source[offset + line.len()..]));
+        }
+        offset += line.len();
+    }
+    None
+}
+
 fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
     let mut meta = ExtractedMetadata::default();
-    let body = if let Some(rest) = markdown
-        .strip_prefix("---\n")
-        .or_else(|| markdown.strip_prefix("---\r\n"))
-    {
-        let mut cursor = 0usize;
-        let mut closed_at = None;
-        let mut raw_rows: Vec<(String, String)> = Vec::new();
-        let mut valid_header = true;
-        let mut in_multiline_block = false;
-        let mut flow: Option<FlowCollection> = None;
-        for line in rest.split_inclusive('\n') {
-            let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
-            if trimmed == "---" {
-                closed_at = Some(cursor + line.len());
-                break;
-            }
-            if trimmed.trim().is_empty() || trimmed.trim_start().starts_with('#') {
-                cursor += line.len();
+    let mut body = markdown;
+    if let Some((frontmatter, note_body)) = parse_frontmatter(markdown) {
+        body = note_body;
+        for (key, value) in frontmatter.iter() {
+            let (Some(key), Some(value)) = (key.as_scalar(), value.as_scalar()) else {
+                continue;
+            };
+            let key = canonical_property_key(&key.as_string());
+            let raw = value.to_string();
+            let raw = raw.trim();
+            if raw.is_empty() || raw.contains(['\r', '\n']) || raw.starts_with(['|', '>']) {
                 continue;
             }
-            if let Some(collection) = &mut flow {
-                if collection.consume(trimmed) {
-                    flow = None;
-                }
-                cursor += line.len();
+            let value = value.as_string();
+            let value = value.trim();
+            if value.is_empty() {
                 continue;
             }
-            if in_multiline_block
-                && (trimmed.starts_with(' ')
-                    || trimmed.starts_with('\t')
-                    || trimmed.starts_with('-'))
-            {
-                cursor += line.len();
-                continue;
+            if key == "archived" && value.eq_ignore_ascii_case("true") {
+                meta.is_directly_archived = !WorkspacePath::parse_normalized(path)
+                    .is_ok_and(|wp| wp.is_readme() && wp.parent_dir().is_empty());
             }
-            in_multiline_block = false;
-            if trimmed.starts_with(' ') || trimmed.starts_with('\t') || trimmed.starts_with('-') {
-                // Unexpected leading indentation / sequence without a preceding key: treat as opaque header.
-                valid_header = false;
-                break;
+            if key == "type" {
+                meta.document_kind = DocumentKind::from_type(value);
             }
-            if let Some((raw_k, raw_v)) = trimmed.split_once(':') {
-                let k = raw_k.trim().trim_matches('"').trim();
-                if k.is_empty() {
-                    valid_header = false;
-                    break;
-                }
-                let value = strip_yaml_inline_comment(raw_v).trim();
-                if value.starts_with(['[', '{']) {
-                    let mut collection = FlowCollection::default();
-                    if !collection.consume(raw_v) {
-                        flow = Some(collection);
-                    }
-                } else if value.is_empty() || is_yaml_block_scalar_indicator(value) {
-                    in_multiline_block = true;
-                } else {
-                    raw_rows.push((k.to_owned(), raw_v.to_owned()));
-                }
-            } else {
-                valid_header = false;
-                break;
-            }
-            cursor += line.len();
+            meta.properties.insert(key, value.to_owned());
         }
-        if valid_header && flow.is_none() && let Some(body_start) = closed_at {
-            for (k, raw_v) in raw_rows {
-                let canon = canonical_property_key(&k);
-                if let Some(val) = unquote_scalar(&raw_v) {
-                    if canon == "archived" && val.eq_ignore_ascii_case("true") {
-                        meta.is_directly_archived = !WorkspacePath::parse_normalized(path)
-                            .is_ok_and(|wp| wp.is_readme() && wp.parent_dir().is_empty());
-                    }
-                    if canon == "type" {
-                        meta.document_kind = DocumentKind::from_type(&val);
-                    }
-                    meta.properties.insert(canon, val);
-                }
-            }
-            &rest[body_start..]
-        } else {
-            markdown
-        }
-    } else {
-        markdown
-    };
+    }
 
     if !meta.is_non_content_doc() {
         extract_hashtags(body, &mut meta.tags);
@@ -2020,6 +1881,15 @@ type: template
         );
         assert_eq!(meta.document_kind, DocumentKind::Template);
         assert!(!meta.has_todo);
+    }
+
+    #[test]
+    fn template_kind_follows_flow_yaml_with_an_apostrophe_in_plain_text() {
+        let meta = extract_metadata(
+            "template.md",
+            "---\nvars: [{name: topic, default: don't forget}]\ntype: template\n---\n# Example\n",
+        );
+        assert_eq!(meta.document_kind, DocumentKind::Template);
     }
 
     #[test]

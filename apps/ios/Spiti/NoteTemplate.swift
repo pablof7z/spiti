@@ -255,22 +255,19 @@ enum TemplateRenderer {
     ) -> RenderedTemplateNote {
         let templateDoc = templateMarkdown.map { NoteDocument($0) }
 
-        // 1. Determine raw body: prefer template body when present, otherwise Quick Action inline body.
-        let rawBody: String = {
-            if let templateDoc, templateDoc.canEditProperties {
-                let substituted = substitutePlaceholders(templateDoc.body, context: context)
-                if !substituted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    return substituted
-                }
-            }
-            if let inlineBody = quickAction?.bodyTemplate {
-                return substitutePlaceholders(inlineBody, context: context)
-            }
-            return ""
-        }()
+        let renderedBody = templateDoc.map { substitutePlaceholders($0.body, context: context) } ?? ""
+        let (templateHeading, templateBody) = splitLeadingHeading(from: renderedBody)
+        let (bodyH1, bodyWithoutLeadingH1): (String?, String)
+        if templateBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let inline = quickAction?.bodyTemplate {
+            let (inlineHeading, inlineBody) = splitLeadingHeading(from: substitutePlaceholders(inline, context: context))
+            bodyH1 = templateHeading ?? inlineHeading
+            bodyWithoutLeadingH1 = inlineBody
+        } else {
+            bodyH1 = templateHeading
+            bodyWithoutLeadingH1 = templateBody
+        }
 
-        // 2. Determine title and split any existing leading H1 from body.
-        let (bodyH1, bodyWithoutLeadingH1) = splitLeadingHeading(from: rawBody)
         let trimmedOverride = titleOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
         let explicitActionTitle = quickAction?.defaultTitle
             .map { substitutePlaceholders($0, context: context).trimmingCharacters(in: .whitespacesAndNewlines) }

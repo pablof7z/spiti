@@ -43,7 +43,6 @@ struct WorkspaceEntrySummary: Equatable, Identifiable, Hashable {
     var isView: Bool { documentKind == .view }
     var isTemplate: Bool { documentKind == .template }
     var excludesFromContentViews: Bool { documentKind.excludesFromContentViews }
-    var defaultSystemIcon: String { documentKind.defaultSystemIcon }
 
     var isArchived: Bool {
         isDirectlyArchived || archivedAncestorPath != nil
@@ -156,6 +155,17 @@ enum WorkspaceHashtags {
             }
         }
         return ordered
+    }
+}
+
+private func collectContentPropertyKeys(
+    _ keys: [(id: String, key: String)],
+    kind: NoteDocument.DocumentKind,
+    into result: inout [String: String]
+) {
+    guard !kind.excludesFromContentViews else { return }
+    for property in keys where result[property.id] == nil {
+        result[property.id] = property.key
     }
 }
 
@@ -558,11 +568,7 @@ struct WorkspaceIndex {
             }
             resolvedEntries.append(summary)
 
-            if !summary.excludesFromContentViews {
-                for prop in page.userPropertyKeys where propertyKeysByID[prop.id] == nil {
-                    propertyKeysByID[prop.id] = prop.key
-                }
-            }
+            collectContentPropertyKeys(page.userPropertyKeys, kind: summary.documentKind, into: &propertyKeysByID)
             if !summary.isArchived && !summary.isHidden {
                 for tag in summary.tags {
                     globalTagCounts[tag, default: 0] += 1
@@ -1142,11 +1148,7 @@ struct WorkspaceLinkMetadataIndex {
                 if meta.isDirectlyArchived {
                     directlyArchivedPaths.append(path)
                 }
-                if !meta.documentKind.excludesFromContentViews {
-                    for prop in meta.userPropertyKeys where propertyKeysByID[prop.id] == nil {
-                        propertyKeysByID[prop.id] = prop.key
-                    }
-                }
+                collectContentPropertyKeys(meta.userPropertyKeys, kind: meta.documentKind, into: &propertyKeysByID)
 
                 let dir = WorkspacePath.parentDirectory(of: path)
                 var summary = WorkspaceEntrySummary(
