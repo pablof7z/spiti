@@ -130,8 +130,15 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Open(args) => {
             let socket_path = args.socket.resolve_socket_path()?;
-            let group = args.group.resolved();
-            spiti_commands::open(&socket_path, group.as_deref(), args).await
+            let explicit_flag = args.group.explicit_flag();
+            let env_selector = args.group.env_selector();
+            spiti_commands::open(
+                &socket_path,
+                explicit_flag.as_deref(),
+                env_selector.as_deref(),
+                args,
+            )
+            .await
         }
         Command::Run(args) => {
             let socket_path = args.socket.resolve_socket_path()?;

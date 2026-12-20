@@ -76,6 +76,7 @@ rust_test(
         "folder_sync",
         "groups",
         "history",
+        "local_directory",
         "logical_path",
         "multi_device",
         "scaling_invariants",
