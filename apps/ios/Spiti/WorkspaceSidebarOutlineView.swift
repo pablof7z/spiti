@@ -2616,22 +2616,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                         )
                     }
                     if let node = self.nodeByID[nodeID] {
-                        if let onCreateContact = self.onCreateContact {
-                            customActions.append(
-                                UIAccessibilityCustomAction(name: "New Contact in \(node.title)") { _ in
-                                    onCreateContact(node.childDirectory)
-                                    return true
-                                }
-                            )
-                        }
-                        if let onCreateView = self.onCreateView {
-                            customActions.append(
-                                UIAccessibilityCustomAction(name: "New View in \(node.title)") { _ in
-                                    onCreateView(node.childDirectory)
-                                    return true
-                                }
-                            )
-                        }
                         let subtreeUnseen = WorkspaceSidebarTree.unseenSubtreePaths(for: node, in: self.unseenPathsLower)
                         if rowUnseenKind == .direct {
                             customActions.append(
@@ -3449,26 +3433,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                         self?.onSetPinned?(node.notePath, !isPinned)
                     }
                 )
-                var createActions: [UIMenuElement] = [
-                    UIAction(title: "New note in \(node.title)", image: UIImage(systemName: "square.and.pencil")) { _ in
-                        self?.onCreateNote?(node.childDirectory)
-                    },
-                ]
-                if self?.onCreateContact != nil {
-                    createActions.append(
-                        UIAction(title: "New Contact in \(node.title)", image: UIImage(systemName: "person.badge.plus")) { _ in
-                            self?.onCreateContact?(node.childDirectory)
-                        }
-                    )
-                }
-                if self?.onCreateView != nil {
-                    createActions.append(
-                        UIAction(title: "New View in \(node.title)", image: UIImage(systemName: "doc.text.magnifyingglass")) { _ in
-                            self?.onCreateView?(node.childDirectory)
-                        }
-                    )
-                }
-                actions.append(UIMenu(options: .displayInline, children: createActions))
                 if let rowQuickActions = self?.quickActionsForPath?(node.notePath),
                    !rowQuickActions.isEmpty,
                    self?.onRunQuickAction != nil {
