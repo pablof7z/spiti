@@ -519,6 +519,12 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         groupPresenceUpdates?.cancel()
         download.clear()
         refreshActivity()
+        #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
+        if let fixture = SpitiReviewFixtures.downloadStatus {
+            download.update(receiving: fixture.isReceiving, notes: fixture.notes)
+            return
+        }
+        #endif
         guard sharingEnabled, active, !ProcessInfo.isBenchmarkIsolated, store.roster?.currentMember != nil else {
             collaborators = []
             liveMarkers = []

@@ -17,6 +17,7 @@ struct WorkspaceSidebarDrawerButton: View {
 struct WorkspaceSidebarDrawerOverlay: View {
     @Binding var isPresented: Bool
     @ObservedObject var store: WorkspaceStore
+    let download: WorkspaceDownload
     let fallbackGroupName: String?
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation
@@ -349,6 +350,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
 
     private var drawerFooterBar: some View {
         HStack(spacing: 4) {
+            WorkspaceDownloadIndicator(download: download)
             Spacer(minLength: 0)
 
             if let onOpenSearch {
