@@ -1381,6 +1381,31 @@ def check_no_unconditional_note_sort_section(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def check_no_ax_frontmost_ipc_in_perf_drivers(root: pathlib.Path) -> list[str]:
+    """Rule 38: forbid synchronous AXUIElementCopyAttributeValue(..., kAXFrontmostAttribute) IPC in perf drivers."""
+    ax_frontmost_read_re = re.compile(r"\bAXUIElementCopyAttributeValue\b.*\bkAXFrontmostAttribute\b")
+    guidance = (
+        "Do not query `kAXFrontmostAttribute` via synchronous `AXUIElementCopyAttributeValue` IPC in "
+        "`tools/perf/driver/` (blocks the driver on the target app's main thread and causes coordinated omission). "
+        "Use non-blocking WindowServer Z-order via `CGWindowListCopyWindowInfo` instead."
+    )
+    today = datetime.date.today()
+    errors: list[str] = []
+
+    driver_dir = root / "tools" / "perf" / "driver"
+    if not driver_dir.is_dir():
+        return errors
+    for path in sorted(driver_dir.rglob("*.swift")):
+        rel = path.relative_to(root)
+        for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+            code = strip_line_comment(line)
+            if ax_frontmost_read_re.search(code):
+                check_line_rule(
+                    rel, lineno, line, "no-ax-frontmost-ipc-in-perf-drivers", guidance, today, errors
+                )
+    return errors
+
+
 def main(argv: list[str]) -> int:
     root = pathlib.Path(argv[1]).resolve() if len(argv) > 1 else ROOT
     errors = (
@@ -1398,6 +1423,7 @@ def main(argv: list[str]) -> int:
         + check_no_insert_actions_in_note_overflow(root)
         + check_no_dynamic_properties_menu_label(root)
         + check_no_unconditional_note_sort_section(root)
+        + check_no_ax_frontmost_ipc_in_perf_drivers(root)
     )
     if errors:
         print("Spiti iOS guardrails failed:", file=sys.stderr)
