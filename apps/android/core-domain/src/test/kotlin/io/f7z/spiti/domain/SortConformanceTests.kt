@@ -108,7 +108,7 @@ class SortConformanceTests {
         assertEquals(1, reopened.filter.ruleCount)
         val editedPayload = checkNotNull(ViewDocument.extractViewBlockJSON(edited))
         val editedFields = Json.parseToJsonElement(editedPayload).jsonObject
-        assertEquals(Json.parseToJsonElement("""{"all":[["path","under","plans"]]}"""), editedFields["where"])
+        assertEquals(Json.parseToJsonElement("""["path","under","plans"]"""), editedFields["where"])
         assertEquals(JsonPrimitive(true), editedFields["future"])
         assertEquals(
             Json.parseToJsonElement("""{"kept":true}"""),
