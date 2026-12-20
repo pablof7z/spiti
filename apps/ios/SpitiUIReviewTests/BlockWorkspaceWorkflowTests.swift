@@ -4194,6 +4194,11 @@ extension BlockWorkspaceWorkflowTests {
         XCTAssertTrue(link.waitForExistence(timeout: 5), app.debugDescription)
         link.tap()
 
+        let noteBody = app.textViews.matching(
+            NSPredicate(format: "value CONTAINS %@", "Outside the pinned projects.")
+        ).firstMatch
+        XCTAssertTrue(noteBody.waitForExistence(timeout: 5), app.debugDescription)
+
         let personalNotes = app.descendants(matching: .any)["sidebar-note-personal-notes.md"].firstMatch
         XCTAssertTrue(personalNotes.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertFalse(hoistHeader.exists)
