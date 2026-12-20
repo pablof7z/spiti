@@ -229,7 +229,16 @@ struct NoteDocument {
 
         /// Non-content document types (`view`, `template`) are hidden from default content
         /// Views, Todos, Calendar, and tag/property suggestions unless explicitly queried.
-        private static let excludedContentKinds = Set(excludedContentDocumentKinds().compactMap(Self.init(rawValue:)))
+        init(_ value: NotesPeer.DocumentKind) {
+            switch value {
+            case .note, .uncertain: self = .note
+            case .contact: self = .contact
+            case .view: self = .view
+            case .template: self = .template
+            }
+        }
+
+        private static let excludedContentKinds = Set(excludedContentDocumentKinds().map(Self.init))
 
         var excludesFromContentViews: Bool { Self.excludedContentKinds.contains(self) }
     }
@@ -267,19 +276,17 @@ struct NoteDocument {
         let ending: String
         var source: String { text + ending }
 
-        static func take(from bytes: inout String.UTF8View.SubSequence) -> Line? {
-            guard !bytes.isEmpty else { return nil }
-            guard let newline = bytes.firstIndex(of: UInt8(ascii: "\n")) else {
-                let text = String(decoding: bytes, as: UTF8.self)
-                bytes = bytes[bytes.endIndex...]
-                return Line(text: text, ending: "")
-            }
+        init(text: String, ending: String) {
+            self.text = text
+            self.ending = ending
+        }
 
-            var content = bytes[..<newline]
-            let hasCarriageReturn = content.last == UInt8(ascii: "\r")
-            if hasCarriageReturn { content = content.dropLast() }
-            bytes = bytes[bytes.index(after: newline)...]
-            return Line(text: String(decoding: content, as: UTF8.self), ending: hasCarriageReturn ? "\r\n" : "\n")
+        init(source: String) {
+            if let last = source.last, last.isNewline {
+                self.init(text: String(source.dropLast()), ending: String(last))
+            } else {
+                self.init(text: source, ending: "")
+            }
         }
     }
 
@@ -307,80 +314,62 @@ struct NoteDocument {
     private enum Header {
         case absent
         case opaque
+        case readOnly(String, [Row])
         case editable(Frontmatter)
     }
 
-    // One recognized leading block can be projected away from the editor without changing persisted text.
     let body: String
-    private let header: Header
-    private let yamlSource: String?
     let documentKind: DocumentKind
+    let linkedDescriptions: (short: String?, long: String?)
+    private let header: Header
+    private let source: String
 
     init(_ source: String) {
-        var bytes = source.utf8[...]
-        guard Self.startsWithFence(source), let opening = Line.take(from: &bytes) else {
+        self.source = source
+        if case let .parsed(prefix, body, rawKind, properties, layout, description, shortDescription) = editorFrontmatter(markdown: source) {
+            self.body = body
+            documentKind = DocumentKind(rawKind)
+            linkedDescriptions = (shortDescription, description)
+            if let layout {
+                header = .editable(Frontmatter(
+                    opening: Line(source: layout.opening),
+                    rows: layout.rows.map { Row(line: Line(source: $0.source), key: $0.property?.key, value: $0.property?.value) },
+                    closing: Line(source: layout.closing),
+                    trailingBlankLines: layout.trailingBlankLines
+                ))
+            } else {
+                header = .readOnly(prefix, properties.map { Row(line: Line(source: ""), key: $0.key, value: $0.value) })
+            }
+        } else {
             body = source
-            header = .absent
-            yamlSource = nil
             documentKind = .note
-            return
+            linkedDescriptions = (nil, nil)
+            header = Self.startsWithFence(source) ? .opaque : .absent
         }
-
-        let projection = editorFrontmatter(markdown: source)
-        yamlSource = projection?.yaml
-        documentKind = projection.flatMap { DocumentKind(rawValue: $0.documentKind) } ?? .note
-        guard let projection, let properties = projection.properties else {
-            body = source
-            header = .opaque
-            return
-        }
-        let lines = (0..<projection.rowCount).compactMap { _ in Line.take(from: &bytes) }
-        guard let closing = Line.take(from: &bytes) else {
-            body = source
-            header = .opaque
-            return
-        }
-        let rows = Self.sourceRows(lines, properties: properties)
-        var trailingBlankLines = ""
-        var remainder = bytes
-        while let nextLine = Line.take(from: &remainder),
-              nextLine.text.trimmingCharacters(in: Self.horizontalWhitespace).isEmpty,
-              !nextLine.ending.isEmpty {
-            trailingBlankLines += nextLine.source
-            bytes = remainder
-        }
-        body = String(decoding: bytes, as: UTF8.self)
-        header = .editable(Frontmatter(opening: opening, rows: rows, closing: closing, trailingBlankLines: trailingBlankLines))
     }
 
     var propertiesSource: String {
         switch header {
         case .absent: return ""
         case .editable(let frontmatter): return frontmatter.prefix
+        case .readOnly(let prefix, _): return prefix
         case .opaque: return body
         }
     }
 
-    var linkedDescriptions: (short: String?, long: String?) {
-        guard let yamlSource, yamlSource.contains("description"),
-              let mapping = (try? Yams.compose(yaml: yamlSource))?.mapping else { return (nil, nil) }
-        func text(for key: String) -> String? {
-            guard let value = mapping[key], value.tag == Tag(.str),
-                  let text = value.scalar?.string,
-                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-            return text
-        }
-        return (text(for: "short-description"), text(for: "description"))
-    }
-
     var bodyOffset: Int {
-        guard case .editable(let frontmatter) = header else { return 0 }
-        return frontmatter.prefix.utf16.count
+        switch header {
+        case .editable(let frontmatter): return frontmatter.prefix.utf16.count
+        case .readOnly(let prefix, _): return prefix.utf16.count
+        case .absent, .opaque: return 0
+        }
     }
 
     var canEditProperties: Bool {
-        if case .opaque = header { return false }
-        return true
+        switch header {
+        case .editable, .absent: return true
+        case .readOnly, .opaque: return false
+        }
     }
 
     var hasDisplayableProperties: Bool {
@@ -455,12 +444,10 @@ struct NoteDocument {
         documentKind == .template
     }
 
-    /// Reads and parses a structured YAML frontmatter property value (sequence, mapping, or scalar)
-    /// using `Yams` without coupling `NoteDocument` to feature-specific schemas.
     func structuredYAMLValue(forKey key: String) -> Any? {
-        guard let yamlSource, let storedKey = propertyKey(matching: key),
-              let mapping = (try? Yams.compose(yaml: yamlSource))?.mapping else { return nil }
-        return mapping[storedKey]?.any
+        guard propertyKey(matching: key) != nil,
+              let json = editorFrontmatterValue(markdown: source, key: key) else { return nil }
+        return try? JSONSerialization.jsonObject(with: Data(json.utf8), options: .fragmentsAllowed)
     }
 
     /// Replaces, inserts, or removes a structured YAML frontmatter block for `key`.
@@ -609,8 +596,13 @@ struct NoteDocument {
     }
 
     func replacingBody(with body: String) -> String {
-        guard case .editable(let frontmatter) = header else { return body }
-        return frontmatter.document(with: body)
+        switch header {
+        case .editable(let frontmatter): return frontmatter.document(with: body)
+        case .readOnly(let prefix, _):
+            let separator = !prefix.hasSuffix("\n") && !prefix.hasSuffix("\r\n") && !body.isEmpty ? "\n" : ""
+            return prefix + separator + body
+        case .absent, .opaque: return body
+        }
     }
 
     func settingProperty(
@@ -855,8 +847,11 @@ struct NoteDocument {
     }
 
     private var rows: [Row] {
-        if case .editable(let frontmatter) = header { return frontmatter.rows }
-        return []
+        switch header {
+        case .editable(let frontmatter): return frontmatter.rows
+        case .readOnly(_, let rows): return rows
+        case .absent, .opaque: return []
+        }
     }
 
     private func updatingPropertyRow(
@@ -865,7 +860,7 @@ struct NoteDocument {
     ) throws -> String {
         var frontmatter: Frontmatter
         switch header {
-        case .opaque: throw EditError.unavailable
+        case .readOnly, .opaque: throw EditError.unavailable
         case .editable(let existing): frontmatter = existing
         case .absent:
             let fence = Line(text: "---", ending: "\n")
@@ -945,33 +940,6 @@ struct NoteDocument {
 
     static func isValidKey(_ key: String) -> Bool {
         isValidFrontmatterKey(key: key)
-    }
-
-    /// Reassemble source lines around the shared Markdown owner's property positions.
-    private static func sourceRows(_ lines: [Line], properties: [EditorFrontmatterProperty]) -> [Row] {
-        func triviaRows(_ lines: ArraySlice<Line>) -> [Row] {
-            lines.map { Row(line: $0, key: nil, value: nil) }
-        }
-
-        var rows: [Row] = []
-        var cursor = 0
-        for (index, property) in properties.enumerated() {
-            let start = Int(property.line) - 1
-            rows.append(contentsOf: triviaRows(lines[cursor..<start]))
-            let nextIndex = index + 1
-            var end = nextIndex < properties.count ? Int(properties[nextIndex].line) - 1 : lines.count
-            while !property.blockScalar && end > start + 1 {
-                let text = lines[end - 1].text.trimmingCharacters(in: horizontalWhitespace)
-                guard text.isEmpty || text.hasPrefix("#") else { break }
-                end -= 1
-            }
-            let last = lines[end - 1]
-            let text = lines[start..<(end - 1)].map(\.source).joined() + last.text
-            rows.append(Row(line: Line(text: text, ending: last.ending), key: property.key, value: property.value))
-            cursor = end
-        }
-        rows.append(contentsOf: triviaRows(lines[cursor...]))
-        return rows
     }
 
     private static func quoted(_ text: String) throws -> String {

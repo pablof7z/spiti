@@ -11,10 +11,10 @@ use rustix::{
     fs::{self, Mode, OFlags, RenameFlags},
     io::Errno,
 };
-use serde_json::Number;
+use serde_json::{Number, Value as JsonValue};
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
-use yaml_edit::Document;
+use yaml_edit::{Document, ScalarType, YamlValue, anchor_resolution::DocumentResolvedExt};
 
 use crate::{
     ignore_rules::IgnoreStack,
@@ -44,6 +44,7 @@ pub struct FrontmatterProperty {
     pub key: String,
     pub yaml: String,
     pub value: Option<FrontmatterScalar>,
+    start_byte: usize,
     start_line: usize,
     start_column: usize,
     value_line: Option<usize>,
@@ -65,20 +66,39 @@ impl FrontmatterProperty {
     }
 }
 
+#[derive(uniffi::Enum)]
+pub enum EditorFrontmatter {
+    Absent,
+    Opaque,
+    Parsed {
+        prefix: String,
+        body: String,
+        document_kind: DocumentKind,
+        properties: Vec<EditorFrontmatterProperty>,
+        layout: Option<EditorFrontmatterLayout>,
+        description: Option<String>,
+        short_description: Option<String>,
+    },
+}
+
 #[derive(uniffi::Record)]
-pub struct EditorFrontmatter {
-    pub yaml: String,
-    pub row_count: u32,
-    pub document_kind: String,
-    pub properties: Option<Vec<EditorFrontmatterProperty>>,
+pub struct EditorFrontmatterLayout {
+    pub opening: String,
+    pub rows: Vec<EditorFrontmatterRow>,
+    pub closing: String,
+    pub trailing_blank_lines: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct EditorFrontmatterRow {
+    pub source: String,
+    pub property: Option<EditorFrontmatterProperty>,
 }
 
 #[derive(uniffi::Record)]
 pub struct EditorFrontmatterProperty {
     pub key: String,
-    pub line: u32,
     pub value: Option<String>,
-    pub block_scalar: bool,
 }
 
 pub enum FrontmatterScalar {
@@ -166,7 +186,20 @@ impl<'a> FrontmatterSource<'a> {
         !self.prefix.is_empty()
     }
 
-    fn editable_properties(&self) -> Option<Vec<FrontmatterProperty>> {
+    fn semantic_properties(&self) -> Option<Vec<FrontmatterProperty>> {
+        let properties = self.properties().ok()?;
+        properties
+            .iter()
+            .all(|property| is_valid_frontmatter_key_str(&property.key))
+            .then_some(properties)
+    }
+
+    fn editable_layout(
+        &self,
+        properties: &[FrontmatterProperty],
+        closing: &str,
+        trailing_blank_lines: &str,
+    ) -> Option<EditorFrontmatterLayout> {
         if self
             .document
             .as_mapping()
@@ -174,18 +207,62 @@ impl<'a> FrontmatterSource<'a> {
         {
             return None;
         }
-        let properties = self.properties().ok()?;
         let mut previous_line = 0;
-        for property in &properties {
-            if property.start_column != 1
-                || property.start_line <= previous_line
-                || !is_valid_frontmatter_key_str(&property.key)
-            {
+        for property in properties {
+            if property.start_column != 1 || property.start_line <= previous_line {
                 return None;
             }
             previous_line = property.start_line;
         }
-        Some(properties)
+        let mut rows = Vec::new();
+        let mut cursor = 0;
+        for (index, property) in properties.iter().enumerate() {
+            let start = property.start_byte;
+            if cursor < start {
+                rows.push(EditorFrontmatterRow {
+                    source: self.yaml[cursor..start].to_owned(),
+                    property: None,
+                });
+            }
+            let next = properties
+                .get(index + 1)
+                .map_or(self.yaml.len(), |property| property.start_byte);
+            let source = &self.yaml[start..next];
+            let block_scalar = property.yaml.starts_with(['|', '>']);
+            let end = if block_scalar {
+                source.len()
+            } else {
+                source
+                    .split_inclusive('\n')
+                    .scan(0, |offset, line| {
+                        *offset += line.len();
+                        Some((*offset, line))
+                    })
+                    .filter(|(_, line)| {
+                        let text = line.trim();
+                        !text.is_empty() && !text.starts_with('#')
+                    })
+                    .last()
+                    .map_or(source.len(), |(end, _)| end)
+            };
+            rows.push(EditorFrontmatterRow {
+                source: source[..end].to_owned(),
+                property: Some(editor_property(property)),
+            });
+            cursor = start + end;
+        }
+        if cursor < self.yaml.len() {
+            rows.push(EditorFrontmatterRow {
+                source: self.yaml[cursor..].to_owned(),
+                property: None,
+            });
+        }
+        Some(EditorFrontmatterLayout {
+            opening: format!("{}{}", self.bom, self.prefix),
+            rows,
+            closing: closing.to_owned(),
+            trailing_blank_lines: trailing_blank_lines.to_owned(),
+        })
     }
 
     pub fn properties(&self) -> Result<Vec<FrontmatterProperty>> {
@@ -198,6 +275,7 @@ impl<'a> FrontmatterSource<'a> {
             .map(|(key, value)| {
                 let key = key.as_scalar().context("frontmatter keys must be scalar")?;
                 let position = key.start_position(self.yaml);
+                let key_start = key.byte_range().start as usize;
                 let key = key.as_string();
                 let id = normalize_property_key_str(&key);
                 ensure!(
@@ -218,6 +296,7 @@ impl<'a> FrontmatterSource<'a> {
                     key,
                     yaml,
                     value,
+                    start_byte: key_start,
                     start_line: position.line,
                     start_column: position.column,
                     value_line,
@@ -301,8 +380,8 @@ impl<'a> FrontmatterSource<'a> {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum DocumentKind {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Enum)]
+pub enum DocumentKind {
     #[default]
     Note,
     Contact,
@@ -341,39 +420,88 @@ impl DocumentKind {
     }
 }
 
-const QUERY_TYPE_ALIASES: &[(&str, &str)] = &[
-    ("note", "note"),
-    ("notes", "note"),
-    ("contact", "contact"),
-    ("contacts", "contact"),
-    ("view", "view"),
-    ("views", "view"),
-    ("template", "template"),
-    ("templates", "template"),
-    ("todo", "todo"),
-    ("todos", "todo"),
-    ("calendar", "calendar"),
-    ("event", "calendar"),
-    ("events", "calendar"),
+#[derive(Clone, Copy, uniffi::Enum)]
+pub enum QueryTypeOperand {
+    Todo,
+    Calendar,
+    Document { kind: DocumentKind },
+    Custom,
+}
+
+const QUERY_TYPE_ALIASES: &[(&str, QueryTypeOperand)] = &[
+    (
+        "note",
+        QueryTypeOperand::Document {
+            kind: DocumentKind::Note,
+        },
+    ),
+    (
+        "notes",
+        QueryTypeOperand::Document {
+            kind: DocumentKind::Note,
+        },
+    ),
+    (
+        "contact",
+        QueryTypeOperand::Document {
+            kind: DocumentKind::Contact,
+        },
+    ),
+    (
+        "contacts",
+        QueryTypeOperand::Document {
+            kind: DocumentKind::Contact,
+        },
+    ),
+    (
+        "view",
+        QueryTypeOperand::Document {
+            kind: DocumentKind::View,
+        },
+    ),
+    (
+        "views",
+        QueryTypeOperand::Document {
+            kind: DocumentKind::View,
+        },
+    ),
+    (
+        "template",
+        QueryTypeOperand::Document {
+            kind: DocumentKind::Template,
+        },
+    ),
+    (
+        "templates",
+        QueryTypeOperand::Document {
+            kind: DocumentKind::Template,
+        },
+    ),
+    ("todo", QueryTypeOperand::Todo),
+    ("todos", QueryTypeOperand::Todo),
+    ("calendar", QueryTypeOperand::Calendar),
+    ("event", QueryTypeOperand::Calendar),
+    ("events", QueryTypeOperand::Calendar),
 ];
 
-pub(crate) fn query_type_operand(value: &str) -> Option<&'static str> {
+pub(crate) fn query_type_operand(value: &str) -> QueryTypeOperand {
     let value = value.trim();
     QUERY_TYPE_ALIASES
         .iter()
         .find_map(|(alias, operand)| value.eq_ignore_ascii_case(alias).then_some(*operand))
+        .unwrap_or(QueryTypeOperand::Custom)
 }
 
 #[uniffi::export]
-pub fn query_type_aliases() -> std::collections::HashMap<String, String> {
+pub fn query_type_aliases() -> std::collections::HashMap<String, QueryTypeOperand> {
     QUERY_TYPE_ALIASES
         .iter()
-        .map(|(alias, operand)| (alias.to_string(), operand.to_string()))
+        .map(|(alias, operand)| (alias.to_string(), *operand))
         .collect()
 }
 
 #[uniffi::export]
-pub fn excluded_content_document_kinds() -> Vec<String> {
+pub fn excluded_content_document_kinds() -> Vec<DocumentKind> {
     [
         DocumentKind::Note,
         DocumentKind::Contact,
@@ -382,7 +510,6 @@ pub fn excluded_content_document_kinds() -> Vec<String> {
     ]
     .into_iter()
     .filter(|kind| kind.excludes_from_content())
-    .map(|kind| kind.as_str().to_owned())
     .collect()
 }
 
@@ -425,7 +552,7 @@ pub(crate) fn frontmatter_metadata(markdown: &str) -> FrontmatterMetadata<'_> {
             uncertain()
         };
     };
-    let Some(properties) = header.editable_properties() else {
+    let Some(properties) = header.semantic_properties() else {
         return uncertain();
     };
     let kind = editable_document_kind(&properties);
@@ -556,33 +683,109 @@ pub fn parse_frontmatter(markdown: &str) -> Result<FrontmatterSource<'_>> {
     })
 }
 
-/// Provide the same admitted Markdown property rows to the native editors and search evaluator.
-#[uniffi::export]
-pub fn editor_frontmatter(markdown: String) -> Option<EditorFrontmatter> {
-    let bounds = frontmatter_bounds(&markdown).ok()??;
-    let yaml = &markdown[bounds.yaml_start..bounds.yaml_end];
-    let properties = parse_frontmatter(&markdown)
-        .ok()
-        .and_then(|header| header.editable_properties());
-    let document_kind = properties
-        .as_deref()
-        .map_or(DocumentKind::Uncertain, editable_document_kind);
-    Some(EditorFrontmatter {
-        document_kind: document_kind.as_str().to_owned(),
-        row_count: yaml.lines().count().try_into().ok()?,
-        yaml: yaml.to_owned(),
-        properties: properties.map(|properties| {
-            properties
+fn editor_property(property: &FrontmatterProperty) -> EditorFrontmatterProperty {
+    EditorFrontmatterProperty {
+        key: property.key.clone(),
+        value: property.editable_scalar(),
+    }
+}
+
+fn yaml_json(value: YamlValue) -> Option<JsonValue> {
+    match value {
+        YamlValue::Scalar(scalar) => match scalar.scalar_type() {
+            ScalarType::String => Some(JsonValue::String(scalar.value().to_owned())),
+            ScalarType::Boolean => scalar.to_bool().map(JsonValue::Bool),
+            ScalarType::Integer => scalar.to_i64().map(|value| JsonValue::Number(value.into())),
+            ScalarType::Float => scalar
+                .to_f64()
+                .and_then(Number::from_f64)
+                .map(JsonValue::Number),
+            ScalarType::Null => Some(JsonValue::Null),
+            _ => None,
+        },
+        YamlValue::Sequence(items) => Some(JsonValue::Array(
+            items
                 .into_iter()
-                .map(|property| EditorFrontmatterProperty {
-                    value: property.editable_scalar(),
-                    key: property.key,
-                    line: property.start_line as u32,
-                    block_scalar: property.yaml.starts_with(['|', '>']),
-                })
-                .collect()
-        }),
-    })
+                .map(|item| yaml_json(item).unwrap_or(JsonValue::Null))
+                .collect(),
+        )),
+        YamlValue::Mapping(fields) => Some(JsonValue::Object(
+            fields
+                .into_iter()
+                .filter_map(|(key, value)| Some((key, yaml_json(value)?)))
+                .collect(),
+        )),
+        _ => None,
+    }
+}
+
+/// Resolve a structured property on demand without passing YAML source across the native bridge.
+#[uniffi::export]
+pub fn editor_frontmatter_value(markdown: String, key: String) -> Option<String> {
+    let header = parse_frontmatter(&markdown).ok()?;
+    let normalized = normalize_property_key_str(&key);
+    let property = header
+        .semantic_properties()?
+        .into_iter()
+        .find(|property| normalize_property_key_str(&property.key) == normalized)?;
+    let value = header.document.get_resolved(property.key.as_str()).ok()??;
+    serde_json::to_string(&yaml_json(value)?).ok()
+}
+
+/// Parse a Markdown note for native editing using the same metadata as search.
+#[uniffi::export]
+pub fn editor_frontmatter(markdown: String) -> EditorFrontmatter {
+    let Ok(header) = parse_frontmatter(&markdown) else {
+        return EditorFrontmatter::Opaque;
+    };
+    if !header.has_frontmatter() {
+        return EditorFrontmatter::Absent;
+    }
+    let Some(properties) = header.semantic_properties() else {
+        return EditorFrontmatter::Opaque;
+    };
+    let blank_bytes = header
+        .body
+        .split_inclusive('\n')
+        .take_while(|line| {
+            line.ends_with('\n')
+                && line
+                    .trim_end_matches(['\r', '\n'])
+                    .trim_matches([' ', '\t'])
+                    .is_empty()
+        })
+        .map(str::len)
+        .sum::<usize>();
+    let (trailing_blank_lines, body) = header.body.split_at(blank_bytes);
+    let closing = &header.suffix[..header.suffix.len() - header.body.len()];
+    let layout = header.editable_layout(&properties, closing, trailing_blank_lines);
+    let text = |key| match header.document.get_resolved(key).ok().flatten() {
+        Some(YamlValue::Scalar(scalar))
+            if scalar.scalar_type() == ScalarType::String && !scalar.value().trim().is_empty() =>
+        {
+            Some(scalar.value().to_owned())
+        }
+        _ => None,
+    };
+    let description = header
+        .yaml
+        .contains("description")
+        .then(|| text("description"))
+        .flatten();
+    let short_description = header
+        .yaml
+        .contains("short-description")
+        .then(|| text("short-description"))
+        .flatten();
+    EditorFrontmatter::Parsed {
+        prefix: markdown[..markdown.len() - body.len()].to_owned(),
+        body: body.to_owned(),
+        document_kind: editable_document_kind(&properties),
+        properties: properties.iter().map(editor_property).collect(),
+        layout,
+        description,
+        short_description,
+    }
 }
 
 pub struct MarkdownRoot {

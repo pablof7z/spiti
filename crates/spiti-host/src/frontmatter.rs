@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use notes_peer::markdown::{FrontmatterScalar, FrontmatterSource, parse_frontmatter};
 use notes_peer::property_schema::normalize_property_key_str;
 use serde::Serialize;
@@ -102,5 +102,5 @@ pub(crate) fn render_frontmatter(properties: &BTreeMap<String, Value>) -> Result
         .filter(|(_, value)| !value.is_null())
         .map(|(key, value)| Ok((key.as_str(), property_scalar(value)?)))
         .collect::<Result<Vec<_>>>()?;
-    notes_peer::markdown::render_frontmatter(properties).context("could not render frontmatter")
+    notes_peer::markdown::render_frontmatter(properties)
 }

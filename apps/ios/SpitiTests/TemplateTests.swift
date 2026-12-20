@@ -96,12 +96,17 @@ final class TemplateTests: XCTestCase {
         XCTAssertEqual(result.markdown, "# \n\n# Heading\n")
     }
 
-    func testOpaqueHeadersRemainOrdinaryNotes() {
-        for yaml in ["{type: template}", "TYPE: note\ntype: template", "  type: template", "type: template\n? foo\n: bar"] {
-            let document = NoteDocument("---\n\(yaml)\n---\n# Ordinary note\n")
-            XCTAssertEqual(document.documentKind, .note, yaml)
+    func testValidReadOnlyFrontmatterStillClassifiesTemplates() {
+        for yaml in ["{type: template, vars: [topic]}", "  type: template", "type: template\n? foo\n: bar"] {
+            let source = "---\n\(yaml)\n---\n# Example\n"
+            let document = NoteDocument(source)
+            XCTAssertEqual(document.documentKind, .template, yaml)
             XCTAssertFalse(document.canEditProperties, yaml)
+            XCTAssertEqual(document.replacingBody(with: document.body), source)
         }
+        let invalid = NoteDocument("---\nTYPE: note\ntype: template\n---\n# Ordinary note\n")
+        XCTAssertEqual(invalid.documentKind, .note)
+        XCTAssertFalse(invalid.canEditProperties)
     }
 
     func testUnicodeVariableRoundTripsAndRendersAsFreeText() throws {

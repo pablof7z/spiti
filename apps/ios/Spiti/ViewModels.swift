@@ -975,13 +975,12 @@ enum ViewTypeOperand: Equatable {
     private static let aliases = queryTypeAliases()
 
     init(_ value: String) {
-        let token = Self.aliases[value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
-        switch token {
-        case "todo": self = .todo
-        case "calendar": self = .calendar
-        default:
-            self = token.flatMap(NoteDocument.DocumentKind.init(rawValue:)).map(Self.document)
-                ?? .custom(PropertyEqualityKey(value))
+        let operand = Self.aliases[value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()] ?? .custom
+        switch operand {
+        case .todo: self = .todo
+        case .calendar: self = .calendar
+        case .document(let kind): self = .document(NoteDocument.DocumentKind(kind))
+        case .custom: self = .custom(PropertyEqualityKey(value))
         }
     }
 

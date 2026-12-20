@@ -7,7 +7,7 @@ use serde_json::Value as JsonValue;
 
 use crate::{
     logical_path::LogicalPath,
-    markdown::{DocumentKind, frontmatter_metadata, query_type_operand},
+    markdown::{DocumentKind, QueryTypeOperand, frontmatter_metadata, query_type_operand},
     property_schema::{is_plugin_computed_property_key_str, normalize_property_key_str},
     workspace_path::WorkspacePath,
 };
@@ -812,17 +812,15 @@ pub fn query_candidate_rooms(
                 if clause.values.len() == 1 {
                     let value = clause.values[0].trim();
                     match query_type_operand(value) {
-                        Some("todo") => {
+                        QueryTypeOperand::Todo => {
                             sql_wheres.push("sn.has_todo = 1".to_owned());
                             narrowed_by_index = true;
                         }
-                        Some(operand) => {
-                            if let Some(kind) = DocumentKind::from_token(operand) {
-                                constrain_document_kind(&mut sql_wheres, &mut bind_values, kind);
-                                narrowed_by_index = true;
-                            }
+                        QueryTypeOperand::Document { kind } => {
+                            constrain_document_kind(&mut sql_wheres, &mut bind_values, kind);
+                            narrowed_by_index = true;
                         }
-                        None if !value.is_empty() => {
+                        QueryTypeOperand::Custom if !value.is_empty() => {
                             constrain_property_key(
                                 "type".to_owned(),
                                 false,
@@ -831,7 +829,7 @@ pub fn query_candidate_rooms(
                             );
                             narrowed_by_index = true;
                         }
-                        None => {}
+                        QueryTypeOperand::Calendar | QueryTypeOperand::Custom => {}
                     }
                 }
             }
@@ -1851,18 +1849,30 @@ type: template
     }
 
     #[test]
-    fn opaque_headers_do_not_filter_out_ordinary_note_candidates() {
+    fn semantic_kind_does_not_depend_on_the_editable_layout() {
         for yaml in [
             "{type: template}",
-            "TYPE: note\ntype: template",
             "  type: template",
             "type: template\n? foo\n: bar",
+        ] {
+            let markdown = format!("---\n{yaml}\n---\n# Example\n");
+            assert_eq!(
+                extract_metadata("note.md", &markdown).document_kind,
+                DocumentKind::Template,
+                "{yaml}"
+            );
+        }
+        for yaml in [
+            "TYPE: note\ntype: template",
             r#"type: template
 "first\nsecond": value"#,
         ] {
             let markdown = format!("---\n{yaml}\n---\n# Ordinary note\n");
-            let metadata = extract_metadata("note.md", &markdown);
-            assert_eq!(metadata.document_kind, DocumentKind::Uncertain, "{yaml}");
+            assert_eq!(
+                extract_metadata("note.md", &markdown).document_kind,
+                DocumentKind::Uncertain,
+                "{yaml}"
+            );
         }
     }
 
