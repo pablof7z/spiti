@@ -37,6 +37,7 @@ Enforces architectural and UX invariants learned from repeated corrections:
   33. no-parallel-sort-types: sorting is owned by the standalone `SortSpec` + `ItemSorter` primitive in `apps/ios/Spiti/SortSpec.swift`; do not re-introduce parallel sort enums/structs (`ViewSort`, `ViewSortField`, `ViewSortDirection`, `FolderSortSetting`, `FolderSortField`, `FolderSortDirection`, `FolderSortKey`, `TodoSortOption`) or bridge converters (`todoSortOption(for:)`, `viewSort(for:)`).
   34. no-hardcoded-frontmatter-property-kinds: do not hardcode frontmatter property wrappers (`BuiltInField`, `PersonField`, `WorkspaceCalendarItemKind`, `FilterField.due`/`.assigned`); use `PropertyType` and `PropertyRegistry` (`apps/ios/Spiti/PropertyRegistry.swift`).
   35. no-insert-actions-in-note-overflow: do not add block or embed insertion actions (`Insert Todo View…`, `Insert Kanban Column…`, `Insert Inline View…`, `showsInsert*`, `"note-insert-*"`) to `PathOverflowMenu` / note actions `[...]`; register them as `CommandID` commands in `CommandTarget.swift`, `KeymapStore.swift`, `SpitiCommands.swift`, and the Command Palette.
+  36. no-dynamic-properties-menu-label: keep the `PathOverflowMenu` Properties item labeled simply `"Properties"` (never `"Hide Properties"` / `"Show Properties"` and never thread `isPropertiesPresented` into `PathOverflowMenu` in `apps/ios/Spiti/PathShell.swift`).
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -1329,6 +1330,30 @@ def check_no_insert_actions_in_note_overflow(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def check_no_dynamic_properties_menu_label(root: pathlib.Path) -> list[str]:
+    """Rule 36: keep PathOverflowMenu's Properties item labeled simply 'Properties'."""
+    hide_re = re.compile(r"\"Hide Properties\"")
+    shell_re = re.compile(r"\"(?:Hide|Show) Properties\"|\bisPropertiesPresented\b")
+    guidance = (
+        "Always label the PathOverflowMenu Properties item simply 'Properties' "
+        "(never 'Hide Properties' / 'Show Properties' and never thread isPropertiesPresented "
+        "into PathOverflowMenu in apps/ios/Spiti/PathShell.swift)."
+    )
+    today = datetime.date.today()
+    errors: list[str] = []
+
+    for path in iter_ios_swift_files(root):
+        rel = path.relative_to(root)
+        regex = shell_re if path.name == "PathShell.swift" else hide_re
+        for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+            code = strip_line_comment(line)
+            if regex.search(code):
+                check_line_rule(
+                    rel, lineno, line, "no-dynamic-properties-menu-label", guidance, today, errors
+                )
+    return errors
+
+
 def main(argv: list[str]) -> int:
     root = pathlib.Path(argv[1]).resolve() if len(argv) > 1 else ROOT
     errors = (
@@ -1344,6 +1369,7 @@ def main(argv: list[str]) -> int:
         + check_no_scrollview_scaleeffect_zoom(root)
         + check_no_hardcoded_frontmatter_property_kinds(root)
         + check_no_insert_actions_in_note_overflow(root)
+        + check_no_dynamic_properties_menu_label(root)
     )
     if errors:
         print("Spiti iOS guardrails failed:", file=sys.stderr)
