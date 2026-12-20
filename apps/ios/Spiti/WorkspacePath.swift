@@ -179,6 +179,11 @@ struct LogicalPathCatalog {
         return resolveWorkspaceScope(logicalPath: scope.rawValue, existingStoragePaths: [])
     }
 
+    func quickActionDirectory(target: String, anchor: String) -> String? {
+        let resolver = resolver ?? LogicalPathResolver(existingStoragePaths: [], existingAssetPaths: [])
+        return resolver.resolveActionDirectory(anchor: anchor, target: target)
+    }
+
     func scopeAncestors(forStorageDirectory directory: String) -> [(directory: String, scope: CanonicalLogicalPath)] {
         var current = directory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         var ancestors: [(directory: String, scope: CanonicalLogicalPath)] = []

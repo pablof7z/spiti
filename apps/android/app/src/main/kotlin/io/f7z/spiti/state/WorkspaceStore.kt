@@ -96,7 +96,6 @@ import uniffi.notes_peer.classifyAttachmentKind
 import uniffi.notes_peer.formatMarkdownDestination
 import uniffi.notes_peer.hashFileBlake3
 import uniffi.notes_peer.inspectInvite
-import uniffi.notes_peer.logicalPathComparisonKey
 import uniffi.notes_peer.normalizeAssetPath
 import uniffi.notes_peer.normalizeNotePath
 import uniffi.notes_peer.proposeAssetPath
@@ -2362,22 +2361,8 @@ class WorkspaceStore(
     ) {
         val draft = destination.draft
         val markdown = pending.markdown
-        val knownPaths = state.notesMap.keys.toMutableSet()
-        val requestedPath = draft.explicitPath
-        val slug = draft.slugFor(markdown)
         val path = withContext(Dispatchers.IO) {
-            repeat(32) {
-                val candidate = requestedPath?.takeUnless { target ->
-                    val requestedKey = logicalPathComparisonKey(target)
-                    knownPaths.any { logicalPathComparisonKey(it) == requestedKey }
-                }
-                    ?: availablePath(draft.directory, slug, knownPaths)
-                val normalized = WorkspacePath.normalize(candidate) ?: error("Invalid note path")
-                if (peer.createNoteIfAbsent(normalized, markdown)) return@withContext normalized
-                knownPaths.add(normalized)
-                knownPaths.addAll(peer.notes().map { it.path })
-            }
-            error("Couldn't find an unused name for the new note.")
+            peer.createDraftNote(draft.directory, draft.explicitPath, draft.slugFor(markdown), markdown)
         }
         val persisted = destination.copy(persistedPath = path)
         editedSinceSave = note

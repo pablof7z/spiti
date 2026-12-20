@@ -355,6 +355,30 @@ impl PathResolver {
         }
     }
 
+    pub fn resolve_action_directory(&self, anchor: &LogicalPath, target: &str) -> Option<String> {
+        let anchor_directory = self.resolve_scope(anchor).directory;
+        let directory =
+            crate::workspace_path::quick_action_storage_directory(target, &anchor_directory)?;
+        let mut logical = LogicalPath::parse(&format!("/{directory}")).ok()?;
+        let mut suffix = Vec::new();
+        while !logical.is_root() {
+            if let Some(cased) = self.existing_scope_folder(&logical, |_| true).or_else(|| {
+                self.resolve_existing(&logical)
+                    .map(|owner| self.companion_dir_for_storage(&owner))
+            }) {
+                return Some(
+                    std::iter::once(cased.as_str())
+                        .chain(suffix.iter().rev().map(String::as_str))
+                        .collect::<Vec<_>>()
+                        .join("/"),
+                );
+            }
+            suffix.push(logical.leaf()?.to_owned());
+            logical = logical.parent()?;
+        }
+        Some(directory)
+    }
+
     /// Resolves a logical path for write/create.
     ///
     /// - If the logical path already exists in the catalog, returns `ResolvedWrite::Existing`.

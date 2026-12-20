@@ -72,7 +72,11 @@ fn note_name_slug(label: &str, style: NoteNameStyle) -> String {
     slug
 }
 
-fn select_note_storage_path(directory: &str, slug: &str, existing: &HashSet<String>) -> String {
+pub(crate) fn select_note_storage_path(
+    directory: &str,
+    slug: &str,
+    existing: &HashSet<String>,
+) -> String {
     let prefix = if directory.is_empty() {
         String::new()
     } else {
@@ -100,9 +104,10 @@ pub fn available_note_storage_path(
     select_note_storage_path(directory.trim_matches('/'), &slug, &existing)
 }
 
-/// Resolve an action's user-entered destination in the workspace directory namespace.
-#[uniffi::export]
-pub fn resolve_quick_action_directory(target: String, anchor: String) -> Option<String> {
+pub(crate) fn quick_action_storage_directory(
+    target: &str,
+    anchor_directory: &str,
+) -> Option<String> {
     let target = target.trim();
     if target.contains(|character: char| character == '\\' || character.is_control()) {
         return None;
@@ -112,15 +117,11 @@ pub fn resolve_quick_action_directory(target: String, anchor: String) -> Option<
         .map(str::trim)
         .filter(|part| !matches!(*part, "" | "."));
     let anchor = if target.starts_with('/') {
-        String::new()
+        ""
     } else {
-        crate::logical_path::LogicalPath::parse(&anchor)
-            .ok()?
-            .as_str()
-            .trim_start_matches('/')
-            .to_owned()
+        anchor_directory
     };
-    let directory: String = std::iter::once(anchor.as_str())
+    let directory: String = std::iter::once(anchor)
         .chain(parts)
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
@@ -548,21 +549,68 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quick_action_directories_use_portable_workspace_paths() {
-        let anchor = || "/projects/Spiti".to_owned();
+    fn draft_creation_does_not_replace_a_case_equivalent_note() {
+        let directory = tempfile::tempdir().unwrap();
+        let notes = crate::LocalNotes::open(
+            directory
+                .path()
+                .join("notes.db")
+                .to_string_lossy()
+                .into_owned(),
+        )
+        .unwrap();
+        notes
+            .save_note("Projects/Straße.md".into(), "# Existing".into())
+            .unwrap();
+        let path = notes
+            .create_draft_note(
+                "Projects".into(),
+                Some("Projects/STRASSE.md".into()),
+                "straße".into(),
+                "# New note".into(),
+            )
+            .unwrap();
+        assert_eq!(path, "Projects/straße-2.md");
+        let documents = notes.notes().unwrap();
+        assert!(
+            documents
+                .iter()
+                .any(|note| note.path == "Projects/Straße.md" && note.markdown == "# Existing")
+        );
+        assert!(
+            documents
+                .iter()
+                .any(|note| note.path == path && note.markdown == "# New note")
+        );
+    }
+
+    #[test]
+    fn quick_action_destinations_use_catalog_casing_and_reject_invalid_targets() {
+        use crate::logical_path::{LogicalPath, PathResolver};
+        let owner = WorkspacePath::parse("Straße.md").unwrap();
+        let other = WorkspacePath::parse("Shared/Bugs/example.md").unwrap();
+        let resolver = PathResolver::new([&owner, &other]);
+        let anchor = LogicalPath::parse("/strasse").unwrap();
         assert_eq!(
-            resolve_quick_action_directory("bugs".to_owned(), anchor()).as_deref(),
-            Some("projects/Spiti/bugs")
+            resolver
+                .resolve_action_directory(&anchor, "bugs")
+                .as_deref(),
+            Some("Straße/bugs")
         );
         assert_eq!(
-            resolve_quick_action_directory("/shared//./bugs".to_owned(), anchor()).as_deref(),
-            Some("shared/bugs")
+            resolver
+                .resolve_action_directory(&anchor, "/shared//./bugs")
+                .as_deref(),
+            Some("Shared/Bugs")
+        );
+        assert_eq!(
+            resolver
+                .resolve_action_directory(&anchor, "/shared/bugs/new")
+                .as_deref(),
+            Some("Shared/Bugs/new")
         );
         for invalid in ["../escape", r"bad\directory", "private/NUL"] {
-            assert_eq!(
-                resolve_quick_action_directory(invalid.to_owned(), anchor()),
-                None
-            );
+            assert_eq!(resolver.resolve_action_directory(&anchor, invalid), None);
         }
     }
 

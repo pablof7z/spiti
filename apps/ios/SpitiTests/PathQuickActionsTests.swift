@@ -252,10 +252,8 @@ final class PathQuickActionsTests: XCTestCase {
             PathQuickActionResolver.resolveTargetDirectory(targetPath: "/inbox/triage", anchorScopePath: "/projects/spiti"),
             "inbox/triage"
         )
-        // Traversal safely falls back to anchor directory.
-        XCTAssertEqual(
-            PathQuickActionResolver.resolveTargetDirectory(targetPath: "../secret", anchorScopePath: "/projects/spiti"),
-            "projects/spiti"
+        XCTAssertNil(
+            PathQuickActionResolver.resolveTargetDirectory(targetPath: "../secret", anchorScopePath: "/projects/spiti")
         )
     }
 

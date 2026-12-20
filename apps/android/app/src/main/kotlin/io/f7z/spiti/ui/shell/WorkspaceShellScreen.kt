@@ -90,6 +90,7 @@ import io.f7z.spiti.ui.commands.LauncherShortcutRequest
 import io.f7z.spiti.ui.commands.LauncherTarget
 import io.f7z.spiti.ui.commands.WorkspaceHotkeys
 import io.f7z.spiti.ui.commands.launchableInWorkspace
+import io.f7z.spiti.ui.commands.resolveWorkspaceQuickActions
 import io.f7z.spiti.ui.commands.prepareQuickActionDraft
 import io.f7z.spiti.ui.editor.InlineNoteActions
 import io.f7z.spiti.ui.editor.NoteChangesScreen
@@ -311,10 +312,9 @@ fun WorkspaceShellScreen(
     if (target != null && groupId != null) {
         QuickActionsSettings(
             path = target.scopePath,
+            storagePaths = state.notesMap.keys,
             sharedActions = PathQuickActions.definedShared(target.scopePath, state.sharedPathSettings),
-            inheritedActions = PathQuickActions.resolve(
-                target.scopePath, QuickActionSurface.PAGE, groupId, state.localSettings, state.sharedPathSettings,
-            ).filterNot { it.definedAt.equals(target.scopePath, ignoreCase = true) },
+            inheritedActions = state.resolveWorkspaceQuickActions(target.scopePath, QuickActionSurface.PAGE).filterNot { it.definedAt.equals(target.scopePath, ignoreCase = true) },
             canEditShared = state.canMutateGroupSettings,
             onSaveShared = { actions ->
                 val current = store.uiState.value
@@ -421,9 +421,7 @@ private fun ShellMainContent(
     val groupId = state.activeGroupId
     val scopePath = LayeredSettingsResolver.scopePath(activeNotePath.orEmpty())
     val pageActions = remember(scopePath, groupId, state.localSettings, state.sharedPathSettings, state.canMutateGroupSettings) {
-        if (groupId == null || !state.canMutateGroupSettings) emptyList() else PathQuickActions.resolve(
-            scopePath, QuickActionSurface.PAGE, groupId, state.localSettings, state.sharedPathSettings,
-        ).launchableInWorkspace()
+        if (groupId == null || !state.canMutateGroupSettings) emptyList() else state.resolveWorkspaceQuickActions(scopePath, QuickActionSurface.PAGE).launchableInWorkspace()
     }
     var actionsExpanded by remember(groupId, activeNotePath) { mutableStateOf(false) }
     val activeView = remember(draftDestination, activeNotePath, persistedMarkdown, state.fileViews) {

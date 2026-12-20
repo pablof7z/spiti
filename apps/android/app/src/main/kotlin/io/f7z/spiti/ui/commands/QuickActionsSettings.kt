@@ -1,7 +1,7 @@
 package io.f7z.spiti.ui.commands
 
 import uniffi.notes_peer.acceptsTemplateDraftProperty
-import uniffi.notes_peer.resolveQuickActionDirectory
+import uniffi.notes_peer.LogicalPathResolver
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,6 +17,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,6 +34,7 @@ import io.f7z.spiti.domain.views.ResolvedQuickAction
 @Composable
 fun QuickActionsSettings(
     path: String,
+    storagePaths: Set<String>,
     sharedActions: List<PathQuickAction>,
     inheritedActions: List<ResolvedQuickAction>,
     canEditShared: Boolean,
@@ -43,9 +45,13 @@ fun QuickActionsSettings(
 
     val action = editing
     if (action != null) {
+        val resolver = remember(storagePaths) { LogicalPathResolver(storagePaths.toList(), emptyList()) }
+        DisposableEffect(resolver) {
+            onDispose { resolver.close() }
+        }
         QuickActionEditor(
             action = action,
-            anchor = path,
+            validTarget = { resolver.resolveActionDirectory(path, it) != null },
             onCancel = { editing = null },
             onSave = { updated ->
                 val updatedActions = if (action.id.isBlank()) {
@@ -89,7 +95,7 @@ fun QuickActionsSettings(
                 if (inheritedActions.isNotEmpty()) {
                     Text("Inherited", style = MaterialTheme.typography.titleSmall)
                     for (inherited in inheritedActions) {
-                        val destination = inherited.targetDirectory()?.ifEmpty { "/" } ?: continue
+                        val destination = inherited.targetDirectory.ifEmpty { "/" }
                         Text(inherited.action.name, style = MaterialTheme.typography.bodyMedium)
                         Text(
                             "From ${inherited.definedAt} → $destination",
@@ -107,7 +113,7 @@ fun QuickActionsSettings(
 @Composable
 private fun QuickActionEditor(
     action: PathQuickAction,
-    anchor: String,
+    validTarget: (String) -> Boolean,
     onCancel: () -> Unit,
     onSave: (PathQuickAction) -> Unit,
     onRemove: (() -> Unit)?,
@@ -116,7 +122,7 @@ private fun QuickActionEditor(
     var scopeMenu by remember { mutableStateOf(false) }
     var remove by remember { mutableStateOf(false) }
     val valid = draft.name.isNotBlank() &&
-        resolveQuickActionDirectory(draft.targetPath, anchor) != null &&
+        validTarget(draft.targetPath) &&
         draft.properties.all {
             it in action.properties || acceptsTemplateDraftProperty(it.key, draft.templatePath != null)
         } &&

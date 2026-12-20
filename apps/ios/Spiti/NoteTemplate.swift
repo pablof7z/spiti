@@ -33,8 +33,6 @@ extension TemplateVariableDefinition {
 }
 
 extension NoteDocument {
-    var templateTargetNoteType: String? { templateSource?.targetType }
-
     /// Ordered free-text variables, written as names or mappings with a label and default.
     var templateVariables: [TemplateVariable] { templateSource?.variables ?? [] }
 

@@ -851,7 +851,7 @@ final class WorkspaceStore: ObservableObject {
         in scope: CanonicalLogicalPath,
         surface: QuickActionSurface
     ) -> [ResolvedPathQuickAction] {
-        resolvedQuickActions(forScopePath: pathCatalog.casedScope(for: scope), surface: surface)
+        resolvedQuickActions(forScopePath: pathCatalog.displayLogicalPath(for: scope), surface: surface)
     }
 
     private func resolvedQuickActions(
@@ -867,7 +867,8 @@ final class WorkspaceStore: ObservableObject {
             surface: surface,
             groupKey: settingsGroupKey,
             local: localSettings,
-            shared: sharedPathSettings
+            shared: sharedPathSettings,
+            catalog: pathCatalog
         )
         cachedResolvedQuickActions[key] = resolved
         return resolved
@@ -906,7 +907,8 @@ final class WorkspaceStore: ObservableObject {
             forScopePath: scopePath,
             groupKey: settingsGroupKey,
             local: localSettings,
-            shared: sharedPathSettings
+            shared: sharedPathSettings,
+            catalog: pathCatalog
         )
     }
 
@@ -1178,29 +1180,17 @@ final class WorkspaceStore: ObservableObject {
     func commitNewNoteDraft(_ draft: NewNoteDraft, markdown rawMarkdown: String) throws -> String {
         let working = rawMarkdown
 
-        let proposedPath: String = {
-            if let explicit = draft.explicitPath {
-                let requestedKey = logicalPathComparisonKey(path: explicit)
-                if !paths.contains(where: { logicalPathComparisonKey(path: $0) == requestedKey }) {
-                    return explicit
-                }
-                let dir = WorkspacePath.parentDirectory(of: explicit)
-                let fallback = draft.fallbackSlug.isEmpty ? "note" : draft.fallbackSlug
-                return availablePath(inDirectory: dir, slug: fallback)
-            }
-            let initialTitle = NewNoteDraft.extractedTitle(fromBody: NoteDocument(draft.initialMarkdown).body)
-            let currentTitle = NewNoteDraft.extractedTitle(fromBody: NoteDocument(working).body)
-            let useCurrentTitle = !currentTitle.isEmpty && currentTitle != initialTitle
-            let rawSlug = useCurrentTitle
-                ? suggestedNoteSlug(title: currentTitle, fallbackName: draft.fallbackSlug)
-                : draft.fallbackSlug
-            let slug = rawSlug.isEmpty ? (draft.fallbackSlug.isEmpty ? "note" : draft.fallbackSlug) : rawSlug
-            return availablePath(inDirectory: draft.directory, slug: slug)
-        }()
+        let initialTitle = NewNoteDraft.extractedTitle(fromBody: NoteDocument(draft.initialMarkdown).body)
+        let currentTitle = NewNoteDraft.extractedTitle(fromBody: NoteDocument(working).body)
+        let useCurrentTitle = draft.explicitPath == nil && !currentTitle.isEmpty && currentTitle != initialTitle
+        let slug = useCurrentTitle
+            ? suggestedNoteSlug(title: currentTitle, fallbackName: draft.fallbackSlug)
+            : draft.fallbackSlug
 
-        guard let candidate = normalizeNotePath(path: proposedPath) else { throw WorkspaceError.Save }
         try beforeSave?(working)
-        try notes.saveNote(path: candidate, markdown: working)
+        let candidate = try notes.createDraftNote(
+            directory: draft.directory, explicitPath: draft.explicitPath, slug: slug, markdown: working
+        )
         folderWatcher?.recordLocalWrite(relativePath: candidate, expectedByteCount: working.utf8.count)
         let savedText = resolvedSavedText(for: candidate, fallback: working)
         didWrite([candidate: savedText])

@@ -303,7 +303,7 @@ struct PathQuickActionEditorView: View {
     }
 
     private var targetPathIsValid: Bool {
-        PathQuickActionResolver.isValidTargetPath(targetPath)
+        store.pathCatalog.quickActionDirectory(target: targetPath, anchor: scopePath) != nil
     }
 
     private var draftPropertySource: QuickActionPropertySpec.Source {
@@ -345,10 +345,9 @@ struct PathQuickActionEditorView: View {
                 return normalizedScope == "/" ? "/path" : "\(normalizedScope)/subpath"
             }
         }()
-        let dir = PathQuickActionResolver.resolveTargetDirectory(
-            targetPath: targetPath,
-            anchorScopePath: sampleAnchor
-        )
+        guard let dir = store.pathCatalog.quickActionDirectory(target: targetPath, anchor: sampleAnchor) else {
+            return "Choose a workspace folder"
+        }
         if templatePath != nil {
             let scope = store.pathCatalog.scope(forStorageDirectory: dir)
             return "Creates in \(store.pathCatalog.displayLogicalPath(for: scope))"

@@ -1268,7 +1268,6 @@ fn template_draft_slug(rendered_title: &str, fallback_name: &str) -> String {
 pub struct NoteTemplateSource {
     pub body: String,
     pub variables: Vec<TemplateVariableDefinition>,
-    pub target_type: Option<String>,
     pub properties: Vec<TemplateDraftProperty>,
 }
 
@@ -1606,7 +1605,6 @@ fn note_template_source(
     Some(NoteTemplateSource {
         body: body.to_owned(),
         variables,
-        target_type,
         properties: draft_properties,
     })
 }

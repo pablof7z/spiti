@@ -21,7 +21,7 @@ class WorkspaceQuickActionsTest {
             listOf(PathQuickAction(name = "Template brief", id = "brief", templatePath = "/templates/brief")),
             "/", "group", LocalSettingsDocument(),
         )
-        val resolved = PathQuickActions.resolve("/", QuickActionSurface.PAGE, "group", local, mapOf("/" to shared))
+        val resolved = PathQuickActions.resolve("/", QuickActionSurface.PAGE, "group", local, mapOf("/" to shared)) { _, _ -> "" }
         val template = resolved.single { it.action.id == "brief" }
         assertEquals("/templates/brief", template.action.templatePath)
         assertNull(prepareQuickActionDraft(WorkspaceUiState(), template))

@@ -27,7 +27,6 @@ final class TemplateTests: XCTestCase {
         XCTAssertFalse(doc.hasUnsupportedProperties)
         XCTAssertTrue(doc.isTemplate)
         XCTAssertEqual(doc.documentKind, .template)
-        XCTAssertEqual(doc.templateTargetNoteType, "meeting")
         XCTAssertEqual(doc.templateVariables, [
             TemplateVariable(name: "topic"),
             TemplateVariable(name: "owner", label: "Meeting Owner", defaultValue: "{{user}}"),
@@ -269,7 +268,6 @@ final class TemplateTests: XCTestCase {
         XCTAssertFalse(doc.isTemplate)
         XCTAssertTrue(doc.templateVariables.isEmpty)
         XCTAssertNil(doc.propertyKey(matching: "vars"))
-        XCTAssertNil(doc.templateTargetNoteType)
         XCTAssertEqual(doc.propertyValue(forKey: "status"), "open")
         let authored = Dictionary(uniqueKeysWithValues: doc.authoredUserProperties.map { ($0.id, $0.type) })
         XCTAssertEqual(authored["code"], .string)

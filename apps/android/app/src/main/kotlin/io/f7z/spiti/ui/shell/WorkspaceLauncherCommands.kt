@@ -3,7 +3,6 @@ package io.f7z.spiti.ui.shell
 import io.f7z.spiti.domain.invites.NotesInviteLinkParser
 import io.f7z.spiti.domain.markdown.formatWikilink
 import io.f7z.spiti.domain.views.LayeredSettingsResolver
-import io.f7z.spiti.domain.views.PathQuickActions
 import io.f7z.spiti.domain.views.QuickActionSurface
 import io.f7z.spiti.domain.views.ResolvedQuickAction
 import io.f7z.spiti.domain.workspace.WorkspacePath
@@ -16,7 +15,7 @@ import io.f7z.spiti.ui.commands.LauncherTarget
 import io.f7z.spiti.ui.commands.WorkspaceCommand
 import io.f7z.spiti.ui.commands.WorkspaceCommandID
 import io.f7z.spiti.ui.commands.launchableInWorkspace
-import io.f7z.spiti.ui.commands.targetDirectory
+import io.f7z.spiti.ui.commands.resolveWorkspaceQuickActions
 
 internal enum class LauncherPageAction { DELETE, SETTINGS, CHANGES }
 
@@ -42,15 +41,12 @@ internal fun workspaceLauncherCommands(
         }
         if (state.canMutateGroupSettings) {
             val scope = LayeredSettingsResolver.scopePath(activeNotePath.orEmpty())
-            for (action in PathQuickActions.resolve(
-                scope, QuickActionSurface.PALETTE, groupId, state.localSettings, state.sharedPathSettings,
-            ).launchableInWorkspace()) {
-                val directory = action.targetDirectory() ?: continue
+            for (action in state.resolveWorkspaceQuickActions(scope, QuickActionSurface.PALETTE).launchableInWorkspace()) {
                 add(WorkspaceCommand(
                     LauncherTarget.QuickAction(action.reference),
                     action.action.name,
                     "Quick Actions",
-                    WorkspacePath.logicalDirectoryPath(directory),
+                    WorkspacePath.logicalDirectoryPath(action.targetDirectory),
                 ))
             }
             addCommand(WorkspaceCommandID.NEW_NOTE, "Create note", "Note") {
@@ -102,7 +98,7 @@ internal fun workspaceLauncherCommands(
 }
 
 internal fun resolveLauncherQuickAction(target: LauncherTarget.QuickAction, state: WorkspaceUiState): ResolvedQuickAction? {
-    val groupId = state.activeGroupId ?: return null
     if (!state.canMutateGroupSettings || !state.index.notePaths.containsLogicalScope(target.reference.anchor)) return null
-    return PathQuickActions.resolvePaletteReference(target.reference, groupId, state.localSettings, state.sharedPathSettings)
+    return state.resolveWorkspaceQuickActions(target.reference.anchor, QuickActionSurface.PALETTE)
+        .launchableInWorkspace().firstOrNull { it.id == target.reference.id }
 }

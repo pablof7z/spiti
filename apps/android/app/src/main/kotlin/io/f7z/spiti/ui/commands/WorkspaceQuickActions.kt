@@ -1,6 +1,8 @@
 package io.f7z.spiti.ui.commands
 
 import io.f7z.spiti.domain.markdown.NoteDocument
+import io.f7z.spiti.domain.views.PathQuickActions
+import io.f7z.spiti.domain.views.QuickActionSurface
 import io.f7z.spiti.domain.views.ResolvedQuickAction
 import io.f7z.spiti.state.NewNoteDraft
 import io.f7z.spiti.state.WorkspaceUiState
@@ -16,10 +18,23 @@ import uniffi.notes_peer.leadingMarkdownH1
 import uniffi.notes_peer.quickActionFallbackName
 import uniffi.notes_peer.renderTemplateDraft
 import uniffi.notes_peer.resolveWorkspaceScope
-import uniffi.notes_peer.resolveQuickActionDirectory
+import uniffi.notes_peer.LogicalPathResolver
 import uniffi.notes_peer.templateAnchorTitle
 
-internal fun ResolvedQuickAction.targetDirectory(): String? = resolveQuickActionDirectory(action.targetPath, anchor)
+internal fun WorkspaceUiState.resolveWorkspaceQuickActions(
+    scopePath: String,
+    surface: QuickActionSurface,
+): List<ResolvedQuickAction> {
+    val groupId = activeGroupId ?: return emptyList()
+    val resolver = LogicalPathResolver(notesMap.keys.toList(), emptyList())
+    return try {
+        PathQuickActions.resolve(scopePath, surface, groupId, localSettings, sharedPathSettings) { target, anchor ->
+            resolver.resolveActionDirectory(anchor, target)
+        }
+    } finally {
+        resolver.close()
+    }
+}
 
 private fun ResolvedQuickAction.canLaunchInWorkspace(): Boolean = action.templatePath == null
 
@@ -32,7 +47,6 @@ fun prepareQuickActionDraft(
     resolved: ResolvedQuickAction,
 ): NewNoteDraft? {
     if (resolved.action.templatePath != null) return null
-    val targetDirectory = resolved.targetDirectory() ?: return null
     val anchor = resolveWorkspaceScope(resolved.anchor, state.notesMap.keys.toList()) ?: return null
     val ownerTitle = anchor.ownerStoragePath?.let(state.notesMap::get)
         ?.let { leadingMarkdownH1(NoteDocument(it).body)?.text }
@@ -74,7 +88,7 @@ fun prepareQuickActionDraft(
     )
     val title = rendered.title.ifBlank { resolved.action.name.trim().ifEmpty { "New Note" } }
     return NewNoteDraft(
-        directory = targetDirectory,
+        directory = resolved.targetDirectory,
         fallbackSlug = rendered.slug,
         initialMarkdown = rendered.markdown,
         displayTitle = title,

@@ -511,13 +511,15 @@ extension LayeredSettingsResolver {
 
 enum PathQuickActionResolver {
     static func isValidTargetPath(_ raw: String) -> Bool {
-        resolveQuickActionDirectory(target: raw, anchor: "/") != nil
+        resolveTargetDirectory(targetPath: raw, anchorScopePath: "/") != nil
     }
 
-    static func resolveTargetDirectory(targetPath: String, anchorScopePath: String) -> String {
-        resolveQuickActionDirectory(target: targetPath, anchor: anchorScopePath)
-            ?? resolveQuickActionDirectory(target: "", anchor: anchorScopePath)
-            ?? ""
+    static func resolveTargetDirectory(
+        targetPath: String,
+        anchorScopePath: String,
+        catalog: LogicalPathCatalog = .empty
+    ) -> String? {
+        catalog.quickActionDirectory(target: targetPath, anchor: anchorScopePath)
     }
 
     /// Collects actions explicitly defined at `scopePath`, merging personal over shared for matching IDs.
@@ -556,7 +558,8 @@ enum PathQuickActionResolver {
         surface: QuickActionSurface,
         groupKey: String,
         local: LocalSettingsDocument,
-        shared: [String: SettingsNode]
+        shared: [String: SettingsNode],
+        catalog: LogicalPathCatalog = .empty
     ) -> [ResolvedPathQuickAction] {
         let normalized = LayeredSettingsResolver.normalizePath(scopePath)
         let chain = LayeredSettingsResolver.ancestors(of: normalized)
@@ -604,7 +607,7 @@ enum PathQuickActionResolver {
                 let dedupeKey = ActionAnchor(actionID: action.id.lowercased(), scope: anchorScope)
                 guard seenActionIDs.insert(dedupeKey).inserted else { continue }
 
-                let targetDir = resolveTargetDirectory(targetPath: action.targetPath, anchorScopePath: anchor)
+                guard let targetDir = resolveTargetDirectory(targetPath: action.targetPath, anchorScopePath: anchor, catalog: catalog) else { continue }
                 results.append(ResolvedPathQuickAction(
                     action: action,
                     definedAtScopePath: definedScope,
@@ -622,7 +625,8 @@ enum PathQuickActionResolver {
         forScopePath scopePath: String,
         groupKey: String,
         local: LocalSettingsDocument,
-        shared: [String: SettingsNode]
+        shared: [String: SettingsNode],
+        catalog: LogicalPathCatalog = .empty
     ) -> [ResolvedPathQuickAction] {
         let normalized = LayeredSettingsResolver.normalizePath(scopePath)
         let canonicalScope = CanonicalLogicalPath(normalized)
@@ -631,7 +635,8 @@ enum PathQuickActionResolver {
             surface: .pageHeader,
             groupKey: groupKey,
             local: local,
-            shared: shared
+            shared: shared,
+            catalog: catalog
         ).filter {
             $0.definedAtScopePath != canonicalScope
         }

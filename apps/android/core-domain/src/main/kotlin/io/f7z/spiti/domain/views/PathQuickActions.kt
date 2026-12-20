@@ -58,6 +58,7 @@ data class ResolvedQuickAction(
     val action: PathQuickAction,
     val definedAt: String,
     val anchor: String,
+    val targetDirectory: String,
     val personal: Boolean,
 ) {
     val id: String get() = "${definedAt.lowercase(Locale.ROOT)}::${action.id.lowercase(Locale.ROOT)}::${anchor.lowercase(Locale.ROOT)}"
@@ -193,6 +194,7 @@ object PathQuickActions {
         groupId: String,
         local: LocalSettingsDocument,
         shared: Map<String, SettingsNode>,
+        resolveTarget: (target: String, anchor: String) -> String?,
     ): List<ResolvedQuickAction> {
         val chain = LayeredSettingsResolver.ancestors(scopePath)
         val current = chain.last()
@@ -211,20 +213,13 @@ object PathQuickActions {
                         }
                         QuickActionScope.DESCENDANTS -> current
                     } ?: continue
+                    val targetDirectory = resolveTarget(action.targetPath, anchor) ?: continue
                     if (seen.add(action.id.lowercase(Locale.ROOT) to anchor.lowercase(Locale.ROOT))) {
-                        add(ResolvedQuickAction(action, definedAt, anchor, personal))
+                        add(ResolvedQuickAction(action, definedAt, anchor, targetDirectory, personal))
                     }
                 }
             }
         }
     }
-
-    fun resolvePaletteReference(
-        reference: QuickActionReference,
-        groupId: String,
-        local: LocalSettingsDocument,
-        shared: Map<String, SettingsNode>,
-    ): ResolvedQuickAction? = resolve(reference.anchor, QuickActionSurface.PALETTE, groupId, local, shared)
-        .firstOrNull { it.id == reference.id }
 
 }

@@ -583,6 +583,11 @@ impl LogicalPathResolver {
         })
     }
 
+    pub fn resolve_action_directory(&self, anchor: String, target: String) -> Option<String> {
+        let anchor = LogicalPath::parse(&anchor).ok()?;
+        self.inner.resolve_action_directory(&anchor, &target)
+    }
+
     pub fn existing_scope_folder(
         &self,
         logical_path: String,
@@ -1473,6 +1478,52 @@ impl LocalNotes {
             &[(&writes[0].0, NoteWriteCondition::Missing)],
         )
         .map_err(|_| WorkspaceError::Save)
+    }
+
+    /// Materialize a draft at its requested path or the next available name.
+    pub fn create_draft_note(
+        &self,
+        directory: String,
+        explicit_path: Option<String>,
+        slug: String,
+        markdown: String,
+    ) -> Result<String, WorkspaceError> {
+        let explicit = explicit_path
+            .as_deref()
+            .map(WorkspacePath::parse_normalized)
+            .transpose()
+            .map_err(|_| WorkspaceError::Save)?;
+        let directory = explicit
+            .as_ref()
+            .map(WorkspacePath::parent_dir)
+            .unwrap_or(directory.trim_matches('/'));
+        let slug = if slug.is_empty() { "note" } else { &slug };
+        let mut rejected = HashSet::new();
+        for _ in 0..32 {
+            let mut existing: HashSet<_> = self
+                .store
+                .lock()
+                .map_err(|_| WorkspaceError::Read)?
+                .search_catalog_winners()
+                .map_err(|_| WorkspaceError::Read)?
+                .into_iter()
+                .map(|(_, path)| crate::logical_path::path_comparison_key(&path))
+                .collect();
+            existing.extend(rejected.iter().cloned());
+            let candidate = match &explicit {
+                Some(path) if !existing.contains(&path.comparison_key()) => path.clone(),
+                _ => WorkspacePath::parse_normalized(
+                    &crate::workspace_path::select_note_storage_path(directory, slug, &existing),
+                )
+                .map_err(|_| WorkspaceError::Save)?,
+            };
+            let path = candidate.as_str().to_owned();
+            if self.create_note_if_absent(path.clone(), markdown.clone())? {
+                return Ok(path);
+            }
+            rejected.insert(candidate.comparison_key());
+        }
+        Err(WorkspaceError::Save)
     }
 
     pub fn create_linked_note_if_unchanged(

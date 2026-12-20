@@ -24,17 +24,17 @@ class PathQuickActionsTest {
         val shared = mapOf("/" to node)
         val direct = PathQuickActions.resolve(
             "/projects/Spiti", QuickActionSurface.PAGE, "group", LocalSettingsDocument(), shared,
-        ).single()
+        ) { _, _ -> "" }.single()
         assertEquals("/projects/Spiti", direct.anchor)
         assertTrue(PathQuickActions.resolve(
             "/projects/spiti/ideas", QuickActionSurface.PAGE, "group", LocalSettingsDocument(), shared,
-        ).isEmpty())
+        ) { _, _ -> "" }.isEmpty())
         val local = PathQuickActions.updatedPersonal(
             listOf(direct.action.copy(name = "My Bug")), "/projects", "group", LocalSettingsDocument(),
         )
         val descendant = PathQuickActions.resolve(
             "/projects/spiti/ideas", QuickActionSurface.PALETTE, "group", local, shared,
-        ).single()
+        ) { _, _ -> "" }.single()
         assertTrue(descendant.personal)
         assertEquals("/projects/spiti", descendant.anchor)
         assertEquals("My Bug", descendant.action.name)
@@ -65,7 +65,7 @@ class PathQuickActionsTest {
         assertEquals("Project brief", saved.name)
         assertTrue(PathQuickActions.resolve(
             "/", QuickActionSurface.PAGE, "group", LocalSettingsDocument(), mapOf("/" to edited),
-        ).any { it.action.templatePath == "/templates/brief" })
+        ) { _, _ -> "" }.any { it.action.templatePath == "/templates/brief" })
     }
 
     @Test
