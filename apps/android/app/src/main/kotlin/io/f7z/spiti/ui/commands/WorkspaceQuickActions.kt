@@ -2,7 +2,6 @@ package io.f7z.spiti.ui.commands
 
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.views.ResolvedQuickAction
-import io.f7z.spiti.domain.workspace.WorkspacePath
 import io.f7z.spiti.state.NewNoteDraft
 import io.f7z.spiti.state.WorkspaceUiState
 import java.text.DateFormat
@@ -12,10 +11,12 @@ import java.time.ZoneId
 import uniffi.notes_peer.TemplateBindings
 import uniffi.notes_peer.TemplateDraftProperty
 import uniffi.notes_peer.MemberPropertyChoice
+import uniffi.notes_peer.PropertyInputContext
 import uniffi.notes_peer.TemplatePropertyContext
 import uniffi.notes_peer.TemplateDraftRequest
 import uniffi.notes_peer.quickActionFallbackName
 import uniffi.notes_peer.renderTemplateDraft
+import uniffi.notes_peer.resolveWorkspaceScope
 
 private fun ResolvedQuickAction.canLaunchInWorkspace(): Boolean = action.templatePath == null
 
@@ -29,8 +30,7 @@ fun prepareQuickActionDraft(
 ): NewNoteDraft? {
     if (!resolved.canLaunchInWorkspace()) return null
 
-    val catalog = WorkspacePath.Catalog(state.notesMap.keys)
-    val anchor = catalog.resolveScope(resolved.anchor)
+    val anchor = resolveWorkspaceScope(resolved.anchor, state.notesMap.keys.toList()) ?: return null
     val anchorTitle = if (anchor.directory.isEmpty()) {
         state.activeGroupName.trim().ifEmpty { "Home" }
     } else {
@@ -51,7 +51,7 @@ fun prepareQuickActionDraft(
     val monthFirst = datePattern?.let { it.indexOf('M') in 0 until it.indexOf('d') } ?: false
     val rendered = renderTemplateDraft(
         request = TemplateDraftRequest(
-            templateBody = null, inlineBody = resolved.action.bodyTemplate,
+            template = null, inlineBody = resolved.action.bodyTemplate,
             titleOverride = null, actionTitle = resolved.action.defaultTitle,
             fallbackName = quickActionFallbackName(resolved.action.name),
             properties = resolved.action.properties.mapNotNull { property ->
@@ -60,12 +60,17 @@ fun prepareQuickActionDraft(
         ),
         bindings = bindings,
         propertyContext = TemplatePropertyContext(
-            registry = state.index.propertyRegistry.typesByNormalizedKey.mapValues { it.value.wireName },
-            members = roster?.let { household ->
-                household.choices.map { MemberPropertyChoice(it.name, it.choiceLabel(household), it.reference(household)) }
-            }.orEmpty(),
+            input = PropertyInputContext(
+                registry = state.index.propertyRegistry.typesByNormalizedKey.mapValues { it.value.wireName },
+                members = roster?.let { household ->
+                    household.choices.map { MemberPropertyChoice(it.name, it.choiceLabel(household), it.reference(household)) }
+                }.orEmpty(),
+                knownMemberReferences = roster?.let { household ->
+                    household.members.map { it.reference(household) }
+                }.orEmpty(),
+                monthFirst = monthFirst,
+            ),
             currentMemberReference = roster?.let { it.currentMember?.reference(it) },
-            monthFirst = monthFirst,
         ),
     )
     val title = rendered.title.ifBlank { resolved.action.name.trim().ifEmpty { "New Note" } }

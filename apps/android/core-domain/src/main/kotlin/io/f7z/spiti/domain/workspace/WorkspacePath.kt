@@ -144,8 +144,6 @@ object WorkspacePath {
 
     /** Existing paths in the shared logical namespace, including the two forms of a folder README. */
     class Catalog(paths: Iterable<String>) {
-        data class Scope(val directory: String, val leaf: String, val ownerStoragePath: String?)
-
         private val storage = paths.associateBy { comparisonKey(it) }
         private val logical = storage.values.associateBy { comparisonKey(logicalPath(it)) }
         private val storageByStem by lazy {
@@ -167,12 +165,6 @@ object WorkspacePath {
         fun companionDirectory(path: String): String = logicalPath(path).trimStart('/')
 
         fun resolveLogical(path: String): String? = logical[comparisonKey("/${path.trim('/')}")]
-
-        fun resolveScope(path: String): Scope {
-            val owner = resolveLogical(path)
-            val directory = owner?.let(::companionDirectory) ?: path.trim('/')
-            return Scope(directory, directory.substringAfterLast('/'), owner)
-        }
 
         fun containsLogicalScope(path: String): Boolean {
             val relative = comparisonKey(path.trim('/'))

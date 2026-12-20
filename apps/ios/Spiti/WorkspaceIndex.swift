@@ -1,4 +1,5 @@
 import Foundation
+import NotesPeer
 
 struct WorkspaceTagSummary: Equatable, Identifiable, Hashable {
     let tag: String
@@ -91,59 +92,10 @@ struct WorkspaceEntrySummary: Equatable, Identifiable, Hashable {
 }
 
 enum WorkspaceHashtags {
-    private static let regex = try! NSRegularExpression(
-        pattern: #"(^|[\s(\[{,:;])(#([\p{L}\p{N}][^\s]*))"#
-    )
-    private static let letterRegex = try! NSRegularExpression(pattern: #"\p{L}"#)
-    private static let enclosingDelimiters: [String: String] = ["(": ")", "[": "]", "{": "}"]
-    private static let trailingPunctuation: Set<unichar> = [0x2E, 0x2C, 0x3B, 0x3A, 0x21, 0x3F] // . , ; : ! ?
-    private static let codeSpanRegex = try! NSRegularExpression(pattern: #"`[^`\r\n]+`"#)
-    private static let linkURLRegex = try! NSRegularExpression(pattern: #"\]\([^)\r\n]+\)"#)
-    private static let bareURLRegex = try! NSRegularExpression(pattern: #"https?://\S+"#, options: .caseInsensitive)
-
-    private static func trimTrailingPunctuation(
-        in ns: NSString,
-        hashRange: inout NSRange,
-        nameRange: inout NSRange
-    ) {
-        while nameRange.length > 0,
-              trailingPunctuation.contains(ns.character(at: nameRange.location + nameRange.length - 1)) {
-            hashRange.length -= 1
-            nameRange.length -= 1
-        }
-    }
-
     static func spans(in body: String) -> [(range: NSRange, tag: String)] {
-        let ns = body as NSString
-        let full = NSRange(location: 0, length: ns.length)
-        guard full.length > 0 else { return [] }
-
-        let excluded = codeSpanRegex.matches(in: body, range: full).map(\.range)
-            + linkURLRegex.matches(in: body, range: full).map(\.range)
-            + bareURLRegex.matches(in: body, range: full).map(\.range)
-
-        var results: [(NSRange, String)] = []
-        for match in regex.matches(in: body, range: full) {
-            var hashRange = match.range(at: 2)
-            var nameRange = match.range(at: 3)
-            let opening = ns.substring(with: match.range(at: 1))
-            trimTrailingPunctuation(in: ns, hashRange: &hashRange, nameRange: &nameRange)
-            if let closing = enclosingDelimiters[opening],
-               nameRange.length > 0,
-               ns.substring(with: nameRange).hasSuffix(closing) {
-                hashRange.length -= 1
-                nameRange.length -= 1
-                trimTrailingPunctuation(in: ns, hashRange: &hashRange, nameRange: &nameRange)
-            }
-            guard nameRange.length > 0 else { continue }
-            guard letterRegex.firstMatch(in: body, range: nameRange) != nil else { continue }
-            if excluded.contains(where: { NSIntersectionRange($0, hashRange).length > 0 }) {
-                continue
-            }
-            let rawTag = ns.substring(with: nameRange).lowercased()
-            results.append((hashRange, rawTag))
+        noteHashtagSpans(body: body).map { span in
+            (NSRange(location: Int(span.utf16Start), length: Int(span.utf16Length)), span.tag)
         }
-        return results
     }
 
     static func extract(from body: String) -> [String] {

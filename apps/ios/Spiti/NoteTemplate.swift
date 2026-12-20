@@ -33,22 +33,10 @@ extension TemplateVariableDefinition {
 }
 
 extension NoteDocument {
-    private static let templateTargetTypeKey = normalizedKey("note_type")
-
-    /// The optional type to set on an instantiated note.
-    var templateTargetNoteType: String? {
-        authoredUserProperties.first(where: { $0.id == Self.templateTargetTypeKey })?.value
-    }
-
-    var templateDefaultProperties: [AuthoredProperty] {
-        authoredUserProperties.filter { $0.id != "type" && $0.id != Self.templateTargetTypeKey }
-    }
+    var templateTargetNoteType: String? { templateSource?.targetType }
 
     /// Ordered free-text variables, written as names or mappings with a label and default.
-    var templateVariables: [TemplateVariable] {
-        guard isTemplate else { return [] }
-        return readAuthoredTemplateVariables()
-    }
+    var templateVariables: [TemplateVariable] { templateSource?.variables ?? [] }
 
     func settingTemplateVariables(
         _ variables: [TemplateVariable],
@@ -113,20 +101,12 @@ struct TemplateOverrides: Equatable, Sendable {
 }
 
 /// The authored content and prompt metadata captured together when a template is selected.
-struct TemplateSnapshot: Equatable, Sendable {
-    let body: String
-    let variables: [TemplateVariable]
-    let targetType: String?
-    let icon: String?
-    let defaultProperties: [NoteDocument.AuthoredProperty]
+typealias TemplateSnapshot = NoteTemplateSource
 
+extension NoteTemplateSource {
     init?(_ document: NoteDocument) {
-        guard document.isTemplate else { return nil }
-        body = document.body
-        variables = document.templateVariables
-        targetType = document.templateTargetNoteType
-        icon = document.rawIconProperty
-        defaultProperties = document.templateDefaultProperties
+        guard let template = document.templateSource else { return nil }
+        self = template
     }
 }
 
@@ -159,35 +139,22 @@ enum TemplateRenderer {
         context: TemplateRenderContext,
         titleOverride: String? = nil
     ) -> RenderedTemplateNote {
-        var properties: [TemplateDraftProperty] = []
-        if let template {
-            if let type = template.targetType {
-                properties.append(TemplateDraftProperty(key: "type", value: type, authoredType: nil))
-            }
-            if let icon = template.icon {
-                properties.append(TemplateDraftProperty(key: "icon", value: icon, authoredType: nil))
-            }
-            properties += template.defaultProperties.map {
-                TemplateDraftProperty(key: $0.key, value: $0.value, authoredType: $0.scalar.propertyType)
-            }
-        }
-        properties += overrides?.properties ?? []
         let rendered = renderTemplateDraft(
             request: TemplateDraftRequest(
-                templateBody: template?.body, inlineBody: overrides?.body,
+                template: template, inlineBody: overrides?.body,
                 titleOverride: titleOverride, actionTitle: overrides?.title,
-                fallbackName: overrides?.fallbackName ?? fallbackName, properties: properties
+                fallbackName: overrides?.fallbackName ?? fallbackName, properties: overrides?.properties ?? []
             ),
             bindings: bindings(for: context),
             propertyContext: TemplatePropertyContext(
-                registry: context.propertyRegistry.wireMap, members: context.roster?.memberPropertyChoices ?? [],
-                currentMemberReference: context.currentMemberReference, monthFirst: NoteDocument.monthFirstInLocalDates
+                input: NoteDocument.propertyInputContext(registry: context.propertyRegistry, roster: context.roster),
+                currentMemberReference: context.currentMemberReference
             )
         )
         return RenderedTemplateNote(markdown: rendered.markdown, title: rendered.title, suggestedSlug: rendered.slug)
     }
 
     static func suggestedSlug(fallbackName: String, renderedTitle: String) -> String {
-        suggestedTemplateSlug(renderedTitle: renderedTitle, fallbackName: fallbackName)
+        suggestedNoteSlug(title: renderedTitle, fallbackName: fallbackName)
     }
 }

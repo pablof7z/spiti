@@ -2,6 +2,7 @@ package io.f7z.spiti.state
 
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.workspace.WorkspacePath
+import uniffi.notes_peer.suggestedNoteSlug
 import java.util.UUID
 
 /** An editable preview with no reserved workspace path or published note. */
@@ -35,7 +36,7 @@ data class NewNoteDraft(
         val initialTitle = extractedTitle(NoteDocument(initialMarkdown).body)
         val currentTitle = extractedTitle(NoteDocument(markdown).body)
         return if (explicitPath == null && currentTitle.isNotEmpty() && currentTitle != initialTitle) {
-            WorkspacePath.slugify(currentTitle).ifEmpty { fallbackSlug }
+            suggestedNoteSlug(currentTitle, fallbackSlug)
         } else fallbackSlug
     }
 

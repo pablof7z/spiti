@@ -262,6 +262,7 @@ struct NoteDocument {
     }
 
     let body: String
+    let templateSource: NoteTemplateSource?
     let documentKind: DocumentKind
     let isArchived: Bool
     private let propertyTexts: [String: String]
@@ -272,8 +273,9 @@ struct NoteDocument {
         self.source = source
         let projection = editorFrontmatter(markdown: source)
         switch projection {
-        case let .parsed(frontmatter, body, rawKind, archived, properties, editable):
+        case let .parsed(frontmatter, body, rawKind, archived, properties, editable, template):
             self.body = body
+            templateSource = template
             documentKind = rawKind ?? .note
             isArchived = archived
             propertyTexts = Dictionary(uniqueKeysWithValues: properties.compactMap { property in
@@ -285,12 +287,14 @@ struct NoteDocument {
             header = .parsed(frontmatter, rows: rows, editable: editable)
         case let .absent(preamble, body):
             self.body = body
+            templateSource = nil
             documentKind = .note
             isArchived = false
             propertyTexts = [:]
             header = .absent(preamble)
         case .opaque:
             body = source
+            templateSource = nil
             documentKind = .note
             isArchived = false
             propertyTexts = [:]
@@ -432,10 +436,6 @@ struct NoteDocument {
 
     var isTemplate: Bool {
         documentKind == .template
-    }
-
-    func readAuthoredTemplateVariables() -> [TemplateVariableDefinition] {
-        readTemplateVariables(markdown: source)
     }
 
     func writeAuthoredTemplateVariables(_ variables: [TemplateVariableDefinition]) throws -> String {
@@ -600,25 +600,33 @@ struct NoteDocument {
         return try changingProperty(key: key, value: value, propertyType: effectiveType, replacingKey: oldKey)
     }
 
+    static func propertyInputContext(registry: PropertyRegistry, roster: HouseholdRoster?) -> PropertyInputContext {
+        PropertyInputContext(
+            registry: registry.wireMap, members: roster?.memberPropertyChoices ?? [],
+            knownMemberReferences: roster.map { household in
+                household.members.map { $0.reference(in: household) }
+            } ?? [],
+            monthFirst: monthFirstInLocalDates
+        )
+    }
+
     func settingTypedProperty(
         key: String,
         value: String?,
         renaming oldKey: String?,
         registry: PropertyRegistry,
-        roster: HouseholdRoster?,
-        renderingMemberValue: () -> String? = { nil }
+        roster: HouseholdRoster?
     ) throws -> String {
-        let type = registry.resolvedType(forKey: key, sampleRawValue: value)
-        let normalized = value.map { raw in
-            switch type {
-            case .date: return normalizePropertyDate(raw: raw, monthFirst: Self.monthFirstInLocalDates) ?? raw
-            case .entityMember:
-                let candidate = renderingMemberValue() ?? raw
-                return Self.resolvePersonReference(candidate, roster: roster) ?? candidate
-            default: return raw
-            }
+        guard Self.isValidKey(key) else { throw EditError.invalidKey }
+        guard !isReservedUserPropertyKey(key), oldKey.map(isReservedUserPropertyKey) != true else {
+            throw EditError.reservedKey
         }
-        return try settingProperty(key: key, value: normalized, propertyType: type, renaming: oldKey)
+        return try performPropertyEdit {
+            try editorSetTypedFrontmatter(
+                markdown: source, key: key, replacingKey: oldKey, value: value,
+                context: Self.propertyInputContext(registry: registry, roster: roster)
+            )
+        }
     }
 
     func removingProperty(key: String) throws -> String {
@@ -740,16 +748,6 @@ struct NoteDocument {
         return (rawKey, rawValue)
     }
 
-    private static func resolvePersonReference(_ raw: String, roster: HouseholdRoster?) -> String? {
-        guard let roster else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        if let exact = roster.member(for: trimmed) {
-            return exact.reference(in: roster)
-        }
-        return resolveMemberPropertyReference(candidate: trimmed, choices: roster.memberPropertyChoices)
-    }
-
     private var rows: [Row] {
         if case .parsed(_, let rows, _) = header { return rows }
         return []
@@ -759,11 +757,17 @@ struct NoteDocument {
         key: String, value: String?, propertyType: PropertyType, replacingKey: String?,
         allowsStructuredReplacement: Bool = false
     ) throws -> String {
-        do {
-            return try editorSetScalarFrontmatter(
+        try performPropertyEdit {
+            try editorSetScalarFrontmatter(
                 markdown: source, key: key, replacingKey: replacingKey, value: value,
                 propertyType: propertyType.ffi, allowsStructuredReplacement: allowsStructuredReplacement
             )
+        }
+    }
+
+    private func performPropertyEdit(_ edit: () throws -> String) throws -> String {
+        do {
+            return try edit()
         } catch EditorPropertyError.DuplicateKey {
             throw EditError.duplicateKey
         } catch EditorPropertyError.MissingProperty {

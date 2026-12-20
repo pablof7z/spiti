@@ -1024,13 +1024,14 @@ final class WorkspaceStore: ObservableObject {
         variableValues: [String: String] = [:],
         now: Date = Date()
     ) -> TemplateRenderContext {
-        let anchorSlug = pathCatalog.directoryLeaf(for: anchorScopePath)
+        let anchor = pathCatalog.scopeLocation(anchorScopePath)
+        let anchorSlug = anchor?.leaf ?? ""
         let anchorDisplayName: String = {
             if anchorScopePath.isRoot {
                 let trimmed = groupName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 return trimmed.isEmpty ? "Home" : trimmed
             }
-            if let matched = pathCatalog.resolveStoragePath(for: anchorScopePath), exists(matched),
+            if let matched = anchor?.ownerStoragePath, exists(matched),
                let title = NoteSummary.explicitTitle(from: NoteDocument(text(for: matched)).body), !title.isEmpty {
                 return title
             }
@@ -1198,7 +1199,7 @@ final class WorkspaceStore: ObservableObject {
             let currentTitle = NewNoteDraft.extractedTitle(fromBody: NoteDocument(working).body)
             let useCurrentTitle = !currentTitle.isEmpty && currentTitle != initialTitle
             let rawSlug = useCurrentTitle
-                ? WorkspacePath.slugify(currentTitle)
+                ? suggestedNoteSlug(title: currentTitle, fallbackName: draft.fallbackSlug)
                 : draft.fallbackSlug
             let slug = rawSlug.isEmpty ? (draft.fallbackSlug.isEmpty ? "note" : draft.fallbackSlug) : rawSlug
             return availablePath(inDirectory: draft.directory, slug: slug)

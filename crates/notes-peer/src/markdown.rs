@@ -261,6 +261,7 @@ pub enum EditorFrontmatter {
         is_archived: bool,
         properties: Vec<EditorFrontmatterProperty>,
         can_edit_properties: bool,
+        template: Option<NoteTemplateSource>,
     },
 }
 
@@ -1147,7 +1148,7 @@ pub struct RenderedTemplateDraft {
 
 #[derive(uniffi::Record)]
 pub struct TemplateDraftRequest {
-    pub template_body: Option<String>,
+    pub template: Option<NoteTemplateSource>,
     pub inline_body: Option<String>,
     pub title_override: Option<String>,
     pub action_title: Option<String>,
@@ -1162,8 +1163,12 @@ pub fn render_template_draft(
     property_context: TemplatePropertyContext,
 ) -> RenderedTemplateDraft {
     let bindings = TemplateValues::from(bindings);
-    let (mut heading, mut body) =
-        bindings.render_body(request.template_body.as_deref().unwrap_or(""));
+    let template_body = request
+        .template
+        .as_ref()
+        .map(|template| template.body.as_str())
+        .unwrap_or("");
+    let (mut heading, mut body) = bindings.render_body(template_body);
     if body.trim().is_empty()
         && let Some(inline) = request.inline_body
     {
@@ -1190,12 +1195,18 @@ pub fn render_template_draft(
     .map(str::trim)
     .collect::<Vec<_>>()
     .join(" ");
+    let template_backed = request.template.is_some();
+    let mut properties = request
+        .template
+        .map(|template| template.properties)
+        .unwrap_or_default();
+    properties.extend(request.properties);
     let markdown = apply_template_draft_properties(
         write_leading_h1(&body, &title, false),
-        request.properties,
+        properties,
         &bindings,
         property_context,
-        request.template_body.is_some(),
+        template_backed,
     );
     let slug = template_draft_slug(&title, &request.fallback_name);
     RenderedTemplateDraft {
@@ -1219,8 +1230,8 @@ pub fn quick_action_fallback_name(name: String) -> String {
 }
 
 #[uniffi::export]
-pub fn suggested_template_slug(rendered_title: String, fallback_name: String) -> String {
-    template_draft_slug(&rendered_title, &fallback_name)
+pub fn suggested_note_slug(title: String, fallback_name: String) -> String {
+    template_draft_slug(&title, &fallback_name)
 }
 
 fn template_draft_slug(rendered_title: &str, fallback_name: &str) -> String {
@@ -1232,6 +1243,14 @@ fn template_draft_slug(rendered_title: &str, fallback_name: &str) -> String {
 }
 
 #[derive(uniffi::Record)]
+pub struct NoteTemplateSource {
+    pub body: String,
+    pub variables: Vec<TemplateVariableDefinition>,
+    pub target_type: Option<String>,
+    pub properties: Vec<TemplateDraftProperty>,
+}
+
+#[derive(uniffi::Record)]
 pub struct TemplateDraftProperty {
     pub key: String,
     pub value: String,
@@ -1239,11 +1258,60 @@ pub struct TemplateDraftProperty {
 }
 
 #[derive(Default, uniffi::Record)]
-pub struct TemplatePropertyContext {
+pub struct PropertyInputContext {
     pub registry: HashMap<String, String>,
     pub members: Vec<MemberPropertyChoice>,
-    pub current_member_reference: Option<String>,
+    pub known_member_references: Vec<String>,
     pub month_first: bool,
+}
+
+#[derive(Default, uniffi::Record)]
+pub struct TemplatePropertyContext {
+    pub input: PropertyInputContext,
+    pub current_member_reference: Option<String>,
+}
+
+impl PropertyInputContext {
+    fn resolve_type(&self, key: &str, value: &str) -> FfiPropertyType {
+        self.registered_type(key)
+            .unwrap_or_else(|| infer_property_type_str(value))
+    }
+
+    fn registered_type(&self, key: &str) -> Option<FfiPropertyType> {
+        self.registry
+            .get(&normalize_property_key_str(key))
+            .and_then(|wire| FfiPropertyType::from_wire(wire))
+    }
+
+    fn encode(
+        &self,
+        value: &str,
+        property_type: FfiPropertyType,
+    ) -> std::result::Result<String, EditorPropertyError> {
+        let normalized = match property_type {
+            FfiPropertyType::EntityMember => self.resolve_member_value(value),
+            FfiPropertyType::Date => normalize_property_date_str(value, self.month_first)
+                .unwrap_or_else(|| value.to_owned()),
+            _ => value.to_owned(),
+        };
+        encode_editor_scalar(&normalized, property_type)
+    }
+
+    fn resolve_member_value(&self, candidate: &str) -> String {
+        if let Some((id, _)) = parse_member_reference(candidate) {
+            return self
+                .known_member_references
+                .iter()
+                .find(|reference| {
+                    parse_member_reference(reference).is_some_and(|(known, _)| id == known)
+                })
+                .cloned()
+                .unwrap_or_else(|| candidate.to_owned());
+        }
+        resolve_member_property_choice(candidate, &self.members)
+            .unwrap_or(candidate)
+            .to_owned()
+    }
 }
 
 #[uniffi::export]
@@ -1260,15 +1328,6 @@ fn accepts_draft_property(key: &str, template_backed: bool) -> bool {
         && (key == "icon" || !is_system_property_key_str(&key))
 }
 
-impl TemplatePropertyContext {
-    fn resolve_member_value(&self, candidate: String) -> String {
-        if parse_member_reference(&candidate).is_some() {
-            return candidate;
-        }
-        resolve_member_property_choice(&candidate, &self.members).map_or(candidate, str::to_owned)
-    }
-}
-
 fn apply_template_draft_properties(
     mut markdown: String,
     properties: Vec<TemplateDraftProperty>,
@@ -1281,58 +1340,46 @@ fn apply_template_draft_properties(
         if !accepts_draft_property(key, template_backed) {
             continue;
         }
-        let key_id = normalize_property_key_str(key);
         let rendered = bindings.substitute(&property.value, None);
         let value = if property.authored_type.is_some() {
             rendered.as_str()
         } else {
             rendered.trim()
         };
-        let registered = context
-            .registry
-            .get(&key_id)
-            .and_then(|wire| FfiPropertyType::from_wire(wire));
         let authored_type = property.authored_type.filter(|kind| {
-            !(*kind == FfiPropertyType::String && registered == Some(FfiPropertyType::EntityMember))
+            !(*kind == FfiPropertyType::String
+                && context.input.registered_type(key) == Some(FfiPropertyType::EntityMember))
         });
-        let property_type = if matches!(key_id.as_str(), "type" | "icon") {
+        let property_type = if matches!(normalize_property_key_str(key).as_str(), "type" | "icon") {
             FfiPropertyType::String
         } else {
-            authored_type
-                .or(registered)
-                .unwrap_or_else(|| infer_property_type_str(value))
+            authored_type.unwrap_or_else(|| context.input.resolve_type(key, value))
         };
         let encoded = if value.is_empty() && property.authored_type.is_none() {
             Ok(None)
         } else if let Some(authored_type) = authored_type {
             encode_authored_scalar(value, authored_type).map(Some)
         } else {
-            let normalized = match property_type {
-                FfiPropertyType::EntityMember => context.resolve_member_value(bindings.substitute(
+            let member_value;
+            let value = if property_type == FfiPropertyType::EntityMember {
+                member_value = bindings.substitute(
                     property.value.trim(),
                     context.current_member_reference.as_deref(),
-                )),
-                FfiPropertyType::Date => normalize_property_date_str(value, context.month_first)
-                    .unwrap_or_else(|| value.to_owned()),
-                _ => value.to_owned(),
+                );
+                member_value.as_str()
+            } else {
+                value
             };
-            encode_editor_scalar(&normalized, property_type).map(Some)
+            context.input.encode(value, property_type).map(Some)
         };
-        let Ok(encoded) = encoded else {
-            continue;
-        };
-        let Ok(header) = parse_frontmatter(&markdown) else {
-            continue;
-        };
-        let Some(existing_properties) = header.semantic_properties() else {
-            continue;
-        };
-        if template_variables_property(&existing_properties, key) {
-            continue;
-        }
-        let existing = property_matching(&existing_properties, key);
-        if let Ok(updated) =
-            header.changing_encoded_property(key, existing, None, encoded.as_deref(), false)
+        if let Ok(encoded) = encoded
+            && let Ok(updated) = replace_editor_scalar(
+                &markdown,
+                key,
+                ScalarWrite::Upsert,
+                encoded.as_deref(),
+                false,
+            )
         {
             markdown = updated;
         }
@@ -1494,7 +1541,65 @@ pub fn editor_frontmatter(markdown: String) -> EditorFrontmatter {
         is_archived: semantic_archive_flag(&properties),
         properties: properties.iter().map(editor_property).collect(),
         can_edit_properties: header.has_editable_layout(&properties),
+        template: note_template_source(&header, body, &properties),
     }
+}
+
+fn note_template_source(
+    header: &FrontmatterSource<'_>,
+    body: &str,
+    properties: &[FrontmatterProperty],
+) -> Option<NoteTemplateSource> {
+    if semantic_document_kind(properties) != Some(DocumentKind::Template) {
+        return None;
+    }
+    let variables = header
+        .authored_template_variables(properties)
+        .and_then(|value| parse_template_variables(&value, false).ok())
+        .unwrap_or_default();
+    let target_type = property_matching(properties, "note_type")
+        .and_then(FrontmatterProperty::authored_scalar)
+        .map(|scalar| scalar.value);
+    let icon = property_matching(properties, "icon")
+        .and_then(FrontmatterProperty::semantic_scalar)
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let mut draft_properties = Vec::new();
+    if let Some(value) = &target_type {
+        draft_properties.push(TemplateDraftProperty {
+            key: "type".to_owned(),
+            value: value.clone(),
+            authored_type: None,
+        });
+    }
+    if let Some(value) = icon {
+        draft_properties.push(TemplateDraftProperty {
+            key: "icon".to_owned(),
+            value,
+            authored_type: None,
+        });
+    }
+    for property in properties {
+        let key = normalize_property_key_str(&property.key);
+        if matches!(key.as_str(), "type" | "note_type" | "icon")
+            || !accepts_draft_property(&key, true)
+        {
+            continue;
+        }
+        if let Some(scalar) = property.authored_scalar() {
+            draft_properties.push(TemplateDraftProperty {
+                key: property.key.clone(),
+                value: scalar.value,
+                authored_type: Some(scalar.property_type),
+            });
+        }
+    }
+    Some(NoteTemplateSource {
+        body: body.to_owned(),
+        variables,
+        target_type,
+        properties: draft_properties,
+    })
 }
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -1509,6 +1614,36 @@ pub enum EditorPropertyError {
     UnsupportedProperty,
     #[error("this property requires the template variable editor")]
     ReservedProperty,
+}
+
+enum ScalarWrite<'a> {
+    Insert,
+    Replace(&'a str),
+    Upsert,
+}
+
+#[uniffi::export]
+pub fn editor_set_typed_frontmatter(
+    markdown: String,
+    key: String,
+    replacing_key: Option<String>,
+    value: Option<String>,
+    context: PropertyInputContext,
+) -> std::result::Result<String, EditorPropertyError> {
+    let encoded = value
+        .as_deref()
+        .map(|value| context.encode(value, context.resolve_type(&key, value)))
+        .transpose()?;
+    let replacing_key = replacing_key
+        .as_deref()
+        .or_else(|| value.is_none().then_some(key.as_str()));
+    replace_editor_scalar(
+        &markdown,
+        &key,
+        replacing_key.map_or(ScalarWrite::Insert, ScalarWrite::Replace),
+        encoded.as_deref(),
+        false,
+    )
 }
 
 /// Update a scalar property using the same lossless writer as the CLI.
@@ -1527,7 +1662,9 @@ pub fn editor_set_scalar_frontmatter(
     replace_editor_scalar(
         &markdown,
         &key,
-        replacing_key.as_deref(),
+        replacing_key
+            .as_deref()
+            .map_or(ScalarWrite::Insert, ScalarWrite::Replace),
         encoded.as_deref(),
         allows_structured_replacement,
     )
@@ -1584,7 +1721,7 @@ fn template_variables_property(properties: &[FrontmatterProperty], key: &str) ->
 fn replace_editor_scalar(
     markdown: &str,
     key: &str,
-    replacing_key: Option<&str>,
+    write: ScalarWrite<'_>,
     encoded: Option<&str>,
     allows_structured_replacement: bool,
 ) -> std::result::Result<String, EditorPropertyError> {
@@ -1596,28 +1733,32 @@ fn replace_editor_scalar(
         return Err(EditorPropertyError::Unavailable);
     }
     if template_variables_property(&properties, key)
-        || replacing_key.is_some_and(|key| template_variables_property(&properties, key))
+        || matches!(write, ScalarWrite::Replace(key) if template_variables_property(&properties, key))
     {
         return Err(EditorPropertyError::ReservedProperty);
     }
-    let existing = match replacing_key {
-        Some(key) => {
-            Some(property_matching(&properties, key).ok_or(EditorPropertyError::MissingProperty)?)
+    let matching = property_matching(&properties, key);
+    let (existing, new_key) = match write {
+        ScalarWrite::Insert => (None, None),
+        ScalarWrite::Replace(old_key) => {
+            let existing = property_matching(&properties, old_key)
+                .ok_or(EditorPropertyError::MissingProperty)?;
+            (Some(existing), Some(key))
         }
-        None => None,
+        ScalarWrite::Upsert => (matching, None),
     };
     if existing.is_some_and(|property| property.editable_scalar().is_none())
         && !allows_structured_replacement
     {
         return Err(EditorPropertyError::UnsupportedProperty);
     }
-    if property_matching(&properties, key)
+    if matching
         .is_some_and(|property| !existing.is_some_and(|existing| existing.key == property.key))
     {
         return Err(EditorPropertyError::DuplicateKey);
     }
     header
-        .changing_encoded_property(key, existing, existing.map(|_| key), encoded, false)
+        .changing_encoded_property(key, existing, new_key, encoded, false)
         .map_err(|_| EditorPropertyError::Unavailable)
 }
 
@@ -1723,6 +1864,171 @@ pub fn write_template_variables(
     header.changing_template_variables(&variables).ok()
 }
 
+fn is_hashtag_trailing_punct(c: char) -> bool {
+    matches!(c, '.' | ',' | ';' | ':' | '!' | '?')
+}
+
+fn excluded_hashtag_ranges(chars: &[char]) -> Vec<(usize, usize)> {
+    let len = chars.len();
+    let mut ranges = Vec::new();
+
+    // Inline code spans: `[^`\r\n]+`
+    let mut i = 0;
+    while i < len {
+        if chars[i] == '`' {
+            let mut j = i + 1;
+            while j < len && chars[j] != '`' && chars[j] != '\r' && chars[j] != '\n' {
+                j += 1;
+            }
+            if j < len && chars[j] == '`' && j > i + 1 {
+                ranges.push((i, j + 1));
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    // Markdown link destinations: ]([^)\r\n]+)
+    let mut i = 0;
+    while i + 2 < len {
+        if chars[i] == ']' && chars[i + 1] == '(' {
+            let mut j = i + 2;
+            while j < len && chars[j] != ')' && chars[j] != '\r' && chars[j] != '\n' {
+                j += 1;
+            }
+            if j < len && chars[j] == ')' && j > i + 2 {
+                ranges.push((i, j + 1));
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    // Bare URLs: https?://\S+ (ASCII case-insensitive)
+    let mut i = 0;
+    while i + 7 < len {
+        let prefix_len = if chars[i..].len() >= 8
+            && chars[i].eq_ignore_ascii_case(&'h')
+            && chars[i + 1].eq_ignore_ascii_case(&'t')
+            && chars[i + 2].eq_ignore_ascii_case(&'t')
+            && chars[i + 3].eq_ignore_ascii_case(&'p')
+            && chars[i + 4].eq_ignore_ascii_case(&'s')
+            && chars[i + 5] == ':'
+            && chars[i + 6] == '/'
+            && chars[i + 7] == '/'
+        {
+            Some(8)
+        } else if chars[i].eq_ignore_ascii_case(&'h')
+            && chars[i + 1].eq_ignore_ascii_case(&'t')
+            && chars[i + 2].eq_ignore_ascii_case(&'t')
+            && chars[i + 3].eq_ignore_ascii_case(&'p')
+            && chars[i + 4] == ':'
+            && chars[i + 5] == '/'
+            && chars[i + 6] == '/'
+        {
+            Some(7)
+        } else {
+            None
+        };
+        if let Some(plen) = prefix_len {
+            let mut j = i + plen;
+            while j < len && !chars[j].is_whitespace() {
+                j += 1;
+            }
+            if j > i + plen {
+                ranges.push((i, j));
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    ranges
+}
+
+#[derive(uniffi::Record)]
+pub struct NoteHashtagSpan {
+    pub utf16_start: u64,
+    pub utf16_length: u64,
+    pub tag: String,
+}
+
+#[uniffi::export]
+pub fn note_hashtag_spans(body: String) -> Vec<NoteHashtagSpan> {
+    hashtag_spans(&body)
+}
+
+pub(crate) fn hashtag_spans(body: &str) -> Vec<NoteHashtagSpan> {
+    if !body.contains('#') {
+        return Vec::new();
+    }
+    let chars: Vec<char> = body.chars().collect();
+    let mut offsets = Vec::with_capacity(chars.len() + 1);
+    offsets.push(0u64);
+    for c in &chars {
+        offsets.push(offsets.last().copied().unwrap_or_default() + c.len_utf16() as u64);
+    }
+    let len = chars.len();
+    let excluded = excluded_hashtag_ranges(&chars);
+    let mut ordered = Vec::new();
+    let mut i = 0;
+    while i < len {
+        if chars[i] == '#' {
+            let valid_before = i == 0
+                || chars[i - 1].is_whitespace()
+                || matches!(chars[i - 1], '(' | '[' | '{' | ',' | ':' | ';');
+            if valid_before && i + 1 < len && chars[i + 1].is_alphanumeric() {
+                let mut end = i + 1;
+                while end < len && !chars[end].is_whitespace() {
+                    end += 1;
+                }
+                let mut tag_end = end;
+                while tag_end > i + 1 && is_hashtag_trailing_punct(chars[tag_end - 1]) {
+                    tag_end -= 1;
+                }
+                if i > 0 {
+                    let close = match chars[i - 1] {
+                        '(' => Some(')'),
+                        '[' => Some(']'),
+                        '{' => Some('}'),
+                        _ => None,
+                    };
+                    if let Some(c) = close
+                        && tag_end > i + 1
+                        && chars[tag_end - 1] == c
+                    {
+                        tag_end -= 1;
+                        while tag_end > i + 1 && is_hashtag_trailing_punct(chars[tag_end - 1]) {
+                            tag_end -= 1;
+                        }
+                    }
+                }
+                if tag_end > i + 1
+                    && chars[i + 1..tag_end].iter().any(|c| c.is_alphabetic())
+                    && !excluded.iter().any(|&(s, e)| s < tag_end && i < e)
+                {
+                    let tag: String = chars[i + 1..tag_end]
+                        .iter()
+                        .collect::<String>()
+                        .to_lowercase();
+                    ordered.push(NoteHashtagSpan {
+                        utf16_start: offsets[i],
+                        utf16_length: offsets[tag_end] - offsets[i],
+                        tag,
+                    });
+                }
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    ordered
+}
+
 #[cfg(test)]
 mod frontmatter_tests {
     use super::*;
@@ -1731,7 +2037,7 @@ mod frontmatter_tests {
     fn shared_draft_renderer_expands_builtin_tokens_once() {
         let draft = render_template_draft(
             TemplateDraftRequest {
-                template_body: None,
+                template: None,
                 inline_body: Some("Report by {{user}}.".to_owned()),
                 title_override: None,
                 action_title: Some("{{parent}}: {{ DATE }}".to_owned()),
@@ -1784,13 +2090,16 @@ mod frontmatter_tests {
                 variables: HashMap::new(),
             }),
             TemplatePropertyContext {
-                registry: HashMap::from([
-                    ("date".to_owned(), "date".to_owned()),
-                    ("owner".to_owned(), "entity:member".to_owned()),
-                ]),
-                members: Vec::new(),
+                input: PropertyInputContext {
+                    registry: HashMap::from([
+                        ("date".to_owned(), "date".to_owned()),
+                        ("owner".to_owned(), "entity:member".to_owned()),
+                    ]),
+                    members: Vec::new(),
+                    known_member_references: vec![current.to_owned()],
+                    month_first: true,
+                },
                 current_member_reference: Some(current.to_owned()),
-                month_first: true,
             },
             false,
         );

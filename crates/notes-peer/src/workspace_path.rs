@@ -5,50 +5,37 @@ use unicode_casefold::UnicodeCaseFold;
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 use uuid::Uuid;
 
-/// Diacritic-folding slugifier matching iOS `WorkspacePath.proposeChildPath`.
+const MAX_PATH_BYTES: usize = 1024;
+const MAX_COMPONENT_BYTES: usize = 240;
+
+#[derive(Clone, Copy)]
+enum NoteNameStyle {
+    AsciiLabel,
+    UnicodeFilename,
+}
+
+/// Stable ASCII labels used in CLI outline addresses.
 pub fn slugify_label(label: &str) -> String {
-    let mut out = String::new();
-    let mut last_dash = true;
-    for ch in label.nfd() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-            last_dash = false;
-        } else if ch.is_ascii_whitespace() || ch == '-' || ch == '_' || ch == '/' {
-            if !last_dash && !out.is_empty() {
-                out.push('-');
-                last_dash = true;
-            }
-        } else if !unicode_normalization::char::is_combining_mark(ch)
-            && !ch.is_alphanumeric()
-            && !last_dash
-            && !out.is_empty()
-        {
-            out.push('-');
-            last_dash = true;
-        }
-    }
-    let trimmed = out.trim_matches('-');
-    let capped = if trimmed.len() > 120 {
-        trimmed[..120].trim_matches('-')
-    } else {
-        trimmed
-    };
-    if capped.is_empty() {
+    let candidate = note_name_slug(label, NoteNameStyle::AsciiLabel);
+    if candidate.is_empty() {
         "note".to_owned()
     } else {
-        capped.to_owned()
+        candidate
     }
 }
 
-const MAX_PATH_BYTES: usize = 1024;
-const MAX_COMPONENT_BYTES: usize = 240;
-const MAX_DRAFT_SLUG_CHARS: usize = 64;
-// Reserve room for the extension and the collision suffix.
-const MAX_DRAFT_SLUG_BYTES: usize = MAX_COMPONENT_BYTES - 25;
-
 pub(crate) fn draft_name_slug(label: &str) -> String {
+    note_name_slug(label, NoteNameStyle::UnicodeFilename)
+}
+
+fn note_name_slug(label: &str, style: NoteNameStyle) -> String {
     let mut slug = String::new();
     let mut needs_separator = false;
+    let (character_limit, byte_limit) = match style {
+        NoteNameStyle::AsciiLabel => (120, 120),
+        // Leave space for the extension and the collision suffix.
+        NoteNameStyle::UnicodeFilename => (64, MAX_COMPONENT_BYTES - 25),
+    };
     let characters = label
         .nfd()
         .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
@@ -56,13 +43,19 @@ pub(crate) fn draft_name_slug(label: &str) -> String {
         .nfc();
     let mut count = 0;
     for character in characters {
+        if matches!(style, NoteNameStyle::AsciiLabel)
+            && character.is_alphanumeric()
+            && !character.is_ascii()
+        {
+            continue;
+        }
         if !character.is_alphanumeric() {
             needs_separator = !slug.is_empty();
             continue;
         }
         let separator = usize::from(needs_separator);
-        if count + separator >= MAX_DRAFT_SLUG_CHARS
-            || slug.len() + separator + character.len_utf8() > MAX_DRAFT_SLUG_BYTES
+        if count + separator >= character_limit
+            || slug.len() + separator + character.len_utf8() > byte_limit
         {
             break;
         }
@@ -73,7 +66,7 @@ pub(crate) fn draft_name_slug(label: &str) -> String {
         count += separator + 1;
         needs_separator = false;
     }
-    if reserved_device_name(&slug) {
+    if matches!(style, NoteNameStyle::UnicodeFilename) && reserved_device_name(&slug) {
         slug.push_str("-note");
     }
     slug

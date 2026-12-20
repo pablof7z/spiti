@@ -498,6 +498,21 @@ pub fn bind_relative_logical_path(reference: String, base: String) -> Option<Str
     Some(base.resolve_relative(&reference)?.as_str().to_owned())
 }
 
+#[derive(uniffi::Record)]
+pub struct WorkspaceScopeLocation {
+    pub directory: String,
+    pub leaf: String,
+    pub owner_storage_path: Option<String>,
+}
+
+#[uniffi::export]
+pub fn resolve_workspace_scope(
+    logical_path: String,
+    existing_storage_paths: Vec<String>,
+) -> Option<WorkspaceScopeLocation> {
+    LogicalPathResolver::new(existing_storage_paths, Vec::new()).resolve_scope(logical_path)
+}
+
 #[derive(uniffi::Object)]
 pub struct LogicalPathResolver {
     inner: PathResolver,
@@ -556,6 +571,41 @@ impl LogicalPathResolver {
         self.inner
             .resolve_existing(&logical)
             .map(|p| p.as_str().to_owned())
+    }
+
+    pub fn resolve_scope(&self, logical_path: String) -> Option<WorkspaceScopeLocation> {
+        let logical = LogicalPath::parse(&logical_path).ok()?;
+        let owner = self.inner.resolve_existing(&logical);
+        let directory = if logical.is_root() {
+            String::new()
+        } else if let Some(owner) = &owner {
+            self.inner.companion_dir_for_storage(owner)
+        } else {
+            let relative = logical.as_str().trim_start_matches('/');
+            let depth = relative.split('/').count();
+            let prefix = format!("{}/", crate::logical_path::path_comparison_key(relative));
+            self.mappings
+                .iter()
+                .find(|entry| {
+                    crate::logical_path::path_comparison_key(&entry.storage_path)
+                        .starts_with(&prefix)
+                })
+                .map(|entry| {
+                    entry
+                        .storage_path
+                        .split('/')
+                        .take(depth)
+                        .collect::<Vec<_>>()
+                        .join("/")
+                })
+                .unwrap_or_else(|| relative.to_owned())
+        };
+        let leaf = directory.rsplit('/').next().unwrap_or("").to_owned();
+        Some(WorkspaceScopeLocation {
+            directory,
+            leaf,
+            owner_storage_path: owner.map(|path| path.as_str().to_owned()),
+        })
     }
 
     pub fn resolve_workspace_link(

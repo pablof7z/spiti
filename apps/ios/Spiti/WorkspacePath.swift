@@ -166,14 +166,17 @@ struct LogicalPathCatalog {
     }
 
     func resolveScope(_ scope: CanonicalLogicalPath) -> ResolvedScope {
-        let ownerPath = resolveStoragePath(for: scope)
-        guard !scope.isRoot else { return ResolvedScope(scope: scope, directory: "", ownerPath: ownerPath) }
-        if let ownerPath {
-            let directory = companionDirectory(forStorage: ownerPath)
-            if !directory.isEmpty { return ResolvedScope(scope: scope, directory: directory, ownerPath: ownerPath) }
-        }
-        let directory = existingFolderDirectory(for: scope) ?? scope.relativeDirectoryPath
-        return ResolvedScope(scope: scope, directory: directory, ownerPath: ownerPath)
+        let location = scopeLocation(scope)
+        return ResolvedScope(
+            scope: scope,
+            directory: location?.directory ?? scope.relativeDirectoryPath,
+            ownerPath: location?.ownerStoragePath
+        )
+    }
+
+    func scopeLocation(_ scope: CanonicalLogicalPath) -> WorkspaceScopeLocation? {
+        if let resolver { return resolver.resolveScope(logicalPath: scope.rawValue) }
+        return resolveWorkspaceScope(logicalPath: scope.rawValue, existingStoragePaths: [])
     }
 
     func scopeAncestors(forStorageDirectory directory: String) -> [(directory: String, scope: CanonicalLogicalPath)] {
@@ -216,9 +219,6 @@ struct LogicalPathCatalog {
         return casedScope(for: scope)
     }
 
-    func directoryLeaf(for scope: CanonicalLogicalPath) -> String {
-        storageDirectory(for: scope).split(separator: "/").last.map(String.init) ?? ""
-    }
 
     func casedScope(for scope: CanonicalLogicalPath) -> String {
         "/" + storageDirectory(for: scope)
@@ -488,23 +488,7 @@ enum WorkspacePath {
     }
 
     static func slugify(_ input: String) -> String {
-        let folded = input
-            .folding(options: [.diacriticInsensitive], locale: .current)
-            .lowercased()
-        var result = ""
-        var previousDash = false
-        for scalar in folded.unicodeScalars {
-            if CharacterSet.alphanumerics.contains(scalar) {
-                result.unicodeScalars.append(scalar)
-                previousDash = false
-            } else if !previousDash && !result.isEmpty {
-                result.append("-")
-                previousDash = true
-            }
-        }
-        while result.hasSuffix("-") { result.removeLast() }
-        let trimmed = String(result.prefix(64))
-        return trimmed.isEmpty ? "note" : trimmed
+        suggestedNoteSlug(title: input, fallbackName: "note")
     }
 
     private static let leadingISODatePattern = try! NSRegularExpression(
