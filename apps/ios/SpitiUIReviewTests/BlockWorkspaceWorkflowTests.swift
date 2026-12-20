@@ -1469,6 +1469,39 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testSidebarFolderMenuOmitsCreationActions() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sidebar-showcase"
+        app.launch()
+
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let sidebarToggle = app.buttons["scope-title-button"]
+            XCTAssertTrue(sidebarToggle.waitForExistence(timeout: 10), app.debugDescription)
+            sidebarToggle.tap()
+        }
+
+        let sidebar = app.collectionViews.containing(.cell, identifier: "sidebar-home").firstMatch
+        XCTAssertTrue(sidebar.waitForExistence(timeout: 10), app.debugDescription)
+        let projects = sidebar.cells["sidebar-note-projects.md"].firstMatch
+        for _ in 0..<4 where !projects.isHittable { sidebar.swipeUp() }
+        XCTAssertTrue(projects.isHittable, app.debugDescription)
+        projects.press(forDuration: 0.8)
+
+        let open = app.buttons["Open"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["Pin"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["New note in Projects"].exists)
+        XCTAssertFalse(app.buttons["New Contact in Projects"].exists)
+        XCTAssertFalse(app.buttons["New View in Projects"].exists)
+        capture("Sidebar folder context menu", in: app)
+
+        open.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["segmented-note-title"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testSidebarTreeVerticalGuidesAndChecklistChildren() throws {
         guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("Requires the regular-width sidebar.") }
         continueAfterFailure = false
