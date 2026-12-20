@@ -57,6 +57,46 @@ def is_transient_relay_error(stderr: str) -> bool:
     return any(needle in lower for needle in TRANSIENT_RELAY_ERRORS)
 
 
+def check_target_session_deliverable(target: str) -> str | None:
+    """Return an actionable error if `target` is missing or offline+non-resumable.
+
+    Returns None when the target is running, resumable, or when session lookup
+    cannot be completed (falling through to `mosaico session send`).
+    """
+    try:
+        res = subprocess.run(
+            ["mosaico", "session", "find", target, "--json"],
+            text=True,
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 0:
+        return None
+    try:
+        data = json.loads(res.stdout)
+    except ValueError:
+        return None
+    sessions = data.get("sessions") if isinstance(data, dict) else None
+    if not isinstance(sessions, list):
+        return None
+    exact = next((s for s in sessions if isinstance(s, dict) and s.get("handle") == target), None)
+    if exact is None:
+        return (
+            f"mosaico-reply: no local Mosaico session matching @{target}; "
+            "clear or rebind mosaico-agent to a live session\n"
+        )
+    if not exact.get("running") and not exact.get("resumable"):
+        state = exact.get("state") or "offline"
+        return (
+            f"mosaico-reply: target session @{target} is {state} and not resumable; "
+            "clear mosaico-agent to re-dispatch or rebind to an active session\n"
+        )
+    return None
+
+
 def send_session_message(nsec: str, target: str, message: str) -> subprocess.CompletedProcess:
     cmd = ["mosaico", "session", "send", "--nsec", nsec, target, "--message", "-"]
     res = subprocess.run(cmd, input=message, text=True, capture_output=True)
@@ -137,6 +177,11 @@ def main() -> int:
             message = f"{header}\n{snippet}{footer}" if snippet else f"{header}{footer}"
     else:
         message = f"{header}\n{read_hint}"
+
+    preflight_error = check_target_session_deliverable(target)
+    if preflight_error:
+        sys.stderr.write(preflight_error)
+        return 1
 
     nsec = load_nsec()
     res = send_session_message(nsec, target, message)
