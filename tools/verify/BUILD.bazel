@@ -7,6 +7,5 @@ rust_binary(
     deps = [
         "//crates/notes-peer:lib",
         "@crates//:anyhow",
-        "@crates//:tokio",
     ],
 )

@@ -27,7 +27,6 @@ import argparse
 import datetime
 import json
 import os
-import select
 import shutil
 import socket
 import subprocess
@@ -439,42 +438,24 @@ def main() -> int:
         if k.startswith("MOSAICO_") or k == "CODEX_THREAD_ID":
             base_cli_env.pop(k, None)
 
-    fixture_proc = None
     daemon_proc = None
     app_proc = None
     daemon_log = open(out_dir / "daemon.log", "w")
     app_log = open(out_dir / "app.log", "w")
 
     try:
-        # Create a loopback founder before enrolling the two writers. The
-        # fixture stays alive to route sync without public relay or DNS discovery.
-        with (out_dir / "fixture.log").open("w") as fixture_log:
-            fixture_proc = subprocess.Popen(
-                [str(args.fixture_bin.resolve()), str(runtime_dir / "founder")],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=fixture_log,
-            )
-        fixture_output = b""
-        fixture_deadline = time.monotonic() + 10
-        while fixture_output.count(b"\n") < 3 and time.monotonic() < fixture_deadline:
-            readable, _, _ = select.select([fixture_proc.stdout], [], [], 0.25)
-            if readable:
-                chunk = os.read(fixture_proc.stdout.fileno(), 4096)
-                if not chunk:
-                    break
-                fixture_output += chunk
-        if fixture_output.count(b"\n") != 3:
-            raise RuntimeError("Loopback fixture did not issue two invites. See fixture.log.")
-        group_id, daemon_invite, invite_token = fixture_output.decode().splitlines()
+        # Seed the group before launching the daemon. The editor will join
+        # through the live daemon's own loopback transport.
+        fixture_bin = str(args.fixture_bin.resolve())
+        created = subprocess.run(
+            [fixture_bin, "create", str(daemon_state)],
+            capture_output=True, text=True, timeout=15.0,
+        )
+        if created.returncode != 0:
+            raise RuntimeError(f"Fixture group creation failed: {created.stderr}")
+        group_id, invite_token = created.stdout.splitlines()
         uuid.UUID(group_id)
 
-        r = run_spiti(args.spiti_bin, [
-            "group", "join", "-", "--state-dir", str(daemon_state),
-            "--config", str(daemon_cfg), "--socket", str(daemon_sock),
-        ], base_cli_env, stdin_text=daemon_invite + "\n", timeout=30.0)
-        if r.returncode != 0:
-            raise RuntimeError(f"CLI peer enrollment failed: {r.stdout}\n{r.stderr}")
-
-        # 3. Start disposable spiti headless daemon (so Mac Editor peer can enroll over loopback!)
         print("[harness] Starting disposable spiti headless daemon...", flush=True)
         daemon_proc = subprocess.Popen(
             [
@@ -508,6 +489,30 @@ def main() -> int:
         if not group_slug:
             raise RuntimeError("Timed out waiting for disposable daemon socket")
         print(f"[harness] Disposable daemon ready (group_slug={group_slug})", flush=True)
+
+        loopback_address = None
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            sockets = subprocess.run(
+                ["lsof", "-a", "-nP", "-iUDP", "-p", str(daemon_proc.pid), "-Fn"],
+                capture_output=True, text=True, timeout=3.0,
+            )
+            addresses = {
+                line[1:] for line in sockets.stdout.splitlines() if line.startswith("n127.0.0.1:")
+            }
+            if len(addresses) == 1:
+                loopback_address = addresses.pop()
+                break
+            time.sleep(0.25)
+        if loopback_address is None:
+            raise RuntimeError("The disposable daemon did not publish one IPv4 loopback socket")
+        routed_invite = subprocess.run(
+            [fixture_bin, "route", loopback_address],
+            input=invite_token + "\n", capture_output=True, text=True, timeout=5.0,
+        )
+        if routed_invite.returncode != 0:
+            raise RuntimeError("Could not add the test daemon's loopback route to the invite")
+        invite_token = routed_invite.stdout.strip()
 
         # 4. Enroll Mac Editor peer via `spiti group join` into staging dir, then copy workspace.sqlite into SPITI_UI_REVIEW_ID
         print("[harness] Enrolling Mac Editor peer into disposable group...", flush=True)
@@ -1042,13 +1047,6 @@ def main() -> int:
                 daemon_proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 daemon_proc.kill()
-        if fixture_proc and fixture_proc.poll() is None:
-            fixture_proc.stdin.close()
-            try:
-                fixture_proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                fixture_proc.kill()
-                fixture_proc.wait()
         daemon_log.close()
         app_log.close()
         if not args.keep_runtime:
