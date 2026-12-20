@@ -780,12 +780,6 @@ enum WorkspaceSidebarTree {
         return (prune(nodes), expanded)
     }
 
-    struct FocusedSubtree: Equatable {
-        let focusNode: WorkspaceSidebarNode?
-        let children: [WorkspaceSidebarNode]
-        let childDirectory: String
-    }
-
     struct HoistBreadcrumbItem: Equatable, Hashable {
         let title: String
         /// `nil` represents the workspace root (`Home` / `/`).
@@ -919,48 +913,6 @@ enum WorkspaceSidebarTree {
             }
         }
         return nil
-    }
-
-    /// Resolves the direct subtree of `notePath` from the point of view of that page.
-    /// For the workspace root (`/`), returns the top-level workspace tree; for any nested
-    /// note, folder, view, or plugin mount, returns only its children.
-    static func focusedSubtree(
-        forNotePath notePath: String?,
-        in tree: [WorkspaceSidebarNode],
-        pathCatalog: LogicalPathCatalog
-    ) -> FocusedSubtree {
-        guard let notePath, !notePath.isEmpty else {
-            return FocusedSubtree(focusNode: nil, children: [], childDirectory: "")
-        }
-        if WorkspacePath.isRoot(notePath) || notePath == WorkspacePath.rootLogicalPath {
-            return FocusedSubtree(focusNode: nil, children: tree, childDirectory: "")
-        }
-        if let match = node(forNotePath: notePath, in: tree) {
-            return FocusedSubtree(
-                focusNode: match,
-                children: match.children ?? [],
-                childDirectory: match.childDirectory
-            )
-        }
-        if let match = node(forLogicalPath: notePath, in: tree) {
-            return FocusedSubtree(
-                focusNode: match,
-                children: match.children ?? [],
-                childDirectory: match.childDirectory
-            )
-        }
-        let companionDir = pathCatalog.companionDirectory(forStorage: notePath)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        if !companionDir.isEmpty,
-           let dirMatch = findDirectoryLocation(forChildDirectory: companionDir, in: tree, ancestors: []),
-           let match = dirMatch.ancestorsIncludingNode.last {
-            return FocusedSubtree(
-                focusNode: match,
-                children: dirMatch.children,
-                childDirectory: match.childDirectory
-            )
-        }
-        return FocusedSubtree(focusNode: nil, children: [], childDirectory: companionDir)
     }
 
     static func navigationHierarchy(

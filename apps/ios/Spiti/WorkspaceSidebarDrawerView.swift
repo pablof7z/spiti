@@ -36,6 +36,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expandedNodeIDs: Set<String> = []
     @State private var hoistState = WorkspaceSidebarHoistState()
+    @State private var scrollToSelectionToken = 0
     @State private var dragOffset: CGFloat = 0
     @State private var isDraggingHorizontally = false
     @State private var pendingDeletePaths: [String] = []
@@ -121,6 +122,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     },
                     selection: drawerSelection,
                     expandedNodeIDs: $expandedNodeIDs,
+                    scrollToSelectionToken: scrollToSelectionToken,
                     hoistRootPath: hoistState.hoistRootPath,
                     onSelectHoistRoot: { targetRootPath in
                         hoistState.applyNavigation(
@@ -284,6 +286,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
                         tree: tree,
                         pinnedPathsLower: pinnedPathsLower
                     )
+                    scrollToSelectionToken += 1
                 }
             }
             .onChange(of: store.groupID) { _, _ in

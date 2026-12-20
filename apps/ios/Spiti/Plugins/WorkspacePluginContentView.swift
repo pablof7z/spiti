@@ -60,8 +60,8 @@ struct WorkspacePluginContentView: View {
             .compactPageHeader(
                 title: headerTitle,
                 icon: focusNode?.icon,
-                iconImage: nil,
-                focusPath: state.resolvedPath,
+                iconImage: focusNode.flatMap { store.noteIconImage(forPath: $0.notePath, frontmatterIcon: $0.icon) },
+                focusPath: focusNode?.notePath ?? state.resolvedPath,
                 isActivePane: isActiveWorkspacePane,
                 store: store,
                 onNavigate: onNavigate

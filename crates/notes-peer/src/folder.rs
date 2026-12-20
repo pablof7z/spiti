@@ -1463,40 +1463,20 @@ impl<'a> FolderProjection<'a> {
             .map(|job| VersionVector::decode(&job.expected_version))
             .transpose()?
             .unwrap_or_default();
-        ensure!(
-            checkpoint.document.oplog_vv().includes_vv(&base),
-            "file projection version is unavailable"
-        );
-        let branch = checkpoint
-            .document
-            .fork_at(&checkpoint.document.vv_to_frontiers(&base))?;
-        let author = checkpoint.document.peer_id();
-        if checkpoint.document.oplog_vv().get(&author) == base.get(&author) {
-            branch.set_peer_id(author)?;
-        }
-        let branch_peer_id = branch.peer_id();
-        branch.set_record_timestamp(true);
-        branch.set_change_merge_interval(30);
-        branch
-            .get_map("note")
-            .insert("updated_at_ms", unix_timestamp_ms())?;
-        branch
-            .get_text("content")
-            .update(&text, Default::default())?;
-        branch.commit();
-        checkpoint
-            .document
-            .import(&branch.export(ExportMode::updates(&base))?)?;
-        if branch_peer_id != author {
-            self.store.record_local_fork_author(branch_peer_id)?;
-            let _ = crate::group::register_fork_author(self.store, branch_peer_id);
-        }
+        let written_version = crate::workspace::apply_note_edit_at_version(
+            self.store,
+            &checkpoint.document,
+            &base,
+            None,
+            &text,
+            unix_timestamp_ms(),
+        )?;
         let job = FileProjection {
             room,
             path: path.as_str().to_owned(),
             job: Uuid::new_v4(),
             expected: Some(observed),
-            expected_version: branch.oplog_vv().encode(),
+            expected_version: written_version.encode(),
             pending: true,
         };
         self.store
@@ -1649,6 +1629,33 @@ impl<'a> FolderProjection<'a> {
         path: &WorkspacePath,
         checkpoint: &RoomCheckpoint,
     ) -> Result<()> {
+        let job = self.stage_note_projection(room, path, checkpoint)?;
+        self.finish_projection(job, checkpoint)
+    }
+
+    pub(crate) fn commit_editor_note(
+        &mut self,
+        room: &str,
+        path: &WorkspacePath,
+        checkpoint: &RoomCheckpoint,
+    ) -> Result<()> {
+        let job = self.stage_note_projection(room, path, checkpoint)?;
+        // The journal and note are durable. Keep the pending job if the file
+        // changes or becomes unavailable during this handoff.
+        if self.finish_projection(job, checkpoint).is_err()
+            && let Err(error) = self.project_or_reconcile_room_at_path(room, path, checkpoint)
+        {
+            eprintln!("[notes-peer] deferred editor Markdown projection: {error:#}");
+        }
+        Ok(())
+    }
+
+    fn stage_note_projection(
+        &mut self,
+        room: &str,
+        path: &WorkspacePath,
+        checkpoint: &RoomCheckpoint,
+    ) -> Result<FileProjection> {
         let previous = self.store.projection(room)?;
         ensure!(
             previous.as_ref().is_none_or(|job| !job.pending),
@@ -1667,7 +1674,7 @@ impl<'a> FolderProjection<'a> {
         };
         self.store
             .save_with_projection(&[(room, checkpoint)], Some(&job))?;
-        self.finish_projection(job, checkpoint)
+        Ok(job)
     }
 }
 

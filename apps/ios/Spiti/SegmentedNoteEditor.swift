@@ -1,3 +1,4 @@
+import NotesPeer
 import SpitiPluginKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -46,7 +47,7 @@ struct SegmentedNoteEditor: View {
     let onPropertyChange: (NotePropertiesView.Change) throws -> Void
     let imageProvider: (String) -> UIImage?
 
-    let onEdit: (_ original: String, _ updated: String) -> Bool
+    let onEdit: (_ original: String, _ updated: String, _ snapshot: PeerNoteEditSnapshot?) -> Bool
     let onOpenLinkedTarget: (String) -> Void
     var onOpenWorkspacePage: ((String) -> Void)? = nil
     let onOpenCreatedPage: (String) -> Void
@@ -270,7 +271,9 @@ struct SegmentedNoteEditor: View {
         session.ensureNotePathForAttachment = ensureNotePathForAttachment
         session.onAttachmentRejected = onAttachmentRejected
         session.liveHighlights = liveHighlights
-        session.onEdit = onEdit
+        session.onEdit = { [weak session] original, updated in
+            onEdit(original, updated, session?.snapshotForEdit())
+        }
         session.onHideProperties = onHideProperties
         session.onOpenLinkedTarget = onOpenLinkedTarget
         session.onOpenPendingSubNote = onOpenPendingSubNote
@@ -1547,9 +1550,7 @@ struct SegmentedNoteEditor: View {
             Text("Your text is still in the quick-note field. Copy it before leaving this note.")
         }
         .onChange(of: bodyText) { _, newValue in
-            if session.persistedBody != newValue {
-                session.loadFromBody(newValue)
-            }
+            session.receiveExternalBody(newValue)
         }
         .onChange(of: focusTitleTrigger) { _, newVal in
             guard newVal != lastFocusTitleTrigger, allowsEditing else { return }
@@ -1595,23 +1596,42 @@ struct SegmentedNoteEditor: View {
 
 /// Observes only `session.toolbarState` (and on Mac, `EditorPreferencesStore.shared`) so typing
 /// in prose blocks does not re-evaluate the toolbar or trigger Mac Catalyst `NSToolbar` / `NSMenu` rebuilds.
-private struct SegmentedEditorToolbarModifier: ViewModifier {
+struct SegmentedEditorToolbarModifier: ViewModifier {
     let session: SegmentedEditorSession
     @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
     #if targetEnvironment(macCatalyst)
-    @ObservedObject private var editorPrefs = EditorPreferencesStore.shared
+    @ObservedObject private var editorPrefs: EditorPreferencesStore
     @State private var paneWidth: CGFloat = 0
+    private let onFloatingRailVisibilityChanged: ((Bool) -> Void)?
+
+    init(
+        session: SegmentedEditorSession,
+        editorPrefs: EditorPreferencesStore = .shared,
+        onFloatingRailVisibilityChanged: ((Bool) -> Void)? = nil
+    ) {
+        self.session = session
+        self._editorPrefs = ObservedObject(wrappedValue: editorPrefs)
+        self.onFloatingRailVisibilityChanged = onFloatingRailVisibilityChanged
+    }
+    #else
+    init(session: SegmentedEditorSession) {
+        self.session = session
+    }
     #endif
 
     func body(content: Content) -> some View {
         let state = session.toolbarState
         #if targetEnvironment(macCatalyst)
         let placement = editorPrefs.toolbarPlacement
-        let showsTopBar = placement == .topBar && isActiveWorkspacePane && state.allowsDocumentEditing
-        let showsFloatingRail = placement == .floatingLeftRail
-            && isActiveWorkspacePane
-            && state.allowsDocumentEditing
-            && paneWidth >= MacEditorToolbarPlacement.minimumFloatingRailPaneWidth
+        let showsTopBar = placement.shouldShowTopBar(
+            isActiveWorkspacePane: isActiveWorkspacePane,
+            toolbarState: state
+        )
+        let showsFloatingRail = placement.shouldShowFloatingLeftRail(
+            isActiveWorkspacePane: isActiveWorkspacePane,
+            toolbarState: state,
+            paneWidth: paneWidth
+        )
         #endif
 
         content
@@ -1629,6 +1649,8 @@ private struct SegmentedEditorToolbarModifier: ViewModifier {
                     floatingLeftRail(state: state)
                         .padding(.leading, 12)
                         .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .leading)))
+                        .onAppear { onFloatingRailVisibilityChanged?(true) }
+                        .onDisappear { onFloatingRailVisibilityChanged?(false) }
                 }
             }
             #endif

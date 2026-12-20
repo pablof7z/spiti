@@ -441,7 +441,7 @@ final class ArchiveItemsTests: XCTestCase {
             onHideProperties: {},
             onPropertyChange: { _ in },
             imageProvider: { _ in nil },
-            onEdit: { _, _ in true },
+            onEdit: { _, _, _ in true },
             onOpenLinkedTarget: { _ in },
             onOpenCreatedPage: { _ in },
             onOpenPendingSubNote: { _ in },

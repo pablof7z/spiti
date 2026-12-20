@@ -28,6 +28,28 @@ enum MacEditorToolbarPlacement: String, CaseIterable, Identifiable, Codable, Has
     var isVisible: Bool {
         self != .hidden
     }
+
+    func shouldShowTopBar(
+        isActiveWorkspacePane: Bool,
+        toolbarState: SegmentedToolbarState
+    ) -> Bool {
+        self == .topBar
+            && isActiveWorkspacePane
+            && toolbarState.allowsDocumentEditing
+            && toolbarState.hasEditingFocus
+    }
+
+    func shouldShowFloatingLeftRail(
+        isActiveWorkspacePane: Bool,
+        toolbarState: SegmentedToolbarState,
+        paneWidth: CGFloat
+    ) -> Bool {
+        self == .floatingLeftRail
+            && isActiveWorkspacePane
+            && toolbarState.allowsDocumentEditing
+            && toolbarState.hasEditingFocus
+            && paneWidth >= Self.minimumFloatingRailPaneWidth
+    }
 }
 
 /// Device-local store for Mac editor chrome preferences (`Settings > Editor`).

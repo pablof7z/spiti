@@ -458,6 +458,7 @@ struct WorkspaceRootView: View {
     @State private var macSplitContainerSize: CGSize = .zero
 
     @State private var showingTreeSheet = false
+    @State private var compactSidebarFocusPath: String? = nil
     @State private var compactNavPath: [WorkspaceDestination] = []
     @State private var splitDetailNavPath: [WorkspaceDestination] = []
     @State private var sidebarSelection: WorkspaceSidebarSelection? = .home
@@ -545,6 +546,25 @@ struct WorkspaceRootView: View {
 
     private var isAtCompactRoot: Bool {
         compactNavPath.isEmpty
+    }
+
+    private var compactDrawerSelection: WorkspaceSidebarSelection {
+        if let focusPath = compactSidebarFocusPath {
+            return WorkspacePath.isRoot(focusPath) ? .home : .note(path: focusPath)
+        }
+        if let last = compactNavPath.last {
+            switch last {
+            case .file(let path, _, _):
+                return WorkspacePath.isRoot(path) ? .home : .note(path: path)
+            case .newDraft(let draft):
+                return .newDraft(draft)
+            case .search:
+                return .search
+            case .web(_, let url):
+                return .web(url: url)
+            }
+        }
+        return sidebarSelection ?? .home
     }
 
     private var activeNewNoteDirectory: String {
@@ -724,9 +744,13 @@ struct WorkspaceRootView: View {
                         fallbackGroupName: store.groupName,
                         joinedGroups: joinedGroups,
                         activeGroupLocation: activeGroupLocation,
-                        currentSelection: sidebarSelection ?? .home,
+                        currentSelection: compactDrawerSelection,
                         onSelectDestination: { destination in
+                            let current = compactDrawerSelection
                             showingTreeSheet = false
+                            if destination == current {
+                                return
+                            }
                             compactNavPath = []
                             navigateSidebar(to: destination)
                         },
@@ -762,6 +786,11 @@ struct WorkspaceRootView: View {
                         }
                     )
                 }
+            }
+        }
+        .onChange(of: showingTreeSheet) { _, presented in
+            if !presented {
+                compactSidebarFocusPath = nil
             }
         }
         .onChange(of: sidebarSelection) { _, newValue in
@@ -883,8 +912,8 @@ struct WorkspaceRootView: View {
                     sync: sync,
                     target: target,
                     contributedSections: [
-                        PathSettingsSectionItem.noteSortSection(store: store, sync: sync, target: target)
-                    ]
+                        PathSettingsSectionItem.folderSidebarSortSection(store: store, sync: sync, target: target)
+                    ].compactMap { $0 }
                 )
             }
         }
@@ -947,8 +976,8 @@ struct WorkspaceRootView: View {
                         noteTitle: title,
                         capabilities: capabilities,
                         contributedSections: [
-                            PathSettingsSectionItem.noteSortSection(store: store, sync: sync, target: target)
-                        ],
+                            PathSettingsSectionItem.folderSidebarSortSection(store: store, sync: sync, target: target)
+                        ].compactMap { $0 },
                         onRestoredVersion: {
                             commandPalettePageSettingsPath = nil
                         }
@@ -1175,6 +1204,10 @@ struct WorkspaceRootView: View {
                         }
                     )
                 }
+        }
+        .environment(\.workspaceOpenCompactSidebar) { focusPath in
+            compactSidebarFocusPath = focusPath
+            showingTreeSheet = true
         }
     }
 
@@ -4532,15 +4565,25 @@ struct WorkspaceDocumentScreen: View {
             onHideProperties: {},
             onPropertyChange: handlePropertyChange,
             imageProvider: { store.image(for: $0, relativeTo: effectivePath) },
-            onEdit: { original, body in
-                let latest = NoteDocument(currentSource)
-                guard !hasSavedDocument || store.exists(effectivePath) else { return false }
-                guard latest.body.utf16.elementsEqual(original.utf16) ||
+            onEdit: { original, body, snapshot in
+                let baseSource: String
+                if hasSavedDocument || (activePath != nil && store.exists(effectivePath)) {
+                    guard store.exists(effectivePath), let snapshot,
+                          let source = store.editorSource(for: effectivePath, snapshot: snapshot, displaying: original) else {
+                        noteActionIssue = "This note changed during editing. Please try that edit again."
+                        return false
+                    }
+                    baseSource = source
+                } else {
+                    baseSource = currentSource
+                }
+                let base = NoteDocument(baseSource)
+                guard base.body.utf16.elementsEqual(original.utf16) ||
                     (!hasSavedDocument && hasSyntheticBody && editorBody.utf16.elementsEqual(original.utf16)) else {
                     noteActionIssue = "This note changed during editing. Please try that edit again."
                     return false
                 }
-                handleBodyEdit(body)
+                handleBodyEdit(body, base: base, snapshot: snapshot)
                 return true
             },
             onOpenLinkedTarget: handleOpenLinkedTarget,
@@ -4674,8 +4717,8 @@ struct WorkspaceDocumentScreen: View {
             noteTitle: title,
             capabilities: capabilities,
             contributedSections: [
-                PathSettingsSectionItem.noteSortSection(store: store, sync: sync, target: target)
-            ],
+                PathSettingsSectionItem.folderSidebarSortSection(store: store, sync: sync, target: target)
+            ].compactMap { $0 },
             onRestoredVersion: {
                 showsPageSettings = false
             }
@@ -4748,7 +4791,7 @@ struct WorkspaceDocumentScreen: View {
         pendingInsertToken += 1
     }
 
-    private func handleBodyEdit(_ newBody: String) {
+    private func handleBodyEdit(_ newBody: String, base: NoteDocument, snapshot: PeerNoteEditSnapshot?) {
         if let pendingSubNote, isDraft {
             draftSource = newBody
             let content = newBody.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -4767,22 +4810,20 @@ struct WorkspaceDocumentScreen: View {
             return
         }
         if let activePath {
-            let doc = NoteDocument(currentSource)
-            if let promoted = doc.promotingLeadingInlineProperty(
+            let promoted = base.promotingLeadingInlineProperty(
                 in: newBody,
-                previousBody: doc.body,
-                isContact: isContact,
+                previousBody: base.body,
+                isContact: base.isContact,
                 roster: store.roster,
                 registry: store.propertyRegistry
-            ) {
-                let promotedDoc = NoteDocument(promoted.source)
-                sync.recordLocalBodyEdit(from: doc.body, to: promotedDoc.body, for: activePath)
-                store.edit(activePath, text: promoted.source)
-                hasEditedSinceLastExplicitSave = true
-                return
+            )
+            let updated = promoted?.source ?? base.replacingBody(with: newBody)
+            sync.recordLocalBodyEdit(from: base.body, to: NoteDocument(updated).body, for: activePath)
+            if let snapshot {
+                store.applyEditorEdit(activePath, from: snapshot, markdown: updated)
+            } else {
+                store.edit(activePath, text: updated)
             }
-            sync.recordLocalBodyEdit(from: doc.body, to: newBody, for: activePath)
-            store.edit(activePath, text: doc.replacingBody(with: newBody))
             hasEditedSinceLastExplicitSave = true
             return
         }
@@ -4895,6 +4936,7 @@ struct WorkspaceDocumentScreen: View {
         }
         let retryButton = Button("Retry") {
             guard let activePath else { return }
+            editorFlushHandle.flush?()
             store.retrySave(activePath)
         }
         .buttonStyle(.borderedProminent)

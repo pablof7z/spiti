@@ -85,3 +85,89 @@ fn soft_deleted_note_keeps_its_document_after_reopen() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn stale_editor_edits_preserve_peer_insertions_and_delete_only_the_observed_text()
+-> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let cli = LocalNotes::open(
+        directory
+            .path()
+            .join("cli.sqlite")
+            .to_string_lossy()
+            .into_owned(),
+    )?;
+    let editor = LocalNotes::open(
+        directory
+            .path()
+            .join("editor.sqlite")
+            .to_string_lossy()
+            .into_owned(),
+    )?;
+    cli.create_group("Editor concurrency".into(), "CLI".into(), true)?;
+    for path in ["disjoint.md", "interior.md", "clear.md"] {
+        cli.save_note(
+            path.into(),
+            "Alpha old-span Omega\n\nSecond paragraph.".into(),
+        )?;
+    }
+    cli.start_sync().await?;
+    editor
+        .enroll(cli.issue_invite("Editor".into())?, true)
+        .await?;
+    editor.synchronize().await?;
+    let mut cases = Vec::new();
+    for (path, draft, expected) in [
+        (
+            "disjoint.md",
+            "Alpha old-span Omega\n\nSecond paragraph. Typed.",
+            "Alpha old-span Omega [burst]\n\nSecond paragraph. Typed.",
+        ),
+        (
+            "interior.md",
+            "Alpha Omega\n\nSecond paragraph.",
+            "Alpha Omega [burst]\n\nSecond paragraph.",
+        ),
+        ("clear.md", "", " [burst]"),
+    ] {
+        let baseline = editor.note_edit_snapshot(path.into())?;
+        cli.save_note_with_agent_session(
+            path.into(),
+            "Alpha old-span Omega [burst]\n\nSecond paragraph.".into(),
+            "paired-test".into(),
+            Some("Disposable CLI peer".into()),
+        )?;
+        cases.push((path, baseline, draft, expected));
+    }
+    // Force the CLI writes into the editor's local checkpoint after the UI
+    // captured its baseline, but before any local editor save.
+    editor.synchronize().await?;
+    for (path, baseline, draft, expected) in &cases {
+        assert!(
+            editor
+                .note_edit_snapshot((*path).into())?
+                .markdown
+                .contains("[burst]")
+        );
+        let saved = editor.apply_note_edit((*path).into(), baseline.clone(), (*draft).into())?;
+        assert_eq!(&saved.markdown, expected, "{path}");
+    }
+    editor.synchronize().await?;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        if cases.iter().all(|(path, _, _, expected)| {
+            cli.note_edit_snapshot((*path).into())
+                .is_ok_and(|note| &note.markdown == expected)
+        }) {
+            break;
+        }
+        anyhow::ensure!(
+            tokio::time::Instant::now() < deadline,
+            "CLI peer did not converge"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    editor.pause().await;
+    cli.pause().await;
+    Ok(())
+}

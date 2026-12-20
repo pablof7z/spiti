@@ -38,6 +38,7 @@ Enforces architectural and UX invariants learned from repeated corrections:
   34. no-hardcoded-frontmatter-property-kinds: do not hardcode frontmatter property wrappers (`BuiltInField`, `PersonField`, `WorkspaceCalendarItemKind`, `FilterField.due`/`.assigned`); use `PropertyType` and `PropertyRegistry` (`apps/ios/Spiti/PropertyRegistry.swift`).
   35. no-insert-actions-in-note-overflow: do not add block or embed insertion actions (`Insert Todo View…`, `Insert Kanban Column…`, `Insert Inline View…`, `showsInsert*`, `"note-insert-*"`) to `PathOverflowMenu` / note actions `[...]`; register them as `CommandID` commands in `CommandTarget.swift`, `KeymapStore.swift`, `SpitiCommands.swift`, and the Command Palette.
   36. no-dynamic-properties-menu-label: keep the `PathOverflowMenu` Properties item labeled simply `"Properties"` (never `"Hide Properties"` / `"Show Properties"` and never thread `isPropertiesPresented` into `PathOverflowMenu` in `apps/ios/Spiti/PathShell.swift`).
+  37. no-unconditional-note-sort-section: scope the Path Settings sidebar Sort section to folders via `PathSettingsSectionItem.folderSidebarSortSection(store:sync:target:)` (never resurrect `noteSortSection(` or instantiate `PathSortContentView(` outside `PathAppearanceSheet.swift`).
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -1354,6 +1355,32 @@ def check_no_dynamic_properties_menu_label(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def check_no_unconditional_note_sort_section(root: pathlib.Path) -> list[str]:
+    """Rule 37: keep Path Settings sidebar Sort scoped to folders via folderSidebarSortSection."""
+    legacy_re = re.compile(r"\bnoteSortSection\s*\(")
+    direct_view_re = re.compile(r"\bPathSortContentView\s*\(")
+    guidance = (
+        "Use `PathSettingsSectionItem.folderSidebarSortSection(store:sync:target:)` (returns nil for leaf notes) "
+        "instead of unconditional `noteSortSection(` or direct `PathSortContentView(` outside PathAppearanceSheet.swift."
+    )
+    today = datetime.date.today()
+    errors: list[str] = []
+
+    for path in iter_ios_swift_files(root):
+        rel = path.relative_to(root)
+        for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+            code = strip_line_comment(line)
+            if legacy_re.search(code):
+                check_line_rule(
+                    rel, lineno, line, "no-unconditional-note-sort-section", guidance, today, errors
+                )
+            elif path.name != "PathAppearanceSheet.swift" and direct_view_re.search(code):
+                check_line_rule(
+                    rel, lineno, line, "no-unconditional-note-sort-section", guidance, today, errors
+                )
+    return errors
+
+
 def main(argv: list[str]) -> int:
     root = pathlib.Path(argv[1]).resolve() if len(argv) > 1 else ROOT
     errors = (
@@ -1370,6 +1397,7 @@ def main(argv: list[str]) -> int:
         + check_no_hardcoded_frontmatter_property_kinds(root)
         + check_no_insert_actions_in_note_overflow(root)
         + check_no_dynamic_properties_menu_label(root)
+        + check_no_unconditional_note_sort_section(root)
     )
     if errors:
         print("Spiti iOS guardrails failed:", file=sys.stderr)

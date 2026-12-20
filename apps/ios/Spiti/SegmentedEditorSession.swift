@@ -1,10 +1,12 @@
 import Foundation
+import NotesPeer
 import Observation
 import SwiftUI
 import UIKit
 
 struct SegmentedToolbarState: Equatable {
     var allowsDocumentEditing: Bool = true
+    var hasEditingFocus: Bool = false
     var heading: SegmentedHeadingLevel = .body
     var isInChecklist: Bool = false
     var isBullet: Bool = false
@@ -311,8 +313,16 @@ final class SegmentedEditorSession {
     var duePickerDate: Date = Date()
 
     // Bound context updated by the hosting view
-    @ObservationIgnored var store: WorkspaceStore?
-    @ObservationIgnored var path: String = ""
+    @ObservationIgnored var store: WorkspaceStore? {
+        didSet {
+            if oldValue !== store { editSnapshot = nil }
+        }
+    }
+    @ObservationIgnored var path: String = "" {
+        didSet {
+            if oldValue != path { editSnapshot = nil }
+        }
+    }
     @ObservationIgnored var allowsEditing: Bool = true {
         didSet {
             if allowsEditing != oldValue {
@@ -335,6 +345,7 @@ final class SegmentedEditorSession {
     }
 
     @ObservationIgnored var onEdit: ((_ original: String, _ updated: String) -> Bool)?
+    @ObservationIgnored private var editSnapshot: PeerNoteEditSnapshot?
     @ObservationIgnored var onHideProperties: (() -> Void)?
     @ObservationIgnored var onOpenLinkedTarget: ((String) -> Void)?
     @ObservationIgnored var onOpenPendingSubNote: ((MarkdownBlock) -> Void)?
@@ -354,6 +365,7 @@ final class SegmentedEditorSession {
     private func refreshToolbarState() {
         let next = SegmentedToolbarState(
             allowsDocumentEditing: allowsEditing,
+            hasEditingFocus: allowsEditing && isAnyBlockFocused,
             heading: proseActiveState.heading,
             isInChecklist: focusedItemID != nil,
             isBullet: focusedItemID == nil && proseActiveState.isBullet,
@@ -393,7 +405,47 @@ final class SegmentedEditorSession {
             : SegmentedDocumentCodec.parse(text, pluginFenceLanguages: fenceLanguages)
         persistedBody = text
         persistedDocument = parsed
+        refreshEditSnapshot()
         reconcileSelection()
+    }
+
+    func snapshotForEdit() -> PeerNoteEditSnapshot? {
+        if pendingPersistScope == nil || editSnapshot == nil {
+            refreshEditSnapshot()
+        }
+        return editSnapshot
+    }
+
+    private func refreshEditSnapshot() {
+        if let snapshot = store?.editorSnapshot(for: path, displaying: persistedBody) {
+            editSnapshot = snapshot
+        }
+    }
+
+    /// Keep a pending edit based on the text the user saw. The save may
+    /// return a newer merged body than the SwiftUI update that triggered it.
+    func receiveExternalBody(_ body: String) {
+        guard persistedBody != (storedEditorBody ?? body) else { return }
+        if let scope = pendingPersistScope, !persist(scope: scope) {
+            return
+        }
+        let latest = storedEditorBody ?? body
+        if latest != persistedBody {
+            loadFromBody(latest)
+        }
+    }
+
+    private var storedEditorBody: String? {
+        guard let store, store.exists(path) else { return nil }
+        return NoteDocument(store.text(for: path)).body
+    }
+
+    private func adoptSavedEditorBody() {
+        if editSnapshot != nil, let body = storedEditorBody, body != persistedBody {
+            loadFromBody(body)
+        } else {
+            refreshEditSnapshot()
+        }
     }
 
     func updateProseSelection(blockID: UUID, selection: NSRange) {
@@ -646,6 +698,7 @@ final class SegmentedEditorSession {
         )
         persistedDocument = parsed
         restoreSelection(selectionToRestore)
+        adoptSavedEditorBody()
     }
 
     func undo() {
@@ -665,6 +718,9 @@ final class SegmentedEditorSession {
     }
 
     func schedulePersist(scope: PersistenceScope = .document) {
+        if pendingPersistScope == nil {
+            refreshEditSnapshot()
+        }
         if persistDebounceNanoseconds == 0 {
             persist(scope: scope)
             return
@@ -685,27 +741,28 @@ final class SegmentedEditorSession {
         pendingPersistTask?.cancel()
         pendingPersistTask = nil
         guard let scope = pendingPersistScope else { return }
-        pendingPersistScope = nil
         persist(scope: scope)
     }
 
+    @discardableResult
     func persist(
         scope: PersistenceScope = .document,
         undoActionName: String? = nil,
         isStructural: Bool = false,
         selectionBefore: UndoSelection? = nil,
         selectionAfter: UndoSelection? = nil
-    ) {
+    ) -> Bool {
         pendingPersistTask?.cancel()
         pendingPersistTask = nil
         let effectiveScope: PersistenceScope = (pendingPersistScope == .document || scope == .document) ? .document : .checklist
-        pendingPersistScope = nil
         _ = effectiveScope
 
-        commitParsedDocument(
+        let saved = commitParsedDocument(
             parsed, undoActionName: undoActionName, isStructural: isStructural,
             selectionBefore: selectionBefore, selectionAfter: selectionAfter
         )
+        pendingPersistScope = saved ? nil : effectiveScope
+        return saved
     }
 
     @discardableResult
@@ -748,6 +805,7 @@ final class SegmentedEditorSession {
             selectionBefore: beforeSel,
             selectionAfter: afterSel
         )
+        adoptSavedEditorBody()
         return true
     }
 

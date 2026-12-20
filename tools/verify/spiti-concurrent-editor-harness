@@ -1,0 +1,1053 @@
+#!/usr/bin/env python3
+"""
+Paired Mac Catalyst + Disposable Spiti CLI Daemon Concurrent-Editing Regression Harness.
+
+Spawns:
+  1. A disposable headless Spiti CLI daemon (`spiti headless`) with loopback sync
+     (`SPITI_ALLOW_LOOPBACK=1`), isolated state dir, and isolated Unix socket.
+  2. The real Mac Catalyst `Spiti.app` enrolled into that exact disposable group,
+     launched in isolated `SPITI_UI_REVIEW_ID` storage with `SPITI_PEER_REVIEW=1`
+     and an isolated `SPITI_APP_SOCKET` (never touching `~/Library/Containers/app.pfer.spiti/`
+     or `~/.spiti/daemon/spiti.sock`).
+
+Runs three real-input concurrent scenarios using `ConcurrentEditorDriver.swift`:
+  1. `disjoint-paragraphs`: Fixed 10-edit CLI burst (`[burst 01]`..`[burst 10]`, 2s apart)
+     in paragraph 1 while real CGEvent keypresses type continuously into paragraph 2.
+  2. `same-paragraph`: Fixed 10-edit CLI burst on `[cli anchor]` at the start of paragraph 1
+     while real CGEvent keypresses type at the tail of paragraph 1.
+  3. `clear-during-burst`: Real `Cmd+A` + `Backspace` timed during an active CLI burst,
+     verifying pre-clear text never resurrects while tracking genuinely concurrent insertions.
+
+Captures screenshots (before/during/after), UTC & monotonic timestamps, CLI receipts
+(`change_id`, `status`, `exit`), overlap windows, AX caret ranges, and final readbacks
+from both peers into `/tmp/spiti-concurrent-evidence/<YYYYMMDDTHHMMSSZ>-<label>/`.
+"""
+
+import argparse
+import datetime
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DRIVER_SRC = REPO_ROOT / "tools" / "verify" / "ConcurrentEditorDriver.swift"
+BIN_CACHE = Path("/tmp/spiti-concurrent-driver-bin")
+EVIDENCE_ROOT = Path("/tmp/spiti-concurrent-evidence")
+
+
+def utc_now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def mono_ms() -> int:
+    return int(round(time.monotonic() * 1000.0))
+
+
+def compile_driver() -> Path:
+    BIN_CACHE.mkdir(parents=True, exist_ok=True)
+    out_bin = BIN_CACHE / "ConcurrentEditorDriver"
+    if out_bin.exists() and out_bin.stat().st_mtime >= DRIVER_SRC.stat().st_mtime:
+        return out_bin
+    cmd = [
+        "xcrun", "swiftc", "-O", str(DRIVER_SRC), "-o", str(out_bin),
+        "-framework", "AppKit",
+        "-framework", "ApplicationServices",
+        "-framework", "CoreGraphics",
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"Failed to compile driver:\n{res.stderr}")
+    return out_bin
+
+
+def build_mac_catalyst_app(export_app: Path) -> Path:
+    cmd = [
+        str(REPO_ROOT / "tools/xcode-verify"),
+        "--export-product", f"Debug-maccatalyst/Spiti.app={export_app}",
+        "build",
+        "-project", str(REPO_ROOT / "apps/ios/Spiti.xcodeproj"),
+        "-scheme", "Spiti",
+        "-configuration", "Debug",
+        "-destination", "platform=macOS,variant=Mac Catalyst",
+        "SWIFT_OPTIMIZATION_LEVEL=-O",
+        "CODE_SIGNING_ALLOWED=NO",
+    ]
+    print("[harness] Building Mac Catalyst Spiti.app via tools/xcode-verify...", flush=True)
+    res = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True)
+    if res.returncode != 0:
+        tail = "\n".join(res.stdout.splitlines()[-40:] + res.stderr.splitlines()[-20:])
+        raise RuntimeError(f"xcodebuild failed (exit {res.returncode}):\n{tail}")
+    if not export_app.exists():
+        raise RuntimeError(f"Built app missing at {export_app}")
+    return export_app
+
+
+def resolve_nstempdir() -> Path:
+    # Match Foundation's URL.temporaryDirectory / NSTemporaryDirectory() exactly.
+    out = subprocess.check_output(
+        ["swift", "-e", "import Foundation; print(URL.temporaryDirectory.path)"],
+        text=True,
+    ).strip()
+    return Path(out)
+
+
+def send_mac_app_command(sock_path: Path, payload: dict, timeout: float = 5.0) -> dict:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(timeout)
+        s.connect(str(sock_path))
+        s.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+        chunks = []
+        while True:
+            data = s.recv(4096)
+            if not data:
+                break
+            chunks.append(data)
+            if b"\n" in data:
+                break
+    raw = b"".join(chunks).decode("utf-8", errors="replace").strip()
+    return json.loads(raw) if raw else {"ok": False, "error": "empty_response"}
+
+
+def run_spiti(spiti_bin: str, args: list[str], env: dict[str, str], stdin_text: str | None = None, timeout: float = 30.0) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [spiti_bin] + args,
+        env=env,
+        input=stdin_text,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+def run_driver(driver_bin: Path, args: list[str], timeout: float = 120.0) -> tuple[int, dict | str]:
+    res = subprocess.run([str(driver_bin)] + args, capture_output=True, text=True, timeout=timeout)
+    out = res.stdout.strip()
+    try:
+        return res.returncode, json.loads(out) if out else {}
+    except Exception:
+        return res.returncode, out or res.stderr.strip()
+
+
+def screenshot(driver_bin: Path, pid: int, path: Path) -> bool:
+    code, _ = run_driver(driver_bin, ["--screenshot", "--pid", str(pid), "--out", str(path)], timeout=15.0)
+    return code == 0 and path.exists()
+
+
+def wait_for_file_containing(path: Path, needle: str, timeout: float = 15.0) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if path.exists():
+            try:
+                if needle in path.read_text(encoding="utf-8", errors="replace"):
+                    return True
+            except Exception:
+                pass
+        time.sleep(0.15)
+    return False
+
+
+def wait_for_sync_convergence(
+    spiti_bin: str,
+    daemon_sock: Path,
+    group_slug: str,
+    note_logical: str,
+    app_note_file: Path,
+    cli_env: dict[str, str],
+    timeout: float = 10.0,
+) -> tuple[str, str, bool]:
+    """Wait until CLI readback and Mac Catalyst disk projection stabilize and match (or timeout)."""
+    deadline = time.time() + timeout
+    last_cli = ""
+    last_app = ""
+    stable_ticks = 0
+    while time.time() < deadline:
+        r = run_spiti(spiti_bin, ["read", "--socket", str(daemon_sock), "-g", group_slug, note_logical], cli_env)
+        if r.returncode != 0 or not app_note_file.is_file():
+            stable_ticks = 0
+        else:
+            app_text = app_note_file.read_text(encoding="utf-8")
+            if r.stdout == app_text == last_cli == last_app:
+                stable_ticks += 1
+                if stable_ticks >= 4:
+                    return r.stdout, app_text, True
+            else:
+                stable_ticks = 0
+            last_cli, last_app = r.stdout, app_text
+        time.sleep(0.25)
+    return last_cli, last_app, False
+
+
+def run_cli_burst(
+    spiti_bin: str,
+    daemon_sock: Path,
+    group_slug: str,
+    note_logical: str,
+    markers: list[str],
+    interval_s: float,
+    cli_env: dict[str, str],
+    anchor: str = "[cli anchor]",
+    on_marker_applied=None,
+    before_edit=None,
+) -> list[dict]:
+    """Run the fixed CLI burst (`spiti edit --replace`) and capture timestamps + JSON receipts."""
+    receipts: list[dict] = []
+    # Prime caller session read baseline, matching the Fixed CLI driver in the spec.
+    r0 = run_spiti(spiti_bin, ["read", "--socket", str(daemon_sock), "-g", group_slug, note_logical], cli_env)
+    receipts.append({
+        "phase": "initial_read",
+        "ts_utc": utc_now(),
+        "mono_ms": mono_ms(),
+        "exit": r0.returncode,
+        "len": len(r0.stdout),
+    })
+
+    for idx, marker in enumerate(markers):
+        if idx > 0:
+            time.sleep(interval_s)
+        if before_edit:
+            before_edit(idx + 1)
+        t_start_utc = utc_now()
+        t_start_mono = mono_ms()
+        res = run_spiti(
+            spiti_bin,
+            [
+                "edit",
+                "--socket", str(daemon_sock),
+                "-g", group_slug,
+                note_logical,
+                "--replace", anchor, f"{marker} {anchor}",
+            ],
+            cli_env,
+        )
+        t_end_utc = utc_now()
+        t_end_mono = mono_ms()
+        parsed_out = None
+        try:
+            parsed_out = json.loads(res.stdout)
+        except Exception:
+            parsed_out = {"raw_stdout": res.stdout.strip(), "raw_stderr": res.stderr.strip()}
+
+        result_entry = None
+        if isinstance(parsed_out, dict) and isinstance(parsed_out.get("results"), list) and parsed_out["results"]:
+            result_entry = parsed_out["results"][0]
+
+        rec = {
+            "phase": "edit",
+            "index": idx + 1,
+            "marker": marker,
+            "start_utc": t_start_utc,
+            "end_utc": t_end_utc,
+            "start_mono_ms": t_start_mono,
+            "end_mono_ms": t_end_mono,
+            "exit": res.returncode,
+            "status": result_entry.get("status") if isinstance(result_entry, dict) else None,
+            "change_id": result_entry.get("change_id") if isinstance(result_entry, dict) else None,
+            "message": result_entry.get("message") if isinstance(result_entry, dict) else None,
+            "raw": parsed_out,
+        }
+        receipts.append(rec)
+        print(
+            f"  [cli] {marker} exit={rec['exit']} status={rec['status']} change_id={rec['change_id']}",
+            flush=True,
+        )
+        if on_marker_applied:
+            on_marker_applied(idx + 1, rec)
+        readback = run_spiti(spiti_bin, ["read", "--socket", str(daemon_sock), "-g", group_slug, note_logical], cli_env)
+        rec["readback"] = {"utc": utc_now(), "exit": readback.returncode, "text": readback.stdout}
+
+    # Final readback via CLI right after burst
+    rf = run_spiti(spiti_bin, ["read", "--socket", str(daemon_sock), "-g", group_slug, note_logical], cli_env)
+    receipts.append({
+        "phase": "post_burst_read",
+        "ts_utc": utc_now(),
+        "mono_ms": mono_ms(),
+        "exit": rf.returncode,
+        "text": rf.stdout,
+    })
+    return receipts
+
+
+def missing_receipted_insertions(receipts: list[dict]) -> list[dict]:
+    acknowledged = []
+    missing = []
+    for receipt in receipts:
+        if receipt.get("phase") != "edit":
+            continue
+        if receipt.get("status") == "applied":
+            acknowledged.append(receipt["marker"])
+        readback = receipt["readback"]
+        if readback["exit"] != 0:
+            missing.append({"after": receipt["marker"], "read_failed": True})
+            continue
+        absent = [marker for marker in acknowledged if marker not in readback["text"]]
+        if absent:
+            missing.append({"after": receipt["marker"], "absent": absent})
+    return missing
+
+
+def contains_only_markers(body: str, expected: list[str]) -> bool:
+    for marker in expected:
+        if body.count(marker) != 1:
+            return False
+        body = body.replace(marker, "", 1)
+    return not body.strip()
+
+
+def compute_overlaps(cli_receipts: list[dict], key_log_path: Path) -> dict:
+    keys = []
+    if key_log_path.exists():
+        for line in key_log_path.read_text().splitlines():
+            if not line.strip():
+                continue
+            try:
+                keys.append(json.loads(line))
+            except Exception:
+                pass
+    if not keys:
+        return {"key_events": 0, "overlapping_cli_edits": 0, "details": []}
+
+    # Use UTC timestamps to compare across processes cleanly (mono_ms in Swift is systemUptime,
+    # Python monotonic() may have a different epoch, so parse ts_utc!).
+    def to_epoch_ms(iso: str) -> int:
+        dt = datetime.datetime.fromisoformat(iso.replace("Z", "+00:00"))
+        return int(round(dt.timestamp() * 1000.0))
+
+    key_times = [to_epoch_ms(k["ts_utc"]) for k in keys if "ts_utc" in k]
+    k_min, k_max = min(key_times), max(key_times)
+    overlapping = []
+    for rec in cli_receipts:
+        if rec.get("phase") != "edit":
+            continue
+        cs = to_epoch_ms(rec["start_utc"])
+        ce = to_epoch_ms(rec["end_utc"])
+        # Consider overlapping if within the active typing window (including 500ms debounce tail)
+        nearby_keys = [kt for kt in key_times if (cs - 500) <= kt <= (ce + 500)]
+        in_span = (k_min - 500) <= cs <= (k_max + 500)
+        if nearby_keys or in_span:
+            overlapping.append({
+                "marker": rec["marker"],
+                "cli_start_utc": rec["start_utc"],
+                "cli_end_utc": rec["end_utc"],
+                "nearby_keys_within_500ms": len(nearby_keys),
+            })
+    return {
+        "key_events": len(keys),
+        "typing_start_utc": keys[0].get("ts_utc"),
+        "typing_end_utc": keys[-1].get("ts_utc"),
+        "overlapping_cli_edits": len(overlapping),
+        "details": overlapping,
+    }
+
+
+def open_note_in_mac_app(app_sock: Path, group_id: str, logical_path: str) -> dict:
+    return send_mac_app_command(app_sock, {
+        "command": "navigate",
+        "params": {
+            "group": group_id,
+            "path": logical_path,
+            "activate": True,
+        },
+    })
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Paired Mac Catalyst + CLI daemon concurrent editing harness")
+    parser.add_argument("--app", type=Path, default=None, help="Prebuilt Mac Catalyst Spiti.app path")
+    parser.add_argument("--spiti-bin", type=str, default=shutil.which("spiti") or "spiti", help="Path to spiti CLI binary")
+    parser.add_argument("--fixture-bin", type=Path,
+                        default=REPO_ROOT / "bazel-bin/tools/verify/concurrent_editor_fixture",
+                        help="Bazel-built concurrency loopback fixture")
+    parser.add_argument("--app-revision", help="Source revision for a prebuilt --app")
+    parser.add_argument("--label", type=str, default="run", help="Label for evidence directory")
+    parser.add_argument("--out", type=Path, default=None, help="Explicit evidence output directory")
+    parser.add_argument("--burst-interval", type=float, default=2.0, help="Seconds between CLI burst edits (default 2.0)")
+    parser.add_argument("--scenarios", type=str, default="disjoint-paragraphs,same-paragraph,clear-during-burst",
+                        help="Comma-separated list of scenarios to run")
+    parser.add_argument("--keep-runtime", action="store_true", help="Keep temporary runtime dirs for inspection")
+    args = parser.parse_args()
+    if args.app and not args.app_revision:
+        parser.error("--app requires --app-revision for the evidence report")
+    if not args.fixture_bin.is_file():
+        parser.error("Build //tools/verify:concurrent_editor_fixture or pass --fixture-bin")
+
+    selected_scenarios = [s.strip() for s in args.scenarios.split(",") if s.strip()]
+    if not selected_scenarios or set(selected_scenarios) - {"disjoint-paragraphs", "same-paragraph", "clear-during-burst"}:
+        parser.error("Choose at least one known scenario")
+    driver_bin = compile_driver()
+
+    code, pre = run_driver(driver_bin, ["--preflight"])
+    if code != 0 or not isinstance(pre, dict) or not pre.get("ready") or pre.get("hid_idle_s", 0) < 120:
+        print(f"[harness] ERROR: Mac GUI preflight failed: {pre}", file=sys.stderr)
+        return 2
+    print(f"[harness] Preflight OK: {json.dumps(pre)}", flush=True)
+
+    ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    out_dir = args.out if args.out else (EVIDENCE_ROOT / f"{ts}-{args.label}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    print(f"[harness] Evidence dir: {out_dir}", flush=True)
+
+    runtime_dir = Path(tempfile.mkdtemp(prefix="spiti-concurrent-run-", dir="/tmp"))
+    owned_app_dir = None
+    if args.app:
+        app_path = args.app
+    else:
+        owned_app_dir = runtime_dir / "built-app"
+        owned_app_dir.mkdir(parents=True, exist_ok=True)
+        app_path = build_mac_catalyst_app(owned_app_dir / "Spiti.app")
+    app_exec = app_path / "Contents/MacOS/Spiti"
+    if not app_exec.exists():
+        raise RuntimeError(f"Spiti executable not found at {app_exec}")
+
+    review_id = str(uuid.uuid4())
+    ns_temp = resolve_nstempdir()
+    app_review_dir = ns_temp / "SpitiUIReview" / review_id
+    app_review_dir.mkdir(parents=True, exist_ok=True)
+
+    daemon_state = runtime_dir / "daemon-state"
+    daemon_state.mkdir(parents=True, exist_ok=True)
+    daemon_sock = runtime_dir / "daemon.sock"
+    daemon_cfg = runtime_dir / "daemon-config.json"
+    daemon_cfg.write_text(json.dumps({"hooks": []}), encoding="utf-8")
+
+    enroll_state = runtime_dir / "app-enroll-state"
+    enroll_state.mkdir(parents=True, exist_ok=True)
+    enroll_cfg = runtime_dir / "app-enroll-config.json"
+    enroll_cfg.write_text(json.dumps({"hooks": []}), encoding="utf-8")
+
+    app_sock = runtime_dir / "mac-app.sock"
+    perf_out = out_dir / "editor-ready.json"
+
+    base_cli_env = os.environ.copy()
+    base_cli_env["SPITI_ALLOW_LOOPBACK"] = "1"
+    base_cli_env["SPITI_STATE_DIR"] = str(daemon_state)
+    base_cli_env["SPITI_PEER_SOCKET"] = str(daemon_sock)
+    base_cli_env["SPITI_DAEMON_CONFIG"] = str(daemon_cfg)
+    # Give each CLI invocation a clean, explicit session ID for baseline reads.
+    base_cli_env["SPITI_SESSION_ID"] = f"concurrent-harness-{review_id[:8]}"
+    base_cli_env["SPITI_SESSION_TITLE"] = "Concurrent Harness CLI"
+    # Strip any ambient Mosaico/Codex session vars so tests are deterministic.
+    for k in list(base_cli_env.keys()):
+        if k.startswith("MOSAICO_") or k == "CODEX_THREAD_ID":
+            base_cli_env.pop(k, None)
+
+    daemon_proc = None
+    app_proc = None
+    daemon_log = open(out_dir / "daemon.log", "w")
+    app_log = open(out_dir / "app.log", "w")
+
+    try:
+        # Seed the group before launching the daemon. The editor will join
+        # through the live daemon's own loopback transport.
+        fixture_bin = str(args.fixture_bin.resolve())
+        created = subprocess.run(
+            [fixture_bin, "create", str(daemon_state)],
+            capture_output=True, text=True, timeout=15.0,
+        )
+        if created.returncode != 0:
+            raise RuntimeError(f"Fixture group creation failed: {created.stderr}")
+        group_id, invite_token = created.stdout.splitlines()
+        uuid.UUID(group_id)
+
+        print("[harness] Starting disposable spiti headless daemon...", flush=True)
+        daemon_proc = subprocess.Popen(
+            [
+                args.spiti_bin, "headless",
+                "--config", str(daemon_cfg),
+                "--state-dir", str(daemon_state),
+                "--socket", str(daemon_sock),
+            ],
+            env=base_cli_env,
+            stdout=daemon_log,
+            stderr=subprocess.STDOUT,
+        )
+        # Wait for daemon socket to answer
+        deadline = time.time() + 15.0
+        group_slug = None
+        while time.time() < deadline:
+            if daemon_proc.poll() is not None:
+                raise RuntimeError(f"Disposable daemon exited prematurely ({daemon_proc.returncode})")
+            if daemon_sock.exists():
+                gl = run_spiti(args.spiti_bin, ["group", "list", "--json", "--socket", str(daemon_sock)], base_cli_env)
+                if gl.returncode == 0 and gl.stdout.strip():
+                    try:
+                        gdata = json.loads(gl.stdout)
+                        items = gdata if isinstance(gdata, list) else gdata.get("groups", [])
+                        if items:
+                            group_slug = items[0].get("slug") or items[0].get("id") or group_id
+                            break
+                    except Exception:
+                        pass
+            time.sleep(0.2)
+        if not group_slug:
+            raise RuntimeError("Timed out waiting for disposable daemon socket")
+        print(f"[harness] Disposable daemon ready (group_slug={group_slug})", flush=True)
+
+        loopback_address = None
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            sockets = subprocess.run(
+                ["lsof", "-a", "-nP", "-iUDP", "-p", str(daemon_proc.pid), "-Fn"],
+                capture_output=True, text=True, timeout=3.0,
+            )
+            addresses = {
+                line[1:] for line in sockets.stdout.splitlines() if line.startswith("n127.0.0.1:")
+            }
+            if len(addresses) == 1:
+                loopback_address = addresses.pop()
+                break
+            time.sleep(0.25)
+        if loopback_address is None:
+            raise RuntimeError("The disposable daemon did not publish one IPv4 loopback socket")
+        routed_invite = subprocess.run(
+            [fixture_bin, "route", loopback_address],
+            input=invite_token + "\n", capture_output=True, text=True, timeout=5.0,
+        )
+        if routed_invite.returncode != 0:
+            raise RuntimeError("Could not add the test daemon's loopback route to the invite")
+        invite_token = routed_invite.stdout.strip()
+
+        # 4. Enroll Mac Editor peer via `spiti group join` into staging dir, then copy workspace.sqlite into SPITI_UI_REVIEW_ID
+        print("[harness] Enrolling Mac Editor peer into disposable group...", flush=True)
+        enroll_env = os.environ.copy()
+        enroll_env["SPITI_ALLOW_LOOPBACK"] = "1"
+        enroll_env["SPITI_STATE_DIR"] = str(enroll_state)
+        enroll_env["SPITI_DAEMON_CONFIG"] = str(enroll_cfg)
+        enroll_env["SPITI_PEER_SOCKET"] = str(runtime_dir / "unused-enroll.sock")
+        r = run_spiti(args.spiti_bin, [
+            "group", "join", "-",
+            "--state-dir", str(enroll_state),
+            "--config", str(enroll_cfg),
+            "--socket", str(runtime_dir / "unused-enroll.sock"),
+        ], enroll_env, stdin_text=invite_token + "\n", timeout=30.0)
+        if r.returncode != 0:
+            raise RuntimeError(f"group join failed: {r.stdout}\n{r.stderr}")
+        enrolled_dir = enroll_state / "groups" / group_id
+        if not (enrolled_dir / "workspace.sqlite").exists():
+            # Fallback: find any workspace.sqlite under enroll_state/groups
+            cand = list((enroll_state / "groups").glob("*/workspace.sqlite"))
+            if not cand:
+                raise RuntimeError(f"Enrolled workspace.sqlite not found under {enroll_state}")
+            enrolled_dir = cand[0].parent
+
+        for fname in ("workspace.sqlite", "workspace.sqlite-wal", "workspace.sqlite-shm"):
+            src = enrolled_dir / fname
+            if src.exists():
+                shutil.copy2(src, app_review_dir / fname)
+        print(f"[harness] Copied enrolled workspace.sqlite to {app_review_dir}", flush=True)
+
+        # 5. Seed the three test notes via disposable CLI daemon
+        seed_notes = {
+            "/disjoint-paragraphs": (
+                "# Disjoint Paragraphs Test\n\n"
+                "Paragraph one starts here [cli anchor] and ends here.\n\n"
+                "Paragraph two baseline: "
+            ),
+            "/same-paragraph": (
+                "# Same Paragraph Test\n\n"
+                "Start [cli anchor] middle filler text in same paragraph tail: \n\n"
+                "Untouched second paragraph."
+            ),
+            "/clear-during-burst": (
+                "# Clear During Burst Test\n\n"
+                "PRE_CLEAR_ALPHA_SENTINEL [prior 01] [prior 02] [cli anchor] trailing paragraph one.\n\n"
+                "PRE_CLEAR_BETA_SENTINEL second paragraph content."
+            ),
+        }
+        for npath, content in seed_notes.items():
+            r = run_spiti(
+                args.spiti_bin,
+                ["edit", "--socket", str(daemon_sock), "-g", group_slug, npath, "--content-file", "-"],
+                base_cli_env,
+                stdin_text=content,
+            )
+            if r.returncode != 0:
+                raise RuntimeError(f"Seed failed for {npath}: {r.stdout}\n{r.stderr}")
+        print("[harness] Seeded test notes via CLI daemon.", flush=True)
+
+        # 6. Launch real Mac Catalyst Spiti.app in isolated review storage with live loopback sync
+        app_env = os.environ.copy()
+        # A Debug export can still list the shared Xcode build slot before its
+        # embedded packages in LC_RPATH. Another build can reuse that slot.
+        app_env["DYLD_FRAMEWORK_PATH"] = str(app_path.resolve() / "Contents" / "Frameworks")
+        app_env["SPITI_UI_REVIEW_ID"] = review_id
+        app_env["SPITI_PEER_REVIEW"] = "1"
+        app_env["SPITI_APP_SOCKET"] = str(app_sock)
+        app_env["SPITI_PERF_METRICS_OUT"] = str(perf_out)
+        app_env["SPITI_ALLOW_LOOPBACK"] = "1"
+        # Ensure benchmark isolation is NOT set so real P2P sync runs!
+        app_env.pop("SPITI_BENCHMARK_ISOLATED", None)
+        app_env.pop("SPITI_BENCHMARK_STORAGE_DIR", None)
+        app_env.pop("SPITI_UI_REVIEW_SCENARIO", None)
+
+        code, pre = run_driver(driver_bin, ["--preflight"])
+        if code != 0 or not isinstance(pre, dict) or not pre.get("ready") or pre.get("hid_idle_s", 0) < 120:
+            raise RuntimeError(f"Mac is no longer ready for synthetic input: {pre}")
+        print(f"[harness] Launching real Mac Catalyst Spiti.app (review_id={review_id})...", flush=True)
+        app_proc = subprocess.Popen([str(app_exec)], env=app_env, stdout=app_log, stderr=subprocess.STDOUT)
+
+        # Wait for Mac Catalyst app command socket + P2P sync of seeded notes
+        app_notes_dir = app_review_dir / "notes"
+        ready_deadline = time.time() + 30.0
+        app_sock_ready = False
+        notes_synced = False
+        while time.time() < ready_deadline:
+            if app_proc.poll() is not None:
+                raise RuntimeError(f"Spiti.app exited prematurely ({app_proc.returncode})")
+            if app_sock.exists() and not app_sock_ready:
+                try:
+                    pong = send_mac_app_command(app_sock, {"command": "ping"}, timeout=2.0)
+                    if pong.get("ok"):
+                        app_sock_ready = True
+                        print("[harness] Mac Catalyst command socket ready.", flush=True)
+                except Exception:
+                    pass
+            notes_synced = all(
+                (note_file := app_notes_dir / f"{logical.removeprefix('/')}.md").is_file()
+                and note_file.read_text(encoding="utf-8").rstrip() == initial.rstrip()
+                for logical, initial in seed_notes.items()
+            )
+            if app_sock_ready and notes_synced:
+                break
+            time.sleep(0.25)
+
+        if not app_sock_ready:
+            raise RuntimeError("Timed out waiting for Mac Catalyst SPITI_APP_SOCKET")
+        if not notes_synced:
+            raise RuntimeError(f"Timed out waiting for P2P sync to project seeded notes into {app_notes_dir}")
+        print("[harness] Paired P2P sync confirmed live between CLI daemon and Mac Catalyst app!", flush=True)
+
+        # Activate window and let initial layout settle
+        run_driver(driver_bin, ["--activate", str(app_proc.pid)])
+        time.sleep(0.6)
+
+        markers_10 = [f"[burst {i:02d}]" for i in range(1, 11)]
+        report = {
+            "timestamp_utc": utc_now(),
+            "label": args.label,
+            "git_rev": args.app_revision or subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True
+            ).strip(),
+            "macOS": subprocess.check_output(["sw_vers", "-productVersion"], text=True).strip(),
+            "architecture": os.uname().machine,
+            "app_path": str(app_path),
+            "spiti_bin": args.spiti_bin,
+            "group_id": group_id,
+            "group_slug": group_slug,
+            "review_id": review_id,
+            "burst_interval_s": args.burst_interval,
+            "scenarios": {},
+            "overall_passed": True,
+        }
+
+        # =====================================================================
+        # SCENARIO 1: Disjoint paragraphs
+        # =====================================================================
+        if "disjoint-paragraphs" in selected_scenarios:
+            print("\n[harness] === Scenario 1: disjoint-paragraphs ===", flush=True)
+            sdir = out_dir / "disjoint-paragraphs"
+            sdir.mkdir(parents=True, exist_ok=True)
+            nav = open_note_in_mac_app(app_sock, group_id, "/disjoint-paragraphs")
+            print(f"  [nav] {nav}", flush=True)
+            time.sleep(0.8)
+            _, focus_state = run_driver(driver_bin, ["--focus-editor", "--pid", str(app_proc.pid), "--caret", "end"])
+            print(f"  [focus] {json.dumps(focus_state)}", flush=True)
+            time.sleep(0.3)
+            screenshot(driver_bin, app_proc.pid, sdir / "before.png")
+
+            # Build ~22s of local typing tokens so keystrokes overlap all 10 CLI bursts (~18-20s)
+            local_tokens = [f"loc{i:02d}" for i in range(1, 31)]
+            typing_payload = " " + " ".join(local_tokens) + " END_LOCAL"
+            key_log = sdir / "keys.jsonl"
+            type_holder: dict = {}
+
+            def do_typing():
+                c, res = run_driver(driver_bin, [
+                    "--type-stream",
+                    "--pid", str(app_proc.pid),
+                    "--text", typing_payload,
+                    "--cadence-ms", "110",
+                    "--log", str(key_log),
+                ], timeout=90.0)
+                type_holder["exit"] = c
+                type_holder["result"] = res
+
+            t_thread = threading.Thread(target=do_typing)
+            t_thread.start()
+            time.sleep(0.4)  # Let typing get underway before burst 01
+
+            during_taken = {"done": False}
+            def on_applied(idx, rec):
+                if idx == 5 and not during_taken["done"]:
+                    during_taken["done"] = True
+                    screenshot(driver_bin, app_proc.pid, sdir / "during.png")
+
+            cli_receipts = run_cli_burst(
+                args.spiti_bin, daemon_sock, group_slug, "/disjoint-paragraphs",
+                markers_10, args.burst_interval, base_cli_env,
+                on_marker_applied=on_applied,
+            )
+            t_thread.join(timeout=60.0)
+            time.sleep(1.0)  # Allow final debounce flush + sync
+
+            app_file = app_notes_dir / "disjoint-paragraphs.md"
+            final_cli, final_app, converged = wait_for_sync_convergence(
+                args.spiti_bin, daemon_sock, group_slug, "/disjoint-paragraphs", app_file, base_cli_env, timeout=10.0
+            )
+            _, final_ax = run_driver(driver_bin, ["--ax-state", str(app_proc.pid)])
+            screenshot(driver_bin, app_proc.pid, sdir / "after.png")
+
+            applied_markers = [r["marker"] for r in cli_receipts if r.get("phase") == "edit" and r.get("status") == "applied"]
+            missing_cli = [m for m in applied_markers if m not in final_cli]
+            missing_app = [m for m in applied_markers if m not in final_app]
+            missing_tokens_cli = [tok for tok in local_tokens if tok not in final_cli]
+            missing_tokens_app = [tok for tok in local_tokens if tok not in final_app]
+            alerts = final_ax.get("alert_texts", []) if isinstance(final_ax, dict) else []
+            overlaps = compute_overlaps(cli_receipts, key_log)
+            transient_loss = missing_receipted_insertions(cli_receipts)
+
+            # Check caret stayed in paragraph 2 (after the first blank line / Paragraph two baseline)
+            final_ax_val = final_ax.get("value", "") if isinstance(final_ax, dict) else ""
+            final_sel_loc = final_ax.get("selected_location", -1) if isinstance(final_ax, dict) else -1
+            p2_idx = final_ax_val.find("Paragraph two baseline:")
+            caret_in_p2 = p2_idx >= 0 and final_sel_loc >= p2_idx and final_ax.get("focused", False)
+            typing_complete = type_holder.get("exit") == 0 and type_holder["result"].get("chars_sent") == len(typing_payload)
+            exact_tail = all(typing_payload.strip() in text for text in (final_cli, final_app, final_ax_val))
+
+            passed = (
+                len(applied_markers) == 10
+                and not transient_loss
+                and not missing_cli
+                and not missing_app
+                and not missing_tokens_cli
+                and not missing_tokens_app
+                and converged
+                and not alerts
+                and caret_in_p2
+                and typing_complete
+                and exact_tail
+                and overlaps["overlapping_cli_edits"] > 0
+            )
+            if not passed:
+                report["overall_passed"] = False
+
+            (sdir / "cli-receipts.json").write_text(json.dumps(cli_receipts, indent=2), encoding="utf-8")
+            (sdir / "final-cli.md").write_text(final_cli, encoding="utf-8")
+            (sdir / "final-app.md").write_text(final_app, encoding="utf-8")
+            report["scenarios"]["disjoint-paragraphs"] = {
+                "passed": passed,
+                "applied_markers_count": len(applied_markers),
+                "transient_loss": transient_loss,
+                "missing_markers_cli": missing_cli,
+                "missing_markers_app": missing_app,
+                "missing_local_tokens_cli": missing_tokens_cli,
+                "missing_local_tokens_app": missing_tokens_app,
+                "converged": converged,
+                "caret_in_p2": caret_in_p2,
+                "final_selected_location": final_sel_loc,
+                "alerts": alerts,
+                "typing": type_holder,
+                "overlaps": overlaps,
+                "final_cli_text": final_cli,
+                "final_app_text": final_app,
+                "final_ax_value": final_ax_val,
+            }
+            print(
+                f"  [result] passed={passed} applied={len(applied_markers)} "
+                f"missing_cli={missing_cli} missing_app={missing_app} "
+                f"missing_local_cli={len(missing_tokens_cli)} converged={converged} "
+                f"overlaps={overlaps['overlapping_cli_edits']} alerts={alerts}",
+                flush=True,
+            )
+
+        # =====================================================================
+        # SCENARIO 2: Disjoint edits in the SAME paragraph
+        # =====================================================================
+        if "same-paragraph" in selected_scenarios:
+            print("\n[harness] === Scenario 2: same-paragraph ===", flush=True)
+            sdir = out_dir / "same-paragraph"
+            sdir.mkdir(parents=True, exist_ok=True)
+            nav = open_note_in_mac_app(app_sock, group_id, "/same-paragraph")
+            print(f"  [nav] {nav}", flush=True)
+            time.sleep(0.8)
+            _, focus_state = run_driver(driver_bin, ["--focus-editor", "--pid", str(app_proc.pid), "--caret", "line1-end"])
+            print(f"  [focus] {json.dumps(focus_state)}", flush=True)
+            time.sleep(0.3)
+            screenshot(driver_bin, app_proc.pid, sdir / "before.png")
+
+            local_tokens = [f"sp{i:02d}" for i in range(1, 31)]
+            typing_payload = " " + " ".join(local_tokens) + " END_SAMEP"
+            key_log = sdir / "keys.jsonl"
+            type_holder = {}
+
+            def do_typing_sp():
+                c, res = run_driver(driver_bin, [
+                    "--type-stream",
+                    "--pid", str(app_proc.pid),
+                    "--text", typing_payload,
+                    "--cadence-ms", "125",
+                    "--log", str(key_log),
+                ], timeout=90.0)
+                type_holder["exit"] = c
+                type_holder["result"] = res
+
+            t_thread = threading.Thread(target=do_typing_sp)
+            t_thread.start()
+            time.sleep(0.4)
+
+            during_taken = {"done": False}
+            def on_applied_sp(idx, rec):
+                if idx == 5 and not during_taken["done"]:
+                    during_taken["done"] = True
+                    screenshot(driver_bin, app_proc.pid, sdir / "during.png")
+
+            cli_receipts = run_cli_burst(
+                args.spiti_bin, daemon_sock, group_slug, "/same-paragraph",
+                markers_10, args.burst_interval, base_cli_env,
+                on_marker_applied=on_applied_sp,
+            )
+            t_thread.join(timeout=60.0)
+            time.sleep(1.0)
+
+            app_file = app_notes_dir / "same-paragraph.md"
+            final_cli, final_app, converged = wait_for_sync_convergence(
+                args.spiti_bin, daemon_sock, group_slug, "/same-paragraph", app_file, base_cli_env, timeout=10.0
+            )
+            _, final_ax = run_driver(driver_bin, ["--ax-state", str(app_proc.pid)])
+            screenshot(driver_bin, app_proc.pid, sdir / "after.png")
+
+            applied_markers = [r["marker"] for r in cli_receipts if r.get("phase") == "edit" and r.get("status") == "applied"]
+            missing_cli = [m for m in applied_markers if m not in final_cli]
+            missing_app = [m for m in applied_markers if m not in final_app]
+            missing_tokens_cli = [tok for tok in local_tokens if tok not in final_cli]
+            missing_tokens_app = [tok for tok in local_tokens if tok not in final_app]
+            # Verify local typed phrase stayed intact (tail wasn't scrambled by caret jumping before anchor)
+            ax_value = final_ax.get("value", "") if isinstance(final_ax, dict) else ""
+            tail_intact = all(typing_payload.strip() in text for text in (final_cli, final_app, ax_value))
+            final_selection = final_ax.get("selected_location", -1) if isinstance(final_ax, dict) else -1
+            first_paragraph_end = ax_value.find("\n")
+            caret_in_first = 0 <= final_selection <= first_paragraph_end and final_ax.get("focused", False)
+            typing_complete = type_holder.get("exit") == 0 and type_holder["result"].get("chars_sent") == len(typing_payload)
+            alerts = final_ax.get("alert_texts", []) if isinstance(final_ax, dict) else []
+            overlaps = compute_overlaps(cli_receipts, key_log)
+            transient_loss = missing_receipted_insertions(cli_receipts)
+
+            passed = (
+                len(applied_markers) == 10
+                and not transient_loss
+                and not missing_cli
+                and not missing_app
+                and not missing_tokens_cli
+                and not missing_tokens_app
+                and tail_intact
+                and caret_in_first
+                and typing_complete
+                and converged
+                and not alerts
+                and overlaps["overlapping_cli_edits"] > 0
+            )
+            if not passed:
+                report["overall_passed"] = False
+
+            (sdir / "cli-receipts.json").write_text(json.dumps(cli_receipts, indent=2), encoding="utf-8")
+            (sdir / "final-cli.md").write_text(final_cli, encoding="utf-8")
+            (sdir / "final-app.md").write_text(final_app, encoding="utf-8")
+            report["scenarios"]["same-paragraph"] = {
+                "passed": passed,
+                "applied_markers_count": len(applied_markers),
+                "transient_loss": transient_loss,
+                "missing_markers_cli": missing_cli,
+                "missing_markers_app": missing_app,
+                "missing_local_tokens_cli": missing_tokens_cli,
+                "missing_local_tokens_app": missing_tokens_app,
+                "tail_intact": tail_intact,
+                "caret_in_first_paragraph": caret_in_first,
+                "converged": converged,
+                "alerts": alerts,
+                "typing": type_holder,
+                "overlaps": overlaps,
+                "final_cli_text": final_cli,
+                "final_app_text": final_app,
+                "final_ax_value": final_ax.get("value", "") if isinstance(final_ax, dict) else "",
+            }
+            print(
+                f"  [result] passed={passed} applied={len(applied_markers)} "
+                f"missing_cli={missing_cli} missing_app={missing_app} "
+                f"tail_intact={tail_intact} converged={converged} alerts={alerts}",
+                flush=True,
+            )
+
+        # =====================================================================
+        # SCENARIO 3: Select-all and delete timed during CLI burst
+        # =====================================================================
+        if "clear-during-burst" in selected_scenarios:
+            print("\n[harness] === Scenario 3: clear-during-burst ===", flush=True)
+            sdir = out_dir / "clear-during-burst"
+            sdir.mkdir(parents=True, exist_ok=True)
+            nav = open_note_in_mac_app(app_sock, group_id, "/clear-during-burst")
+            print(f"  [nav] {nav}", flush=True)
+            time.sleep(0.8)
+            _, focus_state = run_driver(driver_bin, ["--focus-editor", "--pid", str(app_proc.pid), "--caret", "end"])
+            print(f"  [focus] {json.dumps(focus_state)}", flush=True)
+            time.sleep(0.3)
+            screenshot(driver_bin, app_proc.pid, sdir / "before.png")
+
+            key_log = sdir / "keys.jsonl"
+            clear_holder: dict = {}
+            clear_markers = [f"[burst {i:02d}]" for i in range(1, 7)]
+            pre_clear_sentinels = [
+                "PRE_CLEAR_ALPHA_SENTINEL",
+                "PRE_CLEAR_BETA_SENTINEL",
+                "[prior 01]",
+                "[prior 02]",
+                "trailing paragraph one.",
+                "second paragraph content.",
+                "[cli anchor]",
+            ]
+            clear_interval = 1.5
+            app_file = app_notes_dir / "clear-during-burst.md"
+
+            def clear_editor():
+                c, res = run_driver(driver_bin, [
+                    "--select-all-delete",
+                    "--pid", str(app_proc.pid),
+                    "--log", str(key_log),
+                ], timeout=15.0)
+                clear_holder["exit"] = c
+                clear_holder["result"] = res
+                print(f"  [clear] {json.dumps(res)}", flush=True)
+                screenshot(driver_bin, app_proc.pid, sdir / "during.png")
+
+            clear_thread = threading.Thread(target=clear_editor)
+
+            def wait_for_delete_before_burst(idx):
+                if idx == 1:
+                    # The prior markers already reached both peers with the seed.
+                    # Start the first new edit as soon as the real Delete is posted.
+                    clear_thread.start()
+                    if not wait_for_file_containing(key_log, '"event":"delete"', timeout=10.0):
+                        clear_holder["error"] = "the editor driver did not post Delete"
+
+            cli_receipts = run_cli_burst(
+                args.spiti_bin, daemon_sock, group_slug, "/clear-during-burst",
+                clear_markers, clear_interval, base_cli_env,
+                before_edit=wait_for_delete_before_burst,
+            )
+            clear_thread.join(timeout=30.0)
+            time.sleep(2.0)
+
+            final_cli, final_app, converged = wait_for_sync_convergence(
+                args.spiti_bin, daemon_sock, group_slug, "/clear-during-burst", app_file, base_cli_env, timeout=10.0
+            )
+            _, final_ax = run_driver(driver_bin, ["--ax-state", str(app_proc.pid)])
+            screenshot(driver_bin, app_proc.pid, sdir / "after.png")
+
+            action = clear_holder.get("result")
+            selected = action.get("selected", {}).get("value", "") if isinstance(action, dict) else ""
+            after_delete = action.get("after", {}) if isinstance(action, dict) else {}
+            clear_attempted = clear_holder.get("exit") == 0 and all(
+                sentinel in selected for sentinel in pre_clear_sentinels
+            )
+            pre_clear_sentinels += [marker for marker in clear_markers if marker in selected]
+            unselected_applied = [
+                receipt for receipt in cli_receipts
+                if receipt.get("status") == "applied" and receipt["marker"] not in selected
+            ]
+            concurrent_applied = [
+                receipt["marker"] for receipt in unselected_applied if clear_attempted
+                and 0 <= receipt["start_mono_ms"] - action["delete_mono_ms"] < 500
+            ]
+            expected_markers = [receipt["marker"] for receipt in unselected_applied]
+            immediate_body = after_delete.get("value")
+            visibly_cleared = clear_attempted and isinstance(immediate_body, str) and contains_only_markers(
+                immediate_body, [marker for marker in expected_markers if marker in immediate_body]
+            )
+            resurrected_cli = [s for s in pre_clear_sentinels if s in final_cli]
+            resurrected_app = [s for s in pre_clear_sentinels if s in final_app]
+            final_ax_val = final_ax.get("value", "") if isinstance(final_ax, dict) else ""
+            resurrected_ax = [s for s in pre_clear_sentinels if s in final_ax_val]
+
+            # Track insertions made outside the selection separately.
+            concurrent_insertions_cli = [m for m in clear_markers if m not in selected and m in final_cli]
+            concurrent_insertions_app = [m for m in clear_markers if m not in selected and m in final_app]
+            alerts = final_ax.get("alert_texts", []) if isinstance(final_ax, dict) else []
+
+            title = "# Clear During Burst Test"
+            passed = (
+                visibly_cleared
+                and bool(concurrent_applied)
+                and final_cli.startswith(title + "\n")
+                and final_app.startswith(title + "\n")
+                and all(contains_only_markers(body, expected_markers) for body in (
+                    final_cli.removeprefix(title), final_app.removeprefix(title), final_ax_val,
+                ))
+                and converged
+                and final_ax.get("focused", False)
+                and final_ax.get("selected_length") == 0
+                and 0 <= final_ax.get("selected_location", -1) <= len(final_ax_val.encode("utf-16-le")) // 2
+                and not alerts
+            )
+            if not passed:
+                report["overall_passed"] = False
+
+            (sdir / "cli-receipts.json").write_text(json.dumps(cli_receipts, indent=2), encoding="utf-8")
+            (sdir / "final-cli.md").write_text(final_cli, encoding="utf-8")
+            (sdir / "final-app.md").write_text(final_app, encoding="utf-8")
+            report["scenarios"]["clear-during-burst"] = {
+                "passed": passed,
+                "resurrected_pre_clear_cli": resurrected_cli,
+                "resurrected_pre_clear_app": resurrected_app,
+                "resurrected_pre_clear_ax": resurrected_ax,
+                "genuinely_concurrent_insertions_cli": concurrent_insertions_cli,
+                "genuinely_concurrent_insertions_app": concurrent_insertions_app,
+                "converged": converged,
+                "alerts": alerts,
+                "clear_action": clear_holder,
+                "visibly_cleared": visibly_cleared,
+                "concurrent_applied": concurrent_applied,
+                "expected_unselected_markers": expected_markers,
+                "final_cli_text": final_cli,
+                "final_app_text": final_app,
+                "final_ax_value": final_ax_val,
+            }
+            print(
+                f"  [result] passed={passed} resurrected_cli={resurrected_cli} "
+                f"resurrected_app={resurrected_app} concurrent_new={concurrent_insertions_cli} "
+                f"converged={converged} alerts={alerts}",
+                flush=True,
+            )
+
+        (out_dir / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+        print(f"\n[harness] Report written to {out_dir / 'report.json'}", flush=True)
+        print(f"[harness] OVERALL PASSED = {report['overall_passed']}", flush=True)
+        return 0 if report["overall_passed"] else 1
+
+    finally:
+        if app_proc and app_proc.poll() is None:
+            app_proc.terminate()
+            try:
+                app_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                app_proc.kill()
+        if daemon_proc and daemon_proc.poll() is None:
+            daemon_proc.terminate()
+            try:
+                daemon_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                daemon_proc.kill()
+        daemon_log.close()
+        app_log.close()
+        if not args.keep_runtime:
+            shutil.rmtree(runtime_dir, ignore_errors=True)
+            shutil.rmtree(app_review_dir, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1927,6 +1927,7 @@ type: template
             "{type: template}",
             "TYPE: note\ntype: template",
             "  type: template",
+            "type: template\n? foo\n: bar",
         ] {
             let markdown = format!("---\n{yaml}\n---\n# Ordinary note\n");
             let metadata = extract_metadata("note.md", &markdown);

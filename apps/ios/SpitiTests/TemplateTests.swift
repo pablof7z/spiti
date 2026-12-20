@@ -97,7 +97,7 @@ final class TemplateTests: XCTestCase {
     }
 
     func testOpaqueHeadersRemainOrdinaryNotes() {
-        for yaml in ["{type: template}", "TYPE: note\ntype: template", "  type: template"] {
+        for yaml in ["{type: template}", "TYPE: note\ntype: template", "  type: template", "type: template\n? foo\n: bar"] {
             let document = NoteDocument("---\n\(yaml)\n---\n# Ordinary note\n")
             XCTAssertEqual(document.documentKind, .note, yaml)
             XCTAssertFalse(document.canEditProperties, yaml)
