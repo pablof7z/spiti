@@ -651,23 +651,27 @@ fn parse_key_value_string(raw: &str) -> Result<KeyValue, String> {
     })
 }
 
-fn parse_json_scalar(raw: &str) -> Result<Value, String> {
+fn parse_json_property_value(raw: &str) -> Result<Value, String> {
     let value: Value =
-        serde_json::from_str(raw).map_err(|err| format!("invalid JSON scalar: {err}"))?;
+        serde_json::from_str(raw).map_err(|err| format!("invalid JSON property value: {err}"))?;
     match value {
-        Value::Bool(_) | Value::Number(_) | Value::String(_) => Ok(value),
-        Value::Null | Value::Array(_) | Value::Object(_) => {
-            Err("frontmatter value must be a JSON scalar (boolean, number, or string)".to_owned())
-        }
+        Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => Ok(value),
+        Value::Null | Value::Object(_) => Err(
+            "frontmatter values are scalars, except a free-text variable list for template vars"
+                .to_owned(),
+        ),
     }
 }
 
-fn parse_key_value_scalar_json(raw: &str) -> Result<KeyJsonValue, String> {
+fn parse_key_value_json(raw: &str) -> Result<KeyJsonValue, String> {
     let Some((k, v)) = raw.split_once('=') else {
         return Err("expected KEY=JSON format".to_owned());
     };
     let key = parse_non_empty_key(k)?;
-    let value = parse_json_scalar(v)?;
+    let value = parse_json_property_value(v)?;
+    if value.is_array() && !notes_peer::markdown::is_template_variables_key_str(&key) {
+        return Err("frontmatter value must be a JSON scalar except for template vars".to_owned());
+    }
     Ok(KeyJsonValue { key, value })
 }
 
@@ -742,12 +746,12 @@ pub(crate) struct EditArgs {
     )]
     pub(crate) prop: Vec<KeyValue>,
 
-    /// Set a typed scalar frontmatter property as KEY=JSON (boolean, number, string; repeatable)
+    /// Set a property as KEY=JSON (scalar, or a list for template vars; repeatable)
     #[arg(
         long = "prop-json",
         value_name = "KEY=JSON",
         action = ArgAction::Append,
-        value_parser = parse_key_value_scalar_json,
+        value_parser = parse_key_value_json,
         allow_hyphen_values = true
     )]
     pub(crate) prop_json: Vec<KeyJsonValue>,
@@ -950,11 +954,11 @@ pub(crate) struct PropSetArgs {
     #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
     pub(crate) value: Option<String>,
 
-    /// Property value as a JSON scalar (boolean, number, or string)
+    /// Property value as a JSON scalar, or a free-text variable list for template vars
     #[arg(
         long = "value-json",
         value_name = "JSON",
-        value_parser = parse_json_scalar,
+        value_parser = parse_json_property_value,
         allow_hyphen_values = true
     )]
     pub(crate) value_json: Option<Value>,

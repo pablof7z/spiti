@@ -231,6 +231,18 @@ pub enum FrontmatterScalar {
 }
 
 impl FrontmatterScalar {
+    fn from_json_argument(value: &JsonValue) -> Result<Self> {
+        match value {
+            JsonValue::Bool(value) => Ok(Self::Boolean(*value)),
+            JsonValue::Number(value) => Ok(Self::Number(value.clone())),
+            JsonValue::String(value) => Ok(Self::Text(value.clone())),
+            JsonValue::Null => Ok(Self::Null),
+            JsonValue::Array(_) | JsonValue::Object(_) => bail!(
+                "frontmatter properties must be single-line scalars (strings, numbers, or booleans); put tags as #tags in the note body"
+            ),
+        }
+    }
+
     fn decode(raw: &str, decoded: String) -> Self {
         if raw.starts_with(['"', '\'']) {
             return Self::Text(decoded);
@@ -622,25 +634,35 @@ pub(crate) fn frontmatter_metadata(markdown: &str) -> FrontmatterMetadata<'_> {
 }
 
 /// Render the typed properties of a new note with the standard initial separator.
-pub fn render_frontmatter<'a>(
-    properties: impl IntoIterator<Item = (&'a str, FrontmatterScalar)>,
+pub fn render_frontmatter(
+    properties: &std::collections::BTreeMap<String, JsonValue>,
 ) -> Result<String> {
     let mut keys = BTreeSet::new();
     let mut yaml = String::new();
-    for (key, value) in properties {
+    let mut template_variables = None;
+    for (key, value) in properties.iter().filter(|(_, value)| !value.is_null()) {
         let key = plain_property_argument_key(key)?;
         ensure!(
             keys.insert(normalize_property_key_str(key)),
             "duplicate frontmatter property key {key:?} (keys are case-insensitive)"
         );
-        let encoded_key = encode_key(key)?;
-        yaml.push_str(&format!("{encoded_key}: {}\n", value.encoded()?));
+        if value.is_array() && is_template_variables_key_str(key) {
+            template_variables = Some(parse_template_variables(value, true)?);
+        } else {
+            let encoded_key = encode_key(key)?;
+            let scalar = FrontmatterScalar::from_json_argument(value)?;
+            yaml.push_str(&format!("{encoded_key}: {}\n", scalar.encoded()?));
+        }
     }
-    if yaml.is_empty() {
+    if yaml.is_empty() && template_variables.is_none() {
         return Ok(yaml);
     }
     let rendered = parse_frontmatter("")?.replacing_yaml(&yaml, true);
-    parse_frontmatter(&rendered)?.properties()?;
+    let parsed = parse_frontmatter(&rendered)?;
+    if let Some(variables) = template_variables {
+        return parsed.changing_template_variables(&variables);
+    }
+    parsed.properties()?;
     Ok(rendered)
 }
 
@@ -771,17 +793,154 @@ fn yaml_json(value: YamlValue) -> Option<JsonValue> {
     }
 }
 
-/// Resolve a structured property on demand without passing YAML source across the native bridge.
+const TEMPLATE_VARIABLES_KEY: &str = "vars";
+
+pub fn is_template_variables_key_str(key: &str) -> bool {
+    normalize_property_key_str(key) == TEMPLATE_VARIABLES_KEY
+}
+
 #[uniffi::export]
-pub fn editor_frontmatter_value(markdown: String, key: String) -> Option<String> {
-    let header = parse_frontmatter(&markdown).ok()?;
-    let properties = header.semantic_properties()?;
-    let property = property_matching(&properties, &key)?;
-    let value = match &property.semantic {
-        Some(value) => YamlValue::Scalar(value.clone()),
-        None => header.document.get_resolved(property.key.as_str()).ok()??,
+pub fn is_template_variables_key(key: String) -> bool {
+    is_template_variables_key_str(&key)
+}
+
+fn valid_variable_name(name: &str) -> bool {
+    let name = name.trim();
+    !name.is_empty()
+        && name.chars().all(|character| {
+            character.is_alphanumeric()
+                || unicode_normalization::char::is_combining_mark(character)
+                || matches!(character, '_' | '-')
+        })
+}
+
+#[uniffi::export]
+pub fn is_valid_template_variable_name(name: String) -> bool {
+    valid_variable_name(&name)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct TemplateVariableDefinition {
+    pub name: String,
+    pub label: Option<String>,
+    pub default_value: Option<String>,
+}
+
+impl TemplateVariableDefinition {
+    fn from_yaml(value: &JsonValue) -> Option<Self> {
+        if let Some(name) = value.as_str() {
+            return Some(Self {
+                name: name.to_owned(),
+                label: None,
+                default_value: None,
+            });
+        }
+        let fields = value.as_object()?;
+        let name = fields.get("name")?.as_str()?.to_owned();
+        let label = match fields.get("label") {
+            None | Some(JsonValue::Null) => None,
+            Some(JsonValue::String(text)) => Some(text.clone()),
+            _ => return None,
+        };
+        let default_value = match fields.get("default") {
+            None | Some(JsonValue::Null) => None,
+            Some(JsonValue::String(text)) => Some(text.clone()),
+            Some(value @ (JsonValue::Bool(_) | JsonValue::Number(_))) => Some(value.to_string()),
+            _ => return None,
+        };
+        Some(Self {
+            name,
+            label,
+            default_value,
+        })
+    }
+
+    fn as_yaml(&self) -> JsonValue {
+        if self.label.is_none() && self.default_value.is_none() {
+            return JsonValue::String(self.name.clone());
+        }
+        let mut fields = serde_json::Map::new();
+        fields.insert("name".into(), JsonValue::String(self.name.clone()));
+        if let Some(label) = &self.label {
+            fields.insert("label".into(), JsonValue::String(label.clone()));
+        }
+        if let Some(default) = &self.default_value {
+            fields.insert("default".into(), JsonValue::String(default.clone()));
+        }
+        JsonValue::Object(fields)
+    }
+}
+
+fn clean_template_variables(
+    variables: impl IntoIterator<Item = TemplateVariableDefinition>,
+) -> Vec<TemplateVariableDefinition> {
+    let clean_text = |text: String| {
+        let trimmed = text.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
     };
-    serde_json::to_string(&yaml_json(value)?).ok()
+    let mut seen = BTreeSet::new();
+    variables
+        .into_iter()
+        .filter_map(|variable| {
+            let name = variable.name.trim();
+            if !valid_variable_name(name)
+                || !seen.insert(name.to_lowercase().nfc().collect::<String>())
+            {
+                return None;
+            }
+            Some(TemplateVariableDefinition {
+                name: name.to_owned(),
+                label: variable.label.and_then(clean_text),
+                default_value: variable.default_value.and_then(clean_text),
+            })
+        })
+        .collect()
+}
+
+fn parse_template_variables(
+    value: &JsonValue,
+    strict: bool,
+) -> Result<Vec<TemplateVariableDefinition>> {
+    let items = value
+        .as_array()
+        .context("template vars must be a YAML list")?;
+    if strict {
+        ensure!(
+            items
+                .iter()
+                .all(|item| item.as_object().is_none_or(|fields| {
+                    fields
+                        .keys()
+                        .all(|key| matches!(key.as_str(), "name" | "label" | "default"))
+                })),
+            "template variable mappings accept only name, label, and default"
+        );
+    }
+    let variables = clean_template_variables(
+        items
+            .iter()
+            .filter_map(TemplateVariableDefinition::from_yaml),
+    );
+    ensure!(
+        !strict || variables.len() == items.len(),
+        "template vars must have unique nonempty names containing letters, numbers, underscores, or hyphens"
+    );
+    Ok(variables)
+}
+
+#[uniffi::export]
+pub fn read_template_variables(markdown: String) -> Vec<TemplateVariableDefinition> {
+    let read = || -> Option<Vec<TemplateVariableDefinition>> {
+        let header = parse_frontmatter(&markdown).ok()?;
+        let properties = header.semantic_properties()?;
+        if semantic_document_kind(&properties) != Some(DocumentKind::Template) {
+            return None;
+        }
+        let property = property_matching(&properties, TEMPLATE_VARIABLES_KEY)?;
+        let value = header.document.get_resolved(property.key.as_str()).ok()??;
+        parse_template_variables(&yaml_json(value)?, false).ok()
+    };
+    read().unwrap_or_default()
 }
 
 /// Parse a Markdown note for native editing using the same metadata as search.
@@ -892,27 +1051,70 @@ pub fn editor_set_scalar_frontmatter(
         .map_err(|_| EditorPropertyError::Unavailable)
 }
 
-/// Encode a structured property as YAML and edit its complete source span.
+impl FrontmatterSource<'_> {
+    fn changing_template_variables(
+        self,
+        variables: &[TemplateVariableDefinition],
+    ) -> Result<String> {
+        let properties = self
+            .semantic_properties()
+            .context("template frontmatter is unavailable")?;
+        ensure!(
+            semantic_document_kind(&properties) == Some(DocumentKind::Template),
+            "vars can only be written as a list on a template note"
+        );
+        ensure!(
+            self.has_structured_editing_layout(&properties),
+            "template frontmatter layout cannot be edited"
+        );
+        let existing = property_matching(&properties, TEMPLATE_VARIABLES_KEY);
+        let encoded = (!variables.is_empty()).then(|| {
+            JsonValue::Array(
+                variables
+                    .iter()
+                    .map(TemplateVariableDefinition::as_yaml)
+                    .collect(),
+            )
+            .to_string()
+        });
+        self.changing_encoded_property(
+            TEMPLATE_VARIABLES_KEY,
+            existing,
+            None,
+            encoded.as_deref(),
+            false,
+        )
+    }
+
+    pub fn changing_argument_property(
+        self,
+        key: &str,
+        value: Option<&JsonValue>,
+    ) -> Result<String> {
+        if let Some(value) =
+            value.filter(|value| value.is_array() && is_template_variables_key_str(key))
+        {
+            return self.changing_template_variables(&parse_template_variables(value, true)?);
+        }
+        let scalar = value
+            .map(FrontmatterScalar::from_json_argument)
+            .transpose()?;
+        self.changing_property(key, scalar.as_ref())
+    }
+}
+
 #[uniffi::export]
-pub fn editor_set_structured_frontmatter(
+pub fn write_template_variables(
     markdown: String,
-    key: String,
-    json: Option<String>,
+    variables: Vec<TemplateVariableDefinition>,
 ) -> Option<String> {
     let header = parse_frontmatter(&markdown).ok()?;
-    let properties = header.semantic_properties()?;
-    if !header.has_structured_editing_layout(&properties) {
+    let count = variables.len();
+    let variables = clean_template_variables(variables);
+    if variables.len() != count {
         return None;
     }
-    let existing = property_matching(&properties, &key);
-    // JSON flow collections and scalars are YAML values, with strings escaped by the JSON codec.
-    let value = match json {
-        Some(json) => Some(serde_json::from_str::<JsonValue>(&json).ok()?.to_string()),
-        None => None,
-    };
-    header
-        .changing_encoded_property(&key, existing, None, value.as_deref(), false)
-        .ok()
+    header.changing_template_variables(&variables).ok()
 }
 
 #[cfg(test)]
@@ -935,9 +1137,13 @@ mod frontmatter_tests {
             frontmatter_metadata(source).kind,
             Some(DocumentKind::Template)
         );
+        let header = parse_frontmatter(source).unwrap();
+        let properties = header.semantic_properties().unwrap();
         assert_eq!(
-            editor_frontmatter_value(source.to_owned(), "type".into()).as_deref(),
-            Some("\"template\"")
+            property_matching(&properties, "type")
+                .unwrap()
+                .semantic_text(),
+            Some("template")
         );
     }
 

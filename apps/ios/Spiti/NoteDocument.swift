@@ -347,10 +347,8 @@ struct NoteDocument {
         }
     }
 
-    static let templateVarsKey = "vars"
-
     static func isTemplateVariableKey(_ key: String) -> Bool {
-        normalizedKey(key) == templateVarsKey
+        isTemplateVariablesKey(key: key)
     }
 
     func isReservedUserPropertyKey(_ key: String) -> Bool {
@@ -415,17 +413,12 @@ struct NoteDocument {
         documentKind == .template
     }
 
-    func structuredYAMLValue(forKey key: String) -> Any? {
-        guard propertyKey(matching: key) != nil,
-              let json = editorFrontmatterValue(markdown: source, key: key) else { return nil }
-        return try? JSONSerialization.jsonObject(with: Data(json.utf8), options: .fragmentsAllowed)
+    func readAuthoredTemplateVariables() -> [TemplateVariableDefinition] {
+        readTemplateVariables(markdown: source)
     }
 
-    func settingStructuredYAMLValue(_ value: Any?, forKey key: String) throws -> String {
-        let json = try value.map {
-            String(decoding: try JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys, .fragmentsAllowed]), as: UTF8.self)
-        }
-        guard let updated = editorSetStructuredFrontmatter(markdown: source, key: key, json: json) else {
+    func writeAuthoredTemplateVariables(_ variables: [TemplateVariableDefinition]) throws -> String {
+        guard let updated = writeTemplateVariables(markdown: source, variables: variables) else {
             throw EditError.unavailable
         }
         return updated

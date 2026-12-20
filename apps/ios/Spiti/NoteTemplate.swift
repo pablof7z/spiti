@@ -1,5 +1,5 @@
-import CoreFoundation
 import Foundation
+import NotesPeer
 
 /// A free-text prompt variable declared in a `type: template` note's frontmatter `vars:`.
 struct TemplateVariable: Equatable, Hashable, Identifiable, Sendable {
@@ -36,21 +36,7 @@ struct TemplateVariable: Equatable, Hashable, Identifiable, Sendable {
     }
 
     static func isValidName(_ raw: String) -> Bool {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.range(of: "\\A" + namePattern + "\\z", options: .regularExpression) != nil
-    }
-
-    static func deduplicated(_ variables: [TemplateVariable]) -> [TemplateVariable] {
-        var seen: Set<String> = []
-        var result: [TemplateVariable] = []
-        for variable in variables {
-            guard isValidName(variable.name) else { continue }
-            let key = variable.id
-            if seen.insert(key).inserted {
-                result.append(variable)
-            }
-        }
-        return result
+        isValidTemplateVariableName(name: raw)
     }
 }
 
@@ -68,18 +54,10 @@ extension NoteDocument {
 
     /// Ordered free-text variables, written as names or mappings with a label and default.
     var templateVariables: [TemplateVariable] {
-        guard isTemplate,
-              let items = structuredYAMLValue(forKey: Self.templateVarsKey) as? [Any] else { return [] }
-        let parsed: [TemplateVariable] = items.compactMap { item in
-            if let name = item as? String { return TemplateVariable(name: name) }
-            guard let fields = item as? [String: Any], let name = fields["name"] as? String else { return nil }
-            return TemplateVariable(
-                name: name,
-                label: fields["label"] as? String,
-                defaultValue: Self.scalarString(fields["default"])
-            )
+        guard isTemplate else { return [] }
+        return readAuthoredTemplateVariables().map {
+            TemplateVariable(name: $0.name, label: $0.label, defaultValue: $0.defaultValue)
         }
-        return TemplateVariable.deduplicated(parsed)
     }
 
     func settingTemplateVariables(
@@ -88,39 +66,9 @@ extension NoteDocument {
     ) throws -> String {
         guard isTemplate else { throw EditError.unavailable }
         guard templateVariables == previous else { throw EditError.templateVariablesChanged }
-        let cleaned = TemplateVariable.deduplicated(variables)
-        guard !cleaned.isEmpty else {
-            return try settingStructuredYAMLValue(nil, forKey: Self.templateVarsKey)
-        }
-        let yamlList: [Any] = cleaned.map { variable in
-            if variable.label == nil && variable.defaultValue == nil {
-                return variable.name
-            }
-            var entry: [String: Any] = ["name": variable.name]
-            if let label = variable.label {
-                entry["label"] = label
-            }
-            if let defaultValue = variable.defaultValue {
-                entry["default"] = defaultValue
-            }
-            return entry
-        }
-        return try settingStructuredYAMLValue(yamlList, forKey: Self.templateVarsKey)
-    }
-
-    private static func scalarString(_ value: Any?) -> String? {
-        switch value {
-        case let str as String:
-            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
-        case let num as NSNumber:
-            if CFGetTypeID(num) == CFBooleanGetTypeID() {
-                return num.boolValue ? "true" : "false"
-            }
-            return num.stringValue
-        default:
-            return nil
-        }
+        return try writeAuthoredTemplateVariables(variables.map {
+            TemplateVariableDefinition(name: $0.name, label: $0.label, defaultValue: $0.defaultValue)
+        })
     }
 }
 

@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
-use anyhow::{Result, bail};
-use notes_peer::markdown::{FrontmatterScalar, FrontmatterSource, parse_frontmatter};
+use anyhow::Result;
+use notes_peer::markdown::{
+    FrontmatterScalar, FrontmatterSource, is_template_variables_key_str, parse_frontmatter,
+};
 use notes_peer::property_schema::normalize_property_key_str;
 use serde::Serialize;
 use serde_json::Value;
@@ -19,18 +21,6 @@ pub(crate) struct Frontmatter<'a> {
 
 pub(crate) fn normalized_key(key: &str) -> String {
     normalize_property_key_str(key)
-}
-
-fn property_scalar(value: &Value) -> Result<FrontmatterScalar> {
-    match value {
-        Value::Bool(value) => Ok(FrontmatterScalar::Boolean(*value)),
-        Value::Number(value) => Ok(FrontmatterScalar::Number(value.clone())),
-        Value::String(value) => Ok(FrontmatterScalar::Text(value.clone())),
-        Value::Null => Ok(FrontmatterScalar::Null),
-        Value::Array(_) | Value::Object(_) => bail!(
-            "frontmatter properties must be single-line scalars (strings, numbers, or booleans); put tags as #tags in the note body"
-        ),
-    }
 }
 
 impl<'a> Frontmatter<'a> {
@@ -82,7 +72,10 @@ impl<'a> Frontmatter<'a> {
 
     pub(crate) fn apply_patches(&self, patches: &BTreeMap<String, Value>) -> Result<String> {
         let mut current = self.source.original().to_owned();
-        for (key, value) in patches {
+        let (structured, scalars): (Vec<_>, Vec<_>) = patches
+            .iter()
+            .partition(|(key, value)| is_template_variables_key_str(key) && value.is_array());
+        for (key, value) in scalars.into_iter().chain(structured) {
             let parsed = Frontmatter::parse(&current)?;
             current = parsed.change(key, (!value.is_null()).then_some(value))?;
         }
@@ -90,17 +83,11 @@ impl<'a> Frontmatter<'a> {
     }
 
     pub(crate) fn change(self, key: &str, value: Option<&Value>) -> Result<String> {
-        let scalar = value.map(property_scalar).transpose()?;
-        self.source.changing_property(key, scalar.as_ref())
+        self.source.changing_argument_property(key, value)
     }
 }
 
-/// Renders a clean single-line scalar YAML frontmatter block for a new note.
+/// Renders the authored frontmatter of a new note.
 pub(crate) fn render_frontmatter(properties: &BTreeMap<String, Value>) -> Result<String> {
-    let properties = properties
-        .iter()
-        .filter(|(_, value)| !value.is_null())
-        .map(|(key, value)| Ok((key.as_str(), property_scalar(value)?)))
-        .collect::<Result<Vec<_>>>()?;
     notes_peer::markdown::render_frontmatter(properties)
 }
