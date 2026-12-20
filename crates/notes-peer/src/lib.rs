@@ -3,6 +3,7 @@ pub mod checkpoint;
 pub use checkpoint::{RoomChangeLog, RoomDelta};
 mod ffi;
 pub mod folder;
+mod folder_title_properties;
 pub mod group;
 mod group_mobile;
 pub mod history;

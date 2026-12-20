@@ -400,3 +400,52 @@ fn compact_external_settings_json_does_not_rewrite_on_second_reconcile() {
             .contains("\"mono\"")
     );
 }
+
+#[test]
+fn title_property_updates_preserve_other_folder_settings_and_distinguish_reset_from_off() {
+    let dir = tempdir().unwrap();
+    let local = LocalNotes::open(
+        dir.path()
+            .join("workspace.sqlite")
+            .to_string_lossy()
+            .into_owned(),
+    )
+    .unwrap();
+    let path = "/Work";
+    local
+        .set_path_settings(
+            path.into(),
+            Some(r#"{"untouched":{"sort":"oldest"}}"#.into()),
+        )
+        .unwrap();
+    local
+        .set_folder_title_properties(
+            "/work".into(),
+            Some(vec![" Phase ".into(), "status".into()]),
+        )
+        .unwrap();
+    let read = || serde_json::from_str::<Value>(&local.path_settings().unwrap()[path]).unwrap();
+    assert_eq!(
+        read(),
+        json!({"untouched":{"sort":"oldest"},"title_properties":["phase","status"]})
+    );
+    local
+        .set_folder_title_properties(path.into(), Some(vec![]))
+        .unwrap();
+    assert_eq!(read()["title_properties"], json!([]));
+    local
+        .set_folder_title_properties(path.into(), None)
+        .unwrap();
+    assert_eq!(read(), json!({"untouched":{"sort":"oldest"}}));
+
+    let distinct = "/Work\u{00a0}";
+    local
+        .set_folder_title_properties(distinct.into(), Some(vec!["status".into()]))
+        .unwrap();
+    let settings = local.path_settings().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&settings[distinct]).unwrap(),
+        json!({"title_properties":["status"]})
+    );
+    assert_eq!(read(), json!({"untouched":{"sort":"oldest"}}));
+}

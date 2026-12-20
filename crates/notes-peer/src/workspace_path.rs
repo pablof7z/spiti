@@ -391,8 +391,13 @@ impl SettingsPath {
     }
 
     pub fn from_scope_path(scope: &str) -> Result<Self> {
+        Self::from_exact_scope_path(scope.trim())
+    }
+
+    /// Converts a scope from the workspace catalog without trimming filename whitespace.
+    pub(crate) fn from_exact_scope_path(scope: &str) -> Result<Self> {
         let normalized: String = scope.nfc().collect();
-        let trimmed = normalized.trim().trim_matches('/');
+        let trimmed = normalized.trim_matches('/');
         if trimmed.is_empty() {
             return Self::parse(SETTINGS_FILE_NAME);
         }
@@ -408,6 +413,10 @@ impl SettingsPath {
             .strip_suffix(&format!("/{SETTINGS_FILE_NAME}"))
             .unwrap_or(&self.0);
         format!("/{dir}")
+    }
+
+    pub(crate) fn scope_comparison_key(&self) -> String {
+        self.scope_path().case_fold().nfc().collect()
     }
 
     pub fn as_str(&self) -> &str {

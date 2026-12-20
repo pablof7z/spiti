@@ -911,9 +911,7 @@ struct WorkspaceRootView: View {
                     store: store,
                     sync: sync,
                     target: target,
-                    contributedSections: [
-                        PathSettingsSectionItem.folderSidebarSortSection(store: store, sync: sync, target: target)
-                    ].compactMap { $0 }
+                    contributedSections: PathSettingsSectionItem.noteSections(store: store, sync: sync, target: target)
                 )
             }
         }
@@ -975,9 +973,7 @@ struct WorkspaceRootView: View {
                         notePath: path,
                         noteTitle: title,
                         capabilities: capabilities,
-                        contributedSections: [
-                            PathSettingsSectionItem.folderSidebarSortSection(store: store, sync: sync, target: target)
-                        ].compactMap { $0 },
+                        contributedSections: PathSettingsSectionItem.noteSections(store: store, sync: sync, target: target),
                         onRestoredVersion: {
                             commandPalettePageSettingsPath = nil
                         }
@@ -4274,6 +4270,7 @@ struct WorkspaceDocumentScreen: View {
                     store: store,
                     path: effectivePath,
                     document: document,
+                    titleProperties: store.documentTitleProperties(for: effectivePath, document: document),
                     appearance: resolvedAppearance,
                     pageIconImage: pageIconImage,
                     liveMarkers: sync.liveMarkers,
@@ -4551,6 +4548,7 @@ struct WorkspaceDocumentScreen: View {
             isContact: document.isContact,
             pageIcon: document.icon,
             pageIconImage: store.noteIconImage(forPath: effectivePath, frontmatterIcon: document.icon),
+            titleProperties: store.documentTitleProperties(for: effectivePath, document: document),
             showsDocumentTitle: showsDocumentTitle,
             isArchived: isArchivedNote,
             isDraft: isDraft,
@@ -4716,9 +4714,7 @@ struct WorkspaceDocumentScreen: View {
             notePath: path,
             noteTitle: title,
             capabilities: capabilities,
-            contributedSections: [
-                PathSettingsSectionItem.folderSidebarSortSection(store: store, sync: sync, target: target)
-            ].compactMap { $0 },
+            contributedSections: PathSettingsSectionItem.noteSections(store: store, sync: sync, target: target),
             onRestoredVersion: {
                 showsPageSettings = false
             }
