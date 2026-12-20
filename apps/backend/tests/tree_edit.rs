@@ -2072,3 +2072,52 @@ fn plugin_owned_properties_cli_roundtrip_and_move_lifecycle() {
     assert!(fresh_json.get("mosaico").is_none());
     assert!(fresh_json.get("mosaico-agent").is_none());
 }
+
+#[test]
+fn exact_replacement_with_properties_preserves_unicode_markdown_prefix() {
+    let daemon = TestDaemon::start();
+    let (code, receipt, error) = daemon.run_spiti(
+        &["edit", "/unicode", "--content-file", "-"],
+        Some("\u{feff}🌱 café [cli anchor] tail\n"),
+        Some("unicode-replacement"),
+    );
+    assert_eq!(code, 0, "{receipt} {error}");
+    let (code, receipt, error) = daemon.run_spiti(
+        &[
+            "edit",
+            "/unicode",
+            "--replace",
+            "[cli anchor]",
+            "[burst] [cli anchor]",
+            "--prop",
+            "status=after",
+        ],
+        None,
+        Some("unicode-replacement"),
+    );
+    assert_eq!(code, 0, "{receipt} {error}");
+    let (code, markdown, error) =
+        daemon.run_spiti(&["read", "/unicode"], None, Some("unicode-replacement"));
+    assert_eq!(code, 0, "{error}");
+    assert!(markdown.starts_with("\u{feff}---\n"), "{markdown:?}");
+    assert!(markdown.contains("status: after"), "{markdown:?}");
+    assert!(
+        markdown.contains("🌱 café [burst] [cli anchor] tail"),
+        "{markdown:?}"
+    );
+}
+
+#[test]
+fn exact_replacement_can_target_a_note_created_earlier_in_the_batch() {
+    let daemon = TestDaemon::start();
+    let batch = r#"{
+        "/new": {"content": "🌱 [cli anchor] tail"},
+        "/new": {"replace": {"old": "[cli anchor]", "new": "[burst] [cli anchor]"}}
+    }"#;
+    let (code, receipt, error) =
+        daemon.run_spiti(&["apply", "-"], Some(batch), Some("create-replace"));
+    assert_eq!(code, 0, "{receipt} {error}");
+    let (code, markdown, error) = daemon.run_spiti(&["read", "/new"], None, Some("create-replace"));
+    assert_eq!(code, 0, "{error}");
+    assert_eq!(markdown.trim_end(), "🌱 [burst] [cli anchor] tail");
+}

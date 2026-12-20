@@ -32,6 +32,24 @@ final class MarkdownNativeEditorTests: XCTestCase {
         }
     }
 
+    func testCaretStaysInsideUnchangedProseWhenRemoteTextArrivesOnBothSides() throws {
+        let local = "Alpha typed middle Omega."
+        try withEditor(markdown: local) { editor, document in
+            editor.selectedRange = NSRange(location: 11, length: 0)
+            document.markdown = "[one] " + local + " [two]"
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+            XCTAssertEqual(editor.text, "[one] Alpha typed middle Omega. [two]")
+            XCTAssertEqual(editor.selectedRange, NSRange(location: 17, length: 0))
+        }
+    }
+
+    func testCaretRebasesThroughSeveralInsertionsWithoutExtendingUndoAcrossRemoteText() {
+        let diff = SourceDifference(from: "0ABCD9", to: "0qABxCDy9")
+        XCTAssertEqual(diff.rebase(NSRange(location: 2, length: 0)), NSRange(location: 3, length: 0))
+        XCTAssertNil(diff.rebase(NSRange(location: 2, length: 2)))
+    }
+
     func testNativeMarkedTextRemainsVisibleUntilItCanMergeWithRemoteSource() throws {
         try withEditor(markdown: "[Pantelis](contacts/pantelis.md) ") { editor, document in
             XCTAssertEqual(editor.text, "Pantelis ")
@@ -1179,7 +1197,7 @@ final class MarkdownNativeEditorTests: XCTestCase {
             onHideProperties: {},
             onPropertyChange: { _ in },
             imageProvider: { _ in nil },
-            onEdit: { _, _ in true },
+            onEdit: { _, _, _ in true },
             onOpenLinkedTarget: { _ in },
             onOpenCreatedPage: { _ in },
             onOpenPendingSubNote: { _ in },
@@ -1276,7 +1294,7 @@ final class MarkdownNativeEditorTests: XCTestCase {
                     onHideProperties: { showsProperties = false },
                     onPropertyChange: { _ in },
                     imageProvider: { _ in nil },
-                    onEdit: { _, _ in true },
+                    onEdit: { _, _, _ in true },
                     onOpenLinkedTarget: { _ in },
                     onOpenCreatedPage: { _ in },
                     onOpenPendingSubNote: { _ in },
@@ -1420,7 +1438,7 @@ final class MarkdownNativeEditorTests: XCTestCase {
                 onHideProperties: {},
                 onPropertyChange: { _ in },
                 imageProvider: { _ in nil },
-                onEdit: { _, _ in true },
+                onEdit: { _, _, _ in true },
                 onOpenLinkedTarget: { _ in },
                 onOpenCreatedPage: { _ in },
                 onOpenPendingSubNote: { _ in },
