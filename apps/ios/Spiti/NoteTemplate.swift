@@ -296,19 +296,21 @@ enum TemplateRenderer {
 
         if let template {
             if let targetType = template.targetType {
-                working = applyConfiguredProperty(key: "type", raw: targetType, context: context, to: working)
+                working = applyConfiguredProperty(.documentType, raw: targetType, context: context, to: working)
             }
             if let icon = template.icon {
-                working = applyConfiguredProperty(key: "icon", raw: icon, context: context, to: working)
+                working = applyConfiguredProperty(.icon, raw: icon, context: context, to: working)
             }
             for property in template.defaultProperties {
-                working = applyConfiguredProperty(key: property.key, raw: property.value, context: context, to: working)
+                working = applyConfiguredProperty(.user(property.key), raw: property.value, context: context, to: working)
             }
         }
 
         for property in overrides?.properties ?? [] {
-            if template != nil && NoteDocument.isTemplateVariableKey(property.key) { continue }
-            working = applyConfiguredProperty(key: property.key, raw: property.value, context: context, to: working)
+            guard let draftProperty = NoteDocument.DraftProperty(
+                key: property.key, excludesTemplateMetadata: template != nil
+            ) else { continue }
+            working = applyConfiguredProperty(draftProperty, raw: property.value, context: context, to: working)
         }
 
         let slug = suggestedSlug(fallbackName: overrides?.fallbackName ?? fallbackName, renderedTitle: finalTitle)
@@ -326,21 +328,23 @@ enum TemplateRenderer {
     }
 
     private static func applyConfiguredProperty(
-        key: String,
+        _ property: NoteDocument.DraftProperty,
         raw: String,
         context: TemplateRenderContext,
         to markdown: String
     ) -> String {
         let doc = NoteDocument(markdown)
-        let memberReference = context.propertyRegistry.registeredType(forKey: key) == .entityMember
-            ? context.currentMemberReference
-            : nil
+        let memberReference: String?
+        if case .user(let key) = property, context.propertyRegistry.registeredType(forKey: key) == .entityMember {
+            memberReference = context.currentMemberReference
+        } else {
+            memberReference = nil
+        }
         let value = substitutePlaceholders(
             raw.trimmingCharacters(in: .whitespacesAndNewlines),
             context: context,
             wholeValueMemberReference: memberReference
         ).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let property = NoteDocument.DraftProperty(key: key) else { return markdown }
         return (try? doc.settingDraftProperty(
             property, value: value, registry: context.propertyRegistry, roster: context.roster
         )) ?? markdown

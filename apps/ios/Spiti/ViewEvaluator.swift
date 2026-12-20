@@ -922,7 +922,7 @@ enum ViewEvaluator {
 
         var matched: [WorkspaceEntrySummary] = []
         var matchingPaths = Set<String>()
-        let excludedKinds = NoteDocument.DocumentKind.excludedContentKinds.subtracting(explicitlyQueriedNonContentKinds(group))
+        let excludedKinds = excludedEntryKinds(for: group)
         var candidateIDs = searchIndex.planEntryCandidates(
             group: group,
             archived: archived,
@@ -1137,6 +1137,10 @@ enum ViewEvaluator {
             }
         }
         return op == .notEquals || op == .notInList ? !matches : matches
+    }
+
+    static func excludedEntryKinds(for group: FilterGroup) -> Set<NoteDocument.DocumentKind> {
+        NoteDocument.DocumentKind.excludedContentKinds.subtracting(explicitlyQueriedNonContentKinds(group))
     }
 
     private static func explicitlyQueriedNonContentKinds(_ group: FilterGroup) -> Set<NoteDocument.DocumentKind> {
@@ -1902,7 +1906,10 @@ struct ViewStickyRetention: Equatable {
             resolvedEntries = evaluation.entries
             nonMatchingEntryPaths = []
         } else {
-            let surviving = index.entries.filter { candidateStaleEntryPaths.contains($0.path.lowercased()) }
+            let excludedKinds = ViewEvaluator.excludedEntryKinds(for: key.filter)
+            let surviving = index.entries.filter {
+                !excludedKinds.contains($0.documentKind) && candidateStaleEntryPaths.contains($0.path.lowercased())
+            }
             if surviving.isEmpty {
                 resolvedEntries = evaluation.entries
                 nonMatchingEntryPaths = []

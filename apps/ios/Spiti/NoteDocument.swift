@@ -577,8 +577,9 @@ struct NoteDocument {
         case icon
         case user(String)
 
-        init?(key: String) {
-            guard NoteDocument.isValidKey(key) else { return nil }
+        init?(key: String, excludesTemplateMetadata: Bool = false) {
+            guard NoteDocument.isValidKey(key),
+                  !(excludesTemplateMetadata && NoteDocument.isTemplateVariableKey(key)) else { return nil }
             switch NoteDocument.normalizedKey(key) {
             case "type": self = .documentType
             case "icon": self = .icon

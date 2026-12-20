@@ -117,11 +117,14 @@ struct LogicalPathCatalog {
         return (directory, ownerPath)
     }
 
-    func existingFolderDirectory(for scope: CanonicalLogicalPath) -> String? {
+    func existingFolderDirectory(
+        for scope: CanonicalLogicalPath,
+        including acceptsPath: (String) -> Bool = { _ in true }
+    ) -> String? {
         guard !scope.isRoot else { return nil }
         let relative = scope.relativeDirectoryPath
         let prefix = relative + "/"
-        return storagePaths.first(where: { $0.lowercased().hasPrefix(prefix) })
+        return storagePaths.first(where: { $0.lowercased().hasPrefix(prefix) && acceptsPath($0) })
             .map { String($0.prefix(relative.count)) }
     }
 

@@ -36,6 +36,7 @@ pub use property_schema::{
 };
 pub use spiti_plugin_api;
 pub mod search_index;
+mod search_types;
 pub mod session;
 pub mod transport;
 uniffi::setup_scaffolding!();

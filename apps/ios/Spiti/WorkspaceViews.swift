@@ -107,7 +107,7 @@ private struct CreationDirectoryTarget: Identifiable, Hashable {
 private struct PendingTemplateLaunch: Identifiable {
     let id = UUID()
     let request: TemplateLaunchRequest
-    let openMode: QuickActionOpenMode
+    let disposition: OpenDisposition
     let sourcePaneID: UUID?
 }
 
@@ -1951,10 +1951,10 @@ struct WorkspaceRootView: View {
 
     private func startTemplateLaunch(
         _ request: TemplateLaunchRequest,
-        openMode: QuickActionOpenMode = .currentPane,
+        disposition: OpenDisposition = .currentPane,
         sourcePaneID: UUID? = nil
     ) {
-        let launch = PendingTemplateLaunch(request: request, openMode: openMode, sourcePaneID: sourcePaneID)
+        let launch = PendingTemplateLaunch(request: request, disposition: disposition, sourcePaneID: sourcePaneID)
         if request.variables.isEmpty {
             finishTemplateLaunch(launch, variableValues: [:])
         } else {
@@ -1964,7 +1964,7 @@ struct WorkspaceRootView: View {
 
     private func finishTemplateLaunch(_ launch: PendingTemplateLaunch, variableValues: [String: String]) {
         guard let draft = store.prepareDraft(for: launch.request, variableValues: variableValues) else { return }
-        openNewDraft(draft, disposition: launch.openMode.openDisposition, sourcePaneID: launch.sourcePaneID)
+        openNewDraft(draft, disposition: launch.disposition, sourcePaneID: launch.sourcePaneID)
     }
 
     private func executeAndOpenQuickAction(
@@ -1979,7 +1979,7 @@ struct WorkspaceRootView: View {
             showCommandPaletteToast("Template unavailable. Choose a template in Quick Action settings.")
             return
         }
-        startTemplateLaunch(request, openMode: resolved.action.openMode, sourcePaneID: sourcePaneID)
+        startTemplateLaunch(request, disposition: resolved.action.openMode.openDisposition, sourcePaneID: sourcePaneID)
     }
 
     private func makeTemplateCommand(
@@ -2765,11 +2765,11 @@ struct WorkspaceRootView: View {
         if store.pluginHost.pathExists(canonicalPath.rawValue) {
             return .plugin(logicalPath: canonicalPath.rawValue)
         }
-        let dir = canonicalPath.relativeDirectoryPath
-        let prefix = dir + "/"
-        if !dir.isEmpty && store.index.entries.contains(where: { !$0.isArchived && $0.path.lowercased().hasPrefix(prefix) }) {
-            return .folder(directory: dir)
+        let directory = store.pathCatalog.existingFolderDirectory(for: canonicalPath) { storagePath in
+            guard let entry = store.index.entry(forPath: storagePath) else { return false }
+            return !entry.isArchived
         }
+        if let directory { return .folder(directory: directory) }
         return .missing
     }
 

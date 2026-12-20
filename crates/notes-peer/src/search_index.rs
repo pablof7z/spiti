@@ -7,8 +7,9 @@ use serde_json::Value as JsonValue;
 
 use crate::{
     logical_path::LogicalPath,
-    markdown::{DocumentKind, QueryTypeOperand, frontmatter_metadata, query_type_operand},
+    markdown::{DocumentKind, frontmatter_metadata},
     property_schema::{is_plugin_computed_property_key_str, normalize_property_key_str},
+    search_types::{QueryTypeOperand, query_type_operand},
     workspace_path::WorkspacePath,
 };
 

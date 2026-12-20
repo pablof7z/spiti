@@ -699,6 +699,13 @@ final class ViewsTests: XCTestCase {
         XCTAssertEqual(resolvedNarrowed.entries.map(\.path), ["urgent-b.md"])
         XCTAssertTrue(resolvedNarrowed.nonMatchingEntryPaths.isEmpty)
 
+        store.edit("urgent-a.md", text: "---\ntype: template\n---\n# Urgent A\n\nNeeds action #urgent\n")
+        let resolvedAfterRetype = retention.resolved(
+            against: store.evaluateView(urgentNotesView), key: key, view: urgentNotesView, index: store.index
+        )
+        XCTAssertEqual(resolvedAfterRetype.entries.map(\.path), ["urgent-b.md"])
+        XCTAssertTrue(resolvedAfterRetype.nonMatchingEntryPaths.isEmpty)
+
         // Deleting a retained note drops it even within the same session
         try store.softDelete("urgent-a.md")
         let evalAfterDelete = store.evaluateView(urgentNotesView)

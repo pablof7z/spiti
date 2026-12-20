@@ -167,19 +167,6 @@ impl FrontmatterScalar {
     }
 }
 
-fn format_key(key: &str) -> Result<&str> {
-    let trimmed = key.trim();
-    ensure!(
-        is_valid_frontmatter_key_str(trimmed)
-            && !trimmed.contains([':', '#', '"', '\''])
-            && !trimmed.starts_with([
-                '-', '?', '[', ']', '{', '}', ',', '*', '&', '!', '|', '>', '%', '@', '`'
-            ]),
-        "invalid frontmatter key {key:?}: must be a clean single-line YAML key"
-    );
-    Ok(trimmed)
-}
-
 #[uniffi::export]
 pub fn is_valid_frontmatter_key(key: String) -> bool {
     is_valid_frontmatter_key_str(&key)
@@ -272,11 +259,7 @@ impl<'a> FrontmatterSource<'a> {
     pub fn changing_property(self, key: &str, value: Option<&FrontmatterScalar>) -> Result<String> {
         let properties = self.properties()?;
         let existing = property_matching(&properties, key);
-        let key = if existing.is_none() && value.is_some() {
-            format_key(key)?
-        } else {
-            key
-        };
+        let key = existing.map_or_else(|| key.trim(), |property| property.key.as_str());
         let scalar = value.map(FrontmatterScalar::encoded).transpose()?;
         self.changing_encoded_property(key, existing, scalar.as_deref(), true)
     }
@@ -364,6 +347,10 @@ fn property_matching<'a>(
 }
 
 fn encode_key(key: &str) -> Result<String> {
+    ensure!(
+        is_valid_frontmatter_key_str(key),
+        "invalid frontmatter key {key:?}"
+    );
     let word = |character: char| {
         character.is_alphanumeric()
             || character == '_'
@@ -420,39 +407,6 @@ impl DocumentKind {
             .find_map(|&(kind, token, _)| (kind == *self).then_some(token))
             .expect("document kinds have canonical tokens")
     }
-}
-
-#[derive(Clone, Copy, uniffi::Enum)]
-pub enum QueryTypeOperand {
-    Todo,
-    Calendar,
-    Document { kind: DocumentKind },
-    Custom,
-}
-
-const ITEM_QUERY_ALIASES: &[(&str, QueryTypeOperand)] = &[
-    ("todo", QueryTypeOperand::Todo),
-    ("todos", QueryTypeOperand::Todo),
-    ("calendar", QueryTypeOperand::Calendar),
-    ("event", QueryTypeOperand::Calendar),
-    ("events", QueryTypeOperand::Calendar),
-];
-
-pub(crate) fn query_type_operand(value: &str) -> QueryTypeOperand {
-    let normalized = value.trim().to_ascii_lowercase();
-    let token = normalized.strip_suffix('s').unwrap_or(&normalized);
-    if let Some(kind) = DocumentKind::from_token(token) {
-        return QueryTypeOperand::Document { kind };
-    }
-    ITEM_QUERY_ALIASES
-        .iter()
-        .find_map(|&(alias, operand)| (normalized == alias).then_some(operand))
-        .unwrap_or(QueryTypeOperand::Custom)
-}
-
-#[uniffi::export]
-pub fn classify_query_type(value: String) -> QueryTypeOperand {
-    query_type_operand(&value)
 }
 
 #[uniffi::export]
@@ -552,12 +506,13 @@ pub fn render_frontmatter<'a>(
     let mut keys = BTreeSet::new();
     let mut yaml = String::new();
     for (key, value) in properties {
-        let key = format_key(key)?;
+        let key = key.trim();
         ensure!(
             keys.insert(normalize_property_key_str(key)),
             "duplicate frontmatter property key {key:?} (keys are case-insensitive)"
         );
-        yaml.push_str(&format!("{key}: {}\n", value.encoded()?));
+        let encoded_key = encode_key(key)?;
+        yaml.push_str(&format!("{encoded_key}: {}\n", value.encoded()?));
     }
     if yaml.is_empty() {
         return Ok(yaml);
@@ -831,6 +786,16 @@ pub fn editor_set_structured_frontmatter(
 #[cfg(test)]
 mod frontmatter_tests {
     use super::*;
+
+    #[test]
+    fn updating_property_keeps_the_authored_key_spelling() {
+        let source = "---\nStatus: old\n---\n# Body\n";
+        let updated = parse_frontmatter(source)
+            .unwrap()
+            .changing_property("STATUS", Some(&FrontmatterScalar::Text("new".into())))
+            .unwrap();
+        assert_eq!(updated, source.replace("Status: old", "Status: new"));
+    }
 
     #[test]
     fn native_and_search_share_the_authored_archive_flag() {
