@@ -351,7 +351,8 @@ struct WorkspaceSearchIndex {
     let archivedEntryIDs: [Int32]
     let contactEntryIDs: [Int32]
     let viewEntryIDs: [Int32]
-    let nonContactNonViewEntryIDs: [Int32]
+    let templateEntryIDs: [Int32]
+    let plainNoteEntryIDs: [Int32]
     let todoEntryIDs: [Int32]
     let calendarEntryIDs: [Int32]
     let entryFacets: InvertedFacetTables
@@ -433,7 +434,8 @@ struct WorkspaceSearchIndex {
         var archivedEntryIDs: [Int32] = []
         var contactEntryIDs: [Int32] = []
         var viewEntryIDs: [Int32] = []
-        var nonContactNonViewEntryIDs: [Int32] = []
+        var templateEntryIDs: [Int32] = []
+        var plainNoteEntryIDs: [Int32] = []
         var todoEntryIDs: [Int32] = []
         var calendarEntryIDs: [Int32] = []
         var entryFacetsBuilder = InvertedFacetTables.Builder(capacity: entryCount)
@@ -446,9 +448,12 @@ struct WorkspaceSearchIndex {
             } else {
                 activeEntryIDs.append(docID)
             }
-            if entry.isContact { contactEntryIDs.append(docID) }
-            if entry.isView { viewEntryIDs.append(docID) }
-            if !entry.isContact && !entry.isView { nonContactNonViewEntryIDs.append(docID) }
+            switch entry.documentKind {
+            case .contact: contactEntryIDs.append(docID)
+            case .view: viewEntryIDs.append(docID)
+            case .template: templateEntryIDs.append(docID)
+            case .note: plainNoteEntryIDs.append(docID)
+            }
 
             let lowerPath = entry.path.lowercased()
             let todoGroup = todoGroupByLowerPath[lowerPath]
@@ -575,7 +580,8 @@ struct WorkspaceSearchIndex {
             archivedEntryIDs: archivedEntryIDs,
             contactEntryIDs: contactEntryIDs,
             viewEntryIDs: viewEntryIDs,
-            nonContactNonViewEntryIDs: nonContactNonViewEntryIDs,
+            templateEntryIDs: templateEntryIDs,
+            plainNoteEntryIDs: plainNoteEntryIDs,
             todoEntryIDs: todoEntryIDs,
             calendarEntryIDs: calendarEntryIDs,
             entryFacets: entryFacetsBuilder.build(),
@@ -609,6 +615,7 @@ extension WorkspaceSearchIndex {
         let facetsArePerItem: Bool
         let isContactIDs: [Int32]
         let isViewIDs: [Int32]
+        let isTemplateIDs: [Int32]
         let isTodoIDs: [Int32]
         let isCalendarIDs: [Int32]
         let isNoteIDs: [Int32]
@@ -623,7 +630,7 @@ extension WorkspaceSearchIndex {
         group: FilterGroup,
         archived: ArchiveFilterMode,
         contactsOnlyDefault: Bool,
-        includeViewNotes: Bool,
+        includedNonContentKinds: Set<NoteDocument.DocumentKind>,
         context: ViewEvaluator.Context
     ) -> [Int32] {
         var universe: [Int32]
@@ -635,8 +642,11 @@ extension WorkspaceSearchIndex {
         if contactsOnlyDefault {
             universe = PostingList.intersect(universe, contactEntryIDs)
         }
-        if !includeViewNotes && !viewEntryIDs.isEmpty {
+        if !includedNonContentKinds.contains(.view) && !viewEntryIDs.isEmpty {
             universe = PostingList.subtract(universe, removing: viewEntryIDs)
+        }
+        if !includedNonContentKinds.contains(.template) && !templateEntryIDs.isEmpty {
+            universe = PostingList.subtract(universe, removing: templateEntryIDs)
         }
         guard !universe.isEmpty else { return [] }
         let tables = PlannerTables(
@@ -644,9 +654,10 @@ extension WorkspaceSearchIndex {
             facetsArePerItem: true,
             isContactIDs: contactEntryIDs,
             isViewIDs: viewEntryIDs,
+            isTemplateIDs: templateEntryIDs,
             isTodoIDs: todoEntryIDs,
             isCalendarIDs: calendarEntryIDs,
-            isNoteIDs: nonContactNonViewEntryIDs,
+            isNoteIDs: plainNoteEntryIDs,
             facets: entryFacets
         )
         return resolvePlan(planGroup(group, tables: tables, context: context), universe: universe)
@@ -669,6 +680,7 @@ extension WorkspaceSearchIndex {
             facetsArePerItem: false,
             isContactIDs: todoGroupsContact,
             isViewIDs: [],
+            isTemplateIDs: [],
             isTodoIDs: allTodoGroupIDs,
             isCalendarIDs: todoGroupsCalendar,
             isNoteIDs: PostingList.subtract(allTodoGroupIDs, removing: todoGroupsContact),
@@ -694,6 +706,7 @@ extension WorkspaceSearchIndex {
             facetsArePerItem: true,
             isContactIDs: calItemsContact,
             isViewIDs: [],
+            isTemplateIDs: [],
             isTodoIDs: [],
             isCalendarIDs: allCalendarItemIDs,
             isNoteIDs: PostingList.subtract(allCalendarItemIDs, removing: calItemsContact),
@@ -934,6 +947,7 @@ extension WorkspaceSearchIndex {
             case .contact: lists.append(tables.isContactIDs)
             case .calendar: lists.append(tables.isCalendarIDs)
             case .view: lists.append(tables.isViewIDs)
+            case .template: lists.append(tables.isTemplateIDs)
             case .note: lists.append(tables.isNoteIDs)
             case .custom(let value):
                 includesCustomType = true

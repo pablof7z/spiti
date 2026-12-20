@@ -1751,6 +1751,15 @@ struct NotePropertiesInspectorView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .subheadline) private var iconKeyWidth: CGFloat = 92
     @State private var showsIconEditor = false
+    @State private var showsTemplateVariablesEditor = false
+
+    private var parsedDocument: NoteDocument {
+        NoteDocument(source)
+    }
+
+    private var showsTemplateVariablesRow: Bool {
+        parsedDocument.isTemplate && parsedDocument.canEditProperties
+    }
 
     private var iconText: String? {
         pageIcon.flatMap {
@@ -1781,6 +1790,17 @@ struct NotePropertiesInspectorView: View {
         .sheet(isPresented: $showsIconEditor) {
             NoteIconEditor(icon: pageIcon, onSave: onSaveIcon)
         }
+        .sheet(isPresented: $showsTemplateVariablesEditor) {
+            TemplateVariablesEditorSheet(
+                variables: parsedDocument.templateVariables,
+                isReadOnly: isReadOnly,
+                onSave: { updated in
+                    if let updatedSource = try? parsedDocument.settingTemplateVariables(updated) {
+                        onChange(updatedSource)
+                    }
+                }
+            )
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("note-properties-inspector")
     }
@@ -1792,6 +1812,18 @@ struct NotePropertiesInspectorView: View {
                     if showsIconRow {
                         VStack(alignment: .leading, spacing: 0) {
                             iconRow
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(
+                            Color(uiColor: .secondarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
+                    }
+
+                    if showsTemplateVariablesRow {
+                        VStack(alignment: .leading, spacing: 0) {
+                            templateVariablesRow
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
@@ -1874,6 +1906,12 @@ struct NotePropertiesInspectorView: View {
                         .opacity(0.45)
                 }
 
+                if showsTemplateVariablesRow {
+                    templateVariablesRow
+                    Divider()
+                        .opacity(0.45)
+                }
+
                 InlinePropertiesPanel(
                     source: source,
                     roster: roster,
@@ -1950,6 +1988,41 @@ struct NotePropertiesInspectorView: View {
                     .accessibilityIdentifier("metadata-\(field.key)")
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var templateVariablesRow: some View {
+        let count = parsedDocument.templateVariables.count
+        let summary = count == 0 ? "None" : (count == 1 ? "1 variable" : "\(count) variables")
+        let keyLabel = Text("Variables")
+            .font(.subheadline)
+            .foregroundStyle(HighContrastTint.secondaryText)
+            .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
+
+        let actionButton = Button {
+            showsTemplateVariablesEditor = true
+        } label: {
+            Text(summary)
+                .font(.subheadline)
+                .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
+        }
+        .accessibilityLabel("Template Variables, \(summary)")
+        .accessibilityIdentifier("property-template-variables-button")
+
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 2) {
+                keyLabel
+                actionButton
+            }
+            .padding(.vertical, 2)
+        } else {
+            HStack(alignment: .center, spacing: 8) {
+                keyLabel
+                    .frame(width: effectiveKeyColumnWidth, alignment: .leading)
+                actionButton
+            }
+            .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
         }
     }
 

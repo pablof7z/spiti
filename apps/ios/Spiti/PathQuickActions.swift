@@ -83,18 +83,11 @@ struct QuickActionPropertySpec: Codable, Equatable, Hashable, Identifiable, Send
         }
     }
 
-    static let forbiddenSystemKeys: Set<String> = [
-        "created_at",
-        "created by",
-        "pinned",
-        "archived",
-        "views",
-    ]
-
     static func isSupportedKey(_ key: String) -> Bool {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, NoteDocument.isValidKey(trimmed) else { return false }
-        return !forbiddenSystemKeys.contains(NoteDocument.normalizedKey(trimmed))
+        let normalized = NoteDocument.normalizedKey(trimmed)
+        return normalized == "icon" || !PropertySchema.isSystemKey(trimmed)
     }
 }
 
@@ -124,6 +117,7 @@ struct PathQuickAction: Codable, Equatable, Hashable, Identifiable, Sendable {
     var icon: String
     var scope: QuickActionScope
     var targetPath: String
+    var templatePath: CanonicalLogicalPath?
     var bodyTemplate: String?
     var defaultTitle: String?
     var openMode: QuickActionOpenMode
@@ -136,6 +130,7 @@ struct PathQuickAction: Codable, Equatable, Hashable, Identifiable, Sendable {
         icon: String = Self.defaultIcon,
         scope: QuickActionScope = .thisPath,
         targetPath: String = "",
+        templatePath: CanonicalLogicalPath? = nil,
         bodyTemplate: String? = nil,
         defaultTitle: String? = nil,
         openMode: QuickActionOpenMode = .splitRight,
@@ -148,6 +143,11 @@ struct PathQuickAction: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.icon = trimmedIcon.isEmpty ? Self.defaultIcon : trimmedIcon
         self.scope = scope
         self.targetPath = targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let templatePath, !templatePath.isRoot {
+            self.templatePath = templatePath
+        } else {
+            self.templatePath = nil
+        }
         let trimmedBody = bodyTemplate?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.bodyTemplate = (trimmedBody?.isEmpty == false) ? bodyTemplate : nil
         let trimmedTitle = defaultTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -163,6 +163,7 @@ struct PathQuickAction: Codable, Equatable, Hashable, Identifiable, Sendable {
         case icon
         case scope
         case targetPath = "target_path"
+        case templatePath = "template_path"
         case bodyTemplate = "body_template"
         case defaultTitle = "default_title"
         case openMode = "open_mode"
@@ -177,6 +178,7 @@ struct PathQuickAction: Codable, Equatable, Hashable, Identifiable, Sendable {
         let icon = try container.decodeIfPresent(String.self, forKey: .icon) ?? Self.defaultIcon
         let scope = try container.decodeIfPresent(QuickActionScope.self, forKey: .scope) ?? .thisPath
         let targetPath = try container.decodeIfPresent(String.self, forKey: .targetPath) ?? ""
+        let templatePath = try container.decodeIfPresent(CanonicalLogicalPath.self, forKey: .templatePath)
         let bodyTemplate = try container.decodeIfPresent(String.self, forKey: .bodyTemplate)
         let defaultTitle = try container.decodeIfPresent(String.self, forKey: .defaultTitle)
         let openMode = try container.decodeIfPresent(QuickActionOpenMode.self, forKey: .openMode) ?? .splitRight
@@ -188,6 +190,7 @@ struct PathQuickAction: Codable, Equatable, Hashable, Identifiable, Sendable {
             icon: icon,
             scope: scope,
             targetPath: targetPath,
+            templatePath: templatePath,
             bodyTemplate: bodyTemplate,
             defaultTitle: defaultTitle,
             openMode: openMode,
@@ -205,6 +208,9 @@ struct PathQuickAction: Codable, Equatable, Hashable, Identifiable, Sendable {
         try container.encode(scope, forKey: .scope)
         if !targetPath.isEmpty {
             try container.encode(targetPath, forKey: .targetPath)
+        }
+        if let templatePath, !templatePath.isRoot {
+            try container.encode(templatePath, forKey: .templatePath)
         }
         if let bodyTemplate, !bodyTemplate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             try container.encode(bodyTemplate, forKey: .bodyTemplate)
@@ -472,40 +478,9 @@ extension LayeredSettingsResolver {
     }
 }
 
-// MARK: - Path Quick Actions Resolver & Markdown Renderer
+// MARK: - Path Quick Actions Resolver
 
 enum PathQuickActionResolver {
-    struct RenderContext: Equatable, Sendable {
-        let anchorDisplayName: String
-        let anchorSlug: String
-        let currentUserDisplayName: String
-        let currentMemberReference: String?
-        let roster: HouseholdRoster?
-        let now: Date
-
-        init(
-            anchorDisplayName: String,
-            anchorSlug: String,
-            currentUserDisplayName: String,
-            currentMemberReference: String?,
-            roster: HouseholdRoster? = nil,
-            now: Date = Date()
-        ) {
-            self.anchorDisplayName = anchorDisplayName
-            self.anchorSlug = anchorSlug
-            self.currentUserDisplayName = currentUserDisplayName
-            self.currentMemberReference = currentMemberReference
-            self.roster = roster
-            self.now = now
-        }
-    }
-
-    struct RenderedNote: Equatable, Sendable {
-        let markdown: String
-        let title: String
-        let suggestedSlug: String
-    }
-
     /// Splits a user-entered relative/absolute path into trimmed non-empty segments, rejecting `..`,
     /// backslashes, and control characters, and stripping `.` segments.
     private static func cleanedPathSegments(_ raw: String) -> [String]? {
@@ -664,150 +639,5 @@ enum PathQuickActionResolver {
         ).filter {
             $0.definedAtScopePath.caseInsensitiveCompare(normalized) != .orderedSame
         }
-    }
-
-    // MARK: - Placeholder Substitution & Markdown Assembly
-
-    static func substitutePlaceholders(_ raw: String, context: RenderContext) -> String {
-        guard raw.contains("{{") else { return raw }
-        let dateStr = NoteDocument.formatISODate(context.now)
-        let datetimeStr = ISO8601DateFormatter().string(from: context.now)
-        return raw
-            .replacingOccurrences(of: "{{date}}", with: dateStr)
-            .replacingOccurrences(of: "{{datetime}}", with: datetimeStr)
-            .replacingOccurrences(of: "{{parent}}", with: context.anchorDisplayName)
-            .replacingOccurrences(of: "{{parent_slug}}", with: context.anchorSlug)
-            .replacingOccurrences(of: "{{user}}", with: context.currentUserDisplayName)
-    }
-
-    static func renderNote(
-        resolved: ResolvedPathQuickAction,
-        context: RenderContext,
-        titleOverride: String? = nil
-    ) -> RenderedNote {
-        let action = resolved.action
-        let rawBody = action.bodyTemplate.map { substitutePlaceholders($0, context: context) } ?? ""
-
-        // 1. Determine title and split any existing H1 from body.
-        let (bodyH1, bodyWithoutLeadingH1) = splitLeadingHeading(from: rawBody)
-        let trimmedOverride = titleOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let explicitTitle = action.defaultTitle
-            .map { substitutePlaceholders($0, context: context).trimmingCharacters(in: .whitespacesAndNewlines) }
-        let finalTitle: String = {
-            if let trimmedOverride, !trimmedOverride.isEmpty { return trimmedOverride }
-            if let explicitTitle, !explicitTitle.isEmpty { return explicitTitle }
-            if let bodyH1, !bodyH1.isEmpty { return bodyH1 }
-            return ""
-        }()
-
-        let assembledBody: String = {
-            let headingLine = finalTitle.isEmpty ? "# \n" : "# \(finalTitle)\n"
-            let trimmedRest = bodyWithoutLeadingH1.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmedRest.isEmpty {
-                return headingLine
-            }
-            let leadingTrimmedRest = bodyWithoutLeadingH1.drop(while: { $0 == "\n" || $0 == "\r" })
-            return headingLine + "\n" + String(leadingTrimmedRest) + (bodyWithoutLeadingH1.hasSuffix("\n") ? "" : "\n")
-        }()
-
-        // 2. Apply quick action configured static default properties.
-        var working = assembledBody
-        for spec in action.properties {
-            let trimmedKey = spec.key.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard QuickActionPropertySpec.isSupportedKey(trimmedKey),
-                  let rawDefault = spec.defaultValue
-            else {
-                continue
-            }
-            let resolvedValue = substitutePlaceholders(rawDefault, context: context)
-            guard !resolvedValue.isEmpty else { continue }
-            working = applyConfiguredProperty(
-                key: trimmedKey,
-                value: resolvedValue,
-                roster: context.roster,
-                to: working
-            )
-        }
-
-        let slug = suggestedSlug(actionName: action.name, renderedTitle: finalTitle)
-        return RenderedNote(markdown: working, title: finalTitle, suggestedSlug: slug)
-    }
-
-    private static func applyConfiguredProperty(
-        key: String,
-        value: String,
-        roster: HouseholdRoster?,
-        to markdown: String
-    ) -> String {
-        guard !value.isEmpty else { return markdown }
-        let normKey = NoteDocument.normalizedKey(key)
-        if normKey == "type" {
-            return (try? NoteDocument(markdown).settingType(value)) ?? markdown
-        }
-        if normKey == "icon" {
-            return (try? NoteDocument(markdown).settingRawIconProperty(value)) ?? markdown
-        }
-        guard !PropertySchema.isSystemKey(key) else { return markdown }
-        let resolvedValue = resolveMemberReferenceIfMatched(value, roster: roster)
-        return applyProperty(key: key, value: resolvedValue, to: markdown)
-    }
-
-    private static func resolveMemberReferenceIfMatched(_ raw: String, roster: HouseholdRoster?) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let roster, !trimmed.isEmpty else { return trimmed }
-        if let member = roster.member(for: trimmed) {
-            return member.reference(in: roster)
-        }
-        return trimmed
-    }
-
-    private static func applyProperty(key: String, value: String, to markdown: String) -> String {
-        let doc = NoteDocument(markdown)
-        let existing = doc.propertyKey(matching: key)
-        return (try? doc.settingProperty(key: existing ?? key, value: value, renaming: existing)) ?? markdown
-    }
-
-    static func suggestedSlug(actionName: String, renderedTitle: String) -> String {
-        let trimmedTitle = renderedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedTitle.isEmpty {
-            let slug = WorkspacePath.slugify(trimmedTitle)
-            if !slug.isEmpty { return slug }
-        }
-        var trimmedName = actionName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = trimmedName.lowercased()
-        for prefix in ["new ", "add ", "create "] where lower.hasPrefix(prefix) {
-            let stripped = String(trimmedName.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !stripped.isEmpty {
-                trimmedName = stripped
-                break
-            }
-        }
-        let slug = WorkspacePath.slugify(trimmedName)
-        return slug.isEmpty ? "note" : slug
-    }
-
-    private static func splitLeadingHeading(from body: String) -> (heading: String?, rest: String) {
-        let lines = body.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var firstNonEmptyIndex: Int?
-        for (idx, line) in lines.enumerated() {
-            if !line.trimmingCharacters(in: .whitespaces).isEmpty {
-                firstNonEmptyIndex = idx
-                break
-            }
-        }
-        guard let idx = firstNonEmptyIndex else {
-            return (nil, "")
-        }
-        let firstLine = lines[idx].trimmingCharacters(in: .whitespaces)
-        if firstLine == "#" {
-            let restLines = Array(lines.dropFirst(idx + 1))
-            return ("", restLines.joined(separator: "\n"))
-        }
-        if firstLine.hasPrefix("# ") {
-            let heading = String(firstLine.dropFirst(2)).trimmingCharacters(in: .whitespacesAndNewlines)
-            let restLines = Array(lines.dropFirst(idx + 1))
-            return (heading, restLines.joined(separator: "\n"))
-        }
-        return (nil, body)
     }
 }

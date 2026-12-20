@@ -218,6 +218,7 @@ struct PathQuickActionEditorView: View {
     @State private var icon: String
     @State private var actionScope: QuickActionScope
     @State private var targetPath: String
+    @State private var templatePath: CanonicalLogicalPath?
     @State private var defaultTitle: String
     @State private var bodyTemplate: String
     @State private var openMode: QuickActionOpenMode
@@ -284,6 +285,7 @@ struct PathQuickActionEditorView: View {
         _icon = State(initialValue: existing?.icon ?? PathQuickAction.defaultIcon)
         _actionScope = State(initialValue: initialScope)
         _targetPath = State(initialValue: existing?.targetPath ?? "")
+        _templatePath = State(initialValue: existing?.templatePath)
         _defaultTitle = State(initialValue: initialDefaultTitle)
         _bodyTemplate = State(initialValue: initialBodyTemplate)
         _openMode = State(initialValue: existing?.openMode ?? .splitRight)
@@ -392,6 +394,20 @@ struct PathQuickActionEditorView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+
+                Picker("Template", selection: $templatePath) {
+                    Text("None").tag(Optional<CanonicalLogicalPath>.none)
+                    let templates = store.allTemplates
+                    ForEach(templates) { template in
+                        Text(template.title).tag(Optional(template.logicalPath))
+                    }
+                    if let current = templatePath,
+                       !templates.contains(where: { $0.logicalPath == current }) {
+                        Text(current.rawValue).tag(Optional(current))
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("quick-action-template-picker")
 
                 Picker("Open in", selection: $openMode) {
                     ForEach(QuickActionOpenMode.allCases) { mode in
@@ -512,6 +528,7 @@ struct PathQuickActionEditorView: View {
                         icon: icon,
                         scope: actionScope,
                         targetPath: targetPath,
+                        templatePath: templatePath,
                         bodyTemplate: bodyTemplate,
                         defaultTitle: defaultTitle.isEmpty ? nil : defaultTitle,
                         openMode: openMode,

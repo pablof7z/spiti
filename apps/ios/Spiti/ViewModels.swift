@@ -970,6 +970,7 @@ enum ViewTypeOperand: Equatable {
     case calendar
     case contact
     case view
+    case template
     case note
     case custom(PropertyEqualityKey)
 
@@ -979,8 +980,18 @@ enum ViewTypeOperand: Equatable {
         case "calendar", "event", "events": self = .calendar
         case "contact", "contacts": self = .contact
         case "view", "views": self = .view
+        case "template", "templates": self = .template
         case "note", "notes": self = .note
         default: self = .custom(PropertyEqualityKey(value))
+        }
+    }
+
+    init(documentKind: NoteDocument.DocumentKind) {
+        switch documentKind {
+        case .note: self = .note
+        case .contact: self = .contact
+        case .view: self = .view
+        case .template: self = .template
         }
     }
 }

@@ -2290,6 +2290,7 @@ struct FilterCriterionEditorView: View {
             optionSwitch(title: "Todos", token: "todo", leadingIcon: "checklist")
             optionSwitch(title: "Calendar", token: "calendar", leadingIcon: "calendar")
             optionSwitch(title: "Contacts", token: "contact", leadingIcon: "person.crop.circle")
+            optionSwitch(title: "Templates", token: "template", leadingIcon: NoteDocument.DocumentKind.template.defaultSystemIcon)
         }
     }
 

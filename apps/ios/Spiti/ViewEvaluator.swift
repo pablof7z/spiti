@@ -635,7 +635,7 @@ enum ViewEvaluator {
         let hasOpenTodo = todoGroup?.allItems.contains(where: { !$0.isChecked }) ?? false
         let derivedStatus: String? = hasTodo ? (hasOpenTodo ? "open" : "done") : nil
         let hasCalendar = calendarPathsLower.contains(lowerPath)
-        let kind: ViewTypeOperand = entry.isView ? .view : (entry.isContact ? .contact : .note)
+        let kind = ViewTypeOperand(documentKind: entry.documentKind)
         let logicalPath = context.index.pathCatalog.logicalPath(forStorage: entry.path)
         let searchable = ([entry.title, logicalPath, entry.preview].compactMap { $0 } + entry.frontmatterProperties.values)
             .joined(separator: "\n")
@@ -926,12 +926,12 @@ enum ViewEvaluator {
 
         var matched: [WorkspaceEntrySummary] = []
         var matchingPaths = Set<String>()
-        let includeViewNotes = explicitlyQueriesViewNotes(group)
+        let includedNonContentKinds = explicitlyQueriedNonContentKinds(group)
         var candidateIDs = searchIndex.planEntryCandidates(
             group: group,
             archived: archived,
             contactsOnlyDefault: contactsOnlyDefault,
-            includeViewNotes: includeViewNotes,
+            includedNonContentKinds: includedNonContentKinds,
             context: context
         )
         if !todoMatchedPaths.isEmpty {
@@ -959,7 +959,7 @@ enum ViewEvaluator {
             if !includeHidden && entry.isHidden {
                 continue
             }
-            if entry.isView && !includeViewNotes {
+            if entry.excludesFromContentViews && !includedNonContentKinds.contains(entry.documentKind) {
                 continue
             }
             if contactsOnlyDefault && !entry.isContact {
@@ -971,31 +971,11 @@ enum ViewEvaluator {
                 matchingPaths.insert(lowerPath)
                 continue
             }
-            let todoGroup = todoGroupsByPath[lowerPath]
-            let hasTodo = todoGroup != nil
-            let hasOpenTodo = todoGroup?.allItems.contains(where: { !$0.isChecked }) ?? false
-            let derivedStatus: String? = hasTodo ? (hasOpenTodo ? "open" : "done") : nil
-            let hasCalendar = calendarPathsLower.contains(lowerPath)
-            let kind: ViewTypeOperand = entry.isView ? .view : (entry.isContact ? .contact : .note)
-            let logicalPath = context.index.pathCatalog.logicalPath(forStorage: entry.path)
-            let searchable = ([entry.title, logicalPath, entry.preview].compactMap { $0 } + entry.frontmatterProperties.values)
-                .joined(separator: "\n")
-
-            let target = EvalTarget(
-                itemKind: kind,
-                isContact: entry.isContact,
-                hasTodo: hasTodo,
-                hasCalendarDate: hasCalendar,
-                status: derivedStatus,
-                path: entry.path,
-                title: entry.title,
-                searchableText: searchable,
-                tags: Set(entry.tags.map { $0.lowercased() }),
-                mentionedMemberIDs: entry.mentionedMemberIDs,
-                createdAt: entry.createdAt,
-                updatedAt: entry.updatedAt,
-                properties: entry.frontmatterProperties,
-                fallbackPageText: nil
+            let target = makeEntryEvalTarget(
+                entry: entry,
+                context: context,
+                todoGroupsByPath: todoGroupsByPath,
+                calendarPathsLower: calendarPathsLower
             )
             if evaluateGroup(group, against: target, context: context, typoCache: typoCache) {
                 matched.append(entry)
@@ -1158,7 +1138,8 @@ enum ViewEvaluator {
             case .contact: return target.isContact
             case .calendar: return target.itemKind == .calendar || target.hasCalendarDate
             case .view: return target.itemKind == .view
-            case .note: return !target.isContact && target.itemKind != .view
+            case .template: return target.itemKind == .template
+            case .note: return !target.isContact && target.itemKind != .view && target.itemKind != .template
             case .custom(let wanted):
                 return target.properties[ViewTypeOperand.frontmatterKey].map(PropertyEqualityKey.init) == wanted
             }
@@ -1166,19 +1147,27 @@ enum ViewEvaluator {
         return op == .notEquals || op == .notInList ? !matches : matches
     }
 
-    private static func explicitlyQueriesViewNotes(_ group: FilterGroup) -> Bool {
+    private static func explicitlyQueriedNonContentKinds(_ group: FilterGroup) -> Set<NoteDocument.DocumentKind> {
+        var result: Set<NoteDocument.DocumentKind> = []
         for child in group.children {
             switch child {
             case .group(let nested):
-                if explicitlyQueriesViewNotes(nested) { return true }
+                result.formUnion(explicitlyQueriedNonContentKinds(nested))
             case .rule(let rule):
                 guard rule.field == .type, (rule.op == .equals || rule.op == .inList) else { continue }
-                if rule.value.trimmedListValue.map(ViewTypeOperand.init).contains(.view) {
-                    return true
+                for type in rule.value.trimmedListValue.map(ViewTypeOperand.init) {
+                    switch type {
+                    case .view:
+                        result.insert(.view)
+                    case .template:
+                        result.insert(.template)
+                    default:
+                        break
+                    }
                 }
             }
         }
-        return false
+        return result
     }
 
     /// `FilterField.status` is strictly checklist/todo completion state (`open`/`done`).

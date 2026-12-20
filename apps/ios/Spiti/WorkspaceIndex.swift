@@ -22,14 +22,13 @@ struct WorkspaceEntrySummary: Equatable, Identifiable, Hashable {
     let preview: String?
     let updatedAt: Date
     let tags: [String]
-    let isContact: Bool
-    var isView: Bool = false
+    let documentKind: NoteDocument.DocumentKind
     let directoryLabel: String?
     let icon: String?
     let isPinned: Bool
-    var checklistPreview: String?
-    var shortDescription: String?
-    var description: String?
+    var checklistPreview: String? = nil
+    var shortDescription: String? = nil
+    var description: String? = nil
     var createdAt: Date? = nil
     var memberEntityIDs: Set<UUID> = []
     var mentionedMemberIDs: Set<UUID> = []
@@ -39,6 +38,12 @@ struct WorkspaceEntrySummary: Equatable, Identifiable, Hashable {
     var isHidden: Bool = false
 
     var id: String { path }
+
+    var isContact: Bool { documentKind == .contact }
+    var isView: Bool { documentKind == .view }
+    var isTemplate: Bool { documentKind == .template }
+    var excludesFromContentViews: Bool { documentKind.excludesFromContentViews }
+    var defaultSystemIcon: String { documentKind.defaultSystemIcon }
 
     var isArchived: Bool {
         isDirectlyArchived || archivedAncestorPath != nil
@@ -253,7 +258,11 @@ struct WorkspaceIndex {
         entry(forPath: path)?.isView ?? false
     }
 
-    /// Distinct frontmatter property keys used across non-view notes in this group,
+    func isTemplate(path: String) -> Bool {
+        entry(forPath: path)?.isTemplate ?? false
+    }
+
+    /// Distinct frontmatter property keys used across content notes in this group,
     /// ordered by frequency descending then alphabetically.
     func propertyKeySummaries() -> [WorkspacePropertyKeySummary] {
         var displayKeyByCanonical: [String: String] = [:]
@@ -264,7 +273,7 @@ struct WorkspaceIndex {
             }
         }
         var counts: [String: Int] = [:]
-        for entry in entries where !entry.isView {
+        for entry in entries where !entry.excludesFromContentViews {
             for (rawKey, rawValue) in entry.frontmatterProperties {
                 guard !rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
                 let canonical = WorkspaceSearchIndex.canonicalPropertyKey(rawKey)
@@ -285,7 +294,7 @@ struct WorkspaceIndex {
         }
     }
 
-    /// Distinct non-empty values used for `key` across non-view notes in this group,
+    /// Distinct non-empty values used for `key` across content notes in this group,
     /// grouped case-insensitively and ordered by frequency descending then alphabetically.
     func propertyValueSummaries(forKey key: String) -> [WorkspacePropertyValueSummary] {
         let canonical = PropertySchema.normalizeKey(key)
@@ -293,7 +302,7 @@ struct WorkspaceIndex {
 
         var counts: [String: Int] = [:]
         var displayValueByLower: [String: String] = [:]
-        for entry in entries where !entry.isView {
+        for entry in entries where !entry.excludesFromContentViews {
             guard let raw = entry.frontmatterProperties[canonical] else {
                 continue
             }
@@ -424,18 +433,17 @@ struct WorkspaceIndex {
             let title = noteSummary.isUntitled ? fallbackTitle : noteSummary.title
             let preview = WorkspaceIndex.twoLinePreview(from: body, omittingTitle: noteSummary.isUntitled ? nil : noteSummary.title)
             let tags = WorkspaceHashtags.extract(from: body)
-            let isContact = document.isContact
-            let isView = document.isView
+            let documentKind = document.documentKind
+            let excludesFromContent = documentKind.excludesFromContentViews
             let dir = WorkspacePath.parentDirectory(of: path)
 
             var summary = WorkspaceEntrySummary(
                 path: path,
                 title: title,
-                preview: isView ? nil : preview,
+                preview: excludesFromContent ? nil : preview,
                 updatedAt: updatedAt,
-                tags: isView ? [] : tags,
-                isContact: isContact,
-                isView: isView,
+                tags: excludesFromContent ? [] : tags,
+                documentKind: documentKind,
                 directoryLabel: dir.isEmpty ? nil : dir,
                 icon: document.icon,
                 isPinned: document.isPinned
@@ -465,10 +473,10 @@ struct WorkspaceIndex {
             }
             summary.checklistPreview = WorkspaceIndex.twoLinePreview(from: previewBody, omittingTitle: explicitTitle)
             self.summary = summary
-            todo = isView ? nil : WorkspaceTodoExtractor.extractPageGroup(
+            todo = excludesFromContent ? nil : WorkspaceTodoExtractor.extractPageGroup(
                 summary: summary, document: document, pageMetadata: pageMetadata, roster: roster
             )
-            self.calendar = isView ? ([], [:]) : WorkspaceCalendarExtractor.extractItems(
+            self.calendar = excludesFromContent ? ([], [:]) : WorkspaceCalendarExtractor.extractItems(
                 summary: summary,
                 document: document,
                 pageMetadata: pageMetadata,
@@ -550,8 +558,10 @@ struct WorkspaceIndex {
             }
             resolvedEntries.append(summary)
 
-            for prop in page.userPropertyKeys where propertyKeysByID[prop.id] == nil {
-                propertyKeysByID[prop.id] = prop.key
+            if !summary.excludesFromContentViews {
+                for prop in page.userPropertyKeys where propertyKeysByID[prop.id] == nil {
+                    propertyKeysByID[prop.id] = prop.key
+                }
             }
             if !summary.isArchived && !summary.isHidden {
                 for tag in summary.tags {
@@ -806,7 +816,7 @@ struct WorkspaceIndex {
                     preview: nil,
                     updatedAt: info.updatedAt,
                     tags: [],
-                    isContact: false,
+                    documentKind: .note,
                     directoryLabel: dir.isEmpty ? nil : dir,
                     icon: nil,
                     isPinned: false,
@@ -1075,8 +1085,7 @@ struct WorkspaceLinkMetadataIndex {
             let source: String
             let title: String
             let icon: String?
-            let isContact: Bool
-            let isView: Bool
+            let documentKind: NoteDocument.DocumentKind
             let isPinned: Bool
             let isDirectlyArchived: Bool
             let shortDescription: String?
@@ -1116,8 +1125,7 @@ struct WorkspaceLinkMetadataIndex {
                         source: source,
                         title: title,
                         icon: document.icon,
-                        isContact: document.isContact,
-                        isView: document.isView,
+                        documentKind: document.documentKind,
                         isPinned: document.isPinned,
                         isDirectlyArchived: document.isArchived && !WorkspacePath.isRoot(path),
                         shortDescription: descriptions.short,
@@ -1134,8 +1142,10 @@ struct WorkspaceLinkMetadataIndex {
                 if meta.isDirectlyArchived {
                     directlyArchivedPaths.append(path)
                 }
-                for prop in meta.userPropertyKeys where propertyKeysByID[prop.id] == nil {
-                    propertyKeysByID[prop.id] = prop.key
+                if !meta.documentKind.excludesFromContentViews {
+                    for prop in meta.userPropertyKeys where propertyKeysByID[prop.id] == nil {
+                        propertyKeysByID[prop.id] = prop.key
+                    }
                 }
 
                 let dir = WorkspacePath.parentDirectory(of: path)
@@ -1145,8 +1155,7 @@ struct WorkspaceLinkMetadataIndex {
                     preview: nil,
                     updatedAt: modifiedAtForPath(path),
                     tags: [],
-                    isContact: meta.isContact,
-                    isView: meta.isView,
+                    documentKind: meta.documentKind,
                     directoryLabel: dir.isEmpty ? nil : dir,
                     icon: meta.icon,
                     isPinned: meta.isPinned

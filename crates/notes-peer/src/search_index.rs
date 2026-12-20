@@ -35,6 +35,7 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
              is_archived INTEGER NOT NULL CHECK (is_archived IN (0, 1)),
              is_contact INTEGER NOT NULL CHECK (is_contact IN (0, 1)),
              is_view INTEGER NOT NULL CHECK (is_view IN (0, 1)),
+             is_template INTEGER NOT NULL DEFAULT 0 CHECK (is_template IN (0, 1)),
              has_todo INTEGER NOT NULL CHECK (has_todo IN (0, 1)),
              has_open_todo INTEGER NOT NULL CHECK (has_open_todo IN (0, 1)),
              has_done_todo INTEGER NOT NULL CHECK (has_done_todo IN (0, 1)),
@@ -67,17 +68,26 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
          CREATE INDEX IF NOT EXISTS idx_search_path_prefix_room ON search_path_prefix (room);
          DROP TABLE IF EXISTS search_person;",
     )?;
-    let has_created_at_ms: bool = db
+    let existing_cols: Vec<String> = db
         .prepare("PRAGMA table_info(search_note)")?
         .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<std::result::Result<Vec<_>, _>>()?
-        .iter()
-        .any(|col| col == "created_at_ms");
-    if !has_created_at_ms {
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut needs_rebuild = false;
+    if !existing_cols.iter().any(|col| col == "created_at_ms") {
         db.execute(
             "ALTER TABLE search_note ADD COLUMN created_at_ms INTEGER NOT NULL DEFAULT 0",
             [],
         )?;
+        needs_rebuild = true;
+    }
+    if !existing_cols.iter().any(|col| col == "is_template") {
+        db.execute(
+            "ALTER TABLE search_note ADD COLUMN is_template INTEGER NOT NULL DEFAULT 0 CHECK (is_template IN (0, 1))",
+            [],
+        )?;
+        needs_rebuild = true;
+    }
+    if needs_rebuild {
         db.execute("DELETE FROM search_note", [])?;
     }
     let has_property_source: bool = db
@@ -194,9 +204,16 @@ struct ExtractedMetadata {
     is_directly_archived: bool,
     is_contact: bool,
     is_view: bool,
+    is_template: bool,
     has_todo: bool,
     has_open_todo: bool,
     has_done_todo: bool,
+}
+
+impl ExtractedMetadata {
+    fn is_non_content_doc(&self) -> bool {
+        self.is_view || self.is_template
+    }
 }
 
 fn strip_yaml_inline_comment(raw: &str) -> &str {
@@ -508,6 +525,8 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
                             meta.is_contact = true;
                         } else if val.eq_ignore_ascii_case("view") {
                             meta.is_view = true;
+                        } else if val.eq_ignore_ascii_case("template") {
+                            meta.is_template = true;
                         }
                     }
                     meta.properties.insert(canon, val);
@@ -521,34 +540,36 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
         markdown
     };
 
-    if !meta.is_view {
+    if !meta.is_non_content_doc() {
         extract_hashtags(body, &mut meta.tags);
     }
 
-    let mut in_fence = false;
-    for line in body.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
-            continue;
-        }
-        if let Some(rest) = trimmed
-            .strip_prefix("- [")
-            .or_else(|| trimmed.strip_prefix("* ["))
-        {
-            if rest.starts_with(" ] ") || rest == " ]" {
-                meta.has_todo = true;
-                meta.has_open_todo = true;
-            } else if rest.starts_with("x] ")
-                || rest.starts_with("X] ")
-                || rest == "x]"
-                || rest == "X]"
+    if !meta.is_non_content_doc() {
+        let mut in_fence = false;
+        for line in body.lines() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                in_fence = !in_fence;
+                continue;
+            }
+            if in_fence {
+                continue;
+            }
+            if let Some(rest) = trimmed
+                .strip_prefix("- [")
+                .or_else(|| trimmed.strip_prefix("* ["))
             {
-                meta.has_todo = true;
-                meta.has_done_todo = true;
+                if rest.starts_with(" ] ") || rest == " ]" {
+                    meta.has_todo = true;
+                    meta.has_open_todo = true;
+                } else if rest.starts_with("x] ")
+                    || rest.starts_with("X] ")
+                    || rest == "x]"
+                    || rest == "X]"
+                {
+                    meta.has_todo = true;
+                    meta.has_done_todo = true;
+                }
             }
         }
     }
@@ -702,9 +723,9 @@ pub(crate) fn index_note_in_tx(
     tx.prepare_cached(
         "INSERT INTO search_note (
              room, path, path_lower, has_document, is_directly_archived, is_archived,
-             is_contact, is_view, has_todo, has_open_todo, has_done_todo,
+             is_contact, is_view, is_template, has_todo, has_open_todo, has_done_todo,
              created_at_ms, updated_at_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
          ON CONFLICT(room) DO UPDATE SET
              path = excluded.path,
              path_lower = excluded.path_lower,
@@ -713,6 +734,7 @@ pub(crate) fn index_note_in_tx(
              is_archived = excluded.is_archived,
              is_contact = excluded.is_contact,
              is_view = excluded.is_view,
+             is_template = excluded.is_template,
              has_todo = excluded.has_todo,
              has_open_todo = excluded.has_open_todo,
              has_done_todo = excluded.has_done_todo,
@@ -728,6 +750,7 @@ pub(crate) fn index_note_in_tx(
         i64::from(inherited_archived),
         i64::from(meta.is_contact),
         i64::from(meta.is_view),
+        i64::from(meta.is_template),
         i64::from(meta.has_todo),
         i64::from(meta.has_open_todo),
         i64::from(meta.has_done_todo),
@@ -970,12 +993,19 @@ pub fn query_candidate_rooms(
                             sql_wheres.push("sn.is_view = 1".to_owned());
                             narrowed_by_index = true;
                         }
+                        "template" | "templates" => {
+                            sql_wheres.push("sn.is_template = 1".to_owned());
+                            narrowed_by_index = true;
+                        }
                         "todo" | "todos" => {
                             sql_wheres.push("sn.has_todo = 1".to_owned());
                             narrowed_by_index = true;
                         }
                         "note" | "notes" => {
-                            sql_wheres.push("sn.is_contact = 0 AND sn.is_view = 0".to_owned());
+                            sql_wheres.push(
+                                "sn.is_contact = 0 AND sn.is_view = 0 AND sn.is_template = 0"
+                                    .to_owned(),
+                            );
                             narrowed_by_index = true;
                         }
                         other
@@ -1937,5 +1967,58 @@ status: in-progress
             .unwrap()
             .notes;
         assert_eq!(after_clear_empty.len(), 2);
+    }
+
+    #[test]
+    fn template_notes_are_indexed_as_non_content_and_match_type_template() {
+        let dir = tempdir().unwrap();
+        let notes =
+            crate::LocalNotes::open(dir.path().join("notes.db").to_string_lossy().into_owned())
+                .unwrap();
+        notes
+            .save_note(
+                "templates/meeting.md".into(),
+                "---\ntype: template\nvars:\n  - topic\n  - name: owner\n    label: Owner\n---\n# {{topic}}\n- [ ] Placeholder todo #placeholder\n".into(),
+            )
+            .unwrap();
+        notes
+            .save_note(
+                "notes/real.md".into(),
+                "# Real Note\n- [ ] Real todo #placeholder\n".into(),
+            )
+            .unwrap();
+
+        let template_query = json!({ "where": { "all": [["type", "=", "template"]] } });
+        let templates = notes
+            .notes_for_search_view(Some(&template_query), None)
+            .unwrap();
+        assert_eq!(
+            templates.iter().map(|n| n.path.as_str()).collect::<Vec<_>>(),
+            vec!["templates/meeting.md"]
+        );
+
+        let note_query = json!({ "where": { "all": [["type", "=", "note"]] } });
+        let plain_notes = notes.notes_for_search_view(Some(&note_query), None).unwrap();
+        assert_eq!(
+            plain_notes
+                .iter()
+                .map(|n| n.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["notes/real.md"]
+        );
+
+        let todo_query = json!({ "where": { "all": [["type", "=", "todo"]] } });
+        let todos = notes.notes_for_search_view(Some(&todo_query), None).unwrap();
+        assert_eq!(
+            todos.iter().map(|n| n.path.as_str()).collect::<Vec<_>>(),
+            vec!["notes/real.md"]
+        );
+
+        let tag_query = json!({ "where": { "all": [["tags", "in", ["#placeholder"]]] } });
+        let tagged = notes.notes_for_search_view(Some(&tag_query), None).unwrap();
+        assert_eq!(
+            tagged.iter().map(|n| n.path.as_str()).collect::<Vec<_>>(),
+            vec!["notes/real.md"]
+        );
     }
 }

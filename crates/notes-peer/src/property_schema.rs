@@ -166,6 +166,7 @@ pub fn is_system_property_key_str(raw: &str) -> bool {
             | "pinned"
             | "archived"
             | "views"
+            | "vars"
             | "created at"
             | "created_at"
             | "created-at"

@@ -48,7 +48,7 @@ private struct Entry: Encodable {
     init(_ entry: WorkspaceEntrySummary) {
         path = entry.path
         title = entry.displayTitle
-        kind = entry.isContact ? "contact" : "note"
+        kind = entry.documentKind.evalItemKind
         tags = entry.tags
         updatedAtMs = milliseconds(entry.updatedAt)
         isArchived = entry.isArchived

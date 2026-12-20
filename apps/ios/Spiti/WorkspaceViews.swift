@@ -112,6 +112,8 @@ private struct WorkspaceCreationSheetsModifier: ViewModifier {
     @Binding var showingWorkspaceContactPicker: Bool
     @Binding var newViewTarget: CreationDirectoryTarget?
     @Binding var newViewErrorMessage: String?
+    @Binding var pendingTemplateLaunch: TemplateLaunchRequest?
+    let onFinishTemplateLaunch: (TemplateLaunchRequest, [String: String]) -> Void
     let onOpenEntry: (String) -> Void
 
     func body(content: Content) -> some View {
@@ -168,6 +170,19 @@ private struct WorkspaceCreationSheetsModifier: ViewModifier {
                         newViewErrorMessage = error.localizedDescription
                     }
                 }
+            }
+            .sheet(item: $pendingTemplateLaunch) { request in
+                TemplateVariablesPromptSheet(
+                    request: request,
+                    initialValues: store.defaultVariableValues(for: request),
+                    onCancel: {
+                        pendingTemplateLaunch = nil
+                    },
+                    onSubmit: { values in
+                        pendingTemplateLaunch = nil
+                        onFinishTemplateLaunch(request, values)
+                    }
+                )
             }
             .modifier(PluginSheetPresenter(pluginHost: store.pluginHost))
             .alert(
@@ -454,6 +469,7 @@ struct WorkspaceRootView: View {
     @State private var showingWorkspaceContactPicker = false
     @State private var newViewTarget: CreationDirectoryTarget? = nil
     @State private var newViewErrorMessage: String? = nil
+    @State private var pendingTemplateLaunch: TemplateLaunchRequest? = nil
     @State private var searchQuery = ""
     @State private var searchSelectedTags: Set<String> = []
     @State private var pendingSearchFocus = false
@@ -839,6 +855,8 @@ struct WorkspaceRootView: View {
                 showingWorkspaceContactPicker: $showingWorkspaceContactPicker,
                 newViewTarget: $newViewTarget,
                 newViewErrorMessage: $newViewErrorMessage,
+                pendingTemplateLaunch: $pendingTemplateLaunch,
+                onFinishTemplateLaunch: finishTemplateLaunch,
                 onOpenEntry: openEntry
             )
         )
@@ -1437,6 +1455,10 @@ struct WorkspaceRootView: View {
         openNewDraft(.blank(inDirectory: directory))
     }
 
+    private func createNewTemplate(inDirectory directory: String) {
+        openNewDraft(store.prepareNewTemplateDraft(inDirectory: directory))
+    }
+
     private func presentNewContact(inDirectory directory: String) {
         newContactTarget = CreationDirectoryTarget(directory: directory)
     }
@@ -1850,20 +1872,24 @@ struct WorkspaceRootView: View {
         }
     }
 
-    private func executeAndOpenQuickAction(
-        _ resolved: ResolvedPathQuickAction,
-        initialTitle: String? = nil,
-        sourcePaneID: UUID? = nil
-    ) {
-        let draft = store.prepareQuickActionDraft(resolved, initialTitle: initialTitle)
+    private func startTemplateLaunch(_ request: TemplateLaunchRequest) {
+        if request.variables.isEmpty {
+            finishTemplateLaunch(request, variableValues: [:])
+        } else {
+            pendingTemplateLaunch = request
+        }
+    }
+
+    private func finishTemplateLaunch(_ request: TemplateLaunchRequest, variableValues: [String: String]) {
+        let draft = store.prepareDraft(for: request, variableValues: variableValues)
         let target: WorkspaceSidebarSelection = .newDraft(draft)
         #if targetEnvironment(macCatalyst)
         if usesSidebarNavigation {
             WorkspaceNavigator.execute(
                 selection: target,
                 autoFocus: true,
-                disposition: resolved.action.openMode.openDisposition,
-                sourcePaneID: sourcePaneID,
+                disposition: request.openMode.openDisposition,
+                sourcePaneID: request.sourcePaneID,
                 controller: layoutController,
                 availableSize: macSplitContainerSize,
                 openExternalURL: { openURL($0) },
@@ -1878,6 +1904,34 @@ struct WorkspaceRootView: View {
         } else {
             compactNavPath.append(.newDraft(draft))
         }
+    }
+
+    private func executeAndOpenQuickAction(
+        _ resolved: ResolvedPathQuickAction,
+        initialTitle: String? = nil,
+        sourcePaneID: UUID? = nil
+    ) {
+        let request = store.resolveQuickActionLaunch(
+            resolved,
+            initialTitle: initialTitle,
+            sourcePaneID: sourcePaneID
+        )
+        startTemplateLaunch(request)
+    }
+
+    private func executeTemplate(
+        logicalPath: CanonicalLogicalPath,
+        inDirectory directory: String,
+        initialTitle: String? = nil
+    ) {
+        guard let request = store.resolveTemplateLaunch(
+            templateLogicalPath: logicalPath,
+            targetDirectory: directory,
+            titleOverride: initialTitle
+        ) else {
+            return
+        }
+        startTemplateLaunch(request)
     }
 
     private func makeQuickActionCommand(_ resolved: ResolvedPathQuickAction) -> LauncherCommand {
@@ -2000,6 +2054,21 @@ struct WorkspaceRootView: View {
                 keywords: ["new", "create", "contact", "person", "people"],
                 acceptsTypedTitle: true, footerVerb: "create") { typedTitle in
                 newContactTarget = CreationDirectoryTarget(directory: trimmedDir, initialTitle: typedTitle ?? "")
+            }
+            add("create-template", title: "New Template", category: .create,
+                systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon,
+                keywords: ["new", "create", "template"],
+                footerVerb: "create") { _ in
+                createNewTemplate(inDirectory: trimmedDir)
+            }
+            for template in store.allTemplates {
+                let cmdID = "template:\(template.logicalPath.rawValue)"
+                add(cmdID, title: "New from Template: \(template.title)", category: .create,
+                    systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon,
+                    keywords: ["template", "new", "create", template.title, template.logicalPath.rawValue],
+                    acceptsTypedTitle: true, footerVerb: "create") { typedTitle in
+                    executeTemplate(logicalPath: template.logicalPath, inDirectory: trimmedDir, initialTitle: typedTitle)
+                }
             }
             for hostCmd in store.pluginHost.launcherCommands() where hostCmd.command.acceptsPathInput {
                 let pluginCmd = hostCmd.command
@@ -2262,6 +2331,23 @@ struct WorkspaceRootView: View {
             category: .views, systemImage: "doc.text.magnifyingglass",
             keywords: ["create", "view", "kanban", "calendar", "todos", "contacts", "add"],
             boundTarget: activeCreateTarget, footerVerb: "create")
+
+        addDispatched(CommandID.newTemplate, title: "New Template",
+            subtitle: activeCreateTarget == nil ? "Create in workspace root" : nil,
+            category: .note, systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon,
+            keywords: ["create", "template", "add"],
+            boundTarget: activeCreateTarget, footerVerb: "create")
+
+        for template in store.allTemplates {
+            let cmdID = "template:\(template.logicalPath.rawValue)"
+            add(cmdID, title: "New from Template: \(template.title)",
+                subtitle: activeCreateTarget == nil ? "Create in workspace root" : nil,
+                category: .note, systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon,
+                keywords: ["template", "new", "create", template.title, template.logicalPath.rawValue],
+                boundTarget: activeCreateTarget, footerVerb: "create") {
+                executeTemplate(logicalPath: template.logicalPath, inDirectory: activeNewNoteDirectory)
+            }
+        }
 
         addDispatched(CommandID.searchWorkspace, title: "Search Workspace", subtitle: "Find across all notes",
             category: .navigation, systemImage: "magnifyingglass",
@@ -2654,6 +2740,9 @@ struct WorkspaceRootView: View {
             case CommandID.newView:
                 presentNewView(inDirectory: activeNewNoteDirectory)
                 return .executed
+            case CommandID.newTemplate:
+                createNewTemplate(inDirectory: activeNewNoteDirectory)
+                return .executed
             case CommandID.saveNote:
                 saveActiveNote()
                 return .executed
@@ -2783,6 +2872,19 @@ struct WorkspaceRootView: View {
                 if let tabIdx = CommandID.tabIndex(for: id) {
                     guard let action = macSelectTabAtIndexAction else { return .unavailable(reason: "Tabs unavailable") }
                     action(tabIdx)
+                    return .executed
+                }
+                if id.hasPrefix("template:") {
+                    let rawLogical = String(id.dropFirst("template:".count))
+                    let logicalPath = CanonicalLogicalPath(rawLogical)
+                    guard let request = store.resolveTemplateLaunch(
+                        templateLogicalPath: logicalPath,
+                        targetDirectory: activeNewNoteDirectory,
+                        titleOverride: input
+                    ) else {
+                        return .unavailable(reason: "Template not found")
+                    }
+                    startTemplateLaunch(request)
                     return .executed
                 }
                 if let hostCmd = store.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == id }) {

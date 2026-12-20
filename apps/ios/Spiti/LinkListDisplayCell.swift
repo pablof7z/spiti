@@ -233,6 +233,7 @@ struct LinkListDisplayRow: Equatable {
     let subtitle: String?
     let emojiIcon: String?
     let iconImage: UIImage?
+    var fallbackSystemSymbol: String? = nil
     let statusBadge: String?
     let isExternal: Bool
     var isArchived: Bool = false
@@ -271,6 +272,7 @@ struct LinkListDisplayRow: Equatable {
             subtitle: subtitle,
             emojiIcon: emoji,
             iconImage: iconImage,
+            fallbackSystemSymbol: isExternal ? nil : entry?.defaultSystemIcon,
             statusBadge: statusBadge,
             isExternal: isExternal,
             isArchived: entry?.isArchived == true,
@@ -373,7 +375,11 @@ final class LinkListDisplayCell: UICollectionViewListCell {
             case .blankPlaceholder:
                 content.image = Self.placeholderIcon(pointSize: iconPointSize)
             case .systemSymbol:
-                content.image = Self.fallbackSymbolIcon(isExternal: row.isExternal, pointSize: iconPointSize)
+                content.image = Self.fallbackSymbolIcon(
+                    isExternal: row.isExternal,
+                    customSymbol: row.fallbackSystemSymbol,
+                    pointSize: iconPointSize
+                )
                 content.imageProperties.tintColor = .secondaryLabel
             }
             content.imageProperties.maximumSize = iconSize
@@ -485,8 +491,12 @@ final class LinkListDisplayCell: UICollectionViewListCell {
             .withRenderingMode(.alwaysOriginal)
     }
 
-    static func fallbackSymbolIcon(isExternal: Bool, pointSize: CGFloat) -> UIImage {
-        let symbolName = isExternal ? "link" : "doc.text"
+    static func fallbackSymbolIcon(
+        isExternal: Bool,
+        customSymbol: String? = nil,
+        pointSize: CGFloat
+    ) -> UIImage {
+        let symbolName = isExternal ? "link" : (customSymbol ?? NoteDocument.DocumentKind.note.defaultSystemIcon)
         let symbolConfig = UIImage.SymbolConfiguration(pointSize: pointSize * 0.56, weight: .regular)
         let symbol = UIImage(systemName: symbolName, withConfiguration: symbolConfig)
         let canvas = CGSize(width: pointSize, height: pointSize)

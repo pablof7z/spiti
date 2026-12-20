@@ -2270,8 +2270,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 systemImage = viewSummary.view.systemIcon
             } else if WorkspacePath.isRoot(path) {
                 systemImage = "house"
-            } else if entry?.isContact == true {
-                systemImage = "person.crop.circle"
+            } else if let entry, entry.documentKind != .note {
+                systemImage = entry.defaultSystemIcon
             } else if let nodeID = nodeIDByLowerPath[path.lowercased()], let node = nodeByID[nodeID] {
                 systemImage = node.systemImage
             } else if let fullTreeImage = fullTreeSystemImageByLowerPath[path.lowercased()] {
