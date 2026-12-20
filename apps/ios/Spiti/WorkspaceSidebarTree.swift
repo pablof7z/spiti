@@ -1388,16 +1388,13 @@ enum WorkspaceSidebarTree {
 enum SidebarNavigationOrigin: Equatable {
     /// Explicit click on a sidebar row (`.home`, `.pinned`, `.note`) or initial restore.
     case sidebar
-    /// Navigation triggered inside detail content (wikilinks, `⌘P`, Back/Forward, cards, new note).
+    /// Navigation from links, the launcher, history, or a change in the focused pane or tab.
     case detailNavigation
-    /// Switching focus between existing Mac Catalyst split panes or tabs.
-    case paneFocusSwitch
     /// Explicit tap on the hoist breadcrumb header (`nil` = Home/de-hoist, non-nil = ancestor container).
     case breadcrumbOverride(String?)
 }
 
-/// Pure, deterministic state machine for Option 1 automatic pinned-container sidebar hoisting
-/// with clickable breadcrumb de-hoisting and scope hysteresis.
+/// Keeps the sidebar scoped to the current note's pinned container and remembers manual breadcrumb overrides.
 struct WorkspaceSidebarHoistState: Equatable {
     /// Active hoisted container `notePath` (`nil` = global `/` tree).
     private(set) var hoistRootPath: String?
@@ -1472,9 +1469,6 @@ struct WorkspaceSidebarHoistState: Equatable {
         pinnedPathsLower: Set<String>
     ) {
         switch origin {
-        case .paneFocusSwitch:
-            return
-
         case .breadcrumbOverride(let targetRootPath):
             guard let targetRootPath else {
                 if let activePath = selection?.activeNotePath,
@@ -1501,86 +1495,46 @@ struct WorkspaceSidebarHoistState: Equatable {
                 suppressedAutoHoistRootLower = nil
             }
 
-        case .sidebar:
-            suppressedAutoHoistRootLower = nil
-            switch selection {
-            case .home:
-                hoistRootPath = nil
-                isExplicitBreadcrumbScope = false
-            case .search, .newDraft, .web, .whatsNew, .pendingUpdates, .none:
-                return
-            case .note(let path):
-                if WorkspacePath.isRoot(path) {
-                    hoistRootPath = nil
-                    isExplicitBreadcrumbScope = false
-                    return
-                }
-                if let match = WorkspaceSidebarTree.longestPrefixPinnedContainer(
-                    forNotePath: path,
-                    in: tree,
-                    pinnedPathsLower: pinnedPathsLower
-                ) {
-                    hoistRootPath = match.notePath
-                    isExplicitBreadcrumbScope = false
-                } else if pinnedPathsLower.contains(path.lowercased()) {
-                    // Pinned leaf / View with no pinned container ancestor preserves current hoist scope.
-                    return
-                } else if isExplicitBreadcrumbScope,
-                          let currentRoot = hoistRootPath,
-                          WorkspaceSidebarTree.isDescendant(notePath: path, ofRootNotePath: currentRoot, in: tree) {
-                    return
-                } else {
-                    hoistRootPath = nil
-                    isExplicitBreadcrumbScope = false
-                }
+        case .sidebar, .detailNavigation:
+            if origin == .sidebar {
+                suppressedAutoHoistRootLower = nil
             }
 
-        case .detailNavigation:
             switch selection {
             case .home:
-                hoistRootPath = nil
-                isExplicitBreadcrumbScope = false
-                suppressedAutoHoistRootLower = nil
+                reset()
             case .search, .newDraft, .web, .whatsNew, .pendingUpdates, .none:
                 return
             case .note(let path):
                 if WorkspacePath.isRoot(path) {
-                    hoistRootPath = nil
-                    isExplicitBreadcrumbScope = false
-                    suppressedAutoHoistRootLower = nil
+                    reset()
                     return
                 }
+
                 let match = WorkspaceSidebarTree.longestPrefixPinnedContainer(
                     forNotePath: path,
                     in: tree,
                     pinnedPathsLower: pinnedPathsLower
                 )
-                guard let currentRoot = hoistRootPath else {
-                    guard let match else {
-                        suppressedAutoHoistRootLower = nil
-                        return
-                    }
-                    let matchLower = match.notePath.lowercased()
-                    if suppressedAutoHoistRootLower == matchLower {
-                        return
-                    }
-                    suppressedAutoHoistRootLower = nil
-                    hoistRootPath = match.notePath
-                    isExplicitBreadcrumbScope = false
+                if let match, match.notePath.lowercased() == suppressedAutoHoistRootLower {
                     return
                 }
 
-                if let match,
-                   match.notePath.caseInsensitiveCompare(currentRoot) != .orderedSame,
-                   WorkspaceSidebarTree.isDescendant(
-                       notePath: match.notePath,
-                       ofRootNotePath: currentRoot,
-                       in: tree
-                   ) {
-                    hoistRootPath = match.notePath
-                    isExplicitBreadcrumbScope = false
-                    suppressedAutoHoistRootLower = nil
+                if isExplicitBreadcrumbScope,
+                   let currentRoot = hoistRootPath,
+                   (path.caseInsensitiveCompare(currentRoot) == .orderedSame ||
+                    WorkspaceSidebarTree.isDescendant(notePath: path, ofRootNotePath: currentRoot, in: tree)) {
+                    guard let match,
+                          WorkspaceSidebarTree.isDescendant(
+                              notePath: match.notePath,
+                              ofRootNotePath: currentRoot,
+                              in: tree
+                          ) else { return }
                 }
+
+                hoistRootPath = match?.notePath
+                isExplicitBreadcrumbScope = false
+                suppressedAutoHoistRootLower = nil
             }
         }
     }

@@ -1114,45 +1114,44 @@ final class LauncherTests: XCTestCase {
         XCTAssertEqual(presentation.commandPrompt?.target, .command(id: "plugin.mosaico.mount"))
     }
 
-    func testLauncherSessionStateDismissalFreezesSnapshotAndIgnoresLateBindingWrites() {
-        var session = LauncherSessionState()
+    @MainActor
+    func testLauncherSessionControllerDismissalFreezesSnapshotAndIgnoresLateBindingWrites() {
+        let session = LauncherSessionController()
         XCTAssertFalse(session.isOpen)
-        XCTAssertEqual(session.presentedValue, LauncherSessionState.dismissedFallback)
+        XCTAssertEqual(session.presentation, LauncherSessionController.dismissedFallback)
 
         // Repeated reads while closed must not synthesize fresh selectionTokens
-        XCTAssertEqual(session.presentedValue.selectionToken, session.presentedValue.selectionToken)
+        XCTAssertEqual(session.presentation.selectionToken, session.presentation.selectionToken)
 
-        // Opening records active and lastActive
+        // Opening records presentation and flips isOpen
         let opened = LauncherPresentationState(
             spec: LauncherPresetSpec(tab: .commands, scopePath: nil, query: "sync"),
             querySelection: .end
         )
         session.open(opened)
         XCTAssertTrue(session.isOpen)
-        XCTAssertEqual(session.presentedValue, opened)
+        XCTAssertEqual(session.presentation, opened)
 
-        // Mutating while open updates both active and lastActive
+        // Mutating while open updates presentation
         var edited = opened
         edited.spec.query = "settings"
-        session.updateIfOpen(edited)
+        session.presentation = edited
         XCTAssertTrue(session.isOpen)
-        XCTAssertEqual(session.presentedValue, edited)
+        XCTAssertEqual(session.presentation, edited)
 
-        // Dismissing closes the session while freezing presentedValue at the last active snapshot
+        // Dismissing closes the session while freezing presentation at the last active snapshot
         session.dismiss()
         XCTAssertFalse(session.isOpen)
-        XCTAssertNil(session.active)
-        XCTAssertEqual(session.presentedValue, edited)
-        XCTAssertEqual(session.presentedValue.selectionToken, edited.selectionToken)
+        XCTAssertEqual(session.presentation, edited)
+        XCTAssertEqual(session.presentation.selectionToken, edited.selectionToken)
 
         // Late binding writes during sheet dismissal (e.g. TabView layout switching to .pinned)
         // must NOT resurrect the dismissed sheet or alter the frozen snapshot
         var lateTabWrite = edited
         lateTabWrite.spec.tab = .pinned
-        session.updateIfOpen(lateTabWrite)
+        session.presentation = lateTabWrite
         XCTAssertFalse(session.isOpen, "Late binding write while dismissing must never reopen the launcher sheet")
-        XCTAssertNil(session.active)
-        XCTAssertEqual(session.presentedValue, edited)
+        XCTAssertEqual(session.presentation, edited)
 
         // Explicitly opening again starts a fresh active session
         let reopened = LauncherPresentationState(
@@ -1160,7 +1159,7 @@ final class LauncherTests: XCTestCase {
         )
         session.open(reopened)
         XCTAssertTrue(session.isOpen)
-        XCTAssertEqual(session.presentedValue, reopened)
+        XCTAssertEqual(session.presentation, reopened)
     }
 
     // MARK: - Omnibox URL Classification & Ranking

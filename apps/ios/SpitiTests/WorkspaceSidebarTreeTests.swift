@@ -1400,21 +1400,36 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         XCTAssertEqual(context.children.map(\.notePath), ["1/2/other.md", "1/2/3.md"])
     }
 
+    func testHoistFollowsNavigationOutOfPinnedContainer() {
+        let tree = makeNestedHoistFixtureTree()
+        let pinned: Set<String> = ["1/readme.md", "1/2/readme.md", "solo-leaf.md"]
+        var state = WorkspaceSidebarHoistState()
+
+        state.applyNavigation(selection: .note(path: "1/2/README.md"), origin: .sidebar, tree: tree, pinnedPathsLower: pinned)
+        XCTAssertEqual(state.hoistRootPath, "1/2/README.md")
+
+        state.applyNavigation(selection: .note(path: "1/2/3.md"), origin: .detailNavigation, tree: tree, pinnedPathsLower: pinned)
+        XCTAssertEqual(state.hoistRootPath, "1/2/README.md")
+
+        state.applyNavigation(selection: .note(path: "1/sibling.md"), origin: .detailNavigation, tree: tree, pinnedPathsLower: pinned)
+        XCTAssertEqual(state.hoistRootPath, "1/README.md")
+
+        state.applyNavigation(selection: .note(path: "other/doc.md"), origin: .detailNavigation, tree: tree, pinnedPathsLower: pinned)
+        XCTAssertNil(state.hoistRootPath)
+
+        state.applyNavigation(selection: .note(path: "1/2/3.md"), origin: .detailNavigation, tree: tree, pinnedPathsLower: pinned)
+        XCTAssertEqual(state.hoistRootPath, "1/2/README.md")
+
+        state.applyNavigation(selection: .note(path: "solo-leaf.md"), origin: .sidebar, tree: tree, pinnedPathsLower: pinned)
+        XCTAssertNil(state.hoistRootPath)
+    }
+
     func testHoistStateMachineHandlesBreadcrumbDeHoistHysteresisAndUnpinFallback() {
         let tree = makeNestedHoistFixtureTree()
         let pinned: Set<String> = ["1/readme.md", "1/2/readme.md", "solo-leaf.md"]
         var state = WorkspaceSidebarHoistState()
 
         state.applyNavigation(selection: .note(path: "1/2/3.md"), origin: .sidebar, tree: tree, pinnedPathsLower: pinned)
-        XCTAssertEqual(state.hoistRootPath, "1/2/README.md")
-
-        state.applyNavigation(selection: .note(path: "other/doc.md"), origin: .paneFocusSwitch, tree: tree, pinnedPathsLower: pinned)
-        XCTAssertEqual(state.hoistRootPath, "1/2/README.md")
-
-        state.applyNavigation(selection: .note(path: "other/doc.md"), origin: .detailNavigation, tree: tree, pinnedPathsLower: pinned)
-        XCTAssertEqual(state.hoistRootPath, "1/2/README.md")
-
-        state.applyNavigation(selection: .note(path: "solo-leaf.md"), origin: .sidebar, tree: tree, pinnedPathsLower: pinned)
         XCTAssertEqual(state.hoistRootPath, "1/2/README.md")
 
         state.applyNavigation(selection: .note(path: "1/2/3.md"), origin: .breadcrumbOverride("1/README.md"), tree: tree, pinnedPathsLower: pinned)

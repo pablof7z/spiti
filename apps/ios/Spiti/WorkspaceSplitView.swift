@@ -99,7 +99,6 @@ struct WorkspaceSplitView: View {
     #if targetEnvironment(macCatalyst)
     @State private var macTopBarHeight: CGFloat = 0
     @State private var macSplitContainerSize: CGSize = .zero
-    @State private var lastObservedActivePaneID: UUID?
     @StateObject private var hookErrorMonitor = MacHookErrorMonitor()
     #endif
 
@@ -140,29 +139,12 @@ struct WorkspaceSplitView: View {
         .onChange(of: selection) { _, newValue in
             detailNavPath = []
             if showsSidebar {
-                let origin: SidebarNavigationOrigin
-                if let pending = pendingSidebarNavigationTarget, pending == newValue {
-                    pendingSidebarNavigationTarget = nil
-                    origin = .sidebar
-                } else {
-                    #if targetEnvironment(macCatalyst)
-                    if let currentPaneID = layoutController?.activePaneID,
-                       let previousPaneID = lastObservedActivePaneID,
-                       currentPaneID != previousPaneID {
-                        lastObservedActivePaneID = currentPaneID
-                        origin = .paneFocusSwitch
-                    } else {
-                        lastObservedActivePaneID = layoutController?.activePaneID
-                        origin = .detailNavigation
-                    }
-                    #else
-                    origin = .detailNavigation
-                    #endif
-                }
-                if origin != .sidebar {
+                let handledBySidebar = pendingSidebarNavigationTarget == newValue
+                pendingSidebarNavigationTarget = nil
+                if !handledBySidebar {
                     hoistState.applyNavigation(
                         selection: newValue,
-                        origin: origin,
+                        origin: .detailNavigation,
                         tree: tree,
                         pinnedPathsLower: pinnedPathsLower
                     )
@@ -186,9 +168,6 @@ struct WorkspaceSplitView: View {
                 onPersist: showsSidebar ? { persistedInspectorOpen = $0 } : nil
             )
             if showsSidebar {
-                #if targetEnvironment(macCatalyst)
-                lastObservedActivePaneID = layoutController?.activePaneID
-                #endif
                 hoistState.applyNavigation(
                     selection: selection,
                     origin: .sidebar,
@@ -199,12 +178,6 @@ struct WorkspaceSplitView: View {
             }
         }
         #if targetEnvironment(macCatalyst)
-        .onChange(of: layoutController?.activePaneID) { _, newPaneID in
-            guard showsSidebar else { return }
-            if layoutController?.activeSelection == selection {
-                lastObservedActivePaneID = newPaneID
-            }
-        }
         .safeAreaInset(edge: .top, spacing: 0) {
             if showsSidebar, !hookErrorMonitor.visibleErrors.isEmpty {
                 MacHookFailureBanner(errors: hookErrorMonitor.visibleErrors) {
@@ -455,7 +428,7 @@ struct WorkspaceSplitView: View {
                 #if targetEnvironment(macCatalyst)
                 if handleMacModifiedOpen(target: target, sourcePaneID: nil) { return }
                 #endif
-                pendingSidebarNavigationTarget = target
+                pendingSidebarNavigationTarget = selection == target ? nil : target
                 hoistState.applyNavigation(
                     selection: target,
                     origin: .sidebar,
@@ -471,7 +444,7 @@ struct WorkspaceSplitView: View {
                 #if targetEnvironment(macCatalyst)
                 if handleMacModifiedOpen(target: target, sourcePaneID: nil) { return }
                 #endif
-                pendingSidebarNavigationTarget = target
+                pendingSidebarNavigationTarget = selection == target ? nil : target
                 hoistState.applyNavigation(
                     selection: target,
                     origin: .sidebar,

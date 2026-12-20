@@ -4191,6 +4191,40 @@ extension BlockWorkspaceWorkflowTests {
     }
 
     @MainActor
+    func testFollowingLinkOutsidePinnedProjectRestoresWorkspaceTree() throws {
+        #if !targetEnvironment(macCatalyst)
+        guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("Requires the regular-width sidebar.") }
+        #endif
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "pinned-hoist-showcase"
+        app.launch()
+
+        let pinnedSpiti = app.descendants(matching: .any)["sidebar-pinned-projects/spiti.md"].firstMatch
+        XCTAssertTrue(pinnedSpiti.waitForExistence(timeout: 10), app.debugDescription)
+        pinnedSpiti.tap()
+
+        let hoistHeader = app.buttons["sidebar-hoist-root-projects/spiti.md"].firstMatch
+        XCTAssertTrue(hoistHeader.waitForExistence(timeout: 5))
+        capture("Sidebar scoped to Spiti+", in: app)
+
+        let link = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH %@", "link-list-row-")).firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 5), app.debugDescription)
+        link.tap()
+
+        let personalNotes = app.descendants(matching: .any)["sidebar-note-personal-notes.md"].firstMatch
+        XCTAssertTrue(personalNotes.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(hoistHeader.exists)
+        capture("Full workspace tree after opening Personal Notes", in: app)
+
+        #if targetEnvironment(macCatalyst)
+        app.buttons["mac-history-back"].firstMatch.tap()
+        XCTAssertTrue(hoistHeader.waitForExistence(timeout: 5))
+        #endif
+    }
+
+    @MainActor
     func testPinnedHoistHeaderElidedBreadcrumbsAndTopSettings() throws {
         let app = XCUIApplication()
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "pinned-hoist-showcase"

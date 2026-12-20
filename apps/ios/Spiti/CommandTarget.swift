@@ -301,13 +301,15 @@ struct LauncherPresentationState: Equatable, Sendable {
 
 /// Owns the optional active `LauncherPresentationState` together with the frozen last-active snapshot.
 /// While a compact `.sheet` is animating out (`active == nil`), SwiftUI keeps reading and occasionally
-/// writing to the presentation binding (for example `TabView` paging layout during keyboard dismissal).
-/// Freezing `presentedValue` avoids regenerating `selectionToken` or flash-resetting UI mid-dismissal,
-/// and ignoring writes while `active == nil` guarantees a dismissing sheet can never resurrect itself.
-struct LauncherSessionState: Equatable, Sendable {
-    private(set) var active: LauncherPresentationState?
-    private(set) var lastActive: LauncherPresentationState
-
+/// Observable controller that is the single owner of Launcher session state.
+/// Decouples `isOpen` (observed by `WorkspaceView`) from `presentation` (observed only inside
+/// `LauncherPresentationHost` / `LauncherView`), so typing in the omnibar never invalidates the
+/// root workspace view, toolbar, sidebar, or active editor.
+/// Freezing `presentation` on dismissal and ignoring binding writes while `!isOpen` guarantees a
+/// dismissing sheet never regenerates `selectionToken` or resurrects itself from late `TabView` writes.
+@Observable
+@MainActor
+final class LauncherSessionController {
     static let dismissedFallback = LauncherPresentationState(
         spec: LauncherPresetSpec(),
         querySelection: .end,
@@ -315,44 +317,24 @@ struct LauncherSessionState: Equatable, Sendable {
         commandPrompt: nil
     )
 
-    init(active: LauncherPresentationState? = nil) {
-        self.active = active
-        self.lastActive = active ?? Self.dismissedFallback
-    }
-
-    var isOpen: Bool { active != nil }
-
-    var presentedValue: LauncherPresentationState {
-        active ?? lastActive
-    }
-
-    mutating func open(_ state: LauncherPresentationState = LauncherPresentationState()) {
-        active = state
-        lastActive = state
-    }
-
-    mutating func dismiss() {
-        active = nil
-    }
-
-    mutating func updateIfOpen(_ next: LauncherPresentationState) {
-        guard active != nil else { return }
-        active = next
-        lastActive = next
-    }
-}
-
-/// Observable controller that decouples `isOpen` (observed by `WorkspaceView`) from
-/// `presentation` (observed only inside `LauncherView`), so typing in the omnibar
-/// never invalidates the root workspace view, toolbar, sidebar, or active editor.
-@Observable
-@MainActor
-final class LauncherSessionController {
     private(set) var isOpen: Bool = false
-    var presentation: LauncherPresentationState = LauncherSessionState.dismissedFallback
+    private var storedPresentation: LauncherPresentationState
+
+    init(active: LauncherPresentationState? = nil) {
+        self.isOpen = (active != nil)
+        self.storedPresentation = active ?? Self.dismissedFallback
+    }
+
+    var presentation: LauncherPresentationState {
+        get { storedPresentation }
+        set {
+            guard isOpen else { return }
+            storedPresentation = newValue
+        }
+    }
 
     func open(_ state: LauncherPresentationState = LauncherPresentationState()) {
-        presentation = state
+        storedPresentation = state
         if !isOpen {
             isOpen = true
         }

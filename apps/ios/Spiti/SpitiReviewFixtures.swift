@@ -599,7 +599,10 @@ enum SpitiReviewFixtures {
             ---
             # Spiti+
             Household notes app overview.
+
+            - [[personal-notes.md|Personal Notes]]
             """)
+            store.edit("personal-notes.md", text: "# Personal Notes\nOutside the pinned projects.\n")
             store.edit("projects/spiti/browser-command-missing.md", text: "# Browser command missing\nDetails here.\n")
             store.edit("projects/spiti/work.md", text: """
             ---
