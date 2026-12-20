@@ -1,35 +1,63 @@
-name: Spiti idle rendering
-
+name: Spiti template simulator verification
 on:
   workflow_dispatch:
-
 permissions:
   contents: read
-
-concurrency:
-  group: spiti-idle-render
-  cancel-in-progress: false
-
 jobs:
-  report:
+  ios:
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 80
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      SPITI_XCODE_VERIFY_MAX_CACHE_GB: '10'
     steps:
       - uses: actions/checkout@v4
       - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-ios-macabi
       - run: apps/ios/scripts/build-notes-peer.sh
-      - run: python3 apps/ios/scripts/check-idle-render.py build/idle-render
+      - name: Create a disposable iPhone
+        run: |
+          simulator=$(xcrun simctl create 'Spiti Templates CI' com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro com.apple.CoreSimulator.SimRuntime.iOS-26-5)
+          echo "TEMPLATE_SIM=$simulator" >> "$GITHUB_ENV"
+          xcrun simctl boot "$simulator"
+          xcrun simctl bootstatus "$simulator" -b
+          mkdir -p build/templates-proof
+      - name: Run template and library regressions
+        run: |
+          tools/xcode-verify test -project apps/ios/Spiti.xcodeproj -scheme Spiti -configuration Debug \
+            -destination "platform=iOS Simulator,id=$TEMPLATE_SIM" -parallel-testing-enabled NO \
+            -only-testing:SpitiTests/TemplateTests -only-testing:SpitiTests/PathQuickActionsTests -only-testing:SpitiTests/NoteDocumentTests \
+            -only-testing:SpitiTests/WorkspaceSidebarTreeTests -only-testing:SpitiTests/ViewsTests \
+            -resultBundlePath "$PWD/build/templates-proof/unit.xcresult" CODE_SIGNING_ALLOWED=NO
+      - name: Review the synthetic template flow
+        if: always() && env.TEMPLATE_SIM != ''
+        run: |
+          status=0
+          xcrun simctl ui "$TEMPLATE_SIM" appearance light
+          xcrun simctl ui "$TEMPLATE_SIM" content_size large
+          tools/xcode-verify test -project apps/ios/Spiti.xcodeproj -scheme SpitiUIReview -configuration Debug \
+            -destination "platform=iOS Simulator,id=$TEMPLATE_SIM" -parallel-testing-enabled NO \
+            -only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testTemplatePromptCancelAndCreateFromCompactLauncher \
+            -resultBundlePath "$PWD/build/templates-proof/light.xcresult" CODE_SIGNING_ALLOWED=NO || status=1
+          xcrun simctl ui "$TEMPLATE_SIM" appearance dark
+          xcrun simctl ui "$TEMPLATE_SIM" content_size accessibility-extra-extra-extra-large
+          tools/xcode-verify test -project apps/ios/Spiti.xcodeproj -scheme SpitiUIReview -configuration Debug \
+            -destination "platform=iOS Simulator,id=$TEMPLATE_SIM" -parallel-testing-enabled NO \
+            -only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testTemplatePromptCancelAndCreateFromCompactLauncher \
+            -resultBundlePath "$PWD/build/templates-proof/dark-ax3.xcresult" CODE_SIGNING_ALLOWED=NO || status=1
+          exit "$status"
+      - name: Collect screenshots
+        if: always()
+        run: |
+          for name in light dark-ax3; do
+            if [[ -d "build/templates-proof/$name.xcresult" ]]; then
+              xcrun xcresulttool export attachments --path "build/templates-proof/$name.xcresult" \
+                --output-path "build/templates-proof/$name"
+            fi
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: spiti-idle-render
-          path: |
-            build/idle-render/report.json
-            build/idle-render/xctrace.log
-            build/idle-render/fixture.log
-            build/idle-render/idle.trace/
-            build/idle-render/ui.xcresult/
+          name: templates-ios-proof
+          path: build/templates-proof
           if-no-files-found: warn
           retention-days: 7
