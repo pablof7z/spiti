@@ -9,10 +9,10 @@ extension NoteDocument.DocumentKind {
     }
 
     var typeSpecificSystemIcon: String? { self == .note ? nil : defaultSystemIcon }
-    var sidebarContentIconKind: WorkspaceSidebarIconKind? { self == .template ? .template : nil }
+    var contentSystemIcon: String? { self == .template ? defaultSystemIcon : nil }
 }
 
 extension WorkspaceEntrySummary {
     var defaultSystemIcon: String { documentKind.defaultSystemIcon }
-    var defaultContentIcon: String? { documentKind.sidebarContentIconKind?.systemImage }
+    var defaultContentIcon: String? { documentKind.contentSystemIcon }
 }

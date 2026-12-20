@@ -56,16 +56,16 @@ impl<'a> FrontmatterSource<'a> {
         !self.prefix.is_empty()
     }
 
-    /// Whether this header can supply document metadata to the block-based note editor.
+    /// Block properties have scalar keys whose source positions occupy a whole row.
     pub(crate) fn has_block_properties(&self) -> bool {
-        self.document
-            .as_mapping()
-            .is_some_and(|mapping| !mapping.is_flow_style())
-            && self
-                .yaml
-                .lines()
-                .find(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
-                .is_some_and(|line| !line.starts_with([' ', '\t', '?']))
+        !self.has_frontmatter()
+            || self.document.as_mapping().is_none_or(|mapping| {
+                !mapping.is_flow_style()
+                    && mapping.iter().all(|(key, _)| {
+                        key.as_scalar()
+                            .is_some_and(|key| key.start_position(self.yaml).column == 1)
+                    })
+            })
     }
 
     pub fn properties(&self) -> Result<Vec<FrontmatterProperty>> {
@@ -86,9 +86,12 @@ impl<'a> FrontmatterSource<'a> {
                     "frontmatter contains empty or duplicate property keys"
                 );
                 let yaml = value.to_string().trim().to_owned();
-                let scalar_text = value
-                    .as_scalar()
-                    .and_then(|_| parse_property_yaml_scalar_str(&yaml));
+                let scalar_text = value.as_scalar().and_then(|scalar| {
+                    if yaml.starts_with(['"', '\'']) && !yaml.contains(['\r', '\n']) {
+                        return Some(scalar.as_string());
+                    }
+                    parse_property_yaml_scalar_str(&yaml)
+                });
                 Ok(FrontmatterProperty {
                     key,
                     yaml,

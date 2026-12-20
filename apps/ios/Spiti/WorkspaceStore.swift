@@ -895,7 +895,7 @@ final class WorkspaceStore: ObservableObject {
     /// All non-archived `type: template` notes in the workspace, sorted by title then logical path.
     var allTemplates: [TemplateSummary] {
         let entries = index.entries.filter {
-            $0.isTemplate && !$0.isArchived && (showHiddenPaths || !$0.isHidden)
+            $0.isTemplate && isTemplateVisible($0)
         }
         let titleCounts = Dictionary(grouping: entries) { $0.title.lowercased() }.mapValues(\.count)
         return entries.map { entry in
@@ -922,13 +922,16 @@ final class WorkspaceStore: ObservableObject {
         )
     }
 
+    private func isTemplateVisible(_ entry: WorkspaceEntrySummary) -> Bool {
+        !entry.isArchived && (showHiddenPaths || !entry.isHidden)
+    }
+
     private func loadTemplate(at path: CanonicalLogicalPath) -> (path: String, markdown: String, document: NoteDocument)? {
         guard let storagePath = pathCatalog.resolveStoragePath(forLogical: path.rawValue),
-              exists(storagePath), !isArchived(path: storagePath),
-              showHiddenPaths || !isHidden(notePath: storagePath) else { return nil }
+              let entry = index.entry(forPath: storagePath), isTemplateVisible(entry) else { return nil }
         let markdown = text(for: storagePath)
         let document = NoteDocument(markdown)
-        guard document.isTemplate, !document.isArchived else { return nil }
+        guard document.isTemplate else { return nil }
         return (storagePath, markdown, document)
     }
 

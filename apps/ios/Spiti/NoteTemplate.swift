@@ -266,15 +266,11 @@ enum TemplateRenderer {
     ) -> RenderedTemplateNote {
         let templateDoc = templateMarkdown.map { NoteDocument($0) }
 
-        let (authoredHeading, authoredBody) = splitLeadingHeading(from: templateDoc?.body ?? "")
-        let templateHeading = authoredHeading.map {
-            substitutePlaceholders($0, context: context).trimmingCharacters(in: .whitespacesAndNewlines)
-        }.flatMap { $0.isEmpty ? nil : $0 }
-        let templateBody = substitutePlaceholders(authoredBody, context: context)
+        let (templateHeading, templateBody) = renderBody(templateDoc?.body ?? "", context: context)
         let (bodyH1, bodyWithoutLeadingH1): (String?, String)
         if templateBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            let inline = overrides?.body {
-            let (inlineHeading, inlineBody) = splitLeadingHeading(from: substitutePlaceholders(inline, context: context))
+            let (inlineHeading, inlineBody) = renderBody(inline, context: context)
             bodyH1 = templateHeading ?? inlineHeading
             bodyWithoutLeadingH1 = inlineBody
         } else {
@@ -349,44 +345,18 @@ enum TemplateRenderer {
             context: context,
             wholeValueMemberReference: memberReference
         ).trimmingCharacters(in: .whitespacesAndNewlines)
-        switch NoteDocument.normalizedKey(key) {
-        case "type": return (try? doc.settingType(value)) ?? markdown
-        case "icon": return (try? doc.settingRawIconProperty(value)) ?? markdown
-        default: break
-        }
-        guard !PropertySchema.isSystemKey(key) else { return markdown }
-        let existing = doc.propertyKey(matching: key)
-        return (try? doc.settingTypedProperty(
-            key: existing ?? key,
-            value: value.isEmpty ? nil : value,
-            renaming: existing,
-            registry: context.propertyRegistry,
-            roster: context.roster
+        guard let property = NoteDocument.DraftProperty(key: key) else { return markdown }
+        return (try? doc.settingDraftProperty(
+            property, value: value, registry: context.propertyRegistry, roster: context.roster
         )) ?? markdown
     }
 
-    private static func splitLeadingHeading(from body: String) -> (heading: String?, rest: String) {
-        let lines = body.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
-        var firstNonEmptyIndex: Int?
-        for (idx, line) in lines.enumerated() {
-            if !line.trimmingCharacters(in: .whitespaces).isEmpty {
-                firstNonEmptyIndex = idx
-                break
-            }
-        }
-        guard let idx = firstNonEmptyIndex else {
-            return (nil, "")
-        }
-        let firstLine = lines[idx].trimmingCharacters(in: .whitespaces)
-        if firstLine == "#" {
-            let restLines = Array(lines.dropFirst(idx + 1))
-            return ("", restLines.joined(separator: "\n"))
-        }
-        if firstLine.hasPrefix("# ") {
-            let heading = String(firstLine.dropFirst(2)).trimmingCharacters(in: .whitespacesAndNewlines)
-            let restLines = Array(lines.dropFirst(idx + 1))
-            return (heading, restLines.joined(separator: "\n"))
-        }
-        return (nil, body)
+    private static func renderBody(_ markdown: String, context: TemplateRenderContext) -> (String?, String) {
+        let title = NoteSummary.leadingTitle(in: markdown)
+        let heading = title.map {
+            substitutePlaceholders($0.source, context: context).trimmingCharacters(in: .whitespacesAndNewlines)
+        }.flatMap { $0.isEmpty ? nil : $0 }
+        let body = String(title?.rest ?? markdown[...]).replacingOccurrences(of: "\r\n", with: "\n")
+        return (heading, substitutePlaceholders(body, context: context))
     }
 }

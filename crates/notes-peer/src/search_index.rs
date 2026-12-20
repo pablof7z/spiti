@@ -7,7 +7,7 @@ use serde_json::Value as JsonValue;
 
 use crate::{
     logical_path::LogicalPath,
-    markdown::parse_frontmatter,
+    markdown::{parse_frontmatter, split_verbatim_frontmatter},
     property_schema::{is_plugin_computed_property_key_str, normalize_property_key_str},
     workspace_path::WorkspacePath,
 };
@@ -192,6 +192,7 @@ enum DocumentKind {
     Contact,
     View,
     Template,
+    Uncertain,
 }
 
 impl DocumentKind {
@@ -215,6 +216,7 @@ impl DocumentKind {
             Self::Contact => "contact",
             Self::View => "view",
             Self::Template => "template",
+            Self::Uncertain => "uncertain",
         }
     }
 }
@@ -403,37 +405,43 @@ fn extract_hashtags(body: &str, out: &mut BTreeSet<String>) {
 
 fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
     let mut meta = ExtractedMetadata::default();
-    let frontmatter = parse_frontmatter(markdown).ok();
-    let body = frontmatter
-        .as_ref()
-        .map_or(markdown, |header| header.body());
-    if let Some(header) = frontmatter
-        && let Ok(properties) = header.properties()
-    {
-        let has_block_properties = header.has_block_properties();
-        for property in properties {
-            let key = canonical_property_key(&property.key);
-            let Some(value) = property.scalar_text else {
-                continue;
-            };
-            let value = value.trim();
-            if value.is_empty() {
-                continue;
+    let mut body = markdown;
+    if let Ok(header) = parse_frontmatter(markdown) {
+        body = header.body();
+        match header.properties() {
+            Ok(properties) if header.has_block_properties() => {
+                for property in properties {
+                    let key = canonical_property_key(&property.key);
+                    let Some(value) = property.scalar_text else {
+                        if key == "type" {
+                            meta.document_kind = DocumentKind::Uncertain;
+                        }
+                        continue;
+                    };
+                    let value = value.trim();
+                    if value.is_empty() {
+                        continue;
+                    }
+                    if key == "archived" && value.eq_ignore_ascii_case("true") {
+                        meta.is_directly_archived = !WorkspacePath::parse_normalized(path)
+                            .is_ok_and(|wp| wp.is_readme() && wp.parent_dir().is_empty());
+                    }
+                    if key == "type" {
+                        meta.document_kind = DocumentKind::from_type(value);
+                    }
+                    meta.properties.insert(key, value.to_owned());
+                }
             }
-            if key == "archived" && value.eq_ignore_ascii_case("true") {
-                meta.is_directly_archived = !WorkspacePath::parse_normalized(path)
-                    .is_ok_and(|wp| wp.is_readme() && wp.parent_dir().is_empty());
+            _ => {
+                body = markdown;
+                meta.document_kind = DocumentKind::Uncertain;
             }
-            if key == "type" && has_block_properties {
-                meta.document_kind = DocumentKind::from_type(value);
-            }
-            meta.properties.insert(key, value.to_owned());
         }
+    } else if !split_verbatim_frontmatter(markdown).0.is_empty() {
+        meta.document_kind = DocumentKind::Uncertain;
     }
 
-    if !meta.is_non_content_doc() {
-        extract_hashtags(body, &mut meta.tags);
-    }
+    extract_hashtags(body, &mut meta.tags);
 
     if !meta.is_non_content_doc() {
         let mut in_fence = false;
@@ -806,8 +814,7 @@ pub fn query_candidate_rooms(
         _ => {}
     }
     if view_as == "contacts" {
-        sql_wheres.push(format!("sn.document_kind = ?{}", bind_values.len() + 1));
-        bind_values.push(DocumentKind::Contact.as_str().to_owned());
+        constrain_document_kind(&mut sql_wheres, &mut bind_values, DocumentKind::Contact);
         narrowed_by_index = true;
     }
 
@@ -874,8 +881,7 @@ pub fn query_candidate_rooms(
                     let val = clause.values[0].trim().to_lowercase();
                     let token = val.strip_suffix('s').unwrap_or(&val);
                     if let Some(kind) = DocumentKind::from_token(token) {
-                        sql_wheres.push(format!("sn.document_kind = ?{}", bind_values.len() + 1));
-                        bind_values.push(kind.as_str().to_owned());
+                        constrain_document_kind(&mut sql_wheres, &mut bind_values, kind);
                         narrowed_by_index = true;
                         continue;
                     }
@@ -999,6 +1005,16 @@ struct SimpleClause {
     field: String,
     op: String,
     values: Vec<String>,
+}
+
+fn constrain_document_kind(wheres: &mut Vec<String>, values: &mut Vec<String>, kind: DocumentKind) {
+    // The full evaluator receives any header whose type cannot be established here.
+    let uncertain = DocumentKind::Uncertain.as_str();
+    wheres.push(format!(
+        "sn.document_kind IN (?{}, '{uncertain}')",
+        values.len() + 1
+    ));
+    values.push(kind.as_str().to_owned());
 }
 
 fn extract_top_level_and_clauses(where_clause: Option<&JsonValue>) -> Vec<SimpleClause> {
@@ -1914,7 +1930,7 @@ type: template
         ] {
             let markdown = format!("---\n{yaml}\n---\n# Ordinary note\n");
             let metadata = extract_metadata("note.md", &markdown);
-            assert_eq!(metadata.document_kind, DocumentKind::Note, "{yaml}");
+            assert_eq!(metadata.document_kind, DocumentKind::Uncertain, "{yaml}");
         }
     }
 
@@ -2026,7 +2042,9 @@ type: template
             vec!["notes/real.md"]
         );
 
-        let tag_query = json!({ "where": { "all": [["tags", "in", ["#placeholder"]]] } });
+        let tag_query = json!({
+            "where": { "all": [["type", "=", "template"], ["tags", "in", ["#placeholder"]]] }
+        });
         let tagged = notes.notes_for_search_view(Some(&tag_query), None).unwrap();
         assert_eq!(
             tagged
@@ -2034,7 +2052,7 @@ type: template
                 .iter()
                 .map(|n| n.path.as_str())
                 .collect::<Vec<_>>(),
-            vec!["notes/real.md"]
+            vec!["templates/meeting.md"]
         );
     }
 }

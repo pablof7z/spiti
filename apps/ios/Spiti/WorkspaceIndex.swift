@@ -452,7 +452,7 @@ struct WorkspaceIndex {
                 title: title,
                 preview: excludesFromContent ? nil : preview,
                 updatedAt: updatedAt,
-                tags: excludesFromContent ? [] : tags,
+                tags: tags,
                 documentKind: documentKind,
                 directoryLabel: dir.isEmpty ? nil : dir,
                 icon: document.icon,
@@ -569,7 +569,7 @@ struct WorkspaceIndex {
             resolvedEntries.append(summary)
 
             collectContentPropertyKeys(page.userPropertyKeys, kind: summary.documentKind, into: &propertyKeysByID)
-            if !summary.isArchived && !summary.isHidden {
+            if !summary.excludesFromContentViews && !summary.isArchived && !summary.isHidden {
                 for tag in summary.tags {
                     globalTagCounts[tag, default: 0] += 1
                     if summary.isContact {
@@ -656,7 +656,7 @@ struct WorkspaceIndex {
     func tags(in scope: WorkspaceScope, includeHidden: Bool = false) -> [WorkspaceTagSummary] {
         if scope.isHome && !includeHidden { return allTags }
         var counts: [String: Int] = [:]
-        for entry in entries where !entry.isArchived && (includeHidden || !entry.isHidden) && scope.contains(path: entry.path, in: pathCatalog) {
+        for entry in entries where !entry.excludesFromContentViews && !entry.isArchived && (includeHidden || !entry.isHidden) && scope.contains(path: entry.path, in: pathCatalog) {
             for tag in entry.tags {
                 counts[tag, default: 0] += 1
             }

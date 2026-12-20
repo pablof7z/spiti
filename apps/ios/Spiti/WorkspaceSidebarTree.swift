@@ -584,7 +584,7 @@ enum WorkspaceSidebarTree {
         isDirectory: Bool,
         hasChildren: Bool
     ) -> WorkspaceSidebarIconKind {
-        if let icon = kind.sidebarContentIconKind { return icon }
+        if kind.contentSystemIcon != nil { return .template }
         if metrics.meaningfulCount == 0 {
             return (isDirectory || hasChildren) ? .folder : .document
         }

@@ -138,6 +138,20 @@ final class TemplateTests: XCTestCase {
         XCTAssertEqual(result.markdown, "# Planning\n\nList next steps.\n")
     }
 
+    func testTemplateUsesSharedAuthoredTitleGrammar() {
+        let result = TemplateRenderer.render(
+            templateMarkdown: "---\ntype: template\n---\n#\t{{topic}} ###\nDetails\n",
+            overrides: nil,
+            fallbackName: "Example",
+            context: TemplateRenderContext(
+                anchorDisplayName: "Home", anchorSlug: "", currentUserDisplayName: "Alex",
+                variables: ["topic": "Planning"]
+            )
+        )
+        XCTAssertEqual(result.title, "Planning")
+        XCTAssertEqual(result.markdown, "# Planning\n\nDetails\n")
+    }
+
     func testCRLFTemplatePreservesBodyWhenTheTitleIsOverridden() {
         let result = TemplateRenderer.render(
             templateMarkdown: "---\r\ntype: template\r\n---\r\n# Planning\r\n\r\nKeep this text.\r\n",
@@ -344,6 +358,7 @@ final class TemplateTests: XCTestCase {
             title: "Templates",
             filter: FilterGroup(id: "where", children: [
                 .rule(FilterRule(field: .type, op: .equals, value: .string("template"))),
+                .rule(FilterRule(field: .tags, op: .contains, value: .string("#templateonly"))),
             ])
         )
         let templatesResult = ViewEvaluator.evaluate(view: templatesView, context: evalContext)

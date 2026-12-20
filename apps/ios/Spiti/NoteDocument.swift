@@ -632,6 +632,41 @@ struct NoteDocument {
         return try changingProperty(key: key, value: value, propertyType: effectiveType, replacingKey: oldKey)
     }
 
+    enum DraftProperty {
+        case documentType
+        case icon
+        case user(String)
+
+        init?(key: String) {
+            guard NoteDocument.isValidKey(key) else { return nil }
+            switch NoteDocument.normalizedKey(key) {
+            case "type": self = .documentType
+            case "icon": self = .icon
+            default:
+                guard !PropertySchema.isSystemKey(key) else { return nil }
+                self = .user(key)
+            }
+        }
+    }
+
+    func settingDraftProperty(
+        _ property: DraftProperty,
+        value: String,
+        registry: PropertyRegistry,
+        roster: HouseholdRoster?
+    ) throws -> String {
+        switch property {
+        case .documentType: return try settingType(value)
+        case .icon: return try settingRawIconProperty(value)
+        case .user(let key):
+            let existing = propertyKey(matching: key)
+            return try settingTypedProperty(
+                key: existing ?? key, value: value.isEmpty ? nil : value,
+                renaming: existing, registry: registry, roster: roster
+            )
+        }
+    }
+
     func settingTypedProperty(
         key: String,
         value: String?,

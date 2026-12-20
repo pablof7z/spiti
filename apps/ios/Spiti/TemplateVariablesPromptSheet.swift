@@ -14,7 +14,7 @@ struct TemplateVariablesPromptSheet: View {
     init(
         title: String,
         variables: [TemplateVariable],
-        initialValues: [String: String] = [:],
+        initialValues: [String: String],
         onCancel: @escaping () -> Void,
         onSubmit: @escaping ([String: String]) -> Void
     ) {
@@ -23,11 +23,7 @@ struct TemplateVariablesPromptSheet: View {
         self.onCancel = onCancel
         self.onSubmit = onSubmit
 
-        var seed: [String: String] = [:]
-        for variable in variables {
-            seed[variable.name] = initialValues[variable.name] ?? variable.defaultValue ?? ""
-        }
-        _values = State(initialValue: seed)
+        _values = State(initialValue: initialValues)
     }
 
     var body: some View {

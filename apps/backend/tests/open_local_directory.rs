@@ -1,6 +1,8 @@
 //! End-to-end tests for smart `spiti open` resolution over the real Mac app Unix socket
 //! with zero joined groups and the peer daemon stopped.
 
+#![cfg(target_os = "macos")]
+
 use std::{
     fs,
     io::{BufRead, BufReader, Write},

@@ -110,10 +110,7 @@ struct QuickActionPropertySpec: Codable, Equatable, Hashable, Identifiable, Send
     }
 
     static func isSupportedKey(_ key: String) -> Bool {
-        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, NoteDocument.isValidKey(trimmed) else { return false }
-        let normalized = NoteDocument.normalizedKey(trimmed)
-        return normalized == "icon" || !PropertySchema.isSystemKey(trimmed)
+        NoteDocument.DraftProperty(key: key.trimmingCharacters(in: .whitespacesAndNewlines)) != nil
     }
 }
 

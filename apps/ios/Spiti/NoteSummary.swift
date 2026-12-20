@@ -344,22 +344,31 @@ struct NoteSummary: Equatable {
         return mutable as String
     }
 
-    /// Returns the cleaned title text only when the first non-empty line is an explicit `# ` (H1) heading.
-    static func explicitTitle(from markdown: String) -> String? {
-        var title: String?
+    /// Identify the first nonempty Markdown line as an H1 and preserve its source and body boundary.
+    static func leadingTitle(in markdown: String) -> (source: String, rest: Substring)? {
+        var result: (String, Substring)?
         forEachLine(in: markdown) { rawLine in
-            let trimmed = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { return true }
-            if codeFenceDelimiter(in: rawLine) != nil { return false }
-            let range = NSRange(trimmed.startIndex..., in: trimmed)
-            guard leadingH1Pattern.firstMatch(in: trimmed, range: range) != nil else {
-                return false
-            }
-            let cleaned = plainLine(from: rawLine)
-            title = cleaned.isEmpty ? nil : cleaned
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty { return true }
+            let range = NSRange(line.startIndex..., in: line)
+            guard let match = leadingH1Pattern.firstMatch(in: line, range: range),
+                  let prefix = Range(match.range, in: line) else { return false }
+            let source = String(line[prefix.upperBound...])
+                .replacingOccurrences(of: trailingHeadingHashesPattern.pattern, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespaces)
+            let end = rawLine.endIndex
+            let bodyStart = end < markdown.endIndex ? markdown.index(after: end) : end
+            result = (source, markdown[bodyStart...])
             return false
         }
-        return title
+        return result
+    }
+
+    /// Returns the cleaned text of the note's authored H1.
+    static func explicitTitle(from markdown: String) -> String? {
+        guard let title = leadingTitle(in: markdown) else { return nil }
+        let cleaned = plainLine(from: "# " + title.source)
+        return cleaned.isEmpty ? nil : cleaned
     }
 
     init(text: String, pending: Bool, blocked: Bool, showsApproval: Bool) {
