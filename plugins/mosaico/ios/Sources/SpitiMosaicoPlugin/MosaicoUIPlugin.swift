@@ -30,28 +30,30 @@ public final class MosaicoUIPlugin:
         ]
     }
 
-    private struct SessionNoteBinding: Equatable {
-        let logicalPath: String
-        let handle: String
-    }
-
+    private let metadataRegistrationID = UUID()
+    private let sessionPropertiesFeed: MosaicoSessionPropertiesFeed
     private var cachedMountKey: String = ""
     private var cachedEntities: [MentionEntity] = []
     private var lastFetchAt: Date?
     private var isFetching = false
     private var rosterFetchGeneration: UInt64 = 0
     private var rosterFetchTask: Task<Void, Never>?
-    private var metadataSyncTask: Task<Void, Never>?
-    private var metadataSyncEnabled = false
-    private var watchedSessionBindings: [SessionNoteBinding] = []
-    private var watchedSettingsRevision: Int = -1
-    private var cachedPublishedFieldsByLogicalPath: [String: [PluginNoteMetadataField]] = [:]
 
-    public init() {}
+    public convenience init() {
+        self.init(sessionPropertiesFeed: .shared)
+    }
+
+    init(sessionPropertiesFeed: MosaicoSessionPropertiesFeed) {
+        self.sessionPropertiesFeed = sessionPropertiesFeed
+    }
 
     deinit {
         rosterFetchTask?.cancel()
-        metadataSyncTask?.cancel()
+        let feed = sessionPropertiesFeed
+        let registrationID = metadataRegistrationID
+        Task { @MainActor in
+            feed.remove(id: registrationID)
+        }
     }
 
     public func onHostAttached(context: any PluginHostContext) {
@@ -64,19 +66,15 @@ public final class MosaicoUIPlugin:
         sink: PluginMetadataSink
     ) {
         guard enabled else {
-            metadataSyncEnabled = false
-            watchedSessionBindings = []
-            watchedSettingsRevision = -1
-            cachedPublishedFieldsByLogicalPath = [:]
+            sessionPropertiesFeed.remove(id: metadataRegistrationID)
             return
         }
-        metadataSyncEnabled = true
 
         let bindings = context.noteBindings(propertyKey: "mosaico-agent")
-            .compactMap { pair -> SessionNoteBinding? in
+            .compactMap { pair -> MosaicoSessionNoteBinding? in
                 let normalized = Self.normalizeAgentHandle(pair.value)
                 guard !normalized.isEmpty else { return nil }
-                return SessionNoteBinding(logicalPath: pair.logicalPath, handle: normalized)
+                return MosaicoSessionNoteBinding(logicalPath: pair.logicalPath, handle: normalized)
             }
             .sorted { lhs, rhs in
                 if lhs.logicalPath != rhs.logicalPath {
@@ -84,60 +82,14 @@ public final class MosaicoUIPlugin:
                 }
                 return lhs.handle < rhs.handle
             }
-        let settingsRevision = MosaicoLocalSettingsStore.shared.revision
 
-        if bindings == watchedSessionBindings
-            && settingsRevision == watchedSettingsRevision
-            && (metadataSyncTask != nil || bindings.isEmpty) {
-            return
-        }
-
-        let previousByPath = Dictionary(
-            watchedSessionBindings.map { ($0.logicalPath, $0.handle) },
-            uniquingKeysWith: { first, _ in first }
+        sessionPropertiesFeed.update(
+            id: metadataRegistrationID,
+            bindings: bindings,
+            settingsRevision: MosaicoLocalSettingsStore.shared.revision,
+            context: context,
+            sink: sink
         )
-        let settingsChanged = settingsRevision != watchedSettingsRevision
-        var retained: [String: [PluginNoteMetadataField]] = [:]
-        if !settingsChanged {
-            for binding in bindings where previousByPath[binding.logicalPath] == binding.handle {
-                if let existing = cachedPublishedFieldsByLogicalPath[binding.logicalPath] {
-                    retained[binding.logicalPath] = existing
-                }
-            }
-        }
-        cachedPublishedFieldsByLogicalPath = retained
-        sink.replaceMetadata(byLogicalPath: retained)
-
-        watchedSessionBindings = bindings
-        watchedSettingsRevision = settingsRevision
-        startMetadataSyncIfNeeded(context: context, sink: sink)
-    }
-
-    private func startMetadataSyncIfNeeded(
-        context: any PluginHostContext,
-        sink: PluginMetadataSink
-    ) {
-        guard metadataSyncEnabled,
-              !watchedSessionBindings.isEmpty,
-              metadataSyncTask == nil else {
-            return
-        }
-
-        let bindings = watchedSessionBindings
-        let settingsRevision = watchedSettingsRevision
-        let uniqueHandles = Array(Set(bindings.map(\.handle))).sorted()
-        metadataSyncTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            await self.runSessionPropertiesSyncLoop(
-                bindings: bindings,
-                handles: uniqueHandles,
-                settingsRevision: settingsRevision,
-                context: context,
-                sink: sink
-            )
-            self.metadataSyncTask = nil
-            self.startMetadataSyncIfNeeded(context: context, sink: sink)
-        }
     }
 
     public static func normalizeAgentHandle(_ raw: String) -> String {
@@ -169,90 +121,6 @@ public final class MosaicoUIPlugin:
             ]
         }
         return result
-    }
-
-    @MainActor
-    private func runSessionPropertiesSyncLoop(
-        bindings: [SessionNoteBinding],
-        handles: [String],
-        settingsRevision: Int,
-        context: any PluginHostContext,
-        sink: PluginMetadataSink
-    ) async {
-        let bindingPairs = bindings.map { ($0.logicalPath, $0.handle) }
-        var sinceRevision = ""
-
-        if let initialParams = Self.encodeJSON(["handles": handles]),
-           let data = try? await context.queryPlugin(
-               pluginID: pluginID,
-               queryID: "session_properties",
-               paramsJSON: initialParams
-           ),
-           let snapshot = try? JSONDecoder().decode(MosaicoSessionPropertiesSnapshot.self, from: data) {
-            guard isCurrentMetadataSync(
-                bindings: bindings,
-                settingsRevision: settingsRevision
-            ) else { return }
-            sinceRevision = snapshot.revision
-            let nextFields = Self.metadataFieldsByLogicalPath(
-                bindings: bindingPairs,
-                snapshot: snapshot
-            )
-            cachedPublishedFieldsByLogicalPath = nextFields
-            sink.replaceMetadata(byLogicalPath: nextFields)
-        }
-
-        while isCurrentMetadataSync(bindings: bindings, settingsRevision: settingsRevision) {
-            let waitPayload: [String: Any] = [
-                "handles": handles,
-                "since_revision": sinceRevision,
-                "timeout_ms": 20_000,
-            ]
-            guard let waitParams = Self.encodeJSON(waitPayload) else { return }
-            do {
-                let data = try await context.queryPlugin(
-                    pluginID: pluginID,
-                    queryID: "wait_session_properties",
-                    paramsJSON: waitParams
-                )
-                guard isCurrentMetadataSync(
-                    bindings: bindings,
-                    settingsRevision: settingsRevision
-                ) else { return }
-                if let response = try? JSONDecoder().decode(
-                    MosaicoWaitSessionPropertiesResponse.self,
-                    from: data
-                ) {
-                    sinceRevision = response.snapshot.revision
-                    if response.changed {
-                        let nextFields = Self.metadataFieldsByLogicalPath(
-                            bindings: bindingPairs,
-                            snapshot: response.snapshot
-                        )
-                        cachedPublishedFieldsByLogicalPath = nextFields
-                        sink.replaceMetadata(byLogicalPath: nextFields)
-                    }
-                }
-            } catch {
-                if Task.isCancelled { return }
-                try? await Task.sleep(for: .seconds(5))
-            }
-        }
-    }
-
-    private func isCurrentMetadataSync(
-        bindings: [SessionNoteBinding],
-        settingsRevision: Int
-    ) -> Bool {
-        !Task.isCancelled
-            && metadataSyncEnabled
-            && bindings == watchedSessionBindings
-            && settingsRevision == watchedSettingsRevision
-    }
-
-    private static func encodeJSON(_ object: [String: Any]) -> String? {
-        guard let data = try? JSONSerialization.data(withJSONObject: object) else { return nil }
-        return String(data: data, encoding: .utf8)
     }
 
     public func appSettingsEntry(context: any PluginHostContext) -> PluginAppSettingsEntry? {
