@@ -857,21 +857,9 @@ enum LauncherRanker {
         entries: [WorkspaceEntrySummary],
         pathCatalog: LogicalPathCatalog
     ) -> LauncherBoundTarget {
-        resolveTarget(forDirectory: pathCatalog.storageDirectory(for: scope), entries: entries, pathCatalog: pathCatalog)
-    }
-
-    /// Resolves a human-readable `LauncherBoundTarget` for a workspace directory or note path.
-    static func resolveTarget(
-        forDirectory rawDirectory: String,
-        entries: [WorkspaceEntrySummary],
-        pathCatalog existingCatalog: LogicalPathCatalog? = nil
-    ) -> LauncherBoundTarget {
-        let catalog = existingCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
-        let dir = rawDirectory
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let logical = dir.isEmpty ? WorkspacePath.rootLogicalPath : "/\(dir)"
-        if let ownerPath = catalog.resolveStoragePath(forLogical: logical),
+        let target = pathCatalog.resolveScope(scope)
+        let dir = target.directory
+        if let ownerPath = target.ownerPath,
            let entry = entries.first(where: { $0.path.caseInsensitiveCompare(ownerPath) == .orderedSame }) {
             let trimmedTitle = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
             let title = trimmedTitle.isEmpty
@@ -891,6 +879,16 @@ enum LauncherRanker {
             title: fallbackTitle,
             icon: nil
         )
+    }
+
+    /// Resolves a human-readable target from a storage directory.
+    static func resolveTarget(
+        forDirectory directory: String,
+        entries: [WorkspaceEntrySummary],
+        pathCatalog existingCatalog: LogicalPathCatalog? = nil
+    ) -> LauncherBoundTarget {
+        let catalog = existingCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
+        return resolveTarget(forScope: catalog.scope(forStorageDirectory: directory), entries: entries, pathCatalog: catalog)
     }
 
     static func scopeForTab(

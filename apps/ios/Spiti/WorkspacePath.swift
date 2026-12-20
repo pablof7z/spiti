@@ -106,18 +106,28 @@ struct LogicalPathCatalog {
         CanonicalLogicalPath(directory)
     }
 
-    func storageDirectory(for scope: CanonicalLogicalPath) -> String {
-        guard !scope.isRoot else { return "" }
-        if let owner = resolveStoragePath(forLogical: scope.rawValue) {
-            let directory = companionDirectory(forStorage: owner)
-            if !directory.isEmpty { return directory }
+    func resolveScope(_ scope: CanonicalLogicalPath) -> (directory: String, ownerPath: String?) {
+        let ownerPath = resolveStoragePath(for: scope)
+        guard !scope.isRoot else { return ("", ownerPath) }
+        if let ownerPath {
+            let directory = companionDirectory(forStorage: ownerPath)
+            if !directory.isEmpty { return (directory, ownerPath) }
         }
         let relative = scope.relativeDirectoryPath
         let prefix = relative + "/"
         if let sample = storagePaths.first(where: { $0.lowercased().hasPrefix(prefix) }) {
-            return String(sample.prefix(relative.count))
+            return (String(sample.prefix(relative.count)), ownerPath)
         }
-        return relative
+        return (relative, ownerPath)
+    }
+
+    func storageDirectory(for scope: CanonicalLogicalPath) -> String {
+        resolveScope(scope).directory
+    }
+
+    func displayLogicalPath(for scope: CanonicalLogicalPath) -> String {
+        if let storage = resolveStoragePath(for: scope) { return logicalPath(forStorage: storage) }
+        return casedScope(for: scope)
     }
 
     func directoryLeaf(for scope: CanonicalLogicalPath) -> String {
@@ -154,6 +164,10 @@ struct LogicalPathCatalog {
             return entry.isFolderReadme
         }
         return WorkspacePath.isReadme(storagePath)
+    }
+
+    func resolveStoragePath(for path: CanonicalLogicalPath) -> String? {
+        resolveStoragePath(forLogical: path.rawValue)
     }
 
     func resolveStoragePath(forLogical rawLogical: String) -> String? {

@@ -613,7 +613,7 @@ extension WorkspaceSearchIndex {
         group: FilterGroup,
         archived: ArchiveFilterMode,
         contactsOnlyDefault: Bool,
-        includedNonContentKinds: Set<NoteDocument.DocumentKind>,
+        excludedKinds: Set<NoteDocument.DocumentKind>,
         context: ViewEvaluator.Context
     ) -> [Int32] {
         var universe: [Int32]
@@ -625,8 +625,8 @@ extension WorkspaceSearchIndex {
         if contactsOnlyDefault {
             universe = PostingList.intersect(universe, entryIDsByKind[.contact] ?? [])
         }
-        for (kind, ids) in entryIDsByKind where kind.excludesFromContentViews && !includedNonContentKinds.contains(kind) {
-            universe = PostingList.subtract(universe, removing: ids)
+        for kind in excludedKinds {
+            universe = PostingList.subtract(universe, removing: entryIDsByKind[kind] ?? [])
         }
         guard !universe.isEmpty else { return [] }
         let tables = PlannerTables(

@@ -922,12 +922,12 @@ enum ViewEvaluator {
 
         var matched: [WorkspaceEntrySummary] = []
         var matchingPaths = Set<String>()
-        let includedNonContentKinds = explicitlyQueriedNonContentKinds(group)
+        let excludedKinds = NoteDocument.DocumentKind.excludedContentKinds.subtracting(explicitlyQueriedNonContentKinds(group))
         var candidateIDs = searchIndex.planEntryCandidates(
             group: group,
             archived: archived,
             contactsOnlyDefault: contactsOnlyDefault,
-            includedNonContentKinds: includedNonContentKinds,
+            excludedKinds: excludedKinds,
             context: context
         )
         if !todoMatchedPaths.isEmpty {
@@ -955,7 +955,7 @@ enum ViewEvaluator {
             if !includeHidden && entry.isHidden {
                 continue
             }
-            if entry.excludesFromContentViews && !includedNonContentKinds.contains(entry.documentKind) {
+            if excludedKinds.contains(entry.documentKind) {
                 continue
             }
             if contactsOnlyDefault && !entry.isContact {

@@ -906,9 +906,10 @@ final class WorkspaceStore: ObservableObject {
         }
         let titleCounts = Dictionary(grouping: entries) { $0.title.lowercased() }.mapValues(\.count)
         return entries.map { entry in
-            let path = CanonicalLogicalPath(pathCatalog.logicalPath(forStorage: entry.path))
+            let displayPath = pathCatalog.logicalPath(forStorage: entry.path)
+            let path = CanonicalLogicalPath(displayPath)
             let duplicateTitle = (titleCounts[entry.title.lowercased()] ?? 0) > 1
-            let title = duplicateTitle ? "\(entry.title) (\(path.rawValue))" : entry.title
+            let title = duplicateTitle ? "\(entry.title) (\(displayPath))" : entry.title
             return TemplateSummary(logicalPath: path, title: title)
         }
             .sorted { lhs, rhs in
@@ -934,7 +935,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private func loadTemplate(at path: CanonicalLogicalPath) -> (path: String, markdown: String, document: NoteDocument)? {
-        guard let storagePath = pathCatalog.resolveStoragePath(forLogical: path.rawValue),
+        guard let storagePath = pathCatalog.resolveStoragePath(for: path),
               let entry = index.entry(forPath: storagePath), !entry.isArchived else { return nil }
         let markdown = text(for: storagePath)
         let document = NoteDocument(markdown)
@@ -999,7 +1000,7 @@ final class WorkspaceStore: ObservableObject {
                 let trimmed = groupName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 return trimmed.isEmpty ? "Home" : trimmed
             }
-            if let matched = pathCatalog.resolveStoragePath(forLogical: anchorScopePath.rawValue), exists(matched),
+            if let matched = pathCatalog.resolveStoragePath(for: anchorScopePath), exists(matched),
                let title = NoteSummary.explicitTitle(from: NoteDocument(text(for: matched)).body), !title.isEmpty {
                 return title
             }

@@ -1368,7 +1368,7 @@ final class LauncherTests: XCTestCase {
             guard let cPath = sqlite3_column_text(stmt, 0) else { continue }
             let path = String(cString: cPath)
             let documentKind = sqlite3_column_text(stmt, 1)
-                .map { NoteDocument.DocumentKind(noteType: String(cString: $0)) } ?? .note
+                .flatMap { NoteDocument.DocumentKind(rawValue: String(cString: $0)) } ?? .note
             let updatedMs = sqlite3_column_int64(stmt, 2)
             entries.append(
                 WorkspaceEntrySummary(

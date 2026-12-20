@@ -2692,7 +2692,7 @@ struct WorkspaceRootView: View {
         switch target {
         case .scopedCommand(_, let scopePath):
             let canonicalDir = store.pathCatalog.storageDirectory(for: scopePath)
-            let notePath = store.pathCatalog.resolveStoragePath(forLogical: scopePath.rawValue)
+            let notePath = store.pathCatalog.resolveStoragePath(for: scopePath)
             return buildPathTargetCommands(
                 scopeDirectory: canonicalDir,
                 scopeNotePath: notePath,
@@ -3094,7 +3094,7 @@ struct WorkspaceRootView: View {
             let command = resolveLauncherCommand(for: target)
             return ResolvedCommandTargetInfo(
                 title: command?.descriptor.title ?? KeymapStore.shared.title(for: target),
-                subtitle: scope?.rawValue,
+                subtitle: scope.map { store.pathCatalog.displayLogicalPath(for: $0) },
                 systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon,
                 isStale: command == nil
             )

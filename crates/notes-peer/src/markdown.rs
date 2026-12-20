@@ -44,7 +44,6 @@ pub struct FrontmatterProperty {
     pub key: String,
     pub yaml: String,
     pub value: Option<FrontmatterScalar>,
-    start_byte: usize,
     start_line: usize,
     start_column: usize,
     value_line: Option<usize>,
@@ -75,90 +74,16 @@ pub enum EditorFrontmatter {
         body: String,
         document_kind: DocumentKind,
         properties: Vec<EditorFrontmatterProperty>,
-        layout: Option<EditorFrontmatterLayout>,
+        can_edit_properties: bool,
         description: Option<String>,
         short_description: Option<String>,
     },
 }
 
 #[derive(uniffi::Record)]
-pub struct EditorFrontmatterLayout {
-    pub opening: String,
-    pub rows: Vec<EditorFrontmatterRow>,
-    pub closing: String,
-    pub trailing_blank_lines: String,
-}
-
-#[derive(uniffi::Record)]
-pub struct EditorFrontmatterRow {
-    pub source: String,
-    pub property: Option<EditorFrontmatterProperty>,
-}
-
-#[derive(uniffi::Record)]
 pub struct EditorFrontmatterProperty {
     pub key: String,
     pub value: Option<String>,
-}
-
-impl EditorFrontmatterLayout {
-    fn with_replaced_row(
-        mut self,
-        replacing_key: Option<&str>,
-        row: Option<&str>,
-        body: &str,
-    ) -> String {
-        let index = replacing_key.and_then(|key| {
-            self.rows.iter().position(|row| {
-                row.property
-                    .as_ref()
-                    .is_some_and(|property| normalize_property_key_str(&property.key) == key)
-            })
-        });
-        if let Some(text) = row {
-            let newline = if self.opening.ends_with("\r\n") {
-                "\r\n"
-            } else {
-                "\n"
-            };
-            let row = EditorFrontmatterRow {
-                source: format!("{text}{newline}"),
-                property: None,
-            };
-            if let Some(index) = index {
-                self.rows[index] = row;
-            } else {
-                self.rows.push(row);
-            }
-        } else if let Some(index) = index {
-            self.rows.remove(index);
-        }
-        if self.rows.is_empty() && frontmatter_opening_length(body).is_none() {
-            let bom = if self.opening.starts_with('\u{feff}') {
-                "\u{feff}"
-            } else {
-                ""
-            };
-            return format!("{bom}{body}");
-        }
-        let rows: String = self.rows.into_iter().map(|row| row.source).collect();
-        let separator = if !self.closing.ends_with('\n')
-            && self.trailing_blank_lines.is_empty()
-            && !body.is_empty()
-        {
-            if self.opening.ends_with("\r\n") {
-                "\r\n"
-            } else {
-                "\n"
-            }
-        } else {
-            ""
-        };
-        format!(
-            "{}{rows}{}{separator}{}{body}",
-            self.opening, self.closing, self.trailing_blank_lines
-        )
-    }
 }
 
 pub enum FrontmatterScalar {
@@ -254,75 +179,15 @@ impl<'a> FrontmatterSource<'a> {
             .then_some(properties)
     }
 
-    fn editable_layout(
-        &self,
-        properties: &[FrontmatterProperty],
-        closing: &str,
-        trailing_blank_lines: &str,
-    ) -> Option<EditorFrontmatterLayout> {
-        if self
+    fn has_editable_layout(&self, properties: &[FrontmatterProperty]) -> bool {
+        !self
             .document
             .as_mapping()
             .is_some_and(|mapping| mapping.is_flow_style())
-        {
-            return None;
-        }
-        let mut previous_line = 0;
-        for property in properties {
-            if property.start_column != 1 || property.start_line <= previous_line {
-                return None;
-            }
-            previous_line = property.start_line;
-        }
-        let mut rows = Vec::new();
-        let mut cursor = 0;
-        for (index, property) in properties.iter().enumerate() {
-            let start = property.start_byte;
-            if cursor < start {
-                rows.push(EditorFrontmatterRow {
-                    source: self.yaml[cursor..start].to_owned(),
-                    property: None,
-                });
-            }
-            let next = properties
-                .get(index + 1)
-                .map_or(self.yaml.len(), |property| property.start_byte);
-            let source = &self.yaml[start..next];
-            let block_scalar = property.yaml.starts_with(['|', '>']);
-            let end = if block_scalar {
-                source.len()
-            } else {
-                source
-                    .split_inclusive('\n')
-                    .scan(0, |offset, line| {
-                        *offset += line.len();
-                        Some((*offset, line))
-                    })
-                    .filter(|(_, line)| {
-                        let text = line.trim();
-                        !text.is_empty() && !text.starts_with('#')
-                    })
-                    .last()
-                    .map_or(source.len(), |(end, _)| end)
-            };
-            rows.push(EditorFrontmatterRow {
-                source: source[..end].to_owned(),
-                property: Some(editor_property(property)),
-            });
-            cursor = start + end;
-        }
-        if cursor < self.yaml.len() {
-            rows.push(EditorFrontmatterRow {
-                source: self.yaml[cursor..].to_owned(),
-                property: None,
-            });
-        }
-        Some(EditorFrontmatterLayout {
-            opening: format!("{}{}", self.bom, self.prefix),
-            rows,
-            closing: closing.to_owned(),
-            trailing_blank_lines: trailing_blank_lines.to_owned(),
-        })
+            && properties.iter().all(|property| property.start_column == 1)
+            && properties
+                .windows(2)
+                .all(|pair| pair[0].start_line < pair[1].start_line)
     }
 
     pub fn properties(&self) -> Result<Vec<FrontmatterProperty>> {
@@ -335,7 +200,6 @@ impl<'a> FrontmatterSource<'a> {
             .map(|(key, value)| {
                 let key = key.as_scalar().context("frontmatter keys must be scalar")?;
                 let position = key.start_position(self.yaml);
-                let key_start = key.byte_range().start as usize;
                 let key = key.as_string();
                 let id = normalize_property_key_str(&key);
                 ensure!(
@@ -356,7 +220,6 @@ impl<'a> FrontmatterSource<'a> {
                     key,
                     yaml,
                     value,
-                    start_byte: key_start,
                     start_line: position.line,
                     start_column: position.column,
                     value_line,
@@ -371,63 +234,77 @@ impl<'a> FrontmatterSource<'a> {
         key: &str,
         value: Option<&FrontmatterScalar>,
     ) -> Result<String> {
-        let normalized = normalize_property_key_str(key);
-        let existing = self
-            .properties()?
-            .into_iter()
-            .find(|property| normalize_property_key_str(&property.key) == normalized);
-        let existing_key = existing.as_ref().map(|property| property.key.as_str());
-        let formatted_scalar = value.map(FrontmatterScalar::encoded).transpose()?;
-        let key = if existing_key.is_none() && value.is_some() {
+        let properties = self.properties()?;
+        let existing = property_matching(&properties, key);
+        let key = if existing.is_none() && value.is_some() {
             format_key(key)?
         } else {
             key
         };
+        let scalar = value.map(FrontmatterScalar::encoded).transpose()?;
+        self.changing_encoded_property(key, existing, scalar.as_deref(), true)
+    }
+
+    fn changing_encoded_property(
+        &self,
+        key: &str,
+        existing: Option<&FrontmatterProperty>,
+        value: Option<&str>,
+        blank_after_new_header: bool,
+    ) -> Result<String> {
+        ensure!(
+            is_valid_frontmatter_key_str(key),
+            "invalid frontmatter key {key:?}"
+        );
         let mapping = self.document.as_mapping();
-        let yaml = if let Some(value) = formatted_scalar {
-            let update_key = existing_key.or_else(|| {
-                mapping
-                    .as_ref()
-                    .filter(|mapping| mapping.is_flow_style())
-                    .map(|_| key)
-            });
-            if let Some(update_key) = update_key {
+        let yaml = match (value, existing) {
+            (Some(value), Some(existing)) => {
                 let mapping = mapping.context("frontmatter mapping disappeared")?;
-                let scalar: Document = format!("value: {value}\n").parse()?;
-                let replacement = scalar.get("value").context("invalid property value")?;
-                mapping.set(update_key, replacement);
+                if existing.key != key {
+                    ensure!(
+                        mapping.rename_key(existing.key.as_str(), key),
+                        "property could not be renamed"
+                    );
+                }
+                let decoded: Document = format!("value: {value}\n").parse()?;
+                mapping.set(key, decoded.get("value").context("invalid property value")?);
                 self.document.to_string()
-            } else {
-                format!("{}{key}: {value}{}", self.yaml, self.newline)
             }
-        } else {
-            let Some(key) = existing_key else {
-                return Ok(self.original.to_owned());
-            };
-            mapping
-                .context("frontmatter mapping disappeared")?
-                .remove(key)
-                .context("property disappeared")?;
-            self.document.to_string()
+            (Some(value), None) => {
+                if let Some(mapping) = mapping.filter(|mapping| mapping.is_flow_style()) {
+                    let decoded: Document = format!("value: {value}\n").parse()?;
+                    mapping.set(key, decoded.get("value").context("invalid property value")?);
+                    self.document.to_string()
+                } else {
+                    let key = encode_key(key)?;
+                    format!("{}{key}: {value}{}", self.yaml, self.newline)
+                }
+            }
+            (None, Some(existing)) => {
+                mapping
+                    .context("frontmatter mapping disappeared")?
+                    .remove(existing.key.as_str())
+                    .context("property disappeared")?;
+                self.document.to_string()
+            }
+            (None, None) => return Ok(self.original.to_owned()),
         };
-        let result = self.replacing_yaml(&yaml);
+        let result = self.replacing_yaml(&yaml, blank_after_new_header);
         parse_frontmatter(&result)?.properties()?;
         Ok(result)
     }
 
-    fn replacing_yaml(&self, yaml: &str) -> String {
+    fn replacing_yaml(&self, yaml: &str, blank_after_new_header: bool) -> String {
         if !self.has_frontmatter() {
             let newline = self.newline;
+            let separator = if blank_after_new_header { newline } else { "" };
             return format!(
-                "{}---{newline}{yaml}---{newline}{newline}{}",
+                "{}---{newline}{yaml}---{newline}{separator}{}",
                 self.bom, self.body
             );
         }
         if yaml.trim().is_empty()
-            && !self
-                .body
-                .trim_start_matches(['\r', '\n'])
-                .starts_with("---")
+            && frontmatter_opening_length(self.body.trim_start_matches(['\r', '\n'])).is_none()
         {
             return format!("{}{}", self.bom, self.body.trim_start_matches(['\r', '\n']));
         }
@@ -438,6 +315,41 @@ impl<'a> FrontmatterSource<'a> {
         };
         format!("{}{}{yaml}{ending}{}", self.bom, self.prefix, self.suffix)
     }
+
+    fn replacing_body(&self, prefix: &str, body: &str) -> String {
+        let separator = if !prefix.ends_with('\n') && !body.is_empty() {
+            self.newline
+        } else {
+            ""
+        };
+        format!("{prefix}{separator}{body}")
+    }
+}
+
+fn property_matching<'a>(
+    properties: &'a [FrontmatterProperty],
+    key: &str,
+) -> Option<&'a FrontmatterProperty> {
+    let normalized = normalize_property_key_str(key);
+    properties
+        .iter()
+        .find(|property| normalize_property_key_str(&property.key) == normalized)
+}
+
+fn encode_key(key: &str) -> Result<String> {
+    let word = |character: char| {
+        character.is_alphanumeric()
+            || character == '_'
+            || unicode_normalization::char::is_combining_mark(character)
+    };
+    let mut characters = key.chars();
+    if key.trim() == key
+        && characters.next().is_some_and(word)
+        && characters.all(|character| word(character) || matches!(character, ' ' | '.' | '-'))
+    {
+        return Ok(key.to_owned());
+    }
+    Ok(serde_json::to_string(key)?)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Enum)]
@@ -652,7 +564,7 @@ pub fn render_frontmatter<'a>(
     if yaml.is_empty() {
         return Ok(yaml);
     }
-    let rendered = parse_frontmatter("")?.replacing_yaml(&yaml);
+    let rendered = parse_frontmatter("")?.replacing_yaml(&yaml, true);
     parse_frontmatter(&rendered)?.properties()?;
     Ok(rendered)
 }
@@ -819,9 +731,7 @@ pub fn editor_frontmatter(markdown: String) -> EditorFrontmatter {
         })
         .map(str::len)
         .sum::<usize>();
-    let (trailing_blank_lines, body) = header.body.split_at(blank_bytes);
-    let closing = &header.suffix[..header.suffix.len() - header.body.len()];
-    let layout = header.editable_layout(&properties, closing, trailing_blank_lines);
+    let (_, body) = header.body.split_at(blank_bytes);
     let text = |key| match header.document.get_resolved(key).ok().flatten() {
         Some(YamlValue::Scalar(scalar))
             if scalar.scalar_type() == ScalarType::String && !scalar.value().trim().is_empty() =>
@@ -845,43 +755,39 @@ pub fn editor_frontmatter(markdown: String) -> EditorFrontmatter {
         body: body.to_owned(),
         document_kind: editable_document_kind(&properties),
         properties: properties.iter().map(editor_property).collect(),
-        layout,
+        can_edit_properties: header.has_editable_layout(&properties),
         description,
         short_description,
     }
 }
 
-/// Apply an already formatted scalar row through the same lossless layout projected to editors.
+/// Update a scalar property using the same lossless writer as the CLI.
 #[uniffi::export]
-pub fn editor_replace_frontmatter_row(
+pub fn editor_set_scalar_frontmatter(
     markdown: String,
+    key: String,
     replacing_key: Option<String>,
-    row: Option<String>,
+    value: Option<String>,
+    property_type: FfiPropertyType,
 ) -> Option<String> {
-    let (layout, body) = match editor_frontmatter(markdown.clone()) {
-        EditorFrontmatter::Absent if row.is_some() => {
-            let (opening, body) = if let Some(body) = markdown.strip_prefix('\u{feff}') {
-                ("\u{feff}---\n", body.to_owned())
-            } else {
-                ("---\n", markdown)
-            };
-            let layout = EditorFrontmatterLayout {
-                opening: opening.to_owned(),
-                rows: Vec::new(),
-                closing: "---\n".to_owned(),
-                trailing_blank_lines: String::new(),
-            };
-            (layout, body)
-        }
-        EditorFrontmatter::Absent => return Some(markdown),
-        EditorFrontmatter::Parsed {
-            body,
-            layout: Some(layout),
-            ..
-        } => (layout, body),
-        EditorFrontmatter::Parsed { layout: None, .. } | EditorFrontmatter::Opaque => return None,
+    let header = parse_frontmatter(&markdown).ok()?;
+    let properties = header.semantic_properties()?;
+    if !header.has_editable_layout(&properties) {
+        return None;
+    }
+    let existing = replacing_key
+        .as_deref()
+        .and_then(|key| property_matching(&properties, key));
+    let encoded = match value {
+        Some(value) => Some(
+            format_property_yaml_scalar_str(&value, property_type)
+                .or_else(|| serde_json::to_string(&value).ok())?,
+        ),
+        None => None,
     };
-    Some(layout.with_replaced_row(replacing_key.as_deref(), row.as_deref(), &body))
+    header
+        .changing_encoded_property(&key, existing, encoded.as_deref(), false)
+        .ok()
 }
 
 /// Encode a structured property as YAML and edit its complete source span.
@@ -891,17 +797,31 @@ pub fn editor_set_structured_frontmatter(
     key: String,
     json: Option<String>,
 ) -> Option<String> {
-    let replacing_key = normalize_property_key_str(&key);
-    let row = match json {
-        Some(json) => {
-            let key = format_key(&key).ok()?;
-            // JSON flow collections and scalars are YAML values, with strings escaped by the JSON codec.
-            let value: JsonValue = serde_json::from_str(&json).ok()?;
-            Some(format!("{key}: {value}"))
-        }
+    let header = parse_frontmatter(&markdown).ok()?;
+    let properties = header.semantic_properties()?;
+    if !header.has_editable_layout(&properties) {
+        return None;
+    }
+    let existing = property_matching(&properties, &key);
+    // JSON flow collections and scalars are YAML values, with strings escaped by the JSON codec.
+    let value = match json {
+        Some(json) => Some(serde_json::from_str::<JsonValue>(&json).ok()?.to_string()),
         None => None,
     };
-    editor_replace_frontmatter_row(markdown, Some(replacing_key), row)
+    header
+        .changing_encoded_property(&key, existing, value.as_deref(), false)
+        .ok()
+}
+
+#[uniffi::export]
+pub fn editor_replace_markdown_body(markdown: String, prefix: String, body: String) -> String {
+    if prefix.is_empty() || !markdown.starts_with(&prefix) {
+        return body;
+    }
+    parse_frontmatter(&markdown).map_or_else(
+        |_| body.clone(),
+        |header| header.replacing_body(&prefix, &body),
+    )
 }
 
 pub struct MarkdownRoot {

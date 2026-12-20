@@ -345,7 +345,7 @@ struct PathQuickActionEditorView: View {
         )
         if templatePath != nil {
             let scope = store.pathCatalog.scope(forStorageDirectory: dir)
-            return "Creates in \(scope)"
+            return "Creates in \(store.pathCatalog.displayLogicalPath(for: scope))"
         }
         let slug = TemplateRenderer.suggestedSlug(
             fallbackName: PathQuickAction.fallbackNoteName(from: trimmedName),
@@ -408,7 +408,7 @@ struct PathQuickActionEditorView: View {
                     }
                     if let current = templatePath,
                        !templates.contains(where: { $0.logicalPath == current }) {
-                        Text(current.rawValue).tag(Optional(current))
+                        Text("Template unavailable").tag(Optional(current))
                     }
                 }
                 .pickerStyle(.menu)

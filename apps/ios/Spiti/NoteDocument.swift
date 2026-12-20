@@ -220,14 +220,6 @@ struct NoteDocument {
         case view
         case template
 
-        init(noteType rawType: String?) {
-            self = rawType.flatMap {
-                Self(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
-            } ?? .note
-        }
-
-        /// Non-content document types (`view`, `template`) are hidden from default content
-        /// Views, Todos, Calendar, and tag/property suggestions unless explicitly queried.
         init(_ value: NotesPeer.DocumentKind) {
             switch value {
             case .note, .uncertain: self = .note
@@ -237,7 +229,7 @@ struct NoteDocument {
             }
         }
 
-        private static let excludedContentKinds = Set(excludedContentDocumentKinds().map(Self.init))
+        static let excludedContentKinds = Set(excludedContentDocumentKinds().map(Self.init))
 
         var excludesFromContentViews: Bool { Self.excludedContentKinds.contains(self) }
     }
@@ -270,51 +262,17 @@ struct NoteDocument {
         }
     }
 
-    private struct Line {
-        let text: String
-        let ending: String
-        var source: String { text + ending }
-
-        init(text: String, ending: String) {
-            self.text = text
-            self.ending = ending
-        }
-
-        init(source: String) {
-            if let last = source.last, last.isNewline {
-                self.init(text: String(source.dropLast()), ending: String(last))
-            } else {
-                self.init(text: source, ending: "")
-            }
-        }
-    }
-
     private struct Row {
-        let line: Line
         let key: String?
         let value: String?
 
         var id: String? { key.map(NoteDocument.normalizedKey) }
     }
 
-    private struct Frontmatter {
-        let opening: Line
-        var rows: [Row]
-        let closing: Line
-        let trailingBlankLines: String
-        var prefix: String { opening.source + rows.map(\.line.source).joined() + closing.source + trailingBlankLines }
-
-        func document(with body: String) -> String {
-            let separator = closing.ending.isEmpty && trailingBlankLines.isEmpty && !body.isEmpty ? opening.ending : ""
-            return prefix + separator + body
-        }
-    }
-
     private enum Header {
         case absent
         case opaque
-        case readOnly(String, [Row])
-        case editable(Frontmatter)
+        case parsed(prefix: String, rows: [Row], editable: Bool)
     }
 
     let body: String
@@ -326,20 +284,12 @@ struct NoteDocument {
     init(_ source: String) {
         self.source = source
         let projection = editorFrontmatter(markdown: source)
-        if case let .parsed(prefix, body, rawKind, properties, layout, description, shortDescription) = projection {
+        if case let .parsed(prefix, body, rawKind, properties, editable, description, shortDescription) = projection {
             self.body = body
             documentKind = DocumentKind(rawKind)
             linkedDescriptions = (shortDescription, description)
-            if let layout {
-                header = .editable(Frontmatter(
-                    opening: Line(source: layout.opening),
-                    rows: layout.rows.map { Row(line: Line(source: $0.source), key: $0.property?.key, value: $0.property?.value) },
-                    closing: Line(source: layout.closing),
-                    trailingBlankLines: layout.trailingBlankLines
-                ))
-            } else {
-                header = .readOnly(prefix, properties.map { Row(line: Line(source: ""), key: $0.key, value: $0.value) })
-            }
+            let rows = properties.map { Row(key: $0.key, value: $0.value) }
+            header = .parsed(prefix: prefix, rows: rows, editable: editable)
         } else {
             body = source
             documentKind = .note
@@ -352,24 +302,21 @@ struct NoteDocument {
     var propertiesSource: String {
         switch header {
         case .absent: return ""
-        case .editable(let frontmatter): return frontmatter.prefix
-        case .readOnly(let prefix, _): return prefix
+        case .parsed(let prefix, _, _): return prefix
         case .opaque: return body
         }
     }
 
     var bodyOffset: Int {
-        switch header {
-        case .editable(let frontmatter): return frontmatter.prefix.utf16.count
-        case .readOnly(let prefix, _): return prefix.utf16.count
-        case .absent, .opaque: return 0
-        }
+        if case .parsed(let prefix, _, _) = header { return prefix.utf16.count }
+        return 0
     }
 
     var canEditProperties: Bool {
         switch header {
-        case .editable, .absent: return true
-        case .readOnly, .opaque: return false
+        case .absent: return true
+        case .parsed(_, _, let editable): return editable
+        case .opaque: return false
         }
     }
 
@@ -489,14 +436,14 @@ struct NoteDocument {
 
     func settingPinned(_ pinned: Bool) throws -> String {
         let previous = rows.first { $0.id == "pinned" }?.key
-        return try changingRawScalarProperty(key: previous ?? "pinned", rawValue: pinned ? "true" : nil,
-                                             replacingKey: previous)
+        return try writingScalarProperty(key: previous ?? "pinned", value: pinned ? "true" : nil,
+                                         propertyType: .boolean, replacingKey: previous)
     }
 
     func settingArchived(_ archived: Bool) throws -> String {
         let previous = rows.first { $0.id == "archived" }?.key
-        return try changingRawScalarProperty(key: previous ?? "archived", rawValue: archived ? "true" : nil,
-                                             replacingKey: previous)
+        return try writingScalarProperty(key: previous ?? "archived", value: archived ? "true" : nil,
+                                         propertyType: .boolean, replacingKey: previous)
     }
 
     /// Parses an ISO-8601 timestamp (with or without fractional seconds) or `YYYY-MM-DD` date string.
@@ -596,13 +543,8 @@ struct NoteDocument {
     }
 
     func replacingBody(with body: String) -> String {
-        switch header {
-        case .editable(let frontmatter): return frontmatter.document(with: body)
-        case .readOnly(let prefix, _):
-            let separator = !prefix.hasSuffix("\n") && !prefix.hasSuffix("\r\n") && !body.isEmpty ? "\n" : ""
-            return prefix + separator + body
-        case .absent, .opaque: return body
-        }
+        guard case .parsed(let prefix, _, _) = header else { return body }
+        return editorReplaceMarkdownBody(markdown: source, prefix: prefix, body: body)
     }
 
     func settingProperty(
@@ -841,31 +783,17 @@ struct NoteDocument {
     }
 
     private var rows: [Row] {
-        switch header {
-        case .editable(let frontmatter): return frontmatter.rows
-        case .readOnly(_, let rows): return rows
-        case .absent, .opaque: return []
-        }
+        if case .parsed(_, let rows, _) = header { return rows }
+        return []
     }
 
-    private func updatingPropertyRow(
-        replacingID: String?,
-        replacement: (Row?) throws -> String?
+    private func writingScalarProperty(
+        key: String, value: String?, propertyType: PropertyType, replacingKey: String?
     ) throws -> String {
-        guard canEditProperties else { throw EditError.unavailable }
-        let old = replacingID.flatMap { id in rows.first { $0.id == id } }
-        let row = try replacement(old)
-        if row == nil && old == nil { return source }
-        guard let updated = editorReplaceFrontmatterRow(markdown: source, replacingKey: replacingID, row: row) else {
-            throw EditError.unavailable
-        }
+        guard let updated = editorSetScalarFrontmatter(
+            markdown: source, key: key, replacingKey: replacingKey, value: value, propertyType: propertyType.ffi
+        ) else { throw EditError.unavailable }
         return updated
-    }
-
-    private func changingRawScalarProperty(key: String, rawValue: String?, replacingKey: String?) throws -> String {
-        try updatingPropertyRow(replacingID: replacingKey.map(Self.normalizedKey)) { _ in
-            rawValue.map { "\(key): \($0)" }
-        }
     }
 
     private func changingProperty(
@@ -874,31 +802,16 @@ struct NoteDocument {
         propertyType: PropertyType? = nil,
         replacingKey: String?
     ) throws -> String {
+        guard canEditProperties else { throw EditError.unavailable }
         let id = Self.normalizedKey(key)
         let previousID = replacingKey.map(Self.normalizedKey)
-        return try updatingPropertyRow(replacingID: previousID) { old in
-            if previousID != nil && old == nil { throw EditError.missingProperty }
-            if let old, old.value == nil { throw EditError.unsupportedProperty }
-            if id != previousID && rows.contains(where: { $0.id == id }) { throw EditError.duplicateKey }
-            guard let value else { return nil }
-
-            let effectiveType = propertyType ?? PropertySchema.inferType(fromRawValue: value)
-            let formattedValue = try PropertySchema.formatYAMLScalar(value, as: effectiveType) ?? Self.quoted(value)
-            let formattedKey = Self.needsQuotedKey(key) ? try Self.quoted(key) : key
-            return "\(formattedKey): \(formattedValue)"
-        }
+        let old = previousID.flatMap { id in rows.first { $0.id == id } }
+        if previousID != nil && old == nil { throw EditError.missingProperty }
+        if let old, old.value == nil { throw EditError.unsupportedProperty }
+        if id != previousID && rows.contains(where: { $0.id == id }) { throw EditError.duplicateKey }
+        let effectiveType = propertyType ?? value.map(PropertySchema.inferType(fromRawValue:)) ?? .string
+        return try writingScalarProperty(key: key, value: value, propertyType: effectiveType, replacingKey: replacingKey)
     }
-
-    private static func needsQuotedKey(_ key: String) -> Bool {
-        let trimmed = key.trimmingCharacters(in: horizontalWhitespace)
-        if trimmed != key || trimmed.isEmpty { return true }
-        let range = NSRange(key.startIndex..<key.endIndex, in: key)
-        return unquotedKeyPattern.firstMatch(in: key, range: range) == nil
-    }
-
-    private static let unquotedKeyPattern = try! NSRegularExpression(
-        pattern: #"\A[\p{L}\p{M}\p{N}_][\p{L}\p{M}\p{N}_ .-]*\z"#
-    )
 
     private static let horizontalWhitespace = CharacterSet(charactersIn: " \t")
     private static let keyWhitespace = CharacterSet.whitespacesAndNewlines
@@ -920,9 +833,5 @@ struct NoteDocument {
         isValidFrontmatterKey(key: key)
     }
 
-    private static func quoted(_ text: String) throws -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .withoutEscapingSlashes
-        return String(decoding: try encoder.encode(text), as: UTF8.self)
-    }
+
 }
