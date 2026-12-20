@@ -894,8 +894,8 @@ final class WorkspaceStore: ObservableObject {
             }
     }
 
-    func prepareNewTemplateDraft(inDirectory directory: String) -> NewNoteDraft {
-        let initial = (try? NoteDocument("# \n").settingType("template")) ?? "---\ntype: template\n---\n# \n"
+    func prepareNewTemplateDraft(inDirectory directory: String) throws -> NewNoteDraft {
+        let initial = try NoteDocument("# \n").settingType(NoteDocument.DocumentKind.template.rawValue)
         return NewNoteDraft(
             directory: directory,
             explicitPath: nil,
@@ -984,6 +984,7 @@ final class WorkspaceStore: ObservableObject {
             currentUserDisplayName: displayName,
             currentMemberReference: currentMemberReference,
             propertyRegistry: propertyRegistry,
+            roster: roster,
             now: now,
             variables: variableValues
         )

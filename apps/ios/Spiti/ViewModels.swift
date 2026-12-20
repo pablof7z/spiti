@@ -972,14 +972,14 @@ enum ViewTypeOperand: Equatable {
     case custom(PropertyEqualityKey)
 
     init(_ value: String) {
-        switch value.lowercased() {
+        let normalized = value.lowercased()
+        switch normalized {
         case "todo", "todos": self = .todo
         case "calendar", "event", "events": self = .calendar
-        case "contact", "contacts": self = .document(.contact)
-        case "view", "views": self = .document(.view)
-        case "template", "templates": self = .document(.template)
-        case "note", "notes": self = .document(.note)
-        default: self = .custom(PropertyEqualityKey(value))
+        default:
+            let token = normalized.hasSuffix("s") ? String(normalized.dropLast()) : normalized
+            self = NoteDocument.DocumentKind(rawValue: token).map(Self.document)
+                ?? .custom(PropertyEqualityKey(value))
         }
     }
 

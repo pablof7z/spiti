@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use anyhow::Result;
 use loro::{LoroDoc, LoroValue};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::Value as JsonValue;
 
 use crate::{
@@ -18,15 +18,20 @@ pub const SEARCH_INDEX_VERSION: &[u8] = b"6";
 pub const SEARCH_INDEX_VERSION_KEY: &str = "search-index-version";
 
 pub(crate) fn create_tables(db: &Connection) -> Result<()> {
-    let note_columns = db
+    let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+    let note_columns = tx
         .prepare("PRAGMA table_info(search_note)")?
         .query_map([], |row| row.get::<_, String>(1))?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     if !note_columns.is_empty() && !note_columns.iter().any(|column| column == "document_kind") {
         // Derived rows are repopulated from checkpoints by the versioned index rebuild.
-        db.execute("DROP TABLE search_note", [])?;
+        tx.execute("DROP TABLE search_note", [])?;
+        tx.execute(
+            "DELETE FROM peer_setting WHERE name = ?1",
+            [SEARCH_INDEX_VERSION_KEY],
+        )?;
     }
-    db.execute_batch(
+    tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS search_catalog (
              room TEXT PRIMARY KEY NOT NULL,
              path TEXT NOT NULL,
@@ -74,14 +79,14 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
          CREATE INDEX IF NOT EXISTS idx_search_path_prefix_room ON search_path_prefix (room);
          DROP TABLE IF EXISTS search_person;",
     )?;
-    let has_property_source: bool = db
+    let has_property_source: bool = tx
         .prepare("PRAGMA table_info(search_property)")?
         .query_map([], |row| row.get::<_, String>(1))?
         .collect::<std::result::Result<Vec<_>, _>>()?
         .iter()
         .any(|col| col == "source");
     if !has_property_source {
-        db.execute_batch(
+        tx.execute_batch(
             "DROP TABLE IF EXISTS search_property;
              CREATE TABLE search_property (
                  key_lower TEXT NOT NULL,
@@ -93,6 +98,7 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
              CREATE INDEX IF NOT EXISTS idx_search_property_room ON search_property (room);",
         )?;
     }
+    tx.commit()?;
     Ok(())
 }
 
@@ -281,18 +287,42 @@ fn is_yaml_block_scalar_indicator(val: &str) -> bool {
     chars.all(|c| matches!(c, '-' | '+' | '1'..='9'))
 }
 
-fn starts_multiline_yaml_value(raw_v: &str) -> (bool, Option<char>) {
-    let val = strip_yaml_inline_comment(raw_v).trim();
-    if val.is_empty() || is_yaml_block_scalar_indicator(val) {
-        return (true, None);
+#[derive(Default)]
+struct FlowCollection {
+    closing: Vec<u8>,
+    quote: Option<u8>,
+    escaped: bool,
+}
+
+impl FlowCollection {
+    fn consume(&mut self, line: &str) -> bool {
+        let mut previous = b' ';
+        for byte in line.bytes() {
+            if let Some(quote) = self.quote {
+                if self.escaped {
+                    self.escaped = false;
+                } else if quote == b'"' && byte == b'\\' {
+                    self.escaped = true;
+                } else if byte == quote {
+                    self.quote = None;
+                }
+            } else {
+                match byte {
+                    b'#' if previous.is_ascii_whitespace() => break,
+                    b'"' | b'\'' => self.quote = Some(byte),
+                    b'[' => self.closing.push(b']'),
+                    b'{' => self.closing.push(b'}'),
+                    b']' | b'}' if self.closing.last() == Some(&byte) => {
+                        self.closing.pop();
+                    }
+                    _ => {}
+                }
+            }
+            previous = byte;
+        }
+        self.escaped = false;
+        self.closing.is_empty() && self.quote.is_none()
     }
-    if val.starts_with('[') && !val.ends_with(']') {
-        return (true, Some(']'));
-    }
-    if val.starts_with('{') && !val.ends_with('}') {
-        return (true, Some('}'));
-    }
-    (false, None)
 }
 
 fn unquote_scalar(raw: &str) -> Option<String> {
@@ -479,7 +509,7 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
         let mut raw_rows: Vec<(String, String)> = Vec::new();
         let mut valid_header = true;
         let mut in_multiline_block = false;
-        let mut flow_close: Option<char> = None;
+        let mut flow: Option<FlowCollection> = None;
         for line in rest.split_inclusive('\n') {
             let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
             if trimmed == "---" {
@@ -490,10 +520,9 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
                 cursor += line.len();
                 continue;
             }
-            if let Some(close) = flow_close {
-                if strip_yaml_inline_comment(trimmed).trim().ends_with(close) {
-                    flow_close = None;
-                    in_multiline_block = false;
+            if let Some(collection) = &mut flow {
+                if collection.consume(trimmed) {
+                    flow = None;
                 }
                 cursor += line.len();
                 continue;
@@ -518,10 +547,14 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
                     valid_header = false;
                     break;
                 }
-                let (is_multiline, close) = starts_multiline_yaml_value(raw_v);
-                if is_multiline {
+                let value = strip_yaml_inline_comment(raw_v).trim();
+                if value.starts_with(['[', '{']) {
+                    let mut collection = FlowCollection::default();
+                    if !collection.consume(raw_v) {
+                        flow = Some(collection);
+                    }
+                } else if value.is_empty() || is_yaml_block_scalar_indicator(value) {
                     in_multiline_block = true;
-                    flow_close = close;
                 } else {
                     raw_rows.push((k.to_owned(), raw_v.to_owned()));
                 }
@@ -531,7 +564,7 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
             }
             cursor += line.len();
         }
-        if valid_header && let Some(body_start) = closed_at {
+        if valid_header && flow.is_none() && let Some(body_start) = closed_at {
             for (k, raw_v) in raw_rows {
                 let canon = canonical_property_key(&k);
                 if let Some(val) = unquote_scalar(&raw_v) {
@@ -1965,6 +1998,26 @@ status: in-progress
             .unwrap()
             .notes;
         assert_eq!(after_clear_empty.len(), 2);
+    }
+
+    #[test]
+    fn template_kind_follows_multiline_flow_yaml_with_brackets_in_quoted_values() {
+        let meta = extract_metadata(
+            "template.md",
+            r#"---
+vars: [
+  {name: topic, default: "starts
+    with ]
+    multiline"}
+]
+type: template
+---
+# Example
+- [ ] Placeholder
+"#,
+        );
+        assert_eq!(meta.document_kind, DocumentKind::Template);
+        assert!(!meta.has_todo);
     }
 
     #[test]

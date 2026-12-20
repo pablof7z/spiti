@@ -1468,7 +1468,11 @@ struct WorkspaceRootView: View {
     }
 
     private func createNewTemplate(inDirectory directory: String) {
-        openNewDraft(store.prepareNewTemplateDraft(inDirectory: directory))
+        do {
+            openNewDraft(try store.prepareNewTemplateDraft(inDirectory: directory))
+        } catch {
+            showCommandPaletteToast(error.localizedDescription)
+        }
     }
 
     private func presentNewContact(inDirectory directory: String) {
@@ -2651,8 +2655,7 @@ struct WorkspaceRootView: View {
         switch target {
         case .scopedCommand(_, let scopePath):
             let canonicalDir = store.pathCatalog.storageDirectory(for: scopePath)
-            let logical = canonicalDir.isEmpty ? WorkspacePath.rootLogicalPath : "/\(canonicalDir)"
-            let notePath = store.pathCatalog.resolveStoragePath(forLogical: logical)
+            let notePath = store.pathCatalog.resolveStoragePath(forLogical: scopePath.rawValue)
             return buildPathTargetCommands(
                 scopeDirectory: canonicalDir,
                 scopeNotePath: notePath,
@@ -2660,10 +2663,8 @@ struct WorkspaceRootView: View {
                 includeScopedCreation: true
             ).first(where: { $0.target == target })
         case .quickAction(let definedAt, let actionID, let anchor):
-            let canonicalDir = store.pathCatalog.storageDirectory(for: anchor)
-            let canonicalAnchor = canonicalDir.isEmpty ? WorkspacePath.rootLogicalPath : "/\(canonicalDir)"
             let resolvedList = store.resolvedQuickActions(
-                forScopePath: canonicalAnchor,
+                forScopePath: store.pathCatalog.casedScope(for: anchor),
                 surface: .commandPalette
             )
             guard let resolved = resolvedList.first(where: {
@@ -2678,7 +2679,7 @@ struct WorkspaceRootView: View {
             guard let template = store.allTemplates.first(where: { $0.logicalPath == path }) else { return nil }
             let destination = scope.map {
                 LauncherRanker.resolveTarget(
-                    forDirectory: $0.relativeDirectoryPath,
+                    forScope: $0,
                     entries: store.index.entries,
                     pathCatalog: store.pathCatalog
                 )

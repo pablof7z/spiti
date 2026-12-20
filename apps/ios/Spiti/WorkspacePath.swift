@@ -116,6 +116,10 @@ struct LogicalPathCatalog {
         return relative
     }
 
+    func casedScope(for scope: CanonicalLogicalPath) -> String {
+        "/" + storageDirectory(for: scope)
+    }
+
     func companionDirectory(forStorage storagePath: String) -> String {
         if let entry = byLowerStorage[storagePath.lowercased()] {
             return entry.companionDir

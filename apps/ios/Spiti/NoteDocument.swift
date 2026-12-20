@@ -221,16 +221,9 @@ struct NoteDocument {
         case template
 
         init(noteType rawType: String?) {
-            switch rawType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-            case "contact":
-                self = .contact
-            case "view":
-                self = .view
-            case "template":
-                self = .template
-            default:
-                self = .note
-            }
+            self = rawType.flatMap {
+                Self(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+            } ?? .note
         }
 
         var defaultSystemIcon: String {
@@ -241,8 +234,6 @@ struct NoteDocument {
             case .template: return "doc.on.doc"
             }
         }
-
-        var evalItemKind: String { rawValue }
 
         /// Non-content document types (`view`, `template`) are hidden from default content
         /// Views, Todos, Calendar, and tag/property suggestions unless explicitly queried.

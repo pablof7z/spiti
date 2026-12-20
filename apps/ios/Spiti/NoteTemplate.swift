@@ -133,6 +133,7 @@ struct TemplateRenderContext: Equatable, Sendable {
     let currentUserDisplayName: String
     let currentMemberReference: String?
     let propertyRegistry: PropertyRegistry
+    let roster: HouseholdRoster?
     let now: Date
     let variables: [String: String]
 
@@ -142,6 +143,7 @@ struct TemplateRenderContext: Equatable, Sendable {
         currentUserDisplayName: String,
         currentMemberReference: String? = nil,
         propertyRegistry: PropertyRegistry = .empty,
+        roster: HouseholdRoster? = nil,
         now: Date = Date(),
         variables: [String: String] = [:]
     ) {
@@ -150,6 +152,7 @@ struct TemplateRenderContext: Equatable, Sendable {
         self.currentUserDisplayName = currentUserDisplayName
         self.currentMemberReference = currentMemberReference
         self.propertyRegistry = propertyRegistry
+        self.roster = roster
         self.now = now
         self.variables = variables
     }
@@ -327,7 +330,12 @@ enum TemplateRenderer {
                 let usesCurrentMember = context.propertyRegistry.registeredType(forKey: trimmedKey) == .entityMember
                     && rawDefault.trimmingCharacters(in: .whitespacesAndNewlines) == "{{user}}"
                     && value == context.currentUserDisplayName
-                let resolvedValue = usesCurrentMember ? (context.currentMemberReference ?? value) : value
+                let explicitMember = context.roster.flatMap { roster in
+                    roster.member(for: value)?.reference(in: roster)
+                }
+                let resolvedValue = usesCurrentMember
+                    ? (context.currentMemberReference ?? value)
+                    : (explicitMember ?? value)
                 working = applyConfiguredProperty(
                     key: trimmedKey,
                     value: resolvedValue,

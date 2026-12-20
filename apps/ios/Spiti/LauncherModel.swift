@@ -852,6 +852,14 @@ enum LauncherRanker {
         )
     }
 
+    static func resolveTarget(
+        forScope scope: CanonicalLogicalPath,
+        entries: [WorkspaceEntrySummary],
+        pathCatalog: LogicalPathCatalog
+    ) -> LauncherBoundTarget {
+        resolveTarget(forDirectory: pathCatalog.storageDirectory(for: scope), entries: entries, pathCatalog: pathCatalog)
+    }
+
     /// Resolves a human-readable `LauncherBoundTarget` for a workspace directory or note path.
     static func resolveTarget(
         forDirectory rawDirectory: String,
