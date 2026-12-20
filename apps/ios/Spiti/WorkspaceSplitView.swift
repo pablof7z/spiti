@@ -590,6 +590,10 @@ struct WorkspaceSplitView: View {
                     onOpenSettings: onShowSettings,
                     onOpenGroupInNewWindow: onOpenGroupInNewWindow
                 )
+                .padding(.trailing, 52)
+                .overlay(alignment: .trailing) {
+                    WorkspaceDownloadIndicator(download: sync.download)
+                }
                 .padding(.horizontal, 8)
                 .padding(.top, 2)
                 .padding(.bottom, 4)
@@ -643,7 +647,7 @@ struct WorkspaceSplitView: View {
                     Label("Manage Groups…", systemImage: "gearshape")
                 }
             }
-            .modifier(SidebarSettingsToolbarModifier(actions: toolbarActions))
+            .modifier(SidebarSettingsToolbarModifier(actions: toolbarActions, download: sync.download))
         #endif
     }
 
@@ -2291,9 +2295,14 @@ private final class WorkspaceSplitToolbarActionsBox {
 
 private struct SidebarSettingsToolbarModifier: ViewModifier {
     let actions: WorkspaceSplitToolbarActionsBox
+    let download: WorkspaceDownload
 
     func body(content: Content) -> some View {
         content.toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                WorkspaceDownloadIndicator(download: download)
+            }
+            .sharedBackgroundVisibility(.hidden)
             ToolbarItem(placement: .topBarTrailing) {
                 Button(action: { actions.onShowSettings() }) {
                     Label("Settings", systemImage: "gearshape")

@@ -1282,6 +1282,49 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testGroupDownloadKeepsHomeAndSidebarControlsInPlace() throws {
+        let app = XCUIApplication()
+        let layouts = ["settled", "receiving", "waiting"].map { state in
+            app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+            app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
+            app.launchEnvironment["SPITI_UI_REVIEW_DOWNLOAD"] = state
+            app.launch()
+
+            let editor = app.textViews["Note text"].firstMatch
+            XCTAssertTrue(editor.waitForExistence(timeout: 10), app.debugDescription)
+            let documentFrame = editor.frame
+            capture("Home while download is \(state)", in: app)
+
+            let sidebarButton = app.buttons["scope-title-button"].firstMatch
+            let usesDrawer = sidebarButton.exists
+            if usesDrawer {
+                sidebarButton.tap()
+            }
+
+            let settings = app.buttons[usesDrawer ? "tree-sheet-settings-button" : "sidebar-settings-button"].firstMatch
+            XCTAssertTrue(settings.waitForExistence(timeout: 5), app.debugDescription)
+            let indicator = app.descendants(matching: .any)["sync-download-status"].firstMatch
+            if state == "settled" {
+                XCTAssertFalse(indicator.exists)
+            } else {
+                XCTAssertTrue(indicator.waitForExistence(timeout: 5), app.debugDescription)
+                XCTAssertEqual(indicator.label, state == "receiving" ? "Syncing group" : "Waiting to sync")
+                XCTAssertEqual(indicator.value as? String, "3 of 8 notes downloaded")
+            }
+            capture("Sidebar while download is \(state)", in: app)
+            let settingsFrame = settings.frame
+            app.terminate()
+            return (document: documentFrame, settings: settingsFrame)
+        }
+
+        let settled = try XCTUnwrap(layouts.first)
+        for layout in layouts.dropFirst() {
+            XCTAssertEqual(layout.document, settled.document)
+            XCTAssertEqual(layout.settings, settled.settings)
+        }
+    }
+
+    @MainActor
     func testSidebarTitlesStayOnOneLine() {
         continueAfterFailure = false
         let app = XCUIApplication()
