@@ -34,7 +34,39 @@ try:
 except ValueError:
     max_gb = 12.0
 max_bytes = max(1, int(max_gb * 1024 * 1024 * 1024))
+
+try:
+    min_cold_free_gb = float(os.environ.get("SPITI_NOTES_PEER_MIN_COLD_FREE_GB", "25"))
+except ValueError:
+    min_cold_free_gb = 25.0
+min_cold_free_bytes = max(0, int(min_cold_free_gb * 1024 * 1024 * 1024))
+
+try:
+    min_warm_free_gb = float(os.environ.get("SPITI_NOTES_PEER_MIN_WARM_FREE_GB", "10"))
+except ValueError:
+    min_warm_free_gb = 10.0
+min_warm_free_bytes = max(0, int(min_warm_free_gb * 1024 * 1024 * 1024))
+
 clean_requested = os.environ.get("SPITI_NOTES_PEER_CLEAN", "").strip() in ("1", "true", "yes")
+skip_disk_check = os.environ.get("SPITI_NOTES_PEER_SKIP_DISK_CHECK", "").strip() in ("1", "true", "yes")
+
+REQUIRED_WARM_ARTIFACTS = (
+    "aarch64-apple-ios/release/libspiti_host.a",
+    "aarch64-apple-ios-sim/release/libspiti_host.a",
+    "aarch64-apple-ios-macabi/release/libspiti_host.a",
+)
+
+
+def available_free_bytes(path: pathlib.Path) -> int:
+    override = os.environ.get("SPITI_NOTES_PEER_TEST_FREE_BYTES")
+    if override is not None:
+        return max(0, int(override))
+    probe = path if path.exists() else path.parent
+    return shutil.disk_usage(probe).free
+
+
+def is_warm_target(path: pathlib.Path) -> bool:
+    return all((path / rel).is_file() for rel in REQUIRED_WARM_ARTIFACTS)
 
 
 def dir_size_bytes(path: pathlib.Path, limit: int) -> int:
@@ -91,6 +123,23 @@ try:
         remove_tree(target_dir)
     else:
         enforce_budget("pre-build")
+
+    if not skip_disk_check:
+        warm = is_warm_target(target_dir)
+        required_bytes = min_warm_free_bytes if warm else min_cold_free_bytes
+        required_gb = min_warm_free_gb if warm else min_cold_free_gb
+        avail_bytes = available_free_bytes(target_dir)
+        if avail_bytes < required_bytes:
+            kind = "warm" if warm else "cold"
+            avail_gb = avail_bytes / (1024 ** 3)
+            print(
+                f"build-notes-peer.sh: refusing to start {kind} NotesPeer Cargo build: "
+                f"{avail_gb:.1f} GiB free < {required_gb:g} GiB required on {target_dir.parent} "
+                f"(set SPITI_NOTES_PEER_SKIP_DISK_CHECK=1 to override).",
+                file=sys.stderr,
+                flush=True,
+            )
+            sys.exit(2)
 
     target_dir.mkdir(parents=True, exist_ok=True)
 

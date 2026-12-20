@@ -13,6 +13,9 @@ import subprocess
 import sys
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO_ROOT / "tools"))
+from plugin_manifest import android_ui_plugins, parse_manifest
+
 ANDROID_ROOT = REPO_ROOT / "apps" / "android"
 MANIFEST_PATH = ANDROID_ROOT / "app" / "src" / "main" / "AndroidManifest.xml"
 DATA_EXTRACTION_RULES = ANDROID_ROOT / "app" / "src" / "main" / "res" / "xml" / "data_extraction_rules.xml"
@@ -20,13 +23,21 @@ BUILD_SCRIPT = ANDROID_ROOT / "scripts" / "build-notes-peer.sh"
 JNI_LIBS_DIR = ANDROID_ROOT / "core-peer" / "src" / "main" / "jniLibs"
 
 
-def iter_kotlin_files(root: pathlib.Path) -> list[pathlib.Path]:
-    if not root.exists():
-        return []
-    return sorted(
-        p for p in root.rglob("*.kt")
-        if "/build/" not in str(p) and "\\build\\" not in str(p)
-    )
+def plugin_source_roots(root: pathlib.Path) -> list[pathlib.Path]:
+    plugins = parse_manifest(root / "plugins.yaml")
+    return [root / plugin["android_gradle_dir"] for plugin in android_ui_plugins(plugins)]
+
+
+def iter_kotlin_files(*sources: pathlib.Path, include_tests: bool = False) -> list[pathlib.Path]:
+    if not sources:
+        sources = (ANDROID_ROOT, *plugin_source_roots(REPO_ROOT))
+    excluded_parts = {"build"} if include_tests else {"build", "test", "androidTest"}
+    return sorted({
+        path
+        for source in sources
+        for path in source.rglob("*.kt")
+        if excluded_parts.isdisjoint(path.relative_to(source).parts)
+    })
 
 
 def check_manifest_backup(errors: list[str]) -> None:
@@ -41,8 +52,7 @@ def check_manifest_backup(errors: list[str]) -> None:
 
 
 def check_single_hashtag_parser(errors: list[str]) -> None:
-    app_src = ANDROID_ROOT / "app" / "src" / "main"
-    for kt in iter_kotlin_files(app_src):
+    for kt in iter_kotlin_files(ANDROID_ROOT / "app/src/main", *plugin_source_roots(REPO_ROOT)):
         text = kt.read_text(encoding="utf-8")
         if re.search(r"Regex\s*\([^)]*#\[", text) or re.search(r"\\p\{L\}\\p\{N\}", text):
             errors.append(
@@ -52,9 +62,7 @@ def check_single_hashtag_parser(errors: list[str]) -> None:
 
 
 def check_auto_hide_properties_source(errors: list[str]) -> None:
-    for kt in iter_kotlin_files(ANDROID_ROOT):
-        if "test" in kt.parts or "androidTest" in kt.parts:
-            continue
+    for kt in iter_kotlin_files():
         text = kt.read_text(encoding="utf-8")
         if "auto_hide_properties" in text and "SettingsNode" in text:
             errors.append(
@@ -90,9 +98,7 @@ def check_sync_coordinator_interrupts(errors: list[str]) -> None:
 
 def check_no_secret_logging(errors: list[str]) -> None:
     secret_log = re.compile(r"Log\.(v|d|i|w|e)\s*\([^)]*(X-Spiti-Signature|signAgentAuth|textDelta|markdown)", re.IGNORECASE)
-    for kt in iter_kotlin_files(ANDROID_ROOT):
-        if "test" in kt.parts or "androidTest" in kt.parts:
-            continue
+    for kt in iter_kotlin_files():
         for idx, line in enumerate(kt.read_text(encoding="utf-8").splitlines(), start=1):
             if secret_log.search(line):
                 errors.append(
@@ -101,9 +107,7 @@ def check_no_secret_logging(errors: list[str]) -> None:
 
 
 def check_no_unicode_character_class_flag(errors: list[str]) -> None:
-    for kt in iter_kotlin_files(ANDROID_ROOT):
-        if "test" in kt.parts or "androidTest" in kt.parts:
-            continue
+    for kt in iter_kotlin_files():
         text = kt.read_text(encoding="utf-8")
         if "UNICODE_CHARACTER_CLASS" in text:
             errors.append(
@@ -125,9 +129,7 @@ def check_no_deleted_subsystems(errors: list[str]) -> None:
             "Spiti+ uses an always-live editor (7f539ed3); do not re-introduce EditorMode or EditorInteractionMode",
         ),
     ]
-    for kt in iter_kotlin_files(ANDROID_ROOT):
-        if "test" in kt.parts or "androidTest" in kt.parts:
-            continue
+    for kt in iter_kotlin_files():
         for idx, line in enumerate(kt.read_text(encoding="utf-8").splitlines(), start=1):
             code = line.split("//", 1)[0]
             for rule, pattern, guidance in rules:
@@ -139,9 +141,7 @@ def check_no_note_lock_mode(errors: list[str]) -> None:
     lock_re = re.compile(
         r"\b(?:isLocked|lockedBy|settingLocked|canBeUnlocked)\b|EditorInteractionMode\.Locked|\"(?:locked_by|locked by|note-locked-badge|changes-locked-notice|page-settings-lock-toggle|Lock Page|Lock Note)\""
     )
-    for kt in iter_kotlin_files(ANDROID_ROOT):
-        if "test" in kt.parts or "androidTest" in kt.parts:
-            continue
+    for kt in iter_kotlin_files():
         for idx, line in enumerate(kt.read_text(encoding="utf-8").splitlines(), start=1):
             code = line.split("//", 1)[0]
             if lock_re.search(code):
@@ -157,7 +157,7 @@ def check_no_new_legacy_compat(errors: list[str]) -> None:
         "apps/android/app/src/main/kotlin/io/f7z/spiti/state/WorkspaceStore.kt": 4,
     }
     seen_files: set[str] = set()
-    for kt in iter_kotlin_files(ANDROID_ROOT):
+    for kt in iter_kotlin_files(include_tests=True):
         rel = kt.relative_to(REPO_ROOT).as_posix()
         seen_files.add(rel)
         hits = [
@@ -182,13 +182,14 @@ def check_no_new_legacy_compat(errors: list[str]) -> None:
             )
 
 
-def check_path_layer_guardrails(errors: list[str]) -> None:
+def check_path_layer_guardrails(errors: list[str], root: pathlib.Path = REPO_ROOT) -> None:
     readme_re = re.compile(r"README\.md|\bfun\s+isReadme\b")
     remove_md_re = re.compile(r"\.removeSuffix\(\s*\"\.md\"\s*\)")
-    for kt in iter_kotlin_files(ANDROID_ROOT):
-        if "test" in kt.parts or "androidTest" in kt.parts or kt.name == "WorkspacePath.kt":
+    path_owner = root / "apps/android/core-domain/src/main/kotlin/io/f7z/spiti/domain/workspace/WorkspacePath.kt"
+    for kt in iter_kotlin_files(root / "apps/android", *plugin_source_roots(root)):
+        if kt == path_owner:
             continue
-        rel = kt.relative_to(REPO_ROOT).as_posix()
+        rel = kt.relative_to(root).as_posix()
         lines = kt.read_text(encoding="utf-8").splitlines()
         for idx, line in enumerate(lines):
             code = line.split("//", 1)[0]
@@ -213,9 +214,7 @@ def check_path_layer_guardrails(errors: list[str]) -> None:
 
 def check_no_deleted_attached_views(errors: list[str]) -> None:
     deleted_re = re.compile(r"\bSavedViewDest\b|personal-views\.json")
-    for kt in iter_kotlin_files(ANDROID_ROOT):
-        if "test" in kt.parts or "androidTest" in kt.parts:
-            continue
+    for kt in iter_kotlin_files():
         for idx, line in enumerate(kt.read_text(encoding="utf-8").splitlines(), start=1):
             if deleted_re.search(line):
                 errors.append(
@@ -225,16 +224,13 @@ def check_no_deleted_attached_views(errors: list[str]) -> None:
 
 
 def check_no_frontmatter_filesystem_metadata(errors: list[str], root: pathlib.Path = REPO_ROOT) -> None:
-    android_root = root / "apps" / "android"
     forbidden_everywhere_re = re.compile(
         r"\b(?:settingCreatedAt|withCreationMetadata|createdAtString|formatCreatedAtISO|PERSON_CREATED_BY|CREATED_BY)\b"
         r"|settingProperty\s*\(\s*(?:key\s*=\s*)?\"(?:created_at|created_by|Created by|created by|updated_at|updated_by|Updated by|updated by)\""
         r"|(?:created_at|Created by|created_by|updated_at|updated_by):\s"
     )
     created_by_label_re = re.compile(r"\"Created by\"")
-    for kt in iter_kotlin_files(android_root):
-        if "test" in kt.parts or "androidTest" in kt.parts:
-            continue
+    for kt in iter_kotlin_files(root / "apps/android", *plugin_source_roots(root)):
         for idx, line in enumerate(kt.read_text(encoding="utf-8").splitlines(), start=1):
             code = line.split("//", 1)[0]
             if forbidden_everywhere_re.search(code) or (
@@ -264,9 +260,7 @@ def check_no_legacy_view_debt(errors: list[str]) -> None:
             "do not normalize view paths with ad-hoc .md appending; resolve paths through WorkspacePath.Catalog instead",
         ),
     ]
-    for kt in iter_kotlin_files(ANDROID_ROOT):
-        if "test" in kt.parts or "androidTest" in kt.parts:
-            continue
+    for kt in iter_kotlin_files():
         for idx, line in enumerate(kt.read_text(encoding="utf-8").splitlines(), start=1):
             for rule, pattern, guidance in rules:
                 if pattern.search(line):
@@ -275,7 +269,7 @@ def check_no_legacy_view_debt(errors: list[str]) -> None:
 
 def check_no_saved_view_terminology(errors: list[str]) -> None:
     pattern = re.compile(r"(?i)\bsaved[-_ ]?views?\b")
-    for kt in iter_kotlin_files(ANDROID_ROOT):
+    for kt in iter_kotlin_files(include_tests=True):
         for idx, line in enumerate(kt.read_text(encoding="utf-8").splitlines(), start=1):
             if pattern.search(line):
                 errors.append(

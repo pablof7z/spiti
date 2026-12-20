@@ -1,11 +1,8 @@
 import SwiftUI
 import UIKit
+import WebKit
 import XCTest
 @testable import Spiti
-
-#if targetEnvironment(macCatalyst)
-import WebKit
-#endif
 
 @MainActor
 final class WorkspaceWebLinkTests: XCTestCase {
@@ -533,6 +530,99 @@ final class WorkspaceWebLinkTests: XCTestCase {
         session.stopAndRelease()
     }
 
+    #endif
+
+    // MARK: - Cross-Platform Web Session, Pool, and iOS/iPad Browser Tests
+
+    func testBrowserCommandsAreCrossPlatformInRegistry() {
+        let newBrowser = CommandRegistry.definition(for: .command(id: CommandID.newBrowserTab))
+        XCTAssertEqual(newBrowser?.isMacOnly, false)
+        XCTAssertNotNil(newBrowser?.defaultBinding(isMac: true))
+        XCTAssertNotNil(newBrowser?.defaultBinding(isMac: false))
+
+        let focusBar = CommandRegistry.definition(for: .command(id: CommandID.focusLocationBar))
+        XCTAssertEqual(focusBar?.isMacOnly, false)
+        XCTAssertNotNil(focusBar?.defaultBinding(isMac: true))
+        XCTAssertNotNil(focusBar?.defaultBinding(isMac: false))
+    }
+
+    func testWebViewPoolEnforcesPlatformSessionLimitAndEvictsLRU() {
+        let pool = WorkspaceWebViewPool(maxCachedSessions: 2)
+        let id1 = UUID()
+        let id2 = UUID()
+        let id3 = UUID()
+        let url = URL(string: "https://example.com")!
+
+        _ = pool.session(for: id1, initialURL: url, protectedPaneIDs: [id1])
+        _ = pool.session(for: id2, initialURL: url, protectedPaneIDs: [id2])
+        XCTAssertEqual(pool.entries.count, 2)
+
+        // Adding a 3rd session discards oldest unprotected session (id1)
+        _ = pool.session(for: id3, initialURL: url, protectedPaneIDs: [id3])
+        XCTAssertEqual(pool.entries.count, 2)
+        XCTAssertNil(pool.existingSession(for: id1))
+        XCTAssertNotNil(pool.existingSession(for: id2))
+        XCTAssertNotNil(pool.existingSession(for: id3))
+
+        pool.evictAll()
+        XCTAssertTrue(pool.entries.isEmpty)
+    }
+
+    #if !targetEnvironment(macCatalyst)
+    func testIOSNavigationPolicyBlocksFileAndAllowsHTTPAndExternalSchemes() {
+        let httpsURL = URL(string: "https://example.com/article")!
+        let fileURL = URL(string: "file:///etc/passwd")!
+        let mailURL = URL(string: "mailto:family@example.com")!
+        let spitiURL = URL(string: "spiti://note/home")!
+        let jsURL = URL(string: "javascript:alert(1)")!
+
+        XCTAssertEqual(
+            WebPaneNavigationPolicy.classify(url: httpsURL, navigationType: .linkActivated, modifierFlags: []),
+            .allow
+        )
+        XCTAssertEqual(
+            WebPaneNavigationPolicy.classify(url: fileURL, navigationType: .linkActivated, modifierFlags: []),
+            .cancel
+        )
+        XCTAssertEqual(
+            WebPaneNavigationPolicy.classify(url: mailURL, navigationType: .linkActivated, modifierFlags: []),
+            .openExternalScheme(mailURL)
+        )
+        XCTAssertEqual(
+            WebPaneNavigationPolicy.classify(url: spitiURL, navigationType: .linkActivated, modifierFlags: []),
+            .openExternalScheme(spitiURL)
+        )
+        XCTAssertEqual(
+            WebPaneNavigationPolicy.classify(url: jsURL, navigationType: .linkActivated, modifierFlags: []),
+            .cancel
+        )
+        XCTAssertEqual(WorkspaceWebViewPool.maxCachedSessions, 2)
+    }
+
+    func testStandaloneIOSBrowserMountsNativeLocationFieldAndWebView() {
+        let pool = WorkspaceWebViewPool()
+        let paneID = UUID()
+        let url = URL(string: "https://example.com")!
+        let view = NavigationStack {
+            WorkspaceStandaloneWebBrowserView(
+                paneID: paneID,
+                url: url,
+                canGoBackHistory: false,
+                canGoForwardHistory: false,
+                onGoBackHistory: {},
+                onGoForwardHistory: {},
+                onOpenNewWebURL: { _ in }
+            )
+        }
+        .environment(\.workspaceWebViewPool, pool)
+
+        let host = mountInLiveWindow(view)
+        XCTAssertEqual(descendants(of: host.view, matching: WebLocationTextField.self).count, 1)
+        XCTAssertEqual(descendants(of: host.view, matching: WKWebView.self).count, 1)
+        pool.evictAll()
+    }
+    #endif
+
     // MARK: - Live Window Helpers
 
     private func mountInLiveWindow<V: View>(_ view: V) -> UIHostingController<V> {
@@ -566,6 +656,4 @@ final class WorkspaceWebLinkTests: XCTestCase {
         if predicate(root) { return true }
         return root.subviews.contains { hasDescendant(in: $0, predicate: predicate) }
     }
-
-    #endif
 }

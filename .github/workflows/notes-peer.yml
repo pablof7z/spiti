@@ -14,6 +14,8 @@ on:
       - rust-toolchain.toml
       - tools/bazelw
       - tools/worktree-rm
+      - tools/plugin_manifest.py
+      - tools/sync-plugins.py
       - crates/notes-peer/BUILD.bazel
       - crates/notes-peer/**
       - crates/spiti-host/BUILD.bazel
@@ -95,4 +97,5 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s apps/android/scripts -p test_android_guardrails.py
       - run: python3 apps/android/scripts/check-android-guardrails.py

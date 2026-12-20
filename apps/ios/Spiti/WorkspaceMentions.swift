@@ -1,5 +1,4 @@
 import Foundation
-import os
 
 /// A single resolved household-member mention within Markdown text.
 struct WorkspaceMentionSpan: Equatable, Hashable, Sendable {
@@ -101,22 +100,28 @@ enum WorkspaceMentions {
         private let normalizedByKey: [String: HouseholdMember]
         private let uniqueFirstWord: [String: HouseholdMember]
 
-        private static let cache = OSAllocatedUnfairLock<(signature: RosterSignature, lookup: HandleLookup)?>(initialState: nil)
+        private static let cache = LookupCache()
 
         static func cached(for roster: HouseholdRoster?) -> HandleLookup {
             guard let roster, !roster.choices.isEmpty else {
                 return HandleLookup(roster: nil)
             }
-            let sig = RosterSignature(roster: roster)
-            if let hit = cache.withLock({ entry -> HandleLookup? in
-                guard let entry, entry.signature == sig else { return nil }
-                return entry.lookup
-            }) {
-                return hit
+            return cache.lookup(for: roster)
+        }
+
+        private final class LookupCache: @unchecked Sendable {
+            private let lock = NSLock()
+            private var entry: (signature: RosterSignature, lookup: HandleLookup)?
+
+            func lookup(for roster: HouseholdRoster) -> HandleLookup {
+                let signature = RosterSignature(roster: roster)
+                if let hit = lock.withLock({ entry?.signature == signature ? entry?.lookup : nil }) {
+                    return hit
+                }
+                let lookup = HandleLookup(roster: roster)
+                lock.withLock { entry = (signature, lookup) }
+                return lookup
             }
-            let built = HandleLookup(roster: roster)
-            cache.withLock { $0 = (sig, built) }
-            return built
         }
 
         init(roster: HouseholdRoster?) {

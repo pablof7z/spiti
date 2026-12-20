@@ -532,6 +532,7 @@ struct LauncherItem: Identifiable, Equatable {
         case folder(path: String)
         case create(path: String)
         case command(descriptor: LauncherCommandDescriptor, typedTitle: String?)
+        case webURL(URL)
     }
 
     let kind: Kind
@@ -558,7 +559,7 @@ struct LauncherItem: Identifiable, Equatable {
                 self.target = .path(CanonicalLogicalPath(LogicalPathCatalog.empty.logicalPath(forStorage: path)))
             case .folder(let path):
                 self.target = .path(CanonicalLogicalPath(path))
-            case .create:
+            case .create, .webURL:
                 self.target = nil
             case .command(let descriptor, _):
                 self.target = descriptor.target
@@ -583,6 +584,8 @@ struct LauncherItem: Identifiable, Equatable {
                 return "cmd:\(descriptor.target.storageID):\(typedTitle)"
             }
             return "cmd:\(descriptor.target.storageID)"
+        case .webURL(let url):
+            return "web:\(url.absoluteString)"
         }
     }
 
@@ -593,6 +596,11 @@ struct LauncherItem: Identifiable, Equatable {
 
     var createPath: String? {
         if case .create(let path) = kind { return path }
+        return nil
+    }
+
+    var webURL: URL? {
+        if case .webURL(let url) = kind { return url }
         return nil
     }
 
@@ -625,6 +633,12 @@ struct LauncherItem: Identifiable, Equatable {
             return QuickOpenPathFormatting.initialTitle(forNotePath: path)
         case .command(let descriptor, _):
             return descriptor.title
+        case .webURL(let url):
+            let host = WorkspacePath.displayHost(for: url)
+            if let port = url.port {
+                return "Open \(host):\(port)"
+            }
+            return "Open \(host)"
         }
     }
 
@@ -643,18 +657,23 @@ struct LauncherItem: Identifiable, Equatable {
         return false
     }
 
+    var isWebURL: Bool {
+        if case .webURL = kind { return true }
+        return false
+    }
+
     var footerVerb: String {
         switch kind {
         case .create: return "create"
         case .command(let descriptor, _): return descriptor.footerVerb
-        case .note, .folder: return "open"
+        case .note, .folder, .webURL: return "open"
         }
     }
 
     /// Human-readable footer target label (NEVER exposes raw slash paths).
     var footerTargetLabel: String {
         switch kind {
-        case .note, .folder:
+        case .note, .folder, .webURL:
             return displayTitle
         case .create:
             return displayTitle
@@ -694,6 +713,21 @@ enum LauncherSelection {
 
 // MARK: - Unified Launcher Ranker
 
+/// Omnibox input classification for pasted or typed web URLs.
+enum LauncherWebURLMatch: Equatable, Hashable, Sendable {
+    /// Explicit `http://` or `https://` URL (takes priority over path search and creation).
+    case explicitURL(URL)
+    /// Scheme-less domain or local host (e.g. `example.com`, `localhost:3000`); yields to matching local notes.
+    case bareHost(URL)
+
+    var url: URL {
+        switch self {
+        case .explicitURL(let url), .bareHost(let url):
+            return url
+        }
+    }
+}
+
 enum LauncherRanker {
     /// Strips a leading `>` command prefix if present.
     static func parseCommandPrefix(_ rawQuery: String) -> (isCommandMode: Bool, query: String) {
@@ -703,6 +737,62 @@ enum LauncherRanker {
             return (true, inner)
         }
         return (false, trimmed)
+    }
+
+    /// Classifies raw omnibox input as a navigable `http`/`https` URL using `WorkspacePath.navigableWebURL(from:)`
+    /// as the single URL-fixup boundary. Excludes bare `.md` note filenames (e.g. `workout.md`, `notes.md`)
+    /// and numeric version strings (e.g. `v1.0`) unless an explicit `http://`/`https://` scheme is supplied.
+    static func classifyWebURL(query rawQuery: String) -> LauncherWebURLMatch? {
+        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+            return nil
+        }
+
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+            guard let explicit = WorkspacePath.webURL(from: trimmed) else { return nil }
+            return .explicitURL(explicit)
+        }
+
+        guard let normalized = WorkspacePath.navigableWebURL(from: trimmed),
+              let host = normalized.host?.lowercased(),
+              !host.isEmpty else {
+            return nil
+        }
+
+        // Preserve literal `.md` workspace filenames (e.g. `workout.md`, `notes.md`) when no explicit scheme or port is given.
+        if host.hasSuffix(".md") && normalized.port == nil {
+            return nil
+        }
+
+        let isLocalHost = host == "localhost"
+            || host == "127.0.0.1"
+            || host == "::1"
+            || host == "[::1]"
+            || host.hasSuffix(".local")
+        let isIPv4 = isIPv4Address(host)
+        if !isLocalHost && !isIPv4 && normalized.port == nil {
+            let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+            guard labels.count >= 2,
+                  labels.allSatisfy({ !$0.isEmpty }),
+                  let tld = labels.last,
+                  tld.count >= 2,
+                  tld.allSatisfy({ $0.isASCII && $0.isLetter }) else {
+                return nil
+            }
+        }
+
+        return .bareHost(normalized)
+    }
+
+    private static func isIPv4Address(_ host: String) -> Bool {
+        let octets = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard octets.count == 4 else { return false }
+        return octets.allSatisfy { part in
+            guard !part.isEmpty, let value = Int(part) else { return false }
+            return (0...255).contains(value)
+        }
     }
 
     /// Excludes view-open commands (whose `target` is `.path`) when paths are also shown,
@@ -844,7 +934,7 @@ enum LauncherRanker {
                 directoryPath: dir,
                 breadcrumbs: makeBreadcrumbs(forDirectory: dir, readmeByDir: readmeByDir)
             )
-        case .create, .command:
+        case .create, .command, .webURL:
             return nil
         }
     }
@@ -913,13 +1003,13 @@ enum LauncherRanker {
         // Leading `>` forces command-only mode anywhere (scoped or root).
         if parsed.isCommandMode {
             let activeCommands = normalizedScopeDir.isEmpty ? globalCommands : scopedCommands
-            return rankCommandsOnly(query: query, commands: activeCommands, context: context)
+            return rankCommandsOnly(query: query, commands: activeCommands, context: context, allowExplicitURLFallback: false)
         }
 
         // Inside a path scope (drilled in via Tab):
         if !normalizedScopeDir.isEmpty {
             if tab == .commands {
-                return rankCommandsOnly(query: query, commands: scopedCommands, context: context)
+                return rankCommandsOnly(query: query, commands: scopedCommands, context: context, allowExplicitURLFallback: true)
             }
             return rankScoped(query: query, scopeDirectory: normalizedScopeDir, context: context)
         }
@@ -942,7 +1032,7 @@ enum LauncherRanker {
             )
 
         case .commands:
-            return rankCommandsOnly(query: query, commands: globalCommands, context: context)
+            return rankCommandsOnly(query: query, commands: globalCommands, context: context, allowExplicitURLFallback: true)
 
         case .paths:
             if query.isEmpty {
@@ -1091,7 +1181,7 @@ enum LauncherRanker {
         switch item.kind {
         case .command(let descriptor, _):
             return evaluateCommand(descriptor: descriptor, query: query, tokens: tokens)
-        case .note, .folder, .create:
+        case .note, .folder, .create, .webURL:
             var bestScore: Int?
             var titleIndices: Set<Int> = []
             if let m = QuickOpenFuzzyMatcher.match(query: query, candidate: item.displayTitle) {
@@ -1153,9 +1243,16 @@ enum LauncherRanker {
     private static func rankCommandsOnly(
         query: String,
         commands: [LauncherCommandDescriptor],
-        context: RankContext
+        context: RankContext,
+        allowExplicitURLFallback: Bool = false
     ) -> [LauncherItem] {
-        guard !commands.isEmpty else { return [] }
+        if commands.isEmpty {
+            if allowExplicitURLFallback,
+               case .explicitURL(let url) = classifyWebURL(query: query) {
+                return [LauncherItem(kind: .webURL(url))]
+            }
+            return []
+        }
 
         if query.isEmpty {
             var recentItems: [(date: Date, cmd: LauncherCommandDescriptor)] = []
@@ -1209,6 +1306,10 @@ enum LauncherRanker {
 
         var results = Array(scored.prefix(context.limit).map(\.item))
         if results.isEmpty {
+            if allowExplicitURLFallback,
+               case .explicitURL(let url) = classifyWebURL(query: query) {
+                return [LauncherItem(kind: .webURL(url))]
+            }
             for cmd in commands where cmd.acceptsTypedTitle && !matchedIDs.contains(cmd.id) {
                 guard results.count < context.limit else { break }
                 results.append(LauncherItem(
@@ -1615,8 +1716,32 @@ enum LauncherRanker {
         }
 
         var results = Array(scored.prefix(context.limit).map(\.item))
+        let hasNoteOrCommandMatch = results.contains { !$0.isFolder }
+        let webURLMatch = classifyWebURL(query: query)
 
-        // 4. Create-on-Enter target (+ scoped creation-capable actions pre-bound to typed title)
+        // 4. Omnibox URL navigation candidate (explicit http/https always ranks first;
+        // bare hosts rank first only when no local note or command matched).
+        if let webURLMatch {
+            switch webURLMatch {
+            case .explicitURL(let url):
+                results.insert(LauncherItem(kind: .webURL(url)), at: 0)
+            case .bareHost(let url) where scopeDirectory.isEmpty:
+                let webItem = LauncherItem(kind: .webURL(url))
+                if !hasNoteOrCommandMatch {
+                    results.insert(webItem, at: 0)
+                } else {
+                    let overflow = max(0, (results.count + 1) - context.limit)
+                    if overflow > 0 {
+                        results.removeLast(min(overflow, results.count))
+                    }
+                    results.append(webItem)
+                }
+            case .bareHost:
+                break
+            }
+        }
+
+        // 5. Create-on-Enter target (+ scoped creation-capable actions pre-bound to typed title)
         let trimmedRelativeQuery = query.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let rawCreateInput = scopeDirectory.isEmpty
             ? query
@@ -1645,8 +1770,8 @@ enum LauncherRanker {
                 }
             }
 
-            let hasNoteOrCommandMatch = results.contains { !$0.isFolder }
-            if !hasNoteOrCommandMatch {
+            let hasPrimaryMatch = results.contains { !$0.isFolder }
+            if !hasPrimaryMatch {
                 results.insert(contentsOf: creationGroup, at: 0)
             } else {
                 let overflow = max(0, (results.count + creationGroup.count) - context.limit)

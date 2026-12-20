@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Result, bail};
 use iroh::EndpointId;
-use loro::VersionVector;
+use loro::{LoroDoc, VersionVector};
 use notes_peer::{
     checkpoint::{CheckpointStore, RoomChangeLog, RoomDelta},
     group::{PEOPLE_ROOM, People},
@@ -77,22 +77,6 @@ pub enum WatchOutcome {
     },
 }
 
-/// Returns true when `candidate` is equal to `watch_path` or a descendant of it
-/// using Spiti's case-folded NFC logical path semantics.
-pub fn logical_path_matches_watch(watch_path: &LogicalPath, candidate: &LogicalPath) -> bool {
-    if watch_path.is_root() {
-        return true;
-    }
-    let watch_key = watch_path.comparison_key();
-    let candidate_key = candidate.comparison_key();
-    if candidate_key == watch_key {
-        return true;
-    }
-    candidate_key
-        .strip_prefix(&watch_key)
-        .is_some_and(|rest| rest.starts_with('/'))
-}
-
 #[derive(Clone, Debug)]
 struct WatchedNoteState {
     logical_path: LogicalPath,
@@ -108,7 +92,7 @@ struct WatcherState {
     ignore_agent_edits: bool,
     known_catalog: HashMap<Uuid, LogicalPath>,
     known_notes: HashMap<Uuid, WatchedNoteState>,
-    catalog_version: Option<VersionVector>,
+    catalog_version: VersionVector,
 }
 
 impl WatcherState {
@@ -124,10 +108,10 @@ impl WatcherState {
         let change_rx = change_log.subscribe();
         let cursor = change_log.current_seq();
 
-        let (known_catalog, catalog_version) = load_catalog_logical_map(store)?;
+        let catalog = WatchCatalog::load(store, None)?;
         let mut known_notes = HashMap::new();
-        for (uuid, logical_path) in &known_catalog {
-            if !logical_path_matches_watch(&watch_path, logical_path) {
+        for (uuid, logical_path) in &catalog.logical_paths {
+            if !logical_path.is_at_or_below(&watch_path) {
                 continue;
             }
             let room = format!("note/{uuid}");
@@ -152,9 +136,9 @@ impl WatcherState {
             local_endpoint,
             watch_path,
             ignore_agent_edits,
-            known_catalog,
+            known_catalog: catalog.logical_paths,
             known_notes,
-            catalog_version,
+            catalog_version: catalog.version,
         };
         Ok((state, change_log, change_rx, cursor))
     }
@@ -211,19 +195,15 @@ impl WatcherState {
         let mut catalog_agent_session: Option<String> = None;
 
         if catalog_changed {
-            let (current_catalog, current_version) = load_catalog_logical_map(store)?;
-            catalog_agent_session = if store.contains(CATALOG_ROOM)? {
-                let catalog_doc = store.load(CATALOG_ROOM)?.document;
-                agent_only_session_since(&catalog_doc, self.catalog_version.as_ref())
-            } else {
-                None
-            };
-            new_catalog_version = current_version;
+            let catalog = WatchCatalog::load(store, Some(&self.catalog_version))?;
+            let current_catalog = catalog.logical_paths;
+            catalog_agent_session = catalog.agent_session;
+            new_catalog_version = catalog.version;
 
             for (uuid, new_path) in &current_catalog {
                 match self.known_catalog.get(uuid) {
                     None => {
-                        if logical_path_matches_watch(&self.watch_path, new_path) {
+                        if new_path.is_at_or_below(&self.watch_path) {
                             candidate_notes
                                 .entry(*uuid)
                                 .and_modify(|r| *r |= catalog_remote)
@@ -231,8 +211,8 @@ impl WatcherState {
                         }
                     }
                     Some(old_path) if old_path != new_path => {
-                        let old_matched = logical_path_matches_watch(&self.watch_path, old_path);
-                        let new_matched = logical_path_matches_watch(&self.watch_path, new_path);
+                        let old_matched = old_path.is_at_or_below(&self.watch_path);
+                        let new_matched = new_path.is_at_or_below(&self.watch_path);
                         if new_matched {
                             if !old_matched {
                                 moved_into_watch.insert(*uuid);
@@ -246,7 +226,7 @@ impl WatcherState {
                         }
                     }
                     Some(_) if is_full_sync => {
-                        if logical_path_matches_watch(&self.watch_path, new_path) {
+                        if new_path.is_at_or_below(&self.watch_path) {
                             candidate_notes
                                 .entry(*uuid)
                                 .and_modify(|r| *r |= catalog_remote)
@@ -257,8 +237,7 @@ impl WatcherState {
                 }
             }
             for (uuid, old_path) in &self.known_catalog {
-                if !current_catalog.contains_key(uuid)
-                    && logical_path_matches_watch(&self.watch_path, old_path)
+                if !current_catalog.contains_key(uuid) && old_path.is_at_or_below(&self.watch_path)
                 {
                     deleted_candidates.push((*uuid, old_path.clone()));
                 }
@@ -272,7 +251,7 @@ impl WatcherState {
             .into_iter()
             .filter_map(|(uuid, saw_remote)| {
                 let logical = self.known_catalog.get(&uuid)?;
-                if !logical_path_matches_watch(&self.watch_path, logical) {
+                if !logical.is_at_or_below(&self.watch_path) {
                     return None;
                 }
                 Some((logical.as_str().to_owned(), uuid, saw_remote))
@@ -421,7 +400,7 @@ impl WatcherState {
             .into_iter()
             .filter_map(|(uuid, saw_remote)| {
                 let logical = self.known_catalog.get(&uuid)?;
-                if !logical_path_matches_watch(&self.watch_path, logical) {
+                if !logical.is_at_or_below(&self.watch_path) {
                     return None;
                 }
                 Some((logical.as_str().to_owned(), uuid, saw_remote))
@@ -553,31 +532,38 @@ pub async fn watch_path(
     }
 }
 
-fn load_catalog_logical_map(
-    store: &CheckpointStore,
-) -> Result<(HashMap<Uuid, LogicalPath>, Option<VersionVector>)> {
-    if !store.contains(CATALOG_ROOM)? {
-        return Ok((HashMap::new(), None));
+#[derive(Default)]
+struct WatchCatalog {
+    logical_paths: HashMap<Uuid, LogicalPath>,
+    version: VersionVector,
+    agent_session: Option<String>,
+}
+
+impl WatchCatalog {
+    fn load(store: &CheckpointStore, changes_since: Option<&VersionVector>) -> Result<Self> {
+        if !store.contains(CATALOG_ROOM)? {
+            return Ok(Self::default());
+        }
+        let document = store.load(CATALOG_ROOM)?.document;
+        let catalog = Catalog::load(&document)?;
+        let paths: Vec<_> = catalog.entries().map(|entry| entry.path.clone()).collect();
+        let resolver = PathResolver::new(&paths);
+        let logical_paths = catalog
+            .entries()
+            .map(|entry| (entry.document, resolver.logical_for_storage(&entry.path)))
+            .collect();
+        Ok(Self {
+            logical_paths,
+            version: document.oplog_vv(),
+            agent_session: changes_since
+                .and_then(|version| agent_only_session_since(&document, version)),
+        })
     }
-    let cp = store.load(CATALOG_ROOM)?;
-    let catalog = Catalog::load(&cp.document)?;
-    let entries: Vec<_> = catalog.entries().collect();
-    let paths: Vec<_> = entries.iter().map(|e| e.path.clone()).collect();
-    let resolver = PathResolver::new(&paths);
-    let mut map = HashMap::with_capacity(entries.len());
-    for entry in entries {
-        let logical = resolver.logical_for_storage(&entry.path);
-        map.insert(entry.document, logical);
-    }
-    Ok((map, Some(cp.document.oplog_vv())))
 }
 
 /// Returns `Some(session_id)` only if every commit since `prev_version` carries an
 /// `agent-session:` attribution (so mixed human+agent bursts are never suppressed).
-fn agent_only_session_since(
-    doc: &loro::LoroDoc,
-    prev_version: Option<&VersionVector>,
-) -> Option<String> {
+fn agent_only_session_since(doc: &LoroDoc, prev_version: &VersionVector) -> Option<String> {
     let tips: Vec<loro::ID> = doc.oplog_frontiers().iter().collect();
     if tips.is_empty() {
         return None;
@@ -586,9 +572,7 @@ fn agent_only_session_since(
     let mut sessions: BTreeSet<String> = BTreeSet::new();
     let _ = doc.travel_change_ancestors(&tips, &mut |meta| {
         let end_counter = meta.id.counter.saturating_add(meta.len as i32);
-        let prev_counter = prev_version
-            .and_then(|vv| vv.get(&meta.id.peer).copied())
-            .unwrap_or(0);
+        let prev_counter = prev_version.get(&meta.id.peer).copied().unwrap_or(0);
         if end_counter <= prev_counter {
             return std::ops::ControlFlow::Continue(());
         }
@@ -621,46 +605,6 @@ fn now_epoch_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn logical_path_matching_covers_exact_descendants_root_and_rejects_siblings() {
-        let watch = LogicalPath::parse("/projects/spiti").unwrap();
-        assert!(logical_path_matches_watch(
-            &watch,
-            &LogicalPath::parse("/projects/spiti").unwrap()
-        ));
-        assert!(logical_path_matches_watch(
-            &watch,
-            &LogicalPath::parse("/projects/spiti/child").unwrap()
-        ));
-        assert!(logical_path_matches_watch(
-            &watch,
-            &LogicalPath::parse("/projects/spiti/a/b/grandchild").unwrap()
-        ));
-        assert!(logical_path_matches_watch(
-            &watch,
-            &LogicalPath::parse("/Projects/Spiti/Child").unwrap()
-        ));
-        assert!(!logical_path_matches_watch(
-            &watch,
-            &LogicalPath::parse("/projects/spiti-other").unwrap()
-        ));
-        assert!(!logical_path_matches_watch(
-            &watch,
-            &LogicalPath::parse("/projects/other").unwrap()
-        ));
-        assert!(!logical_path_matches_watch(
-            &watch,
-            &LogicalPath::parse("/projects").unwrap()
-        ));
-
-        let root = LogicalPath::root();
-        assert!(logical_path_matches_watch(&root, &root));
-        assert!(logical_path_matches_watch(
-            &root,
-            &LogicalPath::parse("/anything/here").unwrap()
-        ));
-    }
 
     fn test_endpoint_id() -> EndpointId {
         iroh::SecretKey::from_bytes(&[7u8; 32]).public()

@@ -1385,6 +1385,252 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         XCTAssertEqual(selectedPaths, [child1.notePath])
         XCTAssertTrue(expandedUpdates.isEmpty)
     }
+
+    private func makeHoistEntry(path: String, title: String, isPinned: Bool = false) -> WorkspaceEntrySummary {
+        WorkspaceEntrySummary(
+            path: path,
+            title: title,
+            preview: nil,
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            tags: [],
+            isContact: false,
+            directoryLabel: nil,
+            icon: nil,
+            isPinned: isPinned
+        )
+    }
+
+    private func makeNestedHoistFixtureTree() -> [WorkspaceSidebarNode] {
+        let entries = [
+            makeHoistEntry(path: "README.md", title: "Home"),
+            makeHoistEntry(path: "1/README.md", title: "One", isPinned: true),
+            makeHoistEntry(path: "1/sibling.md", title: "Sibling In One"),
+            makeHoistEntry(path: "1/2/README.md", title: "Two", isPinned: true),
+            makeHoistEntry(path: "1/2/3.md", title: "Three"),
+            makeHoistEntry(path: "1/2/3/4.md", title: "Four"),
+            makeHoistEntry(path: "1/2/other.md", title: "Other In Two"),
+            makeHoistEntry(path: "other/README.md", title: "Other Project"),
+            makeHoistEntry(path: "other/doc.md", title: "Other Doc"),
+            makeHoistEntry(path: "solo-leaf.md", title: "Solo Pinned Leaf", isPinned: true),
+        ]
+        return WorkspaceSidebarTree.build(from: entries)
+    }
+
+    private func collectButtons(in root: UIView) -> [UIButton] {
+        var result: [UIButton] = []
+        if let button = root as? UIButton {
+            result.append(button)
+        }
+        for subview in root.subviews {
+            result.append(contentsOf: collectButtons(in: subview))
+        }
+        return result
+    }
+
+    func testLongestPrefixPinnedContainerMatchesDeepestPinnedAncestorAndExcludesLeaves() throws {
+        let tree = makeNestedHoistFixtureTree()
+        let pinned: Set<String> = [
+            "1/readme.md",
+            "1/2/readme.md",
+            "solo-leaf.md",
+            "1/2/other.md",
+        ]
+
+        let matchDeep = WorkspaceSidebarTree.longestPrefixPinnedContainer(
+            forNotePath: "1/2/3.md",
+            in: tree,
+            pinnedPathsLower: pinned
+        )
+        XCTAssertEqual(matchDeep?.notePath, "1/2/README.md")
+
+        let matchDeeper = WorkspaceSidebarTree.longestPrefixPinnedContainer(
+            forNotePath: "1/2/3/4.md",
+            in: tree,
+            pinnedPathsLower: pinned
+        )
+        XCTAssertEqual(matchDeeper?.notePath, "1/2/README.md")
+
+        let matchPinnedLeafInContainer = WorkspaceSidebarTree.longestPrefixPinnedContainer(
+            forNotePath: "1/2/other.md",
+            in: tree,
+            pinnedPathsLower: pinned
+        )
+        XCTAssertEqual(matchPinnedLeafInContainer?.notePath, "1/2/README.md")
+
+        let matchOuter = WorkspaceSidebarTree.longestPrefixPinnedContainer(
+            forNotePath: "1/sibling.md",
+            in: tree,
+            pinnedPathsLower: pinned
+        )
+        XCTAssertEqual(matchOuter?.notePath, "1/README.md")
+
+        XCTAssertNil(
+            WorkspaceSidebarTree.longestPrefixPinnedContainer(
+                forNotePath: "solo-leaf.md",
+                in: tree,
+                pinnedPathsLower: pinned
+            )
+        )
+
+        XCTAssertNil(
+            WorkspaceSidebarTree.longestPrefixPinnedContainer(
+                forNotePath: "other/doc.md",
+                in: tree,
+                pinnedPathsLower: pinned
+            )
+        )
+
+        let context = try XCTUnwrap(WorkspaceSidebarTree.hoistContext(forRootNotePath: "1/2/README.md", in: tree))
+        XCTAssertEqual(context.breadcrumbs.map(\.title), ["Home", "One", "Two"])
+        XCTAssertEqual(context.breadcrumbs.map(\.notePath), [nil, "1/README.md", "1/2/README.md"])
+        XCTAssertEqual(context.children.map(\.notePath), ["1/2/other.md", "1/2/3.md"])
+    }
+
+    func testHoistStateMachineHandlesBreadcrumbDeHoistHysteresisAndUnpinFallback() {
+        let tree = makeNestedHoistFixtureTree()
+        let pinned: Set<String> = ["1/readme.md", "1/2/readme.md", "solo-leaf.md"]
+        var state = WorkspaceSidebarHoistState()
+
+        state.applyNavigation(selection: .note(path: "1/2/3.md"), origin: .sidebar, tree: tree, pinnedPathsLower: pinned)
+        XCTAssertEqual(state.hoistRootPath, "1/2/README.md")
+
+        state.applyNavigation(selection: .note(path: "other/doc.md"), origin: .paneFocusSwitch, tree: tree, pinnedPathsLower: pinned)
+        XCTAssertEqual(state.hoistRootPath, "1/2/README.md")
+
+        state.applyNavigation(selection: .note(path: "other/doc.md"), origin: .detailNavigation, tree: tree, pinnedPathsLower: pinned)
+        XCTAssertEqual(state.hoistRootPath, "1/2/README.md")
+
+        state.applyNavigation(selection: .note(path: "solo-leaf.md"), origin: .sidebar, tree: tree, pinnedPathsLower: pinned)
+        XCTAssertEqual(state.hoistRootPath, "1/2/README.md")
+
+        state.applyNavigation(selection: .note(path: "1/2/3.md"), origin: .breadcrumbOverride("1/README.md"), tree: tree, pinnedPathsLower: pinned)
+        XCTAssertEqual(state.hoistRootPath, "1/README.md")
+
+        state.applyNavigation(selection: .note(path: "1/2/3.md"), origin: .detailNavigation, tree: tree, pinnedPathsLower: pinned)
+        XCTAssertEqual(state.hoistRootPath, "1/2/README.md")
+
+        state.applyNavigation(selection: .note(path: "1/2/3.md"), origin: .breadcrumbOverride(nil), tree: tree, pinnedPathsLower: pinned)
+        XCTAssertNil(state.hoistRootPath)
+        state.applyNavigation(selection: .note(path: "1/2/3/4.md"), origin: .detailNavigation, tree: tree, pinnedPathsLower: pinned)
+        XCTAssertNil(state.hoistRootPath)
+
+        state.applyNavigation(selection: .note(path: "1/2/3.md"), origin: .sidebar, tree: tree, pinnedPathsLower: pinned)
+        XCTAssertEqual(state.hoistRootPath, "1/2/README.md")
+
+        state.reconcile(tree: tree, pinnedPathsLower: ["1/readme.md"], currentSelectionNotePath: "1/2/3.md")
+        XCTAssertEqual(state.hoistRootPath, "1/README.md")
+
+        state.reconcile(tree: tree, pinnedPathsLower: [], currentSelectionNotePath: "1/2/3.md")
+        XCTAssertNil(state.hoistRootPath)
+    }
+
+    func testDropOntoNotesEmptyAreaRoutesIntoHoistedRootWhileHomeMovesToVaultRoot() throws {
+        let tree = makeNestedHoistFixtureTree()
+        let deepNode = try XCTUnwrap(WorkspaceSidebarTree.node(forNotePath: "1/2/3/4.md", in: tree))
+
+        let emptyAreaDecision = WorkspaceSidebarDropLogic.decide(
+            payload: .notes([deepNode]),
+            target: .notesEmptyArea,
+            pinnedPathsLower: ["1/2/readme.md"],
+            notesRootDirectory: "1/2",
+            notesRootNodeID: "1/2/README.md"
+        )
+        XCTAssertEqual(
+            emptyAreaDecision,
+            .move(node: deepNode, toDirectory: "1/2", targetNodeID: "1/2/README.md")
+        )
+
+        let homeDecision = WorkspaceSidebarDropLogic.decide(
+            payload: .notes([deepNode]),
+            target: .home,
+            pinnedPathsLower: ["1/2/readme.md"],
+            notesRootDirectory: "1/2",
+            notesRootNodeID: "1/2/README.md"
+        )
+        XCTAssertEqual(
+            homeDecision,
+            .move(node: deepNode, toDirectory: "", targetNodeID: nil)
+        )
+    }
+
+    @MainActor
+    func testSidebarOutlineHoistsSubtreeRebasesDepthsAndWiresBreadcrumbButtons() throws {
+        let tree = makeNestedHoistFixtureTree()
+        let pinnedEntries = [
+            makeHoistEntry(path: "1/README.md", title: "One", isPinned: true),
+            makeHoistEntry(path: "1/2/README.md", title: "Two", isPinned: true),
+        ]
+
+        let controller = WorkspaceSidebarOutlineController()
+        var selectedHoistRoots: [String?] = []
+        var openedSelections: [WorkspaceSidebarSelection] = []
+        controller.onSelectHoistRoot = { selectedHoistRoots.append($0) }
+        controller.onSelect = { openedSelections.append($0) }
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 280, height: 520))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        controller.update(
+            tree: tree,
+            pinnedItems: pinnedEntries,
+            rootIcon: nil,
+            selection: .note(path: "1/2/3/4.md"),
+            expandedNodeIDs: ["1/2/3.md"],
+            hoistRootPath: "1/2/README.md"
+        )
+        controller.view.layoutIfNeeded()
+
+        let collectionView = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UICollectionView }.first)
+        collectionView.layoutIfNeeded()
+
+        XCTAssertEqual(controller.visibleNoteRowPathsForTesting, ["1/2/other.md", "1/2/3.md", "1/2/3/4.md"])
+
+        let notesSection = 2
+        let threeCell = try XCTUnwrap(
+            collectionView.cellForItem(at: IndexPath(item: 1, section: notesSection)) as? WorkspaceSidebarTreeCell
+        )
+        let fourCell = try XCTUnwrap(
+            collectionView.cellForItem(at: IndexPath(item: 2, section: notesSection)) as? WorkspaceSidebarTreeCell
+        )
+        XCTAssertEqual(threeCell.treeGuideDepth, 0)
+        XCTAssertEqual(fourCell.treeGuideDepth, 1)
+
+        let headerCell = try XCTUnwrap(controller.notesSectionHeaderCellForTesting)
+        let buttons = collectButtons(in: headerCell)
+        let buttonByID = Dictionary(
+            buttons.compactMap { btn -> (String, UIButton)? in
+                guard let id = btn.accessibilityIdentifier else { return nil }
+                return (id, btn)
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+
+        let homeButton = try XCTUnwrap(buttonByID["sidebar-hoist-crumb-home"])
+        let oneButton = try XCTUnwrap(buttonByID["sidebar-hoist-crumb-1/README.md"])
+        let twoButton = try XCTUnwrap(buttonByID["sidebar-hoist-crumb-1/2/README.md"])
+
+        homeButton.sendActions(for: .touchUpInside)
+        oneButton.sendActions(for: .touchUpInside)
+        twoButton.sendActions(for: .touchUpInside)
+
+        XCTAssertEqual(selectedHoistRoots.count, 2)
+        XCTAssertNil(selectedHoistRoots[0])
+        XCTAssertEqual(selectedHoistRoots[1], "1/README.md")
+        XCTAssertEqual(openedSelections, [.note(path: "1/2/README.md")])
+
+        controller.update(
+            tree: tree,
+            pinnedItems: pinnedEntries,
+            rootIcon: nil,
+            selection: .note(path: "1/2/README.md"),
+            expandedNodeIDs: [],
+            hoistRootPath: "1/2/README.md"
+        )
+        collectionView.layoutIfNeeded()
+        XCTAssertEqual(collectionView.indexPathsForSelectedItems, [IndexPath(item: 1, section: 1)])
+    }
 }
 
 @MainActor
@@ -1450,6 +1696,7 @@ final class FolderSortRegressionTests: XCTestCase {
         return ids
     }
 
+    #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     func testLinkListKeepsFolderVisibleWhenDescendantIsRecentlyModified() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("reg-descendant-collapse-\(UUID().uuidString)", isDirectory: true)
@@ -1501,6 +1748,8 @@ final class FolderSortRegressionTests: XCTestCase {
         let itemCount = cv.numberOfSections > 0 ? cv.numberOfItems(inSection: 0) : 0
         XCTAssertEqual(itemCount, 1)
     }
+
+    #endif
 
     func testLocalProseEditUpdatesLastChangedSortOrder() throws {
         let dir = FileManager.default.temporaryDirectory
@@ -1638,6 +1887,7 @@ final class FolderSortRegressionTests: XCTestCase {
         )
     }
 
+    #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     func testUnlinkedChildrenFooterCollapsesAndKeepsSortMenuForArchivedOnlyFolder() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("reg-footer-collapse-\(UUID().uuidString)", isDirectory: true)
@@ -1722,6 +1972,8 @@ final class FolderSortRegressionTests: XCTestCase {
         )
         XCTAssertEqual(archivedRevealedState.displayedChildren.map(\.title), ["Old"])
     }
+
+    #endif
 
     func testSynthesizedDirectoryIncludesArchivedItemsInUnifiedLinkList() throws {
         let dir = FileManager.default.temporaryDirectory

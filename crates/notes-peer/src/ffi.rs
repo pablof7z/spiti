@@ -1,6 +1,6 @@
 use std::{
-    collections::HashMap,
-    path::Path,
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -76,6 +76,18 @@ pub struct PeerNote {
     pub note_id: String,
     pub remote_version: String,
     pub content_hash: String,
+}
+
+pub struct SearchNoteSnapshot {
+    pub catalog_paths: Vec<String>,
+    pub notes: Vec<SearchNote>,
+}
+
+pub struct SearchNote {
+    pub path: String,
+    pub markdown: String,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
 }
 
 #[derive(uniffi::Record)]
@@ -196,12 +208,59 @@ pub struct PeerInviteInfo {
 pub struct LocalNotes {
     store: Arc<Mutex<CheckpointStore>>,
     reconcile_lock: Mutex<()>,
-    peer: GroupMobile,
+    peer: Arc<GroupMobile>,
     folder: Option<Arc<MarkdownRoot>>,
     plugins: crate::plugins::PluginRegistry,
 }
 
+type LivePeerEntry = (
+    std::sync::Weak<Mutex<CheckpointStore>>,
+    std::sync::Weak<GroupMobile>,
+);
+
+static LIVE_PEERS: std::sync::LazyLock<Mutex<HashMap<PathBuf, LivePeerEntry>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn canonical_state_key(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn register_live_peer(
+    state_path: &Path,
+    store: &Arc<Mutex<CheckpointStore>>,
+    peer: &Arc<GroupMobile>,
+) {
+    if let Ok(mut map) = LIVE_PEERS.lock() {
+        map.retain(|_, (s, p)| s.strong_count() > 0 && p.strong_count() > 0);
+        map.insert(
+            canonical_state_key(state_path),
+            (Arc::downgrade(store), Arc::downgrade(peer)),
+        );
+    }
+}
+
 impl LocalNotes {
+    /// Attaches to an already-open in-process `LocalNotes` for `state_path`, sharing
+    /// the exact `CheckpointStore`, `SyncHub`, `Presence`, and `LocalBlobStore`.
+    pub fn attach_live_peer(
+        state_path: &Path,
+        folder: Option<Arc<MarkdownRoot>>,
+    ) -> Option<(Arc<Mutex<CheckpointStore>>, Self)> {
+        let key = canonical_state_key(state_path);
+        let (store, peer) = {
+            let map = LIVE_PEERS.lock().ok()?;
+            let (weak_store, weak_peer) = map.get(&key)?;
+            (weak_store.upgrade()?, weak_peer.upgrade()?)
+        };
+        let local = Self {
+            store: store.clone(),
+            reconcile_lock: Mutex::new(()),
+            peer,
+            folder,
+            plugins: crate::plugins::PluginRegistry::from_compiled(),
+        };
+        Some((store, local))
+    }
     pub(crate) fn store_lock(
         &self,
     ) -> std::result::Result<std::sync::MutexGuard<'_, CheckpointStore>, String> {
@@ -544,8 +603,12 @@ pub fn resolve_workspace_link(
 impl LocalNotes {
     #[uniffi::constructor]
     pub fn open(path: String) -> Result<Self, WorkspaceError> {
-        let store = CheckpointStore::open(Path::new(&path)).map_err(|_| WorkspaceError::Open)?;
-        Self::from_store(Arc::new(Mutex::new(store))).map_err(|_| WorkspaceError::Open)
+        let state_path = Path::new(&path);
+        let store = CheckpointStore::open(state_path).map_err(|_| WorkspaceError::Open)?;
+        let local =
+            Self::from_store(Arc::new(Mutex::new(store))).map_err(|_| WorkspaceError::Open)?;
+        register_live_peer(state_path, &local.store, &local.peer);
+        Ok(local)
     }
 
     #[uniffi::constructor]
@@ -554,8 +617,8 @@ impl LocalNotes {
         folder_path: String,
     ) -> Result<Self, WorkspaceError> {
         std::fs::create_dir_all(&folder_path).map_err(|_| WorkspaceError::Open)?;
-        let mut store =
-            CheckpointStore::open(Path::new(&state_path)).map_err(|_| WorkspaceError::Open)?;
+        let state_ref = Path::new(&state_path);
+        let mut store = CheckpointStore::open(state_ref).map_err(|_| WorkspaceError::Open)?;
         let folder = Arc::new(
             MarkdownRoot::open(Path::new(&folder_path)).map_err(|_| WorkspaceError::Open)?,
         );
@@ -565,6 +628,7 @@ impl LocalNotes {
         let local = Self::from_store_with_folder(Arc::new(Mutex::new(store)), Some(folder))
             .map_err(|_| WorkspaceError::Open)?;
         local.reconcile_folder().map_err(|_| WorkspaceError::Open)?;
+        register_live_peer(state_ref, &local.store, &local.peer);
         Ok(local)
     }
 
@@ -1497,7 +1561,7 @@ impl LocalNotes {
         Ok(Self {
             store,
             reconcile_lock: Mutex::new(()),
-            peer,
+            peer: Arc::new(peer),
             folder,
             plugins: crate::plugins::PluginRegistry::from_compiled(),
         })
@@ -1618,84 +1682,51 @@ impl LocalNotes {
         Ok(available)
     }
 
-    /// Loads only the candidate notes matching `view_json` via the SQLite metadata index
-    /// when the filter can be safely narrowed, falling back to `self.notes()` otherwise.
+    /// Reads the complete path catalog and only the candidate note bodies when
+    /// SQLite can safely narrow the query. Both come from the same store lock.
     pub fn notes_for_search_view(
         &self,
         view_json: Option<&serde_json::Value>,
         member_id: Option<&str>,
-    ) -> Result<Vec<PeerNote>, WorkspaceError> {
-        let Some(view_json) = view_json else {
-            return self.notes();
-        };
+    ) -> Result<SearchNoteSnapshot, WorkspaceError> {
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
-        let candidate_rooms = store
-            .query_search_candidate_rooms(view_json, member_id)
-            .map_err(|_| WorkspaceError::Read)?;
-        let Some(rooms) = candidate_rooms else {
-            drop(store);
-            return self.notes();
+        let candidate_rooms = if let Some(view_json) = view_json {
+            store
+                .query_search_candidate_rooms(view_json, member_id)
+                .map_err(|_| WorkspaceError::Read)?
+                .map(|rooms| rooms.into_iter().collect::<HashSet<_>>())
+        } else {
+            None
         };
-        let local_author = store.author();
-        let local_fork_authors = store
-            .local_fork_authors()
+        let entries = store
+            .search_catalog_winners()
             .map_err(|_| WorkspaceError::Read)?;
-        let people = GroupMobile::people(&store).map_err(|_| WorkspaceError::Read)?;
-        let current_member_id = people
-            .as_ref()
-            .and_then(|roster| roster.peers.get(&self.peer.endpoint_id()))
-            .and_then(|peer| peer.person);
-        let mut available = Vec::with_capacity(rooms.len());
-        for room in rooms {
-            let Some(path) = store
-                .search_catalog_path(&room)
-                .map_err(|_| WorkspaceError::Read)?
-            else {
-                continue;
-            };
-            if !store
-                .has_document(&room)
-                .map_err(|_| WorkspaceError::Read)?
+        let mut catalog_paths = Vec::with_capacity(entries.len());
+        let mut notes = Vec::new();
+        for (room, path) in entries {
+            catalog_paths.push(path.clone());
+            if candidate_rooms
+                .as_ref()
+                .is_some_and(|rooms| !rooms.contains(&room))
+                || !store
+                    .has_document(&room)
+                    .map_err(|_| WorkspaceError::Read)?
             {
                 continue;
             }
             let checkpoint = store.load(&room).map_err(|_| WorkspaceError::Read)?;
-            let meta = crate::history::extract_note_metadata(
-                &checkpoint.document,
-                local_author,
-                Some(self.peer.endpoint_id()),
-                people.as_ref(),
-            );
-            let markdown = checkpoint.document.get_text("content").to_string();
-            let vv = checkpoint.document.oplog_vv();
-            let remote_version = remote_version_token(
-                &vv,
-                local_author,
-                &local_fork_authors,
-                current_member_id,
-                people.as_ref(),
-            );
-            let content_hash = blake3::hash(markdown.as_bytes()).to_hex().to_string();
-            let note_id = room.strip_prefix("note/").unwrap_or(&room).to_owned();
-            available.push(PeerNote {
+            let document = &checkpoint.document;
+            notes.push(SearchNote {
                 path,
-                markdown,
-                pending: checkpoint
-                    .confirmed_coverage
-                    .as_ref()
-                    .is_none_or(|version| !version.includes_vv(&vv)),
-                created_at_ms: meta.created_at_ms,
-                updated_at_ms: meta.updated_at_ms,
-                created_by_id: meta.created_by_id,
-                created_by_name: meta.created_by_name,
-                updated_by_id: meta.updated_by_id,
-                updated_by_name: meta.updated_by_name,
-                note_id,
-                remote_version,
-                content_hash,
+                markdown: document.get_text("content").to_string(),
+                created_at_ms: history::note_created_at_ms(document),
+                updated_at_ms: history::note_updated_at_ms(document),
             });
         }
-        Ok(available)
+        Ok(SearchNoteSnapshot {
+            catalog_paths,
+            notes,
+        })
     }
 
     fn read_pending_note_paths(&self) -> Result<Vec<String>> {

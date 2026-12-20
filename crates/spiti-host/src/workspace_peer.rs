@@ -64,6 +64,27 @@ impl FolderWorkspace {
         })
     }
 
+    /// Wraps an already-open shared `CheckpointStore` owned by an in-process UI peer
+    /// so CLI/host RPCs mutate the exact same store without opening a second writer.
+    pub fn from_shared_store(
+        store: Arc<Mutex<CheckpointStore>>,
+        state: &Path,
+        notes: &Path,
+    ) -> Result<Self> {
+        if let Ok(mut guard) = store.lock() {
+            let _ = guard.ensure_search_index_populated();
+        }
+        let reader = CheckpointReader::open(state)?;
+        let baseline_writer = SessionBaselineWriter::open(state)?;
+        Ok(Self {
+            store,
+            reader: Mutex::new(reader),
+            baseline_writer: Mutex::new(baseline_writer),
+            files: MarkdownRoot::open(notes)?,
+            reconcile_lock: Mutex::new(()),
+        })
+    }
+
     pub fn peer(&self) -> Result<LocalNotes> {
         LocalNotes::from_store(self.store.clone())
     }
@@ -181,7 +202,7 @@ impl FolderWorkspace {
                     continue;
                 };
                 if let Some(ref pfx) = parsed_prefix
-                    && !resolver.matches_prefix(&path, pfx)
+                    && !resolver.logical_for_storage(&path).is_at_or_below(pfx)
                 {
                     continue;
                 }

@@ -16,7 +16,6 @@ use notes_peer::{
     LocalNotes,
     checkpoint::CheckpointStore,
     group::{GroupInvite, PEOPLE_ROOM, People, label},
-    workspace::{CATALOG_ROOM, Catalog},
 };
 use spiti_cli::{
     ApplyArgs, AttachArgs, Cli, Command, DeviceCommand, EditArgs, GroupCommand, GroupJoinArgs,
@@ -25,20 +24,18 @@ use spiti_cli::{
     generate_completions, parse_cli_from,
 };
 use spiti_host::{
-    cli_path::{
-        display_path_without_catalog, load_path_resolver, missing_note_error,
-        resolve_existing_with_hint,
-    },
+    cli_path::{display_path_without_catalog, missing_note_error},
     cli_session::{ResolvedCliSession, resolve_current_cli_session},
     config::{HookEvent, ResolvedConfig, slugify_group_name, sync_group_symlinks},
     control_socket::{ControlRequest, ControlSocketServer},
     daemon::{DaemonLock, GroupManager},
     force::{ForceFlags, ForceOption},
     hooks::{
-        HookPayload, MatchDecision, SearchRoster, build_note_context_from_store, evaluate_hook,
-        evaluate_search_query, execute_hook, load_view_notes_from_store, read_hook_log,
+        HookPayload, HookSearchCatalog, MatchDecision, build_note_context_from_store,
+        evaluate_hook, evaluate_search_query, execute_hook, read_hook_log,
     },
     outline::{ContentInput, ItemInput, NodePatch, OrderedPatches, ReplaceSpec},
+    search_engine::SearchRoster,
     write_tx::EditSession,
 };
 use tokio::{
@@ -795,21 +792,10 @@ async fn run_hooks_test(cfg: &ResolvedConfig, args: HookTestArgs) -> Result<()> 
         None
     };
 
-    let resolver = load_path_resolver(&store)?;
-    let (logical_path, existing_storage, hint) = resolve_existing_with_hint(&raw_path, &resolver)?;
-    let (canonical_path, note_uuid) = match existing_storage {
-        Some(storage) => {
-            let uuid = if store.contains(CATALOG_ROOM)? {
-                let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
-                catalog
-                    .entries()
-                    .find(|e| e.path.comparison_key() == storage.comparison_key())
-                    .map(|e| e.document)
-            } else {
-                None
-            };
-            (storage.as_str().to_owned(), uuid.unwrap_or_else(Uuid::nil))
-        }
+    let catalog = HookSearchCatalog::load(&store)?;
+    let (logical_path, existing, hint) = catalog.resolve_note_with_hint(&raw_path)?;
+    let (canonical_path, note_uuid) = match existing {
+        Some(entry) => (entry.path.as_str().to_owned(), entry.document),
         None if event == HookEvent::NoteDeleted => (
             logical_path.storage_path_for_create()?.as_str().to_owned(),
             Uuid::nil(),
@@ -822,6 +808,7 @@ async fn run_hooks_test(cfg: &ResolvedConfig, args: HookTestArgs) -> Result<()> 
 
     let ctx = build_note_context_from_store(
         &store,
+        &catalog,
         group_id,
         group_name,
         &markdown_dir,
@@ -835,15 +822,9 @@ async fn run_hooks_test(cfg: &ResolvedConfig, args: HookTestArgs) -> Result<()> 
     let mut search_error: Option<String> = None;
     if decision.matched && hook.has_search_query() {
         let roster = SearchRoster::from_peer(&peer);
-        let extra_notes_res = if let Some(ref vp) = hook.view_path {
-            load_view_notes_from_store(&store, vp, &ctx.path)
-        } else {
-            Ok(Vec::new())
-        };
-        let search_outcome = match extra_notes_res {
-            Ok(extra_notes) => {
-                evaluate_search_query(&hook, &ctx, roster.as_ref(), extra_notes).await
-            }
+        let scope = catalog.scope(&store, hook.view_path.as_deref(), &ctx.path);
+        let search_outcome = match scope {
+            Ok(scope) => evaluate_search_query(&hook, &ctx, &roster, scope).await,
             Err(err) => Err(err),
         };
         match search_outcome {
@@ -1163,20 +1144,46 @@ async fn rpc_call_inner(
 }
 
 async fn run_watch(socket: &Path, group: Option<String>, args: WatchArgs) -> Result<()> {
-    let read_timeout = args
+    let deadline = args
         .timeout
-        .map(|secs| Duration::from_secs(secs.saturating_add(10)));
-    let resp = rpc_call_with_timeout(
-        socket,
-        &ControlRequest::Watch {
-            group,
-            path: args.path,
-            ignore_agent_edits: args.ignore_agent_edits,
-            timeout_secs: args.timeout,
-        },
-        read_timeout,
-    )
-    .await?;
+        .map(|secs| std::time::Instant::now() + Duration::from_secs(secs));
+    let mut attempts = 0usize;
+    let resp = loop {
+        let remaining_secs = deadline.map(|dl| {
+            dl.saturating_duration_since(std::time::Instant::now())
+                .as_secs()
+                .max(1)
+        });
+        let read_timeout = remaining_secs.map(|secs| Duration::from_secs(secs.saturating_add(10)));
+        match rpc_call_with_timeout(
+            socket,
+            &ControlRequest::Watch {
+                group: group.clone(),
+                path: args.path.clone(),
+                ignore_agent_edits: args.ignore_agent_edits,
+                timeout_secs: remaining_secs,
+            },
+            read_timeout,
+        )
+        .await
+        {
+            Ok(resp) => break resp,
+            Err(err) if attempts < 3 && spiti_host::node_launch::is_restart_in_flight(socket) => {
+                attempts += 1;
+                if let Some(dl) = deadline
+                    && std::time::Instant::now() >= dl
+                {
+                    return Err(err);
+                }
+                spiti_host::node_launch::ensure_socket_ready_or_autostart(
+                    socket,
+                    spiti_host::node_launch::AutoStartTarget::ControlHost,
+                )
+                .await?;
+            }
+            Err(err) => return Err(err),
+        }
+    };
 
     let status = resp
         .get("status")

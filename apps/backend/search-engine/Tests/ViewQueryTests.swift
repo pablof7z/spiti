@@ -7,12 +7,12 @@ final class ViewQueryTests: XCTestCase {
         let calendar = Calendar.current
         let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 12)))
         let texts = [
-            "before.md": "---\ndue: 2026-12-06\n---\n# Before",
-            "past-edge.md": "---\ndue: 2026-12-07\n---\n# Past edge",
-            "today.md": "---\ndue: 2026-12-14\n---\n# Today",
-            "next-edge.md": "---\ndue: 2026-12-21\n---\n# Next edge",
-            "after.md": "---\ndue: 2026-12-22\n---\n# After",
-            "missing.md": "# No due date",
+            "before.md": "---\nInspection day: 2026-12-06\n---\n# Before",
+            "past-edge.md": "---\nInspection day: 2026-12-07\n---\n# Past edge",
+            "today.md": "---\nInspection day: 2026-12-14\n---\n# Today",
+            "next-edge.md": "---\nInspection day: 2026-12-21\n---\n# Next edge",
+            "after.md": "---\nInspection day: 2026-12-22\n---\n# After",
+            "missing.md": "# No inspection day",
         ]
         let read: (String) -> String = { texts[$0] ?? "" }
         let index = WorkspaceIndex.build(paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in now })
@@ -21,7 +21,7 @@ final class ViewQueryTests: XCTestCase {
         cli.userInfo[.requireCanonicalViewQuery] = true
         for preset in DateFilterPreset.allCases {
             for op in [FilterOperator.equals, .notEquals] {
-                let rule = FilterRule(field: .due, op: op, value: .date(.preset(preset)))
+                let rule = FilterRule(field: .property("Inspection day"), op: op, value: .date(.preset(preset)))
                 let saved = WorkspaceView(title: "Dates", filter: FilterGroup(children: [.rule(rule)]))
                 let rewritten = try cli.decode(WorkspaceView.self, from: JSONEncoder().encode(saved))
                 XCTAssertEqual(ViewEvaluator.evaluate(view: saved, context: context).matchingNotePaths,
@@ -35,13 +35,13 @@ final class ViewQueryTests: XCTestCase {
         let calendar = Calendar.current
         let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 12)))
         let texts = [
-            "overdue.md": "---\ndue: 2026-12-13\n---\n# Overdue",
-            "past.md": "---\ndue: 2026-12-02\n---\n# Past edge",
-            "before.md": "---\ndue: 2026-12-01\n---\n# Outside past window",
-            "today.md": "---\ndue: 2026-12-14\n---\n# Today",
-            "next.md": "---\ndue: 2026-12-26\n---\n# Next edge",
-            "after.md": "---\ndue: 2026-12-27\n---\n# Outside next window",
-            "missing.md": "# No due date",
+            "overdue.md": "---\nInspection day: 2026-12-13\n---\n# Overdue",
+            "past.md": "---\nInspection day: 2026-12-02\n---\n# Past edge",
+            "before.md": "---\nInspection day: 2026-12-01\n---\n# Outside past window",
+            "today.md": "---\nInspection day: 2026-12-14\n---\n# Today",
+            "next.md": "---\nInspection day: 2026-12-26\n---\n# Next edge",
+            "after.md": "---\nInspection day: 2026-12-27\n---\n# Outside next window",
+            "missing.md": "# No inspection day",
         ]
         let read: (String) -> String = { texts[$0] ?? "" }
         let index = WorkspaceIndex.build(paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in now })
@@ -58,7 +58,7 @@ final class ViewQueryTests: XCTestCase {
         for (direction, days, expected) in cases {
             let window = RelativeDateWindow(direction: direction, days: days)
             for op in [FilterOperator.equals, .notEquals] {
-                let rule = FilterRule(field: .due, op: op, value: .date(.window(window)))
+                let rule = FilterRule(field: .property("Inspection day"), op: op, value: .date(.window(window)))
                 let saved = WorkspaceView(title: "Dates", filter: FilterGroup(children: [.rule(rule)]))
                 let expectedPaths = op == .equals ? expected : Set(texts.keys).subtracting(expected)
                 XCTAssertEqual(ViewEvaluator.evaluate(view: saved, context: context).matchingNotePaths, expectedPaths)
@@ -78,7 +78,7 @@ final class ViewQueryTests: XCTestCase {
 
     func testOldRelativeStringsReadFromStorageAndRewriteToTuples() throws {
         let stored = Data("""
-        {"id":"dates","title":"Dates","where":{"all":[["created_at",">=","today-12"],["due","<=","today+30"]]}}
+        {"id":"dates","title":"Dates","where":{"all":[["created_at",">=","today-12"],["property:Inspection day","<=","today+30"]]}}
         """.utf8)
         let view = try JSONDecoder().decode(WorkspaceView.self, from: stored)
         let rewritten = try JSONEncoder().encode(view)
@@ -91,7 +91,7 @@ final class ViewQueryTests: XCTestCase {
         XCTAssertNoThrow(try cli.decode(WorkspaceView.self, from: rewritten))
     }
 
-    func testCanonicalMentionsQueryAndAssignedSeparation() throws {
+    func testCanonicalMentionsQueryAndMemberPropertySeparation() throws {
         let pabloID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
         let roster = HouseholdRoster(
             currentMemberID: pabloID,
@@ -100,7 +100,7 @@ final class ViewQueryTests: XCTestCase {
         let now = Date()
         let texts = [
             "plain.md": "# Plain\nhello, @Pablo",
-            "assigned.md": "---\nAssigned to: \"[@Pablo](household-member:\(pabloID.uuidString.lowercased()))\"\n---\n# Assigned only",
+            "review.md": "---\nReviewer: \"[@Pablo](household-member:\(pabloID.uuidString.lowercased()))\"\n---\n# Reviewer only",
             "email.md": "# Email\npablo@example.com",
         ]
         let read: (String) -> String = { texts[$0] ?? "" }
@@ -125,9 +125,9 @@ final class ViewQueryTests: XCTestCase {
         let mentionsView = try cli.decode(WorkspaceView.self, from: mentionsJSON)
         XCTAssertEqual(ViewEvaluator.evaluate(view: mentionsView, context: context).matchingNotePaths, Set(["plain.md"]))
 
-        let assignedJSON = Data(#"{"viewAs":"notes","where":{"all":[["assigned","in",["current_user"]]]}}"#.utf8)
-        let assignedView = try cli.decode(WorkspaceView.self, from: assignedJSON)
-        XCTAssertEqual(ViewEvaluator.evaluate(view: assignedView, context: context).matchingNotePaths, Set(["assigned.md"]))
+        let reviewerJSON = Data(#"{"viewAs":"notes","where":["property:Reviewer","in",["current_user"]]}"#.utf8)
+        let reviewerView = try cli.decode(WorkspaceView.self, from: reviewerJSON)
+        XCTAssertEqual(ViewEvaluator.evaluate(view: reviewerView, context: context).matchingNotePaths, Set(["review.md"]))
 
         // Canonical `=` and `!=` operators on `mentions` must decode and evaluate cleanly.
         let eqJSON = Data(#"{"viewAs":"notes","where":["mentions","=","current_user"]}"#.utf8)
@@ -136,7 +136,7 @@ final class ViewQueryTests: XCTestCase {
 
         let neqJSON = Data(#"{"viewAs":"notes","where":["mentions","!=","current_user"]}"#.utf8)
         let neqView = try cli.decode(WorkspaceView.self, from: neqJSON)
-        XCTAssertEqual(ViewEvaluator.evaluate(view: neqView, context: context).matchingNotePaths, Set(["assigned.md", "email.md"]))
+        XCTAssertEqual(ViewEvaluator.evaluate(view: neqView, context: context).matchingNotePaths, Set(["review.md", "email.md"]))
     }
 
     func testCanonicalArchivedModesAndRecursiveInheritance() throws {
@@ -186,6 +186,168 @@ final class ViewQueryTests: XCTestCase {
 
         // Invalid archived value fails canonical decode.
         XCTAssertThrowsError(try cli.decode(WorkspaceView.self, from: Data(#"{"viewAs":"notes","archived":"invalid"}"#.utf8)))
+    }
+
+    func testTodoPropertyFiltersMatchLinkedOverridesAndMissingValues() {
+        let now = Date()
+        let texts = [
+            "inherited.md": "---\nstate: pending\ntype: board\n---\n# Inherited\n- [ ] [Ready](ready.md)\n- [ ] Inherits pending\n",
+            "mixed.md": "# Mixed\n- [ ] [Pending](pending.md)\n- [ ] [Ready](ready.md)\n- [ ] No state\n",
+            "other.md": "---\nstate: pending\ntype: board\n---\n# Other\n- [ ] Still pending\n",
+            "pending.md": "---\nstate: pending\ntype: board\n---\n# Pending\n",
+            "ready.md": "---\nstate: ready\ntype: task\n---\n# Ready\n",
+        ]
+        let read: (String) -> String = { texts[$0] ?? "" }
+        let registry = PropertyRegistry(typesByNormalizedKey: ["state": .string])
+        let index = WorkspaceIndex.build(
+            paths: texts.keys.sorted(),
+            textForPath: read,
+            modifiedAtForPath: { _ in now },
+            propertyRegistry: registry
+        )
+        let context = ViewEvaluator.Context(
+            index: index,
+            textForPath: read,
+            currentMemberID: nil,
+            propertyRegistry: registry,
+            now: now
+        )
+
+        let stateReady = FilterRule(field: .property("state"), op: .equals, value: .string("ready"))
+        let stateInReady = FilterRule(field: .property("state"), op: .inList, value: .stringList(["ready", "later"]))
+        let stateEmpty = FilterRule(field: .property("state"), op: .isEmpty, value: .none)
+        let stateNotPending = FilterRule(field: .property("state"), op: .notEquals, value: .string("pending"))
+        let typeTask = FilterRule(field: .type, op: .equals, value: .string("task"))
+        let typeNotBoard = FilterRule(field: .type, op: .notEquals, value: .string("board"))
+        let cases: [(FilterRule, Set<String>, Int)] = [
+            (stateReady, ["inherited.md", "mixed.md"], 2),
+            (stateInReady, ["inherited.md", "mixed.md"], 2),
+            (stateEmpty, ["mixed.md"], 1),
+            (stateNotPending, ["inherited.md", "mixed.md"], 3),
+            (typeTask, ["inherited.md", "mixed.md"], 2),
+            (typeNotBoard, ["inherited.md", "mixed.md"], 3),
+        ]
+        for (rule, expectedPages, expectedItems) in cases {
+            let view = WorkspaceView(title: "Tasks", filter: FilterGroup(children: [.rule(rule)]), viewAs: .todos)
+            let result = ViewEvaluator.evaluate(view: view, context: context)
+            XCTAssertEqual(result.matchingNotePaths, expectedPages, "\(rule.field) \(rule.op)")
+            XCTAssertEqual(result.matchingCount, expectedItems, "\(rule.field) \(rule.op)")
+        }
+
+        for selectiveRule in [stateReady, stateInReady, typeTask] {
+            let candidates = index.searchIndex.planTodoGroupCandidates(
+                group: FilterGroup(children: [.rule(selectiveRule)]),
+                archived: .exclude,
+                context: context
+            )
+            XCTAssertEqual(candidates.count, 2, "\(selectiveRule.field) \(selectiveRule.op) should skip the unrelated Todo page")
+        }
+
+        // For positive filters, Notes search includes pages with matching checklist rows.
+        let notesFilter = FilterGroup(children: [.rule(stateReady)])
+        let notes = WorkspaceView(title: "Notes", filter: notesFilter, viewAs: .notes)
+        XCTAssertEqual(
+            ViewEvaluator.evaluate(view: notes, context: context).matchingNotePaths,
+            ["ready.md", "inherited.md", "mixed.md"]
+        )
+    }
+
+    func testRegisteredPropertyPostingsUseEvaluatorCaseFolding() {
+        let now = Date()
+        let texts = [
+            "street.md": "---\nState: Straße\ntype: Straße\n---\n# Street\n",
+            "todo.md": "---\nstate: STRASSE\ntype: Straße\n---\n# Todos\n- [ ] [Street](street.md)\n- [ ] Walk the street\n",
+            "other.md": "---\nstate: later\ntype: lane\n---\n# Other\n- [ ] Walk the lane\n",
+        ]
+        let read: (String) -> String = { texts[$0] ?? "" }
+        let registry = PropertyRegistry(typesByNormalizedKey: ["state": .string])
+        let index = WorkspaceIndex.build(
+            paths: texts.keys.sorted(),
+            textForPath: read,
+            modifiedAtForPath: { _ in now },
+            propertyRegistry: registry
+        )
+        let context = ViewEvaluator.Context(
+            index: index,
+            textForPath: read,
+            currentMemberID: nil,
+            propertyRegistry: registry,
+            now: now
+        )
+
+        let stateEquals = FilterGroup(children: [.rule(FilterRule(field: .property("state"), op: .equals, value: .string("strasse")))])
+        let todos = WorkspaceView(title: "Todos", filter: stateEquals, viewAs: .todos)
+        XCTAssertEqual(ViewEvaluator.evaluate(view: todos, context: context).matchingCount, 2)
+        let groups = index.searchIndex.planTodoGroupCandidates(group: stateEquals, archived: .exclude, context: context)
+        XCTAssertEqual(groups.count, 1, "A group's two spellings should share a posting")
+        let notes = WorkspaceView(title: "Notes", filter: stateEquals)
+        XCTAssertEqual(ViewEvaluator.evaluate(view: notes, context: context).matchingNotePaths, ["street.md", "todo.md"])
+
+        let stateNotEquals = FilterGroup(children: [.rule(FilterRule(field: .property("state"), op: .notEquals, value: .string("strasse")))])
+        let otherNotes = WorkspaceView(title: "Other notes", filter: stateNotEquals)
+        XCTAssertEqual(ViewEvaluator.evaluate(view: otherNotes, context: context).matchingNotePaths, ["other.md"])
+
+        // Custom types use the same textual equality as the property filter.
+        let typeEquals = FilterGroup(children: [.rule(FilterRule(field: .type, op: .equals, value: .string("strasse")))])
+        let matchingType = WorkspaceView(title: "Street type", filter: typeEquals)
+        XCTAssertEqual(ViewEvaluator.evaluate(view: matchingType, context: context).matchingNotePaths, ["street.md", "todo.md"])
+        let typeNotEquals = FilterGroup(children: [.rule(FilterRule(field: .type, op: .notEquals, value: .string("strasse")))])
+        let otherTypes = WorkspaceView(title: "Other types", filter: typeNotEquals)
+        XCTAssertEqual(ViewEvaluator.evaluate(view: otherTypes, context: context).matchingNotePaths, ["other.md"])
+    }
+
+    func testBuiltinTypeFiltersUseGroupWideKinds() {
+        let now = Date()
+        let texts = [
+            "contact.md": "---\ntype: contact\n---\n# Contact\n- [ ] [Task](task.md)\n",
+            "note.md": "# Note\n- [ ] A task\n",
+            "task.md": "---\ntype: task\n---\n# Task\n",
+            "date.md": "---\ndue: 2026-12-20\n---\n# Date\n",
+        ]
+        let read: (String) -> String = { texts[$0] ?? "" }
+        let index = WorkspaceIndex.build(paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in now })
+        let context = ViewEvaluator.Context(index: index, textForPath: read, currentMemberID: nil, now: now)
+
+        let cases: [(ViewPresentation, FilterOperator, String, Set<String>)] = [
+            (.todos, .equals, "todo", ["contact.md", "note.md"]),
+            (.todos, .notEquals, "contact", ["note.md"]),
+            (.todos, .equals, "task", ["contact.md"]),
+            (.calendar, .equals, "calendar", ["date.md"]),
+        ]
+        for (presentation, op, type, paths) in cases {
+            let rule = FilterRule(field: .type, op: op, value: .string(type))
+            let view = WorkspaceView(title: "Type filter", filter: FilterGroup(children: [.rule(rule)]), viewAs: presentation)
+            XCTAssertEqual(ViewEvaluator.evaluate(view: view, context: context).matchingNotePaths, paths, "\(presentation) \(op) \(type)")
+        }
+    }
+
+    func testPropertyEqualityKeepsContextualAndInferredMatches() {
+        let id = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
+        let literalID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        let now = Date()
+        let texts = [
+            "member.md": "---\nowner: \"[@Harper](household-member:\(id.uuidString.lowercased()))\"\n---\n# Member\n",
+            "literal.md": "---\nowner: \(literalID)\n---\n# Literal\n",
+            "number.md": "---\nestimate: 5\n---\n# Number\n",
+            "text.md": "---\nestimate: late\n---\n# Text\n",
+        ]
+        let read: (String) -> String = { texts[$0] ?? "" }
+        let registry = PropertyRegistry(typesByNormalizedKey: ["owner": .string])
+        let index = WorkspaceIndex.build(paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in now }, propertyRegistry: registry)
+        let context = ViewEvaluator.Context(
+            index: index, textForPath: read, currentMemberID: id, currentMemberNames: ["Harper"], propertyRegistry: registry, now: now
+        )
+
+        let cases: [(String, String, Set<String>)] = [
+            ("owner", "CURRENT_USER", ["member.md"]),
+            ("owner", literalID, ["literal.md"]),
+            ("estimate", "ready", ["number.md"]),
+        ]
+        for (key, operand, paths) in cases {
+            let rule = FilterRule(field: .property(key), op: .equals, value: .string(operand))
+            let view = WorkspaceView(title: "Property filter", filter: FilterGroup(children: [.rule(rule)]))
+            XCTAssertEqual(ViewEvaluator.evaluate(view: view, context: context).matchingNotePaths, paths, "\(key) = \(operand)")
+        }
     }
 
     func testPresenceAndLastPresenceFilters() throws {

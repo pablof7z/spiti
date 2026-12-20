@@ -112,9 +112,13 @@ class BuildNotesPeerTests(unittest.TestCase):
         env = os.environ.copy()
         env["PATH"] = f"{self.bin_dir}:{env.get('PATH', '')}"
         env["SPITI_NOTES_PEER_CARGO_TARGET_DIR"] = str(self.shared_target)
+        env["SPITI_NOTES_PEER_TEST_FREE_BYTES"] = str(60 * 1024 * 1024 * 1024)
         env.pop("CARGO_BUILD_JOBS", None)
         env.pop("SPITI_NOTES_PEER_CLEAN", None)
         env.pop("SPITI_NOTES_PEER_MAX_CACHE_GB", None)
+        env.pop("SPITI_NOTES_PEER_MIN_COLD_FREE_GB", None)
+        env.pop("SPITI_NOTES_PEER_MIN_WARM_FREE_GB", None)
+        env.pop("SPITI_NOTES_PEER_SKIP_DISK_CHECK", None)
         env.update(extra)
         return env
 
@@ -187,6 +191,54 @@ class BuildNotesPeerTests(unittest.TestCase):
         self.assertIn("shared Cargo target exceeded", res.stderr)
         self.assertFalse(stale.exists())
         self.assertTrue((wt / "build/notes-peer/NotesPeer/NotesPeerFFI.xcframework/Info.plist").exists())
+
+    def test_refuses_cold_build_when_free_space_below_cold_threshold(self) -> None:
+        wt = make_fake_worktree(self.root, "wt1")
+        log = self.root / "log.jsonl"
+        res = subprocess.run(
+            [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
+            env=self.base_env(
+                FAKE_LOG=str(log),
+                SPITI_NOTES_PEER_TEST_FREE_BYTES=str(20 * 1024 * 1024 * 1024),
+            ),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("refusing to start cold NotesPeer Cargo build", res.stderr)
+        self.assertFalse(log.exists(), "Cargo must not run when cold admission gate fails")
+
+    def test_admits_warm_build_between_warm_and_cold_thresholds_and_refuses_below_warm(self) -> None:
+        wt = make_fake_worktree(self.root, "wt1")
+        # Seed warm artifacts (all 3 release staticlibs present).
+        for triple in ("aarch64-apple-ios", "aarch64-apple-ios-sim", "aarch64-apple-ios-macabi"):
+            d = self.shared_target / triple / "release"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "libspiti_host.a").write_bytes(b"warm")
+
+        # 15 GiB free: below cold (25 GiB) but above warm (10 GiB) -> admitted.
+        res_ok = subprocess.run(
+            [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
+            env=self.base_env(SPITI_NOTES_PEER_TEST_FREE_BYTES=str(15 * 1024 * 1024 * 1024)),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+
+        # 5 GiB free: below warm (10 GiB) -> refused cleanly.
+        log = self.root / "low-warm.jsonl"
+        res_low = subprocess.run(
+            [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
+            env=self.base_env(
+                FAKE_LOG=str(log),
+                SPITI_NOTES_PEER_TEST_FREE_BYTES=str(5 * 1024 * 1024 * 1024),
+            ),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_low.returncode, 2)
+        self.assertIn("refusing to start warm NotesPeer Cargo build", res_low.stderr)
+        self.assertFalse(log.exists())
 
 
 if __name__ == "__main__":

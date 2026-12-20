@@ -34,6 +34,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expandedNodeIDs: Set<String> = []
+    @State private var hoistState = WorkspaceSidebarHoistState()
     @State private var dragOffset: CGFloat = 0
     @State private var isDraggingHorizontally = false
     @State private var pendingDeletePaths: [String] = []
@@ -57,6 +58,10 @@ struct WorkspaceSidebarDrawerOverlay: View {
         if !local.isEmpty { return local }
         let rosterName = store.roster?.currentMember?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return rosterName.isEmpty ? "Household Member" : rosterName
+    }
+
+    private var pinnedPathsLower: Set<String> {
+        Set(store.pinnedEntries.map { $0.path.lowercased() })
     }
 
     private var drawerSelection: Binding<WorkspaceSidebarSelection?> {
@@ -115,11 +120,43 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     },
                     selection: drawerSelection,
                     expandedNodeIDs: $expandedNodeIDs,
+                    hoistRootPath: hoistState.hoistRootPath,
+                    onSelectHoistRoot: { targetRootPath in
+                        hoistState.applyNavigation(
+                            selection: currentSelection,
+                            origin: .breadcrumbOverride(targetRootPath),
+                            tree: tree,
+                            pinnedPathsLower: pinnedPathsLower
+                        )
+                        if let notePath = currentSelection.activeNotePath,
+                           !WorkspacePath.isRoot(notePath) {
+                            let ancestors = WorkspaceSidebarTree.ancestorIDs(
+                                forNotePath: notePath,
+                                in: tree
+                            )
+                            expandedNodeIDs.formUnion(ancestors)
+                        }
+                    },
                     onSelect: { target in
+                        hoistState.applyNavigation(
+                            selection: target,
+                            origin: .sidebar,
+                            tree: tree,
+                            pinnedPathsLower: pinnedPathsLower
+                        )
                         onSelectDestination(target)
                     },
                     onOpenPinned: { entry in
-                        onSelectDestination(.note(path: entry.path))
+                        let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(entry.path)
+                            ? .home
+                            : .note(path: entry.path)
+                        hoistState.applyNavigation(
+                            selection: target,
+                            origin: .sidebar,
+                            tree: tree,
+                            pinnedPathsLower: pinnedPathsLower
+                        )
+                        onSelectDestination(target)
                     },
                     onSetPinned: { path, isPinned in
                         try? store.setPinned(isPinned, path: path)
@@ -235,7 +272,28 @@ struct WorkspaceSidebarDrawerOverlay: View {
                         )
                         expandedNodeIDs.formUnion(ancestors)
                     }
+                    hoistState.reconcile(
+                        tree: tree,
+                        pinnedPathsLower: pinnedPathsLower,
+                        currentSelectionNotePath: currentSelection.activeNotePath
+                    )
+                    hoistState.applyNavigation(
+                        selection: currentSelection,
+                        origin: .detailNavigation,
+                        tree: tree,
+                        pinnedPathsLower: pinnedPathsLower
+                    )
                 }
+            }
+            .onChange(of: store.groupID) { _, _ in
+                hoistState.reset()
+            }
+            .onChange(of: store.revisionTick) { _, _ in
+                hoistState.reconcile(
+                    tree: store.sidebarTree,
+                    pinnedPathsLower: pinnedPathsLower,
+                    currentSelectionNotePath: currentSelection.activeNotePath
+                )
             }
             .confirmationDialog(
                 pendingDeletePaths.count == 1

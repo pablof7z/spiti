@@ -20,6 +20,7 @@ use crate::{
     force::{ForceFlags, ForceOption},
     guarded_edit::{self, GuardedRequest},
     outline::OrderedPatches,
+    search_engine::{SearchEngineRequest, SearchRoster},
     tree_edit,
     workspace_peer::ReadNoteOutcome,
     write_tx::EditSession,
@@ -212,14 +213,81 @@ impl ControlSocketServer {
         })
     }
 
+    pub fn from_listener(
+        socket_path: PathBuf,
+        listener: UnixListener,
+        manager: Arc<GroupManager>,
+    ) -> Self {
+        Self {
+            socket_path,
+            listener,
+            manager,
+        }
+    }
+
     pub async fn run(self) -> Result<()> {
+        let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
         loop {
             let (stream, _) = self.listener.accept().await?;
             let manager = self.manager.clone();
+            let cancel_rx = cancel_rx.clone();
             tokio::spawn(async move {
-                let _ = handle_connection(stream, manager).await;
+                let _ = handle_connection(stream, manager, cancel_rx).await;
             });
         }
+    }
+
+    /// Runs the accept loop until `shutdown_rx` fires, then cancels long-lived watch
+    /// connections, stops accepting new connections, and drains in-flight RPCs for up
+    /// to `drain_timeout` before returning.
+    pub async fn run_until_shutdown(
+        self,
+        mut shutdown_rx: tokio::sync::oneshot::Receiver<()>,
+        drain_timeout: std::time::Duration,
+    ) -> Result<()> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let active = Arc::new(AtomicUsize::new(0));
+        let drained = Arc::new(tokio::sync::Notify::new());
+        let (server_cancel_tx, server_cancel_rx) = tokio::sync::watch::channel(false);
+
+        loop {
+            tokio::select! {
+                _ = &mut shutdown_rx => {
+                    let _ = server_cancel_tx.send(true);
+                    break;
+                }
+                accepted = self.listener.accept() => {
+                    let Ok((stream, _)) = accepted else {
+                        let _ = server_cancel_tx.send(true);
+                        break;
+                    };
+                    let manager = self.manager.clone();
+                    let active_bg = active.clone();
+                    let drained_bg = drained.clone();
+                    let cancel_rx = server_cancel_rx.clone();
+                    active_bg.fetch_add(1, Ordering::AcqRel);
+                    tokio::spawn(async move {
+                        let _ = handle_connection(stream, manager, cancel_rx).await;
+                        if active_bg.fetch_sub(1, Ordering::AcqRel) == 1 {
+                            drained_bg.notify_waiters();
+                        }
+                    });
+                }
+            }
+        }
+
+        let _ = tokio::time::timeout(drain_timeout, async {
+            loop {
+                // Register interest BEFORE checking `active` to avoid missed-notify races.
+                let notified = drained.notified();
+                if active.load(Ordering::Acquire) == 0 {
+                    break;
+                }
+                notified.await;
+            }
+        })
+        .await;
+        Ok(())
     }
 }
 
@@ -229,7 +297,11 @@ impl Drop for ControlSocketServer {
     }
 }
 
-async fn handle_connection(stream: UnixStream, manager: Arc<GroupManager>) -> Result<()> {
+async fn handle_connection(
+    stream: UnixStream,
+    manager: Arc<GroupManager>,
+    server_cancel_rx: tokio::sync::watch::Receiver<bool>,
+) -> Result<()> {
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
     let mut line = Vec::new();
@@ -245,9 +317,13 @@ async fn handle_connection(stream: UnixStream, manager: Arc<GroupManager>) -> Re
             timeout_secs,
         }) => {
             let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+            let mut watch_shutdown_rx = server_cancel_rx.clone();
             let disconnect_task = tokio::spawn(async move {
                 let mut buf = [0u8; 1];
-                let _ = tokio::io::AsyncReadExt::read(&mut reader, &mut buf).await;
+                tokio::select! {
+                    _ = tokio::io::AsyncReadExt::read(&mut reader, &mut buf) => {}
+                    _ = watch_shutdown_rx.wait_for(|v| *v) => {}
+                }
                 let _ = cancel_tx.send(true);
             });
             let resp = dispatch_watch(
@@ -260,6 +336,9 @@ async fn handle_connection(stream: UnixStream, manager: Arc<GroupManager>) -> Re
             )
             .await;
             disconnect_task.abort();
+            if *server_cancel_rx.borrow() {
+                return Ok(());
+            }
             resp
         }
         Ok(req) => dispatch(req, &manager).await,
@@ -362,42 +441,60 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                 },
             }
         }
-        ControlRequest::ReloadGroup { group_id } => match Uuid::parse_str(group_id.trim()) {
-            Ok(id) => match manager.load_group(id).await {
-                Ok(summary) => ControlResponse::Ok {
-                    ok: true,
-                    body: serde_json::json!({ "group": summary }),
+        ControlRequest::ReloadGroup { group_id } => {
+            if manager.is_embedded() {
+                return ControlResponse::Error {
+                    ok: false,
+                    error: "unsupported".into(),
+                    message: "group membership is managed by Spiti+.app on macOS".into(),
+                };
+            }
+            match Uuid::parse_str(group_id.trim()) {
+                Ok(id) => match manager.load_group(id).await {
+                    Ok(summary) => ControlResponse::Ok {
+                        ok: true,
+                        body: serde_json::json!({ "group": summary }),
+                    },
+                    Err(err) => ControlResponse::Error {
+                        ok: false,
+                        error: "reload_failed".into(),
+                        message: err.to_string(),
+                    },
                 },
                 Err(err) => ControlResponse::Error {
                     ok: false,
-                    error: "reload_failed".into(),
-                    message: err.to_string(),
+                    error: "invalid_request".into(),
+                    message: format!("invalid group_id: {err}"),
                 },
-            },
-            Err(err) => ControlResponse::Error {
-                ok: false,
-                error: "invalid_request".into(),
-                message: format!("invalid group_id: {err}"),
-            },
-        },
-        ControlRequest::RemoveGroup { group_id } => match Uuid::parse_str(group_id.trim()) {
-            Ok(id) => match manager.unload_group(id).await {
-                Ok(removed) => ControlResponse::Ok {
-                    ok: true,
-                    body: serde_json::json!({ "removed": removed }),
+            }
+        }
+        ControlRequest::RemoveGroup { group_id } => {
+            if manager.is_embedded() {
+                return ControlResponse::Error {
+                    ok: false,
+                    error: "unsupported".into(),
+                    message: "group membership is managed by Spiti+.app on macOS".into(),
+                };
+            }
+            match Uuid::parse_str(group_id.trim()) {
+                Ok(id) => match manager.unload_group(id).await {
+                    Ok(removed) => ControlResponse::Ok {
+                        ok: true,
+                        body: serde_json::json!({ "removed": removed }),
+                    },
+                    Err(err) => ControlResponse::Error {
+                        ok: false,
+                        error: "remove_failed".into(),
+                        message: err.to_string(),
+                    },
                 },
                 Err(err) => ControlResponse::Error {
                     ok: false,
-                    error: "remove_failed".into(),
-                    message: err.to_string(),
+                    error: "invalid_request".into(),
+                    message: format!("invalid group_id: {err}"),
                 },
-            },
-            Err(err) => ControlResponse::Error {
-                ok: false,
-                error: "invalid_request".into(),
-                message: format!("invalid group_id: {err}"),
-            },
-        },
+            }
+        }
         ControlRequest::Guarded { group_id, request } => {
             let group_id_str = group_id.to_string();
             let entry = match manager.resolve(Some(&group_id_str)).await {
@@ -460,25 +557,11 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
             })
             .await;
             match result {
-                Ok((Ok(notes), Ok(roster))) => {
-                    let current_member_id =
-                        roster.as_ref().and_then(|r| r.current_member_id.clone());
-                    let members: Vec<serde_json::Value> = roster
-                        .map(|r| {
-                            r.members
-                                .into_iter()
-                                .map(|member| {
-                                    serde_json::json!({
-                                        "id": member.id,
-                                        "name": member.name,
-                                        "detail": member.detail,
-                                        "active": member.active,
-                                        "hidden": member.hidden,
-                                    })
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
+                Ok((Ok(search_notes), Ok(roster))) => {
+                    let roster = SearchRoster::from_parts(
+                        roster,
+                        entry.peer.property_registry().unwrap_or_default(),
+                    );
                     let presence = entry.peer.group_presence().unwrap_or_default();
                     let presence_json: Vec<serde_json::Value> = presence
                         .into_iter()
@@ -500,31 +583,20 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                             })
                         })
                         .collect();
-                    let property_types = entry.peer.property_registry().unwrap_or_default();
-                    let notes_json: Vec<serde_json::Value> = notes
-                        .into_iter()
-                        .map(|note| {
-                            serde_json::json!({
-                                "path": note.path,
-                                "text": note.markdown,
-                                "createdAtMs": note.created_at_ms,
-                                "updatedAtMs": note.updated_at_ms,
-                            })
-                        })
-                        .collect();
                     ControlResponse::Ok {
                         ok: true,
-                        body: crate::hooks::build_search_engine_snapshot_json(
-                            &group_id_str,
-                            current_member_id.as_deref(),
-                            members,
-                            Some(presence_json),
-                            &property_types,
-                            notes_json,
-                            None,
-                            None,
-                            None,
-                        ),
+                        body: serde_json::json!(SearchEngineRequest {
+                            group_id: group_id_str,
+                            member_id: roster.current_member_id,
+                            members: roster.members,
+                            presence: Some(presence_json),
+                            property_types: roster.property_types,
+                            notes: search_notes.notes.into_iter().map(Into::into).collect(),
+                            catalog_paths: &search_notes.catalog_paths,
+                            view: None,
+                            view_path: None,
+                            time_zone: None,
+                        }),
                     }
                 }
                 _ => ControlResponse::Error {

@@ -45,6 +45,21 @@ fn logical_path_parsing_and_create_targets() {
 }
 
 #[test]
+fn subtree_membership_uses_casefolded_path_segments() {
+    let ancestor = lp("/projects/Straße");
+    assert!(ancestor.is_at_or_below(&ancestor));
+    assert!(lp("/Projects/STRASSE/child").is_at_or_below(&ancestor));
+    assert!(lp("/projects/strasse/a/b/grandchild").is_at_or_below(&ancestor));
+    assert!(!lp("/projects/strasse-other").is_at_or_below(&ancestor));
+    assert!(!lp("/projects/other").is_at_or_below(&ancestor));
+    assert!(!lp("/projects").is_at_or_below(&ancestor));
+
+    let root = LogicalPath::root();
+    assert!(root.is_at_or_below(&root));
+    assert!(lp("/anything/here").is_at_or_below(&root));
+}
+
+#[test]
 fn solo_readme_maps_to_parent_and_bijection_holds() {
     let existing = vec![wp("README.md"), wp("path1/README.md"), wp("path1/child.md")];
     let resolver = PathResolver::new(&existing);

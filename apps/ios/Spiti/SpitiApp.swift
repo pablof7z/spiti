@@ -115,10 +115,13 @@ final class SpitiMacAppDelegate: UIResponder, UIApplicationDelegate {
             return !pool.hasOpenWindow
         }
         MacRestartCoordinator.shared.startIfNeeded()
-        if ProcessInfo.isHeadlessCliLaunch {
-            Task { @MainActor [weak pool] in
-                await pool?.prewarmHeadlessSessions()
-            }
+        Task { @MainActor [weak pool] in
+            // Open and register all joined groups BEFORE binding the control socket so
+            // cold-start and post-restart CLI callers never observe an empty group list.
+            await pool?.prewarmAllJoinedGroupsForControlHost()
+            await Task.detached(priority: .utility) {
+                MacControlHostBridge.shared.start()
+            }.value
         }
         MacAppCommandServer.shared.start { [weak pool] command in
             guard let pool else {
@@ -175,6 +178,7 @@ final class SpitiMacAppDelegate: UIResponder, UIApplicationDelegate {
                         }
                     },
                     onQuit: {
+                        MacControlHostBridge.shared.stop()
                         MacAppCommandServer.shared.stop()
                         MacMenuBarBridge.shared.tearDown()
                     }
@@ -185,6 +189,7 @@ final class SpitiMacAppDelegate: UIResponder, UIApplicationDelegate {
                 object: nil,
                 queue: .main
             ) { _ in
+                MacControlHostBridge.shared.stop()
                 MacAppCommandServer.shared.stop()
                 MainActor.assumeIsolated {
                     MacMenuBarBridge.shared.tearDown()

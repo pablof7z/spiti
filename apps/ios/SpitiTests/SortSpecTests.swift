@@ -120,9 +120,11 @@ final class SortSpecTests: XCTestCase {
         ])
 
         // Plugin enabled: alpha has unanswered questions -> floats to top; beta & gamma fall back to updatedAt desc
-        let enabledCtx = ItemSortContext(pluginPropertiesByPath: [
-            "work/alpha.md": ["mosaico:unanswered-questions": "true"],
-        ])
+        let enabledCtx = ItemSortContext(
+            pluginPropertiesByPath: ["work/alpha.md": ["mosaico:unanswered-questions": "true"]],
+            propertyRegistry: .empty,
+            roster: nil
+        )
         let sidebarEnabled = WorkspaceSidebarTree.build(
             from: index.entries,
             pathCatalog: index.pathCatalog,

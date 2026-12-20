@@ -1,4 +1,3 @@
-#if targetEnvironment(macCatalyst)
 import Combine
 import SwiftUI
 import UIKit
@@ -42,6 +41,7 @@ enum WebPaneNavigationPolicy {
                 return .cancel
             }
             if navigationType == .linkActivated {
+                #if targetEnvironment(macCatalyst)
                 var effectiveModifiers = NavigationModifiers(uiKeyModifierFlags: modifierFlags)
                 if fallbackCommandPressed { effectiveModifiers.insert(.command) }
                 if fallbackShiftPressed { effectiveModifiers.insert(.shift) }
@@ -53,6 +53,7 @@ enum WebPaneNavigationPolicy {
                 if disposition != .currentPane {
                     return .openWeb(url, disposition)
                 }
+                #endif
             }
             return .allow
         }
@@ -304,12 +305,19 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
             return
         }
         let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+        #if targetEnvironment(macCatalyst)
+        let fallbackCommandPressed = MacKeyModifiers.isCommandPressed
+        let fallbackShiftPressed = MacKeyModifiers.isShiftPressed
+        #else
+        let fallbackCommandPressed = false
+        let fallbackShiftPressed = false
+        #endif
         let decision = WebPaneNavigationPolicy.classify(
             url: url,
             navigationType: navigationAction.navigationType,
             modifierFlags: navigationAction.modifierFlags,
-            fallbackCommandPressed: MacKeyModifiers.isCommandPressed,
-            fallbackShiftPressed: MacKeyModifiers.isShiftPressed,
+            fallbackCommandPressed: fallbackCommandPressed,
+            fallbackShiftPressed: fallbackShiftPressed,
             isMainFrame: isMainFrame
         )
         switch decision {
@@ -321,7 +329,9 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
         case .cancel:
             decisionHandler(.cancel)
         case .openWeb(let targetURL, let mode):
+            #if targetEnvironment(macCatalyst)
             MacKeyModifiers.clear()
+            #endif
             onOpenWebLink?(targetURL, mode)
             decisionHandler(.cancel)
         case .openExternalScheme(let targetURL):
@@ -387,6 +397,7 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
         guard let valid = WorkspacePath.webURL(from: url.absoluteString) else {
             return nil
         }
+        #if targetEnvironment(macCatalyst)
         var effectiveModifiers = NavigationModifiers(uiKeyModifierFlags: navigationAction.modifierFlags)
         effectiveModifiers.formUnion(MacKeyModifiers.consumeCurrent())
         let disposition: OpenDisposition = effectiveModifiers.isEmpty
@@ -396,6 +407,9 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
                 surface: .webPane,
                 modifiers: effectiveModifiers
             )
+        #else
+        let disposition: OpenDisposition = .newTab
+        #endif
         onOpenWebLink?(valid, disposition)
         return nil
     }
@@ -411,6 +425,7 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
             return
         }
         let config = UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] suggestedActions in
+            #if targetEnvironment(macCatalyst)
             let webActions = [
                 UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
                     self?.onOpenWebLink?(valid, .split(.right))
@@ -428,6 +443,16 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
                     self?.onOpenWebLink?(valid, .externalApp)
                 },
             ]
+            #else
+            let webActions = [
+                UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
+                    self?.onOpenWebLink?(valid, .newTab)
+                },
+                UIAction(title: "Open in Default Browser", image: UIImage(systemName: "safari")) { _ in
+                    self?.onOpenWebLink?(valid, .externalApp)
+                },
+            ]
+            #endif
             return UIMenu(children: [UIMenu(options: .displayInline, children: webActions)] + suggestedActions)
         }
         completionHandler(config)
@@ -436,11 +461,20 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
 
 @MainActor
 final class WorkspaceWebViewPool: ObservableObject {
+    #if targetEnvironment(macCatalyst)
     static let maxCachedSessions = 8
+    #else
+    static let maxCachedSessions = 2
+    #endif
 
+    let sessionLimit: Int
     @Published private(set) var navigationRevision: Int = 0
     private(set) var entries: [UUID: WebPaneSession] = [:]
     private(set) var accessOrder: [UUID] = []
+
+    init(maxCachedSessions: Int = WorkspaceWebViewPool.maxCachedSessions) {
+        self.sessionLimit = max(1, maxCachedSessions)
+    }
 
     func existingSession(for paneID: UUID) -> WebPaneSession? {
         entries[paneID]
@@ -489,7 +523,7 @@ final class WorkspaceWebViewPool: ObservableObject {
     }
 
     private func evictIfNeeded(protectedPaneIDs: Set<UUID>) {
-        while entries.count > Self.maxCachedSessions {
+        while entries.count > sessionLimit {
             guard let victimID = accessOrder.first(where: { !protectedPaneIDs.contains($0) }) else {
                 break
             }
@@ -585,7 +619,12 @@ final class WebLocationTextField: UITextField, UITextFieldDelegate {
     override init(frame: CGRect) {
         super.init(frame: frame)
         delegate = self
+        #if targetEnvironment(macCatalyst)
         font = UIFont.systemFont(ofSize: 13)
+        #else
+        font = UIFont.preferredFont(forTextStyle: .subheadline)
+        adjustsFontForContentSizeCategory = true
+        #endif
         textColor = .label
         placeholder = "Enter URL"
         borderStyle = .none
@@ -646,9 +685,11 @@ final class WebLocationTextField: UITextField, UITextFieldDelegate {
 
     func setDisplayedURL(_ urlString: String) {
         displayedURLString = urlString
+        #if targetEnvironment(macCatalyst)
         if toolTip != urlString {
             toolTip = urlString
         }
+        #endif
         if !isFirstResponder && text != urlString {
             text = urlString
         }
@@ -804,6 +845,7 @@ struct WorkspaceWebProgressBarRepresentable: UIViewRepresentable {
     }
 }
 
+#if targetEnvironment(macCatalyst)
 final class WebPaneToolbarContainerView: UIView {
     let toolbar = UIToolbar()
     let progressView = UIProgressView(progressViewStyle: .bar)
@@ -1145,6 +1187,7 @@ struct WorkspaceWebPaneToolbarRepresentable: UIViewRepresentable {
         )
     }
 }
+#endif
 
 struct WorkspaceWebPaneView: View {
     let paneID: UUID
@@ -1162,7 +1205,10 @@ struct WorkspaceWebPaneView: View {
     let onClosePane: (() -> Void)?
     let onFocusPane: () -> Void
     let onMetadataChange: (URL, String?) -> Void
+    var onOpenTreeSheet: (() -> Void)? = nil
+    var onNewBrowserTab: (() -> Void)? = nil
 
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var copiedLink = false
 
     private var effectiveCanGoBack: Bool {
@@ -1200,6 +1246,7 @@ struct WorkspaceWebPaneView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            #if targetEnvironment(macCatalyst)
             if isMultiPane {
                 WorkspaceWebPaneToolbarRepresentable(
                     paneID: paneID,
@@ -1252,6 +1299,34 @@ struct WorkspaceWebPaneView: View {
                 )
                 .frame(height: 2)
             }
+            #else
+            VStack(spacing: 0) {
+                WorkspaceWebLocationFieldRepresentable(
+                    urlString: session.locationBarText,
+                    focusToken: session.focusLocationBarToken,
+                    onFocusPane: onFocusPane,
+                    onSubmitURL: { nextURL in
+                        onFocusPane()
+                        session.navigateToUserInput(nextURL)
+                    }
+                )
+                .frame(maxWidth: .infinity)
+                .frame(height: 36)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+
+                if session.isLoading {
+                    WorkspaceWebProgressBarRepresentable(
+                        isLoading: session.isLoading,
+                        progress: session.estimatedProgress
+                    )
+                    .frame(height: 2)
+                } else {
+                    Divider()
+                }
+            }
+            .background(Color(uiColor: .systemBackground))
+            #endif
 
             if let error = session.loadError {
                 WorkspaceWebErrorViewRepresentable(
@@ -1273,7 +1348,12 @@ struct WorkspaceWebPaneView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        #if !targetEnvironment(macCatalyst)
+        .navigationTitle(headerTitle)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
         .toolbar {
+            #if targetEnvironment(macCatalyst)
             if isActive {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
@@ -1350,6 +1430,149 @@ struct WorkspaceWebPaneView: View {
                     .disabled(session.isBlank)
                 }
             }
+            #else
+            if let onOpenTreeSheet, horizontalSizeClass == .compact {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(action: onOpenTreeSheet) {
+                        Label("Sidebar", systemImage: "sidebar.left")
+                    }
+                    .accessibilityIdentifier("web-pane-sidebar-toggle")
+                }
+            }
+
+            if horizontalSizeClass == .compact {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        if let onNewBrowserTab {
+                            Button(action: onNewBrowserTab) {
+                                Label("New Browser Tab", systemImage: "plus.rectangle.on.rectangle")
+                            }
+                        }
+                        if !session.isBlank {
+                            Button(action: performCopyLink) {
+                                Label(copiedLink ? "Copied Link" : "Copy Link", systemImage: copiedLink ? "checkmark" : "link")
+                            }
+                            Button {
+                                onOpenExternalBrowser(session.effectiveURL)
+                            } label: {
+                                Label("Open in Default Browser", systemImage: "safari")
+                            }
+                        }
+                    } label: {
+                        Label("Browser Actions", systemImage: "ellipsis.circle")
+                    }
+                    .accessibilityIdentifier("web-pane-more-menu")
+                }
+
+                ToolbarItemGroup(placement: .bottomBar) {
+                    Button {
+                        onFocusPane()
+                        if !session.goBack() {
+                            onGoBackPaneHistory()
+                        }
+                    } label: {
+                        Label("Back", systemImage: "chevron.backward")
+                    }
+                    .accessibilityIdentifier("web-pane-back")
+                    .disabled(!effectiveCanGoBack)
+
+                    Spacer()
+
+                    Button {
+                        onFocusPane()
+                        if !session.goForward() {
+                            onGoForwardPaneHistory()
+                        }
+                    } label: {
+                        Label("Forward", systemImage: "chevron.forward")
+                    }
+                    .accessibilityIdentifier("web-pane-forward")
+                    .disabled(!effectiveCanGoForward)
+
+                    Spacer()
+
+                    Button {
+                        onFocusPane()
+                        session.reloadOrStop()
+                    } label: {
+                        Label(
+                            session.isLoading ? "Stop Loading" : "Reload",
+                            systemImage: session.isLoading ? "xmark" : "arrow.clockwise"
+                        )
+                    }
+                    .accessibilityIdentifier("web-pane-reload")
+                    .disabled(session.isBlank)
+
+                    Spacer()
+
+                    Button(action: performCopyLink) {
+                        Label("Copy Link", systemImage: copiedLink ? "checkmark" : "link")
+                    }
+                    .accessibilityIdentifier("web-pane-copy-link")
+                    .disabled(session.isBlank)
+
+                    Spacer()
+
+                    Button {
+                        onOpenExternalBrowser(session.effectiveURL)
+                    } label: {
+                        Label("Open in Default Browser", systemImage: "safari")
+                    }
+                    .accessibilityIdentifier("web-pane-open-browser")
+                    .disabled(session.isBlank)
+                }
+            } else {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        onFocusPane()
+                        if !session.goBack() {
+                            onGoBackPaneHistory()
+                        }
+                    } label: {
+                        Label("Back", systemImage: "chevron.backward")
+                    }
+                    .accessibilityIdentifier("web-pane-back")
+                    .disabled(!effectiveCanGoBack)
+
+                    Button {
+                        onFocusPane()
+                        if !session.goForward() {
+                            onGoForwardPaneHistory()
+                        }
+                    } label: {
+                        Label("Forward", systemImage: "chevron.forward")
+                    }
+                    .accessibilityIdentifier("web-pane-forward")
+                    .disabled(!effectiveCanGoForward)
+
+                    Button {
+                        onFocusPane()
+                        session.reloadOrStop()
+                    } label: {
+                        Label(
+                            session.isLoading ? "Stop Loading" : "Reload",
+                            systemImage: session.isLoading ? "xmark" : "arrow.clockwise"
+                        )
+                    }
+                    .accessibilityIdentifier("web-pane-reload")
+                    .disabled(session.isBlank)
+
+                    Button(action: performCopyLink) {
+                        Label("Copy Link", systemImage: copiedLink ? "checkmark" : "link")
+                    }
+                    .accessibilityIdentifier("web-pane-copy-link")
+                    .disabled(session.isBlank)
+
+                    Button {
+                        onOpenExternalBrowser(session.effectiveURL)
+                    } label: {
+                        Label("Open in Default Browser", systemImage: "safari")
+                    }
+                    .accessibilityIdentifier("web-pane-open-browser")
+                    .disabled(session.isBlank)
+                }
+            }
+            #endif
         }
         .onAppear {
             attachCallbacks()
@@ -1366,6 +1589,62 @@ struct WorkspaceWebPaneView: View {
         session.onOpenWebLink = onOpenWebLink
         session.onOpenExternalURL = onOpenExternalBrowser
         session.onFocusPane = onFocusPane
+    }
+}
+
+#if !targetEnvironment(macCatalyst)
+/// Adaptive iOS / iPadOS wrapper over `WorkspaceWebPaneView` that shares the workspace's
+/// bounded `WorkspaceWebViewPool` and translates web-pane callbacks to native iOS navigation.
+struct WorkspaceStandaloneWebBrowserView: View {
+    let paneID: UUID
+    let url: URL
+    let canGoBackHistory: Bool
+    let canGoForwardHistory: Bool
+    let onGoBackHistory: () -> Void
+    let onGoForwardHistory: () -> Void
+    let onOpenNewWebURL: (URL) -> Void
+    var onOpenTreeSheet: (() -> Void)? = nil
+    var onNewBrowserTab: (() -> Void)? = nil
+
+    @Environment(\.workspaceWebViewPool) private var webViewPool
+    @Environment(\.openURL) private var openURL
+    @StateObject private var fallbackPool = WorkspaceWebViewPool()
+
+    var body: some View {
+        let pool = webViewPool ?? fallbackPool
+        let session = pool.session(
+            for: paneID,
+            initialURL: url,
+            protectedPaneIDs: [paneID]
+        )
+        WorkspaceWebPaneView(
+            paneID: paneID,
+            url: url,
+            initialTitle: nil,
+            isActive: true,
+            isMultiPane: false,
+            canGoBackInPaneHistory: canGoBackHistory,
+            canGoForwardInPaneHistory: canGoForwardHistory,
+            session: session,
+            onGoBackPaneHistory: onGoBackHistory,
+            onGoForwardPaneHistory: onGoForwardHistory,
+            onOpenExternalBrowser: { externalURL in
+                openURL(externalURL)
+            },
+            onOpenWebLink: { targetURL, disposition in
+                switch disposition {
+                case .externalApp:
+                    openURL(targetURL)
+                case .currentPane, .newTab, .backgroundTab, .split, .newWindow:
+                    onOpenNewWebURL(targetURL)
+                }
+            },
+            onClosePane: nil,
+            onFocusPane: {},
+            onMetadataChange: { _, _ in },
+            onOpenTreeSheet: onOpenTreeSheet,
+            onNewBrowserTab: onNewBrowserTab
+        )
     }
 }
 #endif

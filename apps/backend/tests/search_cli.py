@@ -15,12 +15,6 @@ def run(argv, *, data=None, check=True):
                           check=check, timeout=30)
 
 
-def rule(rule_id, field, operator, kind, value):
-    return {"rule": {"_0": {
-        "id": rule_id, "field": field, "op": operator, "value": {kind: {"_0": value}}
-    }}}
-
-
 def exercise(cli, engine):
     with tempfile.TemporaryDirectory(prefix="spiti-query-", dir="/tmp") as temp:
         root = Path(temp)
@@ -29,7 +23,15 @@ def exercise(cli, engine):
         shutil.copy2(engine, root / "spiti-search-engine")
         state = root / "state"
         socket = root / "peer.sock"
-        daemon_flags = ["--state-dir", state, "--socket", socket]
+        config = root / "config.json"
+        hook = {"command": ["/usr/bin/true"], "ignore_local": False, "ignore_agent_edits": False}
+        config.write_text(json.dumps({"hooks": [
+            {**hook, "id": "marked-path", "where": {"all": [
+                ["path", "under", "/nest/README"], ["tags", "in", ["#marked"]],
+            ]}},
+            {**hook, "id": "marked-view", "view_path": "views/marked-readme.md"},
+        ]}), encoding="utf-8")
+        daemon_flags = ["--config", config, "--state-dir", state, "--socket", socket]
         group = run([local_cli, "group", "create", "Search fixture", "--display-name", "CLI fixture", *daemon_flags]).stdout.strip()
         with subprocess.Popen([local_cli, "daemon", *daemon_flags],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as peer:
@@ -39,12 +41,12 @@ def exercise(cli, engine):
                     if peer.poll() is not None or time.monotonic() >= deadline:
                         raise RuntimeError("fixture peer failed to bind")
                     time.sleep(.025)
-                exercise_search(local_cli, socket, group, root)
+                exercise_search(local_cli, socket, group, daemon_flags)
             finally:
                 peer.terminate()
 
 
-def exercise_search(cli, socket, group, root):
+def exercise_search(cli, socket, group, daemon_flags):
     rpc_flags = ["--socket", socket, "--group", group]
     alice = "57b1164d-5747-46aa-9bc5-86aa1f5a751f"
     bob = "d62821f9-0ccd-4a80-9b14-0e61ed0a76b3"
@@ -56,24 +58,43 @@ def exercise_search(cli, socket, group, root):
         return {"content": body, "properties": properties} if properties else {"content": body}
 
     bounded = {"paths": ["/depth-check"], "maxDepth": 1}
+    board = {
+        "viewAs": "kanban",
+        "sort": "title",
+        "where": ["path", "under", "/board-fixture"],
+        "kanbanConfig": {
+            "childNotes": "grouped",
+            "columns": [
+                {"id": "done", "title": "Done", "color": "green", "startsFolded": True,
+                 "filter": {"all": [["property:status", "=", "done"]]}},
+                {"id": "doing", "title": "In progress", "color": "blue", "childPropertyKey": "phase",
+                 "filter": {"all": [["property:status", "=", "in-progress"]]}},
+                {"id": "other", "title": "Other", "color": "slate", "isFallback": True},
+            ],
+        },
+    }
+    readme_query = json.dumps({"viewAs": "notes", "where": ["tags", "in", ["#marked"]]})
     patches = {
         f"/{prefix}/movers": note(
             "# Movers\n\n- [ ] Call moving company #option1\n- [x] Already booked #option1\n"
             "- [ ] Excluded task #option1 #option3\n",
-            **{"Assigned to": f"[@Alice](household-member:{alice})"},
+            Reviewer=f"[@Alice](household-member:{alice})",
         ),
         f"/{prefix}/utilities": note(
-            "# Utilities\n\n- [ ] Transfer electricity #option2\n", due=str(upcoming),
+            "# Utilities\n\n- [ ] Transfer electricity #option2\n",
+            **{"Inspection day": str(upcoming), "Estimate": 5},
         ),
         f"/{prefix}/overdue": note(
-            "# Overdue\n\n- [ ] Past due #option2\n", due=str(today - dt.timedelta(days=1)),
+            "# Overdue\n\n- [ ] Past due #option2\n",
+            **{"Inspection day": str(today - dt.timedelta(days=1)), "Estimate": 3},
         ),
         f"/{prefix}/later": note(
-            "# Later\n\n- [ ] Outside window #option2\n", due=str(today + dt.timedelta(days=12)),
+            "# Later\n\n- [ ] Outside window #option2\n",
+            **{"Inspection day": str(today + dt.timedelta(days=12))},
         ),
         f"/{prefix}/bob": note(
             "# Bob\n\n- [ ] Bob's task #option1\n",
-            **{"Assigned to": f"[@Bob](household-member:{bob})"},
+            Reviewer=f"[@Bob](household-member:{bob})",
         ),
         "/projects/move-other/outside": note("# Outside\n\n- [ ] Wrong path #option1\n"),
         "/contacts/plumber": note("# Niki Plumber\n", type="contact"),
@@ -82,6 +103,13 @@ def exercise_search(cli, socket, group, root):
         "/views/move-overview": note(
             '# Move Overview View\n\n'
             '```spiti-view\n{"viewAs":"notes","where":["path","under","/projects/move"]}\n```\n',
+            type="view",
+        ),
+        "/typed-street": note("# Street\n", type="Straße"),
+        "/nest": note("# Parent\n"),
+        "/nest/README": note("# Index\n\n#marked\n"),
+        "/views/marked-readme": note(
+            "# Marked Readme\n\n```spiti-view\n" + readme_query + "\n```\n",
             type="view",
         ),
         "/depth-check": note("# Scope"),
@@ -93,30 +121,65 @@ def exercise_search(cli, socket, group, root):
             + json.dumps({"viewAs": "notes", "where": ["path", "in", bounded]}) + "\n```\n",
             type="view",
         ),
+        "/board-fixture/zulu": note("# Zulu", status="in-progress"),
+        "/board-fixture/alpha": note("# Alpha", status="in-progress"),
+        "/board-fixture/alpha/child": note("# Child", status="done", phase="review"),
+        "/views/work-board": note(
+            "# Work Board\n\n```spiti-view\n" + json.dumps(board) + "\n```\n",
+            type="view",
+        ),
     }
     run([cli, "apply", "-", *rpc_flags], data=json.dumps(patches))
-
-    view = {
-        "id": "test", "title": "Move tasks", "viewAs": "todos",
-        "sort": {"field": "due", "direction": "descending"},
-        "filter": {"id": "root", "match": "all", "children": [
-            rule("open", "status", "notEquals", "string", "done"),
-            rule("person", "assigned", "inList", "stringList", ["current_user", "unassigned"]),
-            rule("folder", "path", "startsWith", "string", "/" + prefix),
-            {"group": {"_0": {"id": "relative", "match": "any", "children": [
-                rule("created", "created_at", "greaterThanOrEqual", "date", {"relativeDays": {"_0": -7}}),
-                rule("due", "due", "greaterThanOrEqual", "date", {"relativeDays": {"_0": 7}}),
-            ]}}},
-            rule("includes", "tags", "inList", "stringList", ["option1", "option2"]),
-            rule("excludes", "tags", "notInList", "stringList", ["option3"]),
-        ]},
-    }
 
     def search(args, query=None):
         return json.loads(run([cli, "search", *args, *rpc_flags], data=query).stdout)
 
+    typed = search(["--view", "-"], json.dumps({"viewAs": "notes", "where": ["type", "=", "STRASSE"]}))
+    assert typed["matchingNotePaths"] == ["/typed-street"], typed
+
+    for view_arg in ["/views/marked-readme", "-"]:
+        readme = search(["--view", view_arg], readme_query if view_arg == "-" else None)
+        assert readme["matchingNotePaths"] == ["/nest/README"], (view_arg, readme)
+        assert [entry["path"] for entry in readme["entries"]] == ["/nest/README"], (view_arg, readme)
+
+    readme_board = search(["--view", "-"], json.dumps({
+        **board, "where": ["tags", "in", ["#marked"]],
+    }))
+    readme_card_paths = [
+        card["path"]
+        for column in readme_board["kanbanBoard"]["columns"]
+        for card in column["cards"]
+    ]
+    assert readme_card_paths == ["/nest/README"], readme_board
+
+    for hook in ["marked-path", "marked-view"]:
+        filtered = json.loads(run([
+            cli, "hook", "test", hook, "--path", "/nest/README", "--dry-run", "--json",
+            "--group", group, *daemon_flags,
+        ]).stdout)
+        assert filtered["matched"], filtered
+        assert filtered["payload"]["path"] == "/nest/README", filtered
+
+    board_result = search(["--view", "/views/work-board"])
+    projection = board_result["kanbanBoard"]
+    assert projection["totalVisibleCount"] == board_result["matchingCount"] == 2, projection
+    done, doing, other = projection["columns"]
+    assert done == {"id": "done", "title": "Done", "color": "green", "startsFolded": True,
+                    "isCatchAll": False, "cards": []}, done
+    assert doing["id"] == "doing" and doing["cards"] == [
+        {"path": "/board-fixture/alpha", "title": "Alpha", "children": [
+            {"path": "/board-fixture/alpha/child", "title": "Child", "propertyValue": "review"},
+        ]},
+        {"path": "/board-fixture/zulu", "title": "Zulu", "children": []},
+    ], doing
+    assert other["id"] == "other" and other["isCatchAll"] and not other["cards"], other
+    assert board_result["matchingNotePaths"] == [
+        "/board-fixture/alpha", "/board-fixture/alpha/child", "/board-fixture/zulu",
+    ], board_result
+
     bounded_result = search(["--view", "/views/bounded-depth"])
     assert bounded_result["matchingNotePaths"] == ["/depth-check/child"], bounded_result
+    assert "kanbanBoard" not in bounded_result, bounded_result
     excluded_result = search(["--view", "-"], json.dumps(
         {"viewAs": "notes", "where": ["path", "not in", bounded]}
     ))
@@ -126,10 +189,13 @@ def exercise_search(cli, socket, group, root):
 
     query = {
         "viewAs": "todos",
-        "sort": "-due",
+        "sort": "-property:Inspection day",
         "where": {"all": [
             ["status", "not in", ["done"]],
-            ["assigned", "in", ["me", "unassigned"]],
+            {"any": [
+                ["property:Reviewer", "in", ["current_user"]],
+                ["property:Reviewer", "empty"],
+            ]},
             ["path", "under", "/" + prefix],
             {"any": [
                 {"all": [
@@ -138,8 +204,8 @@ def exercise_search(cli, socket, group, root):
                 ]},
                 {"all": [
                     ["tags", "in", ["#option2"]],
-                    ["due", ">=", [0, "days", "in the future"]],
-                    ["due", "<=", [11, "days", "in the future"]],
+                    ["property:Inspection day", ">=", [0, "days", "in the future"]],
+                    ["property:Inspection day", "<=", [11, "days", "in the future"]],
                 ]},
             ]},
             ["tags", "not in", ["#option3"]],
@@ -156,21 +222,26 @@ def exercise_search(cli, socket, group, root):
         ], result
         assert len(result["todoGroups"][1]["items"]) == 1, result
 
-    cutoff = {"viewAs": "todos", "where": ["due", "<=", [11, "days", "in the future"]]}
+    cutoff = {"viewAs": "todos", "where": ["property:Inspection day", "<=", [11, "days", "in the future"]]}
     before_cutoff = search(["--view", "-", "--time-zone", zone], json.dumps(cutoff))
     assert {page["path"] for page in before_cutoff["todoGroups"]} == {
         f"/{prefix}/overdue", f"/{prefix}/utilities"
     }, before_cutoff
 
+    estimates = search(["--view", "-"], json.dumps(
+        {"where": ["property:Estimate", ">=", "4.5"]}
+    ))
+    assert estimates["matchingNotePaths"] == [f"/{prefix}/utilities"], estimates
+
     for invalid, message in [
-        (view, "Unknown query field 'filter'"),
+        ({"viewAs": "todos", "filter": {}}, "Unknown query field 'filter'"),
         ({"viewAs": "todos", "wher": {"all": []}}, "Unknown query field"),
-        ({"where": ["due", "=", "next7Days"]}, "Expected a date"),
-        ({"where": ["due", ">=", [7, "days", "forwards"]]}, "for a relative date"),
-        ({"where": ["due", ">=", [7, "fortnights", "ago"]]}, "for a relative date"),
+        ({"where": ["property:Inspection day", ">=", "next7Days"]}, "Expected a date"),
+        ({"where": ["property:Inspection day", ">=", [7, "days", "forwards"]]}, "for a relative date"),
+        ({"where": ["property:Inspection day", ">=", [7, "fortnights", "ago"]]}, "for a relative date"),
         ({"where": ["tags", "contains", "option1"]}, "Operator contains does not apply"),
         ({"where": ["path", "in", {"paths": ["/depth-check"], "maxDepth": 0}]}, "positive maxDepth"),
-        ({"where": ["assigned", "in", []]}, "Expected a non-empty list"),
+        ({"where": ["property:Reviewer", "in", []]}, "Expected a non-empty list"),
     ]:
         rejected = run([cli, "search", "--view", "-", *rpc_flags], data=json.dumps(invalid), check=False)
         assert rejected.returncode != 0 and not rejected.stdout and message in rejected.stderr, (invalid, rejected)
@@ -182,6 +253,7 @@ def exercise_search(cli, socket, group, root):
 
     matching_calendar = search(["--view", "-", "--text", "Utilities", "--time-zone", zone],
                                json.dumps({"id": "calendar", "title": "Calendar", "viewAs": "calendar"}))
+    assert matching_calendar["calendarItems"][0]["propertyType"] == "date", matching_calendar
     assert matching_calendar["calendarItems"][0]["startMs"] == int(
         dt.datetime.combine(upcoming, dt.time(), ZoneInfo(zone)).timestamp() * 1000
     ), matching_calendar
@@ -196,7 +268,7 @@ def exercise_search(cli, socket, group, root):
     wrong_group = run([cli, "search", "--text", "Utilities", "--socket", socket,
                        "--group", "95f1e05a-c2ec-4d4e-9df5-6d3b8f5a25e5"], check=False)
     assert wrong_group.returncode != 0 and not wrong_group.stdout, wrong_group
-    print("Spiti search passed nested rules, member and time zone overrides, contacts, empty results, and group isolation")
+    print("Spiti search passed pruned path identity, hook queries, Kanban columns and grouped cards, nested rules, member and time zone overrides, contacts, empty results, and group isolation")
 
 
 if __name__ == "__main__":

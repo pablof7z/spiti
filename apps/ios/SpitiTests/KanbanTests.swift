@@ -983,6 +983,7 @@ final class KanbanTests: XCTestCase {
         XCTAssertEqual(searchBoard.buckets[1].cards.map(\.entry.path), ["projects/spiti/features/import/task1.md"])
     }
 
+    #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     func testChildPropertyKeyFormatsAssignedToAndWorksOnFallbackColumn() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -1021,6 +1022,32 @@ final class KanbanTests: XCTestCase {
         let children = Dictionary(uniqueKeysWithValues: board.buckets[1].cards[0].children.map { ($0.entry.path, $0.propertyValue) })
         XCTAssertEqual(children["items/epic/sub1.md"], "Pablo")
         XCTAssertNil(children["items/epic/sub2.md"] ?? nil)
+    }
+    #endif
+
+    func testChildPropertyLabelUsesWorkspacePropertyType() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("items/epic.md", text: "# Epic\n")
+        store.edit("items/epic/task.md", text: "---\nlabel: true\n---\n# Task\n")
+        var fallback = KanbanColumn.defaultFallback(startsFolded: false)
+        fallback.childPropertyKey = "label"
+        let view = WorkspaceView(
+            title: "Board",
+            filter: FilterGroup(),
+            viewAs: .kanban,
+            kanbanConfig: KanbanBoardConfig(columns: [fallback], childNotes: .grouped)
+        )
+
+        let inferredChild = try XCTUnwrap(store.evaluateView(view).kanbanBoard?.buckets.first?.cards.first?.children.first)
+        XCTAssertEqual(inferredChild.propertyValue, "Yes")
+
+        try store.setPropertyType(.string, forKey: "label")
+
+        let typedChild = try XCTUnwrap(store.evaluateView(view).kanbanBoard?.buckets.first?.cards.first?.children.first)
+        XCTAssertEqual(typedChild.propertyValue, "true")
     }
 
     func testChildNotesAndChildPropertyKeyCodableRoundTripAndCanonicalStrictness() throws {

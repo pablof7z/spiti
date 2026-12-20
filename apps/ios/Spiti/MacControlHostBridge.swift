@@ -1,0 +1,82 @@
+#if targetEnvironment(macCatalyst)
+import Foundation
+import SpitiHost
+
+/// Hosts the `ControlRequest` Unix-domain socket (`~/.spiti/daemon/spiti.sock`) directly
+/// inside `Spiti+.app` on macOS, backed by `SpitiHost.MacControlHostServer` and sharing
+/// live in-process `LocalNotes` / `CheckpointStore` instances with the Mac UI.
+final class MacControlHostBridge: @unchecked Sendable {
+    static let shared = MacControlHostBridge()
+
+    static var defaultSocketPath: String {
+        let env = ProcessInfo.processInfo.environment
+        if let override = env["SPITI_PEER_SOCKET"], !override.isEmpty {
+            return (override as NSString).expandingTildeInPath
+        }
+        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        if env["SPITI_DEV_ISOLATION"] == "1" {
+            return home.appendingPathComponent(".spiti/dev/spiti.sock").path
+        }
+        return home.appendingPathComponent(".spiti/daemon/spiti.sock").path
+    }
+
+    static var defaultConfigPath: String {
+        let env = ProcessInfo.processInfo.environment
+        if let override = env["SPITI_DAEMON_CONFIG"], !override.isEmpty {
+            return (override as NSString).expandingTildeInPath
+        }
+        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        if env["SPITI_DEV_ISOLATION"] == "1" {
+            return home.appendingPathComponent(".spiti/dev/config.json").path
+        }
+        return home.appendingPathComponent(".spiti/daemon/config.json").path
+    }
+
+    private let server = MacControlHostServer()
+    private let lock = NSLock()
+    private var activeSocketPath: String?
+
+    init() {}
+
+    deinit {
+        stop()
+    }
+
+    @discardableResult
+    func start(
+        socketPath: String = defaultSocketPath,
+        configPath: String? = defaultConfigPath
+    ) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if activeSocketPath == socketPath {
+            return true
+        }
+        let started = server.start(socketPath: socketPath, configPath: configPath)
+        if started {
+            activeSocketPath = socketPath
+        }
+        return started
+    }
+
+    @discardableResult
+    func registerGroup(groupID: UUID, statePath: String, markdownDir: String) -> Bool {
+        server.registerGroup(
+            groupId: groupID.uuidString.lowercased(),
+            statePath: statePath,
+            markdownDir: markdownDir
+        )
+    }
+
+    func unregisterGroup(groupID: UUID) {
+        server.unregisterGroup(groupId: groupID.uuidString.lowercased())
+    }
+
+    func stop() {
+        lock.lock()
+        activeSocketPath = nil
+        lock.unlock()
+        server.stop()
+    }
+}
+#endif

@@ -1097,6 +1097,7 @@ final class MarkdownNativeEditorTests: XCTestCase {
         }
     }
 
+    #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     func testPinnedViewWithTextAndUpdatedAtFiltersInvalidatesOnProseEdit() throws {
         let scratchDir = FileManager.default.temporaryDirectory.appendingPathComponent("views-inv-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: scratchDir, withIntermediateDirectories: true)
@@ -1141,6 +1142,8 @@ final class MarkdownNativeEditorTests: XCTestCase {
         let afterUpdatedCount = store.pinnedViewSummariesByPath[updatedViewPath.lowercased()]?.matchingCount ?? -1
         XCTAssertEqual(afterUpdatedCount, beforeUpdatedCount + 1)
     }
+
+    #endif
 
     #if targetEnvironment(macCatalyst)
     func testMacCatalystHostedTitleAndQuickNoteDisableAllSystemSubstitutions() throws {

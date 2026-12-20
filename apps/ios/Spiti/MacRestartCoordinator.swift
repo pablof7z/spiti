@@ -95,6 +95,7 @@ final class MacRestartCoordinator: ObservableObject {
             Self.writeRestartMarker(headless: headless)
             NotificationCenter.default.post(name: .spitiFlushBeforeRestart, object: nil)
             #if targetEnvironment(macCatalyst)
+            MacControlHostBridge.shared.stop()
             MacAppCommandServer.shared.stop()
             MacMenuBarBridge.shared.tearDown()
             #endif
@@ -121,14 +122,17 @@ final class MacRestartCoordinator: ObservableObject {
         let markerURL = dir.appendingPathComponent("restarting.json")
         #if targetEnvironment(macCatalyst)
         let socketPath = MacAppCommandServer.defaultSocketPath
+        let controlSocketPath = MacControlHostBridge.defaultSocketPath
         #else
         let socketPath = ""
+        let controlSocketPath = ""
         #endif
         let payload: [String: Any] = [
             "pid": ProcessInfo.processInfo.processIdentifier,
             "startedAtMs": Int64(Date().timeIntervalSince1970 * 1000),
             "headless": headless,
-            "socketPath": socketPath
+            "socketPath": socketPath,
+            "controlSocketPath": controlSocketPath
         ]
         if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) {
             try? data.write(to: markerURL, options: .atomic)

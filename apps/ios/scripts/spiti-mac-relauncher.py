@@ -298,6 +298,15 @@ def mac_app_socket_path() -> pathlib.Path:
     return pathlib.Path.home() / ".spiti" / "mac-app.sock"
 
 
+def control_socket_path() -> pathlib.Path:
+    override = os.environ.get("SPITI_PEER_SOCKET")
+    if override:
+        return pathlib.Path(override).expanduser()
+    if os.environ.get("SPITI_DEV_ISOLATION") == "1":
+        return pathlib.Path.home() / ".spiti" / "dev" / "spiti.sock"
+    return pathlib.Path.home() / ".spiti" / "daemon" / "spiti.sock"
+
+
 def is_socket_connectable(path: pathlib.Path) -> bool:
     if not path.exists():
         return False
@@ -476,14 +485,16 @@ class RelauncherCoordinator:
 
     def _run_restart_sequence(self, headless: bool = False) -> None:
         try:
-            # Record relauncher PID and socket path in the restart marker so concurrent CLI
-            # invocations wait for the replacement socket instead of double-launching.
+            # Record relauncher PID and socket paths in the restart marker so concurrent CLI
+            # invocations wait for the replacement sockets instead of double-launching.
             sock_path = mac_app_socket_path()
+            ctrl_sock_path = control_socket_path()
             marker = {
                 "relauncherPid": os.getpid(),
                 "startedAtMs": int(time.time() * 1000),
                 "headless": headless,
                 "socketPath": str(sock_path),
+                "controlSocketPath": str(ctrl_sock_path),
             }
             try:
                 write_json_atomic(restart_marker_path(), marker)
@@ -510,10 +521,12 @@ class RelauncherCoordinator:
                 apply_staged_update_locked(self.target)
 
             launch_app(self.target, headless=headless)
-            # Wait for the replacement app's Unix socket to become connectable before
+            # Wait for the replacement app's Unix sockets to become connectable before
             # clearing restarting.json so CLI callers never double-launch during startup.
             wait_deadline = time.monotonic() + 8.0
-            while time.monotonic() < wait_deadline and not is_socket_connectable(sock_path):
+            while time.monotonic() < wait_deadline and not (
+                is_socket_connectable(sock_path) and is_socket_connectable(ctrl_sock_path)
+            ):
                 time.sleep(0.05)
         finally:
             clear_restart_marker()

@@ -87,6 +87,18 @@ enum ParsedPropertyValue: Equatable, Hashable, Sendable {
     case mismatch(raw: String)
 }
 
+/// Equality used by textual property filters and their inverted postings.
+struct PropertyEqualityKey: Hashable {
+    private let value: String
+
+    init(_ raw: String) {
+        value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: .caseInsensitive, locale: nil)
+    }
+
+    var isEmpty: Bool { value.isEmpty }
+}
+
 /// Single Swift facade over Rust `notes_peer::property_schema` functions.
 enum PropertySchema {
     static func normalizeKey(_ raw: String) -> String {

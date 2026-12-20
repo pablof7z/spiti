@@ -1208,6 +1208,7 @@ final class ViewsTests: XCTestCase {
         XCTAssertEqual(quickSearch.matchingNotePaths, Set(["plain-mention.md", "structured-mention.md"]))
     }
 
+    #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     @MainActor
     func testMentionsFilterCriterionEditorMountsNativeUIKitListAndSwitches() throws {
         let dir = try makeTempDir()
@@ -1257,6 +1258,7 @@ final class ViewsTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(switches.count, 5, "Expected native UISwitch controls for Current user, Any/No mentions, Exclude, and members")
         window.isHidden = true
     }
+    #endif
 
     func testAdversarialAtMeDiacriticsAndLinkedChildTodoMentions() {
         let pabloID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!

@@ -322,7 +322,8 @@ struct WorkspaceIndex {
         createdAtForPath: (String) -> Date? = { _ in nil },
         roster: HouseholdRoster? = nil,
         propertyRegistry: PropertyRegistry = .empty,
-        isHiddenScope: ((String) -> Bool)? = nil
+        isHiddenScope: ((String) -> Bool)? = nil,
+        pathCatalog: LogicalPathCatalog? = nil
     ) -> WorkspaceIndex {
         var cache = PageCache()
         return cache.build(
@@ -332,7 +333,8 @@ struct WorkspaceIndex {
             createdAtForPath: createdAtForPath,
             roster: roster,
             propertyRegistry: propertyRegistry,
-            isHiddenScope: isHiddenScope
+            isHiddenScope: isHiddenScope,
+            pathCatalog: pathCatalog
         )
     }
 
@@ -697,13 +699,21 @@ struct WorkspaceIndex {
         pathCatalog: LogicalPathCatalog,
         entryForLowerPath: (String) -> WorkspaceEntrySummary?
     ) -> WorkspaceEntrySummary? {
-        guard let target,
-              let resolved = pathCatalog.resolveNoteLink(target, from: path),
-              let note = entryForLowerPath(resolved.lowercased()),
+        guard let note = linkedEntry(target, from: path, pathCatalog: pathCatalog, entryForLowerPath: entryForLowerPath),
               note.path != path else {
             return nil
         }
         return note
+    }
+
+    static func linkedEntry(
+        _ target: String?,
+        from path: String,
+        pathCatalog: LogicalPathCatalog,
+        entryForLowerPath: (String) -> WorkspaceEntrySummary?
+    ) -> WorkspaceEntrySummary? {
+        guard let target, let resolved = pathCatalog.resolveNoteLink(target, from: path) else { return nil }
+        return entryForLowerPath(resolved.lowercased())
     }
 
     static func directoryCards(

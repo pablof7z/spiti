@@ -257,9 +257,8 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
         try await storeB.notes.synchronize()
         try await storeA.notes.synchronize()
 
-        // Even if refreshFolder() runs before reload, README.md must remain unseen on Peer A
-        // because README.md is occluded behind path1/path2/path3.md in the visibility stack.
-        storeA.refreshFolder()
+        // Reconcile while README.md is occluded on Peer A.
+        await storeA.reconcileFolderAsync()
         XCTAssertTrue(storeA.unseenPaths.contains("readme.md"))
 
         // Popping back to README.md immediately marks README.md seen.

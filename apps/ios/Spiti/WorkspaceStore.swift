@@ -24,7 +24,20 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var assetRevisionTick = 0
     @Published private(set) var displayName = ""
     @Published private(set) var avatarData: Data?
-    @Published private(set) var roster: HouseholdRoster?
+    @Published private(set) var roster: HouseholdRoster? {
+        didSet {
+            func memberNames(_ roster: HouseholdRoster?) -> [UUID: String] {
+                Dictionary(
+                    (roster?.members ?? []).map { ($0.id, $0.name) },
+                    uniquingKeysWith: { first, _ in first }
+                )
+            }
+            guard memberNames(oldValue) != memberNames(roster) else { return }
+            sidebarRevisionTick += 1
+            todosRevisionTick += 1
+            linkMetadataTick += 1
+        }
+    }
     static let defaultAutoHidePropertyKeys: [String] = ["short-description", "description"]
     private static let logger = Logger(subsystem: "app.pfer.spiti", category: "WorkspaceStore")
 
@@ -641,7 +654,9 @@ final class WorkspaceStore: ObservableObject {
     var currentItemSortContext: ItemSortContext {
         ItemSortContext(
             pluginPropertiesByPath: pathMetadata.pluginPropertySnapshot(),
-            presenceByPath: presenceByPath
+            presenceByPath: presenceByPath,
+            propertyRegistry: propertyRegistry,
+            roster: roster
         )
     }
 
@@ -1444,10 +1459,6 @@ final class WorkspaceStore: ObservableObject {
         try local.reload()
     }
 
-    func refreshFolder() {
-        reconcileFolder(forceReload: false, notifyExternalEdit: true)
-    }
-
     func scheduleReconcileFolder(forceReload: Bool = false, notifyExternalEdit: Bool = true) {
         if reconcileTask != nil {
             hasPendingReconcile = true
@@ -1510,26 +1521,6 @@ final class WorkspaceStore: ObservableObject {
             nextNotifyExternalEdit = pendingReconcileNotifyExternalEdit
             pendingReconcileForceReload = false
             pendingReconcileNotifyExternalEdit = false
-        }
-    }
-
-    func reconcileFolder(forceReload: Bool = false, notifyExternalEdit: Bool = true) {
-        do {
-            if let folder {
-                try folder.validateAccessible()
-            }
-            let changed = try notes.reconcileFolder()
-            folderUnavailable = false
-            if changed || forceReload {
-                try reload()
-            }
-            if changed && notifyExternalEdit {
-                didReconcileExternalEdit?()
-            }
-        } catch {
-            if folder != nil {
-                folderUnavailable = true
-            }
         }
     }
 

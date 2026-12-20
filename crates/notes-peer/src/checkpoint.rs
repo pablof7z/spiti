@@ -193,6 +193,14 @@ fn load_room_from_conn(db: &Connection, author: u64, room: &str) -> Result<RoomC
     Ok(load_room_with_version_from_conn(db, author, room)?.0)
 }
 
+fn search_catalog_entries_from_conn(db: &Connection) -> Result<Vec<(String, String)>> {
+    let mut statement =
+        db.prepare_cached("SELECT room, path FROM search_catalog ORDER BY room ASC")?;
+    let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    rows.collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(Into::into)
+}
+
 /// Active SQLite WAL read transaction on a `CheckpointReader`, guaranteeing
 /// all queries within the transaction observe one atomic committed snapshot.
 pub struct CheckpointReadTx<'a> {
@@ -219,14 +227,7 @@ impl<'a> CheckpointReadTx<'a> {
     /// Returns `(room, path)` for all active catalog entries in deterministic
     /// lowest-UUID order (`ORDER BY room ASC`), matching `Catalog::claims()`.
     pub fn search_catalog_entries(&self) -> Result<Vec<(String, String)>> {
-        let mut stmt = self
-            .tx
-            .prepare_cached("SELECT room, path FROM search_catalog ORDER BY room ASC")?;
-        let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(Into::into)
+        search_catalog_entries_from_conn(self.tx)
     }
 
     /// Returns `(room, path, Option<(created_at_ms, updated_at_ms)>)` for all live catalog notes
@@ -338,14 +339,7 @@ impl CheckpointReader {
     /// Returns `(room, path)` for all active catalog entries in deterministic
     /// lowest-UUID order (`ORDER BY room ASC`).
     pub fn search_catalog_entries(&self) -> Result<Vec<(String, String)>> {
-        let mut stmt = self
-            .db
-            .prepare_cached("SELECT room, path FROM search_catalog ORDER BY room ASC")?;
-        let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(Into::into)
+        search_catalog_entries_from_conn(&self.db)
     }
 }
 
@@ -1022,12 +1016,17 @@ impl CheckpointStore {
         Ok(())
     }
 
-    pub fn search_catalog_path(&self, room: &str) -> Result<Option<String>> {
-        Ok(self
-            .db
-            .prepare_cached("SELECT path FROM search_catalog WHERE room = ?1")?
-            .query_row([room], |row| row.get(0))
-            .optional()?)
+    /// Returns the winning room and storage path for each active canonical path.
+    pub fn search_catalog_winners(&mut self) -> Result<Vec<(String, String)>> {
+        self.ensure_search_index_populated()?;
+        let mut statement = self.db.prepare_cached(
+            "SELECT room, path FROM search_catalog
+             WHERE room IN (SELECT MIN(room) FROM search_catalog GROUP BY path_lower)
+             ORDER BY room ASC",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
     }
 
     pub fn query_search_candidate_rooms(
@@ -1036,12 +1035,6 @@ impl CheckpointStore {
         member_id: Option<&str>,
     ) -> Result<Option<Vec<String>>> {
         self.ensure_search_index_populated()?;
-        let registry = if self.contains(crate::property_schema::PROPERTY_SCHEMA_ROOM)? {
-            let checkpoint = self.load(crate::property_schema::PROPERTY_SCHEMA_ROOM)?;
-            crate::property_schema::read_property_registry(&checkpoint.document)
-        } else {
-            std::collections::HashMap::new()
-        };
-        search_index::query_candidate_rooms(&self.db, view_json, member_id, &registry)
+        search_index::query_candidate_rooms(&self.db, view_json, member_id)
     }
 }
