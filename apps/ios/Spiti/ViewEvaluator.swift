@@ -635,14 +635,12 @@ enum ViewEvaluator {
         let hasOpenTodo = todoGroup?.allItems.contains(where: { !$0.isChecked }) ?? false
         let derivedStatus: String? = hasTodo ? (hasOpenTodo ? "open" : "done") : nil
         let hasCalendar = calendarPathsLower.contains(lowerPath)
-        let kind = ViewTypeOperand(documentKind: entry.documentKind)
         let logicalPath = context.index.pathCatalog.logicalPath(forStorage: entry.path)
         let searchable = ([entry.title, logicalPath, entry.preview].compactMap { $0 } + entry.frontmatterProperties.values)
             .joined(separator: "\n")
 
         return EvalTarget(
-            itemKind: kind,
-            isContact: entry.isContact,
+            documentKind: entry.documentKind,
             hasTodo: hasTodo,
             hasCalendarDate: hasCalendar,
             status: derivedStatus,
@@ -744,8 +742,7 @@ enum ViewEvaluator {
                     entryForLowerPath: context.index.entry(forPath:)
                 )
                 let target = EvalTarget(
-                    itemKind: .todo,
-                    isContact: pageGroup.isContact,
+                    documentKind: pageGroup.isContact ? .contact : .note,
                     hasTodo: true,
                     hasCalendarDate: hasCalendarDate,
                     status: item.isChecked ? "done" : "open",
@@ -850,8 +847,7 @@ enum ViewEvaluator {
             guard matchesArchiveMode(entry?.isArchived ?? false, mode: archived) else { continue }
             guard includeHidden || !(entry?.isHidden ?? false) else { continue }
             let target = EvalTarget(
-                itemKind: .calendar,
-                isContact: item.isContact,
+                documentKind: item.isContact ? .contact : .note,
                 hasTodo: false,
                 hasCalendarDate: true,
                 status: nil,
@@ -1021,8 +1017,7 @@ enum ViewEvaluator {
     // MARK: - Recursive Group & Rule Evaluation
 
     private struct EvalTarget {
-        let itemKind: ViewTypeOperand
-        let isContact: Bool
+        let documentKind: NoteDocument.DocumentKind
         let hasTodo: Bool
         let hasCalendarDate: Bool
         let status: String?
@@ -1134,12 +1129,9 @@ enum ViewEvaluator {
         guard !types.isEmpty else { return true }
         let matches = types.contains { type in
             switch type {
-            case .todo: return target.itemKind == .todo || target.hasTodo
-            case .contact: return target.isContact
-            case .calendar: return target.itemKind == .calendar || target.hasCalendarDate
-            case .view: return target.itemKind == .view
-            case .template: return target.itemKind == .template
-            case .note: return !target.isContact && target.itemKind != .view && target.itemKind != .template
+            case .todo: return target.hasTodo
+            case .calendar: return target.hasCalendarDate
+            case .document(let kind): return target.documentKind == kind
             case .custom(let wanted):
                 return target.properties[ViewTypeOperand.frontmatterKey].map(PropertyEqualityKey.init) == wanted
             }
@@ -1156,13 +1148,8 @@ enum ViewEvaluator {
             case .rule(let rule):
                 guard rule.field == .type, (rule.op == .equals || rule.op == .inList) else { continue }
                 for type in rule.value.trimmedListValue.map(ViewTypeOperand.init) {
-                    switch type {
-                    case .view:
-                        result.insert(.view)
-                    case .template:
-                        result.insert(.template)
-                    default:
-                        break
+                    if case .document(let kind) = type, kind.excludesFromContentViews {
+                        result.insert(kind)
                     }
                 }
             }

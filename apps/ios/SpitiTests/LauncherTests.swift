@@ -18,7 +18,7 @@ final class LauncherTests: XCTestCase {
             preview: nil,
             updatedAt: updatedAt,
             tags: [],
-            isContact: false,
+            documentKind: .note,
             directoryLabel: nil,
             icon: icon,
             isPinned: isPinned

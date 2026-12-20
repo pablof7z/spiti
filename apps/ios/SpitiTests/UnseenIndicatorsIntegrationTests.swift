@@ -135,8 +135,7 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
             preview: nil,
             updatedAt: Date(),
             tags: [],
-            isContact: false,
-            isView: true,
+            documentKind: .view,
             directoryLabel: "views",
             icon: nil,
             isPinned: false

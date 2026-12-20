@@ -268,7 +268,7 @@ final class PathQuickActionsTests: XCTestCase {
             targetDirectory: "projects/spiti/work-items",
             isPersonal: false
         )
-        let context = PathQuickActionResolver.RenderContext(
+        let context = TemplateRenderContext(
             anchorDisplayName: "Spiti+",
             anchorSlug: "spiti",
             currentUserDisplayName: "Pablo",
@@ -276,8 +276,10 @@ final class PathQuickActionsTests: XCTestCase {
             now: Date(timeIntervalSince1970: 1_797_379_200) // 2026-12-16T00:00:00Z
         )
 
-        let rendered = PathQuickActionResolver.renderNote(
-            resolved: resolved,
+        let rendered = TemplateRenderer.render(
+            templateMarkdown: nil,
+            quickAction: resolved.action,
+            fallbackName: resolved.action.name,
             context: context
         )
         XCTAssertEqual(rendered.suggestedSlug, "bug")
@@ -317,7 +319,7 @@ final class PathQuickActionsTests: XCTestCase {
         let spitiActions = store.resolvedQuickActions(forNotePath: "projects/spiti/README.md", surface: .sidebarRow)
         XCTAssertEqual(spitiActions.count, 1)
 
-        let created1 = try store.executeQuickAction(spitiActions[0])
+        let created1 = try commitQuickAction(in: store, spitiActions[0])
         XCTAssertEqual(created1, "projects/spiti/work-items/bug.md")
         XCTAssertTrue(store.exists(created1))
 
@@ -327,7 +329,7 @@ final class PathQuickActionsTests: XCTestCase {
         XCTAssertTrue(createdDoc.body.contains("## Steps to reproduce (Spiti+)"))
 
         // Running a second time allocates a unique path (`bug-2.md`) without clobbering.
-        let created2 = try store.executeQuickAction(spitiActions[0])
+        let created2 = try commitQuickAction(in: store, spitiActions[0])
         XCTAssertEqual(created2, "projects/spiti/work-items/bug-2.md")
         XCTAssertTrue(store.exists(created2))
     }
@@ -457,14 +459,16 @@ final class PathQuickActionsTests: XCTestCase {
             targetDirectory: "projects/spiti/work-items",
             isPersonal: false
         )
-        let context = PathQuickActionResolver.RenderContext(
+        let context = TemplateRenderContext(
             anchorDisplayName: "Spiti+",
             anchorSlug: "spiti",
             currentUserDisplayName: "Pablo",
             currentMemberReference: "pablo"
         )
-        let rendered = PathQuickActionResolver.renderNote(
-            resolved: resolved,
+        let rendered = TemplateRenderer.render(
+            templateMarkdown: nil,
+            quickAction: resolved.action,
+            fallbackName: resolved.action.name,
             context: context
         )
         let doc = NoteDocument(rendered.markdown)
@@ -541,17 +545,22 @@ final class PathQuickActionsTests: XCTestCase {
             targetDirectory: "projects/spiti",
             isPersonal: false
         )
-        let context = PathQuickActionResolver.RenderContext(
+        let context = TemplateRenderContext(
             anchorDisplayName: "Spiti+",
             anchorSlug: "spiti",
             currentUserDisplayName: "Pablo",
             currentMemberReference: roster.members[0].reference(in: roster),
             roster: roster
         )
-        let rendered = PathQuickActionResolver.renderNote(resolved: resolved, context: context)
+        let rendered = TemplateRenderer.render(
+            templateMarkdown: nil,
+            quickAction: resolved.action,
+            fallbackName: resolved.action.name,
+            context: context
+        )
         let doc = NoteDocument(rendered.markdown)
         XCTAssertNil(doc.noteType)
-        XCTAssertEqual(doc.propertyValue(forKey: "assigned_to"), roster.members[0].reference(in: roster))
+        XCTAssertEqual(doc.propertyValue(forKey: "assigned to"), roster.members[0].reference(in: roster))
         XCTAssertFalse(QuickActionPropertySpec.isSupportedKey("views"))
         XCTAssertTrue(QuickActionPropertySpec.isSupportedKey("severity"))
         XCTAssertTrue(QuickActionPropertySpec.isSupportedKey("type"))
@@ -580,8 +589,15 @@ final class PathQuickActionsTests: XCTestCase {
             targetDirectory: "projects/spiti",
             isPersonal: false
         )
-        let created = try store.executeQuickAction(resolved)
+        let created = try commitQuickAction(in: store, resolved)
         XCTAssertTrue(store.text(for: created).contains("Project: Spiti Plus"))
+    }
+
+    @MainActor
+    private func commitQuickAction(in store: WorkspaceStore, _ action: ResolvedPathQuickAction) throws -> String {
+        let request = try XCTUnwrap(store.resolveQuickActionLaunch(action))
+        let draft = try XCTUnwrap(store.prepareDraft(for: request))
+        return try store.commitNewNoteDraft(draft, markdown: draft.initialMarkdown)
     }
 
     @MainActor
@@ -604,7 +620,8 @@ final class PathQuickActionsTests: XCTestCase {
         )
 
         // Preparing a quick action draft must not write anything to disk or store.
-        let draft = store.prepareQuickActionDraft(resolved)
+        let request = try XCTUnwrap(store.resolveQuickActionLaunch(resolved))
+        let draft = try XCTUnwrap(store.prepareDraft(for: request))
         XCTAssertEqual(Set(store.paths), pathsBefore)
         XCTAssertEqual(draft.directory, "projects/spiti/work-items")
         XCTAssertEqual(draft.fallbackSlug, "bug")

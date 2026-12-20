@@ -263,7 +263,7 @@ struct LauncherView: View {
         let allTrackedTargets = Set(pinnedTargetsSnapshot).union(historySnapshot.keys)
         for target in allTrackedTargets where commandsByTarget[target] == nil {
             switch target {
-            case .scopedCommand, .quickAction, .launcherPreset:
+            case .scopedCommand, .quickAction, .template, .launcherPreset:
                 if let resolved = resolveCommandForTarget(target) {
                     commandsByTarget[target] = resolved
                 }

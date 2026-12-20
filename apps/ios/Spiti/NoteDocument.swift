@@ -355,40 +355,8 @@ struct NoteDocument {
                 header = .editable(Frontmatter(opening: opening, rows: rows, closing: line, trailingBlankLines: trailingBlankLines))
                 return
             }
-            guard let row = Self.parseRow(line) else {
-                // Support structurally complete multiline flow collections (e.g. `vars: [\n  a,\n  b\n]`),
-                // while keeping unclosed collections (like `Tags: [gear,\nLocation: Athens`) opaque.
-                if let flowRow = Self.consumeMultilineFlowRow(startingWith: line, remaining: &bytes) {
-                    if let id = flowRow.id, !keys.insert(id).inserted { break }
-                    rows.append(flowRow)
-                    continue
-                }
-                break
-            }
+            guard let row = Self.parseRow(line, remaining: &bytes) else { break }
             if let id = row.id, !keys.insert(id).inserted { break }
-            if row.key != nil && row.value == nil && Self.startsMultilineBlockValue(in: line.text) {
-                var blockSource = line.source
-                var lookahead = bytes
-                var lastContentBytes = bytes
-                var lastContentSource = blockSource
-                while let next = Line.take(from: &lookahead) {
-                    if next.text == "---" { break }
-                    let isIndented = next.text.first == " " || next.text.first == "\t" || next.text.hasPrefix("- ") || next.text == "-"
-                    let isBlank = next.text.trimmingCharacters(in: Self.horizontalWhitespace).isEmpty
-                    if isIndented {
-                        blockSource += next.source
-                        lastContentSource = blockSource
-                        lastContentBytes = lookahead
-                    } else if isBlank {
-                        blockSource += next.source
-                    } else {
-                        break
-                    }
-                }
-                bytes = lastContentBytes
-                rows.append(Row(line: Line(text: lastContentSource, ending: ""), key: row.key, value: nil))
-                continue
-            }
             rows.append(row)
         }
 
@@ -453,9 +421,9 @@ struct NoteDocument {
 
     /// All scalar frontmatter properties normalized for structured search/filtering.
     var searchableScalarProperties: [(key: String, value: String)] {
-        rows.compactMap { row in
+        rows.compactMap { row -> (key: String, value: String)? in
             guard let key = row.key else { return nil }
-            if row.value == nil && (row.line.text.contains("\n") || Self.isSystemManagedPropertyKey(key)) {
+            if row.value == nil && (row.line.text.contains("\n") || PropertySchema.isSystemKey(key)) {
                 return nil
             }
             if let value = row.value {
@@ -556,23 +524,21 @@ struct NoteDocument {
     }
 
     /// Replaces, inserts, or removes a structured YAML frontmatter block for `key`.
-    /// When `rawYAML` is `nil` or blank, the property row is removed cleanly.
-    func settingStructuredYAMLBlock(key: String, rawYAML: String?) throws -> String {
+    /// A nil value removes the row.
+    func settingStructuredYAMLValue(_ value: Any?, forKey key: String) throws -> String {
         let targetID = Self.normalizedKey(key)
         var frontmatter: Frontmatter
         switch header {
         case .opaque: throw EditError.unavailable
         case .editable(let existing): frontmatter = existing
         case .absent:
-            guard let rawYAML, !rawYAML.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                return body
-            }
+            guard value != nil else { return body }
             let fence = Line(text: "---", ending: "\n")
             frontmatter = Frontmatter(opening: fence, rows: [], closing: fence, trailingBlankLines: "\n")
         }
 
         let existingIndex = frontmatter.rows.firstIndex { $0.id == targetID }
-        guard let rawYAML, !rawYAML.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard let value else {
             if let existingIndex {
                 frontmatter.rows.remove(at: existingIndex)
                 return frontmatter.rows.isEmpty ? body : frontmatter.document(with: body)
@@ -580,7 +546,8 @@ struct NoteDocument {
             return frontmatter.document(with: body)
         }
 
-        let normalizedDump = rawYAML.hasSuffix("\n") ? rawYAML : rawYAML + "\n"
+        let yaml = try Yams.dump(object: [key: value], allowUnicode: true)
+        let normalizedDump = yaml.hasSuffix("\n") ? yaml : yaml + "\n"
         let newRow = Row(line: Line(text: normalizedDump, ending: ""), key: key, value: nil)
         if let existingIndex {
             frontmatter.rows[existingIndex] = newRow
@@ -1068,7 +1035,7 @@ struct NoteDocument {
         !normalizedKey(key).isEmpty && key.rangeOfCharacter(from: invalidKeyCharacters) == nil
     }
 
-    private static func parseRow(_ line: Line) -> Row? {
+    private static func parseRow(_ line: Line, remaining bytes: inout Substring.UTF8View) -> Row? {
         guard !line.text.utf8.contains(0), !line.text.utf8.contains(UInt8(ascii: "\r")) else { return nil }
         let content = line.text.trimmingCharacters(in: horizontalWhitespace)
         if content.isEmpty || content.hasPrefix("#") { return Row(line: line, key: nil, value: nil) }
@@ -1084,53 +1051,54 @@ struct NoteDocument {
         let valueRange = match.range(at: 2)
         let rawValue = valueRange.location == NSNotFound ? "" : source.substring(with: valueRange)
         let value = rawValue.trimmingCharacters(in: horizontalWhitespace)
-        guard isCompleteValue(value) else { return nil }
+        if !isCompleteValue(value) {
+            guard value.first == "[" || value.first == "{" else { return nil }
+            return consumeMultilineFlowRow(startingWith: line, key: key, remaining: &bytes)
+        }
+        let blockIndicator = value.isEmpty || ["#", "|", ">"].contains(where: value.hasPrefix)
+        if blockIndicator {
+            return consumeMultilineBlockRow(startingWith: line, key: key, remaining: &bytes)
+        }
         return Row(line: line, key: key, value: parseValue(value))
     }
 
-    private static func startsMultilineBlockValue(in text: String) -> Bool {
-        let source = text as NSString
-        guard let match = rowPattern.firstMatch(in: text, range: NSRange(location: 0, length: source.length)) else {
-            return false
-        }
-        let valueRange = match.range(at: 2)
-        let rawValue = valueRange.location == NSNotFound ? "" : source.substring(with: valueRange)
-        let stripped = stripInlineComment(from: rawValue).trimmingCharacters(in: horizontalWhitespace)
-        if stripped.isEmpty { return true }
-        return stripped.hasPrefix("|") || stripped.hasPrefix(">")
-    }
-
-    private static func stripInlineComment(from raw: String) -> String {
-        if let range = raw.range(of: #"(?:^|[ \t]+)#[^\r\n]*$"#, options: .regularExpression) {
-            return String(raw[..<range.lowerBound])
-        }
-        return raw
-    }
-
-    private static func consumeMultilineFlowRow(startingWith line: Line, remaining bytes: inout Substring.UTF8View) -> Row? {
-        guard !line.text.utf8.contains(0), !line.text.utf8.contains(UInt8(ascii: "\r")) else { return nil }
-        let source = line.text as NSString
-        guard let match = rowPattern.firstMatch(in: line.text, range: NSRange(location: 0, length: source.length)) else {
-            return nil
-        }
-        let rawKey = source.substring(with: match.range(at: 1)).trimmingCharacters(in: horizontalWhitespace)
-        let key = rawKey.first == "\"" ? decodedString(rawKey) : rawKey
-        guard let key, isValidKey(key) else { return nil }
-        let valueRange = match.range(at: 2)
-        guard valueRange.location != NSNotFound else { return nil }
-        let rawValue = source.substring(with: valueRange).trimmingCharacters(in: horizontalWhitespace)
-        guard rawValue.first == "[" || rawValue.first == "{" else { return nil }
-
-        var blockSource = line.source
-        var accumulatedValue = rawValue
+    private static func consumeMultilineBlockRow(
+        startingWith line: Line,
+        key: String,
+        remaining bytes: inout Substring.UTF8View
+    ) -> Row {
+        var source = line.source
+        var throughContent = source
         var lookahead = bytes
         while let next = Line.take(from: &lookahead) {
-            if next.text == "---" { return nil }
-            blockSource += next.source
-            accumulatedValue += " " + next.text.trimmingCharacters(in: horizontalWhitespace)
-            if isCompleteCollection(accumulatedValue) {
+            if next.text.trimmingCharacters(in: horizontalWhitespace).isEmpty {
+                source += next.source
+                continue
+            }
+            guard next.text.first == " " || next.text.first == "\t"
+                    || next.text.hasPrefix("- ") || next.text == "-" else { break }
+            source += next.source
+            throughContent = source
+            bytes = lookahead
+        }
+        return Row(line: Line(text: throughContent, ending: ""), key: key, value: nil)
+    }
+
+    private static func consumeMultilineFlowRow(
+        startingWith line: Line,
+        key: String,
+        remaining bytes: inout Substring.UTF8View
+    ) -> Row? {
+        var source = line.source
+        var lookahead = bytes
+        while let next = Line.take(from: &lookahead) {
+            let trimmed = next.text.trimmingCharacters(in: horizontalWhitespace)
+            guard trimmed.isEmpty || trimmed != next.text
+                    || trimmed.hasPrefix("]") || trimmed.hasPrefix("}") else { break }
+            source += next.source
+            if (try? Yams.load(yaml: source)) is [String: Any] {
                 bytes = lookahead
-                return Row(line: Line(text: blockSource, ending: ""), key: key, value: nil)
+                return Row(line: Line(text: source, ending: ""), key: key, value: nil)
             }
         }
         return nil

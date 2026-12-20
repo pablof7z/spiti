@@ -265,12 +265,8 @@ enum WorkspaceSidebarTree {
         )
         let hasChecklist = blocks.contains(where: \.isChecklist)
         let metrics = iconMetrics(forPath: path, blocks: blocks, contactPaths: [], pathCatalog: pathCatalog)
-        let leafIcon: WorkspaceSidebarIconKind = doc.isTemplate
-            ? .template
-            : resolveIconKind(metrics: metrics, isDirectory: false, hasChildren: false)
-        let containerIcon: WorkspaceSidebarIconKind = doc.isTemplate
-            ? .template
-            : resolveIconKind(metrics: metrics, isDirectory: false, hasChildren: true)
+        let leafIcon = resolveIconKind(kind: doc.documentKind, metrics: metrics, isDirectory: false, hasChildren: false)
+        let containerIcon = resolveIconKind(kind: doc.documentKind, metrics: metrics, isDirectory: false, hasChildren: true)
         return SidebarSignature(
             title: title,
             icon: doc.icon,
@@ -542,12 +538,9 @@ enum WorkspaceSidebarTree {
             return isDirectory ? .folder : .document
         }
         let document = NoteDocument(markdown)
-        if document.isTemplate {
-            return .template
-        }
         let blocks = MarkdownBlocks.parse(document.body)
         let metrics = iconMetrics(forPath: path, blocks: blocks, contactPaths: contactPaths, pathCatalog: pathCatalog)
-        return resolveIconKind(metrics: metrics, isDirectory: isDirectory, hasChildren: hasChildren)
+        return resolveIconKind(kind: document.documentKind, metrics: metrics, isDirectory: isDirectory, hasChildren: hasChildren)
     }
 
     private static func iconMetrics(
@@ -586,10 +579,12 @@ enum WorkspaceSidebarTree {
     }
 
     private static func resolveIconKind(
+        kind: NoteDocument.DocumentKind,
         metrics: IconMetrics,
         isDirectory: Bool,
         hasChildren: Bool
     ) -> WorkspaceSidebarIconKind {
+        if kind == .template { return .template }
         if metrics.meaningfulCount == 0 {
             return (isDirectory || hasChildren) ? .folder : .document
         }

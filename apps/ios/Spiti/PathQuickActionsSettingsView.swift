@@ -343,8 +343,8 @@ struct PathQuickActionEditorView: View {
             targetPath: targetPath,
             anchorScopePath: sampleAnchor
         )
-        let slug = PathQuickActionResolver.suggestedSlug(
-            actionName: trimmedName.isEmpty ? "note" : trimmedName,
+        let slug = TemplateRenderer.suggestedSlug(
+            fallbackName: trimmedName.isEmpty ? "note" : trimmedName,
             renderedTitle: defaultTitle
         )
         return dir.isEmpty ? "\(slug).md" : "\(dir)/\(slug).md"

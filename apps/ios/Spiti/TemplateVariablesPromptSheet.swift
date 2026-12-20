@@ -35,21 +35,26 @@ struct TemplateVariablesPromptSheet: View {
                 Section {
                     ForEach(Array(request.variables.enumerated()), id: \.element.id) { index, variable in
                         let isLast = index == request.variables.count - 1
-                        TextField(
-                            variable.displayLabel,
-                            text: binding(for: variable.name),
-                            prompt: Text(variable.defaultValue ?? variable.displayLabel)
-                        )
-                        .focused($focusedVariableID, equals: variable.id)
-                        .submitLabel(isLast ? .done : .next)
-                        .onSubmit {
-                            if isLast {
-                                commitSubmit()
-                            } else {
-                                focusedVariableID = request.variables[index + 1].id
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(variable.displayLabel)
+                                .font(.subheadline)
+                                .accessibilityHidden(true)
+                            TextField(
+                                variable.displayLabel,
+                                text: binding(for: variable.name),
+                                prompt: Text(variable.displayLabel)
+                            )
+                            .focused($focusedVariableID, equals: variable.id)
+                            .submitLabel(isLast ? .done : .next)
+                            .onSubmit {
+                                if isLast {
+                                    commitSubmit()
+                                } else {
+                                    focusedVariableID = request.variables[index + 1].id
+                                }
                             }
+                            .accessibilityIdentifier("template-var-field-\(variable.id)")
                         }
-                        .accessibilityIdentifier("template-var-field-\(variable.id)")
                     }
                 } header: {
                     Text("Variables")
@@ -65,7 +70,6 @@ struct TemplateVariablesPromptSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Create", action: commitSubmit)
-                        .keyboardShortcut(.defaultAction)
                         .accessibilityIdentifier("template-vars-create-button")
                 }
             }

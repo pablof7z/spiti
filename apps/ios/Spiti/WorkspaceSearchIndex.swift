@@ -349,10 +349,7 @@ struct WorkspaceSearchIndex {
     let allEntryIDs: [Int32]
     let activeEntryIDs: [Int32]
     let archivedEntryIDs: [Int32]
-    let contactEntryIDs: [Int32]
-    let viewEntryIDs: [Int32]
-    let templateEntryIDs: [Int32]
-    let plainNoteEntryIDs: [Int32]
+    let entryIDsByKind: [NoteDocument.DocumentKind: [Int32]]
     let todoEntryIDs: [Int32]
     let calendarEntryIDs: [Int32]
     let entryFacets: InvertedFacetTables
@@ -432,10 +429,7 @@ struct WorkspaceSearchIndex {
         allEntryIDs.reserveCapacity(entryCount)
         var activeEntryIDs: [Int32] = []
         var archivedEntryIDs: [Int32] = []
-        var contactEntryIDs: [Int32] = []
-        var viewEntryIDs: [Int32] = []
-        var templateEntryIDs: [Int32] = []
-        var plainNoteEntryIDs: [Int32] = []
+        var entryIDsByKind: [NoteDocument.DocumentKind: [Int32]] = [:]
         var todoEntryIDs: [Int32] = []
         var calendarEntryIDs: [Int32] = []
         var entryFacetsBuilder = InvertedFacetTables.Builder(capacity: entryCount)
@@ -448,12 +442,7 @@ struct WorkspaceSearchIndex {
             } else {
                 activeEntryIDs.append(docID)
             }
-            switch entry.documentKind {
-            case .contact: contactEntryIDs.append(docID)
-            case .view: viewEntryIDs.append(docID)
-            case .template: templateEntryIDs.append(docID)
-            case .note: plainNoteEntryIDs.append(docID)
-            }
+            entryIDsByKind[entry.documentKind, default: []].append(docID)
 
             let lowerPath = entry.path.lowercased()
             let todoGroup = todoGroupByLowerPath[lowerPath]
@@ -578,10 +567,7 @@ struct WorkspaceSearchIndex {
             allEntryIDs: allEntryIDs,
             activeEntryIDs: activeEntryIDs,
             archivedEntryIDs: archivedEntryIDs,
-            contactEntryIDs: contactEntryIDs,
-            viewEntryIDs: viewEntryIDs,
-            templateEntryIDs: templateEntryIDs,
-            plainNoteEntryIDs: plainNoteEntryIDs,
+            entryIDsByKind: entryIDsByKind,
             todoEntryIDs: todoEntryIDs,
             calendarEntryIDs: calendarEntryIDs,
             entryFacets: entryFacetsBuilder.build(),
@@ -613,12 +599,9 @@ extension WorkspaceSearchIndex {
     private struct PlannerTables {
         let universe: [Int32]
         let facetsArePerItem: Bool
-        let isContactIDs: [Int32]
-        let isViewIDs: [Int32]
-        let isTemplateIDs: [Int32]
+        let documentKindIDs: [NoteDocument.DocumentKind: [Int32]]
         let isTodoIDs: [Int32]
         let isCalendarIDs: [Int32]
-        let isNoteIDs: [Int32]
         let facets: InvertedFacetTables
 
         func excludingPerItemMatches(_ ids: @autoclosure () -> [Int32]) -> CandidatePlan {
@@ -640,24 +623,18 @@ extension WorkspaceSearchIndex {
         case .only: universe = archivedEntryIDs
         }
         if contactsOnlyDefault {
-            universe = PostingList.intersect(universe, contactEntryIDs)
+            universe = PostingList.intersect(universe, entryIDsByKind[.contact] ?? [])
         }
-        if !includedNonContentKinds.contains(.view) && !viewEntryIDs.isEmpty {
-            universe = PostingList.subtract(universe, removing: viewEntryIDs)
-        }
-        if !includedNonContentKinds.contains(.template) && !templateEntryIDs.isEmpty {
-            universe = PostingList.subtract(universe, removing: templateEntryIDs)
+        for (kind, ids) in entryIDsByKind where kind.excludesFromContentViews && !includedNonContentKinds.contains(kind) {
+            universe = PostingList.subtract(universe, removing: ids)
         }
         guard !universe.isEmpty else { return [] }
         let tables = PlannerTables(
             universe: universe,
             facetsArePerItem: true,
-            isContactIDs: contactEntryIDs,
-            isViewIDs: viewEntryIDs,
-            isTemplateIDs: templateEntryIDs,
+            documentKindIDs: entryIDsByKind,
             isTodoIDs: todoEntryIDs,
             isCalendarIDs: calendarEntryIDs,
-            isNoteIDs: plainNoteEntryIDs,
             facets: entryFacets
         )
         return resolvePlan(planGroup(group, tables: tables, context: context), universe: universe)
@@ -678,12 +655,12 @@ extension WorkspaceSearchIndex {
         let tables = PlannerTables(
             universe: universe,
             facetsArePerItem: false,
-            isContactIDs: todoGroupsContact,
-            isViewIDs: [],
-            isTemplateIDs: [],
+            documentKindIDs: [
+                .contact: todoGroupsContact,
+                .note: PostingList.subtract(allTodoGroupIDs, removing: todoGroupsContact),
+            ],
             isTodoIDs: allTodoGroupIDs,
             isCalendarIDs: todoGroupsCalendar,
-            isNoteIDs: PostingList.subtract(allTodoGroupIDs, removing: todoGroupsContact),
             facets: todoGroupFacets
         )
         return resolvePlan(planGroup(group, tables: tables, context: context), universe: universe)
@@ -704,12 +681,12 @@ extension WorkspaceSearchIndex {
         let tables = PlannerTables(
             universe: universe,
             facetsArePerItem: true,
-            isContactIDs: calItemsContact,
-            isViewIDs: [],
-            isTemplateIDs: [],
+            documentKindIDs: [
+                .contact: calItemsContact,
+                .note: PostingList.subtract(allCalendarItemIDs, removing: calItemsContact),
+            ],
             isTodoIDs: [],
             isCalendarIDs: allCalendarItemIDs,
-            isNoteIDs: PostingList.subtract(allCalendarItemIDs, removing: calItemsContact),
             facets: calendarItemFacets
         )
         return resolvePlan(planGroup(group, tables: tables, context: context), universe: universe)
@@ -944,11 +921,8 @@ extension WorkspaceSearchIndex {
         for type in types {
             switch type {
             case .todo: lists.append(tables.isTodoIDs)
-            case .contact: lists.append(tables.isContactIDs)
             case .calendar: lists.append(tables.isCalendarIDs)
-            case .view: lists.append(tables.isViewIDs)
-            case .template: lists.append(tables.isTemplateIDs)
-            case .note: lists.append(tables.isNoteIDs)
+            case .document(let kind): lists.append(tables.documentKindIDs[kind] ?? [])
             case .custom(let value):
                 includesCustomType = true
                 let key = PropertyKeyValue(key: ViewTypeOperand.frontmatterKey, value: value)

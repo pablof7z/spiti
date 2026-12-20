@@ -197,14 +197,32 @@ pub fn normalize_path_prefix_query(raw: &str) -> String {
     }
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+enum DocumentKind {
+    #[default]
+    Note,
+    Contact,
+    View,
+    Template,
+}
+
+impl DocumentKind {
+    fn from_type(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "contact" => Self::Contact,
+            "view" => Self::View,
+            "template" => Self::Template,
+            _ => Self::Note,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct ExtractedMetadata {
     properties: HashMap<String, String>,
     tags: BTreeSet<String>,
     is_directly_archived: bool,
-    is_contact: bool,
-    is_view: bool,
-    is_template: bool,
+    document_kind: DocumentKind,
     has_todo: bool,
     has_open_todo: bool,
     has_done_todo: bool,
@@ -212,7 +230,7 @@ struct ExtractedMetadata {
 
 impl ExtractedMetadata {
     fn is_non_content_doc(&self) -> bool {
-        self.is_view || self.is_template
+        matches!(self.document_kind, DocumentKind::View | DocumentKind::Template)
     }
 }
 
@@ -521,13 +539,7 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
                             .is_ok_and(|wp| wp.is_readme() && wp.parent_dir().is_empty());
                     }
                     if canon == "type" {
-                        if val.eq_ignore_ascii_case("contact") {
-                            meta.is_contact = true;
-                        } else if val.eq_ignore_ascii_case("view") {
-                            meta.is_view = true;
-                        } else if val.eq_ignore_ascii_case("template") {
-                            meta.is_template = true;
-                        }
+                        meta.document_kind = DocumentKind::from_type(&val);
                     }
                     meta.properties.insert(canon, val);
                 }
@@ -748,9 +760,9 @@ pub(crate) fn index_note_in_tx(
         i64::from(has_document),
         i64::from(meta.is_directly_archived),
         i64::from(inherited_archived),
-        i64::from(meta.is_contact),
-        i64::from(meta.is_view),
-        i64::from(meta.is_template),
+        i64::from(meta.document_kind == DocumentKind::Contact),
+        i64::from(meta.document_kind == DocumentKind::View),
+        i64::from(meta.document_kind == DocumentKind::Template),
         i64::from(meta.has_todo),
         i64::from(meta.has_open_todo),
         i64::from(meta.has_done_todo),
@@ -1993,14 +2005,21 @@ status: in-progress
             .notes_for_search_view(Some(&template_query), None)
             .unwrap();
         assert_eq!(
-            templates.iter().map(|n| n.path.as_str()).collect::<Vec<_>>(),
+            templates
+                .notes
+                .iter()
+                .map(|n| n.path.as_str())
+                .collect::<Vec<_>>(),
             vec!["templates/meeting.md"]
         );
 
         let note_query = json!({ "where": { "all": [["type", "=", "note"]] } });
-        let plain_notes = notes.notes_for_search_view(Some(&note_query), None).unwrap();
+        let plain_notes = notes
+            .notes_for_search_view(Some(&note_query), None)
+            .unwrap();
         assert_eq!(
             plain_notes
+                .notes
                 .iter()
                 .map(|n| n.path.as_str())
                 .collect::<Vec<_>>(),
@@ -2008,16 +2027,26 @@ status: in-progress
         );
 
         let todo_query = json!({ "where": { "all": [["type", "=", "todo"]] } });
-        let todos = notes.notes_for_search_view(Some(&todo_query), None).unwrap();
+        let todos = notes
+            .notes_for_search_view(Some(&todo_query), None)
+            .unwrap();
         assert_eq!(
-            todos.iter().map(|n| n.path.as_str()).collect::<Vec<_>>(),
+            todos
+                .notes
+                .iter()
+                .map(|n| n.path.as_str())
+                .collect::<Vec<_>>(),
             vec!["notes/real.md"]
         );
 
         let tag_query = json!({ "where": { "all": [["tags", "in", ["#placeholder"]]] } });
         let tagged = notes.notes_for_search_view(Some(&tag_query), None).unwrap();
         assert_eq!(
-            tagged.iter().map(|n| n.path.as_str()).collect::<Vec<_>>(),
+            tagged
+                .notes
+                .iter()
+                .map(|n| n.path.as_str())
+                .collect::<Vec<_>>(),
             vec!["notes/real.md"]
         );
     }

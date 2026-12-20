@@ -885,14 +885,7 @@ final class WorkspaceStore: ObservableObject {
             .filter { $0.isTemplate && !$0.isArchived }
             .map { entry in
                 let logical = CanonicalLogicalPath(pathCatalog.logicalPath(forStorage: entry.path))
-                let doc = NoteDocument(text(for: entry.path))
-                return TemplateSummary(
-                    storagePath: entry.path,
-                    logicalPath: logical,
-                    title: entry.title,
-                    icon: entry.icon,
-                    variables: doc.templateVariables
-                )
+                return TemplateSummary(logicalPath: logical, title: entry.title)
             }
             .sorted { lhs, rhs in
                 let cmp = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
@@ -912,6 +905,15 @@ final class WorkspaceStore: ObservableObject {
         )
     }
 
+    private func loadTemplate(at path: CanonicalLogicalPath) -> (path: String, markdown: String, document: NoteDocument)? {
+        guard let storagePath = pathCatalog.resolveStoragePath(forLogical: path.rawValue),
+              exists(storagePath) else { return nil }
+        let markdown = text(for: storagePath)
+        let document = NoteDocument(markdown)
+        guard document.isTemplate, !document.isArchived else { return nil }
+        return (storagePath, markdown, document)
+    }
+
     /// Resolves a standalone `type: template` launch inside `targetDirectory`.
     func resolveTemplateLaunch(
         templateLogicalPath: CanonicalLogicalPath,
@@ -920,22 +922,16 @@ final class WorkspaceStore: ObservableObject {
         openMode: QuickActionOpenMode = .currentPane,
         sourcePaneID: UUID? = nil
     ) -> TemplateLaunchRequest? {
-        guard let storagePath = pathCatalog.resolveStoragePath(forLogical: templateLogicalPath.rawValue),
-              exists(storagePath) else {
-            return nil
-        }
-        let markdown = text(for: storagePath)
-        let doc = NoteDocument(markdown)
-        let title = index.entry(forPath: storagePath)?.title
-            ?? NoteSummary.explicitTitle(from: doc.body)
-            ?? WorkspacePath.displayName(for: storagePath)
+        guard let template = loadTemplate(at: templateLogicalPath) else { return nil }
+        let title = index.entry(forPath: template.path)?.title
+            ?? NoteSummary.explicitTitle(from: template.document.body)
+            ?? WorkspacePath.displayName(for: template.path)
         let trimmedDir = targetDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let anchorScope = trimmedDir.isEmpty ? WorkspacePath.rootLogicalPath : "/\(trimmedDir)"
+        let anchorScope = CanonicalLogicalPath(trimmedDir)
         return TemplateLaunchRequest(
             displayName: title,
-            templateLogicalPath: templateLogicalPath,
-            templateMarkdown: markdown,
-            variables: doc.templateVariables,
+            templateMarkdown: template.markdown,
+            variables: template.document.templateVariables,
             targetDirectory: trimmedDir,
             anchorScopePath: anchorScope,
             titleOverride: titleOverride,
@@ -950,26 +946,23 @@ final class WorkspaceStore: ObservableObject {
         _ resolved: ResolvedPathQuickAction,
         initialTitle: String? = nil,
         sourcePaneID: UUID? = nil
-    ) -> TemplateLaunchRequest {
+    ) -> TemplateLaunchRequest? {
         let templateMarkdown: String?
         let variables: [TemplateVariable]
-        if let logical = resolved.action.templatePath,
-           let storagePath = pathCatalog.resolveStoragePath(forLogical: logical.rawValue),
-           exists(storagePath) {
-            let markdown = text(for: storagePath)
-            templateMarkdown = markdown
-            variables = NoteDocument(markdown).templateVariables
+        if let path = resolved.action.templatePath {
+            guard let template = loadTemplate(at: path) else { return nil }
+            templateMarkdown = template.markdown
+            variables = template.document.templateVariables
         } else {
             templateMarkdown = nil
             variables = []
         }
         return TemplateLaunchRequest(
             displayName: resolved.action.name,
-            templateLogicalPath: resolved.action.templatePath,
             templateMarkdown: templateMarkdown,
             variables: variables,
             targetDirectory: resolved.targetDirectory,
-            anchorScopePath: resolved.anchorScopePath,
+            anchorScopePath: CanonicalLogicalPath(resolved.anchorScopePath),
             titleOverride: initialTitle,
             quickAction: resolved.action,
             openMode: resolved.action.openMode,
@@ -978,21 +971,18 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private func makeTemplateRenderContext(
-        anchorScopePath: String,
+        anchorScopePath: CanonicalLogicalPath,
         variableValues: [String: String] = [:],
         now: Date = Date()
     ) -> TemplateRenderContext {
-        let anchorDir = PathQuickActionResolver.resolveTargetDirectory(
-            targetPath: "",
-            anchorScopePath: anchorScopePath
-        )
+        let anchorDir = anchorScopePath.relativeDirectoryPath
         let anchorSlug = anchorDir.split(separator: "/").last.map(String.init) ?? ""
         let anchorDisplayName: String = {
             if anchorDir.isEmpty {
                 let trimmed = groupName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 return trimmed.isEmpty ? "Home" : trimmed
             }
-            if let matched = pathCatalog.resolveStoragePath(forLogical: "/\(anchorDir)"), exists(matched),
+            if let matched = pathCatalog.resolveStoragePath(forLogical: anchorScopePath.rawValue), exists(matched),
                let title = NoteSummary.explicitTitle(from: NoteDocument(text(for: matched)).body), !title.isEmpty {
                 return title
             }
@@ -1031,7 +1021,8 @@ final class WorkspaceStore: ObservableObject {
         for request: TemplateLaunchRequest,
         variableValues: [String: String] = [:],
         now: Date = Date()
-    ) -> NewNoteDraft {
+    ) -> NewNoteDraft? {
+        guard request.variables.allSatisfy({ variableValues[$0.name] != nil }) else { return nil }
         let context = makeTemplateRenderContext(
             anchorScopePath: request.anchorScopePath,
             variableValues: variableValues,
@@ -1194,18 +1185,6 @@ final class WorkspaceStore: ObservableObject {
         } catch {
             return false
         }
-    }
-
-    @discardableResult
-    func executeQuickAction(
-        _ resolved: ResolvedPathQuickAction,
-        variableValues: [String: String] = [:]
-    ) throws -> String {
-        let request = resolveQuickActionLaunch(resolved)
-        let draft = prepareDraft(for: request, variableValues: variableValues)
-        let created = try commitNewNoteDraft(draft, markdown: draft.initialMarkdown)
-        sessionDraftInitialMarkdownByLowerPath.removeValue(forKey: created.lowercased())
-        return created
     }
 
     func prunePersonalSettings(forGroupID removedGroupID: UUID) {
@@ -1693,7 +1672,7 @@ final class WorkspaceStore: ObservableObject {
                             sidebarChanged = true
                         }
                         if oldSig.isDirectlyArchived != newSig.isDirectlyArchived
-                            || oldSig.isContact != newSig.isContact {
+                            || oldSig.documentKind != newSig.documentKind {
                             topologyChanged = true
                         }
                     } else {
@@ -2546,7 +2525,7 @@ final class WorkspaceStore: ObservableObject {
         let newSig = WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: draft, pathCatalog: pathCatalog)
         let topologyChanged = (oldSig == nil)
             || oldSig?.isDirectlyArchived != newSig.isDirectlyArchived
-            || oldSig?.isContact != newSig.isContact
+            || oldSig?.documentKind != newSig.documentKind
         failedDrafts[path] = draft
         sidebarSignatureByPath.removeValue(forKey: path)
         sidebarRevisionTick += 1
@@ -2602,7 +2581,7 @@ final class WorkspaceStore: ObservableObject {
             if !topologyChanged {
                 if let oldSig {
                     if oldSig.isDirectlyArchived != newSig.isDirectlyArchived
-                        || oldSig.isContact != newSig.isContact {
+                        || oldSig.documentKind != newSig.documentKind {
                         topologyChanged = true
                     }
                 } else {

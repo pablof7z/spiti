@@ -968,32 +968,21 @@ enum ViewTypeOperand: Equatable {
 
     case todo
     case calendar
-    case contact
-    case view
-    case template
-    case note
+    case document(NoteDocument.DocumentKind)
     case custom(PropertyEqualityKey)
 
     init(_ value: String) {
         switch value.lowercased() {
         case "todo", "todos": self = .todo
         case "calendar", "event", "events": self = .calendar
-        case "contact", "contacts": self = .contact
-        case "view", "views": self = .view
-        case "template", "templates": self = .template
-        case "note", "notes": self = .note
+        case "contact", "contacts": self = .document(.contact)
+        case "view", "views": self = .document(.view)
+        case "template", "templates": self = .document(.template)
+        case "note", "notes": self = .document(.note)
         default: self = .custom(PropertyEqualityKey(value))
         }
     }
 
-    init(documentKind: NoteDocument.DocumentKind) {
-        switch documentKind {
-        case .note: self = .note
-        case .contact: self = .contact
-        case .view: self = .view
-        case .template: self = .template
-        }
-    }
 }
 
 struct FilterRule: Codable, Equatable, Hashable, Identifiable, Sendable {

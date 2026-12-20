@@ -180,6 +180,8 @@ enum CommandTarget: Codable, Hashable, Sendable {
         actionID: String,
         anchorScopePath: CanonicalLogicalPath
     )
+    /// Instantiate a template in a fixed scope or in the active directory.
+    case template(path: CanonicalLogicalPath, scope: CanonicalLogicalPath?)
     /// A saved pre-filled launcher invocation ("meta-command").
     case launcherPreset(id: UUID)
 
@@ -221,6 +223,8 @@ enum CommandTarget: Codable, Hashable, Sendable {
             return "scoped-cmd:\(commandID)@\(scopePath.rawValue)"
         case .quickAction(let definedAt, let actionID, let anchor):
             return "qa:\(definedAt.rawValue)::\(actionID)@\(anchor.rawValue)"
+        case .template(let path, let scope):
+            return "template:\(path.rawValue)@\(scope?.rawValue ?? "")"
         case .launcherPreset(let id):
             return "preset:\(id.uuidString.lowercased())"
         }

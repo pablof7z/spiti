@@ -1,5 +1,5 @@
+import CoreFoundation
 import Foundation
-import Yams
 
 /// A free-text prompt variable declared in a `type: template` note's frontmatter `vars:`.
 struct TemplateVariable: Equatable, Hashable, Identifiable, Sendable {
@@ -10,7 +10,7 @@ struct TemplateVariable: Equatable, Hashable, Identifiable, Sendable {
     var id: String { name.lowercased() }
 
     init(name: String, label: String? = nil, defaultValue: String? = nil) {
-        self.name = Self.sanitizedName(name)
+        self.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.label = (trimmedLabel?.isEmpty == false) ? trimmedLabel : nil
         let trimmedDefault = defaultValue?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -29,25 +29,18 @@ struct TemplateVariable: Equatable, Hashable, Identifiable, Sendable {
             .joined(separator: " ")
     }
 
-    static func sanitizedName(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let filtered = trimmed.unicodeScalars.filter { scalar in
-            CharacterSet.alphanumerics.contains(scalar) || scalar == "_" || scalar == "-"
-        }
-        return String(String.UnicodeScalarView(filtered))
-    }
+    static let namePattern = #"[\p{L}\p{M}\p{N}_-]+"#
 
     static func isValidName(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        return sanitizedName(trimmed) == trimmed
+        return trimmed.range(of: "\\A" + namePattern + "\\z", options: .regularExpression) != nil
     }
 
     static func deduplicated(_ variables: [TemplateVariable]) -> [TemplateVariable] {
         var seen: Set<String> = []
         var result: [TemplateVariable] = []
         for variable in variables {
-            guard !variable.name.isEmpty else { continue }
+            guard isValidName(variable.name) else { continue }
             let key = variable.id
             if seen.insert(key).inserted {
                 result.append(variable)
@@ -60,49 +53,30 @@ struct TemplateVariable: Equatable, Hashable, Identifiable, Sendable {
 extension NoteDocument {
     static let templateVarsKey = "vars"
 
-    /// Optional `note_type` (or `note-type`) frontmatter property specifying the `type:`
-    /// stamped onto notes created from this template.
-    var templateTargetNoteType: String? {
-        for prop in userProperties {
-            let normalized = prop.id.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
-            if normalized == "note type" {
-                let trimmed = prop.value.trimmingCharacters(in: .whitespacesAndNewlines)
-                return trimmed.isEmpty ? nil : trimmed
-            }
-        }
-        return nil
+    private static func isTemplateTypeKey(_ id: String) -> Bool {
+        id.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ") == "note type"
     }
 
-    /// Parses frontmatter `vars:` into ordered, deduplicated free-text `TemplateVariable` definitions.
-    /// Accepts shorthand strings (`- topic`), full mappings (`- name: topic, label: Topic, default: Sync`),
-    /// or single-key mappings (`- topic: Topic`).
+    /// The optional type to set on an instantiated note.
+    var templateTargetNoteType: String? {
+        userProperties.first(where: { Self.isTemplateTypeKey($0.id) })?.value
+    }
+
+    var templateDefaultProperties: [Property] {
+        userProperties.filter { $0.id != "type" && !Self.isTemplateTypeKey($0.id) }
+    }
+
+    /// Ordered free-text variables, written as names or mappings with a label and default.
     var templateVariables: [TemplateVariable] {
-        guard let rawValue = structuredYAMLValue(forKey: Self.templateVarsKey) else { return [] }
-        let items: [Any]
-        if let array = rawValue as? [Any] {
-            items = array
-        } else {
-            items = [rawValue]
-        }
+        guard let items = structuredYAMLValue(forKey: Self.templateVarsKey) as? [Any] else { return [] }
         let parsed: [TemplateVariable] = items.compactMap { item in
-            if let str = item as? String {
-                let v = TemplateVariable(name: str)
-                return v.name.isEmpty ? nil : v
-            }
-            if let dict = item as? [String: Any] {
-                if let rawName = Self.scalarString(dict["name"]) {
-                    let label = Self.scalarString(dict["label"])
-                    let defaultValue = Self.scalarString(dict["default"]) ?? Self.scalarString(dict["default_value"])
-                    let v = TemplateVariable(name: rawName, label: label, defaultValue: defaultValue)
-                    return v.name.isEmpty ? nil : v
-                }
-                if dict.count == 1, let (k, v) = dict.first {
-                    let label = Self.scalarString(v)
-                    let variable = TemplateVariable(name: k, label: label)
-                    return variable.name.isEmpty ? nil : variable
-                }
-            }
-            return nil
+            if let name = item as? String { return TemplateVariable(name: name) }
+            guard let fields = item as? [String: Any], let name = fields["name"] as? String else { return nil }
+            return TemplateVariable(
+                name: name,
+                label: fields["label"] as? String,
+                defaultValue: Self.scalarString(fields["default"])
+            )
         }
         return TemplateVariable.deduplicated(parsed)
     }
@@ -110,7 +84,7 @@ extension NoteDocument {
     func settingTemplateVariables(_ variables: [TemplateVariable]) throws -> String {
         let cleaned = TemplateVariable.deduplicated(variables)
         guard !cleaned.isEmpty else {
-            return try settingStructuredYAMLBlock(key: Self.templateVarsKey, rawYAML: nil)
+            return try settingStructuredYAMLValue(nil, forKey: Self.templateVarsKey)
         }
         let yamlList: [Any] = cleaned.map { variable in
             if variable.label == nil && variable.defaultValue == nil {
@@ -125,8 +99,7 @@ extension NoteDocument {
             }
             return entry
         }
-        let dumped = try Yams.dump(object: [Self.templateVarsKey: yamlList], allowUnicode: true)
-        return try settingStructuredYAMLBlock(key: Self.templateVarsKey, rawYAML: dumped)
+        return try settingStructuredYAMLValue(yamlList, forKey: Self.templateVarsKey)
     }
 
     private static func scalarString(_ value: Any?) -> String? {
@@ -147,11 +120,8 @@ extension NoteDocument {
 
 /// Lightweight index summary of a `type: template` note in the workspace.
 struct TemplateSummary: Equatable, Hashable, Identifiable, Sendable {
-    let storagePath: String
     let logicalPath: CanonicalLogicalPath
     let title: String
-    let icon: String?
-    let variables: [TemplateVariable]
 
     var id: CanonicalLogicalPath { logicalPath }
 }
@@ -197,11 +167,10 @@ struct RenderedTemplateNote: Equatable, Sendable {
 struct TemplateLaunchRequest: Identifiable, Equatable, Sendable {
     let id: UUID
     let displayName: String
-    let templateLogicalPath: CanonicalLogicalPath?
     let templateMarkdown: String?
     let variables: [TemplateVariable]
     let targetDirectory: String
-    let anchorScopePath: String
+    let anchorScopePath: CanonicalLogicalPath
     let titleOverride: String?
     let quickAction: PathQuickAction?
     let openMode: QuickActionOpenMode
@@ -210,11 +179,10 @@ struct TemplateLaunchRequest: Identifiable, Equatable, Sendable {
     init(
         id: UUID = UUID(),
         displayName: String,
-        templateLogicalPath: CanonicalLogicalPath?,
         templateMarkdown: String?,
         variables: [TemplateVariable],
         targetDirectory: String,
-        anchorScopePath: String,
+        anchorScopePath: CanonicalLogicalPath,
         titleOverride: String? = nil,
         quickAction: PathQuickAction? = nil,
         openMode: QuickActionOpenMode = .currentPane,
@@ -222,7 +190,6 @@ struct TemplateLaunchRequest: Identifiable, Equatable, Sendable {
     ) {
         self.id = id
         self.displayName = displayName
-        self.templateLogicalPath = templateLogicalPath
         self.templateMarkdown = templateMarkdown
         self.variables = variables
         self.targetDirectory = targetDirectory
@@ -237,7 +204,7 @@ struct TemplateLaunchRequest: Identifiable, Equatable, Sendable {
 /// Single rendering engine shared by standalone `type: template` notes and Path Quick Actions.
 enum TemplateRenderer {
     private static let placeholderRegex = try! NSRegularExpression(
-        pattern: #"\{\{[ \t]*([A-Za-z0-9_-]+)[ \t]*\}\}"#
+        pattern: #"\{\{[ \t]*("# + TemplateVariable.namePattern + #")[ \t]*\}\}"#
     )
 
     /// Single-pass substitution of `{{var}}` and built-in `{{date}}`, `{{datetime}}`, `{{parent}}`,
@@ -340,26 +307,18 @@ enum TemplateRenderer {
                 if !substituted.isEmpty {
                     working = (try? NoteDocument(working).settingType(substituted)) ?? working
                 }
-            } else if let rawType = templateDoc.noteType, !templateDoc.isTemplate {
-                let substituted = substitutePlaceholders(rawType, context: context)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if !substituted.isEmpty {
-                    working = (try? NoteDocument(working).settingType(substituted)) ?? working
-                }
             }
             if let iconVal = templateDoc.rawIconProperty, !iconVal.isEmpty {
-                working = (try? NoteDocument(working).settingRawIconProperty(iconVal)) ?? working
+                working = (try? NoteDocument(working).settingRawIconProperty(substitutePlaceholders(iconVal, context: context))) ?? working
             }
-            for prop in templateDoc.userProperties {
-                let canon = prop.id.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
-                if canon == "type" || canon == "note type" { continue }
+            for prop in templateDoc.templateDefaultProperties {
                 let substituted = substitutePlaceholders(prop.value, context: context)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !substituted.isEmpty else { continue }
                 working = applyConfiguredProperty(
                     key: prop.key,
                     value: substituted,
-                    roster: context.roster,
+                    roster: nil,
                     to: working
                 )
             }

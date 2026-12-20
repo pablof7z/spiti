@@ -171,6 +171,9 @@ private struct WorkspaceCreationSheetsModifier: ViewModifier {
                     }
                 }
             }
+            .onChange(of: store.settingsGroupKey) { _, _ in
+                pendingTemplateLaunch = nil
+            }
             .sheet(item: $pendingTemplateLaunch) { request in
                 TemplateVariablesPromptSheet(
                     request: request,
@@ -179,6 +182,7 @@ private struct WorkspaceCreationSheetsModifier: ViewModifier {
                         pendingTemplateLaunch = nil
                     },
                     onSubmit: { values in
+                        guard pendingTemplateLaunch?.id == request.id else { return }
                         pendingTemplateLaunch = nil
                         onFinishTemplateLaunch(request, values)
                     }
@@ -1881,7 +1885,7 @@ struct WorkspaceRootView: View {
     }
 
     private func finishTemplateLaunch(_ request: TemplateLaunchRequest, variableValues: [String: String]) {
-        let draft = store.prepareDraft(for: request, variableValues: variableValues)
+        guard let draft = store.prepareDraft(for: request, variableValues: variableValues) else { return }
         let target: WorkspaceSidebarSelection = .newDraft(draft)
         #if targetEnvironment(macCatalyst)
         if usesSidebarNavigation {
@@ -1911,27 +1915,38 @@ struct WorkspaceRootView: View {
         initialTitle: String? = nil,
         sourcePaneID: UUID? = nil
     ) {
-        let request = store.resolveQuickActionLaunch(
+        guard let request = store.resolveQuickActionLaunch(
             resolved,
             initialTitle: initialTitle,
             sourcePaneID: sourcePaneID
-        )
-        startTemplateLaunch(request)
-    }
-
-    private func executeTemplate(
-        logicalPath: CanonicalLogicalPath,
-        inDirectory directory: String,
-        initialTitle: String? = nil
-    ) {
-        guard let request = store.resolveTemplateLaunch(
-            templateLogicalPath: logicalPath,
-            targetDirectory: directory,
-            titleOverride: initialTitle
         ) else {
+            showCommandPaletteToast("Template unavailable. Choose a template in Quick Action settings.")
             return
         }
         startTemplateLaunch(request)
+    }
+
+    private func makeTemplateCommand(
+        _ template: TemplateSummary,
+        scope: CanonicalLogicalPath?,
+        destination: LauncherBoundTarget?
+    ) -> LauncherCommand {
+        let target = CommandTarget.template(path: template.logicalPath, scope: scope)
+        return LauncherCommand(
+            descriptor: LauncherCommandDescriptor(
+                id: target.storageID,
+                target: target,
+                title: "New from Template: \(template.title)",
+                category: scope == nil ? .note : .create,
+                systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon,
+                keywords: ["template", "new", "create", template.title, template.logicalPath.rawValue],
+                acceptsTypedTitle: scope != nil,
+                boundTarget: destination,
+                footerVerb: "create"
+            )
+        ) { typedTitle in
+            dispatchCommandTarget(target, input: typedTitle)
+        }
     }
 
     private func makeQuickActionCommand(_ resolved: ResolvedPathQuickAction) -> LauncherCommand {
@@ -2061,14 +2076,8 @@ struct WorkspaceRootView: View {
                 footerVerb: "create") { _ in
                 createNewTemplate(inDirectory: trimmedDir)
             }
-            for template in store.allTemplates {
-                let cmdID = "template:\(template.logicalPath.rawValue)"
-                add(cmdID, title: "New from Template: \(template.title)", category: .create,
-                    systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon,
-                    keywords: ["template", "new", "create", template.title, template.logicalPath.rawValue],
-                    acceptsTypedTitle: true, footerVerb: "create") { typedTitle in
-                    executeTemplate(logicalPath: template.logicalPath, inDirectory: trimmedDir, initialTitle: typedTitle)
-                }
+            commands += store.allTemplates.map { template in
+                makeTemplateCommand(template, scope: CanonicalLogicalPath(scopePath), destination: target)
             }
             for hostCmd in store.pluginHost.launcherCommands() where hostCmd.command.acceptsPathInput {
                 let pluginCmd = hostCmd.command
@@ -2338,16 +2347,7 @@ struct WorkspaceRootView: View {
             keywords: ["create", "template", "add"],
             boundTarget: activeCreateTarget, footerVerb: "create")
 
-        for template in store.allTemplates {
-            let cmdID = "template:\(template.logicalPath.rawValue)"
-            add(cmdID, title: "New from Template: \(template.title)",
-                subtitle: activeCreateTarget == nil ? "Create in workspace root" : nil,
-                category: .note, systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon,
-                keywords: ["template", "new", "create", template.title, template.logicalPath.rawValue],
-                boundTarget: activeCreateTarget, footerVerb: "create") {
-                executeTemplate(logicalPath: template.logicalPath, inDirectory: activeNewNoteDirectory)
-            }
-        }
+        commands += store.allTemplates.map { makeTemplateCommand($0, scope: nil, destination: activeCreateTarget) }
 
         addDispatched(CommandID.searchWorkspace, title: "Search Workspace", subtitle: "Find across all notes",
             category: .navigation, systemImage: "magnifyingglass",
@@ -2670,6 +2670,16 @@ struct WorkspaceRootView: View {
                 return nil
             }
             return makeQuickActionCommand(resolved)
+        case .template(let path, let scope):
+            guard let template = store.allTemplates.first(where: { $0.logicalPath == path }) else { return nil }
+            let destination = scope.map {
+                LauncherRanker.resolveTarget(
+                    forDirectory: $0.relativeDirectoryPath,
+                    entries: store.index.entries,
+                    pathCatalog: store.pathCatalog
+                )
+            }
+            return makeTemplateCommand(template, scope: scope, destination: destination)
         case .launcherPreset(let id):
             guard let preset = KeymapStore.shared.preset(id: id) else { return nil }
             return makeLauncherPresetCommand(preset)
@@ -2874,19 +2884,6 @@ struct WorkspaceRootView: View {
                     action(tabIdx)
                     return .executed
                 }
-                if id.hasPrefix("template:") {
-                    let rawLogical = String(id.dropFirst("template:".count))
-                    let logicalPath = CanonicalLogicalPath(rawLogical)
-                    guard let request = store.resolveTemplateLaunch(
-                        templateLogicalPath: logicalPath,
-                        targetDirectory: activeNewNoteDirectory,
-                        titleOverride: input
-                    ) else {
-                        return .unavailable(reason: "Template not found")
-                    }
-                    startTemplateLaunch(request)
-                    return .executed
-                }
                 if let hostCmd = store.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == id }) {
                     runPluginLauncherCommand(hostCmd, input: input)
                     return .executed
@@ -2926,6 +2923,26 @@ struct WorkspaceRootView: View {
                 showCommandPaletteToast("Target not found: \(canonicalPath.rawValue)")
                 return .staleTarget(label: canonicalPath.rawValue)
             }
+
+        case .template(let path, let scope):
+            let directory = scope.map {
+                LauncherRanker.canonicalDirectoryPath(
+                    for: $0.relativeDirectoryPath,
+                    entries: store.index.entries,
+                    pathCatalog: store.pathCatalog
+                )
+            } ?? activeNewNoteDirectory
+            guard let request = store.resolveTemplateLaunch(
+                templateLogicalPath: path,
+                targetDirectory: directory,
+                titleOverride: input
+            ) else {
+                showCommandPaletteToast("Template unavailable.")
+                return .unavailable(reason: "Template unavailable")
+            }
+            launcherSession.dismiss()
+            startTemplateLaunch(request)
+            return .executed
 
         case .scopedCommand, .quickAction:
             if let cmd = resolveLauncherCommand(for: target) {
@@ -3022,6 +3039,15 @@ struct WorkspaceRootView: View {
                     isStale: true
                 )
             }
+
+        case .template(_, let scope):
+            let command = resolveLauncherCommand(for: target)
+            return ResolvedCommandTargetInfo(
+                title: command?.descriptor.title ?? KeymapStore.shared.title(for: target),
+                subtitle: scope?.rawValue,
+                systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon,
+                isStale: command == nil
+            )
 
         case .scopedCommand(_, let scopePath), .quickAction(_, _, let scopePath):
             if let cmd = resolveLauncherCommand(for: target) {
