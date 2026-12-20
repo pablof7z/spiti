@@ -17,6 +17,7 @@ enum CommandID {
     static let addDevice = "app.add-device"
     static let close = "window.close"
     static let newWindow = "window.new"
+    static let openFolder = "workspace.open-folder"
     static let openInNewWindow = "window.open-in-new"
 
     // Search & Launcher

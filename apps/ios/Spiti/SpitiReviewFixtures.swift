@@ -40,6 +40,17 @@ enum UIReviewScenario: String {
 }
 
 enum SpitiReviewFixtures {
+    static var downloadStatus: WorkspaceDownload.Status? {
+        guard reviewStorageDirectory() != nil,
+              UIReviewScenario.current == .sampleWorkspace,
+              let state = ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_DOWNLOAD"],
+              state == "receiving" || state == "waiting" else { return nil }
+        return WorkspaceDownload.Status(
+            isReceiving: state == "receiving",
+            notes: PeerNoteDownload(received: 3, total: 8)
+        )
+    }
+
     @MainActor
     static func configurePool(_ pool: WorkspacePool) {
         if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_COLLABORATOR"] == "1" {

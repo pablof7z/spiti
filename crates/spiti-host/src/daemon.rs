@@ -18,9 +18,10 @@ use uuid::Uuid;
 
 use crate::{
     config::{HookConfig, compute_group_slugs, slugify_group_name, sync_group_symlinks},
+    hook_store::HookConfigStore,
     hooks::{
         HookErrorStore, MAX_CONCURRENT_HOOKS, hook_errors_path_for_log,
-        spawn_group_hook_watcher_with_error_store,
+        spawn_group_hook_watcher_live, spawn_group_hook_watcher_with_error_store,
     },
     workspace_peer::FolderWorkspace,
 };
@@ -167,6 +168,7 @@ pub struct GroupManager {
     hooks: Vec<HookConfig>,
     hooks_log_path: Option<PathBuf>,
     hook_error_store: Option<Arc<HookErrorStore>>,
+    hook_store: Option<Arc<HookConfigStore>>,
     hook_semaphore: Arc<Semaphore>,
     groups: RwLock<BTreeMap<Uuid, Arc<RunningGroup>>>,
     lifecycle_lock: tokio::sync::Mutex<()>,
@@ -181,6 +183,7 @@ impl GroupManager {
             hooks: Vec::new(),
             hooks_log_path: None,
             hook_error_store: None,
+            hook_store: None,
             hook_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_HOOKS)),
             groups: RwLock::new(BTreeMap::new()),
             lifecycle_lock: tokio::sync::Mutex::new(()),
@@ -197,6 +200,7 @@ impl GroupManager {
             hooks: Vec::new(),
             hooks_log_path: None,
             hook_error_store: None,
+            hook_store: None,
             hook_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_HOOKS)),
             groups: RwLock::new(BTreeMap::new()),
             lifecycle_lock: tokio::sync::Mutex::new(()),
@@ -240,32 +244,44 @@ impl GroupManager {
         let has_plugin_subscribers = !notes_peer::plugins::PluginRegistry::from_compiled()
             .hook_subscribers()
             .is_empty();
-        let hook_handle =
-            if self.hooks_enabled && (!self.hooks.is_empty() || has_plugin_subscribers) {
-                let log_path = self.hooks_log_path.clone().unwrap_or_else(|| {
-                    state_path
-                        .parent()
-                        .unwrap_or_else(|| Path::new("."))
-                        .join("hooks.log.jsonl")
-                });
-                let error_store = self.hook_error_store.clone().unwrap_or_else(|| {
-                    Arc::new(HookErrorStore::new(hook_errors_path_for_log(&log_path)))
-                });
-                Some(spawn_group_hook_watcher_with_error_store(
-                    group_id,
-                    name_lock.clone(),
-                    markdown_dir.clone(),
-                    workspace.clone(),
-                    peer.clone(),
-                    self.hooks.clone(),
-                    log_path,
-                    error_store,
-                    self.hook_semaphore.clone(),
-                    stop_tx.subscribe(),
-                ))
-            } else {
-                None
-            };
+        let hook_handle = if let Some(ref store) = self.hook_store {
+            Some(spawn_group_hook_watcher_live(
+                group_id,
+                name_lock.clone(),
+                markdown_dir.clone(),
+                workspace.clone(),
+                peer.clone(),
+                store.subscribe(),
+                store.hooks_log_path().to_path_buf(),
+                Arc::clone(store.error_store()),
+                self.hook_semaphore.clone(),
+                stop_tx.subscribe(),
+            ))
+        } else if self.hooks_enabled && (!self.hooks.is_empty() || has_plugin_subscribers) {
+            let log_path = self.hooks_log_path.clone().unwrap_or_else(|| {
+                state_path
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join("hooks.log.jsonl")
+            });
+            let error_store = self.hook_error_store.clone().unwrap_or_else(|| {
+                Arc::new(HookErrorStore::new(hook_errors_path_for_log(&log_path)))
+            });
+            Some(spawn_group_hook_watcher_with_error_store(
+                group_id,
+                name_lock.clone(),
+                markdown_dir.clone(),
+                workspace.clone(),
+                peer.clone(),
+                self.hooks.clone(),
+                log_path,
+                error_store,
+                self.hook_semaphore.clone(),
+                stop_tx.subscribe(),
+            ))
+        } else {
+            None
+        };
 
         let entry = Arc::new(RunningGroup {
             group_id,
@@ -296,13 +312,28 @@ impl GroupManager {
         hooks: Vec<HookConfig>,
         hooks_log_path: PathBuf,
     ) -> Self {
+        let error_store = Arc::new(HookErrorStore::new(hook_errors_path_for_log(
+            &hooks_log_path,
+        )));
         self.hooks_enabled = enabled;
         self.hooks = hooks;
-        self.hook_error_store = Some(Arc::new(HookErrorStore::new(hook_errors_path_for_log(
-            &hooks_log_path,
-        ))));
+        self.hook_error_store = Some(error_store);
         self.hooks_log_path = Some(hooks_log_path);
         self
+    }
+
+    pub fn with_hook_store(mut self, store: Arc<HookConfigStore>) -> Self {
+        let active = store.active_snapshot();
+        self.hooks_enabled = active.hooks_enabled;
+        self.hooks = active.hooks.clone();
+        self.hooks_log_path = Some(store.hooks_log_path().to_path_buf());
+        self.hook_error_store = Some(Arc::clone(store.error_store()));
+        self.hook_store = Some(store);
+        self
+    }
+
+    pub fn hook_store(&self) -> Option<&Arc<HookConfigStore>> {
+        self.hook_store.as_ref()
     }
 
     /// Wraps a single in-memory/test `(FolderWorkspace, LocalNotes)` for unit tests.
@@ -339,6 +370,7 @@ impl GroupManager {
             hooks: Vec::new(),
             hooks_log_path: None,
             hook_error_store: None,
+            hook_store: None,
             hook_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_HOOKS)),
             groups: RwLock::new(map),
             lifecycle_lock: tokio::sync::Mutex::new(()),
@@ -457,30 +489,42 @@ impl GroupManager {
         let has_plugin_subscribers = !notes_peer::plugins::PluginRegistry::from_compiled()
             .hook_subscribers()
             .is_empty();
-        let hook_handle =
-            if self.hooks_enabled && (!self.hooks.is_empty() || has_plugin_subscribers) {
-                let log_path = self
-                    .hooks_log_path
-                    .clone()
-                    .unwrap_or_else(|| group_dir.join("hooks.log.jsonl"));
-                let error_store = self.hook_error_store.clone().unwrap_or_else(|| {
-                    Arc::new(HookErrorStore::new(hook_errors_path_for_log(&log_path)))
-                });
-                Some(spawn_group_hook_watcher_with_error_store(
-                    group_id,
-                    name_lock.clone(),
-                    markdown_dir.clone(),
-                    workspace.clone(),
-                    peer.clone(),
-                    self.hooks.clone(),
-                    log_path,
-                    error_store,
-                    self.hook_semaphore.clone(),
-                    stop_tx.subscribe(),
-                ))
-            } else {
-                None
-            };
+        let hook_handle = if let Some(ref store) = self.hook_store {
+            Some(spawn_group_hook_watcher_live(
+                group_id,
+                name_lock.clone(),
+                markdown_dir.clone(),
+                workspace.clone(),
+                peer.clone(),
+                store.subscribe(),
+                store.hooks_log_path().to_path_buf(),
+                Arc::clone(store.error_store()),
+                self.hook_semaphore.clone(),
+                stop_tx.subscribe(),
+            ))
+        } else if self.hooks_enabled && (!self.hooks.is_empty() || has_plugin_subscribers) {
+            let log_path = self
+                .hooks_log_path
+                .clone()
+                .unwrap_or_else(|| group_dir.join("hooks.log.jsonl"));
+            let error_store = self.hook_error_store.clone().unwrap_or_else(|| {
+                Arc::new(HookErrorStore::new(hook_errors_path_for_log(&log_path)))
+            });
+            Some(spawn_group_hook_watcher_with_error_store(
+                group_id,
+                name_lock.clone(),
+                markdown_dir.clone(),
+                workspace.clone(),
+                peer.clone(),
+                self.hooks.clone(),
+                log_path,
+                error_store,
+                self.hook_semaphore.clone(),
+                stop_tx.subscribe(),
+            ))
+        } else {
+            None
+        };
 
         let entry = Arc::new(RunningGroup {
             group_id,

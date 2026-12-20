@@ -2,7 +2,7 @@ use std::{
     collections::BTreeSet,
     fs::File,
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -15,9 +15,14 @@ use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 use yaml_edit::Document;
 
-use crate::workspace_path::{AssetPath, SETTINGS_FILE_NAME, SettingsPath, WorkspacePath};
+use crate::{
+    ignore_rules::IgnoreStack,
+    workspace_path::{AssetPath, AttachmentKind, SETTINGS_FILE_NAME, SettingsPath, WorkspacePath},
+};
 
 pub(crate) const MAX_MARKDOWN_BYTES: usize = 8 * 1024 * 1024;
+
+pub const SETTING_APPLY_IGNORE_RULES: &str = "apply-ignore-rules";
 
 /// The source boundaries and parsed YAML of a Markdown frontmatter block.
 pub struct FrontmatterSource<'a> {
@@ -100,6 +105,9 @@ pub fn parse_frontmatter(markdown: &str) -> Result<Option<FrontmatterSource<'_>>
 
 pub struct MarkdownRoot {
     directory: File,
+    root_path: PathBuf,
+    use_ignore_rules: bool,
+    global_ignore_override: Option<PathBuf>,
 }
 
 #[derive(Debug, Default)]
@@ -121,10 +129,139 @@ pub enum ProjectionOutcome {
 
 impl MarkdownRoot {
     pub fn open(path: &Path) -> Result<Self> {
-        let directory = fs::open(path, directory_flags(), Mode::empty())?;
+        Self::open_with_options(path, false, None)
+    }
+
+    /// Opens an arbitrary local directory with layered `~/.spiti/ignore` and `.gitignore` filtering.
+    pub fn open_local_directory(path: &Path) -> Result<Self> {
+        Self::open_with_options(path, true, None)
+    }
+
+    pub fn open_with_options(
+        path: &Path,
+        use_ignore_rules: bool,
+        global_ignore_override: Option<PathBuf>,
+    ) -> Result<Self> {
+        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let directory = fs::open(&canonical, directory_flags(), Mode::empty())?;
         Ok(Self {
             directory: directory.into(),
+            root_path: canonical,
+            use_ignore_rules,
+            global_ignore_override,
         })
+    }
+
+    pub fn open_for_store(path: &Path, store: &crate::checkpoint::CheckpointStore) -> Result<Self> {
+        let use_ignore = store.setting(SETTING_APPLY_IGNORE_RULES)?.as_deref() == Some(b"1");
+        Self::open_with_options(path, use_ignore, None)
+    }
+
+    pub fn root_path(&self) -> &Path {
+        &self.root_path
+    }
+
+    pub fn uses_ignore_rules(&self) -> bool {
+        self.use_ignore_rules
+    }
+
+    fn make_ignore_stack(&self) -> Option<IgnoreStack> {
+        self.use_ignore_rules
+            .then(|| IgnoreStack::from_global(self.global_ignore_override.as_deref()))
+    }
+
+    /// Resolves an on-disk asset path strictly inside `self.directory` without following symlinks
+    /// and respecting ignore rules when enabled. Never copies bytes into `LocalBlobStore`.
+    pub fn resolve_direct_asset_path(&self, path: &AssetPath) -> Result<Option<(PathBuf, u64)>> {
+        let mut ignore = self.make_ignore_stack();
+        if let Some(stack) = ignore.as_mut() {
+            stack.push_dir_gitignore(&self.directory, "");
+        }
+        let segments: Vec<&str> = path.as_str().split('/').collect();
+        let mut current: Option<File> = None;
+        let mut rel_prefix = String::new();
+        for (idx, segment) in segments.iter().enumerate() {
+            let dir = current.as_ref().unwrap_or(&self.directory);
+            let rel = format!("{rel_prefix}{segment}");
+            let is_last = idx + 1 == segments.len();
+            if let Some(stack) = ignore.as_ref()
+                && stack.is_ignored(&rel, !is_last)
+            {
+                return Ok(None);
+            }
+            if is_last {
+                match fs::statat(dir, *segment, fs::AtFlags::SYMLINK_NOFOLLOW) {
+                    Ok(stat)
+                        if fs::FileType::from_raw_mode(stat.st_mode)
+                            == fs::FileType::RegularFile =>
+                    {
+                        return Ok(Some((
+                            self.root_path.join(path.as_str()),
+                            stat.st_size as u64,
+                        )));
+                    }
+                    Ok(_) | Err(Errno::NOENT | Errno::LOOP | Errno::NOTDIR | Errno::ACCESS) => {
+                        return Ok(None);
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            } else {
+                match fs::openat(dir, *segment, directory_flags(), Mode::empty()) {
+                    Ok(fd) => {
+                        let next_dir = File::from(fd);
+                        rel_prefix = format!("{rel}/");
+                        if let Some(stack) = ignore.as_mut() {
+                            stack.push_dir_gitignore(&next_dir, &rel_prefix);
+                        }
+                        current = Some(next_dir);
+                    }
+                    Err(Errno::NOENT | Errno::LOOP | Errno::NOTDIR | Errno::ACCESS) => {
+                        return Ok(None);
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Lists non-ignored media/document attachment assets directly from disk (no blob copying).
+    pub fn list_direct_attachment_assets(&self) -> Result<Vec<(AssetPath, PathBuf, u64)>> {
+        let mut ignore = self.make_ignore_stack();
+        let mut out = Vec::new();
+        walk_workspace_files(
+            &self.directory,
+            "",
+            false,
+            ignore.as_mut(),
+            &mut |path, _| {
+                let Ok(asset) = AssetPath::parse(&path) else {
+                    return;
+                };
+                if !is_direct_attachment_candidate(&asset) {
+                    return;
+                }
+                let full_path = self.root_path.join(asset.as_str());
+                let byte_len = std::fs::symlink_metadata(&full_path)
+                    .ok()
+                    .filter(|meta| meta.file_type().is_file())
+                    .map(|meta| meta.len())
+                    .unwrap_or(0);
+                out.push((asset, full_path, byte_len));
+            },
+        )?;
+        Ok(out)
+    }
+
+    /// Returns true if a `.settings.json` file already exists at `path` on disk.
+    pub fn settings_file_exists(&self, path: &SettingsPath) -> bool {
+        match self.parent_str(path.as_str(), false) {
+            Ok((parent, name)) => matches!(
+                fs::statat(&parent, name, fs::AtFlags::SYMLINK_NOFOLLOW),
+                Ok(stat) if fs::FileType::from_raw_mode(stat.st_mode) == fs::FileType::RegularFile
+            ),
+            Err(_) => false,
+        }
     }
 
     pub fn folder_identity(&self) -> Result<String> {
@@ -249,48 +386,80 @@ impl MarkdownRoot {
     }
 
     pub fn list_all(&self) -> Result<WorkspaceDiskListing> {
+        self.list_all_with_options(true)
+    }
+
+    pub fn list_all_with_options(&self, include_assets: bool) -> Result<WorkspaceDiskListing> {
         let mut listing = WorkspaceDiskListing::default();
-        walk_workspace_files(&self.directory, "", true, &mut |path, is_settings_file| {
-            if is_settings_file {
-                if SettingsPath::parse(&path).is_ok() {
-                    listing.settings.insert(path);
+        let mut ignore = self.make_ignore_stack();
+        walk_workspace_files(
+            &self.directory,
+            "",
+            true,
+            ignore.as_mut(),
+            &mut |path, is_settings_file| {
+                if is_settings_file {
+                    if SettingsPath::parse(&path).is_ok() {
+                        listing.settings.insert(path);
+                    }
+                } else if WorkspacePath::parse(&path).is_ok() {
+                    listing.notes.insert(path);
+                } else if include_assets && AssetPath::parse(&path).is_ok() {
+                    listing.assets.insert(path);
                 }
-            } else if WorkspacePath::parse(&path).is_ok() {
-                listing.notes.insert(path);
-            } else if AssetPath::parse(&path).is_ok() {
-                listing.assets.insert(path);
-            }
-        })?;
+            },
+        )?;
         Ok(listing)
     }
 
     pub fn list(&self) -> Result<BTreeSet<String>> {
         let mut paths = BTreeSet::new();
-        walk_workspace_files(&self.directory, "", false, &mut |path, _| {
-            if WorkspacePath::parse(&path).is_ok() {
-                paths.insert(path);
-            }
-        })?;
+        let mut ignore = self.make_ignore_stack();
+        walk_workspace_files(
+            &self.directory,
+            "",
+            false,
+            ignore.as_mut(),
+            &mut |path, _| {
+                if WorkspacePath::parse(&path).is_ok() {
+                    paths.insert(path);
+                }
+            },
+        )?;
         Ok(paths)
     }
 
     pub fn list_assets(&self) -> Result<BTreeSet<String>> {
         let mut paths = BTreeSet::new();
-        walk_workspace_files(&self.directory, "", false, &mut |path, _| {
-            if AssetPath::parse(&path).is_ok() {
-                paths.insert(path);
-            }
-        })?;
+        let mut ignore = self.make_ignore_stack();
+        walk_workspace_files(
+            &self.directory,
+            "",
+            false,
+            ignore.as_mut(),
+            &mut |path, _| {
+                if AssetPath::parse(&path).is_ok() {
+                    paths.insert(path);
+                }
+            },
+        )?;
         Ok(paths)
     }
 
     pub fn list_settings(&self) -> Result<BTreeSet<String>> {
         let mut paths = BTreeSet::new();
-        walk_workspace_files(&self.directory, "", true, &mut |path, is_settings_file| {
-            if is_settings_file && SettingsPath::parse(&path).is_ok() {
-                paths.insert(path);
-            }
-        })?;
+        let mut ignore = self.make_ignore_stack();
+        walk_workspace_files(
+            &self.directory,
+            "",
+            true,
+            ignore.as_mut(),
+            &mut |path, is_settings_file| {
+                if is_settings_file && SettingsPath::parse(&path).is_ok() {
+                    paths.insert(path);
+                }
+            },
+        )?;
         Ok(paths)
     }
 
@@ -528,54 +697,95 @@ fn staged_name(id: Uuid) -> String {
     format!(".household-write-{id}")
 }
 
+fn is_direct_attachment_candidate(asset: &AssetPath) -> bool {
+    if asset.kind() != AttachmentKind::File {
+        return true;
+    }
+    let leaf = asset
+        .as_str()
+        .rsplit_once('/')
+        .map_or(asset.as_str(), |(_, l)| l);
+    let Some((_, ext)) = leaf.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "pdf" | "svg" | "mp4" | "mov" | "webm"
+    )
+}
+
 fn walk_workspace_files<F: FnMut(String, bool)>(
     directory: &File,
     prefix: &str,
     include_settings: bool,
+    mut ignore: Option<&mut IgnoreStack>,
     on_file: &mut F,
 ) -> Result<()> {
-    for entry in fs::Dir::read_from(directory)? {
-        let entry = entry?;
-        let Ok(name) = entry.file_name().to_str() else {
-            continue;
-        };
-        let normalized: String = name.nfc().collect();
-        let is_settings_file = normalized == SETTINGS_FILE_NAME;
-        if normalized.starts_with('.') && !(include_settings && is_settings_file) {
-            continue;
-        }
-        let path = format!("{prefix}{normalized}");
-        if path.len() > 1024 {
-            continue;
-        }
-        let file_type = match entry.file_type() {
-            fs::FileType::Unknown => {
-                match fs::statat(directory, name, fs::AtFlags::SYMLINK_NOFOLLOW) {
-                    Ok(stat) => fs::FileType::from_raw_mode(stat.st_mode),
-                    Err(Errno::NOENT) => continue,
-                    Err(error) => return Err(error.into()),
-                }
+    let ignore_checkpoint = ignore
+        .as_deref_mut()
+        .map(|stack| stack.push_dir_gitignore(directory, prefix));
+    let result = (|| -> Result<()> {
+        for entry in fs::Dir::read_from(directory)? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().to_str() else {
+                continue;
+            };
+            let normalized: String = name.nfc().collect();
+            let is_settings_file = normalized == SETTINGS_FILE_NAME;
+            if normalized.starts_with('.') && !(include_settings && is_settings_file) {
+                continue;
             }
-            known => known,
-        };
-        match file_type {
-            fs::FileType::Directory if !normalized.starts_with('.') => {
-                match fs::openat(directory, name, directory_flags(), Mode::empty()) {
-                    Ok(fd) => walk_workspace_files(
-                        &File::from(fd),
-                        &format!("{path}/"),
-                        include_settings,
-                        on_file,
-                    )?,
-                    Err(Errno::NOENT | Errno::LOOP | Errno::NOTDIR) => continue,
-                    Err(error) => return Err(error.into()),
-                }
+            let path = format!("{prefix}{normalized}");
+            if path.len() > 1024 {
+                continue;
             }
-            fs::FileType::RegularFile => on_file(path, is_settings_file),
-            _ => {}
+            let file_type = match entry.file_type() {
+                fs::FileType::Unknown => {
+                    match fs::statat(directory, name, fs::AtFlags::SYMLINK_NOFOLLOW) {
+                        Ok(stat) => fs::FileType::from_raw_mode(stat.st_mode),
+                        Err(Errno::NOENT | Errno::ACCESS) => continue,
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                known => known,
+            };
+            match file_type {
+                fs::FileType::Directory if !normalized.starts_with('.') => {
+                    if let Some(stack) = ignore.as_deref()
+                        && stack.is_ignored(&path, true)
+                    {
+                        continue;
+                    }
+                    match fs::openat(directory, name, directory_flags(), Mode::empty()) {
+                        Ok(fd) => walk_workspace_files(
+                            &File::from(fd),
+                            &format!("{path}/"),
+                            include_settings,
+                            ignore.as_deref_mut(),
+                            on_file,
+                        )?,
+                        Err(Errno::NOENT | Errno::LOOP | Errno::NOTDIR | Errno::ACCESS) => continue,
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                fs::FileType::RegularFile => {
+                    if !is_settings_file
+                        && let Some(stack) = ignore.as_deref()
+                        && stack.is_ignored(&path, false)
+                    {
+                        continue;
+                    }
+                    on_file(path, is_settings_file);
+                }
+                _ => {}
+            }
         }
+        Ok(())
+    })();
+    if let (Some(stack), Some(checkpoint)) = (ignore, ignore_checkpoint) {
+        stack.pop_to(checkpoint);
     }
-    Ok(())
+    result
 }
 
 fn directory_flags() -> OFlags {

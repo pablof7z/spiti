@@ -720,6 +720,7 @@ struct WorkspaceRootView: View {
                     WorkspaceSidebarDrawerOverlay(
                         isPresented: $showingTreeSheet,
                         store: store,
+                        download: sync.download,
                         fallbackGroupName: store.groupName,
                         joinedGroups: joinedGroups,
                         activeGroupLocation: activeGroupLocation,
@@ -2484,6 +2485,11 @@ struct WorkspaceRootView: View {
             systemImage: "macwindow.badge.plus",
             keywords: ["window", "detach", "detached", "pop out", "independent", "open", "new"])
 
+        addDispatched(CommandID.openFolder, title: "Open Folder…",
+            subtitle: "Open a local directory as a workspace", category: .window,
+            systemImage: "folder.badge.plus",
+            keywords: ["folder", "directory", "open", "local", "workspace"])
+
         addDispatched(CommandID.newWindow, title: "New Window", category: .window, systemImage: "macwindow.badge.plus",
             keywords: ["window", "new", "open"])
 
@@ -2837,6 +2843,15 @@ struct WorkspaceRootView: View {
                 #else
                 return .unavailable(reason: "Detached windows unavailable")
                 #endif
+            case CommandID.openFolder:
+                #if targetEnvironment(macCatalyst)
+                guard WorkspaceCommandRouter.shared.openFolderPickerIfAvailable() else {
+                    return .unavailable(reason: "Folder picker unavailable")
+                }
+                return .executed
+                #else
+                return .unavailable(reason: "Open Folder is available on Mac")
+                #endif
             case CommandID.newWindow:
                 #if targetEnvironment(macCatalyst)
                 openWindow(id: "workspace")
@@ -3186,44 +3201,44 @@ struct WorkspaceDestinationRouter: View {
     }
 }
 
-private struct WorkspaceDownloadStatus: View {
+struct WorkspaceDownloadIndicator: View {
     @ObservedObject var download: WorkspaceDownload
 
     var body: some View {
-        if let status = download.status {
-            Group {
-                if let notes = status.notes {
-                    DisclosureGroup {
-                        ProgressView(value: Double(notes.received), total: Double(notes.total))
-                            .accessibilityLabel("Note download progress")
-                        Text("\(notes.received) of \(notes.total) notes downloaded")
-                            .accessibilityIdentifier("sync-download-count")
-                    } label: {
-                        heading(receiving: status.isReceiving)
-                    }
-                } else {
-                    heading(receiving: status.isReceiving)
+        Color.clear
+            .frame(width: 44, height: 18)
+            .overlay {
+                if let status = download.status {
+                    indicator(for: status)
                 }
             }
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .background(Color(.systemBackground))
-        }
     }
 
-    private func heading(receiving: Bool) -> some View {
-        HStack(spacing: 8) {
-            if receiving {
+    private func indicator(for status: WorkspaceDownload.Status) -> some View {
+        let label = status.isReceiving ? "Syncing group" : "Waiting to sync"
+        let count = status.notes.map { "\($0.received) of \($0.total) notes downloaded" } ?? ""
+
+        return Group {
+            if !status.isReceiving {
+                Image(systemName: "clock")
+                    .font(.footnote)
+            } else if let notes = status.notes, notes.total > 0 {
+                ProgressView(value: Double(notes.received), total: Double(notes.total))
+                    .progressViewStyle(.linear)
+                    .tint(Color.secondary)
+            } else {
                 ProgressView()
                     .controlSize(.small)
-                    .accessibilityHidden(true)
             }
-            Text(receiving ? "Syncing group" : "Waiting to sync")
-                .accessibilityIdentifier("sync-download-status")
         }
+        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue(count)
+        .accessibilityIdentifier("sync-download-status")
+        #if targetEnvironment(macCatalyst)
+        .help(count.isEmpty ? label : "\(label). \(count)")
+        #endif
     }
 }
 
@@ -4257,8 +4272,6 @@ struct WorkspaceDocumentScreen: View {
                         .background(Color(.systemBackground))
                         .overlay(alignment: .bottom) { Divider() }
                         .accessibilityIdentifier("sync-status")
-                } else if isRoot {
-                    WorkspaceDownloadStatus(download: sync.download)
                 }
                 if let path = activePath, store.isArchived(path: path) {
                     let isDirect = store.isDirectlyArchived(path: path)

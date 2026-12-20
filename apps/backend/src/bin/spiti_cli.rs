@@ -59,27 +59,47 @@ pub(crate) struct Cli {
     pub(crate) command: Option<Command>,
 }
 
-/// Group selector scoped strictly to group-aware commands.
+/// Workspace selector scoped strictly to workspace-aware commands.
 #[derive(Debug, Clone, Args, Default)]
 pub(crate) struct GroupArgs {
-    /// Target group name or slug [env: SPITI_GROUP]
-    #[arg(short = 'g', long = "group", value_name = "GROUP")]
+    /// Target workspace name or slug [env: SPITI_WORKSPACE, SPITI_GROUP]
+    #[arg(
+        short = 'w',
+        long = "workspace",
+        visible_short_alias = 'g',
+        visible_alias = "group",
+        value_name = "WORKSPACE"
+    )]
     pub(crate) group: Option<String>,
 }
 
 impl GroupArgs {
-    pub(crate) fn resolved(&self) -> Option<String> {
+    /// Returns the workspace selector explicitly passed on the command line (`-w`/`-g`),
+    /// ignoring ambient environment variables.
+    pub(crate) fn explicit_flag(&self) -> Option<String> {
         self.group
             .as_deref()
             .map(str::trim)
             .filter(|v| !v.is_empty())
             .map(str::to_owned)
+    }
+
+    /// Returns the workspace selector from ambient environment (`SPITI_WORKSPACE` or `SPITI_GROUP`).
+    pub(crate) fn env_selector(&self) -> Option<String> {
+        env::var("SPITI_WORKSPACE")
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
             .or_else(|| {
                 env::var("SPITI_GROUP")
                     .ok()
                     .map(|v| v.trim().to_owned())
                     .filter(|v| !v.is_empty())
             })
+    }
+
+    pub(crate) fn resolved(&self) -> Option<String> {
+        self.explicit_flag().or_else(|| self.env_selector())
     }
 }
 
@@ -435,7 +455,7 @@ impl OpenSplitDirection {
         .multiple(false)
 ))]
 pub(crate) struct OpenArgs {
-    /// Logical Spiti+ path (e.g. `/`, `/projects/spiti`, `/views/todos`)
+    /// Logical Spiti+ path (e.g. `/`, `/projects/spiti`) or local directory/file (e.g. `.`, `~/src`, `file.md`)
     #[arg(value_name = "PATH")]
     pub(crate) path: String,
 

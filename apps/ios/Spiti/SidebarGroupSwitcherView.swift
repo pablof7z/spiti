@@ -120,10 +120,16 @@ struct SidebarGroupSwitcherView: View {
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
         case .macHeader:
+            let activeEntry = joinedGroups.first(where: { $0.location == activeGroupLocation })
             HStack(spacing: 6) {
                 if let rootIcon, !rootIcon.isEmpty, WorkspacePath.attachmentKind(for: rootIcon) != .image {
                     Text(rootIcon)
                         .font(.system(size: 16))
+                        .accessibilityHidden(true)
+                } else if activeEntry?.isLocalOnly == true {
+                    Image(systemName: "folder")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Color(.secondaryLabel))
                         .accessibilityHidden(true)
                 }
                 Text(groupTitle)
@@ -282,11 +288,13 @@ private struct SidebarGroupSwitcherDropdownCard: View {
     private func groupRow(for entry: JoinedGroupEntry) -> some View {
         let isActive = entry.location == activeGroupLocation
         let isHovered = hoveredRowID == entry.id
-        let subtitle: String? = entry.memberCount > 0 ? memberCountLabel(entry.memberCount) : nil
+        let subtitle: String? = entry.isLocalOnly
+            ? "Local folder"
+            : (entry.memberCount > 0 ? memberCountLabel(entry.memberCount) : nil)
         let accessibilityValue: String = {
             switch (isActive, subtitle) {
-            case (true, let sub?): return "Current group, \(sub)"
-            case (true, nil): return "Current group"
+            case (true, let sub?): return "Current workspace, \(sub)"
+            case (true, nil): return "Current workspace"
             case (false, let sub?): return sub
             case (false, nil): return ""
             }
@@ -297,6 +305,12 @@ private struct SidebarGroupSwitcherDropdownCard: View {
                 onSelectGroup(entry)
             } label: {
                 HStack(alignment: .center, spacing: 10) {
+                    if entry.isLocalOnly {
+                        Image(systemName: "folder")
+                            .font(.subheadline)
+                            .foregroundStyle(Color(.secondaryLabel))
+                            .accessibilityHidden(true)
+                    }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(entry.name)
                             .font(.body.weight(.medium))
