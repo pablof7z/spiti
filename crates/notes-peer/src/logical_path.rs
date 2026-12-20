@@ -237,10 +237,17 @@ impl ResolvedWrite {
     }
 }
 
+pub struct ResolvedScope {
+    pub directory: String,
+    pub leaf: String,
+    pub owner: Option<WorkspacePath>,
+}
+
 /// Single-source-of-truth bidirectional disambiguator between storage `WorkspacePath`s and
 /// canonical `LogicalPath`s for a workspace catalog.
 #[derive(Clone, Debug)]
 pub struct PathResolver {
+    storage_order: Vec<WorkspacePath>,
     storage_by_key: HashMap<String, WorkspacePath>,
     storage_to_info: HashMap<String, LogicalPathInfo>,
     logical_to_storage: HashMap<String, WorkspacePath>,
@@ -267,6 +274,7 @@ impl PathResolver {
         }
 
         Self {
+            storage_order: ordered,
             storage_by_key,
             storage_to_info,
             logical_to_storage,
@@ -302,6 +310,49 @@ impl PathResolver {
         self.logical_to_storage
             .get(&logical.comparison_key())
             .cloned()
+    }
+
+    pub fn existing_scope_folder(
+        &self,
+        logical: &LogicalPath,
+        mut eligible: impl FnMut(&WorkspacePath) -> bool,
+    ) -> Option<String> {
+        if logical.is_root() {
+            return None;
+        }
+        let relative = logical.as_str().trim_start_matches('/');
+        let depth = relative.split('/').count();
+        let prefix = format!("{}/", path_comparison_key(relative));
+        let descendant = self
+            .storage_order
+            .iter()
+            .find(|storage| storage.comparison_key().starts_with(&prefix) && eligible(storage))?;
+        Some(
+            descendant
+                .as_str()
+                .split('/')
+                .take(depth)
+                .collect::<Vec<_>>()
+                .join("/"),
+        )
+    }
+
+    pub fn resolve_scope(&self, logical: &LogicalPath) -> ResolvedScope {
+        let owner = self.resolve_existing(logical);
+        let directory = if logical.is_root() {
+            String::new()
+        } else if let Some(owner) = &owner {
+            self.companion_dir_for_storage(owner)
+        } else {
+            self.existing_scope_folder(logical, |_| true)
+                .unwrap_or_else(|| logical.as_str().trim_start_matches('/').to_owned())
+        };
+        let leaf = directory.rsplit('/').next().unwrap_or("").to_owned();
+        ResolvedScope {
+            directory,
+            leaf,
+            owner,
+        }
     }
 
     /// Resolves a logical path for write/create.

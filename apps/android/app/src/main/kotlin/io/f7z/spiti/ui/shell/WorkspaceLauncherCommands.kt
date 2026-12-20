@@ -16,6 +16,7 @@ import io.f7z.spiti.ui.commands.LauncherTarget
 import io.f7z.spiti.ui.commands.WorkspaceCommand
 import io.f7z.spiti.ui.commands.WorkspaceCommandID
 import io.f7z.spiti.ui.commands.launchableInWorkspace
+import io.f7z.spiti.ui.commands.targetDirectory
 
 internal enum class LauncherPageAction { DELETE, SETTINGS, CHANGES }
 
@@ -44,11 +45,12 @@ internal fun workspaceLauncherCommands(
             for (action in PathQuickActions.resolve(
                 scope, QuickActionSurface.PALETTE, groupId, state.localSettings, state.sharedPathSettings,
             ).launchableInWorkspace()) {
+                val directory = action.targetDirectory() ?: continue
                 add(WorkspaceCommand(
                     LauncherTarget.QuickAction(action.reference),
                     action.action.name,
                     "Quick Actions",
-                    WorkspacePath.logicalDirectoryPath(action.targetDirectory),
+                    WorkspacePath.logicalDirectoryPath(directory),
                 ))
             }
             addCommand(WorkspaceCommandID.NEW_NOTE, "Create note", "Note") {

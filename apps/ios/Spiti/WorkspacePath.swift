@@ -191,16 +191,12 @@ struct LogicalPathCatalog {
 
     func existingFolderDirectory(
         for scope: CanonicalLogicalPath,
-        including acceptsPath: (String) -> Bool = { _ in true }
+        including acceptsPath: ((String) -> Bool)? = nil
     ) -> String? {
-        guard !scope.isRoot else { return nil }
-        let expected = ResolvedScope(scope: scope, directory: scope.relativeDirectoryPath, ownerPath: nil)
-        for path in storagePaths {
-            if let suffix = expected.relativeStoragePath(path), acceptsPath(path) {
-                return String(path[..<suffix.startIndex].dropLast())
-            }
-        }
-        return nil
+        resolver?.existingScopeFolder(
+            logicalPath: scope.rawValue,
+            eligibleStoragePaths: acceptsPath.map { storagePaths.filter($0) }
+        )
     }
 
     func displayPath(forStorage storagePath: String, relativeTo scope: ResolvedScope?) -> String {
@@ -218,7 +214,6 @@ struct LogicalPathCatalog {
         if let storage = resolveStoragePath(for: scope) { return logicalPath(forStorage: storage) }
         return casedScope(for: scope)
     }
-
 
     func casedScope(for scope: CanonicalLogicalPath) -> String {
         "/" + storageDirectory(for: scope)

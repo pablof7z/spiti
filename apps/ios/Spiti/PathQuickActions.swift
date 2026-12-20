@@ -510,54 +510,14 @@ extension LayeredSettingsResolver {
 // MARK: - Path Quick Actions Resolver
 
 enum PathQuickActionResolver {
-    /// Splits a user-entered relative/absolute path into trimmed non-empty segments, rejecting `..`,
-    /// backslashes, and control characters, and stripping `.` segments.
-    private static func cleanedPathSegments(_ raw: String) -> [String]? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { return [] }
-        if trimmed.contains("\\") || trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
-            return nil
-        }
-        var segments: [String] = []
-        for rawPart in trimmed.split(separator: "/", omittingEmptySubsequences: true) {
-            let part = String(rawPart).trimmingCharacters(in: .whitespacesAndNewlines)
-            if part.isEmpty || part == "." { continue }
-            if part == ".." { return nil }
-            segments.append(part)
-        }
-        return segments
-    }
-
-    /// Validates whether a user-entered target path is safe and accepted by Rust `WorkspacePath::parse`.
     static func isValidTargetPath(_ raw: String) -> Bool {
-        guard let segments = cleanedPathSegments(raw) else { return false }
-        if segments.isEmpty { return true }
-        let probe = (segments + ["__probe__.md"]).joined(separator: "/")
-        return WorkspacePath.normalize(probe) != nil
+        resolveQuickActionDirectory(target: raw, anchor: "/") != nil
     }
 
-    /// Resolves a quick action's `targetPath` relative to `anchorScopePath` (or workspace root if prefixed with `/`).
-    /// Returns a normalized workspace directory path without leading/trailing `/` (empty string means workspace root).
     static func resolveTargetDirectory(targetPath: String, anchorScopePath: String) -> String {
-        let trimmedTarget = targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedAnchor = LayeredSettingsResolver.normalizePath(anchorScopePath)
-        let anchorSegments = normalizedAnchor
-            .split(separator: "/", omittingEmptySubsequences: true)
-            .map(String.init)
-
-        guard isValidTargetPath(trimmedTarget),
-              let targetSegments = cleanedPathSegments(trimmedTarget)
-        else {
-            return anchorSegments.joined(separator: "/")
-        }
-
-        let combined = trimmedTarget.hasPrefix("/") ? targetSegments : (anchorSegments + targetSegments)
-        if combined.isEmpty { return "" }
-        let probe = (combined + ["__probe__.md"]).joined(separator: "/")
-        guard let normalizedProbe = WorkspacePath.normalize(probe) else {
-            return anchorSegments.joined(separator: "/")
-        }
-        return WorkspacePath.parentDirectory(of: normalizedProbe)
+        resolveQuickActionDirectory(target: targetPath, anchor: anchorScopePath)
+            ?? resolveQuickActionDirectory(target: "", anchor: anchorScopePath)
+            ?? ""
     }
 
     /// Collects actions explicitly defined at `scopePath`, merging personal over shared for matching IDs.

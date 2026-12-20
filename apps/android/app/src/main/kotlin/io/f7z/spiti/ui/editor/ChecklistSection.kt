@@ -83,6 +83,8 @@ import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
 import io.f7z.spiti.domain.workspace.WorkspacePath
+import uniffi.notes_peer.availableNoteStoragePath
+import uniffi.notes_peer.suggestedNoteSlug
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -115,10 +117,10 @@ object ChecklistSubNotePromoter {
     fun proposedChildPath(
         pending: PendingSubNote,
         existingPaths: Set<String>,
-    ): String = WorkspacePath.proposeChildPath(
-        label = pending.title.ifEmpty { "To-do" },
-        fromParentPath = pending.parentPath,
-        existingPaths = existingPaths,
+    ): String = availableNoteStoragePath(
+        directory = WorkspacePath.Catalog(existingPaths).companionDirectory(pending.parentPath),
+        slug = suggestedNoteSlug(pending.title, "To-do"),
+        existingPaths = existingPaths.toList(),
     )
 
     fun promote(

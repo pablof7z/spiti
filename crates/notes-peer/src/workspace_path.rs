@@ -100,6 +100,39 @@ pub fn available_note_storage_path(
     select_note_storage_path(directory.trim_matches('/'), &slug, &existing)
 }
 
+/// Resolve an action's user-entered destination in the workspace directory namespace.
+#[uniffi::export]
+pub fn resolve_quick_action_directory(target: String, anchor: String) -> Option<String> {
+    let target = target.trim();
+    if target.contains(|character: char| character == '\\' || character.is_control()) {
+        return None;
+    }
+    let parts = target
+        .split('/')
+        .map(str::trim)
+        .filter(|part| !matches!(*part, "" | "."));
+    let anchor = if target.starts_with('/') {
+        String::new()
+    } else {
+        crate::logical_path::LogicalPath::parse(&anchor)
+            .ok()?
+            .as_str()
+            .trim_start_matches('/')
+            .to_owned()
+    };
+    let directory: String = std::iter::once(anchor.as_str())
+        .chain(parts)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
+        .nfc()
+        .collect();
+    if !directory.is_empty() {
+        validate_portable_path(&directory).ok()?;
+    }
+    Some(directory)
+}
+
 pub const SETTINGS_FILE_NAME: &str = ".settings.json";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -513,6 +546,25 @@ fn reserved_device_name(component: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_action_directories_use_portable_workspace_paths() {
+        let anchor = || "/projects/Spiti".to_owned();
+        assert_eq!(
+            resolve_quick_action_directory("bugs".to_owned(), anchor()).as_deref(),
+            Some("projects/Spiti/bugs")
+        );
+        assert_eq!(
+            resolve_quick_action_directory("/shared//./bugs".to_owned(), anchor()).as_deref(),
+            Some("shared/bugs")
+        );
+        for invalid in ["../escape", r"bad\directory", "private/NUL"] {
+            assert_eq!(
+                resolve_quick_action_directory(invalid.to_owned(), anchor()),
+                None
+            );
+        }
+    }
 
     #[test]
     fn readme_helpers_and_cli_display_path() {

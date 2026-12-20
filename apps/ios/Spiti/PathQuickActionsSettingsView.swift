@@ -340,9 +340,9 @@ struct PathQuickActionEditorView: View {
             case .thisPath:
                 return normalizedScope
             case .directChildren:
-                return normalizedScope == "/" ? "/child" : "\(normalizedScope)/<child>"
+                return normalizedScope == "/" ? "/child" : "\(normalizedScope)/child"
             case .descendants:
-                return normalizedScope == "/" ? "/<path>" : "\(normalizedScope)/<subpath>"
+                return normalizedScope == "/" ? "/path" : "\(normalizedScope)/subpath"
             }
         }()
         let dir = PathQuickActionResolver.resolveTargetDirectory(

@@ -575,36 +575,30 @@ impl LogicalPathResolver {
 
     pub fn resolve_scope(&self, logical_path: String) -> Option<WorkspaceScopeLocation> {
         let logical = LogicalPath::parse(&logical_path).ok()?;
-        let owner = self.inner.resolve_existing(&logical);
-        let directory = if logical.is_root() {
-            String::new()
-        } else if let Some(owner) = &owner {
-            self.inner.companion_dir_for_storage(owner)
-        } else {
-            let relative = logical.as_str().trim_start_matches('/');
-            let depth = relative.split('/').count();
-            let prefix = format!("{}/", crate::logical_path::path_comparison_key(relative));
-            self.mappings
-                .iter()
-                .find(|entry| {
-                    crate::logical_path::path_comparison_key(&entry.storage_path)
-                        .starts_with(&prefix)
-                })
-                .map(|entry| {
-                    entry
-                        .storage_path
-                        .split('/')
-                        .take(depth)
-                        .collect::<Vec<_>>()
-                        .join("/")
-                })
-                .unwrap_or_else(|| relative.to_owned())
-        };
-        let leaf = directory.rsplit('/').next().unwrap_or("").to_owned();
+        let location = self.inner.resolve_scope(&logical);
         Some(WorkspaceScopeLocation {
-            directory,
-            leaf,
-            owner_storage_path: owner.map(|path| path.as_str().to_owned()),
+            directory: location.directory,
+            leaf: location.leaf,
+            owner_storage_path: location.owner.map(|path| path.as_str().to_owned()),
+        })
+    }
+
+    pub fn existing_scope_folder(
+        &self,
+        logical_path: String,
+        eligible_storage_paths: Option<Vec<String>>,
+    ) -> Option<String> {
+        let logical = LogicalPath::parse(&logical_path).ok()?;
+        let eligible: Option<HashSet<_>> = eligible_storage_paths.map(|paths| {
+            paths
+                .into_iter()
+                .map(|path| crate::logical_path::path_comparison_key(&path))
+                .collect()
+        });
+        self.inner.existing_scope_folder(&logical, |path| {
+            eligible
+                .as_ref()
+                .is_none_or(|eligible| eligible.contains(&path.comparison_key()))
         })
     }
 

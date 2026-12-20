@@ -1,6 +1,7 @@
 package io.f7z.spiti.ui.commands
 
 import uniffi.notes_peer.acceptsTemplateDraftProperty
+import uniffi.notes_peer.resolveQuickActionDirectory
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -88,7 +89,7 @@ fun QuickActionsSettings(
                 if (inheritedActions.isNotEmpty()) {
                     Text("Inherited", style = MaterialTheme.typography.titleSmall)
                     for (inherited in inheritedActions) {
-                        val destination = inherited.targetDirectory.ifEmpty { "/" }
+                        val destination = inherited.targetDirectory()?.ifEmpty { "/" } ?: continue
                         Text(inherited.action.name, style = MaterialTheme.typography.bodyMedium)
                         Text(
                             "From ${inherited.definedAt} → $destination",
@@ -115,7 +116,7 @@ private fun QuickActionEditor(
     var scopeMenu by remember { mutableStateOf(false) }
     var remove by remember { mutableStateOf(false) }
     val valid = draft.name.isNotBlank() &&
-        PathQuickActions.targetDirectory(draft.targetPath, anchor) != null &&
+        resolveQuickActionDirectory(draft.targetPath, anchor) != null &&
         draft.properties.all {
             it in action.properties || acceptsTemplateDraftProperty(it.key, draft.templatePath != null)
         } &&

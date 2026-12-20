@@ -1217,6 +1217,28 @@ pub fn render_template_draft(
 }
 
 #[uniffi::export]
+pub fn template_anchor_title(
+    leaf: String,
+    owner_title: Option<String>,
+    workspace_name: Option<String>,
+) -> String {
+    let title = if leaf.is_empty() {
+        workspace_name.as_deref().map(str::trim).unwrap_or("")
+    } else {
+        owner_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .unwrap_or(&leaf)
+    };
+    if title.is_empty() {
+        "Home".to_owned()
+    } else {
+        title.to_owned()
+    }
+}
+
+#[uniffi::export]
 pub fn quick_action_fallback_name(name: String) -> String {
     let name = name.trim();
     if let Some((verb, rest)) = name.split_once(char::is_whitespace)
@@ -1494,16 +1516,6 @@ fn parse_template_variables(
     Ok(variables)
 }
 
-#[uniffi::export]
-pub fn read_template_variables(markdown: String) -> Vec<TemplateVariableDefinition> {
-    let read = || -> Option<Vec<TemplateVariableDefinition>> {
-        let header = parse_frontmatter(&markdown).ok()?;
-        let properties = header.semantic_properties()?;
-        parse_template_variables(&header.authored_template_variables(&properties)?, false).ok()
-    };
-    read().unwrap_or_default()
-}
-
 /// Parse a Markdown note for native editing using the same metadata as search.
 #[uniffi::export]
 pub fn editor_frontmatter(markdown: String) -> EditorFrontmatter {
@@ -1553,10 +1565,7 @@ fn note_template_source(
     if semantic_document_kind(properties) != Some(DocumentKind::Template) {
         return None;
     }
-    let variables = header
-        .authored_template_variables(properties)
-        .and_then(|value| parse_template_variables(&value, false).ok())
-        .unwrap_or_default();
+    let variables = header.template_variables(properties);
     let target_type = property_matching(properties, "note_type")
         .and_then(FrontmatterProperty::authored_scalar)
         .map(|scalar| scalar.value);
@@ -1763,6 +1772,15 @@ fn replace_editor_scalar(
 }
 
 impl FrontmatterSource<'_> {
+    fn template_variables(
+        &self,
+        properties: &[FrontmatterProperty],
+    ) -> Vec<TemplateVariableDefinition> {
+        self.authored_template_variables(properties)
+            .and_then(|value| parse_template_variables(&value, false).ok())
+            .unwrap_or_default()
+    }
+
     fn authored_template_variables(&self, properties: &[FrontmatterProperty]) -> Option<JsonValue> {
         if semantic_document_kind(properties) != Some(DocumentKind::Template) {
             return None;

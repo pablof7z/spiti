@@ -1026,17 +1026,10 @@ final class WorkspaceStore: ObservableObject {
     ) -> TemplateRenderContext {
         let anchor = pathCatalog.scopeLocation(anchorScopePath)
         let anchorSlug = anchor?.leaf ?? ""
-        let anchorDisplayName: String = {
-            if anchorScopePath.isRoot {
-                let trimmed = groupName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                return trimmed.isEmpty ? "Home" : trimmed
-            }
-            if let matched = anchor?.ownerStoragePath, exists(matched),
-               let title = NoteSummary.explicitTitle(from: NoteDocument(text(for: matched)).body), !title.isEmpty {
-                return title
-            }
-            return anchorSlug.isEmpty ? "Home" : anchorSlug
-        }()
+        let ownerTitle = anchor?.ownerStoragePath.flatMap { path in
+            NoteSummary.explicitTitle(from: NoteDocument(text(for: path)).body)
+        }
+        let anchorDisplayName = templateAnchorTitle(leaf: anchorSlug, ownerTitle: ownerTitle, workspaceName: groupName)
 
         return TemplateRenderContext(
             anchorDisplayName: anchorDisplayName,

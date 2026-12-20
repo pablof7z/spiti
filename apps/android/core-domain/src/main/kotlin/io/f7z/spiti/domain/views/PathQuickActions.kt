@@ -58,7 +58,6 @@ data class ResolvedQuickAction(
     val action: PathQuickAction,
     val definedAt: String,
     val anchor: String,
-    val targetDirectory: String,
     val personal: Boolean,
 ) {
     val id: String get() = "${definedAt.lowercase(Locale.ROOT)}::${action.id.lowercase(Locale.ROOT)}::${anchor.lowercase(Locale.ROOT)}"
@@ -212,9 +211,8 @@ object PathQuickActions {
                         }
                         QuickActionScope.DESCENDANTS -> current
                     } ?: continue
-                    val target = targetDirectory(action.targetPath, anchor) ?: continue
                     if (seen.add(action.id.lowercase(Locale.ROOT) to anchor.lowercase(Locale.ROOT))) {
-                        add(ResolvedQuickAction(action, definedAt, anchor, target, personal))
+                        add(ResolvedQuickAction(action, definedAt, anchor, personal))
                     }
                 }
             }
@@ -229,17 +227,4 @@ object PathQuickActions {
     ): ResolvedQuickAction? = resolve(reference.anchor, QuickActionSurface.PALETTE, groupId, local, shared)
         .firstOrNull { it.id == reference.id }
 
-    private fun cleanPath(raw: String): String? {
-        if (raw.any { it == '\\' || it.isISOControl() }) return null
-        val parts = raw.split('/').map(String::trim).filter { it.isNotEmpty() && it != "." }
-        if (".." in parts) return null
-        return parts.joinToString("/")
-    }
-
-    fun targetDirectory(target: String, anchor: String): String? {
-        val relative = cleanPath(target) ?: return null
-        val base = if (target.trimStart().startsWith('/')) "" else cleanPath(anchor) ?: return null
-        val combined = listOf(base, relative, "__probe__.md").filter(String::isNotEmpty).joinToString("/")
-        return WorkspacePath.normalize(combined)?.let(WorkspacePath::parentDirectory)
-    }
 }

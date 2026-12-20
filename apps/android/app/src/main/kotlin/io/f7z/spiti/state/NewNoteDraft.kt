@@ -48,7 +48,7 @@ data class NewNoteDraft(
             return NewNoteDraft(
                 directory = directory,
                 explicitPath = path,
-                fallbackSlug = WorkspacePath.slugify(title).ifEmpty { "note" },
+                fallbackSlug = suggestedNoteSlug(title, "note"),
                 initialMarkdown = if (title.isEmpty()) "" else "# $title\n",
                 displayTitle = title.ifEmpty { "New Note" },
             )

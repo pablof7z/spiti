@@ -4,8 +4,6 @@ import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.views.ResolvedQuickAction
 import io.f7z.spiti.state.NewNoteDraft
 import io.f7z.spiti.state.WorkspaceUiState
-import java.text.DateFormat
-import java.text.SimpleDateFormat
 import java.time.Instant
 import java.time.ZoneId
 import uniffi.notes_peer.TemplateBindings
@@ -14,9 +12,14 @@ import uniffi.notes_peer.MemberPropertyChoice
 import uniffi.notes_peer.PropertyInputContext
 import uniffi.notes_peer.TemplatePropertyContext
 import uniffi.notes_peer.TemplateDraftRequest
+import uniffi.notes_peer.leadingMarkdownH1
 import uniffi.notes_peer.quickActionFallbackName
 import uniffi.notes_peer.renderTemplateDraft
 import uniffi.notes_peer.resolveWorkspaceScope
+import uniffi.notes_peer.resolveQuickActionDirectory
+import uniffi.notes_peer.templateAnchorTitle
+
+internal fun ResolvedQuickAction.targetDirectory(): String? = resolveQuickActionDirectory(action.targetPath, anchor)
 
 private fun ResolvedQuickAction.canLaunchInWorkspace(): Boolean = action.templatePath == null
 
@@ -28,15 +31,13 @@ fun prepareQuickActionDraft(
     state: WorkspaceUiState,
     resolved: ResolvedQuickAction,
 ): NewNoteDraft? {
-    if (!resolved.canLaunchInWorkspace()) return null
-
+    if (resolved.action.templatePath != null) return null
+    val targetDirectory = resolved.targetDirectory() ?: return null
     val anchor = resolveWorkspaceScope(resolved.anchor, state.notesMap.keys.toList()) ?: return null
-    val anchorTitle = if (anchor.directory.isEmpty()) {
-        state.activeGroupName.trim().ifEmpty { "Home" }
-    } else {
-        anchor.ownerStoragePath?.let(state.notesMap::get)
-            ?.let(::NoteDocument)?.title?.takeIf(String::isNotBlank) ?: anchor.leaf
-    }
+    val ownerTitle = anchor.ownerStoragePath?.let(state.notesMap::get)
+        ?.let { leadingMarkdownH1(NoteDocument(it).body)?.text }
+        ?.let { NoteDocument.cleanDisplayTitle(it) }
+    val anchorTitle = templateAnchorTitle(anchor.leaf, ownerTitle, state.activeGroupName)
     val now = Instant.now()
     val bindings = TemplateBindings(
         anchorTitle = anchorTitle,
@@ -47,8 +48,6 @@ fun prepareQuickActionDraft(
         variables = emptyMap(),
     )
     val roster = state.roster
-    val datePattern = (DateFormat.getDateInstance(DateFormat.SHORT) as? SimpleDateFormat)?.toPattern()
-    val monthFirst = datePattern?.let { it.indexOf('M') in 0 until it.indexOf('d') } ?: false
     val rendered = renderTemplateDraft(
         request = TemplateDraftRequest(
             template = null, inlineBody = resolved.action.bodyTemplate,
@@ -68,14 +67,14 @@ fun prepareQuickActionDraft(
                 knownMemberReferences = roster?.let { household ->
                     household.members.map { it.reference(household) }
                 }.orEmpty(),
-                monthFirst = monthFirst,
+                monthFirst = !NoteDocument.defaultPreferDayFirst(),
             ),
             currentMemberReference = roster?.let { it.currentMember?.reference(it) },
         ),
     )
     val title = rendered.title.ifBlank { resolved.action.name.trim().ifEmpty { "New Note" } }
     return NewNoteDraft(
-        directory = resolved.targetDirectory,
+        directory = targetDirectory,
         fallbackSlug = rendered.slug,
         initialMarkdown = rendered.markdown,
         displayTitle = title,

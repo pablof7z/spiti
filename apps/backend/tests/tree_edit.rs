@@ -9,7 +9,7 @@ use iroh::SecretKey;
 use notes_peer::{
     checkpoint::CheckpointStore,
     history::extract_note_changes,
-    markdown::read_template_variables,
+    markdown::{EditorFrontmatter, editor_frontmatter},
     workspace::{CATALOG_ROOM, Catalog},
     workspace_path::WorkspacePath,
 };
@@ -1537,6 +1537,13 @@ fn content_rejects_inline_yaml_frontmatter_and_accepts_cli_props() {
 
 #[test]
 fn cli_writes_free_text_template_variable_lists() {
+    let read_template_variables = |source| match editor_frontmatter(source) {
+        EditorFrontmatter::Parsed {
+            template: Some(template),
+            ..
+        } => template.variables,
+        _ => panic!("expected persisted template metadata"),
+    };
     let d = TestDaemon::start();
     let (code, _, stderr) = d.run_spiti(
         &[

@@ -26,7 +26,6 @@ class PathQuickActionsTest {
             "/projects/Spiti", QuickActionSurface.PAGE, "group", LocalSettingsDocument(), shared,
         ).single()
         assertEquals("/projects/Spiti", direct.anchor)
-        assertEquals("projects/Spiti/bugs", direct.targetDirectory)
         assertTrue(PathQuickActions.resolve(
             "/projects/spiti/ideas", QuickActionSurface.PAGE, "group", LocalSettingsDocument(), shared,
         ).isEmpty())
@@ -67,14 +66,6 @@ class PathQuickActionsTest {
         assertTrue(PathQuickActions.resolve(
             "/", QuickActionSurface.PAGE, "group", LocalSettingsDocument(), mapOf("/" to edited),
         ).any { it.action.templatePath == "/templates/brief" })
-    }
-
-    @Test
-    fun targetsAreBoundedAndRejectTraversal() {
-        assertNull(PathQuickActions.targetDirectory("../escape", "/projects/spiti"))
-        assertNull(PathQuickActions.targetDirectory("bad\\directory", "/projects/spiti"))
-        assertNull(PathQuickActions.targetDirectory("private/NUL", "/projects/spiti"))
-        assertEquals("shared/bugs", PathQuickActions.targetDirectory("/shared//./bugs", "/projects/spiti"))
     }
 
     @Test

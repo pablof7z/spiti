@@ -100,6 +100,7 @@ import uniffi.notes_peer.logicalPathComparisonKey
 import uniffi.notes_peer.normalizeAssetPath
 import uniffi.notes_peer.normalizeNotePath
 import uniffi.notes_peer.proposeAssetPath
+import uniffi.notes_peer.suggestedNoteSlug
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Locale
@@ -2872,7 +2873,7 @@ class WorkspaceStore(
         val latest = _uiState.value
         if (latest.notesMap[parentPath] != expectedParent) return@withLock false
         val peer = activeNotes ?: return@withLock false
-        val childPath = availablePath(latest.index.notePaths.companionDirectory(parentPath), WorkspacePath.slugify(title), latest.notesMap.keys)
+        val childPath = availablePath(latest.index.notePaths.companionDirectory(parentPath), suggestedNoteSlug(title, "note"), latest.notesMap.keys)
         val relativePath = WorkspacePath.relativeLink(parentPath, childPath)
         val created = withContext(Dispatchers.IO) {
             peer.createLinkedNoteIfUnchanged(
@@ -3063,7 +3064,7 @@ class WorkspaceStore(
             }
             val saved = withContext(Dispatchers.IO) {
                 val path = if (expectedSource != null) view.id else availablePath(
-                    "views", WorkspacePath.slugify(view.title), state.notesMap.keys,
+                    "views", suggestedNoteSlug(view.title, "note"), state.notesMap.keys,
                 )
                 val markdown = ViewDocument.serialize(view.copy(id = path), expectedSource)
                 val accepted = when {

@@ -1,5 +1,6 @@
 package io.f7z.spiti.domain.markdown
 
+import io.f7z.spiti.domain.workspace.DomainPlainSummary
 import java.text.DateFormat
 import java.text.Normalizer
 import java.time.DateTimeException
@@ -1423,7 +1424,9 @@ class NoteDocument(val source: String) {
             return true
         }
 
-        private fun defaultPreferDayFirst(): Boolean {
+        fun cleanDisplayTitle(heading: String): String = DomainPlainSummary.plainLine(heading)
+
+        fun defaultPreferDayFirst(): Boolean {
             val pattern = (DateFormat.getDateInstance(DateFormat.SHORT, Locale.getDefault()) as? java.text.SimpleDateFormat)
                 ?.toPattern()
                 ?: "dd/MM/yyyy"
