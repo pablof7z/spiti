@@ -2092,8 +2092,9 @@ struct WorkspaceRootView: View {
                 footerVerb: "create") { _ in
                 createNewTemplate(inDirectory: trimmedDir)
             }
+            let templateScope = store.pathCatalog.scope(forStorageDirectory: trimmedDir)
             commands += store.allTemplates.map { template in
-                makeTemplateCommand(template, scope: CanonicalLogicalPath(scopePath), destination: target)
+                makeTemplateCommand(template, scope: templateScope, destination: target)
             }
             for hostCmd in store.pluginHost.launcherCommands() where hostCmd.command.acceptsPathInput {
                 let pluginCmd = hostCmd.command
@@ -2932,7 +2933,7 @@ struct WorkspaceRootView: View {
         case .template(let path, let scope):
             guard let request = store.resolveTemplateLaunch(
                 templateLogicalPath: path,
-                scope: scope ?? CanonicalLogicalPath(activeNewNoteDirectory),
+                scope: scope ?? store.pathCatalog.scope(forStorageDirectory: activeNewNoteDirectory),
                 titleOverride: input
             ) else {
                 showCommandPaletteToast("Template unavailable.")

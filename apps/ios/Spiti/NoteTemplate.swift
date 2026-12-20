@@ -355,20 +355,14 @@ enum TemplateRenderer {
         default: break
         }
         guard !PropertySchema.isSystemKey(key) else { return markdown }
-        let type = context.propertyRegistry.resolvedType(forKey: key, sampleRawValue: value)
-        let output: String?
-        if value.isEmpty {
-            output = nil
-        } else if type == .entityMember {
-            output = context.roster.flatMap { roster in
-                roster.member(for: value)?.reference(in: roster)
-            } ?? value
-        } else {
-            output = value
-        }
         let existing = doc.propertyKey(matching: key)
-        return (try? doc.settingProperty(key: existing ?? key, value: output, propertyType: type, renaming: existing))
-            ?? markdown
+        return (try? doc.settingTypedProperty(
+            key: existing ?? key,
+            value: value.isEmpty ? nil : value,
+            renaming: existing,
+            registry: context.propertyRegistry,
+            roster: context.roster
+        )) ?? markdown
     }
 
     private static func splitLeadingHeading(from body: String) -> (heading: String?, rest: String) {

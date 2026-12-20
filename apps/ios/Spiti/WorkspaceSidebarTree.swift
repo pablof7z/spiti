@@ -1,22 +1,6 @@
 import Foundation
 import SpitiPluginKit
 
-extension NoteDocument.DocumentKind {
-    var defaultSystemIcon: String {
-        switch self {
-        case .note: return "doc.text"
-        case .contact: return "person.crop.circle"
-        case .view: return "rectangle.grid.1x2"
-        case .template: return "doc.on.doc"
-        }
-    }
-}
-
-extension WorkspaceEntrySummary {
-    var defaultSystemIcon: String { documentKind.defaultSystemIcon }
-    var defaultContentIcon: String? { isTemplate ? defaultSystemIcon : nil }
-}
-
 enum WorkspaceHierarchyTarget: Hashable {
     case note(path: String)
     case contactsRoot

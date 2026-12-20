@@ -102,6 +102,10 @@ struct LogicalPathCatalog {
         return logicalParentPath(logicalPath: logicalPath(forStorage: path)).map(CanonicalLogicalPath.init)
     }
 
+    func scope(forStorageDirectory directory: String) -> CanonicalLogicalPath {
+        CanonicalLogicalPath(directory)
+    }
+
     func storageDirectory(for scope: CanonicalLogicalPath) -> String {
         guard !scope.isRoot else { return "" }
         if let owner = resolveStoragePath(forLogical: scope.rawValue) {

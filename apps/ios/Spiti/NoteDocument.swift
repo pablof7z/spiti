@@ -698,6 +698,24 @@ struct NoteDocument {
         return try changingProperty(key: key, value: value, propertyType: effectiveType, replacingKey: oldKey)
     }
 
+    func settingTypedProperty(
+        key: String,
+        value: String?,
+        renaming oldKey: String?,
+        registry: PropertyRegistry,
+        roster: HouseholdRoster?
+    ) throws -> String {
+        let type = registry.resolvedType(forKey: key, sampleRawValue: value)
+        let normalized = value.map { raw in
+            switch type {
+            case .date: Self.parseFlexibleISODate(from: raw) ?? raw
+            case .entityMember: Self.resolvePersonReference(raw, roster: roster) ?? raw
+            default: raw
+            }
+        }
+        return try settingProperty(key: key, value: normalized, propertyType: type, renaming: oldKey)
+    }
+
     func removingProperty(key: String) throws -> String {
         guard !PropertySchema.isSystemKey(key) else { throw EditError.reservedKey }
         return try changingProperty(key: key, value: nil, propertyType: nil, replacingKey: key)
@@ -758,21 +776,12 @@ struct NoteDocument {
             guard !PropertySchema.isSystemKey(parsed.key) else { return nil }
             let existingKey = updatedDoc.userProperties.first(where: { $0.id == normalized })?.key
             let targetKey = existingKey ?? parsed.key
-            let resolvedType = registry.resolvedType(forKey: targetKey, sampleRawValue: parsed.value)
-            let formattedValue: String
-            switch resolvedType {
-            case .date:
-                formattedValue = Self.parseFlexibleISODate(from: parsed.value) ?? parsed.value
-            case .entityMember:
-                formattedValue = Self.resolvePersonReference(parsed.value, roster: roster) ?? parsed.value
-            default:
-                formattedValue = parsed.value
-            }
-            guard let result = try? updatedDoc.settingProperty(
+            guard let result = try? updatedDoc.settingTypedProperty(
                 key: targetKey,
-                value: formattedValue,
-                propertyType: resolvedType,
-                renaming: existingKey
+                value: parsed.value,
+                renaming: existingKey,
+                registry: registry,
+                roster: roster
             ) else { return nil }
             return (result, targetKey)
         }
