@@ -28,6 +28,7 @@ enum UIReviewScenario: String {
     case inlinedViewsShowcase = "inlined-views-showcase"
     case typingPerfLarge = "typing-perf-large"
     case typingPerfLinklist = "typing-perf-linklist"
+    case padShowcase = "pad-showcase"
 
     static var current: UIReviewScenario? {
         ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_SCENARIO"]
@@ -137,7 +138,8 @@ enum SpitiReviewFixtures {
             || scenario == .linkListShowcase
             || scenario == .inlinedViewsShowcase
             || scenario == .typingPerfLarge
-            || scenario == .typingPerfLinklist,
+            || scenario == .typingPerfLinklist
+            || scenario == .padShowcase,
            store.groupName == nil {
             let notes = store.notes
             try? store.setDisplayName("Alex")
@@ -995,6 +997,93 @@ enum SpitiReviewFixtures {
                     removedLines: 0
                 ),
             ], for: WorkspacePath.rootStoragePath)
+
+        case .padShowcase:
+            let homeMarkdown = """
+            # Home
+
+            - [Test 1](tests/pad-tests/test-1.md)
+            """
+            let testMarkdown = """
+            ---
+            mosaico: "true"
+            ---
+            # Test 1
+
+            Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.
+
+            Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.
+
+            Sed ut perspiciatis unde omnis iste natus error sit voluptatem accusantium doloremque laudantium, totam rem aperiam, eaque ipsa quae ab illo inventore veritatis et quasi architecto beatae vitae dicta sunt explicabo.
+
+            Filler paragraph four for scroll testing in Pad annotations on compact iPhone screens.
+
+            Filler paragraph five for scroll testing in Pad annotations on compact iPhone screens.
+
+            Filler paragraph six for scroll testing in Pad annotations on compact iPhone screens.
+
+            Filler paragraph seven for scroll testing in Pad annotations on compact iPhone screens.
+
+            Filler paragraph eight for scroll testing in Pad annotations on compact iPhone screens.
+
+            Filler paragraph nine for scroll testing in Pad annotations on compact iPhone screens.
+
+            Below the fold highlighted target passage for scrolled tap testing.
+            """
+            store.edit(WorkspacePath.rootStoragePath, text: homeMarkdown)
+            try? store.notes.saveNote(path: "tests/pad-tests/test-1.md", markdown: testMarkdown)
+            try? store.reload()
+            try? store.pluginHost.setPluginEnabled("pad", enabled: true)
+            let ns = testMarkdown as NSString
+            let r1 = ns.range(of: "Lorem ipsum dolor sit amet")
+            if r1.location != NSNotFound {
+                let p1 = #"{"body":"Inline comment demo. This thread is anchored to paragraph one.","utf16_start":\#(r1.location),"utf16_end":\#(NSMaxRange(r1))}"#
+                _ = try? store.notes.invokePluginNoteAction(
+                    logicalPath: "/tests/pad-tests/test-1",
+                    pluginId: "pad",
+                    actionId: "create",
+                    payloadJson: p1,
+                    author: "Codex",
+                    role: "agent"
+                )
+            }
+            let r2 = ns.range(of: "voluptate velit esse cillum dolore")
+            if r2.location != NSNotFound {
+                let p2 = #"{"utf16_start":\#(r2.location),"utf16_end":\#(NSMaxRange(r2))}"#
+                _ = try? store.notes.invokePluginNoteAction(
+                    logicalPath: "/tests/pad-tests/test-1",
+                    pluginId: "pad",
+                    actionId: "create",
+                    payloadJson: p2,
+                    author: "Codex",
+                    role: "agent"
+                )
+            }
+            let r3 = ns.range(of: "Sed ut perspiciatis")
+            if r3.location != NSNotFound {
+                let p3 = #"{"body":"This is a comment on paragraph three.","utf16_start":\#(r3.location),"utf16_end":\#(NSMaxRange(r3))}"#
+                _ = try? store.notes.invokePluginNoteAction(
+                    logicalPath: "/tests/pad-tests/test-1",
+                    pluginId: "pad",
+                    actionId: "create",
+                    payloadJson: p3,
+                    author: "Pablo",
+                    role: "human"
+                )
+            }
+            let r4 = ns.range(of: "Below the fold highlighted target")
+            if r4.location != NSNotFound {
+                let p4 = #"{"body":"Scrolled comment below the fold.","utf16_start":\#(r4.location),"utf16_end":\#(NSMaxRange(r4))}"#
+                _ = try? store.notes.invokePluginNoteAction(
+                    logicalPath: "/tests/pad-tests/test-1",
+                    pluginId: "pad",
+                    actionId: "create",
+                    payloadJson: p4,
+                    author: "Pablo",
+                    role: "human"
+                )
+            }
+            store.pluginHost.bumpEditorDecorationsRevision()
 
         case .inviteWelcome, .shareInvite, .saveFailure, .onboarding, .linkedSettings, .multiHouseholdShowcase:
             break

@@ -1346,6 +1346,13 @@ struct SegmentedNoteEditor: View {
                         proxy: proxy
                     )
                 }
+                .onChange(of: logicalNotePath) { _, nextLogical in
+                    registerPluginEditorHandlers(
+                        logicalNotePath: nextLogical,
+                        isActivePane: isActiveWorkspacePane,
+                        proxy: proxy
+                    )
+                }
                 .onReceive(store.pluginHost.$editorDecorationsRevision) { next in
                     if observedPluginDecorationsRevision != next {
                         observedPluginDecorationsRevision = next

@@ -1784,4 +1784,153 @@ final class PluginHostTests: XCTestCase {
         detachHost.refreshFromStore()
         XCTAssertEqual(detachSpy.lifecycleEvents, [true, false], "Nil-store refreshFromStore() must notify computed metadata cleanup")
     }
+
+    func testTappingPadHighlightOnCompactIPhonePresentsComment() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-pad-iphone-tap-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let markdown = """
+        ---
+        mosaico: "true"
+        ---
+        # Test 1
+
+        Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.
+
+        Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur.
+        """
+        try store.notes.saveNote(path: "tests/pad-tests/test-1.md", markdown: markdown)
+        try store.reload()
+        try store.pluginHost.setPluginEnabled("pad", enabled: true)
+
+        let nsMarkdown = markdown as NSString
+        let targetRange = nsMarkdown.range(of: "Lorem ipsum dolor sit amet")
+        XCTAssertNotEqual(targetRange.location, NSNotFound)
+
+        let createPayload = #"{"body":"Inline comment demo.","utf16_start":\#(targetRange.location),"utf16_end":\#(NSMaxRange(targetRange))}"#
+        let createResult = try await store.pluginHost.noteData.invokeNoteAction(
+            for: "/tests/pad-tests/test-1",
+            pluginID: "pad",
+            actionID: "create",
+            payloadJSON: createPayload,
+            author: "Codex",
+            role: "agent"
+        )
+        XCTAssertTrue(createResult.ok)
+        store.pluginHost.bumpEditorDecorationsRevision()
+
+        let doc = NoteDocument(markdown)
+        let editor = SegmentedNoteEditor(
+            store: store,
+            path: "tests/pad-tests/test-1.md",
+            bodyText: doc.body,
+            bodySourceOffsetUTF16: doc.bodyOffset,
+            allowsEditing: true,
+            autoFocus: false,
+            focusTitleTrigger: 0,
+            focusEditorTrigger: 0,
+            liveMarkers: [],
+            liveHighlights: [],
+            pendingInsertToken: 0,
+            pendingInsertText: nil,
+            showsProperties: false,
+            canShowProperties: false,
+            propertiesSource: doc.propertiesSource,
+            workspacePropertyKeys: [],
+            roster: nil,
+            isContact: false,
+            pageIcon: nil,
+            onTapIcon: {},
+            onShowProperties: {},
+            onHideProperties: {},
+            onPropertyChange: { _ in },
+            imageProvider: { _ in nil },
+            onEdit: { _, _ in true },
+            onOpenLinkedTarget: { _ in },
+            onOpenCreatedPage: { _ in },
+            onOpenPendingSubNote: { _ in },
+            onOpenTag: { _ in },
+            onTapImage: { _, _ in },
+            onTapAttachmentFile: { _ in },
+            onAttach: { _ in },
+            onDismissKeyboard: {},
+            onFocusChange: { _ in },
+            onSelectionChange: { _ in }
+        )
+
+        let host = UIHostingController(rootView: NavigationStack { editor })
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.frame = window.bounds
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+
+        func collectTextViews(in root: UIView) -> [MarkdownInputTextView] {
+            var res: [MarkdownInputTextView] = []
+            if let tv = root as? MarkdownInputTextView { res.append(tv) }
+            for sub in root.subviews { res.append(contentsOf: collectTextViews(in: sub)) }
+            return res
+        }
+
+        // Wait for async Pad decoration load & layout.
+        var highlightedTV: MarkdownInputTextView?
+        var hitDecoration: SideTableDecoration?
+        for _ in 0..<40 {
+            try await Task.sleep(for: .milliseconds(50))
+            host.view.layoutIfNeeded()
+            for tv in collectTextViews(in: window) {
+                if let lm = tv.layoutManager as? SegmentedPillLayoutManager,
+                   let first = lm.sideTableDecorations.first {
+                    highlightedTV = tv
+                    hitDecoration = first
+                    break
+                }
+            }
+            if highlightedTV != nil { break }
+        }
+
+        let tv = try XCTUnwrap(highlightedTV, "Expected MarkdownInputTextView with Pad sideTableDecoration")
+        let deco = try XCTUnwrap(hitDecoration)
+        XCTAssertEqual(deco.pluginID, "pad")
+        XCTAssertFalse(store.pluginHost.editorPanes.isEmpty, "Expected editorPanes to be registered")
+
+        // Verify hit-testing hits the decoration on the highlighted passage.
+        let glyphRange = tv.layoutManager.glyphRange(
+            forCharacterRange: NSRange(location: deco.displayRange.location, length: 1),
+            actualCharacterRange: nil
+        )
+        var glyphRect = tv.layoutManager.boundingRect(forGlyphRange: glyphRange, in: tv.textContainer)
+        glyphRect.origin.x += tv.textContainerInset.left
+        glyphRect.origin.y += tv.textContainerInset.top
+        let tapPoint = CGPoint(x: glyphRect.midX, y: glyphRect.midY)
+        let coord = try XCTUnwrap(tv.delegate as? SegmentedProseTextView.Coordinator)
+        let hit = coord.interactiveHit(at: tapPoint, in: tv)
+        guard case .pluginDecoration(let hitPluginID, let hitDecoID) = hit else {
+            XCTFail("Expected .pluginDecoration hit at \(tapPoint), got \(String(describing: hit))")
+            return
+        }
+        XCTAssertEqual(hitPluginID, "pad")
+        XCTAssertEqual(hitDecoID, deco.id)
+
+        // Simulate tapping the highlighted passage exactly as handleTap does.
+        coord.parent.onTapPluginDecoration?(hitPluginID, hitDecoID)
+
+        // Wait for popover/sheet presentation on compact iPhone.
+        var presented: UIViewController?
+        for _ in 0..<25 {
+            try await Task.sleep(for: .milliseconds(50))
+            if let vc = host.presentedViewController {
+                presented = vc
+                break
+            }
+        }
+        XCTAssertNotNil(
+            presented,
+            "Tapping a Pad highlighted passage on compact iPhone must present the comment card"
+        )
+    }
 }

@@ -4,6 +4,70 @@ import XCTest
 final class BlockWorkspaceWorkflowTests: XCTestCase {
     #if targetEnvironment(simulator)
     @MainActor
+    func testIPhonePadHighlightTapOpensComment() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "pad-showcase"
+        app.launch()
+
+        let link = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Test 1'")).firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 15), app.debugDescription)
+        link.tap()
+
+        let textView = app.textViews.matching(NSPredicate(format: "value CONTAINS 'Lorem ipsum dolor sit amet'")).firstMatch
+        XCTAssertTrue(textView.waitForExistence(timeout: 10), app.debugDescription)
+        Thread.sleep(forTimeInterval: 1.0)
+
+        // Tap helper in screen coordinates so textView height changes don't shift targets.
+        func tapScreen(x: CGFloat, y: CGFloat) {
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y)).tap()
+        }
+
+        // Case A: Tap highlight #1 ("Lorem ipsum dolor sit amet") at top of paragraph 1.
+        let tvFrame = textView.frame
+        tapScreen(x: tvFrame.minX + 60, y: tvFrame.minY + 14)
+        let comment1 = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Inline comment demo'")).firstMatch
+        XCTAssertTrue(comment1.waitForExistence(timeout: 5), "Case A failed.\n\(app.debugDescription)")
+
+        // Dismiss by swiping down on the sheet, then re-tap the SAME highlight.
+        let sheetMid = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+        sheetMid.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
+        XCTAssertTrue(comment1.waitForNonExistence(timeout: 5), "Swipe down should dismiss sheet")
+
+        // Case B: Re-tap the SAME highlight after swipe-down dismiss!
+        tapScreen(x: tvFrame.minX + 60, y: tvFrame.minY + 14)
+        XCTAssertTrue(comment1.waitForExistence(timeout: 5), "Case B FAILED: re-tapping same highlight after swipe-down dismiss!\n\(app.debugDescription)")
+        app.buttons["Dismiss annotation"].firstMatch.tap()
+        XCTAssertTrue(comment1.waitForNonExistence(timeout: 3))
+
+        // Case C: Tap highlight #2 ("voluptate velit esse cillum dolore", highlight-only).
+        tapScreen(x: tvFrame.minX + 100, y: tvFrame.minY + 215)
+        let removeHighlight = app.buttons["Remove Highlight"].firstMatch
+        XCTAssertTrue(removeHighlight.waitForExistence(timeout: 5), "Case C FAILED: highlight-only tap!\n\(app.debugDescription)")
+        app.buttons["Dismiss annotation"].firstMatch.tap()
+        XCTAssertTrue(removeHighlight.waitForNonExistence(timeout: 3))
+
+        // Case D: Tap highlight #3 ("Sed ut perspiciatis", paragraph 3).
+        tapScreen(x: tvFrame.minX + 60, y: tvFrame.minY + 345)
+        let comment3 = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'This is a comment on paragraph three'")).firstMatch
+        XCTAssertTrue(comment3.waitForExistence(timeout: 5), "Case D FAILED: paragraph 3 tap!\n\(app.debugDescription)")
+        app.buttons["Dismiss annotation"].firstMatch.tap()
+        XCTAssertTrue(comment3.waitForNonExistence(timeout: 3))
+
+        // Case E: Scroll down and tap highlight below the fold!
+        app.swipeUp()
+        Thread.sleep(forTimeInterval: 0.6)
+        capture("Case E scrolled before tap", in: app)
+        let scrolledFrame = textView.frame
+        // Tap near the bottom of the visible textView where "Below the fold highlighted target" is rendered.
+        tapScreen(x: scrolledFrame.minX + 80, y: scrolledFrame.maxY - 35)
+        Thread.sleep(forTimeInterval: 0.8)
+        capture("Case E after tapping scrolled highlight", in: app)
+        let comment4 = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Scrolled comment below the fold'")).firstMatch
+        XCTAssertTrue(comment4.waitForExistence(timeout: 5), "Case E FAILED: scrolled highlight tap!\n\(app.debugDescription)")
+    }
+
+    @MainActor
     func testLiveAndroidInviteAndNoteExchange() throws {
         guard let directory = ProcessInfo.processInfo.environment["SPITI_LIVE_APP_EXCHANGE_DIR"] else {
             throw XCTSkip("Requires the Android exchange runner on the same host")
