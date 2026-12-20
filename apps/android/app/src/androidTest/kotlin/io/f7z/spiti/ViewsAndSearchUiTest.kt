@@ -370,19 +370,24 @@ class ViewsAndSearchUiTest {
 
         // Verify persisted as a file-backed view note & recent search recorded
         val savedPath = "views/packing-search.md"
-        val parsedView = viewNotes[savedPath]?.let { ViewDocument.parse(savedPath, it) }
-        assertEquals("Packing Search", parsedView?.title)
-        assertTrue(recentStore.entries.isNotEmpty())
+        composeRule.runOnIdle {
+            val markdown = checkNotNull(viewNotes[savedPath]) {
+                "Expected $savedPath from the save callback. Saved paths: ${viewNotes.keys}"
+            }
+            val parsedView = checkNotNull(ViewDocument.parse(savedPath, markdown))
+            assertEquals("Packing Search", parsedView.title)
+            assertTrue(recentStore.entries.isNotEmpty())
+        }
 
         // Tapping Quick Open result opens it
         composeRule.runOnIdle { launcher.mode = LauncherMode.QUICK_OPEN }
         composeRule.onNodeWithTag("quick-open-note-trips/packing.md").performClick()
-        assertEquals("trips/packing.md", openedPath)
+        composeRule.runOnIdle { assertEquals("trips/packing.md", openedPath) }
 
         composeRule.onNodeWithTag("search-query-field").performTextReplacement("trips/")
         composeRule.onNodeWithTag("quick-open-folder-trips/").assertDoesNotExist()
         composeRule.onNodeWithTag("quick-open-note-trips/README.md").performClick()
-        assertEquals("trips/README.md", openedPath)
+        composeRule.runOnIdle { assertEquals("trips/README.md", openedPath) }
     }
 
     @Test
