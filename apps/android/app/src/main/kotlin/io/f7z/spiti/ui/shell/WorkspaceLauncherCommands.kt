@@ -97,7 +97,7 @@ internal fun workspaceLauncherCommands(
 }
 
 internal fun resolveLauncherQuickAction(store: WorkspaceStore, target: LauncherTarget.QuickAction, state: WorkspaceUiState): ResolvedQuickAction? {
-    if (!state.canMutateGroupSettings || !state.index.notePaths.containsLogicalScope(target.reference.anchor)) return null
+    if (!state.canMutateGroupSettings || !store.canResolveQuickActionAnchor(target.reference.anchor)) return null
     return store.resolveWorkspaceQuickActions(target.reference.anchor, QuickActionSurface.PALETTE)
         .launchableInWorkspace().firstOrNull { it.id == target.reference.id }
 }

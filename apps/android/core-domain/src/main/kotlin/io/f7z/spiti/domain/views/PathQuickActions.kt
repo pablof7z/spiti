@@ -59,15 +59,17 @@ enum class QuickActionSurface { PAGE, SIDEBAR, PALETTE }
 @Serializable
 data class QuickActionReference(val id: String, val anchor: String)
 
+data class QuickActionPathIdentity(val authoredPath: String, val comparisonKey: String)
+
 data class ResolvedQuickAction(
     val action: PathQuickAction,
-    val definedAt: String,
-    val anchor: String,
+    val definedAt: QuickActionPathIdentity,
+    val anchor: QuickActionPathIdentity,
     val targetDirectory: String,
     val personal: Boolean,
 ) {
-    val id: String get() = "${definedAt.lowercase(Locale.ROOT)}::${action.id.lowercase(Locale.ROOT)}::${anchor.lowercase(Locale.ROOT)}"
-    val reference: QuickActionReference get() = QuickActionReference(id, anchor)
+    val id: String get() = "${definedAt.comparisonKey}::${action.id.lowercase(Locale.ROOT)}::${anchor.comparisonKey}"
+    val reference: QuickActionReference get() = QuickActionReference(id, anchor.authoredPath)
 }
 
 object PathQuickActions {
@@ -194,21 +196,20 @@ object PathQuickActions {
             .sortedWith { left, right -> ordering.compare(left.first, right.first) }
 
     fun resolve(
-        scopePath: String,
+        chain: List<QuickActionPathIdentity>,
         surface: QuickActionSurface,
         groupId: String,
         local: LocalSettingsDocument,
         shared: Map<String, SettingsNode>,
-        resolveTarget: (target: String, anchor: String) -> String?,
+        resolveTarget: (target: String, anchor: QuickActionPathIdentity) -> String?,
     ): List<ResolvedQuickAction> {
-        val chain = LayeredSettingsResolver.ancestors(scopePath)
-        val current = chain.last()
+        val current = chain.lastOrNull() ?: return emptyList()
         val seen = mutableSetOf<Pair<String, String>>()
         return buildList {
             for (index in chain.indices.reversed()) {
                 val definedAt = chain[index]
                 val depth = chain.lastIndex - index
-                for ((action, personal) in actionsAt(definedAt, groupId, local, shared)) {
+                for ((action, personal) in actionsAt(definedAt.authoredPath, groupId, local, shared)) {
                     val anchor = when (action.scope) {
                         QuickActionScope.THIS_PATH -> definedAt.takeIf { depth == 0 }
                         QuickActionScope.CHILDREN -> when {
@@ -218,7 +219,7 @@ object PathQuickActions {
                         }
                         QuickActionScope.DESCENDANTS -> current
                     } ?: continue
-                    if (!seen.add(action.id.lowercase(Locale.ROOT) to anchor.lowercase(Locale.ROOT))) continue
+                    if (!seen.add(action.id.lowercase(Locale.ROOT) to anchor.comparisonKey)) continue
                     val targetDirectory = resolveTarget(action.targetPath, anchor) ?: continue
                     add(ResolvedQuickAction(action, definedAt, anchor, targetDirectory, personal))
                 }

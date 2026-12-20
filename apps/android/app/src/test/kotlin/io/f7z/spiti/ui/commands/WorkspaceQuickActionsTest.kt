@@ -4,6 +4,7 @@ import io.f7z.spiti.domain.views.LocalSettingsDocument
 import io.f7z.spiti.domain.views.PathQuickAction
 import io.f7z.spiti.domain.views.PathQuickActions
 import io.f7z.spiti.domain.views.QuickActionSurface
+import io.f7z.spiti.domain.views.QuickActionPathIdentity
 import io.f7z.spiti.domain.views.TemplateNoteReference
 import io.f7z.spiti.domain.views.SettingsNode
 import io.f7z.spiti.state.WorkspaceUiState
@@ -24,7 +25,7 @@ class WorkspaceQuickActionsTest {
             listOf(PathQuickAction(name = "Template brief", id = "brief", templatePath = TemplateNoteReference("/templates/brief"))),
             "/", "group", LocalSettingsDocument(),
         )
-        val resolved = PathQuickActions.resolve("/", QuickActionSurface.PAGE, "group", local, mapOf("/" to shared)) { _, _ -> "" }
+        val resolved = PathQuickActions.resolve(listOf(QuickActionPathIdentity("/", "/")), QuickActionSurface.PAGE, "group", local, mapOf("/" to shared)) { _, _ -> "" }
         val template = resolved.single { it.action.id == "brief" }
         assertEquals("/templates/brief", template.action.templatePath?.path)
         assertNull(prepareQuickActionDraft(WorkspaceUiState(), template) { error("Unavailable actions must not resolve a path") })

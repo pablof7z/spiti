@@ -27,7 +27,7 @@ internal fun prepareQuickActionDraft(
     resolveScope: (String) -> WorkspaceScopeLocation?,
 ): NewNoteDraft? {
     if (!resolved.canLaunchInWorkspace()) return null
-    val anchor = resolveScope(resolved.anchor) ?: return null
+    val anchor = resolveScope(resolved.anchor.authoredPath) ?: return null
     val ownerMarkdown = anchor.ownerStoragePath?.let(state.notesMap::get)
     val anchorTitle = templateAnchorTitle(anchor.leaf, ownerMarkdown, state.activeGroupName)
     val now = Instant.now()

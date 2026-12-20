@@ -92,7 +92,7 @@ fun QuickActionsSettings(
                         val destination = inherited.targetDirectory.ifEmpty { "/" }
                         Text(inherited.action.name, style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            "From ${inherited.definedAt} → $destination",
+                            "From ${inherited.definedAt.authoredPath} → $destination",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

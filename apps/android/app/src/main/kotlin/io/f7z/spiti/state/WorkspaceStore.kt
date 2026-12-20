@@ -17,6 +17,7 @@ import io.f7z.spiti.domain.markdown.ChecklistSegment
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.views.PathQuickActions
 import io.f7z.spiti.domain.views.QuickActionSurface
+import io.f7z.spiti.domain.views.QuickActionPathIdentity
 import io.f7z.spiti.domain.views.ResolvedQuickAction
 import io.f7z.spiti.domain.views.AppearanceSettings
 import io.f7z.spiti.domain.views.LayeredSettingsResolver
@@ -99,6 +100,7 @@ import uniffi.notes_peer.classifyAttachmentKind
 import uniffi.notes_peer.formatMarkdownDestination
 import uniffi.notes_peer.hashFileBlake3
 import uniffi.notes_peer.inspectInvite
+import uniffi.notes_peer.logicalPathAncestors
 import uniffi.notes_peer.normalizeAssetPath
 import uniffi.notes_peer.normalizeNotePath
 import uniffi.notes_peer.proposeAssetPath
@@ -2814,13 +2816,27 @@ class WorkspaceStore(
         return assetMetasByLowerPath[normalized.lowercase(Locale.ROOT)]
     }
 
-    fun resolveWorkspaceQuickActions(scopePath: String, surface: QuickActionSurface): List<ResolvedQuickAction> {
+    fun resolveWorkspaceQuickActions(
+        scopePath: String,
+        surface: QuickActionSurface,
+        inheritedOnly: Boolean = false,
+    ): List<ResolvedQuickAction> {
         val state = _uiState.value
         val groupId = state.activeGroupId ?: return emptyList()
+        val ancestors = logicalPathAncestors(scopePath).map { QuickActionPathIdentity(it.authoredPath, it.comparisonKey) }
         val resolver = currentPathResolver()
-        return PathQuickActions.resolve(scopePath, surface, groupId, state.localSettings, state.sharedPathSettings) { target, anchor ->
-            resolver.resolveActionDirectory(anchor, target)
+        val actions = PathQuickActions.resolve(ancestors, surface, groupId, state.localSettings, state.sharedPathSettings) { target, anchor ->
+            resolver.resolveActionDirectory(anchor.authoredPath, target)
         }
+        if (!inheritedOnly) return actions
+        val current = ancestors.lastOrNull() ?: return emptyList()
+        return actions.filter { it.definedAt.comparisonKey != current.comparisonKey }
+    }
+
+    fun canResolveQuickActionAnchor(anchor: String): Boolean {
+        val resolver = currentPathResolver()
+        val scope = resolver.resolveScope(anchor) ?: return false
+        return scope.directory.isEmpty() || scope.ownerStoragePath != null || resolver.existingScopeFolder(anchor, null) != null
     }
 
     fun isQuickActionDestinationValid(anchor: String, target: String): Boolean =

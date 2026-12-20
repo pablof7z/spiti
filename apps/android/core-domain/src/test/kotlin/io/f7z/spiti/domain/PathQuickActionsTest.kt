@@ -8,11 +8,15 @@ import io.f7z.spiti.domain.views.PathQuickAction
 import io.f7z.spiti.domain.views.PathQuickActions
 import io.f7z.spiti.domain.views.QuickActionProperty
 import io.f7z.spiti.domain.views.QuickActionSurface
+import io.f7z.spiti.domain.views.QuickActionPathIdentity
 import io.f7z.spiti.domain.views.SettingsNode
 import org.junit.Assert.*
 import org.junit.Test
 
 class PathQuickActionsTest {
+    private fun actionScopes(path: String): List<QuickActionPathIdentity> =
+        LayeredSettingsResolver.ancestors(path).map { QuickActionPathIdentity(it, it.lowercase()) }
+
     @Test
     fun childActionAndLocalOverrideUseIphoneScopeRules() {
         val node = requireNotNull(SettingsNode.fromJson("""
@@ -23,20 +27,20 @@ class PathQuickActionsTest {
         """.trimIndent()))
         val shared = mapOf("/" to node)
         val direct = PathQuickActions.resolve(
-            "/projects/Spiti", QuickActionSurface.PAGE, "group", LocalSettingsDocument(), shared,
+            actionScopes("/projects/Spiti"), QuickActionSurface.PAGE, "group", LocalSettingsDocument(), shared,
         ) { _, _ -> "" }.single()
-        assertEquals("/projects/Spiti", direct.anchor)
+        assertEquals("/projects/Spiti", direct.anchor.authoredPath)
         assertTrue(PathQuickActions.resolve(
-            "/projects/spiti/ideas", QuickActionSurface.PAGE, "group", LocalSettingsDocument(), shared,
+            actionScopes("/projects/spiti/ideas"), QuickActionSurface.PAGE, "group", LocalSettingsDocument(), shared,
         ) { _, _ -> "" }.isEmpty())
         val local = PathQuickActions.updatedPersonal(
             listOf(direct.action.copy(name = "My Bug")), "/projects", "group", LocalSettingsDocument(),
         )
         val descendant = PathQuickActions.resolve(
-            "/projects/spiti/ideas", QuickActionSurface.PALETTE, "group", local, shared,
+            actionScopes("/projects/spiti/ideas"), QuickActionSurface.PALETTE, "group", local, shared,
         ) { _, _ -> "" }.single()
         assertTrue(descendant.personal)
-        assertEquals("/projects/spiti", descendant.anchor)
+        assertEquals("/projects/spiti", descendant.anchor.authoredPath)
         assertEquals("My Bug", descendant.action.name)
 
         val target = LayeredSettingsResolver.target("projects.md")
@@ -64,7 +68,7 @@ class PathQuickActionsTest {
         assertEquals("/templates/brief", saved.templatePath?.path)
         assertEquals("Project brief", saved.name)
         assertTrue(PathQuickActions.resolve(
-            "/", QuickActionSurface.PAGE, "group", LocalSettingsDocument(), mapOf("/" to edited),
+            actionScopes("/"), QuickActionSurface.PAGE, "group", LocalSettingsDocument(), mapOf("/" to edited),
         ) { _, _ -> "" }.any { it.action.templatePath?.path == "/templates/brief" })
     }
 

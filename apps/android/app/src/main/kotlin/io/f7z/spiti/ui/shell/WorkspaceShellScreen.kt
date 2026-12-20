@@ -312,7 +312,7 @@ fun WorkspaceShellScreen(
             path = target.scopePath,
             isValidDestination = { store.isQuickActionDestinationValid(target.scopePath, it) },
             sharedActions = PathQuickActions.definedShared(target.scopePath, state.sharedPathSettings),
-            inheritedActions = store.resolveWorkspaceQuickActions(target.scopePath, QuickActionSurface.PAGE).filterNot { it.definedAt.equals(target.scopePath, ignoreCase = true) },
+            inheritedActions = store.resolveWorkspaceQuickActions(target.scopePath, QuickActionSurface.PAGE, inheritedOnly = true),
             canEditShared = state.canMutateGroupSettings,
             onSaveShared = { actions ->
                 val current = store.uiState.value
