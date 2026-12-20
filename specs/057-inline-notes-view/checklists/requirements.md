@@ -1,4 +1,4 @@
-# Specification Quality Checklist: Inline Notes View Widget
+# Specification Quality Checklist: Inline Notes Views
 
 **Purpose**: Validate specification completeness and quality before proceeding to planning
 **Created**: 2026-12-19
@@ -31,4 +31,4 @@
 
 ## Notes
 
-- All quality checks passed on initial validation; ready for `speckit-plan`.
+- Rechecked the local definition, relative path, selected row properties, insert and edit entry points, and footer removal against the revised specification.

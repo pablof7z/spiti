@@ -1,21 +1,35 @@
-# Research: Inline Notes View Widget
+# Research — Inline Notes Views
 
-## View evaluation and Markdown
+## Local definitions and editor routing
 
-The existing `InlineViewBlockSpec.resolve(in:hostPath:)` implements standalone defaults, relative base references, one-level inheritance, and filter conjunction. The current restriction is in how `SegmentedInlineViewSection` presents the result and which sources its editor offers. Keep the existing parser and storage contract. Use `WorkspaceStore.evaluateView` for the inline result and preview count so sorting, hidden paths, archive mode, metadata, and the household roster retain their ordinary View semantics.
+**Decision.** Use the existing local `spiti-view` definition and insert/edit form. Both commands capture an editor-owned insertion anchor and commit through the same structural edit path.
 
-An inline block can hold evaluation and presentation state separately. The existing Todo outline stays on its current dependency policy. Standalone Views, inline Notes, and the editing preview share one store-owned identity for the evaluator’s relevant workspace inputs, including metadata changes that can arrive independently of note text. List and Cards and expand/collapse all show slices of the same ordered results. See [the data model](data-model.md).
+**Evidence.** [The inline block](../../apps/ios/Spiti/SegmentedInlineViewSection.swift) wires Edit and has an Insert form mode. [The existing command dispatcher](../../apps/ios/Spiti/WorkspaceViews.swift) routes the Kanban picker using workspace-level state and a path-based delivery. [The editor session](../../apps/ios/Spiti/SegmentedEditorSession.swift) owns the caret, structural mutations, and Undo. Its current-cursor helper can append when the target disappears, which is unsuitable for an anchor captured before a sheet opens. Two panes can show the same path.
 
-## List and Cards
+**Alternative considered.** Reuse the path-based notification verbatim or insert Markdown at the selection active when the sheet closes. An originating editor identity and a captured anchor make the edit land in the intended editor. Move both insertion commands onto the existing editor-owned mutation route.
 
-Standalone View as Notes already constructs `SegmentedLinkListSection`, which uses a self-sizing `UICollectionView` and native `UICollectionViewListCell` rows. Both surfaces will call one shared construction path for the existing item identity, icon, unread/status, link, and archive wiring. The View evaluator owns archive inclusion, so the renderer receives all evaluated rows. Cards use the existing `NotesCardGridView`, which switches to one column at accessibility text sizes.
+## Relative paths and result freshness
 
-## One editor and one destination
+**Decision.** Bind relative operands against the canonical logical parent at evaluation time. Share lexical path joining with workspace link resolution and keep the typed bound query inside evaluation. Preserve the existing sorting and Todo completion rules.
 
-The inline editor already has an insert mode, a filter builder, a live count, and a raw JSON editor. Extend that form to offer Notes and Todo presentations. Use the existing Notes and Todo layout models, and reuse `SortSpec` and its custom property menu. Default a new insert to **Custom Notes Query** since the requested outcome is a criteria-based list of note links.
+**Evidence.** [LogicalPath](../../crates/notes-peer/src/logical_path.rs) already models canonical parent and path segments. Its link resolver has the dot-segment join along with link-only behaviors. [LogicalPathCatalog](../../apps/ios/Spiti/WorkspacePath.swift) supplies the note’s canonical logical identity and can change that identity as aliases change. Ordinary storage parent and companion directory are different concepts. [ViewEvaluator](../../apps/ios/Spiti/ViewEvaluator.swift) checks path operands during indexed candidate planning, hidden path policy, and final predicate matching. An invalid operand must stay distinct from an empty prefix, which can match everything. [The headless build](../../apps/backend/scripts/build-search-engine.sh) compiles the same Swift query sources. [The Full View sheet](../../apps/ios/Spiti/SegmentedInlineViewSection.swift) currently stores a resolved View, so a live host and block reference is needed for relative scope.
 
-Route both insert entry points to the initiating document editor and use its existing Markdown insertion transaction. A stable document target and a session-owned selection anchor keep a confirmation from landing in the wrong pane or at a different caret position. The session validates editability and anchor validity at commit. Explicit undo intent replaces fence inspection. Cancel and invalidated requests preserve the original document, and Undo covers a completed insertion. The separate Kanban command uses the same delivery boundary. Its overflow item is outside this flow.
+**Alternative considered.** Rewrite paths in each screen or replace relative operands with absolute operands when saving. Binding once makes preview, inline, and Full View agree while letting the original definition follow the host. Existing absolute queries retain their scope, including through the headless caller.
 
-## Native controls
+## Row metadata and native controls
 
-The sheet design uses the existing modal form pattern with standard Cancel and Insert or Save controls. SwiftUI’s sheet binds presentation to editor state and adapts on compact devices. The form uses native menus and pickers. Verify real UIKit list cells and sheet presentation with a hosted runtime test. For controls implemented entirely by SwiftUI, verify the hosted accessibility element and exercise its interaction without relying on private UIKit backing classes. [Apple HIG for sheets](https://developer.apple.com/design/human-interface-guidelines/sheets), [SwiftUI sheet](https://developer.apple.com/documentation/swiftui/view/sheet(ispresented:ondismiss:content:)), [SwiftUI Menu](https://developer.apple.com/documentation/swiftui/menu), [UIHostingController](https://developer.apple.com/documentation/swiftui/uihostingcontroller).
+**Decision.** Reuse the Notes list row, one property catalog, the native editor form, and the sidebar’s unread visual. Store only ordered field keys.
+
+**Evidence.** [The row](../../apps/ios/Spiti/LinkListDisplayCell.swift) already uses UIKit list cells and a status-shaped pill, currently used for the archive marker. Selected Status reads page frontmatter, whereas the unqualified View filter `status` evaluates Todo state. [The property registry](../../apps/ios/Spiti/PropertyRegistry.swift) and [PathMetadata](../../apps/ios/Spiti/PathMetadata.swift) provide existing typed presentation functions. [The sidebar](../../apps/ios/Spiti/WorkspaceSidebarOutlineView.swift) draws one visual for unread state and also handles tree-specific descendant state. Share the visual and use direct unread for result rows. The design guide already uses independent native switches in forms. [Spiti+ design guide](../../apps/ios/DESIGN.md)
+
+**Alternative considered.** Add a second row view around every evaluated result or embed property values in Markdown. The existing row retains navigation, reuse, and accessibility behavior. Its metadata can refresh from existing snapshots with the current viewer’s state.
+
+## Footer removal
+
+**Decision.** Remove the built-in footer and its exclusive session tracking.
+
+**Evidence.** [The footer](../../apps/ios/Spiti/NoteFooterSlotView.swift) is the only production consumer of the editor’s body-link snapshot. [The index](../../apps/ios/Spiti/WorkspaceIndex.swift) also uses the underlying link extraction for other directory operations. [Workflow UI tests](../../apps/ios/SpitiUIReviewTests/BlockWorkspaceWorkflowTests.swift) use footer rows in independent workflows, including a Search preview check.
+
+**Alternative considered.** Hide the header or rows with a condition. Removing the owner and its exclusive tracking removes the generated list and its background work. Keep shared extraction and move unrelated tests to their ordinary navigation route.
+
+No open product or technical clarification is required for Phase 1. Android inline rendering remains tracked in the existing parity entry. A shared notes-peer change still invokes the repository’s mobile binding verification rules.

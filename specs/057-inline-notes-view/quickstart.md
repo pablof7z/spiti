@@ -1,11 +1,16 @@
-# Validation Quickstart: Inline Notes View Widget
+# Validation Quickstart — Inline Notes Views
 
-Run these checks after implementation from a checkout of the feature revision.
+Run these checks after implementation from a checkout of the exact feature revision. Use disposable synthetic workspaces.
 
-## Guardrails and targeted tests
+## Build and focused checks
 
 ```sh
+tools/bazelw build //...
+tools/bazelw test //...
+tools/bazelw build --config=fmt-check //...
 python3 apps/ios/scripts/check-ios-guardrails.py
+apps/backend/scripts/build-search-engine.sh
+swift test --package-path build/spiti-search -c release --jobs 4
 tools/xcode-verify test \
   -project apps/ios/Spiti.xcodeproj \
   -scheme Spiti \
@@ -13,15 +18,13 @@ tools/xcode-verify test \
   -only-testing:SpitiTests/InlineViewBlockTests
 ```
 
-Repeat the targeted tests with `-destination "platform=iOS Simulator,id=$NOTES_SIMULATOR_ID"` using a dedicated simulator. Inspect the results to confirm the named tests executed. Expected coverage includes canonical parse and inheritance, Notes results and limits, sort and archive parity, refresh inputs, independent block state, insertion and undo, and the positive runtime checks in [the plan](plan.md).
+Repeat the focused Apple tests with `-destination "platform=iOS Simulator,id=$NOTES_SIMULATOR_ID"`. Confirm named tests executed. The search-engine tests exercise absolute query regressions and prepared path cases. Regenerate Apple notes-peer bindings via the existing `apps/ios/scripts/build-notes-peer.sh` build path. For a notes-peer change, push the revision, fetch it on M1, and rebuild Android native bindings with `apps/android/scripts/build-notes-peer.sh` on M1 per AGENTS.md. Keep Android build and test execution on M1. Check Apple runtime surfaces using the [native verification table](plan.md#native-ui-verification) and [Spiti+ design guide](../../apps/ios/DESIGN.md#review-a-running-build).
 
-## App scenarios
+## Synthetic scenarios
 
-Use a synthetic workspace on an iPhone simulator and Mac Catalyst. Include an iPad for the sheet and grid layout review. Save screenshots and record the commit, device, OS, appearance, text size, and observed outcomes. See [reviewing a running build](../../apps/ios/DESIGN.md#review-a-running-build).
-
-1. **Insert and undo.** Place the caret between two paragraphs in a regular note. Open **Insert Inline View…** in note overflow. Choose a custom Notes query or an existing Notes base, set a filter and limit, and confirm the live count updates. Save, inspect surrounding Markdown, then Undo. Repeat from the Command Palette, including a new unsaved regular note and two split panes showing the same note on Catalyst. Verify Cancel leaves no edit and a stale or read-only destination cannot consume the request.
-2. **Compare results.** Use the [standalone and inherited block examples](contracts/inline-view-contract.md) to create a hub with two blocks. Seed eight matching notes and set one limit to four. Check that the header reads eight, four rows appear, and **Show 4 more** and **Show less** affect only that block. Open a row, use the standard Mac link dispositions, and compare the unbounded **Full View** count and order of matching rows, excluding dimmed rows retained by the full View. Repeat with archived matches selected by the query. Verify archive appears only when the target’s permission permits it.
-3. **Edit and change layout.** Use **Edit View…** and verify prefilled source, filters, layout, sort, and limit. Change the sort to a custom property. Use **Layout → Cards** and check the new layout after reopening the note. Remove the block, Undo, and verify an unrelated prose edit preserves the other fence byte for byte.
-4. **Refresh in place.** Change a matching note’s property from another pane or synthetic peer. Then create, move, archive, or rename a matching item and edit the referenced base View. Verify the count and rows refresh with the hub still open. Repeat a base edit with its projected Full View sheet open. Check that applicable presence and unread criteria refresh when those inputs change.
-5. **Recover and check accessibility.** Cover zero results, a malformed fence, a missing or chained base, and Calendar and Kanban fallbacks. Confirm available recovery actions and original Markdown. Verify that a read-only host keeps links, the expand control, and Full View, with edit actions absent. Repeat the changed flow in light and dark appearance and at a large accessibility text size. Check VoiceOver names, traversal, activation, keyboard operation, and absence of clipped controls.
-6. **Regressions.** Exercise an existing inline Todo block and Kanban column embed. Compare behavior and Markdown before and after the change. Verify the existing Insert Kanban Column command from the Command Palette.
+1. **Insert and Undo.** Place the caret between two paragraphs and use **Insert Inline View…** in note overflow. Configure the [example filter and display fields](contracts/inline-view-contract.md), verify preview count, and insert. Check the note text and Undo. Repeat from the Command Palette, including an unsaved note and two same-note panes on Catalyst. Cancel and invalidate an originating editor while the form is open. Verify no mutation in either case.
+2. **Relative paths.** Create the host `/projects/spiti/overview`, Notes at `/projects/spiti/work` and `/projects/spiti/work/next`, plus `/projects/spiti/workshop` and equivalent fixtures under `/projects/other`. Confirm exact/subtree behavior, existing bounded and negated filters, and exclusion of the lookalike. Open Full View, move the host into `/projects/other`, and verify matching scope, ordering and count in both surfaces. Confirm the authored operand stays relative. Exercise canonical alias changes with the same raw host, a missing host base, and traversal above root. The latter two produce recovery and never show a broadened result.
+3. **Metadata and freshness.** Start with Status, Updated and Unread selected. Check trailing vertical order, the leading indicator, missing-value handling, and a distinct archive signal. Open a previously unread result and verify the host’s badge clears. Edit a selected property in another pane or over synthetic sync, then change a filter/sort property and verify the corresponding membership/order refreshes. Deselect every field, save, reopen, and check the empty selection persists. Switch to Cards and back. Verify custom `property:unread` can display independently of the indicator.
+4. **Footer and ordinary navigation.** Open an authored note with unlinked children, including an archived-only variant. Confirm no **Unlinked Pages** label or automatic row appears with or without a View. Navigate to the child in the sidebar. Add a matching explicit View and verify it shows that child. Keep unrelated Search preview and title menu checks.
+5. **Compatibility and recovery.** Verify archive filtering, limits, expand/collapse, independent blocks, existing reference-bearing and inline Todo workflows, and Kanban column insertion. Check zero results, malformed Markdown, unsupported presentations, read-only host behavior, and untouched Markdown round trips. Simulate a local save failure and retry in the existing editor.
+6. **Native review.** Run the same authoring and navigation flow on compact iPhone and Catalyst, and view the form on iPad. Record revision, device, OS, appearance and text size. Capture and inspect light and dark screenshots plus an accessibility text size. Exercise VoiceOver reading order and actions, hardware keyboard operation, wrapping, and normal link navigation.
