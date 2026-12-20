@@ -1761,7 +1761,7 @@ struct NotePropertiesInspectorView: View {
     }
 
     private var showsTemplateVariablesRow: Bool {
-        parsedDocument.isTemplate && parsedDocument.canEditProperties
+        parsedDocument.isTemplate && parsedDocument.canEditStructuredProperties
     }
 
     private var iconText: String? {

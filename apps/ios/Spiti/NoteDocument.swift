@@ -273,7 +273,7 @@ struct NoteDocument {
             documentKind = rawKind == .uncertain ? .note : rawKind
             isArchived = archived
             propertyTexts = Dictionary(uniqueKeysWithValues: properties.compactMap { property in
-                property.text.map { (property.key, $0) }
+                property.text.map { (Self.normalizedKey(property.key), $0) }
             })
             let rows = properties.map { Row(key: $0.key, value: $0.value, searchableValue: $0.searchableValue) }
             header = .parsed(frontmatter, rows: rows, editable: editable)
@@ -289,8 +289,7 @@ struct NoteDocument {
 
     var linkedDescriptions: (short: String?, long: String?) {
         func text(for key: String) -> String? {
-            let value = propertyTexts[key] ?? (structuredYAMLValue(forKey: key) as? String)
-            guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            guard let value = propertyTexts[Self.normalizedKey(key)], !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
             return value
         }
         return (text(for: "short-description"), text(for: "description"))
@@ -313,6 +312,14 @@ struct NoteDocument {
         switch header {
         case .absent: return true
         case .parsed(_, _, let editable): return editable
+        case .opaque: return false
+        }
+    }
+
+    var canEditStructuredProperties: Bool {
+        switch header {
+        case .absent: return true
+        case .parsed(let frontmatter, _, _): return frontmatter.canEditStructuredProperties()
         case .opaque: return false
         }
     }
@@ -578,14 +585,20 @@ struct NoteDocument {
         return try changingProperty(key: key, value: value, propertyType: effectiveType, replacingKey: oldKey)
     }
 
-    enum DraftProperty {
+    enum DraftProperty: Equatable, Sendable {
+        enum Source {
+            case inline
+            case template
+        }
+
         case documentType
         case icon
         case user(String)
 
-        init?(key: String, excludesTemplateMetadata: Bool = false) {
+        init?(key rawKey: String, source: Source = .inline) {
+            let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
             guard NoteDocument.isValidKey(key),
-                  !(excludesTemplateMetadata && NoteDocument.isTemplateVariableKey(key)) else { return nil }
+                  !(source == .template && NoteDocument.isTemplateVariableKey(key)) else { return nil }
             switch NoteDocument.normalizedKey(key) {
             case "type": self = .documentType
             case "icon": self = .icon

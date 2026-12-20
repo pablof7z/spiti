@@ -166,10 +166,15 @@ struct RenderedTemplateNote: Equatable, Sendable {
 }
 
 struct TemplateOverrides: Equatable, Sendable {
+    struct Property: Equatable, Sendable {
+        let kind: NoteDocument.DraftProperty
+        let value: String
+    }
+
     var title: String? = nil
     var body: String? = nil
     var fallbackName: String? = nil
-    var properties: [NoteDocument.Property] = []
+    var properties: [Property] = []
 }
 
 /// The authored content and prompt metadata captured together when a template is selected.
@@ -277,7 +282,7 @@ enum TemplateRenderer {
         }()
 
         let assembledBody: String = {
-            let headingLine = finalTitle.isEmpty ? "# \n" : "# \(finalTitle)\n"
+            let headingLine = NoteSummary.updatingLeadingTitle(in: "", to: finalTitle)
             let trimmedRest = bodyWithoutLeadingH1.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmedRest.isEmpty {
                 return headingLine
@@ -301,10 +306,7 @@ enum TemplateRenderer {
         }
 
         for property in overrides?.properties ?? [] {
-            guard let draftProperty = NoteDocument.DraftProperty(
-                key: property.key, excludesTemplateMetadata: template != nil
-            ) else { continue }
-            working = applyConfiguredProperty(draftProperty, raw: property.value, context: context, to: working)
+            working = applyConfiguredProperty(property.kind, raw: property.value, context: context, to: working)
         }
 
         let slug = suggestedSlug(fallbackName: overrides?.fallbackName ?? fallbackName, renderedTitle: finalTitle)

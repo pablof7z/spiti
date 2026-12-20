@@ -14,7 +14,9 @@ use rustix::{
 use serde_json::{Number, Value as JsonValue};
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
-use yaml_edit::{AsYaml, Document, ScalarType, YamlValue, anchor_resolution::DocumentResolvedExt};
+use yaml_edit::{
+    AsYaml, Document, ScalarType, ScalarValue, YamlValue, anchor_resolution::DocumentResolvedExt,
+};
 
 use crate::{
     ignore_rules::IgnoreStack,
@@ -44,15 +46,33 @@ pub struct FrontmatterProperty {
     pub key: String,
     pub yaml: String,
     pub value: Option<FrontmatterScalar>,
-    text: Option<String>,
+    semantic: Option<ScalarValue>,
     start_line: usize,
     start_column: usize,
     value_line: Option<usize>,
 }
 
 impl FrontmatterProperty {
+    fn semantic_text(&self) -> Option<&str> {
+        self.semantic
+            .as_ref()
+            .filter(|value| value.scalar_type() == ScalarType::String)
+            .map(ScalarValue::value)
+    }
+
     fn semantic_scalar(&self) -> Option<String> {
-        self.text.clone().or_else(|| self.scalar_value())
+        if let Some(text) = self.semantic_text() {
+            return Some(text.to_owned());
+        }
+        self.scalar_value().or_else(|| {
+            self.semantic.as_ref().map(|value| {
+                if value.scalar_type() == ScalarType::Null {
+                    String::new()
+                } else {
+                    value.value().to_owned()
+                }
+            })
+        })
     }
 
     fn editable_scalar(&self) -> Option<String> {
@@ -92,10 +112,15 @@ pub enum EditorFrontmatter {
 pub struct EditorFrontmatterHeader {
     source: String,
     separator: String,
+    can_edit_structured_properties: bool,
 }
 
 #[uniffi::export]
 impl EditorFrontmatterHeader {
+    pub fn can_edit_structured_properties(&self) -> bool {
+        self.can_edit_structured_properties
+    }
+
     pub fn display_source(&self) -> String {
         self.source.clone()
     }
@@ -211,11 +236,19 @@ impl<'a> FrontmatterSource<'a> {
                 .all(|pair| pair[0].start_line < pair[1].start_line)
     }
 
+    fn has_structured_editing_layout(&self, properties: &[FrontmatterProperty]) -> bool {
+        self.document
+            .as_mapping()
+            .is_some_and(|mapping| mapping.is_flow_style())
+            || self.has_editable_layout(properties)
+    }
+
     pub fn properties(&self) -> Result<Vec<FrontmatterProperty>> {
         let Some(mapping) = self.document.as_mapping() else {
             return Ok(Vec::new());
         };
         let mut keys = BTreeSet::new();
+        let anchors = std::cell::OnceCell::new();
         mapping
             .iter()
             .map(|(key, value)| {
@@ -229,11 +262,22 @@ impl<'a> FrontmatterSource<'a> {
                 );
                 let yaml = value.to_string().trim().to_owned();
                 let scalar = value.as_scalar();
-                let text = scalar.as_ref().and_then(|scalar| {
-                    let resolved = YamlValue::cast(scalar.as_node()?.clone()).ok()??;
-                    let value = resolved.as_scalar()?;
-                    (value.scalar_type() == ScalarType::String).then(|| value.value().to_owned())
-                });
+                let resolved = match value.as_alias() {
+                    Some(alias) => anchors
+                        .get_or_init(|| self.document.build_anchor_registry())
+                        .resolve_alias(alias)
+                        .ok(),
+                    None => Some(value.clone()),
+                };
+                let semantic = resolved
+                    .filter(|node| {
+                        node.as_scalar().is_some()
+                            || node.as_tagged().is_some_and(|tag| tag.value().is_some())
+                    })
+                    .and_then(|node| {
+                        let decoded = YamlValue::cast(node.as_node()?.clone()).ok()??;
+                        decoded.as_scalar().cloned()
+                    });
                 let value_line = scalar
                     .as_ref()
                     .map(|value| value.start_position(self.yaml).line);
@@ -246,7 +290,7 @@ impl<'a> FrontmatterSource<'a> {
                     key,
                     yaml,
                     value,
-                    text,
+                    semantic,
                     start_line: position.line,
                     start_column: position.column,
                     value_line,
@@ -259,18 +303,21 @@ impl<'a> FrontmatterSource<'a> {
     pub fn changing_property(self, key: &str, value: Option<&FrontmatterScalar>) -> Result<String> {
         let properties = self.properties()?;
         let existing = property_matching(&properties, key);
-        let key = existing.map_or_else(|| key.trim(), |property| property.key.as_str());
         let scalar = value.map(FrontmatterScalar::encoded).transpose()?;
-        self.changing_encoded_property(key, existing, scalar.as_deref(), true)
+        self.changing_encoded_property(key.trim(), existing, None, scalar.as_deref(), true)
     }
 
     fn changing_encoded_property(
         self,
         key: &str,
         existing: Option<&FrontmatterProperty>,
+        rename_to: Option<&str>,
         value: Option<&str>,
         blank_after_new_header: bool,
     ) -> Result<String> {
+        let key = rename_to
+            .or(existing.map(|property| property.key.as_str()))
+            .unwrap_or(key);
         ensure!(
             is_valid_frontmatter_key_str(key),
             "invalid frontmatter key {key:?}"
@@ -427,9 +474,9 @@ pub fn document_kind_tokens() -> std::collections::HashMap<String, DocumentKind>
 
 fn semantic_document_kind(properties: &[FrontmatterProperty]) -> DocumentKind {
     match property_matching(properties, "type") {
-        Some(property) => property.text.as_deref().map_or_else(
+        Some(property) => property.semantic_text().map_or_else(
             || {
-                if property.value.is_some() {
+                if property.semantic.is_some() || property.value.is_some() {
                     DocumentKind::Note
                 } else {
                     DocumentKind::Uncertain
@@ -616,7 +663,7 @@ fn editor_property(property: &FrontmatterProperty) -> EditorFrontmatterProperty 
         key: property.key.clone(),
         value: property.editable_scalar(),
         searchable_value: property.semantic_scalar(),
-        text: property.text.clone(),
+        text: property.semantic_text().map(str::to_owned),
     }
 }
 
@@ -655,7 +702,10 @@ pub fn editor_frontmatter_value(markdown: String, key: String) -> Option<String>
     let header = parse_frontmatter(&markdown).ok()?;
     let properties = header.semantic_properties()?;
     let property = property_matching(&properties, &key)?;
-    let value = header.document.get_resolved(property.key.as_str()).ok()??;
+    let value = match &property.semantic {
+        Some(value) => YamlValue::Scalar(value.clone()),
+        None => header.document.get_resolved(property.key.as_str()).ok()??,
+    };
     serde_json::to_string(&yaml_json(value)?).ok()
 }
 
@@ -694,6 +744,7 @@ pub fn editor_frontmatter(markdown: String) -> EditorFrontmatter {
                 header.newline
             }
             .to_owned(),
+            can_edit_structured_properties: header.has_structured_editing_layout(&properties),
         }),
         body: body.to_owned(),
         document_kind: semantic_document_kind(&properties),
@@ -756,7 +807,13 @@ pub fn editor_set_scalar_frontmatter(
         .transpose()
         .map_err(|_| EditorPropertyError::Unavailable)?;
     header
-        .changing_encoded_property(&key, existing, encoded.as_deref(), false)
+        .changing_encoded_property(
+            &key,
+            existing,
+            existing.map(|_| key.as_str()),
+            encoded.as_deref(),
+            false,
+        )
         .map_err(|_| EditorPropertyError::Unavailable)
 }
 
@@ -769,7 +826,7 @@ pub fn editor_set_structured_frontmatter(
 ) -> Option<String> {
     let header = parse_frontmatter(&markdown).ok()?;
     let properties = header.semantic_properties()?;
-    if !header.has_editable_layout(&properties) {
+    if !header.has_structured_editing_layout(&properties) {
         return None;
     }
     let existing = property_matching(&properties, &key);
@@ -779,13 +836,23 @@ pub fn editor_set_structured_frontmatter(
         None => None,
     };
     header
-        .changing_encoded_property(&key, existing, value.as_deref(), false)
+        .changing_encoded_property(&key, existing, None, value.as_deref(), false)
         .ok()
 }
 
 #[cfg(test)]
 mod frontmatter_tests {
     use super::*;
+
+    #[test]
+    fn alias_uses_the_same_scalar_for_type_classification_and_property_reads() {
+        let source = "---\nkind: &kind template\ntype: *kind\n---\n# Body\n";
+        assert_eq!(frontmatter_metadata(source).kind, DocumentKind::Template);
+        assert_eq!(
+            editor_frontmatter_value(source.to_owned(), "type".into()).as_deref(),
+            Some("\"template\"")
+        );
+    }
 
     #[test]
     fn updating_property_keeps_the_authored_key_spelling() {

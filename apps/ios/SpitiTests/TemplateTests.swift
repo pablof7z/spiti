@@ -69,6 +69,18 @@ final class TemplateTests: XCTestCase {
         XCTAssertTrue(clearedDoc.isTemplate)
     }
 
+    func testFlowHeaderLetsTheVariablesEditorUpdateItsAuthoredKey() throws {
+        let source = "---\n{type: template, Vars: [topic], status: active}\n---\n# Example\n"
+        let document = NoteDocument(source)
+        XCTAssertFalse(document.canEditProperties)
+        XCTAssertTrue(document.canEditStructuredProperties)
+        let updated = try document.settingTemplateVariables([TemplateVariable(name: "owner")])
+        let reparsed = NoteDocument(updated)
+        XCTAssertEqual(reparsed.propertyKey(matching: "vars"), "Vars")
+        XCTAssertEqual(reparsed.templateVariables.map(\.name), ["owner"])
+        XCTAssertTrue(updated.contains("status: active"))
+    }
+
     func testBlockVariablesWithCommentsAndAlternateFencePreserveOtherRows() throws {
         let source = "---\r\ntype: template\r\nvars:\r\n# Prompt fields\r\n  - topic\r\n# Keep with status\r\nstatus: planning\r\n...\r\n# {{topic}}\r\n"
         let document = NoteDocument(source)
@@ -160,6 +172,10 @@ final class TemplateTests: XCTestCase {
     }
 
     func testTemplateUsesSharedAuthoredTitleGrammar() {
+        XCTAssertEqual(
+            SegmentedDocumentCodec.updatingLeadingTitle(in: "#\tPrevious ###\r\nDetails\r\n", to: "Edited"),
+            "# Edited\r\nDetails\r\n"
+        )
         let result = TemplateRenderer.render(
             template: TemplateSnapshot(NoteDocument("---\ntype: template\n---\n#\t{{topic}} ###\nDetails\n")),
             overrides: nil,
@@ -267,7 +283,8 @@ final class TemplateTests: XCTestCase {
         let encoded = try JSONEncoder().encode(action)
         let decoded = try JSONDecoder().decode(PathQuickAction.self, from: encoded)
         XCTAssertEqual(decoded.templatePath, CanonicalLogicalPath("/templates/bug"))
-        XCTAssertFalse(QuickActionPropertySpec.isSupportedKey("vars"))
+        XCTAssertTrue(QuickActionPropertySpec.isSupportedKey("vars"))
+        XCTAssertFalse(QuickActionPropertySpec.isSupportedKey("vars", source: .template))
         XCTAssertTrue(QuickActionPropertySpec.isSupportedKey("icon"))
 
         let templateMarkdown = """

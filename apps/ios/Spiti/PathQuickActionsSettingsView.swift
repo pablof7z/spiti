@@ -238,16 +238,17 @@ struct PathQuickActionEditorView: View {
             key.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        var isReservedSystemKey: Bool {
-            !trimmedKey.isEmpty && !QuickActionPropertySpec.isSupportedKey(trimmedKey) && NoteDocument.isValidKey(trimmedKey)
+        func isReservedSystemKey(source: NoteDocument.DraftProperty.Source) -> Bool {
+            !trimmedKey.isEmpty && !QuickActionPropertySpec.isSupportedKey(trimmedKey, source: source)
+                && NoteDocument.isValidKey(trimmedKey)
         }
 
         var isInvalidKeySyntax: Bool {
             !trimmedKey.isEmpty && !NoteDocument.isValidKey(trimmedKey)
         }
 
-        var spec: QuickActionPropertySpec? {
-            guard !trimmedKey.isEmpty, QuickActionPropertySpec.isSupportedKey(trimmedKey) else { return nil }
+        func spec(source: NoteDocument.DraftProperty.Source) -> QuickActionPropertySpec? {
+            guard !trimmedKey.isEmpty, QuickActionPropertySpec.isSupportedKey(trimmedKey, source: source) else { return nil }
             let trimmedDefault = defaultValue.trimmingCharacters(in: .whitespacesAndNewlines)
             return QuickActionPropertySpec(
                 key: trimmedKey,
@@ -304,12 +305,16 @@ struct PathQuickActionEditorView: View {
         PathQuickActionResolver.isValidTargetPath(targetPath)
     }
 
+    private var draftPropertySource: NoteDocument.DraftProperty.Source {
+        .init(templatePath: templatePath)
+    }
+
     private var hasInvalidPropertyDraft: Bool {
         var seen: Set<String> = []
         for draft in propertyDrafts {
             let trimmed = draft.trimmedKey
             if trimmed.isEmpty { continue }
-            if !QuickActionPropertySpec.isSupportedKey(trimmed) { return true }
+            if !QuickActionPropertySpec.isSupportedKey(trimmed, source: draftPropertySource) { return true }
             let norm = NoteDocument.normalizedKey(trimmed)
             if !seen.insert(norm).inserted { return true }
         }
@@ -472,7 +477,7 @@ struct PathQuickActionEditorView: View {
                                 .accessibilityLabel("Remove property")
                             }
 
-                            if draft.isReservedSystemKey {
+                            if draft.isReservedSystemKey(source: draftPropertySource) {
                                 Text("“\(draft.trimmedKey)” is managed automatically by Spiti+.")
                                     .font(.caption2)
                                     .foregroundStyle(.red)
@@ -530,7 +535,7 @@ struct PathQuickActionEditorView: View {
                         from: trimmedName,
                         existingIDs: existingIDs
                     )
-                    let resolvedProperties = propertyDrafts.compactMap(\.spec)
+                    let resolvedProperties = propertyDrafts.compactMap { $0.spec(source: draftPropertySource) }
                     let action = PathQuickAction(
                         id: resolvedID,
                         name: trimmedName,

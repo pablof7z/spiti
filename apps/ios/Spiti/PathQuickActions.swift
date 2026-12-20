@@ -49,17 +49,23 @@ enum QuickActionOpenMode: String, Codable, CaseIterable, Equatable, Hashable, Se
     }
 }
 
+extension NoteDocument.DraftProperty.Source {
+    init(templatePath: CanonicalLogicalPath?) {
+        self = templatePath == nil ? .inline : .template
+    }
+}
+
 extension PathQuickAction {
     var templateOverrides: TemplateOverrides {
-        TemplateOverrides(
+        let source = NoteDocument.DraftProperty.Source(templatePath: templatePath)
+        return TemplateOverrides(
             title: defaultTitle,
             body: bodyTemplate,
             fallbackName: Self.fallbackNoteName(from: name),
             properties: properties.compactMap { property in
-                guard QuickActionPropertySpec.isSupportedKey(property.key), let value = property.defaultValue else {
-                    return nil
-                }
-                return NoteDocument.Property(key: property.key, value: value)
+                guard let kind = NoteDocument.DraftProperty(key: property.key, source: source),
+                      let value = property.defaultValue else { return nil }
+                return TemplateOverrides.Property(kind: kind, value: value)
             }
         )
     }
@@ -109,8 +115,8 @@ struct QuickActionPropertySpec: Codable, Equatable, Hashable, Identifiable, Send
         }
     }
 
-    static func isSupportedKey(_ key: String) -> Bool {
-        NoteDocument.DraftProperty(key: key.trimmingCharacters(in: .whitespacesAndNewlines)) != nil
+    static func isSupportedKey(_ key: String, source: NoteDocument.DraftProperty.Source = .inline) -> Bool {
+        NoteDocument.DraftProperty(key: key, source: source) != nil
     }
 }
 

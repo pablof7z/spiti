@@ -364,6 +364,29 @@ struct NoteSummary: Equatable {
         return result
     }
 
+    /// Replace the leading title or insert one before the first block, preserving existing line endings.
+    static func updatingLeadingTitle(in body: String, to newTitle: String) -> String {
+        let title = "# \(newTitle.trimmingCharacters(in: .whitespacesAndNewlines))"
+        let newline = body.contains("\r\n") ? "\r\n" : "\n"
+        if let previous = leadingTitle(in: body) {
+            let suffix = previous.rawLine.endIndex == body.endIndex ? newline : ""
+            return body.replacingCharacters(
+                in: previous.rawLine.startIndex..<previous.rawLine.endIndex, with: title + suffix
+            )
+        }
+        var firstContentIndex: String.Index?
+        forEachLine(in: body) { line in
+            guard !line.allSatisfy(\.isWhitespace) else { return true }
+            firstContentIndex = line.startIndex
+            return false
+        }
+        if let firstContentIndex {
+            return body.replacingCharacters(in: firstContentIndex..<firstContentIndex, with: title + newline + newline)
+        }
+        let separator = body.isEmpty || body.hasSuffix(newline) ? "" : newline
+        return body + separator + title + newline
+    }
+
     /// Returns the cleaned text of the note's authored H1.
     static func explicitTitle(from markdown: String) -> String? {
         guard let title = leadingTitle(in: markdown) else { return nil }
