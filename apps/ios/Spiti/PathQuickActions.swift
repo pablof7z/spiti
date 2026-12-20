@@ -295,10 +295,6 @@ struct ResolvedPathQuickAction: Equatable, Hashable, Identifiable, Sendable {
         "\(definedAtScopePath.rawValue)::\(action.id.lowercased())::\(anchorScopePath.rawValue)"
     }
 
-    var launcherCommandID: String {
-        "quick-action.\(definedAtScopePath.rawValue).\(action.id.lowercased())"
-    }
-
     var displayTargetPath: String {
         targetDirectory.isEmpty ? "/" : targetDirectory
     }

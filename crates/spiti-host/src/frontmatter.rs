@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
 
-use anyhow::{Result, bail, ensure};
-use notes_peer::markdown::{
-    FrontmatterScalar, FrontmatterSource, is_valid_frontmatter_key_str, parse_frontmatter,
-};
+use anyhow::{Result, bail};
+use notes_peer::markdown::{FrontmatterScalar, FrontmatterSource, parse_frontmatter};
 use notes_peer::property_schema::normalize_property_key_str;
 use serde::Serialize;
 use serde_json::Value;
@@ -21,20 +19,6 @@ pub(crate) struct Frontmatter<'a> {
 
 pub(crate) fn normalized_key(key: &str) -> String {
     normalize_property_key_str(key)
-}
-
-/// CLI property arguments use plain keys. Authored keys retain their source spelling when edited.
-fn new_property_key(key: &str) -> Result<&str> {
-    let trimmed = key.trim();
-    ensure!(
-        is_valid_frontmatter_key_str(trimmed)
-            && !trimmed.contains([':', '#', '"', '\''])
-            && !trimmed.starts_with([
-                '-', '?', '[', ']', '{', '}', ',', '*', '&', '!', '|', '>', '%', '@', '`'
-            ]),
-        "invalid frontmatter key {key:?}: must be a clean single-line YAML key"
-    );
-    Ok(trimmed)
 }
 
 fn property_scalar(value: &Value) -> Result<FrontmatterScalar> {
@@ -106,14 +90,6 @@ impl<'a> Frontmatter<'a> {
     }
 
     pub(crate) fn change(self, key: &str, value: Option<&Value>) -> Result<String> {
-        if let Some(value) = value
-            && let Err(error) = new_property_key(key)
-            && !value.is_null()
-        {
-            if !self.source.contains_property(key)? {
-                return Err(error);
-            }
-        }
         let scalar = value.map(property_scalar).transpose()?;
         self.source.changing_property(key, scalar.as_ref())
     }
@@ -124,7 +100,7 @@ pub(crate) fn render_frontmatter(properties: &BTreeMap<String, Value>) -> Result
     let properties = properties
         .iter()
         .filter(|(_, value)| !value.is_null())
-        .map(|(key, value)| Ok((new_property_key(key)?, property_scalar(value)?)))
+        .map(|(key, value)| Ok((key.as_str(), property_scalar(value)?)))
         .collect::<Result<Vec<_>>>()?;
     notes_peer::markdown::render_frontmatter(properties)
 }

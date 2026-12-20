@@ -17,18 +17,28 @@ pub const SEARCH_INDEX_VERSION: &[u8] = b"6";
 pub const SEARCH_INDEX_VERSION_KEY: &str = "search-index-version";
 const UNCLASSIFIED_DOCUMENT_KIND: &str = "uncertain";
 
+pub(crate) fn has_current_version(db: &Connection) -> Result<bool> {
+    let version: Option<Vec<u8>> = db
+        .query_row(
+            "SELECT value FROM peer_setting WHERE name = ?1",
+            [SEARCH_INDEX_VERSION_KEY],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(version.as_deref() == Some(SEARCH_INDEX_VERSION))
+}
+
 pub(crate) fn create_tables(db: &Connection) -> Result<()> {
     let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
-    let note_columns = tx
-        .prepare("PRAGMA table_info(search_note)")?
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    if !note_columns.is_empty() && !note_columns.iter().any(|column| column == "document_kind") {
-        // Derived rows are repopulated from checkpoints by the versioned index rebuild.
-        tx.execute("DROP TABLE search_note", [])?;
-        tx.execute(
-            "DELETE FROM peer_setting WHERE name = ?1",
-            [SEARCH_INDEX_VERSION_KEY],
+    if !has_current_version(&tx)? {
+        // These tables are projections. The checkpoints remain the source for rebuilding them.
+        tx.execute_batch(
+            "DROP TABLE IF EXISTS search_catalog;
+             DROP TABLE IF EXISTS search_note;
+             DROP TABLE IF EXISTS search_tag;
+             DROP TABLE IF EXISTS search_property;
+             DROP TABLE IF EXISTS search_path_prefix;
+             DROP TABLE IF EXISTS search_person;",
         )?;
     }
     tx.execute_batch(
@@ -76,28 +86,8 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
              room TEXT NOT NULL,
              PRIMARY KEY (prefix_lower, room)
          ) WITHOUT ROWID;
-         CREATE INDEX IF NOT EXISTS idx_search_path_prefix_room ON search_path_prefix (room);
-         DROP TABLE IF EXISTS search_person;",
+         CREATE INDEX IF NOT EXISTS idx_search_path_prefix_room ON search_path_prefix (room);",
     )?;
-    let has_property_source: bool = tx
-        .prepare("PRAGMA table_info(search_property)")?
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<std::result::Result<Vec<_>, _>>()?
-        .iter()
-        .any(|col| col == "source");
-    if !has_property_source {
-        tx.execute_batch(
-            "DROP TABLE IF EXISTS search_property;
-             CREATE TABLE search_property (
-                 key_lower TEXT NOT NULL,
-                 value_lower TEXT NOT NULL,
-                 room TEXT NOT NULL,
-                 source TEXT NOT NULL DEFAULT 'frontmatter',
-                 PRIMARY KEY (key_lower, value_lower, room, source)
-             ) WITHOUT ROWID;
-             CREATE INDEX IF NOT EXISTS idx_search_property_room ON search_property (room);",
-        )?;
-    }
     tx.commit()?;
     Ok(())
 }

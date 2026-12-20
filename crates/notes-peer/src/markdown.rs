@@ -197,7 +197,7 @@ pub fn is_valid_frontmatter_key(key: String) -> bool {
     is_valid_frontmatter_key_str(&key)
 }
 
-pub fn is_valid_frontmatter_key_str(key: &str) -> bool {
+fn is_valid_frontmatter_key_str(key: &str) -> bool {
     !normalize_property_key_str(key).is_empty()
         && !key.contains([
             '\0', '\n', '\r', '\u{000b}', '\u{000c}', '\u{0085}', '\u{2028}', '\u{2029}',
@@ -299,14 +299,15 @@ impl<'a> FrontmatterSource<'a> {
             .collect()
     }
 
-    pub fn contains_property(&self, key: &str) -> Result<bool> {
-        Ok(property_matching(&self.properties()?, key).is_some())
-    }
-
     /// Replace or remove an existing property, or append a new scalar row.
     pub fn changing_property(self, key: &str, value: Option<&FrontmatterScalar>) -> Result<String> {
         let properties = self.properties()?;
         let existing = property_matching(&properties, key);
+        let key = if existing.is_none() && value.is_some() {
+            plain_property_argument_key(key)?
+        } else {
+            key
+        };
         let scalar = value.map(FrontmatterScalar::encoded).transpose()?;
         self.changing_encoded_property(key.trim(), existing, None, scalar.as_deref(), true)
     }
@@ -395,6 +396,20 @@ fn property_matching<'a>(
     properties
         .iter()
         .find(|property| normalize_property_key_str(&property.key) == normalized)
+}
+
+/// Scalar property arguments create plain keys. Existing authored keys keep their source spelling.
+fn plain_property_argument_key(key: &str) -> Result<&str> {
+    let trimmed = key.trim();
+    ensure!(
+        is_valid_frontmatter_key_str(trimmed)
+            && !trimmed.contains([':', '#', '"', '\''])
+            && !trimmed.starts_with([
+                '-', '?', '[', ']', '{', '}', ',', '*', '&', '!', '|', '>', '%', '@', '`'
+            ]),
+        "invalid frontmatter key {key:?}: must be a clean single-line YAML key"
+    );
+    Ok(trimmed)
 }
 
 fn encode_key(key: &str) -> Result<String> {
@@ -535,7 +550,7 @@ pub fn render_frontmatter<'a>(
     let mut keys = BTreeSet::new();
     let mut yaml = String::new();
     for (key, value) in properties {
-        let key = key.trim();
+        let key = plain_property_argument_key(key)?;
         ensure!(
             keys.insert(normalize_property_key_str(key)),
             "duplicate frontmatter property key {key:?} (keys are case-insensitive)"

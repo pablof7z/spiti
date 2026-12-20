@@ -2019,7 +2019,7 @@ struct WorkspaceRootView: View {
         let commandTarget = CommandTarget.quickAction(resolved: resolved)
         return LauncherCommand(
             descriptor: LauncherCommandDescriptor(
-                id: resolved.launcherCommandID,
+                id: commandTarget.storageID,
                 target: commandTarget,
                 title: resolved.action.name,
                 subtitle: nil,

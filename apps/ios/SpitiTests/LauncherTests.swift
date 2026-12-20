@@ -346,10 +346,15 @@ final class LauncherTests: XCTestCase {
         XCTAssertEqual(scope.breadcrumbs.map(\.icon), ["🛠️", "🎙️", "💡", "🤖"])
 
         let agentTarget = LauncherRanker.resolveTarget(forScope: CanonicalLogicalPath(scope.directoryPath), entries: entries)
+        let actionTarget = CommandTarget.quickAction(
+            definedAtScopePath: CanonicalLogicalPath("/projects"),
+            actionID: "open-issue",
+            anchorScopePath: CanonicalLogicalPath("/projects/pod0/ideas/agent")
+        )
         let scopedCommands: [LauncherCommandDescriptor] = [
             LauncherCommandDescriptor(
-                id: "quick-action./projects.open-issue",
-                target: .quickAction(definedAtScopePath: CanonicalLogicalPath("/projects"), actionID: "open-issue", anchorScopePath: CanonicalLogicalPath("/projects/pod0/ideas/agent")),
+                id: actionTarget.storageID,
+                target: actionTarget,
                 title: "Open Issue",
                 category: .quickActions,
                 systemImage: "ant",
@@ -406,7 +411,7 @@ final class LauncherTests: XCTestCase {
         XCTAssertTrue(scopedOpen.contains(where: { $0.notePath == "projects/pod0/ideas/agent/open-questions.md" }))
         XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.id == "open-new-window" }))
         XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.id == "open-split-right" }))
-        XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.id == "quick-action./projects.open-issue" }))
+        XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.target == actionTarget }))
         let createOpen = scopedOpen.first(where: \.isCreate)
         XCTAssertNotNil(createOpen)
         XCTAssertEqual(createOpen?.createPath, "projects/pod0/ideas/agent/open.md")
