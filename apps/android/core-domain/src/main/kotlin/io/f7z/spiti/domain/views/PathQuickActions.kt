@@ -72,16 +72,9 @@ object PathQuickActions {
         "id", "name", "icon", "scope", "target_path", "template_path", "body_template",
         "default_title", "open_mode", "open_in_edit_mode", "properties", "order",
     )
-    private val systemProperties = setOf(
-        "created_at", "created by", "pinned", "archived", "views",
-    )
     private val ordering = compareBy<PathQuickAction> { it.order }
         .thenBy { it.name.lowercase(Locale.ROOT) }
         .thenBy { it.id.lowercase(Locale.ROOT) }
-
-    fun supportsProperty(key: String): Boolean =
-        NoteDocument.normalizedKey(key).let { it.isNotEmpty() && it !in systemProperties } &&
-            key.none { it.isISOControl() || it == '\u2028' || it == '\u2029' }
 
     fun fromNode(node: SettingsNode): List<PathQuickAction>? {
         val records = when (val value = node.raw[KEY]) {
@@ -100,7 +93,6 @@ object PathQuickActions {
                 name = action.name.trim(),
                 order = if (id.isEmpty() && action.order == 0) index else action.order,
                 properties = action.properties
-                    .filter { supportsProperty(it.key) }
                     .map { it.copy(key = it.key.trim()) }
                     .distinctBy { it.normalizedKey },
             )

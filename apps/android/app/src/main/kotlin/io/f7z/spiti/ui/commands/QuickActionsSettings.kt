@@ -1,5 +1,7 @@
 package io.f7z.spiti.ui.commands
 
+import uniffi.notes_peer.acceptsTemplateDraftProperty
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -114,7 +116,9 @@ private fun QuickActionEditor(
     var remove by remember { mutableStateOf(false) }
     val valid = draft.name.isNotBlank() &&
         PathQuickActions.targetDirectory(draft.targetPath, anchor) != null &&
-        draft.properties.all { PathQuickActions.supportsProperty(it.key) } &&
+        draft.properties.all {
+            it in action.properties || acceptsTemplateDraftProperty(it.key, draft.templatePath != null)
+        } &&
         draft.properties.map { it.normalizedKey }.distinct().size == draft.properties.size
 
     if (remove && onRemove != null) {

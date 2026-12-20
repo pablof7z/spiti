@@ -41,6 +41,43 @@ pub fn slugify_label(label: &str) -> String {
 }
 
 const MAX_PATH_BYTES: usize = 1024;
+const MAX_COMPONENT_BYTES: usize = 240;
+const MAX_DRAFT_SLUG_CHARS: usize = 64;
+// Reserve room for the extension and the collision suffix.
+const MAX_DRAFT_SLUG_BYTES: usize = MAX_COMPONENT_BYTES - 25;
+
+pub(crate) fn draft_name_slug(label: &str) -> String {
+    let mut slug = String::new();
+    let mut needs_separator = false;
+    let characters = label
+        .nfd()
+        .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
+        .flat_map(char::to_lowercase)
+        .nfc();
+    let mut count = 0;
+    for character in characters {
+        if !character.is_alphanumeric() {
+            needs_separator = !slug.is_empty();
+            continue;
+        }
+        let separator = usize::from(needs_separator);
+        if count + separator >= MAX_DRAFT_SLUG_CHARS
+            || slug.len() + separator + character.len_utf8() > MAX_DRAFT_SLUG_BYTES
+        {
+            break;
+        }
+        if needs_separator {
+            slug.push('-');
+        }
+        slug.push(character);
+        count += separator + 1;
+        needs_separator = false;
+    }
+    if reserved_device_name(&slug) {
+        slug.push_str("-note");
+    }
+    slug
+}
 
 fn select_note_storage_path(directory: &str, slug: &str, existing: &HashSet<String>) -> String {
     let prefix = if directory.is_empty() {
@@ -69,7 +106,6 @@ pub fn available_note_storage_path(
         .collect();
     select_note_storage_path(directory.trim_matches('/'), &slug, &existing)
 }
-const MAX_COMPONENT_BYTES: usize = 240;
 
 pub const SETTINGS_FILE_NAME: &str = ".settings.json";
 

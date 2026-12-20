@@ -3548,17 +3548,17 @@ struct WorkspaceDocumentScreen: View {
             : NoteMarkdown.synthesizedDirectoryBody(forDocumentPath: path, descendants: descendants)
     }
 
-    private func handlePropertyChange(_ change: NotePropertiesView.Change) throws -> String {
+    private func handlePropertyChange(_ change: NotePropertiesView.Change) throws -> NotePropertiesView.ChangeReceipt {
         if let activePath {
             editorFlushHandle.flush?()
             let baseSource = metadataBaseSource(for: activePath)
             let saved = try change.applying(to: baseSource)
             try saveMetadata(saved, at: activePath)
-            return saved
+            return change.receipt(for: store.text(for: activePath))
         } else if draft != nil {
             draftSource = try change.applying(to: draftSource)
             hasEditedSinceLastExplicitSave = true
-            return draftSource
+            return change.receipt(for: draftSource)
         }
         throw NoteDocument.EditError.unavailable
     }

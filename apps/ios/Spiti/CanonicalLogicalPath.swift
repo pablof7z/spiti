@@ -14,6 +14,11 @@ struct CanonicalLogicalPath: Codable, Hashable, Sendable, CustomStringConvertibl
         self.rawValue = normalized.isEmpty ? "/" : normalized
     }
 
+    init?(validating logicalPath: String) {
+        guard let key = parseLogicalPathKey(path: logicalPath) else { return nil }
+        rawValue = key
+    }
+
     init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         let raw = try container.decode(String.self)

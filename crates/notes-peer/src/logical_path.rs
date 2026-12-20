@@ -188,6 +188,13 @@ pub(crate) fn path_comparison_key(path: &str) -> String {
 }
 
 #[uniffi::export]
+pub fn parse_logical_path_key(path: String) -> Option<String> {
+    LogicalPath::parse(&path)
+        .ok()
+        .map(|logical| logical.comparison_key())
+}
+
+#[uniffi::export]
 pub fn logical_path_comparison_key(path: String) -> String {
     path_comparison_key(&path)
 }

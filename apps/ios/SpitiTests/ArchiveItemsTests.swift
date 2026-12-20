@@ -330,7 +330,7 @@ final class ArchiveItemsTests: XCTestCase {
             pageIcon: "🏠",
             isSheetPresentation: false,
             onSaveIcon: { _ in },
-            onChange: { try $0.applying(to: source) },
+            onChange: { _ in .updated },
             onDismiss: {}
         )
         let (w1, h1) = mountInWindow(sidebar)
@@ -351,7 +351,7 @@ final class ArchiveItemsTests: XCTestCase {
             pageIcon: "🏠",
             isSheetPresentation: true,
             onSaveIcon: { _ in },
-            onChange: { try $0.applying(to: source) },
+            onChange: { _ in .updated },
             onDismiss: {}
         )
         let (w2, h2) = mountInWindow(sheet)
@@ -380,7 +380,7 @@ final class ArchiveItemsTests: XCTestCase {
             pageIcon: nil,
             pageIconImage: nil,
             onSaveIcon: { _ in },
-            onChange: { try $0.applying(to: "---\nstatus: planning\n---\n# A\n") }
+            onChange: { _ in .updated }
         ))
         XCTAssertTrue(controller.canPresent)
         XCTAssertEqual(controller.activeTarget?.path, "a.md")
@@ -394,7 +394,7 @@ final class ArchiveItemsTests: XCTestCase {
             pageIcon: nil,
             pageIconImage: nil,
             onSaveIcon: { _ in },
-            onChange: { try $0.applying(to: "---\nstatus: done\n---\n# B\n") }
+            onChange: { _ in .updated }
         ))
         // Stale token from previous note must not clear the newly active target.
         controller.clear(token: firstToken)

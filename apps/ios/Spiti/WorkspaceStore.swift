@@ -1184,9 +1184,10 @@ final class WorkspaceStore: ObservableObject {
     func commitNewNoteDraft(_ draft: NewNoteDraft, markdown rawMarkdown: String) throws -> String {
         let working = rawMarkdown
 
-        let candidate: String = {
+        let proposedPath: String = {
             if let explicit = draft.explicitPath {
-                if !paths.contains(where: { $0.caseInsensitiveCompare(explicit) == .orderedSame }) {
+                let requestedKey = logicalPathComparisonKey(path: explicit)
+                if !paths.contains(where: { logicalPathComparisonKey(path: $0) == requestedKey }) {
                     return explicit
                 }
                 let dir = WorkspacePath.parentDirectory(of: explicit)
@@ -1203,6 +1204,7 @@ final class WorkspaceStore: ObservableObject {
             return availablePath(inDirectory: draft.directory, slug: slug)
         }()
 
+        guard let candidate = normalizeNotePath(path: proposedPath) else { throw WorkspaceError.Save }
         try beforeSave?(working)
         try notes.saveNote(path: candidate, markdown: working)
         folderWatcher?.recordLocalWrite(relativePath: candidate, expectedByteCount: working.utf8.count)

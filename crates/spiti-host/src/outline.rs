@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, HashMap};
 use anyhow::{Result, bail, ensure};
 use notes_peer::logical_path::PathResolver;
 use notes_peer::markdown::{
-    atx_heading, leading_h1, parse_validated_frontmatter, render_frontmatter, write_leading_h1,
+    atx_heading, body_argument_has_frontmatter, leading_h1, parse_validated_frontmatter,
+    render_frontmatter, write_leading_h1,
 };
 use notes_peer::workspace_path::{WorkspacePath, slugify_label};
 use serde::{Deserialize, Serialize};
@@ -411,21 +412,7 @@ impl DocumentOutline {
         let properties = fm.argument_properties_map()?;
         let lines: Vec<String> = markdown.lines().map(str::to_owned).collect();
 
-        // Compute line index where body begins (after frontmatter closing fence).
-        let body_start_line = if fm.has_frontmatter() {
-            let mut idx = 1;
-            while idx < lines.len() {
-                let t = lines[idx].trim();
-                if t == "---" || t == "..." {
-                    idx += 1;
-                    break;
-                }
-                idx += 1;
-            }
-            idx
-        } else {
-            0
-        };
+        let body_start_line = fm.body_start_line();
 
         let mut title: Option<String> = None;
         let mut sections: Vec<ParsedSection> = Vec::new();
@@ -844,40 +831,8 @@ fn assign_item_slugs(items: &mut [ParsedItem]) {
 /// so `md` will not start on line 1 of the file), a bare Markdown horizontal rule (`---\n\n...`)
 /// is permitted while a YAML frontmatter block (`---\nkey: val\n---`) is still rejected.
 pub(crate) fn ensure_no_leading_frontmatter(md: &str, allow_thematic_break: bool) -> Result<()> {
-    let trimmed = md.strip_prefix('\u{feff}').unwrap_or(md).trim_start();
-    let mut lines = trimmed.lines().map(|l| l.trim_end_matches('\r'));
-    let first_line = lines.next().unwrap_or_default();
-    if first_line != "---" {
+    if !body_argument_has_frontmatter(md, allow_thematic_break) {
         return Ok(());
-    }
-    if allow_thematic_break {
-        // Distinguish a YAML frontmatter block from a thematic break (`---` followed by blank line).
-        let mut saw_yaml_or_content = false;
-        let mut looks_like_frontmatter = false;
-        for line in lines {
-            if matches!(line, "---" | "...") && saw_yaml_or_content {
-                looks_like_frontmatter = true;
-                break;
-            }
-            if line.trim().is_empty() {
-                if !saw_yaml_or_content {
-                    // Blank line right after `---`: Markdown horizontal rule, not frontmatter.
-                    break;
-                }
-                continue;
-            }
-            saw_yaml_or_content = true;
-            if let Some((k, _)) = line.split_once(':')
-                && !k.trim().is_empty()
-                && !k.contains(' ')
-            {
-                looks_like_frontmatter = true;
-                break;
-            }
-        }
-        if !looks_like_frontmatter {
-            return Ok(());
-        }
     }
     anyhow::bail!(
         "content must contain note body only (do not include YAML frontmatter `---`); \
@@ -895,9 +850,16 @@ pub fn render_note_tree(
     out_notes: &mut Vec<(WorkspacePath, String)>,
 ) -> Result<()> {
     existing_keys.insert(path.comparison_key());
-    let fm = render_frontmatter(properties)?;
-    let body = render_note_body(path, content, !fm.is_empty(), existing_keys, out_notes)?;
-    out_notes.push((path.clone(), format!("{fm}{body}")));
+    let header = render_frontmatter(properties)?;
+    let frontmatter = parse_validated_frontmatter(&header)?;
+    let body = render_note_body(
+        path,
+        content,
+        frontmatter.has_frontmatter(),
+        existing_keys,
+        out_notes,
+    )?;
+    out_notes.push((path.clone(), frontmatter.replacing_body(&body)));
     Ok(())
 }
 

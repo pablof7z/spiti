@@ -198,7 +198,14 @@ struct PathQuickAction: Codable, Equatable, Hashable, Identifiable, Sendable {
         let icon = try container.decodeIfPresent(String.self, forKey: .icon) ?? Self.defaultIcon
         let scope = try container.decodeIfPresent(QuickActionScope.self, forKey: .scope) ?? .thisPath
         let targetPath = try container.decodeIfPresent(String.self, forKey: .targetPath) ?? ""
-        let templatePath = try container.decodeIfPresent(CanonicalLogicalPath.self, forKey: .templatePath)
+        let templatePath = try container.decodeIfPresent(String.self, forKey: .templatePath).map { rawPath in
+            guard let path = CanonicalLogicalPath(validating: rawPath) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .templatePath, in: container, debugDescription: "Invalid template path"
+                )
+            }
+            return path
+        }
         let bodyTemplate = try container.decodeIfPresent(String.self, forKey: .bodyTemplate)
         let defaultTitle = try container.decodeIfPresent(String.self, forKey: .defaultTitle)
         let openMode = try container.decodeIfPresent(QuickActionOpenMode.self, forKey: .openMode) ?? .splitRight

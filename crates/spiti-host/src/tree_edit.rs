@@ -1773,8 +1773,7 @@ fn apply_note_patch(
     if let Some(replace) = &patch.replace {
         let fm = parse_validated_frontmatter(&updated)?;
         let body = fm.body();
-        let body_offset = updated.len() - body.len();
-        let body_prefix = &updated[..body_offset];
+        let body_offset = fm.body_start();
         let count = body.matches(&replace.old).count();
         if count == 0 {
             blocked.push(TreeEditResult {
@@ -1801,7 +1800,7 @@ fn apply_note_patch(
         let replaced_body = body.replacen(&replace.old, &replace.new, 1);
         ensure_no_leading_frontmatter(&replaced_body, fm.has_frontmatter())?;
         let offset = body.find(&replace.old).expect("matched one replacement");
-        updated = format!("{body_prefix}{replaced_body}");
+        updated = fm.replacing_body_verbatim(&replaced_body);
         if patch.content.is_none() {
             let splices =
                 NoteSplice::for_replacement(body_offset + offset, &replace.old, &replace.new);

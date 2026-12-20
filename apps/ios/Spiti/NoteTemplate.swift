@@ -159,10 +159,6 @@ enum TemplateRenderer {
         context: TemplateRenderContext,
         titleOverride: String? = nil
     ) -> RenderedTemplateNote {
-        let rendered = renderTemplateDraft(
-            templateBody: template?.body, inlineBody: overrides?.body,
-            titleOverride: titleOverride, actionTitle: overrides?.title, bindings: bindings(for: context)
-        )
         var properties: [TemplateDraftProperty] = []
         if let template {
             if let type = template.targetType {
@@ -176,20 +172,22 @@ enum TemplateRenderer {
             }
         }
         properties += overrides?.properties ?? []
-        let working = applyTemplateDraftProperties(
-            markdown: rendered.markdown, properties: properties, bindings: bindings(for: context),
-            context: TemplatePropertyContext(
+        let rendered = renderTemplateDraft(
+            request: TemplateDraftRequest(
+                templateBody: template?.body, inlineBody: overrides?.body,
+                titleOverride: titleOverride, actionTitle: overrides?.title,
+                fallbackName: overrides?.fallbackName ?? fallbackName, properties: properties
+            ),
+            bindings: bindings(for: context),
+            propertyContext: TemplatePropertyContext(
                 registry: context.propertyRegistry.wireMap, members: context.roster?.memberPropertyChoices ?? [],
                 currentMemberReference: context.currentMemberReference, monthFirst: NoteDocument.monthFirstInLocalDates
-            ),
-            templateBacked: template != nil
+            )
         )
-
-        let slug = suggestedSlug(fallbackName: overrides?.fallbackName ?? fallbackName, renderedTitle: rendered.title)
-        return RenderedTemplateNote(markdown: working, title: rendered.title, suggestedSlug: slug)
+        return RenderedTemplateNote(markdown: rendered.markdown, title: rendered.title, suggestedSlug: rendered.slug)
     }
 
     static func suggestedSlug(fallbackName: String, renderedTitle: String) -> String {
-        WorkspacePath.slugify(templateDraftName(renderedTitle: renderedTitle, fallbackName: fallbackName))
+        suggestedTemplateSlug(renderedTitle: renderedTitle, fallbackName: fallbackName)
     }
 }

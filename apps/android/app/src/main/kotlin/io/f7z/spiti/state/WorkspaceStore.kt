@@ -91,10 +91,12 @@ import uniffi.notes_peer.PeerRoster
 import uniffi.notes_peer.PeerSyncPhase
 import uniffi.notes_peer.PeerSyncSnapshot
 import uniffi.notes_peer.WorkspaceException
+import uniffi.notes_peer.availableNoteStoragePath
 import uniffi.notes_peer.classifyAttachmentKind
 import uniffi.notes_peer.formatMarkdownDestination
 import uniffi.notes_peer.hashFileBlake3
 import uniffi.notes_peer.inspectInvite
+import uniffi.notes_peer.logicalPathComparisonKey
 import uniffi.notes_peer.normalizeAssetPath
 import uniffi.notes_peer.normalizeNotePath
 import uniffi.notes_peer.proposeAssetPath
@@ -2364,7 +2366,10 @@ class WorkspaceStore(
         val slug = draft.slugFor(markdown)
         val path = withContext(Dispatchers.IO) {
             repeat(32) {
-                val candidate = requestedPath?.takeUnless { target -> knownPaths.any { it.equals(target, ignoreCase = true) } }
+                val candidate = requestedPath?.takeUnless { target ->
+                    val requestedKey = logicalPathComparisonKey(target)
+                    knownPaths.any { logicalPathComparisonKey(it) == requestedKey }
+                }
                     ?: availablePath(draft.directory, slug, knownPaths)
                 val normalized = WorkspacePath.normalize(candidate) ?: error("Invalid note path")
                 if (peer.createNoteIfAbsent(normalized, markdown)) return@withContext normalized
@@ -3341,17 +3346,8 @@ class WorkspaceStore(
             return bytes.takeIf { it.size <= MAX_AVATAR_HARD_BYTES }
         }
 
-        private fun availablePath(directory: String, slug: String, existingPaths: Set<String>): String {
-            val prefix = if (directory.isEmpty()) "" else "$directory/"
-            val lowerExisting = existingPaths.map { it.lowercase(Locale.ROOT) }.toSet()
-            var candidate = "$prefix$slug.md"
-            var suffix = 2
-            while (candidate.lowercase(Locale.ROOT) in lowerExisting) {
-                candidate = "$prefix$slug-$suffix.md"
-                suffix++
-            }
-            return candidate
-        }
+        private fun availablePath(directory: String, slug: String, existingPaths: Set<String>): String =
+            availableNoteStoragePath(directory, slug, existingPaths.toList())
 
         private fun aggregateDevices(
             groups: List<Pair<String, List<PeerDevice>>>,

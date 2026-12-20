@@ -389,6 +389,29 @@ impl<'a> FrontmatterSource<'a> {
         !self.prefix.is_empty()
     }
 
+    pub fn body_start(&self) -> usize {
+        self.original.len() - self.body.len()
+    }
+
+    pub fn body_start_line(&self) -> usize {
+        if self.has_frontmatter() {
+            self.original[..self.body_start()].lines().count()
+        } else {
+            0
+        }
+    }
+
+    /// Reassemble a body edit whose text already includes the original leading spacing.
+    pub fn replacing_body_verbatim(&self, body: &str) -> String {
+        let prefix = &self.original[..self.body_start()];
+        let separator = if self.has_frontmatter() && !prefix.ends_with('\n') {
+            self.newline
+        } else {
+            ""
+        };
+        assemble_body(prefix, separator, body)
+    }
+
     /// Replace the body while preserving the original BOM, YAML, and header spacing.
     pub fn replacing_body(&self, body: &str) -> String {
         let (prefix, separator, _) = self.body_envelope();
@@ -894,6 +917,38 @@ pub fn parse_validated_frontmatter(markdown: &str) -> Result<FrontmatterSource<'
     Ok(frontmatter)
 }
 
+/// A body-only argument cannot begin with a frontmatter fence unless a header already protects a thematic break.
+pub fn body_argument_has_frontmatter(markdown: &str, allow_thematic_break: bool) -> bool {
+    let trimmed = markdown
+        .strip_prefix('\u{feff}')
+        .unwrap_or(markdown)
+        .trim_start();
+    let mut lines = trimmed.lines();
+    if lines.next() != Some("---") {
+        return false;
+    }
+    if !allow_thematic_break {
+        return true;
+    }
+    let mut saw_content = false;
+    for line in lines {
+        if matches!(line, "---" | "...") && saw_content {
+            return true;
+        }
+        if line.trim().is_empty() && !saw_content {
+            return false;
+        }
+        if let Some((key, _)) = line.split_once(':')
+            && !key.trim().is_empty()
+            && !key.contains(' ')
+        {
+            return true;
+        }
+        saw_content |= !line.trim().is_empty();
+    }
+    false
+}
+
 fn editor_property(property: &FrontmatterProperty) -> EditorFrontmatterProperty {
     EditorFrontmatterProperty {
         key: property.key.clone(),
@@ -1087,20 +1142,30 @@ pub fn substitute_template_text(
 pub struct RenderedTemplateDraft {
     pub title: String,
     pub markdown: String,
+    pub slug: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct TemplateDraftRequest {
+    pub template_body: Option<String>,
+    pub inline_body: Option<String>,
+    pub title_override: Option<String>,
+    pub action_title: Option<String>,
+    pub fallback_name: String,
+    pub properties: Vec<TemplateDraftProperty>,
 }
 
 #[uniffi::export]
 pub fn render_template_draft(
-    template_body: Option<String>,
-    inline_body: Option<String>,
-    title_override: Option<String>,
-    action_title: Option<String>,
+    request: TemplateDraftRequest,
     bindings: TemplateBindings,
+    property_context: TemplatePropertyContext,
 ) -> RenderedTemplateDraft {
     let bindings = TemplateValues::from(bindings);
-    let (mut heading, mut body) = bindings.render_body(template_body.as_deref().unwrap_or(""));
+    let (mut heading, mut body) =
+        bindings.render_body(request.template_body.as_deref().unwrap_or(""));
     if body.trim().is_empty()
-        && let Some(inline) = inline_body
+        && let Some(inline) = request.inline_body
     {
         let (inline_heading, inline_body) = bindings.render_body(&inline);
         if heading.is_empty() {
@@ -1108,9 +1173,11 @@ pub fn render_template_draft(
         }
         body = inline_body;
     }
-    let action_title = action_title.map(|title| bindings.substitute(&title, None));
+    let action_title = request
+        .action_title
+        .map(|title| bindings.substitute(&title, None));
     let title = [
-        title_override.as_deref(),
+        request.title_override.as_deref(),
         action_title.as_deref(),
         Some(&heading),
     ]
@@ -1123,8 +1190,19 @@ pub fn render_template_draft(
     .map(str::trim)
     .collect::<Vec<_>>()
     .join(" ");
-    let markdown = write_leading_h1(&body, &title, false);
-    RenderedTemplateDraft { title, markdown }
+    let markdown = apply_template_draft_properties(
+        write_leading_h1(&body, &title, false),
+        request.properties,
+        &bindings,
+        property_context,
+        request.template_body.is_some(),
+    );
+    let slug = template_draft_slug(&title, &request.fallback_name);
+    RenderedTemplateDraft {
+        title,
+        markdown,
+        slug,
+    }
 }
 
 #[uniffi::export]
@@ -1141,13 +1219,16 @@ pub fn quick_action_fallback_name(name: String) -> String {
 }
 
 #[uniffi::export]
-pub fn template_draft_name(rendered_title: String, fallback_name: String) -> String {
-    let title = rendered_title.trim();
-    if title.chars().any(char::is_alphanumeric) {
-        title.to_owned()
-    } else {
-        fallback_name
-    }
+pub fn suggested_template_slug(rendered_title: String, fallback_name: String) -> String {
+    template_draft_slug(&rendered_title, &fallback_name)
+}
+
+fn template_draft_slug(rendered_title: &str, fallback_name: &str) -> String {
+    [rendered_title, fallback_name]
+        .into_iter()
+        .map(crate::workspace_path::draft_name_slug)
+        .find(|slug| !slug.is_empty())
+        .unwrap_or_else(|| "note".to_owned())
 }
 
 #[derive(uniffi::Record)]
@@ -1157,7 +1238,7 @@ pub struct TemplateDraftProperty {
     pub authored_type: Option<FfiPropertyType>,
 }
 
-#[derive(uniffi::Record)]
+#[derive(Default, uniffi::Record)]
 pub struct TemplatePropertyContext {
     pub registry: HashMap<String, String>,
     pub members: Vec<MemberPropertyChoice>,
@@ -1188,15 +1269,13 @@ impl TemplatePropertyContext {
     }
 }
 
-#[uniffi::export]
-pub fn apply_template_draft_properties(
+fn apply_template_draft_properties(
     mut markdown: String,
     properties: Vec<TemplateDraftProperty>,
-    bindings: TemplateBindings,
+    bindings: &TemplateValues,
     context: TemplatePropertyContext,
     template_backed: bool,
 ) -> String {
-    let bindings = TemplateValues::from(bindings);
     for property in properties {
         let key = property.key.trim();
         if !accepts_draft_property(key, template_backed) {
@@ -1651,10 +1730,14 @@ mod frontmatter_tests {
     #[test]
     fn shared_draft_renderer_expands_builtin_tokens_once() {
         let draft = render_template_draft(
-            None,
-            Some("Report by {{user}}.".to_owned()),
-            None,
-            Some("{{parent}}: {{ DATE }}".to_owned()),
+            TemplateDraftRequest {
+                template_body: None,
+                inline_body: Some("Report by {{user}}.".to_owned()),
+                title_override: None,
+                action_title: Some("{{parent}}: {{ DATE }}".to_owned()),
+                fallback_name: "Report".to_owned(),
+                properties: Vec::new(),
+            },
             TemplateBindings {
                 anchor_title: "Spiti".to_owned(),
                 anchor_slug: "spiti".to_owned(),
@@ -1663,6 +1746,7 @@ mod frontmatter_tests {
                 utc_offset_seconds: -18_000,
                 variables: HashMap::new(),
             },
+            TemplatePropertyContext::default(),
         );
         assert_eq!(draft.title, "Spiti: 2026-12-15");
         assert_eq!(
@@ -1691,14 +1775,14 @@ mod frontmatter_tests {
         let rendered = apply_template_draft_properties(
             "# Planning\n\nAgenda.\n".to_owned(),
             properties,
-            TemplateBindings {
+            &TemplateValues::from(TemplateBindings {
                 anchor_title: "Home".to_owned(),
                 anchor_slug: String::new(),
                 user_name: "Ada".to_owned(),
                 unix_seconds: 1_797_379_260,
                 utc_offset_seconds: 0,
                 variables: HashMap::new(),
-            },
+            }),
             TemplatePropertyContext {
                 registry: HashMap::from([
                     ("date".to_owned(), "date".to_owned()),

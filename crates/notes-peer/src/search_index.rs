@@ -789,12 +789,14 @@ pub fn query_candidate_rooms(
                 if tags.is_empty() {
                     continue;
                 }
-                join_idx += 1;
-                let alias = format!("st{join_idx}");
-                let placeholders = make_placeholders(bind_values.len() + 1, tags.len());
-                sql_joins.push(format!(
-                    "JOIN search_tag {alias} ON {alias}.room = sn.room AND {alias}.tag_lower IN ({placeholders})"
+                // Swift can count a tag in a template's fenced body, which the derived tag table omits.
+                // Leave template rows to the full evaluator so this projection remains conservative.
+                let kind_parameter = bind_values.len() + 1;
+                let placeholders = make_placeholders(kind_parameter + 1, tags.len());
+                sql_wheres.push(format!(
+                    "(sn.document_kind = ?{kind_parameter} OR EXISTS (SELECT 1 FROM search_tag WHERE room = sn.room AND tag_lower IN ({placeholders})))"
                 ));
+                bind_values.push(DocumentKind::Template.as_str().to_owned());
                 bind_values.extend(tags);
                 narrowed_by_index = true;
             }
@@ -1925,7 +1927,7 @@ type: template
         notes
             .save_note(
                 "templates/meeting.md".into(),
-                "---\ntype: template\nvars:\n  - topic\n  - name: owner\n    label: Owner\n---\n# {{topic}}\n- [ ] Placeholder todo #placeholder\n".into(),
+                "---\ntype: template\nvars:\n  - topic\n  - name: owner\n    label: Owner\n---\n# {{topic}}\n- [ ] Placeholder todo #placeholder\n\n```text\n#fenced-label\n```\n".into(),
             )
             .unwrap();
         notes
@@ -1975,7 +1977,7 @@ type: template
         );
 
         let tag_query = json!({
-            "where": { "all": [["type", "=", "template"], ["tags", "in", ["#placeholder"]]] }
+            "where": { "all": [["type", "=", "template"], ["tags", "in", ["#fenced-label"]]] }
         });
         let tagged = notes.notes_for_search_view(Some(&tag_query), None).unwrap();
         assert_eq!(

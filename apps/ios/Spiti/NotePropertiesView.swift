@@ -77,12 +77,24 @@ enum ContactMessagingURL {
 }
 
 enum NotePropertiesView {
+    enum ChangeReceipt {
+        case updated
+        case templateVariables([TemplateVariable])
+    }
+
     enum Change {
         case save(key: String, value: String?, propertyType: PropertyType? = nil, renaming: String? = nil)
         case remove(key: String)
         case setIcon(String?)
         case setArchived(Bool)
         case setTemplateVariables([TemplateVariable], replacing: [TemplateVariable])
+
+        func receipt(for savedSource: String) -> ChangeReceipt {
+            if case .setTemplateVariables = self {
+                return .templateVariables(NoteDocument(savedSource).templateVariables)
+            }
+            return .updated
+        }
 
         func applying(to source: String) throws -> String {
             let document = NoteDocument(source)
@@ -1748,7 +1760,7 @@ struct NotePropertiesInspectorView: View {
     var onChangePropertyType: ((String, PropertyType) -> Void)? = nil
     var onOpenPath: ((String) -> Void)? = nil
     let onSaveIcon: (String?) throws -> Void
-    let onChange: (NotePropertiesView.Change) throws -> String
+    let onChange: (NotePropertiesView.Change) throws -> NotePropertiesView.ChangeReceipt
     let onDismiss: () -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -1798,8 +1810,10 @@ struct NotePropertiesInspectorView: View {
                 variables: parsedDocument.templateVariables,
                 isReadOnly: isReadOnly,
                 onSave: { updated, previous in
-                    let saved = try onChange(.setTemplateVariables(updated, replacing: previous))
-                    return NoteDocument(saved).templateVariables
+                    guard case .templateVariables(let saved) = try onChange(.setTemplateVariables(updated, replacing: previous)) else {
+                        throw NoteDocument.EditError.unavailable
+                    }
+                    return saved
                 }
             )
         }
