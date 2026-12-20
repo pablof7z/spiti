@@ -1903,6 +1903,15 @@ type: template
     }
 
     #[test]
+    fn template_kind_follows_commented_block_vars_and_alternate_fence() {
+        let meta = extract_metadata(
+            "template.md",
+            "---\r\ntype: template\r\nvars:\r\n# Prompt fields\r\n  - topic\r\n...\r\n# Example\r\n",
+        );
+        assert_eq!(meta.document_kind, DocumentKind::Template);
+    }
+
+    #[test]
     fn comment_only_frontmatter_does_not_contribute_body_tags() {
         let metadata = extract_metadata(
             "note.md",

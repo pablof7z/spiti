@@ -5,7 +5,9 @@ import io.f7z.spiti.domain.views.PathQuickAction
 import io.f7z.spiti.domain.views.PathQuickActions
 import io.f7z.spiti.domain.views.QuickActionSurface
 import io.f7z.spiti.domain.views.SettingsNode
+import io.f7z.spiti.state.WorkspaceUiState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class WorkspaceQuickActionsTest {
@@ -20,7 +22,9 @@ class WorkspaceQuickActionsTest {
             "/", "group", LocalSettingsDocument(),
         )
         val resolved = PathQuickActions.resolve("/", QuickActionSurface.PAGE, "group", local, mapOf("/" to shared))
-        assertEquals("/templates/brief", resolved.single { it.action.id == "brief" }.action.templatePath)
+        val template = resolved.single { it.action.id == "brief" }
+        assertEquals("/templates/brief", template.action.templatePath)
+        assertNull(prepareQuickActionDraft(WorkspaceUiState(), template))
         assertEquals(listOf("plain"), resolved.launchableInWorkspace().map { it.action.id })
     }
 }

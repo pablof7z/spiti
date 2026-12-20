@@ -1391,7 +1391,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             preview: nil,
             updatedAt: Date(timeIntervalSince1970: 1_700_000_000),
             tags: [],
-            isContact: false,
+            documentKind: .note,
             directoryLabel: nil,
             icon: nil,
             isPinned: isPinned

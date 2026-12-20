@@ -286,6 +286,7 @@ struct NoteDocument {
         let line: Line
         let key: String?
         let value: String?
+        var yaml: Node? = nil
 
         var id: String? { key.map(NoteDocument.normalizedKey) }
     }
@@ -312,19 +313,23 @@ struct NoteDocument {
     // One recognized leading block can be projected away from the editor without changing persisted text.
     let body: String
     private let header: Header
+    private let yamlMapping: Node.Mapping?
 
     init(_ source: String) {
         var bytes = source.utf8[...]
         guard Self.startsWithFence(source), let opening = Line.take(from: &bytes) else {
             body = source
             header = .absent
+            yamlMapping = nil
             return
         }
 
-        var rows: [Row] = []
-        var keys: Set<String> = []
+        var lines: [Line] = []
+        var mapping: Node.Mapping?
         while let line = Line.take(from: &bytes) {
-            if line.text == "---" {
+            if line.text == "---" || line.text == "..." {
+                mapping = (try? Yams.compose(yaml: lines.map(\.source).joined()))?.mapping
+                guard let rows = Self.parseRows(lines, mapping: mapping) else { break }
                 var trailingBlankLines = ""
                 var remainder = bytes
                 while let nextLine = Line.take(from: &remainder),
@@ -335,15 +340,15 @@ struct NoteDocument {
                 }
                 body = String(decoding: bytes, as: UTF8.self)
                 header = .editable(Frontmatter(opening: opening, rows: rows, closing: line, trailingBlankLines: trailingBlankLines))
+                yamlMapping = mapping
                 return
             }
-            guard let row = Self.parseRow(line, remaining: &bytes) else { break }
-            if let id = row.id, !keys.insert(id).inserted { break }
-            rows.append(row)
+            lines.append(line)
         }
 
         body = source
         header = .opaque
+        yamlMapping = mapping
     }
 
     var propertiesSource: String {
@@ -355,28 +360,13 @@ struct NoteDocument {
     }
 
     var linkedDescriptions: (short: String?, long: String?) {
-        let source = propertiesSource
-        guard Self.startsWithFence(source) else { return (nil, nil) }
-        var bytes = source.utf8[...]
-        _ = Line.take(from: &bytes)
-        let start = bytes.startIndex
-        while !bytes.isEmpty {
-            let end = bytes.startIndex
-            guard let line = Line.take(from: &bytes) else { break }
-            guard line.text == "---" || line.text == "..." else { continue }
-            let yaml = String(decoding: source.utf8[start..<end], as: UTF8.self)
-            guard yaml.contains("description"),
-                  let node = try? Yams.compose(yaml: yaml), node.mapping != nil else { return (nil, nil) }
-
-            func text(for key: String) -> String? {
-                guard let value = node[key], value.tag == Tag(.str),
-                      let text = value.scalar?.string,
-                      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-                return text
-            }
-            return (text(for: "short-description"), text(for: "description"))
+        func text(for key: String) -> String? {
+            guard let value = yamlMapping?[key], value.tag == Tag(.str),
+                  let text = value.scalar?.string,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return text
         }
-        return (nil, nil)
+        return (text(for: "short-description"), text(for: "description"))
     }
 
     var bodyOffset: Int {
@@ -496,13 +486,7 @@ struct NoteDocument {
     /// using `Yams` without coupling `NoteDocument` to feature-specific schemas.
     func structuredYAMLValue(forKey key: String) -> Any? {
         let targetID = Self.normalizedKey(key)
-        guard let row = rows.first(where: { $0.id == targetID }) else { return nil }
-        let yaml = row.line.source
-        guard let loaded = try? Yams.load(yaml: yaml) as? [String: Any] else { return nil }
-        if let key = row.key, let exact = loaded[key] {
-            return exact
-        }
-        return loaded.first(where: { Self.normalizedKey($0.key) == targetID })?.value
+        return rows.first(where: { $0.id == targetID })?.yaml?.any
     }
 
     /// Replaces, inserts, or removes a structured YAML frontmatter block for `key`.
@@ -523,14 +507,16 @@ struct NoteDocument {
         guard let value else {
             if let existingIndex {
                 frontmatter.rows.remove(at: existingIndex)
-                return frontmatter.rows.isEmpty ? body : frontmatter.document(with: body)
+                if frontmatter.rows.isEmpty && !Self.startsWithFence(body) { return body }
+                return frontmatter.document(with: body)
             }
             return frontmatter.document(with: body)
         }
 
         let yaml = try Yams.dump(object: [key: value], allowUnicode: true)
         let normalizedDump = yaml.hasSuffix("\n") ? yaml : yaml + "\n"
-        let newRow = Row(line: Line(text: normalizedDump, ending: ""), key: key, value: nil)
+        let text = normalizedDump.dropLast().replacingOccurrences(of: "\n", with: frontmatter.opening.ending)
+        let newRow = Row(line: Line(text: text, ending: frontmatter.opening.ending), key: key, value: nil)
         if let existingIndex {
             frontmatter.rows[existingIndex] = newRow
         } else {
@@ -882,7 +868,9 @@ struct NoteDocument {
     }
 
     private static func startsWithFence(_ text: String) -> Bool {
-        text == "---" || text.utf8.starts(with: "---\n".utf8) || text.utf8.starts(with: "---\r\n".utf8)
+        var bytes = text.utf8[...]
+        if bytes.starts(with: "\u{FEFF}".utf8) { bytes = bytes.dropFirst(3) }
+        return bytes.elementsEqual("---".utf8) || bytes.starts(with: "---\n".utf8) || bytes.starts(with: "---\r\n".utf8)
     }
 
     private var rows: [Row] {
@@ -996,20 +984,12 @@ struct NoteDocument {
         .union(CharacterSet(charactersIn: "\u{FEFF}"))
     private static let invalidKeyCharacters = CharacterSet.newlines
         .union(CharacterSet(charactersIn: "\0"))
-    private static let rowPattern = try! NSRegularExpression(
-        pattern: #"\A("(?:[^"\\\u0000-\u001f]|\\.)*"[ \t]*|[\p{L}\p{M}\p{N}_][\p{L}\p{M}\p{N}_ .-]*):(?:[ \t]+([^\r\n]*))?\z"#
-    )
     private static let quotedValuePattern = try! NSRegularExpression(
         pattern: #"\A("(?:[^"\\]|\\.)*")(?:[ \t]+#[^\r\n]*)?\z"#
     )
     private static let singleQuotedValuePattern = try! NSRegularExpression(
         pattern: #"\A('(?:[^']|'')*')(?:[ \t]+#[^\r\n]*)?\z"#
     )
-    private static let typedValuePattern = try! NSRegularExpression(
-        pattern: #"\A(?:null|~|true|false|yes|no|on|off|[-+]?(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9_]+)(?:e[-+]?[0-9_]+)?|[-+]?0[xob][a-f0-9_]+|[-+]?\.(?:inf|nan)|\d{4}-\d\d?-\d\d?(?:[Tt ].*)?)\z"#,
-        options: .caseInsensitive
-    )
-
     static func normalizedKey(_ key: String) -> String {
         PropertySchema.normalizeKey(key)
     }
@@ -1026,86 +1006,55 @@ struct NoteDocument {
         !normalizedKey(key).isEmpty && key.rangeOfCharacter(from: invalidKeyCharacters) == nil
     }
 
-    private static func parseRow(_ line: Line, remaining bytes: inout Substring.UTF8View) -> Row? {
-        guard !line.text.utf8.contains(0), !line.text.utf8.contains(UInt8(ascii: "\r")) else { return nil }
-        let content = line.text.trimmingCharacters(in: horizontalWhitespace)
-        if content.isEmpty || content.hasPrefix("#") { return Row(line: line, key: nil, value: nil) }
-
-        let source = line.text as NSString
-        guard let match = rowPattern.firstMatch(in: line.text, range: NSRange(location: 0, length: source.length)) else {
-            return nil
+    /// Use YAML key marks to retain original rows while exposing the same parsed values to readers.
+    private static func parseRows(_ lines: [Line], mapping: Node.Mapping?) -> [Row]? {
+        func isTrivia(_ line: Line) -> Bool {
+            let text = line.text.trimmingCharacters(in: horizontalWhitespace)
+            return text.isEmpty || text.hasPrefix("#")
+        }
+        func triviaRows(_ lines: ArraySlice<Line>) -> [Row] {
+            lines.map { Row(line: $0, key: nil, value: nil) }
         }
 
-        let rawKey = source.substring(with: match.range(at: 1)).trimmingCharacters(in: horizontalWhitespace)
-        let key = rawKey.first == "\"" ? decodedString(rawKey) : rawKey
-        guard let key, isValidKey(key) else { return nil }
-        let valueRange = match.range(at: 2)
-        let rawValue = valueRange.location == NSNotFound ? "" : source.substring(with: valueRange)
-        let value = rawValue.trimmingCharacters(in: horizontalWhitespace)
-        if value.first == "[" || value.first == "{" {
-            if (try? Yams.load(yaml: line.source)) is [String: Any] {
-                return Row(line: line, key: key, value: nil)
+        if lines.allSatisfy(isTrivia) { return triviaRows(lines[...]) }
+        guard let mapping, mapping.style == .block else { return nil }
+
+        var keys = Set<String>()
+        var rows: [Row] = []
+        var cursor = 0
+        for index in mapping.indices {
+            let pair = mapping[index]
+            guard let key = pair.key.scalar?.string, isValidKey(key), keys.insert(normalizedKey(key)).inserted,
+                  let mark = pair.key.mark, mark.column == 1, (cursor..<lines.count).contains(mark.line - 1) else {
+                return nil
             }
-            return consumeMultilineFlowRow(startingWith: line, key: key, remaining: &bytes)
-        }
-        guard isCompleteValue(value) else { return nil }
-        let blockIndicator = value.isEmpty || ["#", "|", ">"].contains(where: value.hasPrefix)
-        if blockIndicator {
-            return consumeMultilineBlockRow(startingWith: line, key: key, remaining: &bytes)
-        }
-        return Row(line: line, key: key, value: parseValue(value))
-    }
-
-    private static func consumeMultilineBlockRow(
-        startingWith line: Line,
-        key: String,
-        remaining bytes: inout Substring.UTF8View
-    ) -> Row {
-        var source = line.source
-        var throughContent = source
-        var lookahead = bytes
-        while let next = Line.take(from: &lookahead) {
-            if next.text.trimmingCharacters(in: horizontalWhitespace).isEmpty {
-                source += next.source
-                continue
+            let start = mark.line - 1
+            guard lines[cursor..<start].allSatisfy(isTrivia) else { return nil }
+            rows.append(contentsOf: triviaRows(lines[cursor..<start]))
+            let nextIndex = mapping.index(after: index)
+            let nextLine = nextIndex == mapping.endIndex ? lines.count : (mapping[nextIndex].key.mark?.line ?? 0) - 1
+            guard (start + 1...lines.count).contains(nextLine) else { return nil }
+            let scalar = pair.value.scalar
+            let isBlockScalar = scalar?.style == .literal || scalar?.style == .folded
+            var end = nextLine
+            if !isBlockScalar {
+                while end > start + 1 && isTrivia(lines[end - 1]) { end -= 1 }
             }
-            guard next.text.first == " " || next.text.first == "\t"
-                    || next.text.hasPrefix("- ") || next.text == "-" else { break }
-            source += next.source
-            throughContent = source
-            bytes = lookahead
-        }
-        return Row(line: Line(text: throughContent, ending: ""), key: key, value: nil)
-    }
-
-    private static func consumeMultilineFlowRow(
-        startingWith line: Line,
-        key: String,
-        remaining bytes: inout Substring.UTF8View
-    ) -> Row? {
-        var source = line.source
-        var lookahead = bytes
-        while let next = Line.take(from: &lookahead) {
-            guard next.text != "---" else { break }
-            source += next.source
-            if (next.text.contains("]") || next.text.contains("}")),
-               let fields = try? Yams.load(yaml: source) as? [String: Any],
-               fields.count == 1 {
-                bytes = lookahead
-                return Row(line: Line(text: source, ending: ""), key: key, value: nil)
+            let last = lines[end - 1]
+            let source = lines[start..<(end - 1)].map(\.source).joined() + last.text
+            let value: String?
+            if end == start + 1, !isBlockScalar, let scalar, scalar.mark?.line == mark.line,
+               scalar.style != .plain || !scalar.string.isEmpty {
+                value = scalar.style == .plain && pair.value.tag == Tag(.null) ? "" : scalar.string
+            } else {
+                value = nil
             }
+            rows.append(Row(line: Line(text: source, ending: last.ending), key: key, value: value, yaml: pair.value))
+            cursor = end
         }
-        return nil
-    }
-
-    // A row that might continue onto another line makes the whole block unsafe to edit.
-    private static func isCompleteValue(_ value: String) -> Bool {
-        let range = NSRange(value.startIndex..., in: value)
-        switch value.first {
-        case "\"": return quotedValuePattern.firstMatch(in: value, range: range) != nil
-        case "'": return singleQuotedValuePattern.firstMatch(in: value, range: range) != nil
-        default: return true
-        }
+        guard lines[cursor...].allSatisfy(isTrivia) else { return nil }
+        rows.append(contentsOf: triviaRows(lines[cursor...]))
+        return rows
     }
 
     private static func parseValue(_ value: String) -> String? {
@@ -1128,10 +1077,6 @@ struct NoteDocument {
             .trimmingCharacters(in: horizontalWhitespace)
         guard !plain.isEmpty else { return nil }
         return PropertySchema.parseYAMLScalar(plain)
-    }
-
-    private static func decodedString(_ text: String) -> String? {
-        try? JSONDecoder().decode(String.self, from: Data(text.utf8))
     }
 
     private static func quoted(_ text: String) throws -> String {

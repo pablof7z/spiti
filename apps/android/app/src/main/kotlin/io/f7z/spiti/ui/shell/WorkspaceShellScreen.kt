@@ -123,7 +123,7 @@ fun WorkspaceShellScreen(
     val runAction: (ResolvedQuickAction) -> Unit = { action ->
         val current = store.uiState.value
         if (current.activeGroupId == state.activeGroupId && current.canMutateGroupSettings) {
-            store.openNoteDraft(prepareQuickActionDraft(current, action))
+            prepareQuickActionDraft(current, action)?.let(store::openNoteDraft)
         }
     }
 

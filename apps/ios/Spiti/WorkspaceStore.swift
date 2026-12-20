@@ -922,7 +922,7 @@ final class WorkspaceStore: ObservableObject {
     /// Resolves a standalone `type: template` launch inside `targetDirectory`.
     func resolveTemplateLaunch(
         templateLogicalPath: CanonicalLogicalPath,
-        scope: CanonicalLogicalPath,
+        targetDirectory: String,
         titleOverride: String? = nil
     ) -> TemplateLaunchRequest? {
         guard let template = loadTemplate(at: templateLogicalPath) else { return nil }
@@ -933,8 +933,8 @@ final class WorkspaceStore: ObservableObject {
             displayName: title,
             templateMarkdown: template.markdown,
             variables: template.document.templateVariables,
-            targetDirectory: pathCatalog.storageDirectory(for: scope),
-            anchorScopePath: scope,
+            targetDirectory: targetDirectory,
+            anchorScopePath: pathCatalog.scope(forStorageDirectory: targetDirectory),
             titleOverride: titleOverride
         )
     }

@@ -1323,7 +1323,7 @@ final class LauncherTests: XCTestCase {
                     preview: nil,
                     updatedAt: Date(timeIntervalSince1970: baseTime - Double((i * 137) % 10_000_000)),
                     tags: [],
-                    isContact: bucket == 9,
+                    documentKind: bucket == 9 ? .contact : .note,
                     directoryLabel: nil,
                     icon: bucket == 0 ? "📌" : nil,
                     isPinned: i < 8
@@ -1355,7 +1355,7 @@ final class LauncherTests: XCTestCase {
         }
         defer { sqlite3_close(db) }
 
-        let sql = "SELECT path, is_contact, updated_at_ms FROM search_note WHERE has_document = 1 AND is_archived = 0 ORDER BY path"
+        let sql = "SELECT path, document_kind, updated_at_ms FROM search_note WHERE has_document = 1 AND is_archived = 0 ORDER BY path"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
             XCTFail("Failed to prepare search_note query on \(resolved)")
@@ -1367,7 +1367,8 @@ final class LauncherTests: XCTestCase {
         while sqlite3_step(stmt) == SQLITE_ROW {
             guard let cPath = sqlite3_column_text(stmt, 0) else { continue }
             let path = String(cString: cPath)
-            let isContact = sqlite3_column_int(stmt, 1) != 0
+            let documentKind = sqlite3_column_text(stmt, 1)
+                .map { NoteDocument.DocumentKind(noteType: String(cString: $0)) } ?? .note
             let updatedMs = sqlite3_column_int64(stmt, 2)
             entries.append(
                 WorkspaceEntrySummary(
@@ -1376,7 +1377,7 @@ final class LauncherTests: XCTestCase {
                     preview: nil,
                     updatedAt: Date(timeIntervalSince1970: Double(updatedMs) / 1000.0),
                     tags: [],
-                    isContact: isContact,
+                    documentKind: documentKind,
                     directoryLabel: nil,
                     icon: nil,
                     isPinned: false

@@ -71,14 +71,19 @@ pub fn parse_frontmatter(markdown: &str) -> Result<Option<FrontmatterSource<'_>>
     };
     let prefix = &markdown[..bounds.yaml_start];
     let yaml = &markdown[bounds.yaml_start..bounds.yaml_end];
-    let document: Document = yaml.parse().context("frontmatter is not valid YAML")?;
-    ensure!(
-        document.as_mapping().is_some()
-            || yaml
-                .lines()
-                .all(|line| line.trim().is_empty() || line.trim_start().starts_with('#')),
-        "frontmatter must contain a single mapping"
-    );
+    let document = if yaml
+        .lines()
+        .all(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
+    {
+        Document::new()
+    } else {
+        let document: Document = yaml.parse().context("frontmatter is not valid YAML")?;
+        ensure!(
+            document.as_mapping().is_some(),
+            "frontmatter must contain a single mapping"
+        );
+        document
+    };
     Ok(Some(FrontmatterSource {
         prefix,
         yaml,

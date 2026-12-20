@@ -69,6 +69,33 @@ final class TemplateTests: XCTestCase {
         XCTAssertTrue(clearedDoc.isTemplate)
     }
 
+    func testBlockVariablesWithCommentsAndAlternateFencePreserveOtherRows() throws {
+        let source = "---\r\ntype: template\r\nvars:\r\n# Prompt fields\r\n  - topic\r\n# Keep with status\r\nstatus: planning\r\n...\r\n# {{topic}}\r\n"
+        let document = NoteDocument(source)
+        XCTAssertTrue(document.isTemplate)
+        XCTAssertEqual(document.templateVariables.map(\.name), ["topic"])
+        XCTAssertEqual(document.replacingBody(with: document.body), source)
+
+        let updated = try document.settingTemplateVariables([TemplateVariable(name: "project")])
+        XCTAssertEqual(NoteDocument(updated).templateVariables.map(\.name), ["project"])
+        XCTAssertTrue(updated.contains("# Keep with status\r\nstatus: planning\r\n...\r\n"))
+        XCTAssertFalse(updated.replacingOccurrences(of: "\r\n", with: "").contains("\n"))
+    }
+
+    func testLeadingHeadingInPromptTextRemainsInBody() {
+        let result = TemplateRenderer.render(
+            templateMarkdown: "---\ntype: template\n---\n{{body}}\n",
+            quickAction: nil,
+            fallbackName: "Example",
+            context: TemplateRenderContext(
+                anchorDisplayName: "Home", anchorSlug: "", currentUserDisplayName: "Alex",
+                variables: ["body": "# Heading"]
+            )
+        )
+        XCTAssertEqual(result.title, "")
+        XCTAssertEqual(result.markdown, "# \n\n# Heading\n")
+    }
+
     func testUnicodeVariableRoundTripsAndRendersAsFreeText() throws {
         let template = NoteDocument("---\ntype: template\n---\n# {{café}}\n")
         let updated = try template.settingTemplateVariables([TemplateVariable(name: "café")])
@@ -337,6 +364,12 @@ final class TemplateTests: XCTestCase {
             """
         )
         store.edit("projects/spiti/README.md", text: "# Spiti+\n")
+        let standalone = try XCTUnwrap(store.resolveTemplateLaunch(
+            templateLogicalPath: CanonicalLogicalPath("/templates/brief"),
+            targetDirectory: "Projects/New"
+        ))
+        XCTAssertEqual(standalone.targetDirectory, "Projects/New")
+        XCTAssertEqual(standalone.anchorScopePath, CanonicalLogicalPath("/projects/new"))
         let pathsBefore = Set(store.paths)
 
         let resolvedAction = ResolvedPathQuickAction(
@@ -377,7 +410,7 @@ final class TemplateTests: XCTestCase {
         XCTAssertNil(store.resolveQuickActionLaunch(resolvedAction))
         XCTAssertNil(store.resolveTemplateLaunch(
             templateLogicalPath: CanonicalLogicalPath("/templates/brief"),
-            scope: CanonicalLogicalPath("/projects/spiti/briefs")
+            targetDirectory: "projects/spiti/briefs"
         ))
     }
 

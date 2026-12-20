@@ -2933,7 +2933,7 @@ struct WorkspaceRootView: View {
         case .template(let path, let scope):
             guard let request = store.resolveTemplateLaunch(
                 templateLogicalPath: path,
-                scope: scope ?? store.pathCatalog.scope(forStorageDirectory: activeNewNoteDirectory),
+                targetDirectory: scope.map { store.pathCatalog.storageDirectory(for: $0) } ?? activeNewNoteDirectory,
                 titleOverride: input
             ) else {
                 showCommandPaletteToast("Template unavailable.")

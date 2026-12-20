@@ -259,8 +259,11 @@ enum TemplateRenderer {
     ) -> RenderedTemplateNote {
         let templateDoc = templateMarkdown.map { NoteDocument($0) }
 
-        let renderedBody = templateDoc.map { substitutePlaceholders($0.body, context: context) } ?? ""
-        let (templateHeading, templateBody) = splitLeadingHeading(from: renderedBody)
+        let (authoredHeading, authoredBody) = splitLeadingHeading(from: templateDoc?.body ?? "")
+        let templateHeading = authoredHeading.map {
+            substitutePlaceholders($0, context: context).trimmingCharacters(in: .whitespacesAndNewlines)
+        }.flatMap { $0.isEmpty ? nil : $0 }
+        let templateBody = substitutePlaceholders(authoredBody, context: context)
         let (bodyH1, bodyWithoutLeadingH1): (String?, String)
         if templateBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            let inline = quickAction?.bodyTemplate {
