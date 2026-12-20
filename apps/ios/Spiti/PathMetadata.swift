@@ -50,7 +50,16 @@ enum WorkspaceDateDisplay {
         if interval >= 0 && interval < 60 {
             return "Just now"
         }
-        if abs(interval) < relativeThreshold {
+        if interval >= 60 && interval < relativeThreshold {
+            let formatter = DateComponentsFormatter()
+            formatter.unitsStyle = .abbreviated
+            formatter.allowedUnits = [.day, .hour, .minute]
+            formatter.maximumUnitCount = 1
+            if let compact = formatter.string(from: interval), !compact.isEmpty {
+                return compact
+            }
+        }
+        if interval < 0 && abs(interval) < relativeThreshold {
             let formatter = RelativeDateTimeFormatter()
             formatter.unitsStyle = .abbreviated
             return formatter.localizedString(for: date, relativeTo: now)

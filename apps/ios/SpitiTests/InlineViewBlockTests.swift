@@ -247,17 +247,17 @@ final class InlineViewBlockTests: XCTestCase {
 
         XCTAssertEqual(WorkspaceDateDisplay.formatted(now.addingTimeInterval(-30), now: now), "Just now")
 
+        let fiveMinutesAgo = WorkspaceDateDisplay.formatted(now.addingTimeInterval(-5 * 60), now: now)
+        XCTAssertEqual(fiveMinutesAgo, "5m")
+        XCTAssertFalse(fiveMinutesAgo.contains("ago"))
+
         let twoHoursAgo = WorkspaceDateDisplay.formatted(now.addingTimeInterval(-2 * 60 * 60), now: now)
-        XCTAssertTrue(
-            twoHoursAgo.contains("hr.") || twoHoursAgo.contains("min.") || twoHoursAgo.contains("day") || twoHoursAgo.contains("ago"),
-            "Expected relative timestamp for 2 hours ago, got \(twoHoursAgo)"
-        )
+        XCTAssertEqual(twoHoursAgo, "2h")
+        XCTAssertFalse(twoHoursAgo.contains("ago"))
 
         let twoDaysAgo = WorkspaceDateDisplay.formatted(now.addingTimeInterval(-2 * 24 * 60 * 60), now: now)
-        XCTAssertTrue(
-            twoDaysAgo.contains("day") || twoDaysAgo.contains("ago"),
-            "Expected relative timestamp for 2 days ago, got \(twoDaysAgo)"
-        )
+        XCTAssertEqual(twoDaysAgo, "2d")
+        XCTAssertFalse(twoDaysAgo.contains("ago"))
 
         let tenDaysAgoDate = now.addingTimeInterval(-10 * 24 * 60 * 60)
         let tenDaysAgo = WorkspaceDateDisplay.formatted(tenDaysAgoDate, now: now)
@@ -279,10 +279,8 @@ final class InlineViewBlockTests: XCTestCase {
 
         let recentText = PathMetadataValue.date(recentDate).displayText(now: now)
         let oldText = PathMetadataValue.date(oldDate).displayText(now: now)
-        XCTAssertTrue(
-            recentText.contains("hr.") || recentText.contains("ago"),
-            "Expected relative text for recent PathMetadataValue.date, got \(recentText)"
-        )
+        XCTAssertEqual(recentText, "3h")
+        XCTAssertFalse(recentText.contains("ago"))
         XCTAssertEqual(oldText, oldDate.formatted(date: .abbreviated, time: .omitted))
         XCTAssertFalse(oldText.contains("ago"))
 
@@ -308,10 +306,8 @@ final class InlineViewBlockTests: XCTestCase {
         let recentLabel = try XCTUnwrap((recentStack.arrangedSubviews.first as? UILabel)?.text)
         let oldLabel = try XCTUnwrap((oldStack.arrangedSubviews.first as? UILabel)?.text)
 
-        XCTAssertTrue(
-            recentLabel.contains("hr.") || recentLabel.contains("min.") || recentLabel.contains("ago"),
-            "Expected relative label in NotesResultList for recent updatedAt, got \(recentLabel)"
-        )
+        XCTAssertEqual(recentLabel, "3h")
+        XCTAssertFalse(recentLabel.contains("ago"))
         XCTAssertEqual(oldLabel, oldDate.formatted(date: .abbreviated, time: .omitted))
         XCTAssertFalse(oldLabel.contains("ago"))
     }
