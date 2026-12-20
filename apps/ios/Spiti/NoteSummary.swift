@@ -167,17 +167,17 @@ struct NoteSummary: Equatable {
         return nil
     }
 
-    static func plainLine(from line: Substring) -> String {
+    static func plainLine(from line: Substring, strippingBlockSyntax: Bool = true) -> String {
         var result = String(line).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !result.isEmpty else { return "" }
 
-        if codeFenceDelimiter(in: Substring(result)) != nil {
-            return ""
-        }
-        if matchesEntire(horizontalRulePattern, in: result)
-            || matchesEntire(tableSeparatorPattern, in: result)
-            || matchesEntire(referenceDefPattern, in: result) {
-            return ""
+        if strippingBlockSyntax {
+            if codeFenceDelimiter(in: Substring(result)) != nil
+                || matchesEntire(horizontalRulePattern, in: result)
+                || matchesEntire(tableSeparatorPattern, in: result)
+                || matchesEntire(referenceDefPattern, in: result) {
+                return ""
+            }
         }
 
         let replace: (NSRegularExpression, String) -> Void = { regex, template in
@@ -191,7 +191,7 @@ struct NoteSummary: Equatable {
         guard !result.isEmpty else { return "" }
 
         // Strip nested leading block markers (e.g. `> - [ ] item`, `## Heading ##`).
-        while true {
+        while strippingBlockSyntax {
             let full = NSRange(result.startIndex..., in: result)
             if let headingMatch = leadingHeadingPattern.firstMatch(in: result, range: full) {
                 result = (result as NSString).replacingCharacters(in: headingMatch.range, with: "")
@@ -344,16 +344,11 @@ struct NoteSummary: Equatable {
 
     /// Identify the first nonempty Markdown line as an H1 and preserve its source and body boundary.
     static func leadingTitle(in markdown: String) -> (source: String, rest: Substring, rawLine: Substring)? {
-        var result: (String, Substring, Substring)?
-        forEachLine(in: markdown) { rawLine in
-            if rawLine.allSatisfy(\.isWhitespace) { return true }
-            guard let source = markdownH1Text(line: String(rawLine)) else { return false }
-            let end = rawLine.endIndex
-            let bodyStart = end < markdown.endIndex ? markdown.index(after: end) : end
-            result = (source, markdown[bodyStart...], rawLine)
-            return false
-        }
-        return result
+        guard let heading = leadingMarkdownH1(markdown: markdown) else { return nil }
+        let start = String.Index(utf16Offset: Int(heading.startUtf16), in: markdown)
+        let end = String.Index(utf16Offset: Int(heading.endUtf16), in: markdown)
+        let bodyStart = String.Index(utf16Offset: Int(heading.bodyStartUtf16), in: markdown)
+        return (heading.text, markdown[bodyStart...], markdown[start..<end])
     }
 
     /// Replace the leading title or insert one before the first block, preserving existing line endings.
@@ -382,7 +377,7 @@ struct NoteSummary: Equatable {
     /// Returns the cleaned text of the note's authored H1.
     static func explicitTitle(from markdown: String) -> String? {
         guard let title = leadingTitle(in: markdown) else { return nil }
-        let cleaned = plainLine(from: title.rawLine)
+        let cleaned = plainLine(from: Substring(title.source), strippingBlockSyntax: false)
         return cleaned.isEmpty ? nil : cleaned
     }
 

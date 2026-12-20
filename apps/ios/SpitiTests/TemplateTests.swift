@@ -176,6 +176,7 @@ final class TemplateTests: XCTestCase {
         XCTAssertEqual(SegmentedDocumentCodec.parse("#\tPrevious ###\nDetails\n").title, "Previous")
         XCTAssertFalse(SegmentedDocumentCodec.parse("    # Example\n").hasLeadingTitle)
         XCTAssertNil(NoteSummary.leadingTitle(in: "    # Example\n"))
+        XCTAssertEqual(NoteSummary.explicitTitle(from: "# # Literal\n"), "# Literal")
         XCTAssertEqual(
             SegmentedDocumentCodec.updatingLeadingTitle(in: "#\tPrevious ###\r\nDetails\r\n", to: "Edited"),
             "# Edited\r\nDetails\r\n"

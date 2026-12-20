@@ -31,7 +31,7 @@ pub(crate) const MAX_MARKDOWN_BYTES: usize = 8 * 1024 * 1024;
 pub const SETTING_APPLY_IGNORE_RULES: &str = "apply-ignore-rules";
 
 /// Text authored on an ATX level-one heading line, with its optional closing markers removed.
-pub fn atx_h1_text(line: &str) -> Option<&str> {
+fn atx_h1_text(line: &str) -> Option<&str> {
     let indent = line.bytes().take_while(|byte| *byte == b' ').count();
     if indent >= 4 {
         return None;
@@ -50,9 +50,62 @@ pub fn atx_h1_text(line: &str) -> Option<&str> {
     Some(text)
 }
 
+pub struct LeadingH1<'a> {
+    pub text: &'a str,
+    start: usize,
+    end: usize,
+    body_start: usize,
+}
+
+fn is_body_line_break(character: char) -> bool {
+    matches!(
+        character,
+        '\n' | '\r' | '\u{000b}' | '\u{000c}' | '\u{0085}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
+/// Locate an H1 on the first nonblank line without interpreting indented code as a title.
+pub fn leading_h1(markdown: &str) -> Option<LeadingH1<'_>> {
+    let mut start = 0;
+    for line in markdown.split_inclusive(is_body_line_break) {
+        let end = start + line.len();
+        let authored = line.trim_end_matches(is_body_line_break);
+        if authored.trim().is_empty() {
+            start = end;
+            continue;
+        }
+        let body_start = if line.ends_with('\r') && markdown[end..].starts_with('\n') {
+            end + 1
+        } else {
+            end
+        };
+        return Some(LeadingH1 {
+            text: atx_h1_text(authored)?,
+            start,
+            end: start + authored.len(),
+            body_start,
+        });
+    }
+    None
+}
+
+#[derive(uniffi::Record)]
+pub struct MarkdownHeadingSpan {
+    pub text: String,
+    pub start_utf16: u64,
+    pub end_utf16: u64,
+    pub body_start_utf16: u64,
+}
+
 #[uniffi::export]
-pub fn markdown_h1_text(line: String) -> Option<String> {
-    atx_h1_text(&line).map(str::to_owned)
+pub fn leading_markdown_h1(markdown: String) -> Option<MarkdownHeadingSpan> {
+    let heading = leading_h1(&markdown)?;
+    Some(MarkdownHeadingSpan {
+        text: heading.text.to_owned(),
+        start_utf16: markdown[..heading.start].encode_utf16().count() as u64,
+        end_utf16: markdown[..heading.end].encode_utf16().count() as u64,
+        body_start_utf16: markdown[..heading.body_start].encode_utf16().count() as u64,
+    })
 }
 
 /// A Markdown header with its original source retained for lossless edits.

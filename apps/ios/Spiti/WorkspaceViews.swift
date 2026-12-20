@@ -38,18 +38,10 @@ struct NewNoteDraft: Codable, Hashable, Sendable {
     }
 
     static func normalizedComparableBody(_ body: String) -> String {
-        var trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed == "#" {
-            return ""
+        if let heading = NoteSummary.leadingTitle(in: body), heading.source.isEmpty {
+            return heading.rest.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        if let firstNewline = trimmed.firstIndex(of: "\n") {
-            let firstLine = trimmed[..<firstNewline].trimmingCharacters(in: .whitespaces)
-            if firstLine == "#" {
-                trimmed = String(trimmed[trimmed.index(after: firstNewline)...])
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-        }
-        return trimmed
+        return body.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func normalizedComparableProperties(_ propertiesSource: String) -> String {
@@ -59,10 +51,9 @@ struct NewNoteDraft: Codable, Hashable, Sendable {
     static func extractedTitle(fromBody body: String) -> String {
         let summary = NoteSummary(text: body, pending: false, blocked: false, showsApproval: false)
         if !summary.isUntitled { return summary.title }
-        return body
+        return normalizedComparableBody(body)
             .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first(where: { !$0.isEmpty && $0 != "#" }) ?? ""
+            .first ?? ""
     }
 
     static func shouldCommit(initialMarkdown: String, currentMarkdown: String) -> Bool {

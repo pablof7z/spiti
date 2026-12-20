@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Result, bail, ensure};
 use notes_peer::logical_path::PathResolver;
-use notes_peer::markdown::atx_h1_text;
+use notes_peer::markdown::leading_h1;
 use notes_peer::workspace_path::{WorkspacePath, slugify_label};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -333,10 +333,8 @@ pub fn format_list_item_line(
 /// Extracts the H1 title (`# Title`) from a Markdown document body (ignoring frontmatter).
 pub fn extract_h1_title(markdown: &str) -> Option<String> {
     let body = Frontmatter::parse(markdown).map_or(markdown, |fm| fm.body());
-    let first = body.lines().find(|line| !line.trim().is_empty())?;
-    atx_h1_text(first)
-        .filter(|title| !title.is_empty())
-        .map(str::to_owned)
+    let title = leading_h1(body)?.text;
+    (!title.is_empty()).then(|| title.to_owned())
 }
 
 /// Maps a storage `WorkspacePath` to its canonical `/`-prefixed logical tree path using `resolver`.
@@ -918,9 +916,9 @@ pub fn render_note_tree(
         match content {
             ContentInput::Markdown(md) => {
                 ensure_no_leading_frontmatter(md, allow_thematic_break)?;
-                let trimmed = md.trim();
-                if !trimmed.is_empty() {
-                    parts.push(trimmed.to_owned());
+                let body = md.trim_matches(['\r', '\n']);
+                if !body.trim().is_empty() {
+                    parts.push(body.to_owned());
                 }
             }
             ContentInput::Blocks(blocks) => {
@@ -928,13 +926,13 @@ pub fn render_note_tree(
                 for block in blocks {
                     match block {
                         ContentBlockInput::Markdown(md) => {
-                            let trimmed = md.trim();
-                            if !trimmed.is_empty() {
+                            let body = md.trim_matches(['\r', '\n']);
+                            if !body.trim().is_empty() {
                                 if !seen_body {
-                                    ensure_no_leading_frontmatter(trimmed, allow_thematic_break)?;
+                                    ensure_no_leading_frontmatter(body, allow_thematic_break)?;
                                 }
                                 seen_body = true;
-                                parts.push(trimmed.to_owned());
+                                parts.push(body.to_owned());
                             }
                         }
                         ContentBlockInput::List(list) => {
@@ -1008,20 +1006,23 @@ pub fn materialize_item_input(
             existing_keys.insert(child_path.comparison_key());
             let child_content = match &spec.content {
                 Some(ContentInput::Markdown(md)) => {
-                    let trimmed = md.trim();
-                    if trimmed.starts_with("# ") {
-                        ContentInput::Markdown(trimmed.to_owned())
-                    } else if trimmed.is_empty() {
+                    if leading_h1(md).is_some() {
+                        ContentInput::Markdown(md.clone())
+                    } else if md.trim().is_empty() {
                         ContentInput::Markdown(format!("# {item_title}"))
                     } else {
-                        ContentInput::Markdown(format!("# {item_title}\n\n{trimmed}"))
+                        let body = md.trim_matches(['\r', '\n']);
+                        ContentInput::Markdown(format!("# {item_title}\n\n{body}"))
                     }
                 }
                 Some(ContentInput::Blocks(blocks)) => {
                     let mut all = Vec::with_capacity(blocks.len() + 1);
+                    let first_content = blocks.iter().find(|block| {
+                        !matches!(block, ContentBlockInput::Markdown(md) if md.trim().is_empty())
+                    });
                     let starts_with_h1 = matches!(
-                        blocks.first(),
-                        Some(ContentBlockInput::Markdown(md)) if md.trim_start().starts_with("# ")
+                        first_content,
+                        Some(ContentBlockInput::Markdown(md)) if leading_h1(md).is_some()
                     );
                     if !starts_with_h1 {
                         all.push(ContentBlockInput::Markdown(format!("# {item_title}")));
