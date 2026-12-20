@@ -85,6 +85,7 @@ pub enum EditorFrontmatter {
         header: std::sync::Arc<EditorFrontmatterHeader>,
         body: String,
         document_kind: DocumentKind,
+        is_archived: bool,
         properties: Vec<EditorFrontmatterProperty>,
         can_edit_properties: bool,
     },
@@ -453,20 +454,8 @@ pub(crate) fn query_type_operand(value: &str) -> QueryTypeOperand {
 }
 
 #[uniffi::export]
-pub fn query_type_aliases() -> std::collections::HashMap<String, QueryTypeOperand> {
-    DOCUMENT_KINDS
-        .iter()
-        .filter(|(kind, _, _)| *kind != DocumentKind::Uncertain)
-        .flat_map(|&(kind, token, _)| {
-            let operand = QueryTypeOperand::Document { kind };
-            [(token.to_owned(), operand), (format!("{token}s"), operand)]
-        })
-        .chain(
-            ITEM_QUERY_ALIASES
-                .iter()
-                .map(|&(alias, operand)| (alias.to_owned(), operand)),
-        )
-        .collect()
+pub fn classify_query_type(value: String) -> QueryTypeOperand {
+    query_type_operand(&value)
 }
 
 #[uniffi::export]
@@ -486,10 +475,7 @@ pub fn document_kind_tokens() -> std::collections::HashMap<String, DocumentKind>
 }
 
 fn semantic_document_kind(properties: &[FrontmatterProperty]) -> DocumentKind {
-    let type_property = properties
-        .iter()
-        .find(|property| normalize_property_key_str(&property.key) == "type");
-    match type_property {
+    match property_matching(properties, "type") {
         Some(property) => property.text.as_deref().map_or_else(
             || {
                 if property.value.is_some() {
@@ -504,8 +490,15 @@ fn semantic_document_kind(properties: &[FrontmatterProperty]) -> DocumentKind {
     }
 }
 
+fn semantic_archive_flag(properties: &[FrontmatterProperty]) -> bool {
+    property_matching(properties, "archived")
+        .and_then(FrontmatterProperty::semantic_scalar)
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"))
+}
+
 pub(crate) struct FrontmatterMetadata<'a> {
     pub(crate) kind: DocumentKind,
+    pub(crate) is_archived: bool,
     pub(crate) body: &'a str,
     pub(crate) properties: Vec<(String, String)>,
 }
@@ -514,6 +507,7 @@ pub(crate) struct FrontmatterMetadata<'a> {
 pub(crate) fn frontmatter_metadata(markdown: &str) -> FrontmatterMetadata<'_> {
     let uncertain = || FrontmatterMetadata {
         kind: DocumentKind::Uncertain,
+        is_archived: false,
         body: markdown,
         properties: Vec::new(),
     };
@@ -521,6 +515,7 @@ pub(crate) fn frontmatter_metadata(markdown: &str) -> FrontmatterMetadata<'_> {
         return if split_verbatim_frontmatter(markdown).0.is_empty() {
             FrontmatterMetadata {
                 kind: DocumentKind::Note,
+                is_archived: false,
                 body: markdown,
                 properties: Vec::new(),
             }
@@ -532,6 +527,7 @@ pub(crate) fn frontmatter_metadata(markdown: &str) -> FrontmatterMetadata<'_> {
         return uncertain();
     };
     let kind = semantic_document_kind(&properties);
+    let is_archived = semantic_archive_flag(&properties);
     let mut scalars = Vec::new();
     for property in properties {
         let key = normalize_property_key_str(&property.key);
@@ -546,6 +542,7 @@ pub(crate) fn frontmatter_metadata(markdown: &str) -> FrontmatterMetadata<'_> {
     }
     FrontmatterMetadata {
         kind,
+        is_archived,
         body: header.body(),
         properties: scalars,
     }
@@ -751,6 +748,7 @@ pub fn editor_frontmatter(markdown: String) -> EditorFrontmatter {
         }),
         body: body.to_owned(),
         document_kind: semantic_document_kind(&properties),
+        is_archived: semantic_archive_flag(&properties),
         properties: properties.iter().map(editor_property).collect(),
         can_edit_properties: header.has_editable_layout(&properties),
     }
@@ -839,6 +837,20 @@ pub fn editor_set_structured_frontmatter(
 #[cfg(test)]
 mod frontmatter_tests {
     use super::*;
+
+    #[test]
+    fn native_and_search_share_the_authored_archive_flag() {
+        let archived_template = "---\ntype: template\narchived: |-\n  true\n---\n# Archived\n";
+        assert!(frontmatter_metadata(archived_template).is_archived);
+        assert!(matches!(
+            editor_frontmatter(archived_template.to_owned()),
+            EditorFrontmatter::Parsed {
+                is_archived: true,
+                document_kind: DocumentKind::Template,
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn typed_frontmatter_edits_keep_bom_and_unrelated_yaml() {

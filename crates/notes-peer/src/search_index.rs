@@ -364,11 +364,7 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
     let body = frontmatter.body;
     meta.document_kind = frontmatter.kind;
     meta.properties = frontmatter.properties.into_iter().collect();
-    if meta
-        .properties
-        .get("archived")
-        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
-    {
+    if frontmatter.is_archived {
         meta.is_directly_archived = !WorkspacePath::parse_normalized(path)
             .is_ok_and(|wp| wp.is_readme() && wp.parent_dir().is_empty());
     }

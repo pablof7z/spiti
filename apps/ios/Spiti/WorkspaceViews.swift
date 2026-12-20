@@ -1508,9 +1508,9 @@ struct WorkspaceRootView: View {
         openNewDraft(.blank(inDirectory: directory))
     }
 
-    private func createNewTemplate(inDirectory directory: String) {
+    private func createNewTemplate(in scope: CanonicalLogicalPath? = nil) {
         do {
-            openNewDraft(try store.prepareNewTemplateDraft(inDirectory: directory))
+            openNewDraft(try store.prepareNewTemplateDraft(scope: scope, inDirectory: activeNewNoteDirectory))
         } catch {
             showCommandPaletteToast(error.localizedDescription)
         }
@@ -1983,7 +1983,7 @@ struct WorkspaceRootView: View {
     }
 
     private func makeTemplateCommand(
-        _ template: TemplateSummary,
+        _ template: TemplateChoice,
         scope: CanonicalLogicalPath?,
         destination: LauncherBoundTarget?
     ) -> LauncherCommand {
@@ -1992,10 +1992,10 @@ struct WorkspaceRootView: View {
             descriptor: LauncherCommandDescriptor(
                 id: target.storageID,
                 target: target,
-                title: "New from Template: \(template.title)",
+                title: "New from Template: \(template.label)",
                 category: scope == nil ? .note : .create,
                 systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon,
-                keywords: ["template", "new", "create", template.title, template.logicalPath.rawValue],
+                keywords: ["template", "new", "create", template.title, template.displayPath],
                 acceptsTypedTitle: scope != nil,
                 boundTarget: destination,
                 footerVerb: "create"
@@ -2046,7 +2046,7 @@ struct WorkspaceRootView: View {
     ) -> [LauncherCommand] {
         var commands: [LauncherCommand] = []
         let trimmedDir = scopeDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let canonicalScope = store.pathCatalog.scope(forStorageDirectory: trimmedDir)
+        let canonicalScope = store.pathCatalog.scope(forStorageDirectory: scopeDirectory)
         let scopePath = store.pathCatalog.casedScope(for: canonicalScope)
         let target = LauncherRanker.resolveTarget(
             forScope: canonicalScope,
@@ -2132,9 +2132,9 @@ struct WorkspaceRootView: View {
                 systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon,
                 keywords: ["new", "create", "template"],
                 footerVerb: "create") { _ in
-                createNewTemplate(inDirectory: trimmedDir)
+                createNewTemplate(in: canonicalScope)
             }
-            commands += store.allTemplates.map { template in
+            commands += TemplateChoice.options(from: store.allTemplates).map { template in
                 makeTemplateCommand(template, scope: canonicalScope, destination: target)
             }
             for hostCmd in store.pluginHost.launcherCommands() where hostCmd.command.acceptsPathInput {
@@ -2405,7 +2405,7 @@ struct WorkspaceRootView: View {
             keywords: ["create", "template", "add"],
             boundTarget: activeCreateTarget, footerVerb: "create")
 
-        commands += store.allTemplates.map { makeTemplateCommand($0, scope: nil, destination: activeCreateTarget) }
+        commands += TemplateChoice.options(from: store.allTemplates).map { makeTemplateCommand($0, scope: nil, destination: activeCreateTarget) }
 
         addDispatched(CommandID.searchWorkspace, title: "Search Workspace", subtitle: "Find across all notes",
             category: .navigation, systemImage: "magnifyingglass",
@@ -2723,7 +2723,7 @@ struct WorkspaceRootView: View {
             }
             return makeQuickActionCommand(resolved)
         case .template(let path, let scope):
-            guard let template = store.allTemplates.first(where: { $0.logicalPath == path }) else { return nil }
+            guard let template = TemplateChoice.options(from: store.allTemplates).first(where: { $0.logicalPath == path }) else { return nil }
             let destination = scope.map {
                 LauncherRanker.resolveTarget(
                     forScope: $0,
@@ -2803,7 +2803,7 @@ struct WorkspaceRootView: View {
                 presentNewView(inDirectory: activeNewNoteDirectory)
                 return .executed
             case CommandID.newTemplate:
-                createNewTemplate(inDirectory: activeNewNoteDirectory)
+                createNewTemplate()
                 return .executed
             case CommandID.saveNote:
                 saveActiveNote()

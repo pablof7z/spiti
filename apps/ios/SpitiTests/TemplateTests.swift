@@ -84,7 +84,7 @@ final class TemplateTests: XCTestCase {
 
     func testLeadingHeadingInPromptTextRemainsInBody() {
         let result = TemplateRenderer.render(
-            templateMarkdown: "---\ntype: template\n---\n{{body}}\n",
+            template: TemplateSnapshot(NoteDocument("---\ntype: template\n---\n{{body}}\n")),
             overrides: nil,
             fallbackName: "Example",
             context: TemplateRenderContext(
@@ -134,7 +134,7 @@ final class TemplateTests: XCTestCase {
 
     func testQuickActionSuppliesBodyWhenTemplateOnlyHasATitle() {
         let result = TemplateRenderer.render(
-            templateMarkdown: "---\ntype: template\n---\n# Planning\n",
+            template: TemplateSnapshot(NoteDocument("---\ntype: template\n---\n# Planning\n")),
             overrides: TemplateOverrides(body: "List next steps."),
             fallbackName: "Plan",
             context: TemplateRenderContext(anchorDisplayName: "Home", anchorSlug: "", currentUserDisplayName: "Alex")
@@ -152,7 +152,7 @@ final class TemplateTests: XCTestCase {
 
     func testTemplateUsesSharedAuthoredTitleGrammar() {
         let result = TemplateRenderer.render(
-            templateMarkdown: "---\ntype: template\n---\n#\t{{topic}} ###\nDetails\n",
+            template: TemplateSnapshot(NoteDocument("---\ntype: template\n---\n#\t{{topic}} ###\nDetails\n")),
             overrides: nil,
             fallbackName: "Example",
             context: TemplateRenderContext(
@@ -166,7 +166,7 @@ final class TemplateTests: XCTestCase {
 
     func testCRLFTemplatePreservesBodyWhenTheTitleIsOverridden() {
         let result = TemplateRenderer.render(
-            templateMarkdown: "---\r\ntype: template\r\n---\r\n# Planning\r\n\r\nKeep this text.\r\n",
+            template: TemplateSnapshot(NoteDocument("---\r\ntype: template\r\n---\r\n# Planning\r\n\r\nKeep this text.\r\n")),
             overrides: nil,
             fallbackName: "Plan",
             context: TemplateRenderContext(anchorDisplayName: "Home", anchorSlug: "", currentUserDisplayName: "Alex"),
@@ -179,7 +179,7 @@ final class TemplateTests: XCTestCase {
     func testOnlyNoteTypeUnderscoreIsReservedForTheOutputType() {
         let templateMarkdown = "---\ntype: template\nnote-type: tracking\nnote_type: meeting\n---\n# Planning\n"
         let result = TemplateRenderer.render(
-            templateMarkdown: templateMarkdown,
+            template: TemplateSnapshot(NoteDocument(templateMarkdown)),
             overrides: nil,
             fallbackName: "Plan",
             context: TemplateRenderContext(anchorDisplayName: "Home", anchorSlug: "", currentUserDisplayName: "Alex")
@@ -219,7 +219,7 @@ final class TemplateTests: XCTestCase {
         )
 
         let rendered = TemplateRenderer.render(
-            templateMarkdown: templateMarkdown,
+            template: TemplateSnapshot(NoteDocument(templateMarkdown)),
             overrides: nil,
             fallbackName: "Bug Template",
             context: context
@@ -276,7 +276,7 @@ final class TemplateTests: XCTestCase {
             variables: ["summary": "Fix crash"]
         )
         let rendered = TemplateRenderer.render(
-            templateMarkdown: templateMarkdown,
+            template: TemplateSnapshot(NoteDocument(templateMarkdown)),
             overrides: decoded.templateOverrides,
             fallbackName: decoded.name,
             context: context
@@ -403,8 +403,8 @@ final class TemplateTests: XCTestCase {
             templateLogicalPath: CanonicalLogicalPath("/templates/brief"),
             targetDirectory: "Projects/New"
         ))
-        XCTAssertEqual(standalone.targetDirectory, "Projects/New")
-        XCTAssertEqual(standalone.anchorScopePath, CanonicalLogicalPath("/projects/new"))
+        let standaloneDraft = try XCTUnwrap(store.prepareDraft(for: standalone, variableValues: ["project": "Example"]))
+        XCTAssertEqual(standaloneDraft.directory, "Projects/New")
         let pathsBefore = Set(store.paths)
 
         let resolvedAction = ResolvedPathQuickAction(
@@ -437,9 +437,12 @@ final class TemplateTests: XCTestCase {
         XCTAssertEqual(createdPath, "projects/spiti/briefs/brief-templates.md")
         XCTAssertFalse(NoteDocument(store.text(for: createdPath)).isTemplate)
         store.edit("templates/README.md", text: "# Templates\n")
-        try store.setArchived(true, path: "templates/README.md")
+        store.edit("templates/README.md", text: "---\narchived: |-\n  true\n---\n# Templates\n")
+        XCTAssertTrue(NoteDocument(store.text(for: "templates/README.md")).isArchived)
+        XCTAssertNil(store.referencedTemplate(at: CanonicalLogicalPath("/templates/brief")))
         XCTAssertNil(store.resolveQuickActionLaunch(resolvedAction))
-        try store.setArchived(false, path: "templates/README.md")
+        store.edit("templates/README.md", text: "# Templates\n")
+        XCTAssertNotNil(store.referencedTemplate(at: CanonicalLogicalPath("/templates/brief")))
         XCTAssertNotNil(store.resolveQuickActionLaunch(resolvedAction))
         store.edit("templates/brief.md", text: "# Changed into an ordinary note\n")
         XCTAssertNil(store.resolveQuickActionLaunch(resolvedAction))
@@ -475,20 +478,14 @@ final class TemplateTests: XCTestCase {
 
     @MainActor
     func testTemplateVariablesPromptSheetUsesNativeNavigationBarFormAndTextFields() {
-        let request = TemplateLaunchRequest(
-            displayName: "Meeting Notes",
-            templateMarkdown: nil,
-            variables: [
-                TemplateVariable(name: "topic", label: "Topic"),
-                TemplateVariable(name: "owner", label: "Owner", defaultValue: "Pablo"),
-            ],
-            targetDirectory: "meetings",
-            anchorScopePath: CanonicalLogicalPath("/meetings")
-        )
+        let variables = [
+            TemplateVariable(name: "topic", label: "Topic"),
+            TemplateVariable(name: "owner", label: "Owner", defaultValue: "Pablo"),
+        ]
         let (window, host) = mountInWindow(
             TemplateVariablesPromptSheet(
-                title: request.displayName,
-                variables: request.variables,
+                title: "Meeting Notes",
+                variables: variables,
                 initialValues: ["topic": "", "owner": "Pablo"],
                 onCancel: {},
                 onSubmit: { _ in }

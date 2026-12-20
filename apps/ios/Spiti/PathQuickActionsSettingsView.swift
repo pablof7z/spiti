@@ -402,9 +402,13 @@ struct PathQuickActionEditorView: View {
 
                 Picker("Template", selection: $templatePath) {
                     Text("None").tag(Optional<CanonicalLogicalPath>.none)
-                    let templates = store.allTemplates
+                    let discovered = store.allTemplates
+                    let selectedReference: TemplateSummary? = templatePath.flatMap { path in
+                        discovered.contains(where: { $0.logicalPath == path }) ? nil : store.referencedTemplate(at: path)
+                    }
+                    let templates = TemplateChoice.options(from: discovered + [selectedReference].compactMap { $0 })
                     ForEach(templates) { template in
-                        Text(template.title).tag(Optional(template.logicalPath))
+                        Text(template.label).tag(Optional(template.logicalPath))
                     }
                     if let current = templatePath,
                        !templates.contains(where: { $0.logicalPath == current }) {

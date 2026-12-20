@@ -231,6 +231,12 @@ enum WorkspaceSidebarTree {
         let containerIconKind: WorkspaceSidebarIconKind
         let checklistLinkedTargets: Set<String>
         let hasChecklistItems: Bool
+
+        func changesTopology(from previous: Self?) -> Bool {
+            guard let previous else { return true }
+            return previous.isDirectlyArchived != isDirectlyArchived
+                || previous.documentKind != documentKind
+        }
     }
 
     /// Captures every property of a single note that can change `WorkspaceSidebarTree.build`.

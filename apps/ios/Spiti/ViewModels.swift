@@ -972,11 +972,8 @@ enum ViewTypeOperand: Equatable {
     case document(NoteDocument.DocumentKind)
     case custom(PropertyEqualityKey)
 
-    private static let aliases = queryTypeAliases()
-
     init(_ value: String) {
-        let operand = Self.aliases[value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()] ?? .custom
-        switch operand {
+        switch classifyQueryType(value: value) {
         case .todo: self = .todo
         case .calendar: self = .calendar
         case .document(let kind): self = .document(kind)

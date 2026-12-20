@@ -260,6 +260,7 @@ struct NoteDocument {
 
     let body: String
     let documentKind: DocumentKind
+    let isArchived: Bool
     private let propertyTexts: [String: String]
     private let header: Header
     private let source: String
@@ -267,9 +268,10 @@ struct NoteDocument {
     init(_ source: String) {
         self.source = source
         let projection = editorFrontmatter(markdown: source)
-        if case let .parsed(frontmatter, body, rawKind, properties, editable) = projection {
+        if case let .parsed(frontmatter, body, rawKind, archived, properties, editable) = projection {
             self.body = body
             documentKind = rawKind == .uncertain ? .note : rawKind
+            isArchived = archived
             propertyTexts = Dictionary(uniqueKeysWithValues: properties.compactMap { property in
                 property.text.map { (property.key, $0) }
             })
@@ -278,6 +280,7 @@ struct NoteDocument {
         } else {
             body = source
             documentKind = .note
+            isArchived = false
             propertyTexts = [:]
             if case .opaque = projection { header = .opaque }
             else { header = .absent }
@@ -366,8 +369,6 @@ struct NoteDocument {
     }
 
     var isPinned: Bool { propertyValue(forKey: "pinned")?.lowercased() == "true" }
-
-    var isArchived: Bool { propertyValue(forKey: "archived")?.lowercased() == "true" }
 
     var noteType: String? {
         let type = propertyValue(forKey: "type")?.trimmingCharacters(in: .whitespacesAndNewlines)

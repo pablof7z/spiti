@@ -277,7 +277,7 @@ final class PathQuickActionsTests: XCTestCase {
         )
 
         let rendered = TemplateRenderer.render(
-            templateMarkdown: nil,
+            template: nil,
             overrides: resolved.action.templateOverrides,
             fallbackName: resolved.action.name,
             context: context
@@ -466,7 +466,7 @@ final class PathQuickActionsTests: XCTestCase {
             currentMemberReference: "pablo"
         )
         let rendered = TemplateRenderer.render(
-            templateMarkdown: nil,
+            template: nil,
             overrides: resolved.action.templateOverrides,
             fallbackName: resolved.action.name,
             context: context
@@ -553,7 +553,7 @@ final class PathQuickActionsTests: XCTestCase {
             propertyRegistry: PropertyRegistry(typesByNormalizedKey: ["assigned_to": .entityMember])
         )
         let rendered = TemplateRenderer.render(
-            templateMarkdown: nil,
+            template: nil,
             overrides: resolved.action.templateOverrides,
             fallbackName: resolved.action.name,
             context: context

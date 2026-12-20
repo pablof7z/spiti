@@ -121,11 +121,10 @@ extension NoteDocument {
 }
 
 /// Lightweight index summary of a `type: template` note in the workspace.
-struct TemplateSummary: Equatable, Hashable, Identifiable, Sendable {
+struct TemplateSummary: Equatable, Sendable {
     let logicalPath: CanonicalLogicalPath
+    let displayPath: String
     let title: String
-
-    var id: CanonicalLogicalPath { logicalPath }
 }
 
 /// Context supplied to `TemplateRenderer` for placeholder substitution and property resolution.
@@ -173,34 +172,21 @@ struct TemplateOverrides: Equatable, Sendable {
     var properties: [NoteDocument.Property] = []
 }
 
-/// Store-resolved template or Quick Action launch payload.
-/// All `pathCatalog` lookups and template file reads happen inside `WorkspaceStore` before this value
-/// crosses into `WorkspaceViews`.
-struct TemplateLaunchRequest: Equatable, Sendable {
-    let displayName: String
-    let templateMarkdown: String?
+/// The authored content and prompt metadata captured together when a template is selected.
+struct TemplateSnapshot: Equatable, Sendable {
+    let body: String
     let variables: [TemplateVariable]
-    let targetDirectory: String
-    let anchorScopePath: CanonicalLogicalPath
-    let titleOverride: String?
-    let overrides: TemplateOverrides?
+    let targetType: String?
+    let icon: String?
+    let defaultProperties: [NoteDocument.Property]
 
-    init(
-        displayName: String,
-        templateMarkdown: String?,
-        variables: [TemplateVariable],
-        targetDirectory: String,
-        anchorScopePath: CanonicalLogicalPath,
-        titleOverride: String? = nil,
-        overrides: TemplateOverrides? = nil
-    ) {
-        self.displayName = displayName
-        self.templateMarkdown = templateMarkdown
-        self.variables = variables
-        self.targetDirectory = targetDirectory
-        self.anchorScopePath = anchorScopePath
-        self.titleOverride = titleOverride
-        self.overrides = overrides
+    init?(_ document: NoteDocument) {
+        guard document.isTemplate else { return nil }
+        body = document.body
+        variables = document.templateVariables
+        targetType = document.templateTargetNoteType
+        icon = document.rawIconProperty
+        defaultProperties = document.templateDefaultProperties
     }
 }
 
@@ -262,15 +248,13 @@ enum TemplateRenderer {
     }
 
     static func render(
-        templateMarkdown: String?,
+        template: TemplateSnapshot?,
         overrides: TemplateOverrides?,
         fallbackName: String,
         context: TemplateRenderContext,
         titleOverride: String? = nil
     ) -> RenderedTemplateNote {
-        let templateDoc = templateMarkdown.map { NoteDocument($0) }
-
-        let (templateHeading, templateBody) = renderBody(templateDoc?.body ?? "", context: context)
+        let (templateHeading, templateBody) = renderBody(template?.body ?? "", context: context)
         let (bodyH1, bodyWithoutLeadingH1): (String?, String)
         if templateBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            let inline = overrides?.body {
@@ -304,14 +288,14 @@ enum TemplateRenderer {
 
         var working = assembledBody
 
-        if let templateDoc {
-            if let targetType = templateDoc.templateTargetNoteType {
+        if let template {
+            if let targetType = template.targetType {
                 working = applyConfiguredProperty(key: "type", raw: targetType, context: context, to: working)
             }
-            if let icon = templateDoc.rawIconProperty {
+            if let icon = template.icon {
                 working = applyConfiguredProperty(key: "icon", raw: icon, context: context, to: working)
             }
-            for property in templateDoc.templateDefaultProperties {
+            for property in template.defaultProperties {
                 working = applyConfiguredProperty(key: property.key, raw: property.value, context: context, to: working)
             }
         }
