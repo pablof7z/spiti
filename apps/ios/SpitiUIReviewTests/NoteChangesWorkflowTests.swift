@@ -4,6 +4,7 @@ import XCTest
 final class NoteChangesWorkflowTests: XCTestCase {
     @MainActor
     func testConfiguredTitlePropertiesAreVisible() {
+        continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "title-properties"
@@ -16,6 +17,30 @@ final class NoteChangesWorkflowTests: XCTestCase {
         XCTAssertTrue(summary.label.contains("Updated by: Alex"))
         XCTAssertFalse(summary.label.contains("internal-note"))
         capture("Document title properties", in: app)
+
+        let actions = app.buttons["note-actions"].firstMatch
+        XCTAssertTrue(actions.waitForExistence(timeout: 5))
+        actions.tap()
+        let settings = app.buttons["note-settings-action"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.tap()
+        let titleSettings = app.buttons["folder-title-properties"].firstMatch
+        XCTAssertTrue(titleSettings.waitForExistence(timeout: 5))
+        titleSettings.tap()
+        let status = app.switches["title-property-status"].firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Folder title property settings", in: app)
+        status.tap()
+
+        let close = app.buttons["path-settings-close"].firstMatch
+        if !close.exists {
+            app.navigationBars["Show under title"].buttons.firstMatch.tap()
+        }
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        XCTAssertTrue(summary.waitForExistence(timeout: 5))
+        XCTAssertFalse(summary.label.contains("status:"))
+        XCTAssertTrue(summary.label.contains("Phase: implementation"))
     }
 
     @MainActor
