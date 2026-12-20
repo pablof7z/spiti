@@ -344,13 +344,14 @@ struct PathQuickActionEditorView: View {
             anchorScopePath: sampleAnchor
         )
         if templatePath != nil {
-            return "Creates in /\(dir)"
+            let scope = store.pathCatalog.scope(forStorageDirectory: dir)
+            return "Creates in \(scope)"
         }
         let slug = TemplateRenderer.suggestedSlug(
             fallbackName: PathQuickAction.fallbackNoteName(from: trimmedName),
             renderedTitle: defaultTitle
         )
-        return "Creates " + (dir.isEmpty ? "\(slug).md" : "\(dir)/\(slug).md")
+        return "Creates \(WorkspacePath.storageNotePath(inDirectory: dir, slug: slug))"
     }
 
     var body: some View {

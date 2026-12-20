@@ -2850,12 +2850,11 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func availablePath(inDirectory directory: String, slug: String) -> String {
-        let prefix = directory.isEmpty ? "" : "\(directory)/"
         let lowerExisting = Set(paths.map { $0.lowercased() })
-        var candidate = "\(prefix)\(slug).md"
+        var candidate = WorkspacePath.storageNotePath(inDirectory: directory, slug: slug)
         var suffix = 2
         while lowerExisting.contains(candidate.lowercased()) {
-            candidate = "\(prefix)\(slug)-\(suffix).md"
+            candidate = WorkspacePath.storageNotePath(inDirectory: directory, slug: "\(slug)-\(suffix)")
             suffix += 1
         }
         return candidate

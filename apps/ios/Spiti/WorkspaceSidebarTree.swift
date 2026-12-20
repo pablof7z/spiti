@@ -29,11 +29,11 @@ struct WorkspaceNavigationHierarchy: Equatable {
     }
 }
 
-enum WorkspaceSidebarIconKind: String, Hashable {
+enum WorkspaceSidebarIconKind: Hashable {
     case folder
     case checklist
     case photo
-    case template
+    case contentSymbol(String)
     case document
 
     var systemImage: String {
@@ -41,7 +41,7 @@ enum WorkspaceSidebarIconKind: String, Hashable {
         case .folder: return "folder"
         case .checklist: return "checkmark.circle"
         case .photo: return "photo"
-        case .template: return NoteDocument.DocumentKind.template.defaultSystemIcon
+        case .contentSymbol(let name): return name
         case .document: return NoteDocument.DocumentKind.note.defaultSystemIcon
         }
     }
@@ -584,7 +584,7 @@ enum WorkspaceSidebarTree {
         isDirectory: Bool,
         hasChildren: Bool
     ) -> WorkspaceSidebarIconKind {
-        if kind.contentSystemIcon != nil { return .template }
+        if let symbol = kind.contentSystemIcon { return .contentSymbol(symbol) }
         if metrics.meaningfulCount == 0 {
             return (isDirectory || hasChildren) ? .folder : .document
         }

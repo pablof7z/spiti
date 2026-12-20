@@ -358,7 +358,7 @@ struct WorkspaceSearchIndex {
     let allTodoGroupIDs: [Int32]
     let todoGroupsActive: [Int32]
     let todoGroupsArchived: [Int32]
-    let todoGroupsContact: [Int32]
+    let todoGroupIDsByKind: [NoteDocument.DocumentKind: [Int32]]
     let todoGroupsCalendar: [Int32]
     let todoGroupFacets: InvertedFacetTables
 
@@ -366,7 +366,7 @@ struct WorkspaceSearchIndex {
     let allCalendarItemIDs: [Int32]
     let calItemsActive: [Int32]
     let calItemsArchived: [Int32]
-    let calItemsContact: [Int32]
+    let calendarItemIDsByKind: [NoteDocument.DocumentKind: [Int32]]
     let calendarItemFacets: InvertedFacetTables
 
     static func canonicalPropertyKey(_ rawKey: String) -> String {
@@ -473,7 +473,7 @@ struct WorkspaceSearchIndex {
         allTodoGroupIDs.reserveCapacity(todoCount)
         var todoGroupsActive: [Int32] = []
         var todoGroupsArchived: [Int32] = []
-        var todoGroupsContact: [Int32] = []
+        var todoGroupIDsByKind: [NoteDocument.DocumentKind: [Int32]] = [:]
         var todoGroupsCalendar: [Int32] = []
         var todoFacetsBuilder = InvertedFacetTables.Builder(capacity: todoCount)
 
@@ -487,7 +487,7 @@ struct WorkspaceSearchIndex {
             } else {
                 todoGroupsActive.append(gid)
             }
-            if group.isContact { todoGroupsContact.append(gid) }
+            todoGroupIDsByKind[entry?.documentKind ?? .note, default: []].append(gid)
             if calendarLowerPaths.contains(lowerPath) {
                 todoGroupsCalendar.append(gid)
             }
@@ -533,7 +533,7 @@ struct WorkspaceSearchIndex {
         allCalendarItemIDs.reserveCapacity(calCount)
         var calItemsActive: [Int32] = []
         var calItemsArchived: [Int32] = []
-        var calItemsContact: [Int32] = []
+        var calendarItemIDsByKind: [NoteDocument.DocumentKind: [Int32]] = [:]
         var calFacetsBuilder = InvertedFacetTables.Builder(capacity: calCount)
 
         for (rawIdx, item) in calendar.items.enumerated() {
@@ -545,7 +545,7 @@ struct WorkspaceSearchIndex {
             } else {
                 calItemsActive.append(cid)
             }
-            if item.isContact { calItemsContact.append(cid) }
+            calendarItemIDsByKind[entry?.documentKind ?? .note, default: []].append(cid)
 
             calFacetsBuilder.add(
                 id: cid,
@@ -574,13 +574,13 @@ struct WorkspaceSearchIndex {
             allTodoGroupIDs: allTodoGroupIDs,
             todoGroupsActive: todoGroupsActive,
             todoGroupsArchived: todoGroupsArchived,
-            todoGroupsContact: todoGroupsContact,
+            todoGroupIDsByKind: todoGroupIDsByKind,
             todoGroupsCalendar: todoGroupsCalendar,
             todoGroupFacets: todoFacetsBuilder.build(),
             allCalendarItemIDs: allCalendarItemIDs,
             calItemsActive: calItemsActive,
             calItemsArchived: calItemsArchived,
-            calItemsContact: calItemsContact,
+            calendarItemIDsByKind: calendarItemIDsByKind,
             calendarItemFacets: calFacetsBuilder.build()
         )
     }
@@ -655,10 +655,7 @@ extension WorkspaceSearchIndex {
         let tables = PlannerTables(
             universe: universe,
             facetsArePerItem: false,
-            documentKindIDs: [
-                .contact: todoGroupsContact,
-                .note: PostingList.subtract(allTodoGroupIDs, removing: todoGroupsContact),
-            ],
+            documentKindIDs: todoGroupIDsByKind,
             isTodoIDs: allTodoGroupIDs,
             isCalendarIDs: todoGroupsCalendar,
             facets: todoGroupFacets
@@ -681,10 +678,7 @@ extension WorkspaceSearchIndex {
         let tables = PlannerTables(
             universe: universe,
             facetsArePerItem: true,
-            documentKindIDs: [
-                .contact: calItemsContact,
-                .note: PostingList.subtract(allCalendarItemIDs, removing: calItemsContact),
-            ],
+            documentKindIDs: calendarItemIDsByKind,
             isTodoIDs: [],
             isCalendarIDs: allCalendarItemIDs,
             facets: calendarItemFacets

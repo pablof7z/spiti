@@ -742,7 +742,7 @@ enum ViewEvaluator {
                     entryForLowerPath: context.index.entry(forPath:)
                 )
                 let target = EvalTarget(
-                    documentKind: pageGroup.isContact ? .contact : .note,
+                    documentKind: entry?.documentKind ?? .note,
                     hasTodo: true,
                     hasCalendarDate: hasCalendarDate,
                     status: item.isChecked ? "done" : "open",
@@ -847,7 +847,7 @@ enum ViewEvaluator {
             guard matchesArchiveMode(entry?.isArchived ?? false, mode: archived) else { continue }
             guard includeHidden || !(entry?.isHidden ?? false) else { continue }
             let target = EvalTarget(
-                documentKind: item.isContact ? .contact : .note,
+                documentKind: entry?.documentKind ?? .note,
                 hasTodo: false,
                 hasCalendarDate: true,
                 status: nil,

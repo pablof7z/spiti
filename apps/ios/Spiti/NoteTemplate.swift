@@ -7,7 +7,7 @@ struct TemplateVariable: Equatable, Hashable, Identifiable, Sendable {
     var label: String?
     var defaultValue: String?
 
-    var id: String { name.lowercased() }
+    var id: String { Self.identifier(for: name) }
 
     init(name: String, label: String? = nil, defaultValue: String? = nil) {
         self.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -30,6 +30,10 @@ struct TemplateVariable: Equatable, Hashable, Identifiable, Sendable {
     }
 
     static let namePattern = #"[\p{L}\p{M}\p{N}_-]+"#
+
+    static func identifier(for name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
 
     static func isValidName(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -224,7 +228,7 @@ enum TemplateRenderer {
         var customLower: [String: String] = [:]
         customLower.reserveCapacity(context.variables.count)
         for (key, value) in context.variables {
-            customLower[key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()] = value
+            customLower[TemplateVariable.identifier(for: key)] = value
         }
 
         let ns = raw as NSString
@@ -239,7 +243,7 @@ enum TemplateRenderer {
             if fullRange.location > cursor {
                 result += ns.substring(with: NSRange(location: cursor, length: fullRange.location - cursor))
             }
-            let name = ns.substring(with: match.range(at: 1)).lowercased()
+            let name = TemplateVariable.identifier(for: ns.substring(with: match.range(at: 1)))
             if let custom = customLower[name] {
                 result += custom
             } else if name == "user", fullRange.length == ns.length, let wholeValueMemberReference {

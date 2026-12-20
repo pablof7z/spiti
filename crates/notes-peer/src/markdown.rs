@@ -11,13 +11,16 @@ use rustix::{
     fs::{self, Mode, OFlags, RenameFlags},
     io::Errno,
 };
+use serde_json::Number;
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 use yaml_edit::Document;
 
 use crate::{
     ignore_rules::IgnoreStack,
-    property_schema::{normalize_property_key_str, parse_property_yaml_scalar_str},
+    property_schema::{
+        FfiPropertyType, format_property_yaml_scalar_str, normalize_property_key_str,
+    },
     workspace_path::{AssetPath, AttachmentKind, SETTINGS_FILE_NAME, SettingsPath, WorkspacePath},
 };
 
@@ -40,7 +43,79 @@ pub struct FrontmatterSource<'a> {
 pub struct FrontmatterProperty {
     pub key: String,
     pub yaml: String,
-    pub scalar_text: Option<String>,
+    pub value: Option<FrontmatterScalar>,
+}
+
+pub enum FrontmatterScalar {
+    Text(String),
+    Boolean(bool),
+    Number(Number),
+    Null,
+}
+
+impl FrontmatterScalar {
+    fn decode(raw: &str, decoded: String) -> Self {
+        if raw.starts_with(['"', '\'']) {
+            return Self::Text(decoded);
+        }
+        if raw.eq_ignore_ascii_case("null") || raw == "~" {
+            return Self::Null;
+        }
+        if raw.eq_ignore_ascii_case("true") {
+            return Self::Boolean(true);
+        }
+        if raw.eq_ignore_ascii_case("false") {
+            return Self::Boolean(false);
+        }
+        // Keep ISO dates and leading-zero codes as text.
+        if !raw.starts_with('0') || raw == "0" {
+            if let Ok(value) = raw.parse::<i64>() {
+                return Self::Number(value.into());
+            }
+            if raw.contains('.')
+                && let Ok(value) = raw.parse::<f64>()
+                && let Some(number) = Number::from_f64(value)
+            {
+                return Self::Number(number);
+            }
+        }
+        Self::Text(decoded)
+    }
+
+    fn encoded(&self) -> Result<String> {
+        match self {
+            Self::Text(text) => format_property_yaml_scalar_str(text, FfiPropertyType::String)
+                .context("frontmatter values must be single-line scalars (no newlines)"),
+            Self::Boolean(value) => Ok(value.to_string()),
+            Self::Number(value) => Ok(value.to_string()),
+            Self::Null => bail!("null unsets a frontmatter property rather than writing null"),
+        }
+    }
+}
+
+fn format_key(key: &str) -> Result<&str> {
+    let trimmed = key.trim();
+    ensure!(
+        is_valid_frontmatter_key_str(trimmed)
+            && !trimmed.contains([':', '#', '"', '\''])
+            && !trimmed.starts_with([
+                '-', '?', '[', ']', '{', '}', ',', '*', '&', '!', '|', '>', '%', '@', '`'
+            ]),
+        "invalid frontmatter key {key:?}: must be a clean single-line YAML key"
+    );
+    Ok(trimmed)
+}
+
+#[uniffi::export]
+pub fn is_valid_frontmatter_key(key: String) -> bool {
+    is_valid_frontmatter_key_str(&key)
+}
+
+fn is_valid_frontmatter_key_str(key: &str) -> bool {
+    !normalize_property_key_str(key).is_empty()
+        && !key.contains([
+            '\0', '\n', '\r', '\u{000b}', '\u{000c}', '\u{0085}', '\u{2028}', '\u{2029}',
+        ])
 }
 
 impl<'a> FrontmatterSource<'a> {
@@ -57,7 +132,7 @@ impl<'a> FrontmatterSource<'a> {
     }
 
     /// Block properties have scalar keys whose source positions occupy a whole row.
-    pub(crate) fn has_block_properties(&self) -> bool {
+    fn has_block_properties(&self) -> bool {
         !self.has_frontmatter()
             || self.document.as_mapping().is_none_or(|mapping| {
                 !mapping.is_flow_style()
@@ -86,17 +161,13 @@ impl<'a> FrontmatterSource<'a> {
                     "frontmatter contains empty or duplicate property keys"
                 );
                 let yaml = value.to_string().trim().to_owned();
-                let scalar_text = value.as_scalar().and_then(|scalar| {
-                    if yaml.starts_with(['"', '\'']) && !yaml.contains(['\r', '\n']) {
-                        return Some(scalar.as_string());
-                    }
-                    parse_property_yaml_scalar_str(&yaml)
-                });
-                Ok(FrontmatterProperty {
-                    key,
-                    yaml,
-                    scalar_text,
-                })
+                let value = value
+                    .as_scalar()
+                    .filter(|_| {
+                        !yaml.contains(['\r', '\n']) && !yaml.starts_with(['|', '>', '&', '*'])
+                    })
+                    .map(|scalar| FrontmatterScalar::decode(&yaml, scalar.as_string()));
+                Ok(FrontmatterProperty { key, yaml, value })
             })
             .collect()
     }
@@ -105,9 +176,20 @@ impl<'a> FrontmatterSource<'a> {
     pub fn changing_property(
         &self,
         key: &str,
-        formatted_scalar: Option<&str>,
-        existing_key: Option<&str>,
+        value: Option<&FrontmatterScalar>,
     ) -> Result<String> {
+        let normalized = normalize_property_key_str(key);
+        let existing = self
+            .properties()?
+            .into_iter()
+            .find(|property| normalize_property_key_str(&property.key) == normalized);
+        let existing_key = existing.as_ref().map(|property| property.key.as_str());
+        let formatted_scalar = value.map(FrontmatterScalar::encoded).transpose()?;
+        let key = if existing_key.is_none() && value.is_some() {
+            format_key(key)?
+        } else {
+            key
+        };
         let mapping = self.document.as_mapping();
         let yaml = if let Some(value) = formatted_scalar {
             let update_key = existing_key.or_else(|| {
@@ -126,14 +208,18 @@ impl<'a> FrontmatterSource<'a> {
                 format!("{}{key}: {value}{}", self.yaml, self.newline)
             }
         } else {
-            let key = existing_key.context("property does not exist")?;
+            let Some(key) = existing_key else {
+                return Ok(self.original.to_owned());
+            };
             mapping
                 .context("frontmatter mapping disappeared")?
                 .remove(key)
                 .context("property disappeared")?;
             self.document.to_string()
         };
-        Ok(self.replacing_yaml(&yaml))
+        let result = self.replacing_yaml(&yaml);
+        parse_frontmatter(&result)?.properties()?;
+        Ok(result)
     }
 
     fn replacing_yaml(&self, yaml: &str) -> String {
@@ -159,6 +245,132 @@ impl<'a> FrontmatterSource<'a> {
         };
         format!("{}{}{yaml}{ending}{}", self.bom, self.prefix, self.suffix)
     }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) enum DocumentKind {
+    #[default]
+    Note,
+    Contact,
+    View,
+    Template,
+    Uncertain,
+}
+
+impl DocumentKind {
+    fn from_type(value: &str) -> Self {
+        Self::from_token(&value.trim().to_ascii_lowercase()).unwrap_or_default()
+    }
+
+    pub(crate) fn from_token(token: &str) -> Option<Self> {
+        match token {
+            "note" => Some(Self::Note),
+            "contact" => Some(Self::Contact),
+            "view" => Some(Self::View),
+            "template" => Some(Self::Template),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_str(&self) -> &'static str {
+        match self {
+            Self::Note => "note",
+            Self::Contact => "contact",
+            Self::View => "view",
+            Self::Template => "template",
+            Self::Uncertain => "uncertain",
+        }
+    }
+}
+
+pub(crate) struct FrontmatterMetadata<'a> {
+    pub(crate) kind: DocumentKind,
+    pub(crate) body: &'a str,
+    pub(crate) properties: Vec<(String, String)>,
+}
+
+/// Classify content when the block has unambiguous single-row keys, and preserve
+/// uncertain documents for the query evaluator when this parser cannot project it.
+pub(crate) fn frontmatter_metadata(markdown: &str) -> FrontmatterMetadata<'_> {
+    let uncertain = || FrontmatterMetadata {
+        kind: DocumentKind::Uncertain,
+        body: markdown,
+        properties: Vec::new(),
+    };
+    let Ok(header) = parse_frontmatter(markdown) else {
+        return if split_verbatim_frontmatter(markdown).0.is_empty() {
+            FrontmatterMetadata {
+                kind: DocumentKind::Note,
+                body: markdown,
+                properties: Vec::new(),
+            }
+        } else {
+            uncertain()
+        };
+    };
+    let Ok(properties) = header.properties() else {
+        return uncertain();
+    };
+    if !header.has_block_properties()
+        || properties
+            .iter()
+            .any(|property| !is_valid_frontmatter_key_str(&property.key))
+    {
+        return uncertain();
+    }
+    let mut kind = DocumentKind::Note;
+    let mut scalars = Vec::new();
+    for property in properties {
+        let key = normalize_property_key_str(&property.key);
+        let value = match property.value {
+            Some(FrontmatterScalar::Text(value)) => value,
+            Some(FrontmatterScalar::Boolean(_)) | Some(FrontmatterScalar::Number(_)) => {
+                property.yaml
+            }
+            Some(FrontmatterScalar::Null) => continue,
+            None => {
+                if key == "type" {
+                    kind = DocumentKind::Uncertain;
+                }
+                continue;
+            }
+        };
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if key == "type" {
+            kind = DocumentKind::from_type(trimmed);
+        }
+        scalars.push((key, trimmed.to_owned()));
+    }
+    FrontmatterMetadata {
+        kind,
+        body: header.body(),
+        properties: scalars,
+    }
+}
+
+/// Render the typed properties of a new note with the standard initial separator.
+pub fn render_frontmatter<'a>(
+    properties: impl IntoIterator<Item = (&'a str, FrontmatterScalar)>,
+) -> Result<String> {
+    let mut keys = BTreeSet::new();
+    let mut yaml = String::new();
+    for (key, value) in properties {
+        let key = format_key(key)?;
+        ensure!(
+            keys.insert(normalize_property_key_str(key)),
+            "duplicate frontmatter property key {key:?} (keys are case-insensitive)"
+        );
+        yaml.push_str(&format!("{key}: {}\n", value.encoded()?));
+    }
+    if yaml.is_empty() {
+        return Ok(yaml);
+    }
+    let rendered = parse_frontmatter("")?.replacing_yaml(&yaml);
+    parse_frontmatter(&rendered)?.properties()?;
+    Ok(rendered)
 }
 
 struct FrontmatterBounds {

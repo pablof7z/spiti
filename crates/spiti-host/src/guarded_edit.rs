@@ -294,7 +294,7 @@ fn apply_property(
     };
 
     let text = frontmatter
-        .change(key, value, target)
+        .change(key, value)
         .context("could not update frontmatter")?;
     if text == note.text {
         return Ok(Receipt::new(display_path, "already_current").observed(current.as_ref()));

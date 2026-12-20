@@ -466,6 +466,10 @@ enum WorkspacePath {
         return logical.split(separator: "/").last.map(String.init) ?? String(logical.dropFirst())
     }
 
+    static func storageNotePath(inDirectory directory: String, slug: String) -> String {
+        directory.isEmpty ? "\(slug).md" : "\(directory)/\(slug).md"
+    }
+
     static func proposeChildPath(
         for label: String,
         from parentPath: String,
@@ -477,7 +481,7 @@ enum WorkspacePath {
         let lowerExisting = Set(existingPaths.map { $0.lowercased() })
 
         func candidate(_ name: String) -> String {
-            dir.isEmpty ? "\(name).md" : "\(dir)/\(name).md"
+            storageNotePath(inDirectory: dir, slug: name)
         }
 
         var path = candidate(slug)

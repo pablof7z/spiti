@@ -7,7 +7,7 @@ use serde_json::Value as JsonValue;
 
 use crate::{
     logical_path::LogicalPath,
-    markdown::{parse_frontmatter, split_verbatim_frontmatter},
+    markdown::{DocumentKind, frontmatter_metadata},
     property_schema::{is_plugin_computed_property_key_str, normalize_property_key_str},
     workspace_path::WorkspacePath,
 };
@@ -182,42 +182,6 @@ pub fn normalize_path_prefix_query(raw: &str) -> String {
         String::new()
     } else {
         logical.comparison_key()
-    }
-}
-
-#[derive(Debug, Default, PartialEq, Eq)]
-enum DocumentKind {
-    #[default]
-    Note,
-    Contact,
-    View,
-    Template,
-    Uncertain,
-}
-
-impl DocumentKind {
-    fn from_type(value: &str) -> Self {
-        Self::from_token(&value.trim().to_ascii_lowercase()).unwrap_or_default()
-    }
-
-    fn from_token(token: &str) -> Option<Self> {
-        match token {
-            "note" => Some(Self::Note),
-            "contact" => Some(Self::Contact),
-            "view" => Some(Self::View),
-            "template" => Some(Self::Template),
-            _ => None,
-        }
-    }
-
-    fn as_str(&self) -> &'static str {
-        match self {
-            Self::Note => "note",
-            Self::Contact => "contact",
-            Self::View => "view",
-            Self::Template => "template",
-            Self::Uncertain => "uncertain",
-        }
     }
 }
 
@@ -405,40 +369,17 @@ fn extract_hashtags(body: &str, out: &mut BTreeSet<String>) {
 
 fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
     let mut meta = ExtractedMetadata::default();
-    let mut body = markdown;
-    if let Ok(header) = parse_frontmatter(markdown) {
-        body = header.body();
-        match header.properties() {
-            Ok(properties) if header.has_block_properties() => {
-                for property in properties {
-                    let key = canonical_property_key(&property.key);
-                    let Some(value) = property.scalar_text else {
-                        if key == "type" {
-                            meta.document_kind = DocumentKind::Uncertain;
-                        }
-                        continue;
-                    };
-                    let value = value.trim();
-                    if value.is_empty() {
-                        continue;
-                    }
-                    if key == "archived" && value.eq_ignore_ascii_case("true") {
-                        meta.is_directly_archived = !WorkspacePath::parse_normalized(path)
-                            .is_ok_and(|wp| wp.is_readme() && wp.parent_dir().is_empty());
-                    }
-                    if key == "type" {
-                        meta.document_kind = DocumentKind::from_type(value);
-                    }
-                    meta.properties.insert(key, value.to_owned());
-                }
-            }
-            _ => {
-                body = markdown;
-                meta.document_kind = DocumentKind::Uncertain;
-            }
-        }
-    } else if !split_verbatim_frontmatter(markdown).0.is_empty() {
-        meta.document_kind = DocumentKind::Uncertain;
+    let frontmatter = frontmatter_metadata(markdown);
+    let body = frontmatter.body;
+    meta.document_kind = frontmatter.kind;
+    meta.properties = frontmatter.properties.into_iter().collect();
+    if meta
+        .properties
+        .get("archived")
+        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+    {
+        meta.is_directly_archived = !WorkspacePath::parse_normalized(path)
+            .is_ok_and(|wp| wp.is_readme() && wp.parent_dir().is_empty());
     }
 
     extract_hashtags(body, &mut meta.tags);
@@ -1928,6 +1869,8 @@ type: template
             "TYPE: note\ntype: template",
             "  type: template",
             "type: template\n? foo\n: bar",
+            r#"type: template
+"first\nsecond": value"#,
         ] {
             let markdown = format!("---\n{yaml}\n---\n# Ordinary note\n");
             let metadata = extract_metadata("note.md", &markdown);

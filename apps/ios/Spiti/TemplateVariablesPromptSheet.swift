@@ -274,7 +274,7 @@ struct TemplateVariableDetailForm: View {
     }
 
     private var isDuplicate: Bool {
-        !trimmedName.isEmpty && existingNames.contains(trimmedName.lowercased())
+        !trimmedName.isEmpty && existingNames.contains(TemplateVariable.identifier(for: trimmedName))
     }
 
     private var isNameValid: Bool {

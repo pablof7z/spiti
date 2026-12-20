@@ -1,4 +1,5 @@
 import Foundation
+import NotesPeer
 import Yams
 
 struct WorkspaceDateRange: Equatable, Hashable {
@@ -477,10 +478,7 @@ struct NoteDocument {
         let trimmed = type?.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawValue = (trimmed?.isEmpty == false) ? trimmed : nil
         let previous = rows.first { $0.id == "type" }?.key
-        if let rawValue, Self.parseValue(rawValue) == rawValue {
-            return try changingRawScalarProperty(key: previous ?? "type", rawValue: rawValue, replacingKey: previous)
-        }
-        return try changingProperty(key: previous ?? "type", value: rawValue, replacingKey: previous)
+        return try changingProperty(key: previous ?? "type", value: rawValue, propertyType: .string, replacingKey: previous)
     }
 
     static func isEmoji(_ value: String) -> Bool {
@@ -933,14 +931,6 @@ struct NoteDocument {
     private static let keyWhitespace = CharacterSet.whitespacesAndNewlines
         .subtracting(CharacterSet(charactersIn: "\u{0085}\u{200B}"))
         .union(CharacterSet(charactersIn: "\u{FEFF}"))
-    private static let invalidKeyCharacters = CharacterSet.newlines
-        .union(CharacterSet(charactersIn: "\0"))
-    private static let quotedValuePattern = try! NSRegularExpression(
-        pattern: #"\A("(?:[^"\\]|\\.)*")(?:[ \t]+#[^\r\n]*)?\z"#
-    )
-    private static let singleQuotedValuePattern = try! NSRegularExpression(
-        pattern: #"\A('(?:[^']|'')*')(?:[ \t]+#[^\r\n]*)?\z"#
-    )
     static func normalizedKey(_ key: String) -> String {
         PropertySchema.normalizeKey(key)
     }
@@ -954,7 +944,7 @@ struct NoteDocument {
     }
 
     static func isValidKey(_ key: String) -> Bool {
-        !normalizedKey(key).isEmpty && key.rangeOfCharacter(from: invalidKeyCharacters) == nil
+        isValidFrontmatterKey(key: key)
     }
 
     /// Use YAML key marks to retain original rows while exposing the same parsed values to readers.
@@ -1006,28 +996,6 @@ struct NoteDocument {
         guard lines[cursor...].allSatisfy(isTrivia) else { return nil }
         rows.append(contentsOf: triviaRows(lines[cursor...]))
         return rows
-    }
-
-    private static func parseValue(_ value: String) -> String? {
-        if value.first == "\"" {
-            let text = value as NSString
-            guard let match = quotedValuePattern.firstMatch(in: value, range: NSRange(location: 0, length: text.length)) else {
-                return nil
-            }
-            return PropertySchema.parseYAMLScalar(text.substring(with: match.range(at: 1)))
-        }
-        if value.first == "'" {
-            let text = value as NSString
-            guard let match = singleQuotedValuePattern.firstMatch(in: value, range: NSRange(location: 0, length: text.length)) else {
-                return nil
-            }
-            return PropertySchema.parseYAMLScalar(text.substring(with: match.range(at: 1)))
-        }
-        let comment = value.range(of: #"[ \t]+#"#, options: .regularExpression)
-        let plain = String(value[..<(comment?.lowerBound ?? value.endIndex)])
-            .trimmingCharacters(in: horizontalWhitespace)
-        guard !plain.isEmpty else { return nil }
-        return PropertySchema.parseYAMLScalar(plain)
     }
 
     private static func quoted(_ text: String) throws -> String {

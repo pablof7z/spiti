@@ -138,6 +138,13 @@ final class TemplateTests: XCTestCase {
         XCTAssertEqual(result.markdown, "# Planning\n\nList next steps.\n")
     }
 
+    func testOutputTypeWithYAMLPunctuationRemainsAString() throws {
+        let updated = try NoteDocument("# Example\n").settingType("topic: planning")
+        let document = NoteDocument(updated)
+        XCTAssertTrue(document.canEditProperties)
+        XCTAssertEqual(document.noteType, "topic: planning")
+    }
+
     func testTemplateUsesSharedAuthoredTitleGrammar() {
         let result = TemplateRenderer.render(
             templateMarkdown: "---\ntype: template\n---\n#\t{{topic}} ###\nDetails\n",
@@ -327,7 +334,7 @@ final class TemplateTests: XCTestCase {
             textForPath: { store.text(for: $0) }
         )
         let templateNode = WorkspaceSidebarTree.node(forNotePath: "templates/meeting.md", in: tree)
-        XCTAssertEqual(templateNode?.iconKind, .template)
+        XCTAssertEqual(templateNode?.iconKind, .contentSymbol("doc.on.doc"))
         XCTAssertEqual(templateNode?.systemImage, "doc.on.doc")
 
         let evalContext = ViewEvaluator.Context(
