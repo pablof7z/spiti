@@ -1603,23 +1603,42 @@ struct SegmentedNoteEditor: View {
 
 /// Observes only `session.toolbarState` (and on Mac, `EditorPreferencesStore.shared`) so typing
 /// in prose blocks does not re-evaluate the toolbar or trigger Mac Catalyst `NSToolbar` / `NSMenu` rebuilds.
-private struct SegmentedEditorToolbarModifier: ViewModifier {
+struct SegmentedEditorToolbarModifier: ViewModifier {
     let session: SegmentedEditorSession
     @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
     #if targetEnvironment(macCatalyst)
-    @ObservedObject private var editorPrefs = EditorPreferencesStore.shared
+    @ObservedObject private var editorPrefs: EditorPreferencesStore
     @State private var paneWidth: CGFloat = 0
+    private let onFloatingRailVisibilityChanged: ((Bool) -> Void)?
+
+    init(
+        session: SegmentedEditorSession,
+        editorPrefs: EditorPreferencesStore = .shared,
+        onFloatingRailVisibilityChanged: ((Bool) -> Void)? = nil
+    ) {
+        self.session = session
+        self._editorPrefs = ObservedObject(wrappedValue: editorPrefs)
+        self.onFloatingRailVisibilityChanged = onFloatingRailVisibilityChanged
+    }
+    #else
+    init(session: SegmentedEditorSession) {
+        self.session = session
+    }
     #endif
 
     func body(content: Content) -> some View {
         let state = session.toolbarState
         #if targetEnvironment(macCatalyst)
         let placement = editorPrefs.toolbarPlacement
-        let showsTopBar = placement == .topBar && isActiveWorkspacePane && state.allowsDocumentEditing
-        let showsFloatingRail = placement == .floatingLeftRail
-            && isActiveWorkspacePane
-            && state.allowsDocumentEditing
-            && paneWidth >= MacEditorToolbarPlacement.minimumFloatingRailPaneWidth
+        let showsTopBar = placement.shouldShowTopBar(
+            isActiveWorkspacePane: isActiveWorkspacePane,
+            toolbarState: state
+        )
+        let showsFloatingRail = placement.shouldShowFloatingLeftRail(
+            isActiveWorkspacePane: isActiveWorkspacePane,
+            toolbarState: state,
+            paneWidth: paneWidth
+        )
         #endif
 
         content
@@ -1637,6 +1656,8 @@ private struct SegmentedEditorToolbarModifier: ViewModifier {
                     floatingLeftRail(state: state)
                         .padding(.leading, 12)
                         .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .leading)))
+                        .onAppear { onFloatingRailVisibilityChanged?(true) }
+                        .onDisappear { onFloatingRailVisibilityChanged?(false) }
                 }
             }
             #endif
