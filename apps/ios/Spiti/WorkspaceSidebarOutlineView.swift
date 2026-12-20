@@ -5,7 +5,6 @@ enum WorkspaceSidebarMode: Equatable {
     case fullSidebar
     case compactDrawer
     case pathMultiPicker
-    case focusedSubtree
 }
 
 struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
@@ -25,6 +24,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     var quickActionsForPath: ((String) -> [ResolvedPathQuickAction])? = nil
     @Binding var selection: WorkspaceSidebarSelection?
     @Binding var expandedNodeIDs: Set<String>
+    var scrollToSelectionToken: Int = 0
     var selectedFilterPaths: Set<String> = []
     var onToggleFilterPath: ((String) -> Void)? = nil
     var hoistRootPath: String? = nil
@@ -84,6 +84,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             recentlyOpenedAtByPath: recentlyOpenedAtByPath,
             selection: selection,
             expandedNodeIDs: expandedNodeIDs,
+            scrollToSelectionToken: scrollToSelectionToken,
             selectedFilterPaths: selectedFilterPaths,
             hoistRootPath: hoistRootPath,
             extraContentInsets: extraContentInsets
@@ -129,6 +130,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             recentlyOpenedAtByPath: recentlyOpenedAtByPath,
             selection: selection,
             expandedNodeIDs: expandedNodeIDs,
+            scrollToSelectionToken: scrollToSelectionToken,
             selectedFilterPaths: selectedFilterPaths,
             hoistRootPath: hoistRootPath,
             extraContentInsets: extraContentInsets
@@ -1255,6 +1257,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     private var rootIcon: String?
     private var currentAssetRevisionTick: Int = 0
     private var currentQuickActionsRevisionTick: Int = 0
+    private var currentScrollToSelectionToken: Int = 0
     var folderIconImage: ((String) -> UIImage?)?
     var noteIconImage: ((String, String?) -> UIImage?)?
     var quickActionsForPath: ((String) -> [ResolvedPathQuickAction])?
@@ -1339,7 +1342,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         shouldReceive touch: UITouch
     ) -> Bool {
         if gestureRecognizer === reselectTapRecognizer {
-            if mode == .pathMultiPicker || mode == .focusedSubtree {
+            if mode == .pathMultiPicker {
                 return false
             }
             if isTouchInsideControl(touch) {
@@ -1482,6 +1485,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         recentlyOpenedAtByPath: [String: Date] = [:],
         selection: WorkspaceSidebarSelection?,
         expandedNodeIDs: Set<String>,
+        scrollToSelectionToken: Int = 0,
         selectedFilterPaths: Set<String> = [],
         hoistRootPath: String? = nil,
         extraContentInsets: UIEdgeInsets = .zero
@@ -1513,8 +1517,10 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         let pinnedChanged = (pinnedItems != currentPinnedItems || assetsChanged || viewSummariesChanged)
         let expandedChanged = (expandedNodeIDs != self.expandedNodeIDs)
         let selectionChanged = (selection != currentSelection)
+        let scrollRequested = (scrollToSelectionToken != currentScrollToSelectionToken)
+        currentScrollToSelectionToken = scrollToSelectionToken
 
-        guard modeChanged || treeChanged || hoistChanged || pinnedChanged || expandedChanged || selectionChanged || unseenChanged || recentlyOpenedChanged || selectedFilterPathsChanged else { return }
+        guard modeChanged || treeChanged || hoistChanged || pinnedChanged || expandedChanged || selectionChanged || unseenChanged || recentlyOpenedChanged || selectedFilterPathsChanged || scrollRequested else { return }
         let previousUnseenByNode = unseenKindByNodeID
         let previousUnseenLower = self.unseenPathsLower
         let previousSelectedFilterPathsLower = self.selectedFilterPathsLower
@@ -1656,6 +1662,19 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             reconfigureChangedFilterPickerRows(previous: previousSelectedFilterPathsLower)
         }
         syncCollectionViewSelection()
+        if scrollRequested {
+            scrollToSelectedRowIfNeeded()
+        }
+    }
+
+    private func scrollToSelectedRowIfNeeded() {
+        guard isViewLoaded,
+              let targetRow = rowID(for: currentSelection),
+              let targetIndexPath = dataSource.indexPath(for: targetRow) else {
+            return
+        }
+        collectionView.layoutIfNeeded()
+        collectionView.scrollToItem(at: targetIndexPath, at: .centeredVertically, animated: false)
     }
 
     private func reconfigureChangedFilterPickerRows(previous: Set<String>) {
@@ -1905,7 +1924,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             case .pinned:
                 config.headerMode = .supplementary
             case .notes:
-                config.headerMode = (self?.mode == .pathMultiPicker || self?.mode == .focusedSubtree) ? .none : .supplementary
+                config.headerMode = (self?.mode == .pathMultiPicker) ? .none : .supplementary
             case .top, .none:
                 config.headerMode = .none
             }
@@ -2365,7 +2384,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 content.image = nil
             }
             let hasImage = (content.image != nil)
-            let allowsMultilineTitle = (self.mode == .pathMultiPicker || self.mode == .focusedSubtree) && isAccessibility
+            let allowsMultilineTitle = (self.mode == .pathMultiPicker) && isAccessibility
             content.textProperties.numberOfLines = allowsMultilineTitle ? 3 : 1
             content.textProperties.lineBreakMode = .byTruncatingTail
 
@@ -3072,7 +3091,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             lastSelectedPinnedPath = nil
             selectionAnchorNoteID = id
             if let node = nodeByID[id] {
-                if mode != .focusedSubtree, !wasAlreadySelected, !(node.children?.isEmpty ?? true), !expandedNodeIDs.contains(id) {
+                if !wasAlreadySelected, !(node.children?.isEmpty ?? true), !expandedNodeIDs.contains(id) {
                     expandedNodeIDs.insert(id)
                     onExpandedChange?(expandedNodeIDs)
                     unseenKindByNodeID = WorkspaceSidebarTree.unseenKindByNodeID(

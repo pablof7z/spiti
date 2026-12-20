@@ -431,6 +431,7 @@ struct WorkspaceRootView: View {
     @State private var macSplitContainerSize: CGSize = .zero
 
     @State private var showingTreeSheet = false
+    @State private var compactSidebarFocusPath: String? = nil
     @State private var compactNavPath: [WorkspaceDestination] = []
     @State private var splitDetailNavPath: [WorkspaceDestination] = []
     @State private var sidebarSelection: WorkspaceSidebarSelection? = .home
@@ -517,6 +518,25 @@ struct WorkspaceRootView: View {
 
     private var isAtCompactRoot: Bool {
         compactNavPath.isEmpty
+    }
+
+    private var compactDrawerSelection: WorkspaceSidebarSelection {
+        if let focusPath = compactSidebarFocusPath {
+            return WorkspacePath.isRoot(focusPath) ? .home : .note(path: focusPath)
+        }
+        if let last = compactNavPath.last {
+            switch last {
+            case .file(let path, _, _):
+                return WorkspacePath.isRoot(path) ? .home : .note(path: path)
+            case .newDraft(let draft):
+                return .newDraft(draft)
+            case .search:
+                return .search
+            case .web(_, let url):
+                return .web(url: url)
+            }
+        }
+        return sidebarSelection ?? .home
     }
 
     private var activeNewNoteDirectory: String {
@@ -696,9 +716,13 @@ struct WorkspaceRootView: View {
                         fallbackGroupName: store.groupName,
                         joinedGroups: joinedGroups,
                         activeGroupLocation: activeGroupLocation,
-                        currentSelection: sidebarSelection ?? .home,
+                        currentSelection: compactDrawerSelection,
                         onSelectDestination: { destination in
+                            let current = compactDrawerSelection
                             showingTreeSheet = false
+                            if destination == current {
+                                return
+                            }
                             compactNavPath = []
                             navigateSidebar(to: destination)
                         },
@@ -734,6 +758,11 @@ struct WorkspaceRootView: View {
                         }
                     )
                 }
+            }
+        }
+        .onChange(of: showingTreeSheet) { _, presented in
+            if !presented {
+                compactSidebarFocusPath = nil
             }
         }
         .onChange(of: sidebarSelection) { _, newValue in
@@ -1145,6 +1174,10 @@ struct WorkspaceRootView: View {
                         }
                     )
                 }
+        }
+        .environment(\.workspaceOpenCompactSidebar) { focusPath in
+            compactSidebarFocusPath = focusPath
+            showingTreeSheet = true
         }
     }
 

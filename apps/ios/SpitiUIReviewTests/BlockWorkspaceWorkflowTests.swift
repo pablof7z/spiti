@@ -3918,71 +3918,78 @@ extension BlockWorkspaceWorkflowTests {
     }
 
     @MainActor
-    func testCompactPageHeaderOpensFocusedSubtreeAndPushesNavigation() throws {
-        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Compact header subtree is iPhone-specific")
+    func testCompactPageHeaderShowsIconAndOpensFocusedSidebar() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Compact header sidebar focus is iPhone-specific")
         continueAfterFailure = false
+
+        let screenshotDir = ProcessInfo.processInfo.environment["SPITI_SCREENSHOT_DIR"]
+        func saveShot(_ name: String, in app: XCUIApplication) {
+            capture(name, in: app)
+            if let screenshotDir, !screenshotDir.isEmpty {
+                let url = URL(fileURLWithPath: screenshotDir)
+                    .appendingPathComponent("\(name.replacingOccurrences(of: " ", with: "-")).png")
+                try? app.screenshot().pngRepresentation.write(to: url)
+            }
+        }
 
         let app = XCUIApplication()
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sidebar-showcase"
         app.launch()
 
-        // 1. On Home, the compact nav header shows the Home title and tapping it opens top-level children collapsed.
+        // 1. On Home (no icon configured), header shows title without an icon value.
         let headerButton = app.buttons["compact-page-header-button"].firstMatch
         XCTAssertTrue(headerButton.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertEqual(headerButton.label, "Home")
-        capture("iPhone Home with header title", in: app)
+        XCTAssertEqual((headerButton.value as? String) ?? "", "")
+        saveShot("iphone-home-header", in: app)
 
-        headerButton.tap()
-        let sheet = app.descendants(matching: .any)["focused-subtree-sheet"].firstMatch
-        let focusedTitle = sheet.staticTexts["focused-subtree-title"].firstMatch
-        XCTAssertTrue(focusedTitle.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertEqual(focusedTitle.label, "Home")
+        // 2. Open Search and push a deeply nested note with an icon ("Tile samples", 🎨) onto compactNavPath.
+        openSearchScreen(in: app)
+        if !app.searchFields.firstMatch.exists {
+            let searchTrigger = app.buttons.matching(
+                NSPredicate(format: "label == 'Search' AND identifier != 'sidebar-drawer-search-button'")
+            ).firstMatch
+            if searchTrigger.waitForExistence(timeout: 3) {
+                searchTrigger.tap()
+            }
+        }
+        let searchField = app.searchFields.firstMatch
+        XCTAssertTrue(searchField.waitForExistence(timeout: 5), app.debugDescription)
+        searchField.tap()
+        searchField.typeText("Tile samples")
+        let tileSamplesResult = app.descendants(matching: .any)["search-result-projects/project-1/tile-samples.md"].firstMatch
+        XCTAssertTrue(tileSamplesResult.waitForExistence(timeout: 5), app.debugDescription)
+        tileSamplesResult.tap()
 
-        // Direct children of Home are visible inside the focused subtree sheet, while deeper descendants start collapsed.
-        let projectsRow = sheet.staticTexts["Projects"].firstMatch
-        XCTAssertTrue(projectsRow.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertFalse(sheet.staticTexts["Project 1"].exists)
-        capture("iPhone Home focused subtree collapsed", in: app)
-
-        // 2. Tap Projects in the focused subtree — pushes onto NavigationStack so Back returns to Home.
-        projectsRow.tap()
         XCTAssertTrue(app.buttons["nav-back-button"].waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertEqual(headerButton.label, "Projects")
-        capture("iPhone Projects pushed with header title and Back", in: app)
-
-        // 3. Tap the Projects header — opens focused subtree anchored strictly at Projects (NOT Home or Something else).
-        headerButton.tap()
-        XCTAssertTrue(focusedTitle.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertEqual(focusedTitle.label, "Projects")
-        XCTAssertTrue(sheet.staticTexts["Project 1"].waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertFalse(sheet.staticTexts["Something else"].exists)
-        XCTAssertFalse(sheet.staticTexts["Tile samples"].exists)
-        capture("iPhone Projects focused subtree collapsed", in: app)
-
-        // 4. Expand Project 1 in place via its disclosure caret to reveal its children.
-        let disclosure = sheet.buttons["sidebar-disclosure-projects/project-1.md"].firstMatch
-        XCTAssertTrue(disclosure.waitForExistence(timeout: 5), app.debugDescription)
-        disclosure.tap()
-        let tileSamplesRow = sheet.staticTexts["Tile samples"].firstMatch
-        XCTAssertTrue(tileSamplesRow.waitForExistence(timeout: 5), app.debugDescription)
-        capture("iPhone Projects focused subtree expanded", in: app)
-
-        // 5. Tap Tile samples — dismisses sheet and pushes onto NavigationStack.
-        tileSamplesRow.tap()
         XCTAssertTrue(headerButton.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertEqual(headerButton.label, "Tile samples")
-        capture("iPhone Tile samples pushed from focused subtree", in: app)
+        XCTAssertEqual((headerButton.value as? String) ?? "", "🎨")
+        saveShot("iphone-tile-samples-header-with-icon", in: app)
 
-        // 6. Pressing Back pops back to Projects, then pressing Back again pops back to Home.
-        app.buttons["nav-back-button"].firstMatch.tap()
-        XCTAssertTrue(headerButton.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertEqual(headerButton.label, "Projects")
+        // 3. Tapping the compact header opens the existing sidebar drawer (not a separate sheet),
+        // expanded, scrolled, and selected on Tile samples (even though sidebarSelection was Search).
+        headerButton.tap()
+        let drawer = app.descendants(matching: .any)["workspace-sidebar-drawer"].firstMatch
+        XCTAssertTrue(drawer.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.descendants(matching: .any)["focused-subtree-sheet"].exists)
+        let tileRow = drawer.cells["sidebar-note-projects/project-1/tile-samples.md"].firstMatch
+        XCTAssertTrue(tileRow.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertGreaterThanOrEqual(drawer.frame.minX, -1, "Sidebar drawer should slide onscreen")
+        XCTAssertTrue(tileRow.isHittable, "Focused Tile samples row should be visible and hittable in sidebar")
+        XCTAssertTrue(tileRow.isSelected, "Focused Tile samples row should be selected in sidebar")
+        saveShot("iphone-sidebar-focused-on-tile-samples", in: app)
 
-        app.buttons["nav-back-button"].firstMatch.tap()
+        // 4. Tapping the already-selected current row dismisses the drawer and preserves the page and Back stack.
+        tileRow.tap()
         XCTAssertTrue(headerButton.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertEqual(headerButton.label, "Home")
-        XCTAssertFalse(app.buttons["nav-back-button"].exists)
+        XCTAssertEqual(headerButton.label, "Tile samples")
+        XCTAssertTrue(app.buttons["nav-back-button"].exists)
+
+        // 5. Pressing Back pops cleanly back to Search.
+        app.buttons["nav-back-button"].firstMatch.tap()
+        XCTAssertFalse(app.buttons["nav-back-button"].waitForExistence(timeout: 2))
     }
 
     @MainActor
@@ -4107,13 +4114,13 @@ extension BlockWorkspaceWorkflowTests {
         sheetTop.press(forDuration: 0.05, thenDragTo: sheetBottom)
         assertLauncherStaysDismissed("sidebar open -> swipe down dismiss")
 
-        // Case 9: Push a child page via header subtree, then pull down to open Launcher and tap a note.
+        // Case 9: Open Projects via compact header sidebar drawer, then pull down to open Launcher and tap a note.
         let headerBtn = app.buttons["compact-page-header-button"].firstMatch
         XCTAssertTrue(headerBtn.waitForExistence(timeout: 5), app.debugDescription)
         headerBtn.tap()
-        let subtreeSheet = app.descendants(matching: .any)["focused-subtree-sheet"].firstMatch
-        if subtreeSheet.waitForExistence(timeout: 3) {
-            let proj = subtreeSheet.staticTexts["Projects"].firstMatch
+        let drawer = app.descendants(matching: .any)["workspace-sidebar-drawer"].firstMatch
+        if drawer.waitForExistence(timeout: 3) {
+            let proj = drawer.staticTexts["Projects"].firstMatch
             if proj.waitForExistence(timeout: 3) {
                 proj.tap()
                 Thread.sleep(forTimeInterval: 0.5)
