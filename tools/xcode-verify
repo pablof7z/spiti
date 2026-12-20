@@ -16,6 +16,8 @@ concurrent builds never clobber exported products.
 from __future__ import annotations
 
 import fcntl
+import hashlib
+import json
 import os
 import pathlib
 import shutil
@@ -29,6 +31,7 @@ LIVE_CONTAINER = (pathlib.Path.home() / "Library" / "Containers" / "app.pfer.spi
 DEFAULT_CACHE_DIR = pathlib.Path.home() / "Library" / "Caches" / "spiti-xcode-verify"
 DEFAULT_MAX_SLOT_BYTES = 6 * 1024 * 1024 * 1024  # 6 GiB
 DEFAULT_MIN_COLD_FREE_GB = 60.0
+MODULE_CONTEXT_FILENAME = ".xcode-verify-module-context.json"
 INSPECTION_FLAGS = frozenset(
     {
         "-list",
@@ -195,6 +198,121 @@ def is_warm_slice(slot_dd: pathlib.Path, slice_name: str | None) -> bool:
         return any(intermediates_dir.iterdir())
     except OSError:
         return False
+
+
+def resolve_project_context(xcode_args: list[str]) -> tuple[str, pathlib.Path]:
+    """Resolve the active -project/-workspace path (or cwd) and its repo root."""
+    raw = get_flag_value(xcode_args, "-project") or get_flag_value(xcode_args, "-workspace")
+    if raw:
+        candidate = pathlib.Path(raw).expanduser()
+        if not candidate.is_absolute():
+            candidate = pathlib.Path.cwd() / candidate
+        project_real = pathlib.Path(os.path.realpath(str(candidate)))
+        search_start = project_real.parent
+    else:
+        project_real = pathlib.Path(os.path.realpath(os.getcwd()))
+        search_start = project_real
+
+    repo_root = search_start
+    probe = search_start
+    for _ in range(5):
+        if (probe / "build" / "notes-peer" / "NotesPeer" / "NotesPeerFFI.xcframework").exists():
+            repo_root = probe
+            break
+        if probe == probe.parent:
+            break
+        probe = probe.parent
+    return str(project_real), repo_root
+
+
+def compute_ffi_headers_digest(repo_root: pathlib.Path) -> str:
+    """Hash FFI header and modulemap contents (never mtimes) under NotesPeerFFI.xcframework."""
+    xcfw = repo_root / "build" / "notes-peer" / "NotesPeer" / "NotesPeerFFI.xcframework"
+    if not xcfw.exists():
+        return ""
+    xcfw_real = pathlib.Path(os.path.realpath(str(xcfw)))
+    if not xcfw_real.is_dir():
+        return ""
+
+    entries: list[tuple[str, pathlib.Path]] = []
+    for root, _, files in os.walk(xcfw_real):
+        for name in files:
+            if name.endswith(".h") or name == "module.modulemap":
+                full = pathlib.Path(root) / name
+                rel = os.path.relpath(full, xcfw_real)
+                entries.append((rel, full))
+    entries.sort(key=lambda item: item[0])
+
+    hasher = hashlib.sha256()
+    for rel, full in entries:
+        hasher.update(rel.encode("utf-8"))
+        hasher.update(b"\0")
+        try:
+            hasher.update(full.read_bytes())
+        except OSError:
+            hasher.update(b"<unreadable>")
+        hasher.update(b"\0")
+    return hasher.hexdigest()
+
+
+def maybe_invalidate_explicit_module_caches(slot_dd: pathlib.Path, xcode_args: list[str]) -> bool:
+    """Under build.lock, invalidate only disposable explicit module caches when
+    switching projects or when FFI header contents change. Preserves Build/Products,
+    SDKExplicitPrecompiledModules, target intermediates, and ModuleCache.noindex."""
+    project_real, repo_root = resolve_project_context(xcode_args)
+    current = {
+        "project": project_real,
+        "ffi_headers_sha256": compute_ffi_headers_digest(repo_root),
+    }
+
+    context_path = slot_dd / MODULE_CONTEXT_FILENAME
+    previous: dict[str, str] | None = None
+    if context_path.is_file():
+        try:
+            loaded = json.loads(context_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                previous = {
+                    "project": str(loaded.get("project", "")),
+                    "ffi_headers_sha256": str(loaded.get("ffi_headers_sha256", "")),
+                }
+        except (OSError, ValueError):
+            previous = None
+
+    swift_explicit = slot_dd / "Build" / "Intermediates.noindex" / "SwiftExplicitPrecompiledModules"
+    clang_explicit = slot_dd / "Build" / "Intermediates.noindex" / "ExplicitPrecompiledModules"
+    session_validation = slot_dd / "ModuleCache.noindex" / "Session.modulevalidation"
+
+    has_existing_caches = (
+        swift_explicit.exists() or clang_explicit.exists() or session_validation.exists()
+    )
+    invalidated = False
+    if previous != current and (previous is not None or has_existing_caches):
+        remove_tree_reliable(swift_explicit)
+        remove_tree_reliable(clang_explicit)
+        try:
+            if session_validation.exists() or session_validation.is_symlink():
+                session_validation.unlink()
+        except OSError as exc:
+            print(
+                f"tools/xcode-verify: warning: failed to remove {session_validation}: {exc}",
+                file=sys.stderr,
+            )
+        invalidated = True
+        print(
+            "tools/xcode-verify: invalidated explicit module caches for project/FFI-header change "
+            "(preserved warm products and SDK caches)",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    try:
+        context_path.write_text(json.dumps(current, sort_keys=True) + "\n", encoding="utf-8")
+    except OSError as exc:
+        print(
+            f"tools/xcode-verify: warning: failed to write {context_path}: {exc}",
+            file=sys.stderr,
+        )
+    return invalidated
 
 
 def default_jobs() -> int:
@@ -504,6 +622,9 @@ def main(argv: list[str]) -> int:
 
         slot_dd.mkdir(parents=True, exist_ok=True)
         spm_dir.mkdir(parents=True, exist_ok=True)
+
+        if not is_inspection_invocation(xcode_args):
+            maybe_invalidate_explicit_module_caches(slot_dd, xcode_args)
 
         proc = subprocess.Popen(cmd, start_new_session=True)
         launched_xcodebuild = True

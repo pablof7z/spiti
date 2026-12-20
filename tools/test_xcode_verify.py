@@ -406,6 +406,165 @@ class XcodeVerifyTests(unittest.TestCase):
         self.assertEqual(res_list.returncode, 0, res_list.stderr)
         self.assertTrue(rec_list.exists())
 
+    def seed_worktree_project(self, name: str, ffi_header_body: str) -> tuple[pathlib.Path, pathlib.Path]:
+        wt = self.tmp_path / name
+        proj = wt / "apps" / "ios" / "Spiti.xcodeproj"
+        proj.mkdir(parents=True, exist_ok=True)
+        hdr = (
+            wt
+            / "build"
+            / "notes-peer"
+            / "NotesPeer"
+            / "NotesPeerFFI.xcframework"
+            / "ios-arm64-maccatalyst"
+            / "Headers"
+            / "spiti_hostFFI.h"
+        )
+        hdr.parent.mkdir(parents=True, exist_ok=True)
+        hdr.write_text(ffi_header_body, encoding="utf-8")
+        return proj, hdr
+
+    def seed_module_caches(self, slot: pathlib.Path) -> dict[str, pathlib.Path]:
+        swift_pcm = (
+            slot
+            / "Build"
+            / "Intermediates.noindex"
+            / "SwiftExplicitPrecompiledModules"
+            / "spiti_hostFFI-AAA.pcm"
+        )
+        clang_pcm = (
+            slot
+            / "Build"
+            / "Intermediates.noindex"
+            / "ExplicitPrecompiledModules"
+            / "cmark_gfm-BBB.pcm"
+        )
+        session_val = slot / "ModuleCache.noindex" / "Session.modulevalidation"
+        keep_modcache = slot / "ModuleCache.noindex" / "keep.pcm"
+        sdk_pcm = slot / "SDKExplicitPrecompiledModules" / "Foundation-SDK.pcm"
+        for p, body in [
+            (swift_pcm, "swift-pcm"),
+            (clang_pcm, "clang-pcm"),
+            (session_val, "session"),
+            (keep_modcache, "keep-modcache"),
+            (sdk_pcm, "sdk-pcm"),
+        ]:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(body, encoding="utf-8")
+        return {
+            "swift_pcm": swift_pcm,
+            "clang_pcm": clang_pcm,
+            "session_val": session_val,
+            "keep_modcache": keep_modcache,
+            "sdk_pcm": sdk_pcm,
+        }
+
+    def test_module_cache_invalidation_uses_header_content_not_mtime_and_preserves_products(self) -> None:
+        slot = self.seed_warm_slice("Debug-maccatalyst")
+        proj_a, hdr_a = self.seed_worktree_project("wt-a", "typedef int v1_header;\n")
+
+        # First run records context; seed caches after first run so repeat run is a true no-op.
+        subprocess.run(
+            [str(XCODE_VERIFY), "build", "-project", str(proj_a)],
+            env=self.base_env(),
+            check=True,
+        )
+        caches = self.seed_module_caches(slot)
+
+        # Same project + same header content (even if mtime changes) => no invalidation.
+        os.utime(hdr_a, (1700000100, 1700000100))
+        res_same = subprocess.run(
+            [str(XCODE_VERIFY), "build", "-project", str(proj_a)],
+            env=self.base_env(),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertNotIn("invalidated explicit module caches", res_same.stderr)
+        self.assertTrue(caches["swift_pcm"].exists())
+        self.assertTrue(caches["clang_pcm"].exists())
+        self.assertTrue(caches["session_val"].exists())
+
+        # Change header content AND backdate mtime older than before => must invalidate ONLY disposable caches.
+        hdr_a.write_text("typedef int v2_older_mtime;\n", encoding="utf-8")
+        os.utime(hdr_a, (1600000000, 1600000000))
+        res_changed = subprocess.run(
+            [str(XCODE_VERIFY), "build", "-project", str(proj_a)],
+            env=self.base_env(),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertIn("invalidated explicit module caches", res_changed.stderr)
+        self.assertFalse(caches["swift_pcm"].exists())
+        self.assertFalse(caches["clang_pcm"].exists())
+        self.assertFalse(caches["session_val"].exists())
+        # Products, intermediates, SDK explicit modules, and rest of ModuleCache.noindex preserved.
+        self.assertTrue((slot / "Build" / "Products" / "Debug-maccatalyst" / "Spiti.app" / "marker.txt").exists())
+        self.assertTrue(
+            (slot / "Build" / "Intermediates.noindex" / "Spiti.build" / "Debug-maccatalyst" / "Spiti.build" / "state.bin").exists()
+        )
+        self.assertTrue(caches["sdk_pcm"].exists())
+        self.assertTrue(caches["keep_modcache"].exists())
+
+    def test_module_cache_invalidation_triggers_on_project_switch_only(self) -> None:
+        slot = self.seed_warm_slice("Debug-iphonesimulator")
+        proj_a, _ = self.seed_worktree_project("wt-switch-a", "same-header\n")
+        proj_b, _ = self.seed_worktree_project("wt-switch-b", "same-header\n")
+
+        subprocess.run(
+            [str(XCODE_VERIFY), "build", "-project", str(proj_a)],
+            env=self.base_env(),
+            check=True,
+        )
+        caches = self.seed_module_caches(slot)
+
+        res = subprocess.run(
+            [str(XCODE_VERIFY), "build", "-project", str(proj_b)],
+            env=self.base_env(),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertIn("invalidated explicit module caches", res.stderr)
+        self.assertFalse(caches["swift_pcm"].exists())
+        self.assertFalse(caches["clang_pcm"].exists())
+        self.assertFalse(caches["session_val"].exists())
+        self.assertTrue(caches["sdk_pcm"].exists())
+        self.assertTrue(caches["keep_modcache"].exists())
+        self.assertTrue((slot / "Build" / "Products" / "Debug-iphonesimulator" / "Spiti.app" / "marker.txt").exists())
+
+    def test_rejected_admission_does_not_invalidate_module_caches(self) -> None:
+        slot = self.seed_warm_slice("Debug-maccatalyst")
+        proj_a, _ = self.seed_worktree_project("wt-rej-a", "hdr-a\n")
+        proj_b, _ = self.seed_worktree_project("wt-rej-b", "hdr-b\n")
+
+        subprocess.run(
+            [str(XCODE_VERIFY), "build", "-project", str(proj_a)],
+            env=self.base_env(),
+            check=True,
+        )
+        caches = self.seed_module_caches(slot)
+
+        # Request a cold simulator slice from proj_b below 60 GiB on M3 => rejected before invalidation.
+        res = subprocess.run(
+            [
+                str(XCODE_VERIFY),
+                "test",
+                "-project",
+                str(proj_b),
+                "-destination",
+                "platform=iOS Simulator,id=TEST",
+            ],
+            env=self.m3_env(45.0),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 2)
+        self.assertTrue(caches["swift_pcm"].exists())
+        self.assertTrue(caches["clang_pcm"].exists())
+        self.assertTrue(caches["session_val"].exists())
+
 
 if __name__ == "__main__":
     unittest.main()
