@@ -82,8 +82,12 @@ extension NoteDocument {
         return TemplateVariable.deduplicated(parsed)
     }
 
-    func settingTemplateVariables(_ variables: [TemplateVariable]) throws -> String {
+    func settingTemplateVariables(
+        _ variables: [TemplateVariable],
+        replacing previous: [TemplateVariable]
+    ) throws -> String {
         guard isTemplate else { throw EditError.unavailable }
+        guard templateVariables == previous else { throw EditError.templateVariablesChanged }
         let cleaned = TemplateVariable.deduplicated(variables)
         guard !cleaned.isEmpty else {
             return try settingStructuredYAMLValue(nil, forKey: Self.templateVarsKey)

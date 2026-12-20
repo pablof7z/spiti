@@ -230,6 +230,7 @@ struct NoteDocument {
         case missingProperty
         case unsupportedProperty
         case invalidIcon
+        case templateVariablesChanged
 
         var errorDescription: String? {
             switch self {
@@ -240,6 +241,7 @@ struct NoteDocument {
             case .missingProperty: return "This property changed. Reopen it to try again."
             case .unsupportedProperty: return "This property’s value can’t be edited here."
             case .invalidIcon: return "Enter a single emoji."
+            case .templateVariablesChanged: return "The variables changed. Reopen the editor to see the latest list."
             }
         }
     }
@@ -640,11 +642,11 @@ struct NoteDocument {
         let type = registry.resolvedType(forKey: key, sampleRawValue: value)
         let normalized = value.map { raw in
             switch type {
-            case .date: Self.parseFlexibleISODate(from: raw) ?? raw
+            case .date: return Self.parseFlexibleISODate(from: raw) ?? raw
             case .entityMember:
                 let candidate = renderingMemberValue() ?? raw
                 return Self.resolvePersonReference(candidate, roster: roster) ?? candidate
-            default: raw
+            default: return raw
             }
         }
         return try settingProperty(key: key, value: normalized, propertyType: type, renaming: oldKey)

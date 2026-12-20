@@ -599,7 +599,11 @@ enum PathQuickActionResolver {
         let normalized = LayeredSettingsResolver.normalizePath(scopePath)
         let chain = LayeredSettingsResolver.ancestors(of: normalized)
         var results: [ResolvedPathQuickAction] = []
-        var seenActionIDs: Set<String> = []
+        struct ActionAnchor: Hashable {
+            let actionID: String
+            let scope: CanonicalLogicalPath
+        }
+        var seenActionIDs: Set<ActionAnchor> = []
 
         // Walk deepest-first so more specific path definitions take precedence.
         for ancestorIndex in stride(from: chain.count - 1, through: 0, by: -1) {
@@ -635,7 +639,7 @@ enum PathQuickActionResolver {
 
                 guard let anchor else { continue }
                 let anchorScope = CanonicalLogicalPath(anchor)
-                let dedupeKey = "\(action.id.lowercased())::\(anchorScope.rawValue)"
+                let dedupeKey = ActionAnchor(actionID: action.id.lowercased(), scope: anchorScope)
                 guard seenActionIDs.insert(dedupeKey).inserted else { continue }
 
                 let targetDir = resolveTargetDirectory(targetPath: action.targetPath, anchorScopePath: anchor)

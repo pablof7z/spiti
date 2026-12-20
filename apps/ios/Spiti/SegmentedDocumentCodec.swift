@@ -211,29 +211,21 @@ enum SegmentedDocumentCodec {
         let normalizedPluginFenceLanguages = Set(
             pluginFenceLanguages.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
         )
-        let rawLines = body.components(separatedBy: "\n")
-        var title = ""
-        var hasLeadingTitle = false
-        var startIndex = 0
-
-        for (idx, line) in rawLines.enumerated() {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { continue }
-            let leadingSpaces = line.prefix(while: { $0 == " " }).count
-            let isIndentedCode = line.hasPrefix("\t") || leadingSpaces >= 4
-            if !isIndentedCode && (trimmed == "#" || trimmed.hasPrefix("# ")) {
-                title = trimmed == "#" ? "" : String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-                hasLeadingTitle = true
-                startIndex = idx + 1
-                while startIndex < rawLines.count && rawLines[startIndex].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    startIndex += 1
-                }
+        let heading = NoteSummary.leadingTitle(in: body)
+        let title = heading?.source ?? ""
+        let hasLeadingTitle = heading != nil
+        var bodyStart = 0
+        if let rest = heading?.rest {
+            var start = rest.startIndex
+            while start < rest.endIndex {
+                let lineEnd = rest[start...].firstIndex(where: \.isNewline) ?? rest.endIndex
+                guard rest[start..<lineEnd].allSatisfy(\.isWhitespace) else { break }
+                start = lineEnd == rest.endIndex ? lineEnd : rest.index(after: lineEnd)
             }
-            break
+            bodyStart = NSRange(body.startIndex..<start, in: body).length
         }
 
         let nsBody = body as NSString
-        let bodyStart = min(rawLines.prefix(startIndex).reduce(0) { $0 + $1.utf16.count + 1 }, nsBody.length)
         let segments: [(offset: Int, text: String)] = bodyStart < nsBody.length
             ? [(bodyStart, nsBody.substring(from: bodyStart))]
             : []

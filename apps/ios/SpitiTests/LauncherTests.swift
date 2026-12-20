@@ -987,7 +987,7 @@ final class LauncherTests: XCTestCase {
             query: "secret",
             entries: store.index.entries,
             includeHidden: store.showHiddenPaths,
-            isHiddenFolder: { store.isHidden(scopePath: "/\($0)") },
+            isHiddenFolder: { store.isHidden(in: $0) },
             pathCatalog: store.index.pathCatalog
         )
         XCTAssertFalse(hiddenOff.contains(where: { $0.notePath == "secret/plan.md" }))
@@ -999,7 +999,7 @@ final class LauncherTests: XCTestCase {
             query: "secret",
             entries: store.index.entries,
             includeHidden: store.showHiddenPaths,
-            isHiddenFolder: { store.isHidden(scopePath: "/\($0)") },
+            isHiddenFolder: { store.isHidden(in: $0) },
             pathCatalog: store.index.pathCatalog
         )
         XCTAssertTrue(hiddenOn.contains(where: { $0.notePath == "secret/plan.md" }))

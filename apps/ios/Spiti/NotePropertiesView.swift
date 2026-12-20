@@ -82,7 +82,7 @@ enum NotePropertiesView {
         case remove(key: String)
         case setIcon(String?)
         case setArchived(Bool)
-        case setTemplateVariables([TemplateVariable])
+        case setTemplateVariables([TemplateVariable], replacing: [TemplateVariable])
 
         func applying(to source: String) throws -> String {
             let document = NoteDocument(source)
@@ -95,8 +95,8 @@ enum NotePropertiesView {
                 return try document.settingIcon(icon)
             case .setArchived(let archived):
                 return try document.settingArchived(archived)
-            case .setTemplateVariables(let variables):
-                return try document.settingTemplateVariables(variables)
+            case .setTemplateVariables(let variables, replacing: let previous):
+                return try document.settingTemplateVariables(variables, replacing: previous)
             }
         }
     }
@@ -1797,8 +1797,8 @@ struct NotePropertiesInspectorView: View {
             TemplateVariablesEditorSheet(
                 variables: parsedDocument.templateVariables,
                 isReadOnly: isReadOnly,
-                onSave: { updated in
-                    try onChange(.setTemplateVariables(updated))
+                onSave: { updated, previous in
+                    try onChange(.setTemplateVariables(updated, replacing: previous))
                 }
             )
         }

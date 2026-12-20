@@ -57,12 +57,12 @@ final class TemplateTests: XCTestCase {
             TemplateVariable(name: "sprint", label: "Sprint Name", defaultValue: "W12"),
             TemplateVariable(name: "owner"),
         ]
-        let saved = try flowDoc.settingTemplateVariables(updatedVars)
+        let saved = try flowDoc.settingTemplateVariables(updatedVars, replacing: flowDoc.templateVariables)
         let reparsed = NoteDocument(saved)
         XCTAssertTrue(reparsed.canEditProperties)
         XCTAssertEqual(reparsed.templateVariables, updatedVars)
 
-        let cleared = try reparsed.settingTemplateVariables([])
+        let cleared = try reparsed.settingTemplateVariables([], replacing: updatedVars)
         let clearedDoc = NoteDocument(cleared)
         XCTAssertTrue(clearedDoc.templateVariables.isEmpty)
         XCTAssertFalse(cleared.contains("vars:"))
@@ -74,11 +74,12 @@ final class TemplateTests: XCTestCase {
         let document = NoteDocument(source)
         XCTAssertFalse(document.canEditProperties)
         XCTAssertTrue(document.canEditStructuredProperties)
-        let updated = try document.settingTemplateVariables([TemplateVariable(name: "owner")])
+        let updated = try document.settingTemplateVariables([TemplateVariable(name: "owner")], replacing: document.templateVariables)
         let reparsed = NoteDocument(updated)
         XCTAssertEqual(reparsed.propertyKey(matching: "vars"), "Vars")
         XCTAssertEqual(reparsed.templateVariables.map(\.name), ["owner"])
         XCTAssertTrue(updated.contains("status: active"))
+        XCTAssertThrowsError(try reparsed.settingTemplateVariables([], replacing: document.templateVariables))
     }
 
     func testBlockVariablesWithCommentsAndAlternateFencePreserveOtherRows() throws {
@@ -88,7 +89,7 @@ final class TemplateTests: XCTestCase {
         XCTAssertEqual(document.templateVariables.map(\.name), ["topic"])
         XCTAssertEqual(document.replacingBody(with: document.body), source)
 
-        let updated = try document.settingTemplateVariables([TemplateVariable(name: "project")])
+        let updated = try document.settingTemplateVariables([TemplateVariable(name: "project")], replacing: document.templateVariables)
         XCTAssertEqual(NoteDocument(updated).templateVariables.map(\.name), ["project"])
         XCTAssertTrue(updated.contains("# Keep with status\r\nstatus: planning\r\n...\r\n"))
         XCTAssertFalse(updated.replacingOccurrences(of: "\r\n", with: "").contains("\n"))
@@ -123,7 +124,7 @@ final class TemplateTests: XCTestCase {
 
     func testUnicodeVariableRoundTripsAndRendersAsFreeText() throws {
         let template = NoteDocument("---\ntype: template\n---\n# {{café}}\n")
-        let updated = try template.settingTemplateVariables([TemplateVariable(name: "café")])
+        let updated = try template.settingTemplateVariables([TemplateVariable(name: "café")], replacing: [])
         XCTAssertEqual(NoteDocument(updated).templateVariables.map(\.name), ["café"])
         let context = TemplateRenderContext(
             anchorDisplayName: "Home", anchorSlug: "", currentUserDisplayName: "Alex",
@@ -172,6 +173,9 @@ final class TemplateTests: XCTestCase {
     }
 
     func testTemplateUsesSharedAuthoredTitleGrammar() {
+        XCTAssertEqual(SegmentedDocumentCodec.parse("#\tPrevious ###\nDetails\n").title, "Previous")
+        XCTAssertFalse(SegmentedDocumentCodec.parse("    # Example\n").hasLeadingTitle)
+        XCTAssertNil(NoteSummary.leadingTitle(in: "    # Example\n"))
         XCTAssertEqual(
             SegmentedDocumentCodec.updatingLeadingTitle(in: "#\tPrevious ###\r\nDetails\r\n", to: "Edited"),
             "# Edited\r\nDetails\r\n"
@@ -538,7 +542,7 @@ final class TemplateTests: XCTestCase {
             TemplateVariablesEditorSheet(
                 variables: [TemplateVariable(name: "topic", label: "Topic", defaultValue: "Weekly")],
                 isReadOnly: false,
-                onSave: { _ in }
+                onSave: { _, _ in }
             )
         )
         defer { window.isHidden = true }

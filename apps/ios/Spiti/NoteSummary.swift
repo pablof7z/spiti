@@ -348,8 +348,10 @@ struct NoteSummary: Equatable {
     static func leadingTitle(in markdown: String) -> (source: String, rest: Substring, rawLine: Substring)? {
         var result: (String, Substring, Substring)?
         forEachLine(in: markdown) { rawLine in
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            if line.isEmpty { return true }
+            if rawLine.allSatisfy(\.isWhitespace) { return true }
+            let indent = rawLine.prefix { $0 == " " || $0 == "\t" }
+            guard indent.count < 4, !indent.contains("\t") else { return false }
+            let line = rawLine.dropFirst(indent.count)
             let range = NSRange(line.startIndex..., in: line)
             guard let match = leadingH1Pattern.firstMatch(in: line, range: range),
                   let prefix = Range(match.range, in: line) else { return false }

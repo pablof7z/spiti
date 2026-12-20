@@ -650,6 +650,10 @@ final class WorkspaceStore: ObservableObject {
         hiddenSettingsSignature.isHidden(scopePath: scopePath)
     }
 
+    func isHidden(in scope: CanonicalLogicalPath) -> Bool {
+        isHidden(scopePath: pathCatalog.casedScope(for: scope))
+    }
+
     func isHidden(notePath: String) -> Bool {
         if let entry = linkMetadataEntry(forPath: notePath) {
             return entry.isHidden

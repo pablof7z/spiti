@@ -342,9 +342,7 @@ struct LauncherView: View {
                 scopeDirectory: scope?.directoryPath,
                 limit: 50,
                 includeHidden: store.showHiddenPaths,
-                isHiddenFolder: { dir in
-                    store.isHidden(scopePath: "/\(dir)")
-                },
+                isHiddenFolder: { store.isHidden(in: $0) },
                 pathCatalog: store.pathCatalog
             )
         }

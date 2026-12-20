@@ -129,7 +129,7 @@ struct TemplateVariablesEditorSheet: View {
     }
 
     let isReadOnly: Bool
-    let onSave: ([TemplateVariable]) throws -> Void
+    let onSave: (_ updated: [TemplateVariable], _ previous: [TemplateVariable]) throws -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var variables: [TemplateVariable]
@@ -139,7 +139,7 @@ struct TemplateVariablesEditorSheet: View {
     init(
         variables: [TemplateVariable],
         isReadOnly: Bool = false,
-        onSave: @escaping ([TemplateVariable]) throws -> Void
+        onSave: @escaping ([TemplateVariable], [TemplateVariable]) throws -> Void
     ) {
         self.isReadOnly = isReadOnly
         self.onSave = onSave
@@ -250,7 +250,7 @@ struct TemplateVariablesEditorSheet: View {
         .accessibilityIdentifier("template-vars-editor-sheet")
     }
     private func save(_ updated: [TemplateVariable]) throws {
-        try onSave(updated)
+        try onSave(updated, variables)
         variables = updated
     }
 

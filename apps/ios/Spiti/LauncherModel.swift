@@ -1092,7 +1092,7 @@ enum LauncherRanker {
         let resolvedKeyCommands: [CommandTarget: LauncherCommandDescriptor]
         let activeFolder: String
         let includeHidden: Bool
-        let isHiddenFolder: ((String) -> Bool)?
+        let isHiddenFolder: ((CanonicalLogicalPath) -> Bool)?
         let limit: Int
 
         func commandLookup() -> [CommandTarget: LauncherCommandDescriptor] {
@@ -1117,7 +1117,7 @@ enum LauncherRanker {
         scopeDirectory: String? = nil,
         limit: Int = 50,
         includeHidden: Bool = false,
-        isHiddenFolder: ((String) -> Bool)? = nil,
+        isHiddenFolder: ((CanonicalLogicalPath) -> Bool)? = nil,
         pathCatalog existingPathCatalog: LogicalPathCatalog? = nil
     ) -> [LauncherItem] {
         let parsed = parseCommandPrefix(rawQuery)
@@ -1231,7 +1231,7 @@ enum LauncherRanker {
                 return makeNoteItem(for: entry, context: context)
             }
             guard let casedDir = context.pathCatalog.existingFolderDirectory(for: canonicalPath) else { return nil }
-            let folderHidden = context.isHiddenFolder?(casedDir.lowercased()) ?? false
+            let folderHidden = context.isHiddenFolder?(canonicalPath) ?? false
             if !context.includeHidden && folderHidden { return nil }
             let parentDir = WorkspacePath.parentDirectory(of: casedDir)
             return LauncherItem(
@@ -1718,11 +1718,12 @@ enum LauncherRanker {
             if !scopePrefixLower.isEmpty, !folderDir.lowercased().hasPrefix(scopePrefixLower) {
                 continue
             }
-            let folderHidden = context.isHiddenFolder?(folderDir) ?? false
+            let folderScope = context.pathCatalog.scope(forStorageDirectory: folderDir)
+            let folderHidden = context.isHiddenFolder?(folderScope) ?? false
             if !context.includeHidden && folderHidden {
                 continue
             }
-            if context.pathCatalog.resolveStoragePath(forLogical: "/\(folderDir)") != nil {
+            if context.pathCatalog.resolveStoragePath(for: folderScope) != nil {
                 continue
             }
             if foldedQuery.hasSuffix("/") && folder.lowercased() == foldedQuery {
@@ -1755,7 +1756,7 @@ enum LauncherRanker {
                 tier = 6
                 score = match.score - 20
             }
-            let target = CommandTarget.logicalPath(folderDir)
+            let target = CommandTarget.path(folderScope)
             let hist = context.history[target]
             scored.append(ScoredCandidate(
                 payload: .folder(path: folder, folderDir: folderDir, leafName: leafName, isHidden: folderHidden, target: target),
