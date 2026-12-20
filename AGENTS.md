@@ -3,7 +3,7 @@
 ## Git delivery
 
 - Fetch `origin/master` before starting work. Use a separate worktree when the shared checkout has overlapping edits.
-- Commit and push your own verified changes promptly. Land ready PRs on `master` so the M1 can test them. Use the same Git remote for fixes developed on the M1.
+- Review and verify changes in an isolated branch when needed, then land them directly on `master` and push promptly. Use the same Git remote for fixes developed on the M1. Keep branches for work awaiting review or verification without opening a pull request.
 - Remove worktrees with `tools/worktree-rm <path>` so their Bazel output bases are expunged instead of orphaned.
 
 ## Host Rust
@@ -36,7 +36,7 @@
 | iOS/Rust/plugin static guardrails (native UI, neutral accent, path boundaries, zero legacy shims, deleted subsystems, `pbxproj` sync for `Spiti`/`SpitiTests`/`SpitiUIReviewTests`) | `python3 apps/ios/scripts/check-ios-guardrails.py` (local + CI `ios-guardrails`) |
 | Android static guardrails (path layer, zero legacy shims, Loro metadata, no `Saved View` terminology) | `python3 apps/android/scripts/check-android-guardrails.py` (local + CI `android-guardrails`) |
 | Views are called "View" / "Views" (never "Saved View", `SavedQuery*`, or `saved-view-*`) across iOS, Android, backend, `DESIGN.md`, and `.agents/skills/` | `no-saved-view-terminology` in `check-ios-guardrails.py` & `check-android-guardrails.py` (local + CI) |
-| `Spiti`, `SpitiTests`, and `SpitiUIReviewTests` compile cleanly on every PR | `.github/workflows/notes-peer.yml` (`apple-framework`: `build-for-testing` for `Spiti` & `SpitiUIReview`) |
+| `Spiti`, `SpitiTests`, and `SpitiUIReviewTests` compile cleanly after pushes to `master` that affect those targets | `.github/workflows/notes-peer.yml` (`apple-framework`: `build-for-testing` for `Spiti` & `SpitiUIReview`) |
 | Rust scaling, idempotency, and formatting invariants | `crates/notes-peer/tests/scaling_invariants.rs` (`tools/bazelw test //...` + `--config=fmt-check`, local + CI `rust`) |
 | `#[derive(uniffi::Error)]` enums never name a field `message` (Kotlin `Throwable.message` collision; use `detail: String`) | `no-uniffi-error-message-field` in `check-ios-guardrails.py` & `check-android-guardrails.py` (local + CI) |
 | Every compiled `SpitiUIPlugin` exposes a native Settings entry with a per-group enable toggle | Default `appSettingsEntry(context:)` in `SpitiPluginKit` (`SpitiPlugin.swift`) + exhaustive `SpitiTests/PluginHostTests.swift` |
