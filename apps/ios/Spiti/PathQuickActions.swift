@@ -49,6 +49,32 @@ enum QuickActionOpenMode: String, Codable, CaseIterable, Equatable, Hashable, Se
     }
 }
 
+extension PathQuickAction {
+    var templateOverrides: TemplateOverrides {
+        TemplateOverrides(
+            title: defaultTitle,
+            body: bodyTemplate,
+            fallbackName: Self.fallbackNoteName(from: name),
+            properties: properties.compactMap { property in
+                guard QuickActionPropertySpec.isSupportedKey(property.key), let value = property.defaultValue else {
+                    return nil
+                }
+                return NoteDocument.Property(key: property.key, value: value)
+            }
+        )
+    }
+
+    static func fallbackNoteName(from name: String) -> String {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmedName.lowercased()
+        for prefix in ["new ", "add ", "create "] where lower.hasPrefix(prefix) {
+            let stripped = trimmedName.dropFirst(prefix.count).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !stripped.isEmpty { return stripped }
+        }
+        return trimmedName
+    }
+}
+
 struct QuickActionPropertySpec: Codable, Equatable, Hashable, Identifiable, Sendable {
     var key: String
     var defaultValue: String?

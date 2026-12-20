@@ -85,7 +85,7 @@ final class TemplateTests: XCTestCase {
     func testLeadingHeadingInPromptTextRemainsInBody() {
         let result = TemplateRenderer.render(
             templateMarkdown: "---\ntype: template\n---\n{{body}}\n",
-            quickAction: nil,
+            overrides: nil,
             fallbackName: "Example",
             context: TemplateRenderContext(
                 anchorDisplayName: "Home", anchorSlug: "", currentUserDisplayName: "Alex",
@@ -94,6 +94,14 @@ final class TemplateTests: XCTestCase {
         )
         XCTAssertEqual(result.title, "")
         XCTAssertEqual(result.markdown, "# \n\n# Heading\n")
+    }
+
+    func testOpaqueHeadersRemainOrdinaryNotes() {
+        for yaml in ["{type: template}", "TYPE: note\ntype: template", "  type: template"] {
+            let document = NoteDocument("---\n\(yaml)\n---\n# Ordinary note\n")
+            XCTAssertEqual(document.documentKind, .note, yaml)
+            XCTAssertFalse(document.canEditProperties, yaml)
+        }
     }
 
     func testUnicodeVariableRoundTripsAndRendersAsFreeText() throws {
@@ -122,7 +130,7 @@ final class TemplateTests: XCTestCase {
     func testQuickActionSuppliesBodyWhenTemplateOnlyHasATitle() {
         let result = TemplateRenderer.render(
             templateMarkdown: "---\ntype: template\n---\n# Planning\n",
-            quickAction: PathQuickAction(id: "plan", name: "Plan", bodyTemplate: "List next steps."),
+            overrides: TemplateOverrides(body: "List next steps."),
             fallbackName: "Plan",
             context: TemplateRenderContext(anchorDisplayName: "Home", anchorSlug: "", currentUserDisplayName: "Alex")
         )
@@ -133,7 +141,7 @@ final class TemplateTests: XCTestCase {
     func testCRLFTemplatePreservesBodyWhenTheTitleIsOverridden() {
         let result = TemplateRenderer.render(
             templateMarkdown: "---\r\ntype: template\r\n---\r\n# Planning\r\n\r\nKeep this text.\r\n",
-            quickAction: nil,
+            overrides: nil,
             fallbackName: "Plan",
             context: TemplateRenderContext(anchorDisplayName: "Home", anchorSlug: "", currentUserDisplayName: "Alex"),
             titleOverride: "Next Week"
@@ -146,7 +154,7 @@ final class TemplateTests: XCTestCase {
         let templateMarkdown = "---\ntype: template\nnote-type: tracking\nnote_type: meeting\n---\n# Planning\n"
         let result = TemplateRenderer.render(
             templateMarkdown: templateMarkdown,
-            quickAction: nil,
+            overrides: nil,
             fallbackName: "Plan",
             context: TemplateRenderContext(anchorDisplayName: "Home", anchorSlug: "", currentUserDisplayName: "Alex")
         )
@@ -186,7 +194,7 @@ final class TemplateTests: XCTestCase {
 
         let rendered = TemplateRenderer.render(
             templateMarkdown: templateMarkdown,
-            quickAction: nil,
+            overrides: nil,
             fallbackName: "Bug Template",
             context: context
         )
@@ -243,7 +251,7 @@ final class TemplateTests: XCTestCase {
         )
         let rendered = TemplateRenderer.render(
             templateMarkdown: templateMarkdown,
-            quickAction: decoded,
+            overrides: decoded.templateOverrides,
             fallbackName: decoded.name,
             context: context
         )

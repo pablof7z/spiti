@@ -974,7 +974,7 @@ final class WorkspaceStore: ObservableObject {
             targetDirectory: resolved.targetDirectory,
             anchorScopePath: CanonicalLogicalPath(resolved.anchorScopePath),
             titleOverride: initialTitle,
-            quickAction: resolved.action
+            overrides: resolved.action.templateOverrides
         )
     }
 
@@ -1038,7 +1038,7 @@ final class WorkspaceStore: ObservableObject {
         )
         let rendered = TemplateRenderer.render(
             templateMarkdown: request.templateMarkdown,
-            quickAction: request.quickAction,
+            overrides: request.overrides,
             fallbackName: request.displayName,
             context: context,
             titleOverride: request.titleOverride

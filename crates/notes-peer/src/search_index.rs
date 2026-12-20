@@ -8,10 +8,7 @@ use serde_json::Value as JsonValue;
 use crate::{
     logical_path::LogicalPath,
     markdown::parse_frontmatter,
-    property_schema::{
-        is_plugin_computed_property_key_str, normalize_property_key_str,
-        parse_property_yaml_scalar_str,
-    },
+    property_schema::{is_plugin_computed_property_key_str, normalize_property_key_str},
     workspace_path::WorkspacePath,
 };
 
@@ -406,20 +403,17 @@ fn extract_hashtags(body: &str, out: &mut BTreeSet<String>) {
 
 fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
     let mut meta = ExtractedMetadata::default();
-    let frontmatter = parse_frontmatter(markdown).ok().flatten();
-    let body = frontmatter.as_ref().map_or(markdown, |header| header.body);
-    if let Some(mapping) = frontmatter.and_then(|header| header.document.as_mapping()) {
-        for (key, value) in mapping.iter() {
-            let (Some(key), Some(value)) = (key.as_scalar(), value.as_scalar()) else {
-                continue;
-            };
-            let key = canonical_property_key(&key.as_string());
-            let raw = value.to_string();
-            let raw = raw.trim();
-            if raw.is_empty() || raw.contains(['\r', '\n']) || raw.starts_with(['|', '>']) {
-                continue;
-            }
-            let Some(value) = parse_property_yaml_scalar_str(raw) else {
+    let frontmatter = parse_frontmatter(markdown).ok();
+    let body = frontmatter
+        .as_ref()
+        .map_or(markdown, |header| header.body());
+    if let Some(header) = frontmatter
+        && let Ok(properties) = header.properties()
+    {
+        let has_block_properties = header.has_block_properties();
+        for property in properties {
+            let key = canonical_property_key(&property.key);
+            let Some(value) = property.scalar_text else {
                 continue;
             };
             let value = value.trim();
@@ -430,7 +424,7 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
                 meta.is_directly_archived = !WorkspacePath::parse_normalized(path)
                     .is_ok_and(|wp| wp.is_readme() && wp.parent_dir().is_empty());
             }
-            if key == "type" {
+            if key == "type" && has_block_properties {
                 meta.document_kind = DocumentKind::from_type(value);
             }
             meta.properties.insert(key, value.to_owned());
@@ -1909,6 +1903,19 @@ type: template
             "---\r\ntype: template\r\nvars:\r\n# Prompt fields\r\n  - topic\r\n...\r\n# Example\r\n",
         );
         assert_eq!(meta.document_kind, DocumentKind::Template);
+    }
+
+    #[test]
+    fn opaque_headers_do_not_filter_out_ordinary_note_candidates() {
+        for yaml in [
+            "{type: template}",
+            "TYPE: note\ntype: template",
+            "  type: template",
+        ] {
+            let markdown = format!("---\n{yaml}\n---\n# Ordinary note\n");
+            let metadata = extract_metadata("note.md", &markdown);
+            assert_eq!(metadata.document_kind, DocumentKind::Note, "{yaml}");
+        }
     }
 
     #[test]

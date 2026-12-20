@@ -233,7 +233,7 @@ struct NoteDocument {
         }
     }
 
-    struct Property: Identifiable, Equatable {
+    struct Property: Identifiable, Equatable, Sendable {
         let key: String
         let value: String
         var id: String { NoteDocument.normalizedKey(key) }
@@ -393,19 +393,10 @@ struct NoteDocument {
 
     /// All scalar frontmatter properties normalized for structured search/filtering.
     var searchableScalarProperties: [(key: String, value: String)] {
-        rows.compactMap { row -> (key: String, value: String)? in
-            guard let key = row.key else { return nil }
-            if row.value == nil && (row.line.text.contains("\n") || PropertySchema.isSystemKey(key)) {
-                return nil
-            }
-            if let value = row.value {
-                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                return trimmed.isEmpty ? nil : (key, trimmed)
-            }
-            guard let raw = Self.extractRawValue(from: row.line.text),
-                  let decoded = PropertySchema.parseYAMLScalar(raw) else { return nil }
-            let trimmed = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : (key, trimmed)
+        rows.compactMap { row in
+            guard let key = row.key, let value = row.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !value.isEmpty else { return nil }
+            return (key, value)
         }
     }
 
@@ -439,31 +430,13 @@ struct NoteDocument {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    var isPinned: Bool {
-        guard let row = rows.first(where: { $0.id == "pinned" }) else { return false }
-        return (row.value ?? Self.extractRawValue(from: row.line.text))?.lowercased() == "true"
-    }
+    var isPinned: Bool { propertyValue(forKey: "pinned")?.lowercased() == "true" }
 
-    var isArchived: Bool {
-        guard let row = rows.first(where: { $0.id == "archived" }) else { return false }
-        return (row.value ?? Self.extractRawValue(from: row.line.text))?.lowercased() == "true"
-    }
+    var isArchived: Bool { propertyValue(forKey: "archived")?.lowercased() == "true" }
 
     var noteType: String? {
-        guard let row = rows.first(where: { $0.id == "type" }) else { return nil }
-        if let value = row.value {
-            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
-        }
-        guard let raw = Self.extractRawValue(from: row.line.text) else { return nil }
-        let unquoted: String
-        if raw.count >= 2 && ((raw.first == "\"" && raw.last == "\"") || (raw.first == "'" && raw.last == "'")) {
-            unquoted = String(raw.dropFirst().dropLast())
-        } else {
-            unquoted = raw
-        }
-        let trimmed = unquoted.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        let type = propertyValue(forKey: "type")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return type?.isEmpty == false ? type : nil
     }
 
     var documentKind: DocumentKind {
@@ -492,37 +465,12 @@ struct NoteDocument {
     /// Replaces, inserts, or removes a structured YAML frontmatter block for `key`.
     /// A nil value removes the row.
     func settingStructuredYAMLValue(_ value: Any?, forKey key: String) throws -> String {
-        let targetID = Self.normalizedKey(key)
-        var frontmatter: Frontmatter
-        switch header {
-        case .opaque: throw EditError.unavailable
-        case .editable(let existing): frontmatter = existing
-        case .absent:
-            guard value != nil else { return body }
-            let fence = Line(text: "---", ending: "\n")
-            frontmatter = Frontmatter(opening: fence, rows: [], closing: fence, trailingBlankLines: "\n")
+        try updatingPropertyRow(replacingID: Self.normalizedKey(key)) { _, newline in
+            guard let value else { return nil }
+            let yaml = try Yams.dump(object: [key: value], allowUnicode: true)
+            let content = yaml.hasSuffix("\n") ? yaml.dropLast() : yaml[...]
+            return content.replacingOccurrences(of: "\n", with: newline)
         }
-
-        let existingIndex = frontmatter.rows.firstIndex { $0.id == targetID }
-        guard let value else {
-            if let existingIndex {
-                frontmatter.rows.remove(at: existingIndex)
-                if frontmatter.rows.isEmpty && !Self.startsWithFence(body) { return body }
-                return frontmatter.document(with: body)
-            }
-            return frontmatter.document(with: body)
-        }
-
-        let yaml = try Yams.dump(object: [key: value], allowUnicode: true)
-        let normalizedDump = yaml.hasSuffix("\n") ? yaml : yaml + "\n"
-        let text = normalizedDump.dropLast().replacingOccurrences(of: "\n", with: frontmatter.opening.ending)
-        let newRow = Row(line: Line(text: text, ending: frontmatter.opening.ending), key: key, value: nil)
-        if let existingIndex {
-            frontmatter.rows[existingIndex] = newRow
-        } else {
-            frontmatter.rows.append(newRow)
-        }
-        return frontmatter.document(with: body)
     }
 
     func settingType(_ type: String?) throws -> String {
@@ -878,48 +826,9 @@ struct NoteDocument {
         return []
     }
 
-    private static func extractRawValue(from lineText: String) -> String? {
-        guard let colon = lineText.firstIndex(of: ":") else { return nil }
-        let tail = lineText[lineText.index(after: colon)...].trimmingCharacters(in: horizontalWhitespace)
-        let comment = tail.range(of: #"[ \t]+#"#, options: .regularExpression)
-        let value = String(tail[..<(comment?.lowerBound ?? tail.endIndex)]).trimmingCharacters(in: horizontalWhitespace)
-        return value.isEmpty ? nil : value
-    }
-
-    private func changingRawScalarProperty(key: String, rawValue: String?, replacingKey: String?) throws -> String {
-        var frontmatter: Frontmatter
-        switch header {
-        case .opaque: throw EditError.unavailable
-        case .editable(let existing): frontmatter = existing
-        case .absent:
-            let fence = Line(text: "---", ending: "\n")
-            frontmatter = Frontmatter(opening: fence, rows: [], closing: fence, trailingBlankLines: "")
-        }
-
-        let previousID = replacingKey.map(Self.normalizedKey)
-        let index = previousID.flatMap { previous in frontmatter.rows.firstIndex { $0.id == previous } }
-
-        if let rawValue {
-            let old = index.map { frontmatter.rows[$0] }
-            let text = "\(key): \(rawValue)"
-            let row = Row(line: Line(text: text, ending: old?.line.ending ?? frontmatter.opening.ending),
-                          key: key, value: Self.parseValue(rawValue))
-            if let index { frontmatter.rows[index] = row }
-            else { frontmatter.rows.append(row) }
-        } else {
-            guard let index else { return replacingBody(with: body) }
-            frontmatter.rows.remove(at: index)
-        }
-
-        if frontmatter.rows.isEmpty && !Self.startsWithFence(body) { return body }
-        return frontmatter.document(with: body)
-    }
-
-    private func changingProperty(
-        key: String,
-        value: String?,
-        propertyType: PropertyType? = nil,
-        replacingKey: String?
+    private func updatingPropertyRow(
+        replacingID: String?,
+        replacement: (Row?, String) throws -> String?
     ) throws -> String {
         var frontmatter: Frontmatter
         switch header {
@@ -930,31 +839,11 @@ struct NoteDocument {
             frontmatter = Frontmatter(opening: fence, rows: [], closing: fence, trailingBlankLines: "")
         }
 
-        let id = Self.normalizedKey(key)
-        let previousID = replacingKey.map(Self.normalizedKey)
-        let index = previousID.flatMap { previous in frontmatter.rows.firstIndex { $0.id == previous } }
-        if previousID != nil && index == nil { throw EditError.missingProperty }
-        if let index, frontmatter.rows[index].value == nil { throw EditError.unsupportedProperty }
-        if id != previousID && frontmatter.rows.contains(where: { $0.id == id }) {
-            throw EditError.duplicateKey
-        }
-
-        if let value {
-            let old = index.map { frontmatter.rows[$0] }
-            let effectiveType = propertyType ?? PropertySchema.inferType(fromRawValue: value)
-            let formattedValue: String
-            if let scalar = PropertySchema.formatYAMLScalar(value, as: effectiveType) {
-                formattedValue = scalar
-            } else {
-                formattedValue = try Self.quoted(value)
-            }
-            let formattedKey = Self.needsQuotedKey(key) ? try Self.quoted(key) : key
-            let text = "\(formattedKey): \(formattedValue)"
-            if old?.key == key && old?.value == value && old?.line.text == text {
-                return frontmatter.document(with: body)
-            }
-            let row = Row(line: Line(text: text, ending: old?.line.ending ?? frontmatter.opening.ending),
-                          key: key, value: value)
+        let index = replacingID.flatMap { id in frontmatter.rows.firstIndex { $0.id == id } }
+        let old = index.map { frontmatter.rows[$0] }
+        let newline = old?.line.ending ?? frontmatter.opening.ending
+        if let text = try replacement(old, newline) {
+            let row = Row(line: Line(text: text, ending: newline), key: nil, value: nil)
             if let index { frontmatter.rows[index] = row }
             else { frontmatter.rows.append(row) }
         } else {
@@ -965,6 +854,33 @@ struct NoteDocument {
         // An empty outer block keeps a delimiter at the start of the body visible as text.
         if frontmatter.rows.isEmpty && !Self.startsWithFence(body) { return body }
         return frontmatter.document(with: body)
+    }
+
+    private func changingRawScalarProperty(key: String, rawValue: String?, replacingKey: String?) throws -> String {
+        try updatingPropertyRow(replacingID: replacingKey.map(Self.normalizedKey)) { _, _ in
+            rawValue.map { "\(key): \($0)" }
+        }
+    }
+
+    private func changingProperty(
+        key: String,
+        value: String?,
+        propertyType: PropertyType? = nil,
+        replacingKey: String?
+    ) throws -> String {
+        let id = Self.normalizedKey(key)
+        let previousID = replacingKey.map(Self.normalizedKey)
+        return try updatingPropertyRow(replacingID: previousID) { old, _ in
+            if previousID != nil && old == nil { throw EditError.missingProperty }
+            if let old, old.value == nil { throw EditError.unsupportedProperty }
+            if id != previousID && rows.contains(where: { $0.id == id }) { throw EditError.duplicateKey }
+            guard let value else { return nil }
+
+            let effectiveType = propertyType ?? PropertySchema.inferType(fromRawValue: value)
+            let formattedValue = try PropertySchema.formatYAMLScalar(value, as: effectiveType) ?? Self.quoted(value)
+            let formattedKey = Self.needsQuotedKey(key) ? try Self.quoted(key) : key
+            return "\(formattedKey): \(formattedValue)"
+        }
     }
 
     private static func needsQuotedKey(_ key: String) -> Bool {

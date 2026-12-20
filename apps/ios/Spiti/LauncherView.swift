@@ -1037,8 +1037,8 @@ struct LauncherView: View {
         if let frontmatterIcon, !frontmatterIcon.isEmpty, WorkspacePath.attachmentKind(for: frontmatterIcon) != .image {
             return .emoji(frontmatterIcon)
         }
-        if let path, let entry = store.index.entry(forPath: path), entry.documentKind != .note {
-            return .system(entry.defaultSystemIcon)
+        if let path, let icon = store.index.entry(forPath: path)?.documentKind.typeSpecificSystemIcon {
+            return .system(icon)
         }
         return nil
     }

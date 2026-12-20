@@ -347,7 +347,7 @@ struct PathQuickActionEditorView: View {
             return "Creates in /\(dir)"
         }
         let slug = TemplateRenderer.suggestedSlug(
-            fallbackName: trimmedName.isEmpty ? "note" : trimmedName,
+            fallbackName: PathQuickAction.fallbackNoteName(from: trimmedName),
             renderedTitle: defaultTitle
         )
         return "Creates " + (dir.isEmpty ? "\(slug).md" : "\(dir)/\(slug).md")

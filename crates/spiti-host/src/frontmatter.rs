@@ -1,14 +1,12 @@
 use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{Context, Result, bail, ensure};
-use notes_peer::markdown::parse_frontmatter;
+use notes_peer::markdown::{FrontmatterSource, parse_frontmatter};
 use notes_peer::property_schema::{
     FfiPropertyType, format_property_yaml_scalar_str, normalize_property_key_str,
-    parse_property_yaml_scalar_str,
 };
 use serde::Serialize;
 use serde_json::Value;
-use yaml_edit::{Document, Mapping};
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct Property {
@@ -18,12 +16,7 @@ pub(crate) struct Property {
 }
 
 pub(crate) struct Frontmatter<'a> {
-    prefix: &'a str,
-    header: &'a str,
-    suffix: &'a str,
-    body: &'a str,
-    newline: &'a str,
-    document: Document,
+    source: FrontmatterSource<'a>,
 }
 
 pub(crate) fn normalized_key(key: &str) -> String {
@@ -62,13 +55,13 @@ pub(crate) fn format_yaml_scalar(value: &Value) -> Result<String> {
 }
 
 /// Decodes a raw YAML scalar representation into a typed JSON value.
-pub(crate) fn decode_yaml_scalar(raw: &str) -> Value {
+fn decode_yaml_scalar(raw: &str, scalar_text: Option<String>) -> Value {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Value::String(String::new());
     }
     if trimmed.starts_with('"') || trimmed.starts_with('\'') {
-        if let Some(decoded) = parse_property_yaml_scalar_str(trimmed) {
+        if let Some(decoded) = scalar_text {
             return Value::String(decoded);
         }
     }
@@ -96,75 +89,35 @@ pub(crate) fn decode_yaml_scalar(raw: &str) -> Value {
 
 impl<'a> Frontmatter<'a> {
     pub(crate) fn parse(text: &'a str) -> Result<Self> {
-        let Some(parsed) = parse_frontmatter(text)? else {
-            let body = text.strip_prefix('\u{feff}').unwrap_or(text);
-            return Ok(Self {
-                prefix: &text[..text.len() - body.len()],
-                header: "",
-                suffix: body,
-                body,
-                newline: if body
-                    .split_inclusive('\n')
-                    .next()
-                    .is_some_and(|line| line.ends_with("\r\n"))
-                {
-                    "\r\n"
-                } else {
-                    "\n"
-                },
-                document: Document::new(),
-            });
-        };
         let frontmatter = Self {
-            prefix: parsed.prefix,
-            header: parsed.yaml,
-            suffix: parsed.suffix,
-            body: parsed.body,
-            newline: parsed.newline,
-            document: parsed.document,
+            source: parse_frontmatter(text)?,
         };
-        frontmatter.properties()?;
+        frontmatter.source.properties()?;
         Ok(frontmatter)
     }
 
     pub(crate) fn body(&self) -> &'a str {
-        self.body
+        self.source.body()
     }
 
     pub(crate) fn has_frontmatter(&self) -> bool {
-        !self
-            .prefix
-            .strip_prefix('\u{feff}')
-            .unwrap_or(self.prefix)
-            .is_empty()
+        self.source.has_frontmatter()
     }
 
     pub(crate) fn properties(&self) -> Result<Vec<Property>> {
-        let Some(mapping) = self.document.as_mapping() else {
-            return Ok(Vec::new());
-        };
-        let mut keys = HashSet::new();
-        mapping
-            .iter()
-            .map(|(key, value)| {
-                let key = key
-                    .as_scalar()
-                    .context("frontmatter keys must be scalar")?
-                    .as_string();
-                let id = normalized_key(&key);
-                ensure!(
-                    !id.is_empty() && keys.insert(id),
-                    "frontmatter contains empty or duplicate property keys"
-                );
-                let yaml = value.to_string().trim().to_owned();
-                let decoded = decode_yaml_scalar(&yaml);
-                Ok(Property {
-                    key,
-                    yaml,
-                    value: decoded,
-                })
+        Ok(self
+            .source
+            .properties()?
+            .into_iter()
+            .map(|property| {
+                let value = decode_yaml_scalar(&property.yaml, property.scalar_text);
+                Property {
+                    key: property.key,
+                    yaml: property.yaml,
+                    value,
+                }
             })
-            .collect()
+            .collect())
     }
 
     pub(crate) fn properties_map(&self) -> Result<BTreeMap<String, Value>> {
@@ -176,11 +129,7 @@ impl<'a> Frontmatter<'a> {
     }
 
     pub(crate) fn apply_patches(&self, patches: &BTreeMap<String, Value>) -> Result<String> {
-        let mut current = if self.has_frontmatter() {
-            format!("{}{}{}", self.prefix, self.header, self.suffix)
-        } else {
-            format!("{}{}", self.prefix, self.suffix)
-        };
+        let mut current = self.source.original().to_owned();
         for (key, value) in patches {
             let parsed = Frontmatter::parse(&current)?;
             let existing = parsed
@@ -204,70 +153,19 @@ impl<'a> Frontmatter<'a> {
         value: Option<&Value>,
         existing: Option<&Property>,
     ) -> Result<String> {
-        let yaml = match (self.document.as_mapping(), existing, value) {
-            (Some(mapping), Some(existing), Some(value)) => {
-                let formatted = format_yaml_scalar(value)?;
-                let value_doc: Document = format!("value: {formatted}\n").parse()?;
-                let replacement = value_doc.get("value").context("invalid property value")?;
-                mapping.set(existing.key.as_str(), replacement);
-                self.document.to_string()
-            }
-            (Some(mapping), Some(existing), None) => {
-                mapping
-                    .remove(existing.key.as_str())
-                    .context("property disappeared")?;
-                self.document.to_string()
-            }
-            (_, None, Some(value)) => self.append(key, value)?,
-            _ => anyhow::bail!("property does not exist"),
-        };
-        let text = if !self.has_frontmatter() {
-            format!(
-                "{}---{}{yaml}---{}{}{}",
-                self.prefix, self.newline, self.newline, self.newline, self.suffix
-            )
-        } else if yaml.trim().is_empty() {
-            // All properties removed: strip empty frontmatter block cleanly.
-            let body = self.body().trim_start_matches(['\r', '\n']);
-            let bom = if self.prefix.starts_with('\u{feff}') {
-                "\u{feff}"
-            } else {
-                ""
-            };
-            format!("{bom}{body}")
+        let formatted = value.map(format_yaml_scalar).transpose()?;
+        let new_key = if existing.is_none() {
+            format_yaml_key(key)?
         } else {
-            let ending = if yaml.is_empty() || yaml.ends_with('\n') {
-                ""
-            } else {
-                self.newline
-            };
-            // Always normalize closing fence to `---` (never `...`) for iOS NoteDocument compatibility.
-            let suffix = if let Some(rest) = self.suffix.strip_prefix("...") {
-                format!("---{rest}")
-            } else {
-                self.suffix.to_owned()
-            };
-            format!("{}{yaml}{ending}{suffix}", self.prefix)
+            key.to_owned()
         };
+        let text = self.source.changing_property(
+            &new_key,
+            formatted.as_deref(),
+            existing.map(|property| property.key.as_str()),
+        )?;
         Frontmatter::parse(&text)?;
         Ok(text)
-    }
-
-    fn append(&self, key: &str, value: &Value) -> Result<String> {
-        let formatted = format_yaml_scalar(value)?;
-        let clean_key = format_yaml_key(key)?;
-        if let Some(mapping) = self.document.as_mapping().filter(Mapping::is_flow_style) {
-            let parsed: Document = format!("value: {formatted}\n").parse()?;
-            mapping.set(
-                &clean_key,
-                parsed.get("value").context("invalid property value")?,
-            );
-            return Ok(self.document.to_string());
-        }
-        Ok(format!(
-            "{}{clean_key}: {formatted}{}",
-            self.header, self.newline
-        ))
     }
 }
 

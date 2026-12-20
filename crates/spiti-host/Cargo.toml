@@ -31,7 +31,6 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi
 unicode-normalization = "0.1"
 uniffi = { version = "=0.32.2", features = ["tokio"] }
 uuid = { version = "1", features = ["v4"] }
-yaml-edit = "=0.3.6"
 
 [dev-dependencies]
 tempfile = "3"

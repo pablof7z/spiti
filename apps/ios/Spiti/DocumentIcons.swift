@@ -7,9 +7,12 @@ extension NoteDocument.DocumentKind {
         case .template: return "doc.on.doc"
         }
     }
+
+    var typeSpecificSystemIcon: String? { self == .note ? nil : defaultSystemIcon }
+    var sidebarContentIconKind: WorkspaceSidebarIconKind? { self == .template ? .template : nil }
 }
 
 extension WorkspaceEntrySummary {
     var defaultSystemIcon: String { documentKind.defaultSystemIcon }
-    var defaultContentIcon: String? { isTemplate ? defaultSystemIcon : nil }
+    var defaultContentIcon: String? { documentKind.sidebarContentIconKind?.systemImage }
 }

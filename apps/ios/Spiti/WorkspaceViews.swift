@@ -2087,11 +2087,12 @@ struct WorkspaceRootView: View {
                 acceptsTypedTitle: true, footerVerb: "create") { typedTitle in
                 newContactTarget = CreationDirectoryTarget(directory: trimmedDir, initialTitle: typedTitle ?? "")
             }
-            add("create-template", title: "New Template", category: .create,
+            let createTemplate = CommandTarget.boundCommand(id: CommandID.newTemplate, scopePath: scopePath)
+            add(CommandID.newTemplate, target: createTemplate, title: "New Template", category: .create,
                 systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon,
                 keywords: ["new", "create", "template"],
                 footerVerb: "create") { _ in
-                createNewTemplate(inDirectory: trimmedDir)
+                dispatchCommandTarget(createTemplate, input: nil)
             }
             let templateScope = store.pathCatalog.scope(forStorageDirectory: trimmedDir)
             commands += store.allTemplates.map { template in
@@ -2736,6 +2737,15 @@ struct WorkspaceRootView: View {
     @discardableResult
     private func dispatchCommandTarget(_ target: CommandTarget, input: String?) -> CommandDispatchResult {
         switch target {
+        case .command(CommandID.newTemplate), .scopedCommand(CommandID.newTemplate, _):
+            let directory: String
+            if case .scopedCommand(_, let scope) = target {
+                directory = store.pathCatalog.storageDirectory(for: scope)
+            } else {
+                directory = activeNewNoteDirectory
+            }
+            createNewTemplate(inDirectory: directory)
+            return .executed
         case .command(let id):
             if id == CommandID.launcher {
                 if isLauncherOpen {
@@ -2761,9 +2771,6 @@ struct WorkspaceRootView: View {
                 return .executed
             case CommandID.newView:
                 presentNewView(inDirectory: activeNewNoteDirectory)
-                return .executed
-            case CommandID.newTemplate:
-                createNewTemplate(inDirectory: activeNewNoteDirectory)
                 return .executed
             case CommandID.saveNote:
                 saveActiveNote()

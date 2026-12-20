@@ -278,7 +278,7 @@ final class PathQuickActionsTests: XCTestCase {
 
         let rendered = TemplateRenderer.render(
             templateMarkdown: nil,
-            quickAction: resolved.action,
+            overrides: resolved.action.templateOverrides,
             fallbackName: resolved.action.name,
             context: context
         )
@@ -467,7 +467,7 @@ final class PathQuickActionsTests: XCTestCase {
         )
         let rendered = TemplateRenderer.render(
             templateMarkdown: nil,
-            quickAction: resolved.action,
+            overrides: resolved.action.templateOverrides,
             fallbackName: resolved.action.name,
             context: context
         )
@@ -554,7 +554,7 @@ final class PathQuickActionsTests: XCTestCase {
         )
         let rendered = TemplateRenderer.render(
             templateMarkdown: nil,
-            quickAction: resolved.action,
+            overrides: resolved.action.templateOverrides,
             fallbackName: resolved.action.name,
             context: context
         )

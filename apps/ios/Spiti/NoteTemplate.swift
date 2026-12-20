@@ -162,6 +162,13 @@ struct RenderedTemplateNote: Equatable, Sendable {
     let suggestedSlug: String
 }
 
+struct TemplateOverrides: Equatable, Sendable {
+    var title: String? = nil
+    var body: String? = nil
+    var fallbackName: String? = nil
+    var properties: [NoteDocument.Property] = []
+}
+
 /// Store-resolved template or Quick Action launch payload.
 /// All `pathCatalog` lookups and template file reads happen inside `WorkspaceStore` before this value
 /// crosses into `WorkspaceViews`.
@@ -172,7 +179,7 @@ struct TemplateLaunchRequest: Equatable, Sendable {
     let targetDirectory: String
     let anchorScopePath: CanonicalLogicalPath
     let titleOverride: String?
-    let quickAction: PathQuickAction?
+    let overrides: TemplateOverrides?
 
     init(
         displayName: String,
@@ -181,7 +188,7 @@ struct TemplateLaunchRequest: Equatable, Sendable {
         targetDirectory: String,
         anchorScopePath: CanonicalLogicalPath,
         titleOverride: String? = nil,
-        quickAction: PathQuickAction? = nil
+        overrides: TemplateOverrides? = nil
     ) {
         self.displayName = displayName
         self.templateMarkdown = templateMarkdown
@@ -189,7 +196,7 @@ struct TemplateLaunchRequest: Equatable, Sendable {
         self.targetDirectory = targetDirectory
         self.anchorScopePath = anchorScopePath
         self.titleOverride = titleOverride
-        self.quickAction = quickAction
+        self.overrides = overrides
     }
 }
 
@@ -252,7 +259,7 @@ enum TemplateRenderer {
 
     static func render(
         templateMarkdown: String?,
-        quickAction: PathQuickAction?,
+        overrides: TemplateOverrides?,
         fallbackName: String,
         context: TemplateRenderContext,
         titleOverride: String? = nil
@@ -266,7 +273,7 @@ enum TemplateRenderer {
         let templateBody = substitutePlaceholders(authoredBody, context: context)
         let (bodyH1, bodyWithoutLeadingH1): (String?, String)
         if templateBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           let inline = quickAction?.bodyTemplate {
+           let inline = overrides?.body {
             let (inlineHeading, inlineBody) = splitLeadingHeading(from: substitutePlaceholders(inline, context: context))
             bodyH1 = templateHeading ?? inlineHeading
             bodyWithoutLeadingH1 = inlineBody
@@ -276,7 +283,7 @@ enum TemplateRenderer {
         }
 
         let trimmedOverride = titleOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let explicitActionTitle = quickAction?.defaultTitle
+        let explicitActionTitle = overrides?.title
             .map { substitutePlaceholders($0, context: context).trimmingCharacters(in: .whitespacesAndNewlines) }
         let finalTitle: String = {
             if let trimmedOverride, !trimmedOverride.isEmpty { return trimmedOverride }
@@ -309,12 +316,11 @@ enum TemplateRenderer {
             }
         }
 
-        for property in quickAction?.properties ?? [] {
-            guard QuickActionPropertySpec.isSupportedKey(property.key), let raw = property.defaultValue else { continue }
-            working = applyConfiguredProperty(key: property.key, raw: raw, context: context, to: working)
+        for property in overrides?.properties ?? [] {
+            working = applyConfiguredProperty(key: property.key, raw: property.value, context: context, to: working)
         }
 
-        let slug = suggestedSlug(fallbackName: fallbackName, renderedTitle: finalTitle)
+        let slug = suggestedSlug(fallbackName: overrides?.fallbackName ?? fallbackName, renderedTitle: finalTitle)
         return RenderedTemplateNote(markdown: working, title: finalTitle, suggestedSlug: slug)
     }
 
@@ -324,16 +330,7 @@ enum TemplateRenderer {
             let slug = WorkspacePath.slugify(trimmedTitle)
             if !slug.isEmpty { return slug }
         }
-        var trimmedName = fallbackName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = trimmedName.lowercased()
-        for prefix in ["new ", "add ", "create "] where lower.hasPrefix(prefix) {
-            let stripped = String(trimmedName.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !stripped.isEmpty {
-                trimmedName = stripped
-                break
-            }
-        }
-        let slug = WorkspacePath.slugify(trimmedName)
+        let slug = WorkspacePath.slugify(fallbackName)
         return slug.isEmpty ? "note" : slug
     }
 

@@ -17,6 +17,7 @@ use yaml_edit::Document;
 
 use crate::{
     ignore_rules::IgnoreStack,
+    property_schema::{normalize_property_key_str, parse_property_yaml_scalar_str},
     workspace_path::{AssetPath, AttachmentKind, SETTINGS_FILE_NAME, SettingsPath, WorkspacePath},
 };
 
@@ -24,14 +25,137 @@ pub(crate) const MAX_MARKDOWN_BYTES: usize = 8 * 1024 * 1024;
 
 pub const SETTING_APPLY_IGNORE_RULES: &str = "apply-ignore-rules";
 
-/// The source boundaries and parsed YAML of a Markdown frontmatter block.
+/// A Markdown header with its original source retained for lossless edits.
 pub struct FrontmatterSource<'a> {
-    pub prefix: &'a str,
-    pub yaml: &'a str,
-    pub suffix: &'a str,
-    pub body: &'a str,
-    pub newline: &'a str,
-    pub document: Document,
+    original: &'a str,
+    bom: &'a str,
+    yaml: &'a str,
+    prefix: &'a str,
+    suffix: &'a str,
+    body: &'a str,
+    newline: &'a str,
+    document: Document,
+}
+
+pub struct FrontmatterProperty {
+    pub key: String,
+    pub yaml: String,
+    pub scalar_text: Option<String>,
+}
+
+impl<'a> FrontmatterSource<'a> {
+    pub fn original(&self) -> &'a str {
+        self.original
+    }
+
+    pub fn body(&self) -> &'a str {
+        self.body
+    }
+
+    pub fn has_frontmatter(&self) -> bool {
+        !self.prefix.is_empty()
+    }
+
+    /// Whether this header can supply document metadata to the block-based note editor.
+    pub(crate) fn has_block_properties(&self) -> bool {
+        self.document
+            .as_mapping()
+            .is_some_and(|mapping| !mapping.is_flow_style())
+            && self
+                .yaml
+                .lines()
+                .find(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+                .is_some_and(|line| !line.starts_with([' ', '\t', '?']))
+    }
+
+    pub fn properties(&self) -> Result<Vec<FrontmatterProperty>> {
+        let Some(mapping) = self.document.as_mapping() else {
+            return Ok(Vec::new());
+        };
+        let mut keys = BTreeSet::new();
+        mapping
+            .iter()
+            .map(|(key, value)| {
+                let key = key
+                    .as_scalar()
+                    .context("frontmatter keys must be scalar")?
+                    .as_string();
+                let id = normalize_property_key_str(&key);
+                ensure!(
+                    !id.is_empty() && keys.insert(id),
+                    "frontmatter contains empty or duplicate property keys"
+                );
+                let yaml = value.to_string().trim().to_owned();
+                let scalar_text = value
+                    .as_scalar()
+                    .and_then(|_| parse_property_yaml_scalar_str(&yaml));
+                Ok(FrontmatterProperty {
+                    key,
+                    yaml,
+                    scalar_text,
+                })
+            })
+            .collect()
+    }
+
+    /// Replace or remove an existing property, or append a new scalar row.
+    pub fn changing_property(
+        &self,
+        key: &str,
+        formatted_scalar: Option<&str>,
+        existing_key: Option<&str>,
+    ) -> Result<String> {
+        let mapping = self.document.as_mapping();
+        let yaml = if let Some(value) = formatted_scalar {
+            let update_key = existing_key.or_else(|| {
+                mapping
+                    .as_ref()
+                    .filter(|mapping| mapping.is_flow_style())
+                    .map(|_| key)
+            });
+            if let Some(update_key) = update_key {
+                let mapping = mapping.context("frontmatter mapping disappeared")?;
+                let scalar: Document = format!("value: {value}\n").parse()?;
+                let replacement = scalar.get("value").context("invalid property value")?;
+                mapping.set(update_key, replacement);
+                self.document.to_string()
+            } else {
+                format!("{}{key}: {value}{}", self.yaml, self.newline)
+            }
+        } else {
+            let key = existing_key.context("property does not exist")?;
+            mapping
+                .context("frontmatter mapping disappeared")?
+                .remove(key)
+                .context("property disappeared")?;
+            self.document.to_string()
+        };
+        Ok(self.replacing_yaml(&yaml))
+    }
+
+    fn replacing_yaml(&self, yaml: &str) -> String {
+        if !self.has_frontmatter() {
+            let newline = self.newline;
+            return format!(
+                "{}---{newline}{yaml}---{newline}{newline}{}",
+                self.bom, self.body
+            );
+        }
+        if yaml.trim().is_empty()
+            && !self
+                .body
+                .trim_start_matches(['\r', '\n'])
+                .starts_with("---")
+        {
+            return format!("{}{}", self.bom, self.body.trim_start_matches(['\r', '\n']));
+        }
+        let ending = if yaml.is_empty() || yaml.ends_with('\n') {
+            ""
+        } else {
+            self.newline
+        };
+        format!("{}{}{yaml}{ending}{}", self.bom, self.prefix, self.suffix)
+    }
 }
 
 struct FrontmatterBounds {
@@ -70,11 +194,30 @@ pub(crate) fn split_verbatim_frontmatter(markdown: &str) -> (&str, &str) {
     }
 }
 
-pub fn parse_frontmatter(markdown: &str) -> Result<Option<FrontmatterSource<'_>>> {
-    let Some(bounds) = frontmatter_bounds(markdown)? else {
-        return Ok(None);
+pub fn parse_frontmatter(markdown: &str) -> Result<FrontmatterSource<'_>> {
+    let source = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
+    let bom = &markdown[..markdown.len() - source.len()];
+    let newline = if source
+        .split_inclusive('\n')
+        .next()
+        .is_some_and(|line| line.ends_with("\r\n"))
+    {
+        "\r\n"
+    } else {
+        "\n"
     };
-    let prefix = &markdown[..bounds.yaml_start];
+    let Some(bounds) = frontmatter_bounds(markdown)? else {
+        return Ok(FrontmatterSource {
+            original: markdown,
+            bom,
+            prefix: "",
+            yaml: "",
+            suffix: "",
+            body: source,
+            newline,
+            document: Document::new(),
+        });
+    };
     let yaml = &markdown[bounds.yaml_start..bounds.yaml_end];
     let document = if yaml
         .lines()
@@ -89,18 +232,16 @@ pub fn parse_frontmatter(markdown: &str) -> Result<Option<FrontmatterSource<'_>>
         );
         document
     };
-    Ok(Some(FrontmatterSource {
-        prefix,
+    Ok(FrontmatterSource {
+        original: markdown,
+        bom,
+        prefix: &markdown[bom.len()..bounds.yaml_start],
         yaml,
         suffix: &markdown[bounds.yaml_end..],
         body: &markdown[bounds.body_start..],
-        newline: if prefix.ends_with("\r\n") {
-            "\r\n"
-        } else {
-            "\n"
-        },
+        newline,
         document,
-    }))
+    })
 }
 
 pub struct MarkdownRoot {
