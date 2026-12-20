@@ -1498,7 +1498,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         capture("Sidebar folder context menu", in: app)
 
         open.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["segmented-note-title"].firstMatch.waitForExistence(timeout: 5))
+        assertOpenedNote(in: app, containing: "Active household projects.")
     }
 
     @MainActor
@@ -3742,6 +3742,21 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    private func assertOpenedNote(
+        in app: XCUIApplication,
+        containing bodyText: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let body = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", bodyText)).firstMatch
+        XCTAssertTrue(
+            body.waitForExistence(timeout: 5),
+            "Expected the note containing ‘\(bodyText)’ to open. \(app.debugDescription)",
+            file: file,
+            line: line
+        )
+    }
+
     private func capture(_ name: String, in app: XCUIApplication) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name
@@ -4194,10 +4209,7 @@ extension BlockWorkspaceWorkflowTests {
         XCTAssertTrue(link.waitForExistence(timeout: 5), app.debugDescription)
         link.tap()
 
-        let noteBody = app.textViews.matching(
-            NSPredicate(format: "value CONTAINS %@", "Outside the pinned projects.")
-        ).firstMatch
-        XCTAssertTrue(noteBody.waitForExistence(timeout: 5), app.debugDescription)
+        assertOpenedNote(in: app, containing: "Outside the pinned projects.")
 
         let personalNotes = app.descendants(matching: .any)["sidebar-note-personal-notes.md"].firstMatch
         XCTAssertTrue(personalNotes.waitForExistence(timeout: 5), app.debugDescription)
