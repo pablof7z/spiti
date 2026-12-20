@@ -200,6 +200,7 @@ pub(crate) fn path_comparison_key(path: &str) -> String {
 #[derive(uniffi::Record)]
 pub struct LogicalPathIdentity {
     pub authored_path: String,
+    pub leaf: Option<String>,
     pub comparison_key: String,
 }
 
@@ -207,6 +208,7 @@ impl From<&LogicalPath> for LogicalPathIdentity {
     fn from(identity: &LogicalPath) -> Self {
         Self {
             authored_path: identity.as_str().to_owned(),
+            leaf: identity.leaf().map(str::to_owned),
             comparison_key: identity.comparison_key(),
         }
     }
@@ -418,22 +420,30 @@ impl PathResolver {
         })
     }
 
-    pub fn resolve_scope(&self, logical: &LogicalPath) -> ResolvedScope {
+    pub fn existing_scope(&self, logical: &LogicalPath) -> Option<ResolvedScope> {
         let owner = self.resolve_existing(logical);
         let directory = if logical.is_root() {
             String::new()
         } else if let Some(owner) = &owner {
             self.companion_dir_for_storage(owner)
         } else {
-            self.existing_scope_folder(logical, |_| true)
-                .unwrap_or_else(|| logical.as_str().trim_start_matches('/').to_owned())
+            self.existing_scope_folder(logical, |_| true)?
         };
         let leaf = directory.rsplit('/').next().unwrap_or("").to_owned();
-        ResolvedScope {
+        Some(ResolvedScope {
             directory,
             leaf,
             owner,
-        }
+        })
+    }
+
+    pub fn resolve_scope(&self, logical: &LogicalPath) -> ResolvedScope {
+        self.existing_scope(logical)
+            .unwrap_or_else(|| ResolvedScope {
+                directory: logical.inner().to_owned(),
+                leaf: logical.leaf().unwrap_or("").to_owned(),
+                owner: None,
+            })
     }
 
     pub fn resolve_action_directory(&self, anchor: &LogicalPath, target: &str) -> Option<String> {

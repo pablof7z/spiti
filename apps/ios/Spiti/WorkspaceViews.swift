@@ -2688,7 +2688,8 @@ struct WorkspaceRootView: View {
             }
             return makeQuickActionCommand(resolved)
         case .template(let path, let scope):
-            guard let template = TemplateChoice.options(from: store.allTemplates).first(where: { $0.logicalPath == path }) else { return nil }
+            guard scope.map({ store.pathCatalog.hasExistingScope($0) }) != false,
+                  let template = TemplateChoice.options(from: store.allTemplates).first(where: { $0.logicalPath == path }) else { return nil }
             let destination = scope.flatMap {
                 LauncherRanker.resolveTarget(
                     forScope: $0,

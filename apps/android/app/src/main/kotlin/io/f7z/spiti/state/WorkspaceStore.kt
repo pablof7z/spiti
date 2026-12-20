@@ -2833,11 +2833,8 @@ class WorkspaceStore(
         return actions.filter { it.definedAt.comparisonKey != current.comparisonKey }
     }
 
-    fun canResolveQuickActionAnchor(anchor: String): Boolean {
-        val resolver = currentPathResolver()
-        val scope = resolver.resolveScope(anchor) ?: return false
-        return scope.directory.isEmpty() || scope.ownerStoragePath != null || resolver.existingScopeFolder(anchor, null) != null
-    }
+    fun canResolveQuickActionAnchor(anchor: String): Boolean =
+        currentPathResolver().hasExistingScope(anchor)
 
     fun isQuickActionDestinationValid(anchor: String, target: String): Boolean =
         currentPathResolver().resolveActionDirectory(anchor, target) != null

@@ -952,7 +952,8 @@ final class WorkspaceStore: ObservableObject {
         scope: CanonicalLogicalPath? = nil,
         inDirectory directory: String
     ) throws -> NewNoteDraft {
-        guard let destination = scope.map({ pathCatalog.storageDirectory(for: $0) }) ?? directory else {
+        guard scope.map({ pathCatalog.hasExistingScope($0) }) != false,
+              let destination = scope.map({ pathCatalog.storageDirectory(for: $0) }) ?? directory else {
             throw WorkspaceError.Save
         }
         let body = setLeadingMarkdownH1(markdown: "", title: "", replaceExisting: true)
@@ -988,7 +989,8 @@ final class WorkspaceStore: ObservableObject {
         targetDirectory: String,
         titleOverride: String? = nil
     ) -> TemplateLaunchRequest? {
-        guard let template = loadTemplate(at: templateLogicalPath),
+        guard scope.map({ pathCatalog.hasExistingScope($0) }) != false,
+              let template = loadTemplate(at: templateLogicalPath),
               let destination = scope.map({ pathCatalog.storageDirectory(for: $0) }) ?? targetDirectory else { return nil }
         return TemplateLaunchRequest(
             displayName: template.entry.title,

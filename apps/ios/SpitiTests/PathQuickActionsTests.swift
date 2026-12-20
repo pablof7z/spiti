@@ -22,6 +22,22 @@ final class PathQuickActionsTests: XCTestCase {
         )
     }
 
+    func testTypedSettingsLookupUsesTheCatalogComparisonKey() throws {
+        let catalog = LogicalPathCatalog(storagePaths: ["Straße.md"])
+        var node = SettingsNode()
+        node.quickActions = [PathQuickAction(id: "brief", name: "Brief", targetPath: "briefs")]
+        let actions = PathQuickActionResolver.resolveActions(
+            in: catalog.canonicalLogicalPath(forStorage: "Straße.md"),
+            surface: .pageHeader,
+            groupKey: groupKey,
+            local: LocalSettingsDocument(),
+            shared: ["/STRASSE": node],
+            catalog: catalog
+        )
+        XCTAssertEqual(actions.count, 1)
+        XCTAssertEqual(actions.first?.targetDirectory, "Straße/briefs")
+    }
+
     func testChildScopeResolutionMatchesChildProjectRowsPagesAndCommandPalette() {
         var projectsNode = SettingsNode()
         projectsNode.quickActions = [makeNewBugAction()]

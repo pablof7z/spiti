@@ -149,6 +149,10 @@ struct LogicalPathCatalog {
         return resolveWorkspaceScope(logicalPath: scope.authoredPath, existingStoragePaths: [])
     }
 
+    func hasExistingScope(_ scope: CanonicalLogicalPath) -> Bool {
+        resolver?.hasExistingScope(logicalPath: scope.authoredPath) ?? scope.isRoot
+    }
+
     func quickActionDirectory(target: String, anchor: CanonicalLogicalPath) -> String? {
         let resolver = resolver ?? LogicalPathResolver(existingStoragePaths: [], existingAssetPaths: [])
         return resolver.resolveActionDirectory(anchor: anchor.authoredPath, target: target)

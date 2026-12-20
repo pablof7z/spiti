@@ -593,6 +593,11 @@ impl LogicalPathResolver {
             .map(|path| path.as_str().to_owned())
     }
 
+    pub fn has_existing_scope(&self, logical_path: String) -> bool {
+        LogicalPath::parse_identity(&logical_path)
+            .is_ok_and(|logical| self.inner.existing_scope(&logical).is_some())
+    }
+
     pub fn resolve_scope(&self, logical_path: String) -> Option<WorkspaceScopeLocation> {
         let logical = LogicalPath::parse_identity(&logical_path).ok()?;
         let location = self.inner.resolve_scope(&logical);
@@ -2329,6 +2334,7 @@ impl LocalNotes {
                 &room,
                 &path,
                 &checkpoint,
+                &[(room.as_str(), &checkpoint)],
             )?;
             // Projection can itself reconcile an external file edit.
             if let Ok(projected) = store.load(&room) {
@@ -2629,6 +2635,14 @@ impl LocalNotes {
             writes.push((CATALOG_ROOM, &catalog_doc));
         }
         if writes.is_empty() {
+            return Ok(outcome);
+        }
+        if matches!(outcome, NoteWriteOutcome::CreatedDraft(_))
+            && let Some(folder) = &self.folder
+        {
+            let (room, path, checkpoint) = changed.first().context("missing draft write")?;
+            FolderProjection::new(&mut store, folder)
+                .commit_editor_note(room, path, checkpoint, &writes)?;
             return Ok(outcome);
         }
         store.save_all(&writes)?;

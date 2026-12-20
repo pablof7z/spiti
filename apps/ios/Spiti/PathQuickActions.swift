@@ -410,7 +410,7 @@ extension LayeredSettingsResolver {
         at scope: CanonicalLogicalPath,
         in shared: [String: SettingsNode]
     ) -> [PathQuickAction] {
-        explicitSharedQuickActions(at: scope.authoredPath, in: shared)
+        explicitSharedValue(keyPath: \.quickActions, at: scope, in: shared) ?? []
     }
 
     static func explicitPersonalQuickActions(
@@ -429,8 +429,8 @@ extension LayeredSettingsResolver {
     ) {
         let normalized = normalizePath(path)
         var groupMap = local.groupPaths[groupKey] ?? [:]
-        let targetKey = normalized.lowercased()
-        let existingKey = groupMap.keys.first { normalizePath($0).lowercased() == targetKey }
+        let target = CanonicalLogicalPath(normalized)
+        let existingKey = groupMap.keys.first { CanonicalLogicalPath($0) == target }
         let storageKey = existingKey ?? normalized
         var node = existingKey.flatMap { groupMap[$0] } ?? SettingsNode()
 
@@ -459,7 +459,10 @@ extension LayeredSettingsResolver {
         let normalized = normalizePath(target.scopePath)
         let nextValue: [PathQuickAction]? = actions.isEmpty ? nil : actions
 
-        let existingDirKey = shared.keys.first { normalizePath($0).lowercased() == normalized.lowercased() }
+        let targetIdentity = CanonicalLogicalPath(normalized)
+        let parent = targetIdentity.ancestors.dropLast().last
+        let stem = targetIdentity.leaf
+        let existingDirKey = shared.keys.first { CanonicalLogicalPath($0) == targetIdentity }
         let writeToOwnDirectory = target.isDirectory || normalized == "/" || existingDirKey != nil
 
         if writeToOwnDirectory {
@@ -471,8 +474,8 @@ extension LayeredSettingsResolver {
             ]
             // Also clear any orphaned `children[stem].quick_actions` stored in the parent directory's `.settings.json`
             // (e.g. when a named page later gained its own directory `.settings.json`).
-            if let (parentDir, stem) = parentAndStem(of: normalized),
-               let existingParentKey = shared.keys.first(where: { normalizePath($0).lowercased() == parentDir.lowercased() }),
+            if let parent, let stem,
+               let existingParentKey = shared.keys.first(where: { CanonicalLogicalPath($0) == parent }),
                var parentNode = shared[existingParentKey],
                var childNode = parentNode.child(named: stem),
                childNode.quickActions != nil {
@@ -483,14 +486,14 @@ extension LayeredSettingsResolver {
             return updates
         }
 
-        guard let (parentDir, stem) = parentAndStem(of: normalized) else {
+        guard let parent, let stem else {
             let dirPath = existingDirKey ?? "/"
             var node = existingDirKey.flatMap { shared[$0] } ?? SettingsNode()
             node.quickActions = nextValue
             return [(dirPath, node.isEmpty ? nil : node)]
         }
-        let existingParentKey = shared.keys.first { normalizePath($0).lowercased() == parentDir.lowercased() }
-        let dirPath = existingParentKey ?? parentDir
+        let existingParentKey = shared.keys.first { CanonicalLogicalPath($0) == parent }
+        let dirPath = existingParentKey ?? parent.authoredPath
         var parentNode = existingParentKey.flatMap { shared[$0] } ?? SettingsNode()
         var childNode = parentNode.child(named: stem) ?? SettingsNode()
         childNode.quickActions = nextValue

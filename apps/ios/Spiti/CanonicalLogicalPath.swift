@@ -6,17 +6,27 @@ import NotesPeer
 struct CanonicalLogicalPath: Codable, Hashable, Sendable, CustomStringConvertible {
     let rawValue: String
     let authoredPath: String
+    let leaf: String?
 
     static let root = CanonicalLogicalPath("/")
 
     init(_ logicalPath: String) {
-        authoredPath = LayeredSettingsResolver.normalizePath(logicalPath).precomposedStringWithCanonicalMapping
-        rawValue = logicalPathComparisonKey(path: authoredPath)
+        let normalized = LayeredSettingsResolver.normalizePath(logicalPath).precomposedStringWithCanonicalMapping
+        if let identity = parseLogicalPathIdentity(path: normalized) {
+            self.init(identity)
+        } else {
+            self.init(authoredPath: normalized, key: logicalPathComparisonKey(path: normalized), leaf: nil)
+        }
+    }
+
+    private init(authoredPath: String, key: String, leaf: String?) {
+        self.authoredPath = authoredPath
+        rawValue = key
+        self.leaf = leaf
     }
 
     private init(_ identity: LogicalPathIdentity) {
-        authoredPath = identity.authoredPath
-        rawValue = identity.comparisonKey
+        self.init(authoredPath: identity.authoredPath, key: identity.comparisonKey, leaf: identity.leaf)
     }
 
     init?(catalogIdentity logicalPath: String) {

@@ -334,9 +334,8 @@ struct PathQuickActionEditorView: View {
     }
 
     private var destinationLabel: String? {
-        let target = targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard actionScope == .thisPath || target.hasPrefix("/"),
-              let directory = store.pathCatalog.quickActionDirectory(target: target, anchor: CanonicalLogicalPath(scopePath)) else {
+        guard actionScope == .thisPath,
+              let directory = store.pathCatalog.quickActionDirectory(target: targetPath, anchor: CanonicalLogicalPath(scopePath)) else {
             return nil
         }
         let scope = store.pathCatalog.scope(forStorageDirectory: directory)
