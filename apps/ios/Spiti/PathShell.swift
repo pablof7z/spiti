@@ -193,7 +193,6 @@ struct PathOverflowMenu<ViewContributions: View>: View {
     let isDirectlyArchived: Bool
     let archivedAncestorPath: String?
     let usesInspectorSidebar: Bool
-    let isPropertiesPresented: Bool
     let hasViewContributions: Bool
     let pluginActions: [PluginPathOverflowAction]
     let onToggleProperties: (() -> Void)?
@@ -211,7 +210,6 @@ struct PathOverflowMenu<ViewContributions: View>: View {
         isDirectlyArchived: Bool = false,
         archivedAncestorPath: String? = nil,
         usesInspectorSidebar: Bool = false,
-        isPropertiesPresented: Bool = false,
         hasViewContributions: Bool = false,
         pluginActions: [PluginPathOverflowAction] = [],
         onToggleProperties: (() -> Void)? = nil,
@@ -228,7 +226,6 @@ struct PathOverflowMenu<ViewContributions: View>: View {
         self.isDirectlyArchived = isDirectlyArchived
         self.archivedAncestorPath = archivedAncestorPath
         self.usesInspectorSidebar = usesInspectorSidebar
-        self.isPropertiesPresented = isPropertiesPresented
         self.hasViewContributions = hasViewContributions
         self.pluginActions = pluginActions
         self.onToggleProperties = onToggleProperties
@@ -270,9 +267,7 @@ struct PathOverflowMenu<ViewContributions: View>: View {
             if capabilities.contains(.inspectProperties), let onToggleProperties {
                 Button(action: onToggleProperties) {
                     Label(
-                        usesInspectorSidebar
-                            ? (isPropertiesPresented ? "Hide Properties" : "Show Properties")
-                            : "Properties",
+                        "Properties",
                         systemImage: usesInspectorSidebar ? "sidebar.right" : "info.circle"
                     )
                 }

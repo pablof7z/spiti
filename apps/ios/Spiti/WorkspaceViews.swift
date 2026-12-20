@@ -3496,7 +3496,6 @@ struct WorkspaceDocumentScreen: View {
                     onOpenTreeSheet: (isRoot || !showsBackButton) ? onOpenTreeSheet : nil,
                     onNavigate: onNavigate,
                     usesInspectorSidebar: usesInspectorSidebar,
-                    isPropertiesPresented: isPropertiesPresented,
                     onToggleProperties: togglePropertiesInspector,
                     onRequestDelete: { targetPath in
                         pendingDeletePath = targetPath
@@ -3891,9 +3890,7 @@ struct WorkspaceDocumentScreen: View {
                 isDirectlyArchived: isDirectlyArchived,
                 archivedAncestorPath: archivedAncestorPath,
                 usesInspectorSidebar: usesInspectorSidebar,
-                isPropertiesPresented: isPropertiesPresented,
                 showsContactEdit: showsContactEdit,
-                showsInsertInlineView: canInsertDocumentBlock,
                 pluginOverflowActions: resolvedPluginOverflowActions.map {
                     DocumentPluginOverflowActionDescriptor(
                         id: $0.id,
@@ -3952,7 +3949,6 @@ struct WorkspaceDocumentScreen: View {
             toolbarActions.onRequestDelete = { capturedPath in
                 pendingDeletePath = capturedPath
             }
-            toolbarActions.onInsertInlineView = { beginBlockInsertion(.inlineView) }
             toolbarActions.onStartContactEdit = {
                 isEditing = true
                 focusEditorTrigger += 1
@@ -4687,9 +4683,7 @@ private struct DocumentToolbarState: Equatable {
     let isDirectlyArchived: Bool
     let archivedAncestorPath: String?
     let usesInspectorSidebar: Bool
-    let isPropertiesPresented: Bool
     let showsContactEdit: Bool
-    let showsInsertInlineView: Bool
     let pluginOverflowActions: [DocumentPluginOverflowActionDescriptor]
 
     static let inactive = DocumentToolbarState(
@@ -4709,9 +4703,7 @@ private struct DocumentToolbarState: Equatable {
         isDirectlyArchived: false,
         archivedAncestorPath: nil,
         usesInspectorSidebar: false,
-        isPropertiesPresented: false,
         showsContactEdit: false,
-        showsInsertInlineView: false,
         pluginOverflowActions: []
     )
 }
@@ -4734,7 +4726,6 @@ private final class DocumentToolbarActionsBox {
     var onOpenArchivedParent: (String) -> Void = { _ in }
     var onOpenSettings: () -> Void = {}
     var onRequestDelete: (String) -> Void = { _ in }
-    var onInsertInlineView: () -> Void = {}
     var onStartContactEdit: () -> Void = {}
     var pluginOverflowPerformByID: [String: @MainActor () -> Void] = [:]
 }
@@ -4804,8 +4795,7 @@ private struct DocumentToolbarModifier: ViewModifier {
                             isDirectlyArchived: state.isDirectlyArchived,
                             archivedAncestorPath: state.archivedAncestorPath,
                             usesInspectorSidebar: state.usesInspectorSidebar,
-                            isPropertiesPresented: state.isPropertiesPresented,
-                            hasViewContributions: state.showsContactEdit || state.showsInsertInlineView,
+                            hasViewContributions: state.showsContactEdit,
                             pluginActions: pluginMenuActions,
                             onToggleProperties: { actions.onToggleProperties() },
                             onTogglePinned: { path, pinned in actions.onTogglePinned(path, pinned) },
@@ -4814,12 +4804,6 @@ private struct DocumentToolbarModifier: ViewModifier {
                             onOpenSettings: { actions.onOpenSettings() },
                             onRequestDelete: { path in actions.onRequestDelete(path) }
                         ) {
-                            if state.showsInsertInlineView {
-                                Button(action: actions.onInsertInlineView) {
-                                    Label("Insert Inline View…", systemImage: "list.bullet.rectangle")
-                                }
-                                .accessibilityIdentifier("note-insert-inline-view")
-                            }
                             if state.showsContactEdit {
                                 Button {
                                     actions.onStartContactEdit()

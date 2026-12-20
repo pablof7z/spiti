@@ -15,7 +15,6 @@ struct ViewDetailView: View {
     let onOpenTreeSheet: (() -> Void)?
     let onNavigate: ((WorkspaceDestination) -> Void)?
     let usesInspectorSidebar: Bool
-    let isPropertiesPresented: Bool
     let onToggleProperties: (() -> Void)?
     let onRequestDelete: ((String) -> Void)?
 
@@ -64,7 +63,6 @@ struct ViewDetailView: View {
         onOpenTreeSheet: (() -> Void)?,
         onNavigate: ((WorkspaceDestination) -> Void)? = nil,
         usesInspectorSidebar: Bool = false,
-        isPropertiesPresented: Bool = false,
         onToggleProperties: (() -> Void)? = nil,
         onRequestDelete: ((String) -> Void)? = nil
     ) {
@@ -80,7 +78,6 @@ struct ViewDetailView: View {
         self.onOpenTreeSheet = onOpenTreeSheet
         self.onNavigate = onNavigate
         self.usesInspectorSidebar = usesInspectorSidebar
-        self.isPropertiesPresented = isPropertiesPresented
         self.onToggleProperties = onToggleProperties
         self.onRequestDelete = onRequestDelete
 
@@ -598,7 +595,6 @@ struct ViewDetailView: View {
             isDirectlyArchived: store.isDirectlyArchived(path: path),
             archivedAncestorPath: store.archivedAncestorPath(for: path),
             usesInspectorSidebar: usesInspectorSidebar,
-            isPropertiesPresented: isPropertiesPresented,
             hasViewContributions: true,
             onToggleProperties: onToggleProperties,
             onTogglePinned: { capturedPath, nextPinned in

@@ -3762,6 +3762,37 @@ extension BlockWorkspaceWorkflowTests {
     }
 
     @MainActor
+    func testNoteOverflowMenuOmitsInsertInlineViewAndShowsPropertiesLabel() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "inline-notes-view-showcase"
+        app.launch()
+
+        let noteMenu = app.buttons["note-actions"].firstMatch
+        XCTAssertTrue(noteMenu.waitForExistence(timeout: 15), app.debugDescription)
+        noteMenu.tap()
+
+        let propertiesButton = app.buttons["note-properties-toggle"].firstMatch
+        XCTAssertTrue(propertiesButton.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(propertiesButton.label, "Properties")
+        XCTAssertFalse(app.buttons["note-insert-inline-view"].exists)
+        capture("Note overflow menu without Insert Inline View and static Properties label", in: app)
+
+        // Toggle Properties open and verify the menu label stays "Properties" (never "Hide Properties").
+        propertiesButton.tap()
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCTAssertTrue(noteMenu.waitForExistence(timeout: 5), app.debugDescription)
+            noteMenu.tap()
+            let propertiesWhileOpen = app.buttons["note-properties-toggle"].firstMatch
+            XCTAssertTrue(propertiesWhileOpen.waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertEqual(propertiesWhileOpen.label, "Properties")
+            XCTAssertFalse(app.buttons["note-insert-inline-view"].exists)
+            capture("Note overflow menu while Properties inspector is open", in: app)
+        }
+    }
+
+    @MainActor
     func testInlinedTodoViewsShowcase() {
         continueAfterFailure = false
         let app = XCUIApplication()
