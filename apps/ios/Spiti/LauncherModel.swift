@@ -157,6 +157,177 @@ enum QuickOpenFuzzyMatcher {
     /// Case-insensitive subsequence fuzzy matcher favoring contiguous runs,
     /// word/path boundaries, earlier positions, and tight spans.
     static func match(query rawQuery: String, candidate rawCandidate: String) -> QuickOpenFuzzyMatch? {
+        guard !rawQuery.isEmpty, !rawCandidate.isEmpty else { return nil }
+        if rawQuery.utf8.allSatisfy({ $0 < 128 }) && rawCandidate.utf8.allSatisfy({ $0 < 128 }) {
+            return matchASCII(query: rawQuery, candidate: rawCandidate)
+        }
+        return matchUnicode(query: rawQuery, candidate: rawCandidate)
+    }
+
+    @inline(__always)
+    private static func asciiLower(_ b: UInt8) -> UInt8 {
+        (b >= 65 && b <= 90) ? (b &+ 32) : b
+    }
+
+    @inline(__always)
+    private static func asciiBytesMatch(_ qLower: UInt8, _ cLower: UInt8) -> Bool {
+        if qLower == cLower { return true }
+        // ' ' = 32, '-' = 45, '_' = 95
+        if (qLower == 32 || qLower == 45) && (cLower == 32 || cLower == 45 || cLower == 95) { return true }
+        return false
+    }
+
+    private static func matchASCII(query rawQuery: String, candidate rawCandidate: String) -> QuickOpenFuzzyMatch? {
+        let qCount = rawQuery.utf8.count
+        let cCount = rawCandidate.utf8.count
+        guard qCount > 0, cCount > 0, qCount <= cCount else { return nil }
+
+        let qBytes = Array(rawQuery.utf8).map(asciiLower)
+        let cBytes = Array(rawCandidate.utf8)
+
+        var positions = [Int]()
+        positions.reserveCapacity(qCount)
+
+        var cIndex = 0
+        for qi in 0..<qCount {
+            let qb = qBytes[qi]
+            var found = false
+            while cIndex < cCount {
+                if asciiBytesMatch(qb, asciiLower(cBytes[cIndex])) {
+                    positions.append(cIndex)
+                    cIndex += 1
+                    found = true
+                    break
+                }
+                cIndex += 1
+            }
+            if !found { return nil }
+        }
+
+        var bestPositions = positions
+        var bestScore = scoreMatchASCII(positions: positions, candidate: cBytes)
+
+        if qCount > 1 {
+            let lastPos = positions[qCount - 1]
+            var tightened = [Int](repeating: 0, count: qCount)
+            tightened[qCount - 1] = lastPos
+            var searchEnd = lastPos - 1
+            var valid = true
+            var qi = qCount - 2
+            while qi >= 0 {
+                let qb = qBytes[qi]
+                var found = false
+                var idx = searchEnd
+                while idx >= 0 {
+                    if asciiBytesMatch(qb, asciiLower(cBytes[idx])) {
+                        tightened[qi] = idx
+                        searchEnd = idx - 1
+                        found = true
+                        break
+                    }
+                    idx -= 1
+                }
+                if !found {
+                    valid = false
+                    break
+                }
+                qi -= 1
+            }
+            if valid {
+                let tightScore = scoreMatchASCII(positions: tightened, candidate: cBytes)
+                if tightScore > bestScore {
+                    bestScore = tightScore
+                    bestPositions = tightened
+                }
+            }
+        }
+
+        var segPositions = [Int]()
+        segPositions.reserveCapacity(qCount)
+        var start = 1
+        while start <= cCount - qCount {
+            let prev = cBytes[start - 1]
+            // '/' = 47, ' ' = 32, '-' = 45, '_' = 95
+            if prev == 47 || prev == 32 || prev == 45 || prev == 95 {
+                segPositions.removeAll(keepingCapacity: true)
+                var idx = start
+                var ok = true
+                for qi in 0..<qCount {
+                    let qb = qBytes[qi]
+                    var found = false
+                    while idx < cCount {
+                        if asciiBytesMatch(qb, asciiLower(cBytes[idx])) {
+                            segPositions.append(idx)
+                            idx += 1
+                            found = true
+                            break
+                        }
+                        idx += 1
+                    }
+                    if !found {
+                        ok = false
+                        break
+                    }
+                }
+                if ok {
+                    let segScore = scoreMatchASCII(positions: segPositions, candidate: cBytes)
+                    if segScore > bestScore {
+                        bestScore = segScore
+                        bestPositions = segPositions
+                    }
+                }
+            }
+            start += 1
+        }
+
+        return QuickOpenFuzzyMatch(score: bestScore, matchedIndices: bestPositions)
+    }
+
+    private static func scoreMatchASCII(positions: [Int], candidate: [UInt8]) -> Int {
+        guard let first = positions.first, let last = positions.last else { return 0 }
+        var score = 0
+        var consecutive = 0
+
+        for i in 0..<positions.count {
+            let pos = positions[i]
+            score += 10
+            if i > 0 && pos == positions[i - 1] + 1 {
+                consecutive += 1
+                score += 16 + consecutive * 4
+            } else {
+                consecutive = 0
+                if i > 0 {
+                    let gap = pos - positions[i - 1] - 1
+                    score -= min(gap * 2, 16)
+                }
+            }
+
+            if pos == 0 {
+                score += 24
+            } else {
+                let prev = candidate[pos - 1]
+                if prev == 47 { // '/'
+                    score += 28
+                } else if prev == 45 || prev == 95 || prev == 32 || prev == 46 { // '-', '_', ' ', '.'
+                    score += 18
+                } else {
+                    let cur = candidate[pos]
+                    if (cur >= 65 && cur <= 90) && (prev >= 97 && prev <= 122) {
+                        score += 14
+                    }
+                }
+            }
+        }
+
+        let span = last - first + 1
+        let extraSpan = max(0, span - positions.count)
+        score -= extraSpan * 3
+        score -= min(first, 20)
+        score -= min(candidate.count / 4, 15)
+        return score
+    }
+
+    private static func matchUnicode(query rawQuery: String, candidate rawCandidate: String) -> QuickOpenFuzzyMatch? {
         let query = Array(rawQuery.lowercased())
         let candidate = Array(rawCandidate)
         let folded = Array(rawCandidate.lowercased())
@@ -1436,11 +1607,16 @@ enum LauncherRanker {
         let normalizedQuery = QuickOpenPathFormatting.normalizedMatchPath(query)
         let strippedQuery = normalizedQuery.isEmpty ? query : normalizedQuery
         let foldedStrippedQuery = strippedQuery.lowercased()
-        let existingLowerPaths = Set(context.allEntries.map { $0.path.lowercased() })
         let scopePrefixLower = scopeDirectory.isEmpty ? "" : scopeDirectory.lowercased() + "/"
 
+        enum ScoredPayload {
+            case note(entry: WorkspaceEntrySummary, titleMatch: QuickOpenFuzzyMatch?, isPinnedInLauncher: Bool)
+            case folder(path: String, folderDir: String, leafName: String, isHidden: Bool, target: CommandTarget)
+            case command(descriptor: LauncherCommandDescriptor, titleIndices: Set<Int>)
+        }
+
         struct ScoredCandidate {
-            let item: LauncherItem
+            let payload: ScoredPayload
             let tier: Int
             let fuzzyScore: Int
             let isPinned: Bool
@@ -1452,9 +1628,9 @@ enum LauncherRanker {
         }
 
         var scored: [ScoredCandidate] = []
-        scored.reserveCapacity(visibleEntries.count + commands.count + 8)
+        scored.reserveCapacity(min(visibleEntries.count, 512) + commands.count + 8)
 
-        // 1. Score matching notes
+        // 1. Score matching notes (defer LauncherItem, breadcrumbs, and title highlights until top-N selection)
         for entry in visibleEntries {
             let isFolderIndex = context.pathCatalog.isFolderReadme(forStorage: entry.path)
             let parentDir = WorkspacePath.parentDirectory(of: entry.path)
@@ -1466,21 +1642,40 @@ enum LauncherRanker {
                 }
                 return fullDisplayPath
             }()
+
+            let pathMatch = QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: displayPath)
+            let titleMatch = entry.title.isEmpty ? nil : QuickOpenFuzzyMatcher.match(query: query, candidate: entry.title)
+            let exactStoragePathMatch = (pathMatch == nil && titleMatch == nil)
+                ? (entry.path.caseInsensitiveCompare(foldedQuery) == .orderedSame
+                   || entry.path.caseInsensitiveCompare(foldedStrippedQuery) == .orderedSame)
+                : (entry.path.caseInsensitiveCompare(foldedQuery) == .orderedSame
+                   || entry.path.caseInsensitiveCompare(foldedStrippedQuery) == .orderedSame)
+
+            // Note: filename is a substring of displayPath, so if pathMatch is nil, filenameMatch is also nil
+            // unless exactStoragePathMatch or titleMatch succeeded.
+            guard exactStoragePathMatch || pathMatch != nil || titleMatch != nil else { continue }
+
             let foldedPath = displayPath.lowercased()
             let filename = isFolderIndex ? "" : WorkspacePath.fileStem(for: entry.path, in: context.pathCatalog)
             let foldedFilename = filename.lowercased()
             let foldedTitle = entry.title.lowercased()
-            let leafFolderName = parentDir.split(separator: "/").last.map(String.init) ?? ""
-            let foldedLeafFolder = leafFolderName.lowercased()
-            let segments = foldedPath.split(separator: "/").map(String.init)
+            let leafFolderSub = parentDir.split(separator: "/").last ?? ""
+            let foldedLeafFolder = leafFolderSub.lowercased()
+            let filenameMatch = (isFolderIndex || pathMatch == nil)
+                ? nil
+                : QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: filename)
 
-            let exactStoragePathMatch = entry.path.lowercased() == foldedQuery
-                || entry.path.lowercased() == foldedStrippedQuery
-            let pathMatch = QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: displayPath)
-            let filenameMatch = isFolderIndex ? nil : QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: filename)
-            let titleMatch = entry.title.isEmpty ? nil : QuickOpenFuzzyMatcher.match(query: query, candidate: entry.title)
-
-            guard exactStoragePathMatch || pathMatch != nil || filenameMatch != nil || titleMatch != nil else { continue }
+            var hasExactSegment = false
+            var hasPrefixSegment = false
+            for seg in foldedPath.split(separator: "/") {
+                if seg == foldedStrippedQuery {
+                    hasExactSegment = true
+                    hasPrefixSegment = true
+                    break
+                } else if !hasPrefixSegment && seg.hasPrefix(foldedStrippedQuery) {
+                    hasPrefixSegment = true
+                }
+            }
 
             let tier: Int
             let fuzzyScore: Int
@@ -1505,23 +1700,21 @@ enum LauncherRanker {
                 if foldedFilename.hasPrefix(foldedStrippedQuery) {
                     fuzzyScore = 8_200 - (filename.count - strippedQuery.count)
                 } else if isFolderIndex && !foldedLeafFolder.isEmpty && foldedLeafFolder.hasPrefix(foldedStrippedQuery) {
-                    fuzzyScore = 8_100 - (leafFolderName.count - strippedQuery.count)
+                    fuzzyScore = 8_100 - (leafFolderSub.count - strippedQuery.count)
                 } else {
                     fuzzyScore = 8_000 - (entry.title.count - query.count)
                 }
-            } else if segments.contains(foldedStrippedQuery) || foldedPath.hasPrefix(foldedStrippedQuery) {
+            } else if hasExactSegment || foldedPath.hasPrefix(foldedStrippedQuery) {
                 tier = 4
-                let exactSegment = segments.contains(foldedStrippedQuery)
-                fuzzyScore = (exactSegment ? 7_600 : 7_400) - min(displayPath.count, 100)
-            } else if segments.contains(where: { $0.hasPrefix(foldedStrippedQuery) })
+                fuzzyScore = (hasExactSegment ? 7_600 : 7_400) - min(displayPath.count, 100)
+            } else if hasPrefixSegment
                         || foldedFilename.contains(foldedStrippedQuery)
                         || (!foldedTitle.isEmpty && foldedTitle.contains(foldedQuery))
                         || foldedPath.contains(foldedStrippedQuery) {
                 tier = 5
                 let inFilename = foldedFilename.contains(foldedStrippedQuery)
                 let inTitle = !foldedTitle.isEmpty && foldedTitle.contains(foldedQuery)
-                let segmentPrefix = segments.contains(where: { $0.hasPrefix(foldedStrippedQuery) })
-                fuzzyScore = (inFilename ? 6_300 : (inTitle ? 6_200 : (segmentPrefix ? 6_100 : 6_000))) - min(displayPath.count, 100)
+                fuzzyScore = (inFilename ? 6_300 : (inTitle ? 6_200 : (hasPrefixSegment ? 6_100 : 6_000))) - min(displayPath.count, 100)
             } else {
                 tier = 6
                 let bestFilename = filenameMatch.map { $0.score + 20 } ?? Int.min
@@ -1530,34 +1723,12 @@ enum LauncherRanker {
                 fuzzyScore = max(bestFilename, max(bestPath, bestTitle))
             }
 
-            let titleMatchIndices: Set<Int> = {
-                guard !entry.title.isEmpty else { return [] }
-                if foldedTitle == foldedQuery {
-                    return Set(0..<entry.title.count)
-                }
-                if let range = entry.title.range(of: query, options: .caseInsensitive) {
-                    let start = entry.title.distance(from: entry.title.startIndex, to: range.lowerBound)
-                    let length = entry.title.distance(from: range.lowerBound, to: range.upperBound)
-                    return Set(start..<(start + length))
-                }
-                if let titleMatch {
-                    return Set(titleMatch.matchedIndices)
-                }
-                return []
-            }()
-
             let target = pathTarget(forStoragePath: entry.path, pathCatalog: context.pathCatalog)
             let hist = context.history[target]
-            let inActive = !activeFolder.isEmpty && parentDir.lowercased() == activeFolder
+            let inActive = !activeFolder.isEmpty && parentDir.caseInsensitiveCompare(activeFolder) == .orderedSame
             let isPinnedInLauncher = context.pinnedSet.contains(target)
-            let item = makeNoteItem(
-                for: entry,
-                context: context,
-                matchedTitleIndices: titleMatchIndices,
-                isPinnedOverride: isPinnedInLauncher
-            )
             scored.append(ScoredCandidate(
-                item: item,
+                payload: .note(entry: entry, titleMatch: titleMatch, isPinnedInLauncher: isPinnedInLauncher),
                 tier: tier,
                 fuzzyScore: fuzzyScore,
                 isPinned: isPinnedInLauncher || entry.isPinned,
@@ -1574,7 +1745,10 @@ enum LauncherRanker {
         for entry in visibleEntries {
             var dir = WorkspacePath.parentDirectory(of: entry.path)
             while !dir.isEmpty {
-                folders.insert(dir + "/")
+                let candidate = dir + "/"
+                if !folders.insert(candidate).inserted {
+                    break // Ancestors already inserted
+                }
                 dir = WorkspacePath.parentDirectory(of: dir)
             }
         }
@@ -1620,30 +1794,10 @@ enum LauncherRanker {
                 tier = 6
                 score = match.score - 20
             }
-            let folderTitleIndices: Set<Int> = {
-                if let range = leafName.range(of: strippedQuery, options: .caseInsensitive) {
-                    let start = leafName.distance(from: leafName.startIndex, to: range.lowerBound)
-                    let length = leafName.distance(from: range.lowerBound, to: range.upperBound)
-                    return Set(start..<(start + length))
-                }
-                if let leafMatch = QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: leafName) {
-                    return Set(leafMatch.matchedIndices)
-                }
-                return []
-            }()
             let target = CommandTarget.logicalPath(folderDir)
             let hist = context.history[target]
-            let parentDir = WorkspacePath.parentDirectory(of: folderDir)
-            let item = LauncherItem(
-                kind: .folder(path: folder),
-                target: target,
-                breadcrumbs: makeBreadcrumbs(forDirectory: parentDir, readmeByDir: context.readmeByDir),
-                matchedTitleIndices: folderTitleIndices,
-                isLauncherPinned: context.pinnedSet.contains(target),
-                isHidden: folderHidden
-            )
             scored.append(ScoredCandidate(
-                item: item,
+                payload: .folder(path: folder, folderDir: folderDir, leafName: leafName, isHidden: folderHidden, target: target),
                 tier: tier,
                 fuzzyScore: score,
                 isPinned: context.pinnedSet.contains(target),
@@ -1658,9 +1812,6 @@ enum LauncherRanker {
         // 3. Score matching commands / PathQuickActions
         var matchedCommandIDs = Set<String>()
         if !commands.isEmpty {
-            let scopeBreadcrumbs = scopeDirectory.isEmpty
-                ? []
-                : makeBreadcrumbs(forDirectory: scopeDirectory, readmeByDir: context.readmeByDir)
             let tokens = query.split(whereSeparator: { $0.isWhitespace }).map(String.init)
             for cmd in commands {
                 guard let eval = evaluateCommand(descriptor: cmd, query: query, tokens: tokens) else {
@@ -1685,15 +1836,8 @@ enum LauncherRanker {
 
                 matchedCommandIDs.insert(cmd.id)
                 let hist = context.history[cmd.target]
-                let item = LauncherItem(
-                    kind: .command(descriptor: cmd, typedTitle: nil),
-                    target: cmd.target,
-                    breadcrumbs: scopeBreadcrumbs,
-                    matchedTitleIndices: eval.titleIndices,
-                    isLauncherPinned: context.pinnedSet.contains(cmd.target)
-                )
                 scored.append(ScoredCandidate(
-                    item: item,
+                    payload: .command(descriptor: cmd, titleIndices: eval.titleIndices),
                     tier: tier,
                     fuzzyScore: score,
                     isPinned: context.pinnedSet.contains(cmd.target),
@@ -1717,7 +1861,70 @@ enum LauncherRanker {
             return lhs.sortPath.localizedCaseInsensitiveCompare(rhs.sortPath) == .orderedAscending
         }
 
-        var results = Array(scored.prefix(context.limit).map(\.item))
+        // Materialize LauncherItem + breadcrumbs + title highlight indices ONLY for the top `limit` winners.
+        let scopeBreadcrumbs = scopeDirectory.isEmpty
+            ? []
+            : makeBreadcrumbs(forDirectory: scopeDirectory, readmeByDir: context.readmeByDir)
+
+        var results: [LauncherItem] = []
+        results.reserveCapacity(min(scored.count, context.limit) + 2)
+        for candidate in scored.prefix(context.limit) {
+            switch candidate.payload {
+            case .note(let entry, let titleMatch, let isPinnedInLauncher):
+                let titleMatchIndices: Set<Int> = {
+                    guard !entry.title.isEmpty else { return [] }
+                    if entry.title.caseInsensitiveCompare(query) == .orderedSame {
+                        return Set(0..<entry.title.count)
+                    }
+                    if let range = entry.title.range(of: query, options: .caseInsensitive) {
+                        let start = entry.title.distance(from: entry.title.startIndex, to: range.lowerBound)
+                        let length = entry.title.distance(from: range.lowerBound, to: range.upperBound)
+                        return Set(start..<(start + length))
+                    }
+                    if let titleMatch {
+                        return Set(titleMatch.matchedIndices)
+                    }
+                    return []
+                }()
+                results.append(makeNoteItem(
+                    for: entry,
+                    context: context,
+                    matchedTitleIndices: titleMatchIndices,
+                    isPinnedOverride: isPinnedInLauncher
+                ))
+
+            case .folder(let folder, let folderDir, let leafName, let folderHidden, let target):
+                let folderTitleIndices: Set<Int> = {
+                    if let range = leafName.range(of: strippedQuery, options: .caseInsensitive) {
+                        let start = leafName.distance(from: leafName.startIndex, to: range.lowerBound)
+                        let length = leafName.distance(from: range.lowerBound, to: range.upperBound)
+                        return Set(start..<(start + length))
+                    }
+                    if let leafMatch = QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: leafName) {
+                        return Set(leafMatch.matchedIndices)
+                    }
+                    return []
+                }()
+                let parentDir = WorkspacePath.parentDirectory(of: folderDir)
+                results.append(LauncherItem(
+                    kind: .folder(path: folder),
+                    target: target,
+                    breadcrumbs: makeBreadcrumbs(forDirectory: parentDir, readmeByDir: context.readmeByDir),
+                    matchedTitleIndices: folderTitleIndices,
+                    isLauncherPinned: context.pinnedSet.contains(target),
+                    isHidden: folderHidden
+                ))
+
+            case .command(let cmd, let titleIndices):
+                results.append(LauncherItem(
+                    kind: .command(descriptor: cmd, typedTitle: nil),
+                    target: cmd.target,
+                    breadcrumbs: scopeBreadcrumbs,
+                    matchedTitleIndices: titleIndices,
+                    isLauncherPinned: context.pinnedSet.contains(cmd.target)
+                ))
+            }
+        }
         let hasNoteOrCommandMatch = results.contains { !$0.isFolder }
         let webURLMatch = classifyWebURL(query: query)
 
@@ -1749,7 +1956,7 @@ enum LauncherRanker {
             ? query
             : (trimmedRelativeQuery.isEmpty ? "" : "\(scopeDirectory)/\(trimmedRelativeQuery)")
         if let createPath = QuickOpenPathFormatting.normalizedCreatePath(from: rawCreateInput),
-           !existingLowerPaths.contains(createPath.lowercased()),
+           !context.allEntries.contains(where: { $0.path.caseInsensitiveCompare(createPath) == .orderedSame }),
            context.pathCatalog.resolveStoragePath(forLogical: LogicalPathCatalog.empty.logicalPath(forStorage: createPath)) == nil {
             let createDir = WorkspacePath.parentDirectory(of: createPath)
             let createBreadcrumbs = makeBreadcrumbs(forDirectory: createDir, readmeByDir: context.readmeByDir)
