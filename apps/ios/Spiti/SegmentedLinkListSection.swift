@@ -17,10 +17,6 @@ struct SegmentedLinkListSection: View {
     var collapseWindow: FolderCollapseWindow = .default
     var showArchived: Bool = false
     var showsFolderSortControls: Bool = false
-    var dimmedTargets: Set<String> = []
-    var rowAccessibilityIDPrefix: String? = nil
-    var resolvedResults: [String: WorkspaceEntrySummary]? = nil
-    var resultMetadata: [String: NotesRowMetadata] = [:]
     var onChangeFolderSort: ((SortSpec) -> Void)? = nil
     var onChangeCollapseWindow: ((FolderCollapseWindow) -> Void)? = nil
     var onToggleShowArchived: (() -> Void)? = nil
@@ -42,7 +38,6 @@ struct SegmentedLinkListSection: View {
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
     @Environment(\.workspaceOpenWebLink) private var openWebLink
-    @Environment(\.workspaceOpenResolvedNote) private var openResolvedNote
     #endif
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -51,8 +46,6 @@ struct SegmentedLinkListSection: View {
     @State private var isExpandedForCollapsedItems = false
 
     private func computeVisibleItems() -> [SegmentedLinkListItem] {
-        if resolvedResults != nil { return items }
-
         let visible: [SegmentedLinkListItem] = items.filter { item in
             guard let resolved = store.linkedNoteSummary(item.target, from: parentPath) else {
                 return true
@@ -125,7 +118,7 @@ struct SegmentedLinkListSection: View {
 
     private func computeHasAnyIcon(for visibleItems: [SegmentedLinkListItem]) -> Bool {
         visibleItems.contains { item in
-            guard let resolved = resolvedResults?[item.target] ?? store.linkedNoteSummary(item.target, from: parentPath) else {
+            guard let resolved = store.linkedNoteSummary(item.target, from: parentPath) else {
                 return false
             }
             return store.hasNoteIcon(forPath: resolved.path, frontmatterIcon: resolved.icon)
@@ -171,7 +164,6 @@ struct SegmentedLinkListSection: View {
         #if targetEnvironment(macCatalyst)
         controller.openLinkInSplit = openLinkInSplit
         controller.openWebLink = openWebLink
-        controller.openResolvedNote = openResolvedNote
         #endif
     }
 
@@ -218,11 +210,7 @@ struct SegmentedLinkListSection: View {
                 hasAnyIcon: currentHasAnyIcon,
                 showsBottomSeparatorOnLastRow: showListFooter || collapsedCount > 0,
                 linkMetadataTick: store.linkMetadataTick,
-                isAccessibilitySize: dynamicTypeSize.isAccessibilitySize,
-                dimmedTargets: dimmedTargets,
-                rowAccessibilityIDPrefix: rowAccessibilityIDPrefix,
-                resolvedResults: resolvedResults,
-                resultMetadata: resultMetadata
+                isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
             )
 
             if collapsedCount > 0 {
@@ -512,7 +500,6 @@ final class SegmentedLinkListController {
     #if targetEnvironment(macCatalyst)
     @ObservationIgnored var openLinkInSplit: ((String, OpenDisposition) -> Void)?
     @ObservationIgnored var openWebLink: ((URL, OpenDisposition) -> Void)?
-    @ObservationIgnored var openResolvedNote: ((WorkspaceResolvedNoteTarget, OpenDisposition) -> Void)?
     #endif
 
     @ObservationIgnored private var focusTransitionGeneration: Int = 0
@@ -950,10 +937,6 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
     let showsBottomSeparatorOnLastRow: Bool
     let linkMetadataTick: Int
     let isAccessibilitySize: Bool
-    var dimmedTargets: Set<String> = []
-    var rowAccessibilityIDPrefix: String? = nil
-    var resolvedResults: [String: WorkspaceEntrySummary]? = nil
-    var resultMetadata: [String: NotesRowMetadata] = [:]
 
     func makeCoordinator() -> Coordinator {
         Coordinator(controller: controller)
@@ -1004,10 +987,6 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             showsBottomSeparatorOnLastRow: showsBottomSeparatorOnLastRow,
             linkMetadataTick: linkMetadataTick,
             isAccessibilitySize: isAccessibilitySize,
-            dimmedTargets: dimmedTargets,
-            rowAccessibilityIDPrefix: rowAccessibilityIDPrefix,
-            resolvedResults: resolvedResults,
-            resultMetadata: resultMetadata,
             to: collectionView
         )
         SelfSizingLinkListCollectionView.recordMakeUIView()
@@ -1039,10 +1018,6 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             showsBottomSeparatorOnLastRow: showsBottomSeparatorOnLastRow,
             linkMetadataTick: linkMetadataTick,
             isAccessibilitySize: isAccessibilitySize,
-            dimmedTargets: dimmedTargets,
-            rowAccessibilityIDPrefix: rowAccessibilityIDPrefix,
-            resolvedResults: resolvedResults,
-            resultMetadata: resultMetadata,
             to: collectionView
         )
     }
@@ -1052,23 +1027,9 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
         uiView collectionView: SelfSizingLinkListCollectionView,
         context: Context
     ) -> CGSize? {
-        guard let width = proposal.width, width > 0 else { return nil }
-        guard !visibleItems.isEmpty else { return CGSize(width: width, height: 0) }
-        // Never force synchronous layoutIfNeeded() here: the active inline-edit cell uses
-        // UIHostingConfiguration, so synchronous collectionView layout inside SwiftUI's
-        // AG::Graph::with_update re-enters _UIHostingView.layoutSubviews() and aborts in
-        // AG::Graph::value_set. Instead, return the latest measured content height (or an
-        // initial estimate before UIKit's first layout pass) and let
-        // SelfSizingLinkListCollectionView.layoutSubviews() schedule an async
-        // invalidateIntrinsicContentSize() once settled.
-        let contentHeight = ceil(collectionView.collectionViewLayout.collectionViewContentSize.height)
-        let measuredHeight = contentHeight > 0 ? contentHeight : collectionView.lastMeasuredHeight
-        if measuredHeight > 0, collectionView.bounds.width > 0 {
-            return CGSize(width: width, height: max(1, measuredHeight))
-        }
-        let estimatedRowHeight: CGFloat = isAccessibilitySize ? 120 : 68
-        let estimatedHeight = CGFloat(visibleItems.count) * estimatedRowHeight
-        return CGSize(width: width, height: max(1, estimatedHeight))
+        collectionView.fittingListSize(
+            width: proposal.width, rowCount: visibleItems.count, isAccessibilitySize: isAccessibilitySize
+        )
     }
 
     @MainActor
@@ -1085,14 +1046,9 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
         var hasAnyIcon: Bool = false
         var showsBottomSeparatorOnLastRow: Bool = false
         var isAccessibilitySize: Bool = false
-        var dimmedTargets: Set<String> = []
-        var rowAccessibilityIDPrefix: String? = nil
-        private var resolvedResults: [String: WorkspaceEntrySummary]?
-        private var resultMetadata: [String: NotesRowMetadata] = [:]
 
         private func entry(for item: SegmentedLinkListItem) -> WorkspaceEntrySummary? {
-            if let resolvedResults { return resolvedResults[item.target] }
-            return controller.store?.linkedNoteSummary(item.target, from: controller.parentPath)
+            controller.store?.linkedNoteSummary(item.target, from: controller.parentPath)
         }
 
         private var lastParentPath: String = ""
@@ -1111,22 +1067,15 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                 let store = self.controller.store
                 let resolved = self.entry(for: item)
                 let iconImage = resolved.flatMap { store?.noteIconImage(forPath: $0.path, frontmatterIcon: $0.icon) }
-                let resolvedLower = resolved?.path.lowercased()
-                let isDimmed = (resolvedLower.map { self.dimmedTargets.contains($0) } ?? false)
-                    || self.dimmedTargets.contains(item.target.lowercased())
-                let accessibilityID = self.rowAccessibilityIDPrefix.map { "\($0)\(item.target)" }
-                    ?? "link-list-row-\(item.id.uuidString)"
-                var row = LinkListDisplayRow.forEntry(
+                let row = LinkListDisplayRow.forEntry(
                     resolved,
                     title: self.controller.displayTitle(for: item, resolved: resolved),
                     iconImage: iconImage,
                     isExternal: WorkspacePath.isExternalURL(item.target),
-                    isDimmed: isDimmed,
                     listHasAnyIcon: self.hasAnyIcon,
                     missingIconBehavior: .systemSymbol,
-                    accessibilityIdentifier: accessibilityID
+                    accessibilityIdentifier: "link-list-row-\(item.id.uuidString)"
                 )
-                if let metadata = self.resultMetadata[item.target] { row.notesMetadata = metadata }
                 cell.configure(
                     row: row,
                     appearance: self.appearance,
@@ -1169,10 +1118,6 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             showsBottomSeparatorOnLastRow: Bool,
             linkMetadataTick: Int,
             isAccessibilitySize: Bool,
-            dimmedTargets: Set<String>,
-            rowAccessibilityIDPrefix: String?,
-            resolvedResults: [String: WorkspaceEntrySummary]?,
-            resultMetadata: [String: NotesRowMetadata],
             to collectionView: SelfSizingLinkListCollectionView
         ) {
             let oldItems = self.visibleItems
@@ -1186,10 +1131,6 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                 || (self.hasAnyIcon != hasAnyIcon)
                 || (self.lastLinkMetadataTick != linkMetadataTick)
                 || (self.isAccessibilitySize != isAccessibilitySize)
-                || (self.dimmedTargets != dimmedTargets)
-                || (self.rowAccessibilityIDPrefix != rowAccessibilityIDPrefix)
-                || (self.resolvedResults != resolvedResults)
-                || (self.resultMetadata != resultMetadata)
             let separatorChanged = (self.showsBottomSeparatorOnLastRow != showsBottomSeparatorOnLastRow)
 
             let previousEditingID = self.lastEffectiveEditingID
@@ -1202,10 +1143,6 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             self.showsBottomSeparatorOnLastRow = showsBottomSeparatorOnLastRow
             self.lastLinkMetadataTick = linkMetadataTick
             self.isAccessibilitySize = isAccessibilitySize
-            self.dimmedTargets = dimmedTargets
-            self.rowAccessibilityIDPrefix = rowAccessibilityIDPrefix
-            self.resolvedResults = resolvedResults
-            self.resultMetadata = resultMetadata
             self.lastEffectiveEditingID = effectiveEditingID
 
             guard let dataSource else { return }
@@ -1361,7 +1298,6 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                     openActions.append(UIAction(title: "Open in Browser", image: UIImage(systemName: "safari")) { _ in
                         openWebLink(url, .externalApp)
                     })
-                } else if self.resolvedResults != nil, let resolved, let open = self.controller.openResolvedNote {
                     openActions.append(contentsOf: WorkspaceNavigator.workspaceNoteContextActions(
                         target: WorkspaceResolvedNoteTarget(path: resolved.path), openLinkInSplit: open
                     ))

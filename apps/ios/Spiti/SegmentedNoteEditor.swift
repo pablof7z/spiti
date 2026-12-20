@@ -69,6 +69,56 @@ struct SegmentedNoteEditor: View {
     let onFocusChange: (Bool) -> Void
     let onSelectionChange: (Range<Int>?) -> Void
 
+    private struct InlineViewProjection: Identifiable {
+        let id: UUID
+    }
+
+    private func inlineViewSource(for blockID: UUID) -> String? {
+        guard case .inlineView(_, let code, _) = session.parsed.blocks.first(where: { $0.id == blockID }) else {
+            return nil
+        }
+        return code
+    }
+
+    private func openInlineViewResult(_ target: String) {
+        if let onOpenWorkspacePage {
+            onOpenWorkspacePage(target)
+        } else {
+            onOpenLinkedTarget(target.hasPrefix("/") ? target : "/" + target)
+        }
+    }
+
+    @ViewBuilder
+    private func projectedInlineView(_ projection: InlineViewProjection) -> some View {
+        let directory = store.pathCatalog.containingDirectory(forStorage: path)
+        let spec = inlineViewSource(for: projection.id).flatMap(InlineViewBlockParser.parse)
+        if let spec, case .resolved(let view, let basePath, _, _) = try? spec.prepare(
+            in: store, hostPath: path, directory: directory
+        ) {
+            InlineViewSheet(
+                store: store, sync: sync, view: view, baseViewPath: basePath,
+                onOpenPage: { target in
+                    inlineViewProjection = nil
+                    openInlineViewResult(target)
+                },
+                onOpenSubNote: onOpenSubNote.map { open in
+                    { draft in
+                        inlineViewProjection = nil
+                        open(draft)
+                    }
+                }
+            )
+        } else {
+            NavigationStack {
+                ContentUnavailableView(
+                    "Inline View Unavailable", systemImage: "list.bullet.rectangle",
+                    description: Text("Check the View definition in the note.")
+                )
+                .toolbar { Button("Done") { inlineViewProjection = nil } }
+            }
+        }
+    }
+
     private final class InitialLoadTracker {
         var loadedPath: String?
     }
@@ -82,6 +132,7 @@ struct SegmentedNoteEditor: View {
 
     @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
     @State private var revealedSwipeRow: UUID?
+    @State private var inlineViewProjection: InlineViewProjection?
     @State private var session = SegmentedEditorSession()
     @State private var initialLoadTracker = InitialLoadTracker()
     @State private var pluginSelectionBox = PluginSelectionBox()
@@ -875,14 +926,8 @@ struct SegmentedNoteEditor: View {
                                     appearance: appearance,
                                     accentColor: accent,
                                     allowsEditing: allowsEditing,
-                                    onOpenPage: { targetPath in
-                                        if let onOpenWorkspacePage {
-                                            onOpenWorkspacePage(targetPath)
-                                        } else {
-                                            let rootTarget = targetPath.hasPrefix("/") ? targetPath : "/\(targetPath)"
-                                            onOpenLinkedTarget(rootTarget)
-                                        }
-                                    },
+                                    onOpenPage: openInlineViewResult,
+                                    onProjectFullView: { inlineViewProjection = .init(id: blockID) },
                                     onOpenSubNote: onOpenSubNote,
                                     onUpdateRawCode: { updatedRaw in
                                         session.updateInlineViewBlock(blockID: blockID, rawCode: updatedRaw)
@@ -1423,6 +1468,12 @@ struct SegmentedNoteEditor: View {
                     }
                 }
             }
+        }
+        .sheet(item: $inlineViewProjection) { projection in
+            projectedInlineView(projection)
+        }
+        .onChange(of: inlineViewProjection.flatMap { inlineViewSource(for: $0.id) } != nil) { _, originExists in
+            if !originExists { inlineViewProjection = nil }
         }
         .modifier(SegmentedEditorToolbarModifier(session: session))
         .onAppear {

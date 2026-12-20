@@ -213,9 +213,7 @@ enum WorkspacePath {
     }
 
     static func isRelativeFilterPath(_ operand: String) -> Bool {
-        let path = operand.trimmingCharacters(in: .whitespacesAndNewlines)
-        let first = path.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).first
-        return first == "." || first == ".."
+        isExplicitRelativePath(reference: operand)
     }
 
     static func bindFilterPath(_ operand: String, directory: CanonicalLogicalPath?) throws -> String {

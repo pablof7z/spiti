@@ -66,6 +66,10 @@ pub fn parse_standalone_attachment_line(line: &str) -> Option<(String, String)> 
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
 pub struct LogicalPath(String);
 
+pub fn is_explicit_relative_path(reference: &str) -> bool {
+    matches!(reference.trim().split('/').next(), Some("." | ".."))
+}
+
 impl LogicalPath {
     /// Parses a user/CLI/API logical path into canonical `/-prefixed` NFC form.
     ///
@@ -129,12 +133,7 @@ impl LogicalPath {
     /// Binds an explicitly relative query operand without looking up a target.
     pub fn resolve_relative(&self, reference: &str) -> Option<Self> {
         let reference = reference.trim();
-        if !(reference == "."
-            || reference == ".."
-            || reference.starts_with("./")
-            || reference.starts_with("../"))
-            || reference.contains(['\\', '\0'])
-        {
+        if !is_explicit_relative_path(reference) || reference.contains(['\\', '\0']) {
             return None;
         }
         let segments = join_path_segments(self.inner(), reference)?;

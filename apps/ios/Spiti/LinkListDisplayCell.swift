@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 
 /// Shared pure-UIKit self-sizing collection view for link lists (both read-only and editable).
@@ -96,6 +97,18 @@ final class SelfSizingLinkListCollectionView: UICollectionView {
         }
     }
 
+    func fittingListSize(width: CGFloat?, rowCount: Int, isAccessibilitySize: Bool) -> CGSize? {
+        guard let width, width > 0 else { return nil }
+        guard rowCount > 0 else { return CGSize(width: width, height: 0) }
+        // Do not lay out hosted editing cells from inside a SwiftUI layout pass.
+        let contentHeight = ceil(collectionViewLayout.collectionViewContentSize.height)
+        let measuredHeight = contentHeight > 0 ? contentHeight : lastMeasuredHeight
+        if measuredHeight > 0, bounds.width > 0 {
+            return CGSize(width: width, height: max(1, measuredHeight))
+        }
+        return CGSize(width: width, height: CGFloat(rowCount) * (isAccessibilitySize ? 120 : 68))
+    }
+
     override var intrinsicContentSize: CGSize {
         let contentHeight = ceil(collectionViewLayout.collectionViewContentSize.height)
         let resolvedHeight = contentHeight > 0 ? contentHeight : lastMeasuredHeight
@@ -183,66 +196,7 @@ struct NotesRowMetadata: Equatable {
     var fields: [Field] = []
 }
 
-@MainActor
-enum NotesRowPropertyCatalog {
-    struct Option: Identifiable {
-        let key: RowPropertyKey
-        let label: String
-        var id: RowPropertyKey { key }
-    }
-
-    static func options(in store: WorkspaceStore) -> [Option] {
-        let keys = Set(store.linkMetadataAllPropertyKeys + store.propertyRegistry.allRegisteredKeys)
-        return [
-            Option(key: .status, label: "Status"),
-            Option(key: .updatedAt, label: "Updated"),
-            Option(key: .unread, label: "Unread"),
-        ] + keys.sorted().compactMap { key in
-            let identity = RowPropertyKey.custom(key)
-            guard identity.customName != "status" else { return nil }
-            return Option(key: identity, label: key)
-        }
-    }
-
-    static func project(
-        _ entry: WorkspaceEntrySummary,
-        selection: [RowPropertyKey],
-        isUnread: Bool,
-        store: WorkspaceStore
-    ) -> NotesRowMetadata {
-        let fields = selection.compactMap { key -> NotesRowMetadata.Field? in
-            switch key {
-            case .unread:
-                return nil
-            case .updatedAt:
-                guard entry.updatedAt > .distantPast else { return nil }
-                return .init(label: "Updated", text: PathMetadataValue.date(entry.updatedAt).displayText())
-            case .status:
-                guard let raw = entry.frontmatterProperties["status"],
-                      let text = PropertySchema.parseYAMLScalar(raw), !text.isEmpty else { return nil }
-                return .init(label: "Status", text: text, isStatus: true)
-            default:
-                guard let name = key.customName else { return nil }
-                if let raw = entry.frontmatterProperties[name] {
-                    let type = store.propertyRegistry.resolvedType(forKey: name, sampleRawValue: raw)
-                    let text = PropertySchema.formattedSummaryValue(
-                        PropertySchema.parseValue(raw, as: type),
-                        raw: raw,
-                        roster: store.roster
-                    )
-                    return text.isEmpty ? nil : .init(label: name, text: text)
-                }
-                guard let metadata = store.readOnlyMetadataFields(for: entry.path).first(where: { $0.key == name }) else {
-                    return nil
-                }
-                return .init(label: metadata.label, text: metadata.value.displayText(roster: store.roster))
-            }
-        }
-        return NotesRowMetadata(showsUnread: isUnread && selection.contains(.unread), fields: fields)
-    }
-}
-
-struct LinkListDisplayRow {
+struct LinkListDisplayRow: Equatable {
     enum MissingIconBehavior {
         /// Reserve an empty transparent icon slot when other rows in the list have icons.
         case blankPlaceholder
@@ -533,5 +487,114 @@ final class LinkListDisplayCell: UICollectionViewListCell {
             UIBezierPath(roundedRect: drawRect, cornerRadius: cornerRadius).addClip()
             image.draw(in: drawRect)
         }.withRenderingMode(.alwaysOriginal)
+    }
+}
+
+/// Native display-only list. Callers own discovery, ordering, and navigation.
+struct ReadOnlyLinkList: UIViewRepresentable {
+    struct Row: Identifiable, Equatable {
+        let path: String
+        let display: LinkListDisplayRow
+        var id: String { path.lowercased() }
+    }
+
+    let rows: [Row]
+    let appearance: AppearanceSettings
+    let hasAnyIcon: Bool
+    let isAccessibilitySize: Bool
+    let onOpen: (String) -> Void
+    let contextActions: (String) -> [UIMenuElement]
+
+    func makeCoordinator() -> Coordinator { Coordinator(list: self) }
+
+    func makeUIView(context: Context) -> SelfSizingLinkListCollectionView {
+        let coordinator = context.coordinator
+        let layout = SelfSizingLinkListCollectionView.makePlainListLayout(itemSeparatorHandler: { [weak coordinator] indexPath, base in
+            guard let list = coordinator?.list else { return base }
+            return SelfSizingLinkListCollectionView.separatorConfiguration(
+                base: base, isLastRow: indexPath.item == list.rows.count - 1,
+                showsBottomSeparatorOnLastRow: false, hasAnyIcon: list.hasAnyIcon,
+                isAccessibilitySize: list.isAccessibilitySize
+            )
+        })
+        let collection = SelfSizingLinkListCollectionView.makeConfigured(layout: layout)
+        collection.delegate = coordinator
+        coordinator.attach(to: collection)
+        coordinator.update(self, collection: collection)
+        SelfSizingLinkListCollectionView.recordMakeUIView()
+        return collection
+    }
+
+    func updateUIView(_ collection: SelfSizingLinkListCollectionView, context: Context) {
+        context.coordinator.update(self, collection: collection)
+    }
+
+    static func dismantleUIView(_ collection: SelfSizingLinkListCollectionView, coordinator: Coordinator) {
+        SelfSizingLinkListCollectionView.recordDismantleUIView()
+    }
+
+    func sizeThatFits(
+        _ proposal: ProposedViewSize, uiView collection: SelfSizingLinkListCollectionView, context: Context
+    ) -> CGSize? {
+        collection.fittingListSize(width: proposal.width, rowCount: rows.count, isAccessibilitySize: isAccessibilitySize)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UICollectionViewDelegate {
+        var list: ReadOnlyLinkList
+        private var byID: [String: Row] = [:]
+        private var source: UICollectionViewDiffableDataSource<Int, String>?
+
+        init(list: ReadOnlyLinkList) { self.list = list }
+
+        func attach(to collection: UICollectionView) {
+            let registration = UICollectionView.CellRegistration<LinkListDisplayCell, String> { [weak self] cell, _, id in
+                guard let self, let row = byID[id] else { return }
+                cell.configure(row: row.display, appearance: list.appearance, isAccessibilitySize: list.isAccessibilitySize)
+            }
+            source = UICollectionViewDiffableDataSource(collectionView: collection) { collection, indexPath, id in
+                collection.dequeueConfiguredReusableCell(using: registration, for: indexPath, item: id)
+            }
+        }
+
+        func update(_ next: ReadOnlyLinkList, collection: SelfSizingLinkListCollectionView) {
+            let presentationChanged = list.appearance != next.appearance
+                || list.isAccessibilitySize != next.isAccessibilitySize || list.hasAnyIcon != next.hasAnyIcon
+            list = next
+            guard let source else { return }
+            let rows = next.rows
+            let ids = rows.map(\.id)
+            let current = source.snapshot().itemIdentifiers
+            let changed = rows.compactMap { row -> String? in
+                guard let previous = byID[row.id], presentationChanged || previous != row else { return nil }
+                return row.id
+            }
+            guard ids != current || !changed.isEmpty else { return }
+            byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+            var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+            snapshot.appendSections([0])
+            snapshot.appendItems(ids)
+            snapshot.reconfigureItems(changed)
+            source.apply(snapshot, animatingDifferences: false)
+            collection.resetMeasuredHeightTracking()
+            collection.collectionViewLayout.invalidateLayout()
+            collection.scheduleIntrinsicContentSizeInvalidation()
+        }
+
+        func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+            collectionView.deselectItem(at: indexPath, animated: true)
+            guard let id = source?.itemIdentifier(for: indexPath), let row = byID[id] else { return }
+            list.onOpen(row.path)
+        }
+
+        func collectionView(
+            _ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath], point: CGPoint
+        ) -> UIContextMenuConfiguration? {
+            guard indexPaths.count == 1, let indexPath = indexPaths.first,
+                  let id = source?.itemIdentifier(for: indexPath), let row = byID[id] else { return nil }
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                self.map { UIMenu(children: $0.list.contextActions(row.path)) }
+            }
+        }
     }
 }

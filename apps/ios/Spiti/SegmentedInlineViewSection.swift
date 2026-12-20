@@ -174,6 +174,7 @@ struct SegmentedInlineViewSection: View {
     let allowsEditing: Bool
 
     let onOpenPage: (String) -> Void
+    let onProjectFullView: () -> Void
     let onOpenSubNote: ((PendingSubNote) -> Void)?
     let onUpdateRawCode: (String) -> Void
     let onDelete: () -> Void
@@ -191,12 +192,7 @@ struct SegmentedInlineViewSection: View {
     @State private var failedSaves: [String: WorkspaceStore.TodoBranchEdit] = [:]
     @State private var staleAction = false
     @State private var showsEditorSheet = false
-    @State private var fullViewSheetState: FullViewSheetPayload?
     @State private var cache = EvaluationCache()
-
-    private struct FullViewSheetPayload: Identifiable {
-        let id = UUID()
-    }
 
     private struct ResolutionKey: Equatable {
         let rawCode: String
@@ -229,19 +225,13 @@ struct SegmentedInlineViewSection: View {
         if cache.resolutionKey == key, let state = cache.prepared { return state }
 
         let spec = InlineViewBlockParser.parse(rawCode)
-        var resolution = spec?.resolve(in: store, hostPath: parentPath)
-        var pathError: String?
-        if case .resolved(let authored, let basePath, let limit, let overrides) = resolution {
-            do {
-                let bound = try ViewEvaluator.prepare(authored, directory: directory)
-                resolution = .resolved(view: bound, baseViewPath: basePath, limit: limit,
-                                       hasInlineOverrides: overrides || bound.filter != authored.filter)
-            } catch {
-                pathError = error.localizedDescription
-                resolution = nil
-            }
+        let prepared: PreparedState
+        do {
+            let resolution = try spec?.prepare(in: store, hostPath: parentPath, directory: directory)
+            prepared = PreparedState(spec: spec, resolution: resolution, pathError: nil)
+        } catch {
+            prepared = PreparedState(spec: spec, resolution: nil, pathError: error.localizedDescription)
         }
-        let prepared = PreparedState(spec: spec, resolution: resolution, pathError: pathError)
         cache.resolutionKey = key
         cache.prepared = prepared
         return prepared
@@ -392,41 +382,6 @@ struct SegmentedInlineViewSection: View {
                 onSave: onUpdateRawCode
             )
         }
-        .sheet(item: $fullViewSheetState) { _ in
-            fullViewProjection
-        }
-    }
-
-    @ViewBuilder
-    private var fullViewProjection: some View {
-        let latest = cachedState()
-        if case .resolved(let view, let basePath, _, _) = latest.resolution {
-            InlineViewSheet(
-                store: store,
-                sync: sync,
-                view: view,
-                baseViewPath: basePath,
-                onOpenPage: { target in
-                    fullViewSheetState = nil
-                    onOpenPage(target)
-                },
-                onOpenSubNote: onOpenSubNote.map { handler in
-                    { draft in
-                        fullViewSheetState = nil
-                        handler(draft)
-                    }
-                }
-            )
-        } else {
-            NavigationStack {
-                ContentUnavailableView(
-                    "Inline View Unavailable",
-                    systemImage: "list.bullet.rectangle",
-                    description: Text(latest.pathError ?? "Check the View definition in the note.")
-                )
-                .toolbar { Button("Done") { fullViewSheetState = nil } }
-            }
-        }
     }
 
     @ViewBuilder
@@ -446,12 +401,7 @@ struct SegmentedInlineViewSection: View {
             )
         }
         if entries.count > limit {
-            Button(isExpanded ? "Show less" : "Show \(entries.count - limit) more") {
-                isExpanded.toggle()
-            }
-            .padding(.horizontal)
-            .padding(.vertical, 8)
-            .accessibilityIdentifier("inline-view-notes-expand")
+            expansionButton(remainingCount: entries.count - limit, accessibilityID: "inline-view-notes-expand")
         }
     }
 
@@ -501,7 +451,7 @@ struct SegmentedInlineViewSection: View {
 
         let controls = HStack(spacing: 2) {
             Button {
-                openFullView(view: view, baseViewPath: baseViewPath, hasInlineOverrides: hasInlineOverrides)
+                openFullView(baseViewPath: baseViewPath, hasInlineOverrides: hasInlineOverrides)
             } label: {
                 HStack(spacing: 3) {
                     Text("Full View")
@@ -523,7 +473,7 @@ struct SegmentedInlineViewSection: View {
             if allowsEditing {
                 Menu {
                     Button {
-                        openFullView(view: view, baseViewPath: baseViewPath, hasInlineOverrides: hasInlineOverrides)
+                        openFullView(baseViewPath: baseViewPath, hasInlineOverrides: hasInlineOverrides)
                     } label: {
                         Label("Open Full View", systemImage: "arrow.up.right.square")
                     }
@@ -852,30 +802,34 @@ struct SegmentedInlineViewSection: View {
                 Divider()
                     .overlay(Color(uiColor: .separator).opacity(0.35))
             }
-            HStack(spacing: 12) {
-                Button {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                        isExpanded.toggle()
-                    }
-                } label: {
-                    HStack(alignment: .center, spacing: 5) {
-                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                            .font(.caption.weight(.semibold))
-                            .accessibilityHidden(true)
-                        Text(isExpanded ? "Show less" : "Show \(slice.remainingCount) more")
-                            .font(.subheadline.weight(.medium))
-                    }
-                    .foregroundStyle(.secondary)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("inline-view-show-more-button")
-
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 14)
+            expansionButton(remainingCount: slice.remainingCount, accessibilityID: "inline-view-show-more-button")
         }
+    }
+
+    private func expansionButton(remainingCount: Int, accessibilityID: String) -> some View {
+        HStack(spacing: 12) {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(alignment: .center, spacing: 5) {
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .accessibilityHidden(true)
+                    Text(isExpanded ? "Show less" : "Show \(remainingCount) more")
+                        .font(.subheadline.weight(.medium))
+                }
+                .foregroundStyle(.secondary)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(accessibilityID)
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
     }
 
     // MARK: - Fallback / Error States
@@ -973,21 +927,20 @@ struct SegmentedInlineViewSection: View {
     }
 
     private func openFullView(
-        view: WorkspaceView,
         baseViewPath: String?,
         hasInlineOverrides: Bool
     ) {
         if let baseViewPath, !hasInlineOverrides {
             onOpenPage(baseViewPath)
         } else {
-            fullViewSheetState = FullViewSheetPayload()
+            onProjectFullView()
         }
     }
 }
 
 // MARK: - Full-Screen Inline View Sheet
 
-private struct InlineViewSheet: View {
+struct InlineViewSheet: View {
     @ObservedObject var store: WorkspaceStore
     let sync: WorkspaceSyncCoordinator?
     let view: WorkspaceView
@@ -1276,11 +1229,11 @@ struct InlineViewBlockEditorSheet: View {
 
     private var previewView: WorkspaceView? {
         let spec = rawJSONModified ? InlineViewBlockParser.parse(rawJSONText) : buildSpecFromForm()
-        guard let spec, case .resolved(let view, _, _, _) = spec.resolve(in: store, hostPath: parentPath) else {
-            return nil
-        }
         let directory = store.pathCatalog.containingDirectory(forStorage: parentPath)
-        return try? ViewEvaluator.prepare(view, directory: directory)
+        guard let spec, case .resolved(let view, _, _, _) = try? spec.prepare(
+            in: store, hostPath: parentPath, directory: directory
+        ) else { return nil }
+        return view
     }
 
     private var previewQueryKey: WorkspaceStore.ViewEvaluationKey? {
@@ -1318,7 +1271,7 @@ struct InlineViewBlockEditorSheet: View {
                     }
                     .onChange(of: selectedBasePath) { _, newValue in
                         if newValue == Self.customSourceTag {
-                            if filter.children.isEmpty {
+                            if presentation == .todos && filter.children.isEmpty {
                                 filter = InlineViewFilterHelpers.defaultCustomTodoFilter()
                             }
                         } else if let base = store.view(at: newValue) {
@@ -1405,7 +1358,7 @@ struct InlineViewBlockEditorSheet: View {
 
                 if presentation == .notes && notesLayout == .list {
                     Section("Show Properties") {
-                        ForEach(NotesRowPropertyCatalog.options(in: store)) { option in
+                        ForEach(store.notesRowPropertyOptions) { option in
                             Toggle(option.label, isOn: Binding(
                                 get: { rowProperties?.contains(option.key) ?? false },
                                 set: { selected in

@@ -533,27 +533,42 @@ final class SegmentedEditorSession {
         pendingPersistScope = nil
         _ = effectiveScope
 
-        guard allowsEditing else { return }
+        commitParsedDocument(
+            parsed, undoActionName: undoActionName, isStructural: isStructural,
+            selectionBefore: selectionBefore, selectionAfter: selectionAfter
+        )
+    }
+
+    @discardableResult
+    private func commitParsedDocument(
+        _ document: SegmentedDocument,
+        undoActionName: String?,
+        isStructural: Bool,
+        selectionBefore: UndoSelection?,
+        selectionAfter: UndoSelection?
+    ) -> Bool {
+        guard allowsEditing else { return false }
         let oldBody = persistedBody
         let updated = SegmentedDocumentCodec.applyingChanges(
             from: persistedDocument,
-            to: parsed,
+            to: document,
             in: oldBody,
             pluginFenceLanguages: pluginFenceLanguages
         )
         guard updated != oldBody else {
             pendingSelectionBeforeTyping = nil
-            return
+            return true
         }
-        guard onEdit?(oldBody, updated) == true else { return }
+        guard onEdit?(oldBody, updated) == true else { return false }
         let beforeSel = selectionBefore ?? pendingSelectionBeforeTyping ?? captureCurrentSelection()
         let afterSel = selectionAfter ?? captureCurrentSelection()
         pendingSelectionBeforeTyping = nil
 
+        if parsed != document { parsed = document }
         persistedBody = updated
         persistedDocument = SegmentedDocumentCodec.parse(
             updated,
-            preservingIDsFrom: parsed.blocks,
+            preservingIDsFrom: document.blocks,
             pluginFenceLanguages: pluginFenceLanguages
         )
         recordUndo(
@@ -564,6 +579,7 @@ final class SegmentedEditorSession {
             selectionBefore: beforeSel,
             selectionAfter: afterSel
         )
+        return true
     }
 
     func updateTitle(_ value: String) {
@@ -590,18 +606,20 @@ final class SegmentedEditorSession {
 
     func insertExternalSnippet(_ snippet: String, undoActionName: String? = nil) {
         guard allowsEditing else { return }
-        let trimmed = snippet.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
         flushPendingPersist()
-        let blocks = SegmentedDocumentCodec.parse(
-            trimmed,
-            pluginFenceLanguages: pluginFenceLanguages
-        ).blocks
-        guard !blocks.isEmpty else { return }
-        insertBlocksAtCurrentCursor(
-            blocks,
-            undoActionName: undoActionName,
-            isStructural: undoActionName != nil
+        insertSnippet(snippet, undoActionName: undoActionName, capturedAnchor: nil)
+    }
+
+    @discardableResult
+    private func insertSnippet(
+        _ markdown: String, undoActionName: String?, capturedAnchor: InsertionAnchor?
+    ) -> Bool {
+        let trimmed = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let blocks = SegmentedDocumentCodec.parse(trimmed, pluginFenceLanguages: pluginFenceLanguages).blocks
+        return insertBlocksAtCurrentCursor(
+            blocks, undoActionName: undoActionName, isStructural: undoActionName != nil,
+            capturedAnchor: capturedAnchor
         )
     }
 
@@ -633,48 +651,48 @@ final class SegmentedEditorSession {
 
     func captureBlockInsertion() -> CapturedBlockInsertion? {
         guard allowsEditing else { return nil }
+        flushPendingPersist()
+        guard SegmentedDocumentCodec.applyingChanges(
+            from: persistedDocument, to: parsed, in: persistedBody, pluginFenceLanguages: pluginFenceLanguages
+        ) == persistedBody else { return nil }
         let sourcePath = path
         let source = parsed
+        let sourceBody = persistedBody
         let anchor = resolveInsertionAnchor() ?? .atBlockIndex(source.blocks.count)
         var consumed = false
         return { [weak self] markdown, undoName in
             guard !consumed else { return false }
             consumed = true
-            guard let self, self.allowsEditing, self.path == sourcePath, self.parsed == source else {
+            guard let self, self.allowsEditing, self.path == sourcePath,
+                  self.parsed == source, self.persistedBody == sourceBody else {
                 return false
             }
-            let blocks = SegmentedDocumentCodec.parse(markdown, pluginFenceLanguages: self.pluginFenceLanguages).blocks
-            guard !blocks.isEmpty else { return false }
-            self.insertBlocksAtCurrentCursor(
-                blocks,
-                undoActionName: undoName,
-                isStructural: true,
-                capturedAnchor: anchor
-            )
-            return true
+            return self.insertSnippet(markdown, undoActionName: undoName, capturedAnchor: anchor)
         }
     }
 
+    @discardableResult
     private func insertBlocksAtCurrentCursor(
         _ blocks: [SegmentedBlock],
         undoActionName: String?,
         isStructural: Bool,
         capturedAnchor: InsertionAnchor? = nil
-    ) {
-        guard allowsEditing, !blocks.isEmpty else { return }
+    ) -> Bool {
+        guard allowsEditing, !blocks.isEmpty else { return false }
+        var document = parsed
         let anchor = capturedAnchor ?? resolveInsertionAnchor()
         var beforeSelection = captureCurrentSelection()
-        var insertedFirstIndex = parsed.blocks.count
+        var insertedFirstIndex = document.blocks.count
 
         switch anchor {
         case .startOfDocument:
             beforeSelection = .title
             insertedFirstIndex = 0
-            parsed.blocks.insert(contentsOf: blocks, at: 0)
+            document.blocks.insert(contentsOf: blocks, at: 0)
 
         case .prose(let blockID, let selection):
-            if let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
-               case .prose(_, let proseText) = parsed.blocks[blockIndex] {
+            if let blockIndex = document.blocks.firstIndex(where: { $0.id == blockID }),
+               case .prose(_, let proseText) = document.blocks[blockIndex] {
                 let maxLen = (proseText as NSString).length
                 let clampedLoc = max(0, min(selection.location, maxLen))
                 let clampedLen = max(0, min(selection.length, maxLen - clampedLoc))
@@ -703,15 +721,15 @@ final class SegmentedEditorSession {
                         replacement.append(.prose(id: blockID, text: cleanAfter))
                     }
                 }
-                parsed.blocks.replaceSubrange(blockIndex...blockIndex, with: replacement)
+                document.blocks.replaceSubrange(blockIndex...blockIndex, with: replacement)
             } else {
-                insertedFirstIndex = parsed.blocks.count
-                parsed.blocks.append(contentsOf: blocks)
+                insertedFirstIndex = document.blocks.count
+                document.blocks.append(contentsOf: blocks)
             }
 
         case .checklistItem(let blockID, let itemID):
-            if let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
-               case .checklist(_, let items) = parsed.blocks[blockIndex] {
+            if let blockIndex = document.blocks.firstIndex(where: { $0.id == blockID }),
+               case .checklist(_, let items) = document.blocks[blockIndex] {
                 if let itemIdx = items.firstIndex(where: { $0.id == itemID }),
                    itemIdx + 1 < items.count {
                     let beforeItems = Array(items[...itemIdx])
@@ -720,44 +738,44 @@ final class SegmentedEditorSession {
                     insertedFirstIndex = blockIndex + 1
                     replacement.append(contentsOf: blocks)
                     replacement.append(.checklist(items: afterItems))
-                    parsed.blocks.replaceSubrange(blockIndex...blockIndex, with: replacement)
+                    document.blocks.replaceSubrange(blockIndex...blockIndex, with: replacement)
                 } else {
                     insertedFirstIndex = blockIndex + 1
-                    parsed.blocks.insert(contentsOf: blocks, at: insertedFirstIndex)
+                    document.blocks.insert(contentsOf: blocks, at: insertedFirstIndex)
                 }
             } else {
-                insertedFirstIndex = parsed.blocks.count
-                parsed.blocks.append(contentsOf: blocks)
+                insertedFirstIndex = document.blocks.count
+                document.blocks.append(contentsOf: blocks)
             }
 
         case .afterBlock(let blockID):
-            if let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }) {
-                if Self.isAtomicBlock(parsed.blocks[blockIndex]) {
+            if let blockIndex = document.blocks.firstIndex(where: { $0.id == blockID }) {
+                if Self.isAtomicBlock(document.blocks[blockIndex]) {
                     beforeSelection = .selectedBlock(blockIndex: blockIndex)
                 }
                 insertedFirstIndex = blockIndex + 1
-                parsed.blocks.insert(contentsOf: blocks, at: insertedFirstIndex)
+                document.blocks.insert(contentsOf: blocks, at: insertedFirstIndex)
             } else {
-                insertedFirstIndex = parsed.blocks.count
-                parsed.blocks.append(contentsOf: blocks)
+                insertedFirstIndex = document.blocks.count
+                document.blocks.append(contentsOf: blocks)
             }
 
         case .atBlockIndex(let rawIndex):
-            insertedFirstIndex = max(0, min(rawIndex, parsed.blocks.count))
-            parsed.blocks.insert(contentsOf: blocks, at: insertedFirstIndex)
+            insertedFirstIndex = max(0, min(rawIndex, document.blocks.count))
+            document.blocks.insert(contentsOf: blocks, at: insertedFirstIndex)
 
         case nil:
-            insertedFirstIndex = parsed.blocks.count
-            parsed.blocks.append(contentsOf: blocks)
+            insertedFirstIndex = document.blocks.count
+            document.blocks.append(contentsOf: blocks)
         }
 
         if blocks.contains(where: { if case .prose = $0 { return true }; return false }) {
-            mergeAdjacentProseBlocks()
+            Self.mergeAdjacentProseBlocks(&document.blocks)
         }
 
         let singleInsertedAtomic: (id: UUID, index: Int)? = {
             guard blocks.count == 1, Self.isAtomicBlock(blocks[0]),
-                  let idx = parsed.blocks.firstIndex(where: { $0.id == blocks[0].id }) else {
+                  let idx = document.blocks.firstIndex(where: { $0.id == blocks[0].id }) else {
                 return nil
             }
             return (blocks[0].id, idx)
@@ -766,25 +784,23 @@ final class SegmentedEditorSession {
         let afterSelection: UndoSelection = singleInsertedAtomic.map { .selectedBlock(blockIndex: $0.index) }
             ?? captureCurrentSelection()
 
+        guard commitParsedDocument(
+            document, undoActionName: undoActionName, isStructural: isStructural,
+            selectionBefore: beforeSelection, selectionAfter: afterSelection
+        ) else { return false }
+
         if let lastInserted = blocks.last,
-           parsed.blocks.contains(where: { $0.id == lastInserted.id }) {
+           document.blocks.contains(where: { $0.id == lastInserted.id }) {
             lastInsertionAnchor = .afterBlock(lastInserted.id)
         } else {
-            lastInsertionAnchor = .atBlockIndex(min(insertedFirstIndex + blocks.count, parsed.blocks.count))
+            lastInsertionAnchor = .atBlockIndex(min(insertedFirstIndex + blocks.count, document.blocks.count))
         }
-
-        persist(
-            scope: .document,
-            undoActionName: undoActionName,
-            isStructural: isStructural,
-            selectionBefore: beforeSelection,
-            selectionAfter: afterSelection
-        )
 
         if let inserted = singleInsertedAtomic {
             selectAtomicBlock(inserted.id)
             requestScrollToBlock(inserted.id)
         }
+        return true
     }
 
     enum AttachmentInsertionTarget {
@@ -1625,13 +1641,17 @@ final class SegmentedEditorSession {
     }
 
     private func mergeAdjacentProseBlocks() {
+        Self.mergeAdjacentProseBlocks(&parsed.blocks)
+    }
+
+    private static func mergeAdjacentProseBlocks(_ blocks: inout [SegmentedBlock]) {
         var i = 0
-        while i + 1 < parsed.blocks.count {
-            if case .prose(let idA, let textA) = parsed.blocks[i],
-               case .prose(_, let textB) = parsed.blocks[i + 1] {
+        while i + 1 < blocks.count {
+            if case .prose(let idA, let textA) = blocks[i],
+               case .prose(_, let textB) = blocks[i + 1] {
                 let merged = textA.isEmpty ? textB : (textB.isEmpty ? textA : "\(textA)\n\n\(textB)")
-                parsed.blocks[i] = .prose(id: idA, text: merged)
-                parsed.blocks.remove(at: i + 1)
+                blocks[i] = .prose(id: idA, text: merged)
+                blocks.remove(at: i + 1)
             } else {
                 i += 1
             }

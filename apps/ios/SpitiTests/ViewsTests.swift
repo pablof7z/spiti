@@ -1923,10 +1923,5 @@ final class ViewsTests: XCTestCase {
         let dimmedCell = try XCTUnwrap(byID["view-note-projects/sticky-done.md"])
         XCTAssertEqual(dimmedCell.contentView.alpha, ViewStickyRetention.nonMatchingOpacity, accuracy: 0.001)
         XCTAssertEqual(dimmedCell.accessibilityValue, "No longer matches filter")
-
-        XCTAssertEqual(
-            ViewResultsView<EmptyView>.stableLinkListItemID(forPath: "projects/Active-Task.md"),
-            ViewResultsView<EmptyView>.stableLinkListItemID(forPath: "projects/active-task.md")
-        )
     }
 }

@@ -103,7 +103,15 @@ final class InlineViewBlockTests: XCTestCase {
         let session = SegmentedEditorSession()
         session.allowsEditing = true
         session.path = "projects/spiti/overview.md"
-        session.loadFromBody("First paragraph.\n\nSecond paragraph.", preserveBlockIDs: false)
+        let original = "First paragraph.\n\nSecond paragraph."
+        session.loadFromBody(original, preserveBlockIDs: false)
+        let undo = session.undoManager
+        var persisted = original
+        session.onEdit = { expected, next in
+            guard expected == persisted else { return false }
+            persisted = next
+            return true
+        }
         guard case .prose(let id, _) = session.parsed.blocks.first else {
             return XCTFail("Expected initial prose")
         }
@@ -124,6 +132,16 @@ final class InlineViewBlockTests: XCTestCase {
         let stale = try XCTUnwrap(session.captureBlockInsertion())
         session.path = "projects/other/overview.md"
         XCTAssertFalse(stale(markdown, "Insert Inline View"))
+        session.path = "projects/spiti/overview.md"
+        undo.undo()
+        XCTAssertEqual(persisted, original)
+        XCTAssertFalse(SegmentedDocumentCodec.serialize(session.parsed).contains("spiti-view"))
+
+        let rejected = try XCTUnwrap(session.captureBlockInsertion())
+        session.onEdit = { _, _ in false }
+        let beforeRejectedInsertion = session.parsed
+        XCTAssertFalse(rejected(markdown, "Insert Inline View"))
+        XCTAssertEqual(session.parsed, beforeRejectedInsertion)
     }
 
     func testResolvedNotesListRealizesNativeMetadataStack() throws {
@@ -142,14 +160,51 @@ final class InlineViewBlockTests: XCTestCase {
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
             host.view.layoutIfNeeded()
         }
-        func find<T: UIView>(_ type: T.Type, in root: UIView) -> T? {
-            (root as? T) ?? root.subviews.lazy.compactMap { find(type, in: $0) }.first
-        }
         let collection = try XCTUnwrap(find(SelfSizingLinkListCollectionView.self, in: host.view))
         let cell = try XCTUnwrap(collection.visibleCells.first as? LinkListDisplayCell)
         XCTAssertTrue(cell.accessibilityValue?.contains("Status, in-progress") == true)
         XCTAssertTrue(cell.accessibilityValue?.contains("priority, High") == true)
         XCTAssertNotNil(find(LinkListStatusPillView.self, in: cell))
+        let stack = try XCTUnwrap(find(UIStackView.self, in: cell, identifier: "notes-row-properties"))
+        XCTAssertEqual(stack.axis, .vertical)
+        XCTAssertEqual(stack.arrangedSubviews.count, 3)
+    }
+
+    func testInlineViewFormsMountNativeNavigationAndInput() throws {
+        let (store, root) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 650, height: 900))
+        let presenter = UIViewController()
+        window.rootViewController = presenter
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        for mode in [InlineViewBlockEditorSheet.Mode.insert, .edit] {
+            let form = UIHostingController(rootView: InlineViewBlockEditorSheet(
+                store: store, parentPath: "projects/spiti/overview.md",
+                initialRawCode: mode == .edit ? #"{"viewAs":"notes","title":"Work"}"# : nil,
+                mode: mode
+            ) { _ in })
+            form.modalPresentationStyle = .pageSheet
+            presenter.present(form, animated: false)
+            for _ in 0..<6 {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                form.view.layoutIfNeeded()
+            }
+            XCTAssertTrue(presenter.presentedViewController === form)
+            XCTAssertNotNil(form.presentationController)
+            XCTAssertNotNil(find(UINavigationBar.self, in: form.view))
+            XCTAssertNotNil(find(UIScrollView.self, in: form.view))
+            XCTAssertNotNil(find(UITextField.self, in: form.view))
+            XCTAssertNotNil(find(UISegmentedControl.self, in: form.view))
+            presenter.dismiss(animated: false)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        }
+    }
+
+    private func find<T: UIView>(_ type: T.Type, in root: UIView, identifier: String? = nil) -> T? {
+        if let match = root as? T, identifier == nil || root.accessibilityIdentifier == identifier { return match }
+        return root.subviews.lazy.compactMap { self.find(type, in: $0, identifier: identifier) }.first
     }
 
     func testInlineViewParserRejectsInvalidAndEmptyJSON() {

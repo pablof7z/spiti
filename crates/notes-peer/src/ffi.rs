@@ -18,6 +18,7 @@ use crate::{
     logical_path::{
         LogicalPath, PathResolver, WorkspaceLinkTarget,
         format_markdown_destination as core_format_markdown_destination,
+        is_explicit_relative_path as core_is_explicit_relative_path,
         parse_standalone_attachment_line as core_parse_standalone_attachment_line,
     },
     markdown::MarkdownRoot,
@@ -452,6 +453,11 @@ pub fn logical_parent_path(logical_path: String) -> Option<String> {
             .as_str()
             .to_owned(),
     )
+}
+
+#[uniffi::export]
+pub fn is_explicit_relative_path(reference: String) -> bool {
+    core_is_explicit_relative_path(&reference)
 }
 
 #[uniffi::export]

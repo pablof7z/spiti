@@ -3071,6 +3071,7 @@ struct WorkspaceDocumentScreen: View {
     @State private var focusEditorTrigger = 0
     @State private var editorFlushHandle = EditorFlushHandle()
     @State private var blockInsertion: BlockInsertionPresentation?
+    @State private var documentIsVisible = false
     @Environment(\.documentBlockRequests) private var blockRequests
 
     private struct BlockInsertionPresentation: Identifiable {
@@ -3083,7 +3084,7 @@ struct WorkspaceDocumentScreen: View {
     @discardableResult
     private func beginBlockInsertion(_ kind: DocumentBlockKind) -> Bool {
         let document = NoteDocument(currentSource)
-        guard isActivePane, !document.isContact, !document.isView, blockInsertion == nil,
+        guard documentIsVisible, isActivePane, !document.isContact, !document.isView, blockInsertion == nil,
               let commit = editorFlushHandle.captureBlockInsertion?() else { return false }
         blockInsertion = BlockInsertionPresentation(kind: kind, hostPath: effectivePath, commit: commit)
         return true
@@ -3520,6 +3521,7 @@ struct WorkspaceDocumentScreen: View {
             )
         }
         .onAppear {
+            documentIsVisible = true
             observedEnabledPluginIDs = store.pluginHost.enabledPluginIDs
             publishInspectorTarget()
         }
@@ -3532,6 +3534,8 @@ struct WorkspaceDocumentScreen: View {
             publishInspectorTarget()
         }
         .onDisappear {
+            documentIsVisible = false
+            blockInsertion = nil
             workspaceInspectorController?.clear(token: inspectorRegistrationToken)
         }
         .onReceive(NotificationCenter.default.publisher(for: .spitiToggleProperties)) { notification in
@@ -3660,6 +3664,7 @@ struct WorkspaceDocumentScreen: View {
             activeDraft = draft
             return
         }
+        blockInsertion = nil
         flushAndCommitDraftIfNeeded(notifyRoute: false)
         if let oldPath = activePath {
             finalizeLeavingDocument(path: oldPath, isCompactDraftHandoff: false)

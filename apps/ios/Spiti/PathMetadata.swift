@@ -164,6 +164,17 @@ struct PathMetadataStore: Equatable {
         return result
     }
 
+    var fieldLabelsByKey: [String: String] {
+        var labels: [String: String] = [:]
+        for path in slicesByPath.keys.sorted() {
+            for field in fields(for: path) {
+                let key = PropertySchema.normalizeKey(field.key)
+                if labels[key] == nil { labels[key] = field.label }
+            }
+        }
+        return labels
+    }
+
     func readOnlyFields(for path: String) -> [PathMetadataField] {
         fields(for: path).filter(\.isReadOnly)
     }

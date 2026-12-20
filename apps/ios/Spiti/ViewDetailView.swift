@@ -1,4 +1,3 @@
-import CryptoKit
 import SwiftUI
 
 /// Native View screen: clean edge-to-edge content with native inline-editable navigation title,
@@ -1263,16 +1262,6 @@ struct ViewResultsView<FilterBar: View>: View {
         }
     }
 
-    static func stableLinkListItemID(forPath path: String) -> UUID {
-        let digest = Array(SHA256.hash(data: Data(path.lowercased().utf8)))
-        return UUID(uuid: (
-            digest[0], digest[1], digest[2], digest[3],
-            digest[4], digest[5], digest[6], digest[7],
-            digest[8], digest[9], digest[10], digest[11],
-            digest[12], digest[13], digest[14], digest[15]
-        ))
-    }
-
     private var notesListBody: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
@@ -1667,7 +1656,7 @@ extension PathSettingsSectionItem {
     }
 }
 
-/// Presents already evaluated notes in the same native list as authored link rows.
+/// Projects evaluated entries into shared native link-list display rows.
 struct NotesResultList: View {
     let entries: [WorkspaceEntrySummary]
     @ObservedObject var store: WorkspaceStore
@@ -1678,42 +1667,51 @@ struct NotesResultList: View {
     var rowAccessibilityIDPrefix = "view-note-"
     let onOpenPage: (String) -> Void
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    #if targetEnvironment(macCatalyst)
+    @Environment(\.workspaceOpenResolvedNote) private var openResolvedNote
+    #endif
+
     var body: some View {
-        let _ = store.pathMetadataTick
-        let unread = store.activeUnseenPaths
-        let fields = view.rowProperties ?? []
-        let entriesByPath = Dictionary(entries.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
-        let metadata = fields.isEmpty ? [:] : entriesByPath.mapValues { entry in
-            NotesRowPropertyCatalog.project(
-                entry, selection: fields, isUnread: unread.contains(entry.path.lowercased()), store: store
+        let selection = view.rowProperties ?? []
+        let unread = selection.contains(.unread) ? store.activeUnseenPaths : []
+        let hasAnyIcon = entries.contains { store.hasNoteIcon(forPath: $0.path, frontmatterIcon: $0.icon) }
+        let rows = entries.map { entry in
+            var row = LinkListDisplayRow.forEntry(
+                entry, title: entry.title,
+                iconImage: store.noteIconImage(forPath: entry.path, frontmatterIcon: entry.icon),
+                isExternal: false, isDimmed: dimmedTargets.contains(entry.path.lowercased()),
+                listHasAnyIcon: hasAnyIcon, accessibilityIdentifier: rowAccessibilityIDPrefix + entry.path
             )
+            row.notesMetadata = store.notesRowMetadata(for: entry, selection: selection, isUnread: unread.contains(entry.path.lowercased()))
+            return ReadOnlyLinkList.Row(path: entry.path, display: row)
         }
-        SegmentedLinkListSection(
-            items: entries.map { entry in
-                SegmentedLinkListItem(
-                    id: ViewResultsView<EmptyView>.stableLinkListItemID(forPath: entry.path),
-                    target: entry.path, label: entry.title, alias: nil, usesWikilink: false
-                )
-            },
-            store: store,
-            parentPath: hostPath,
-            appearance: store.resolvedAppearance(forNotePath: hostPath).effective,
-            allowsEditing: false,
-            showArchived: true,
-            dimmedTargets: dimmedTargets,
-            rowAccessibilityIDPrefix: rowAccessibilityIDPrefix,
-            resolvedResults: entriesByPath,
-            resultMetadata: metadata,
-            onOpenLink: onOpenPage,
-            onAddItem: { _ in },
-            onCreateNoteForTitle: { _ in nil },
-            onUpdateItem: { _ in },
-            onRemoveItem: { _ in },
-            onArchiveLink: sync.map { sync in { path in try? sync.setArchived(true, path: path) } },
-            canArchiveLink: { store.canArchive(path: $0) },
-            onReorder: { _, _ in },
-            onMoveItem: { _, _ in },
-            blockID: ViewResultsView<EmptyView>.stableLinkListItemID(forPath: "view-notes:\(view.id)")
+        ReadOnlyLinkList(
+            rows: rows, appearance: store.resolvedAppearance(forNotePath: hostPath).effective,
+            hasAnyIcon: hasAnyIcon, isAccessibilitySize: dynamicTypeSize.isAccessibilitySize,
+            onOpen: onOpenPage, contextActions: contextActions
         )
+    }
+
+    private func contextActions(for path: String) -> [UIMenuElement] {
+        var openActions = [UIAction(title: "Open", image: UIImage(systemName: "doc.text")) { _ in
+            onOpenPage(path)
+        }]
+        #if targetEnvironment(macCatalyst)
+        if let openResolvedNote {
+            openActions.append(contentsOf: WorkspaceNavigator.workspaceNoteContextActions(
+                target: WorkspaceResolvedNoteTarget(path: path), openLinkInSplit: openResolvedNote
+            ))
+        }
+        #endif
+        var sections: [UIMenuElement] = [UIMenu(options: .displayInline, children: openActions)]
+        if let sync, store.canArchive(path: path) {
+            sections.append(UIMenu(options: .displayInline, children: [
+                UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { _ in
+                    try? sync.setArchived(true, path: path)
+                }
+            ]))
+        }
+        return sections
     }
 }

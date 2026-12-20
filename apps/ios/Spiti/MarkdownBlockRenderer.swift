@@ -961,6 +961,15 @@ extension InlineViewBlockSpec {
             }
         )
     }
+    @MainActor
+    func prepare(in store: WorkspaceStore, hostPath: String, directory: CanonicalLogicalPath?) throws -> InlineViewResolution {
+        let authored = resolve(in: store, hostPath: hostPath)
+        guard case .resolved(let view, let basePath, let limit, let overrides) = authored else { return authored }
+        let bound = try ViewEvaluator.prepare(view, directory: directory)
+        return .resolved(view: bound, baseViewPath: basePath, limit: limit,
+                         hasInlineOverrides: overrides || bound.filter != view.filter)
+    }
+
 }
 
 enum InlineViewResolution: Equatable {
