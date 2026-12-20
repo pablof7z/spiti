@@ -1280,9 +1280,6 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                     openActions.append(UIAction(title: "Open in Browser", image: UIImage(systemName: "safari")) { _ in
                         openWebLink(url, .externalApp)
                     })
-                    openActions.append(contentsOf: WorkspaceNavigator.workspaceNoteContextActions(
-                        target: WorkspaceResolvedNoteTarget(path: resolved.path), openLinkInSplit: open
-                    ))
                 } else if !isExternal, let openLinkInSplit = self.controller.openLinkInSplit {
                     openActions.append(contentsOf: WorkspaceNavigator.workspaceNoteContextActions(
                         target: item.target,

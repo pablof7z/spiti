@@ -1694,7 +1694,7 @@ struct NotesResultList: View {
     }
 
     private func contextActions(for path: String) -> [UIMenuElement] {
-        var openActions = [UIAction(title: "Open", image: UIImage(systemName: "doc.text")) { _ in
+        var openActions: [UIMenuElement] = [UIAction(title: "Open", image: UIImage(systemName: "doc.text")) { _ in
             onOpenPage(path)
         }]
         #if targetEnvironment(macCatalyst)

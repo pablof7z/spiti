@@ -1428,24 +1428,6 @@ struct InlineViewBlockEditorSheet: View {
                     }
                 }
 
-                if presentation == .notes && notesLayout == .list {
-                    Section("Show Properties") {
-                        ForEach(store.notesRowPropertyOptions) { option in
-                            Toggle(option.label, isOn: Binding(
-                                get: { rowProperties?.contains(option.key) ?? false },
-                                set: { selected in
-                                    var fields = rowProperties ?? []
-                                    fields.removeAll { $0 == option.key }
-                                    if selected { fields.append(option.key) }
-                                    rowProperties = fields
-                                    syncRawJSONFromForm()
-                                }
-                            ))
-                            .accessibilityIdentifier("inline-view-property-" + option.key.rawValue)
-                        }
-                    }
-                }
-
                 Section("Filters") {
                     if let hostDirectory {
                         Toggle("Only in \(hostDirectory)", isOn: Binding(
@@ -1484,6 +1466,24 @@ struct InlineViewBlockEditorSheet: View {
                             Text("\(count)")
                                 .font(.subheadline.weight(.medium).monospacedDigit())
                                 .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                if presentation == .notes && notesLayout == .list {
+                    Section("Show Properties") {
+                        ForEach(store.notesRowPropertyOptions) { option in
+                            Toggle(option.label, isOn: Binding(
+                                get: { rowProperties?.contains(option.key) ?? false },
+                                set: { selected in
+                                    var fields = rowProperties ?? []
+                                    fields.removeAll { $0 == option.key }
+                                    if selected { fields.append(option.key) }
+                                    rowProperties = fields
+                                    syncRawJSONFromForm()
+                                }
+                            ))
+                            .accessibilityIdentifier("inline-view-property-" + option.key.rawValue)
                         }
                     }
                 }
