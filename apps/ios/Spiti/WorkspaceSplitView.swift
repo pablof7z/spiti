@@ -590,6 +590,10 @@ struct WorkspaceSplitView: View {
                     onOpenSettings: onShowSettings,
                     onOpenGroupInNewWindow: onOpenGroupInNewWindow
                 )
+                .padding(.trailing, 52)
+                .overlay(alignment: .trailing) {
+                    WorkspaceDownloadIndicator(download: sync.download)
+                }
                 .padding(.horizontal, 8)
                 .padding(.top, 2)
                 .padding(.bottom, 4)
@@ -597,7 +601,11 @@ struct WorkspaceSplitView: View {
             }
         #else
         outline
-            .ignoresSafeArea(edges: .bottom)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                WorkspaceDownloadIndicator(download: sync.download)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+            }
             .navigationTitle(resolvedGroupTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarTitleMenu {
