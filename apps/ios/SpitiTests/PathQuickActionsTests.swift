@@ -61,8 +61,8 @@ final class PathQuickActionsTests: XCTestCase {
                 )
                 XCTAssertEqual(resolved.count, 1, "Expected 1 action for \(projectScope) on \(surface)")
                 XCTAssertEqual(resolved.first?.action.name, "New bug")
-                XCTAssertEqual(resolved.first?.definedAtScopePath, "/projects")
-                XCTAssertEqual(resolved.first?.anchorScopePath, projectScope)
+                XCTAssertEqual(resolved.first?.definedAtScopePath, CanonicalLogicalPath("/projects"))
+                XCTAssertEqual(resolved.first?.anchorScopePath, CanonicalLogicalPath(projectScope))
                 XCTAssertEqual(resolved.first?.targetDirectory, expectedDir)
             }
         }
@@ -96,7 +96,7 @@ final class PathQuickActionsTests: XCTestCase {
             shared: shared
         )
         XCTAssertEqual(paletteActions.count, 1)
-        XCTAssertEqual(paletteActions.first?.anchorScopePath, "/projects/spiti")
+        XCTAssertEqual(paletteActions.first?.anchorScopePath, CanonicalLogicalPath("/projects/spiti"))
         XCTAssertEqual(paletteActions.first?.targetDirectory, "projects/spiti/work-items")
     }
 
@@ -143,7 +143,7 @@ final class PathQuickActionsTests: XCTestCase {
             shared: shared
         )
         XCTAssertEqual(inherited.map(\.action.id), ["quick-note"])
-        XCTAssertEqual(inherited.first?.definedAtScopePath, "/")
+        XCTAssertEqual(inherited.first?.definedAtScopePath, CanonicalLogicalPath("/"))
 
         // On a child of /projects/spiti, `release-note` (.thisPath) does NOT appear, while `quick-note` (.descendants) does.
         let childHeader = PathQuickActionResolver.resolveActions(
@@ -263,8 +263,8 @@ final class PathQuickActionsTests: XCTestCase {
         let action = makeNewBugAction()
         let resolved = ResolvedPathQuickAction(
             action: action,
-            definedAtScopePath: "/projects",
-            anchorScopePath: "/projects/spiti",
+            definedAtScopePath: CanonicalLogicalPath("/projects"),
+            anchorScopePath: CanonicalLogicalPath("/projects/spiti"),
             targetDirectory: "projects/spiti/work-items",
             isPersonal: false
         )
@@ -454,8 +454,8 @@ final class PathQuickActionsTests: XCTestCase {
         )
         let resolved = ResolvedPathQuickAction(
             action: action,
-            definedAtScopePath: "/projects",
-            anchorScopePath: "/projects/spiti",
+            definedAtScopePath: CanonicalLogicalPath("/projects"),
+            anchorScopePath: CanonicalLogicalPath("/projects/spiti"),
             targetDirectory: "projects/spiti/work-items",
             isPersonal: false
         )
@@ -540,8 +540,8 @@ final class PathQuickActionsTests: XCTestCase {
         )
         let resolved = ResolvedPathQuickAction(
             action: action,
-            definedAtScopePath: "/projects/spiti",
-            anchorScopePath: "/projects/spiti",
+            definedAtScopePath: CanonicalLogicalPath("/projects/spiti"),
+            anchorScopePath: CanonicalLogicalPath("/projects/spiti"),
             targetDirectory: "projects/spiti",
             isPersonal: false
         )
@@ -584,8 +584,8 @@ final class PathQuickActionsTests: XCTestCase {
         )
         let resolved = ResolvedPathQuickAction(
             action: action,
-            definedAtScopePath: "/projects",
-            anchorScopePath: "/projects/spiti",
+            definedAtScopePath: CanonicalLogicalPath("/projects"),
+            anchorScopePath: CanonicalLogicalPath("/projects/spiti"),
             targetDirectory: "projects/spiti",
             isPersonal: false
         )
@@ -613,8 +613,8 @@ final class PathQuickActionsTests: XCTestCase {
 
         let resolved = ResolvedPathQuickAction(
             action: makeNewBugAction(),
-            definedAtScopePath: "/projects",
-            anchorScopePath: "/projects/spiti",
+            definedAtScopePath: CanonicalLogicalPath("/projects"),
+            anchorScopePath: CanonicalLogicalPath("/projects/spiti"),
             targetDirectory: "projects/spiti/work-items",
             isPersonal: false
         )

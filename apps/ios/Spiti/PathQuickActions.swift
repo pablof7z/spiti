@@ -286,13 +286,17 @@ enum QuickActionSurface: Equatable, Sendable {
 
 struct ResolvedPathQuickAction: Equatable, Hashable, Identifiable, Sendable {
     let action: PathQuickAction
-    let definedAtScopePath: String
-    let anchorScopePath: String
+    let definedAtScopePath: CanonicalLogicalPath
+    let anchorScopePath: CanonicalLogicalPath
     let targetDirectory: String
     let isPersonal: Bool
 
     var id: String {
-        "\(definedAtScopePath.lowercased())::\(action.id.lowercased())::\(anchorScopePath.lowercased())"
+        "\(definedAtScopePath.rawValue)::\(action.id.lowercased())::\(anchorScopePath.rawValue)"
+    }
+
+    var launcherCommandID: String {
+        "quick-action.\(definedAtScopePath.rawValue).\(action.id.lowercased())"
     }
 
     var displayTargetPath: String {
@@ -608,6 +612,7 @@ enum PathQuickActionResolver {
                 shared: shared
             )
 
+            let definedScope = CanonicalLogicalPath(ancestor)
             for (action, isPersonal) in defined {
                 let anchor: String?
                 switch action.scope {
@@ -629,14 +634,15 @@ enum PathQuickActionResolver {
                 }
 
                 guard let anchor else { continue }
-                let dedupeKey = "\(action.id.lowercased())::\(anchor.lowercased())"
+                let anchorScope = CanonicalLogicalPath(anchor)
+                let dedupeKey = "\(action.id.lowercased())::\(anchorScope.rawValue)"
                 guard seenActionIDs.insert(dedupeKey).inserted else { continue }
 
                 let targetDir = resolveTargetDirectory(targetPath: action.targetPath, anchorScopePath: anchor)
                 results.append(ResolvedPathQuickAction(
                     action: action,
-                    definedAtScopePath: ancestor,
-                    anchorScopePath: anchor,
+                    definedAtScopePath: definedScope,
+                    anchorScopePath: anchorScope,
                     targetDirectory: targetDir,
                     isPersonal: isPersonal
                 ))
@@ -653,6 +659,7 @@ enum PathQuickActionResolver {
         shared: [String: SettingsNode]
     ) -> [ResolvedPathQuickAction] {
         let normalized = LayeredSettingsResolver.normalizePath(scopePath)
+        let canonicalScope = CanonicalLogicalPath(normalized)
         return resolveActions(
             forScopePath: normalized,
             surface: .pageHeader,
@@ -660,7 +667,7 @@ enum PathQuickActionResolver {
             local: local,
             shared: shared
         ).filter {
-            $0.definedAtScopePath.caseInsensitiveCompare(normalized) != .orderedSame
+            $0.definedAtScopePath != canonicalScope
         }
     }
 }

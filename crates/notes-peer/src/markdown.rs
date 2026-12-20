@@ -426,51 +426,37 @@ pub enum DocumentKind {
     Template,
 }
 
-const DOCUMENT_KINDS: &[(DocumentKind, &str, bool)] = &[
-    (DocumentKind::Note, "note", false),
-    (DocumentKind::Contact, "contact", false),
-    (DocumentKind::View, "view", true),
-    (DocumentKind::Template, "template", true),
+const DOCUMENT_KINDS: &[(DocumentKind, &str)] = &[
+    (DocumentKind::Note, "note"),
+    (DocumentKind::Contact, "contact"),
+    (DocumentKind::View, "view"),
+    (DocumentKind::Template, "template"),
 ];
 
 impl DocumentKind {
     pub(crate) fn from_token(token: &str) -> Option<Self> {
         DOCUMENT_KINDS
             .iter()
-            .find_map(|&(kind, name, _)| (token == name).then_some(kind))
+            .find_map(|&(kind, name)| (token == name).then_some(kind))
     }
 
     fn from_type(value: &str) -> Self {
         Self::from_token(&value.trim().to_ascii_lowercase()).unwrap_or_default()
     }
 
-    pub(crate) fn excludes_from_content(self) -> bool {
-        DOCUMENT_KINDS
-            .iter()
-            .any(|&(kind, _, excluded)| kind == self && excluded)
-    }
-
     pub(crate) fn as_str(&self) -> &'static str {
         DOCUMENT_KINDS
             .iter()
-            .find_map(|&(kind, token, _)| (kind == *self).then_some(token))
+            .find_map(|&(kind, token)| (kind == *self).then_some(token))
             .expect("document kinds have canonical tokens")
     }
-}
-
-#[uniffi::export]
-pub fn excluded_content_document_kinds() -> Vec<DocumentKind> {
-    DOCUMENT_KINDS
-        .iter()
-        .filter_map(|&(kind, _, excluded)| excluded.then_some(kind))
-        .collect()
 }
 
 #[uniffi::export]
 pub fn document_kind_tokens() -> std::collections::HashMap<String, DocumentKind> {
     DOCUMENT_KINDS
         .iter()
-        .map(|&(kind, token, _)| (token.to_owned(), kind))
+        .map(|&(kind, token)| (token.to_owned(), kind))
         .collect()
 }
 

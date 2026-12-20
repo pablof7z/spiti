@@ -330,20 +330,15 @@ enum TemplateRenderer {
         to markdown: String
     ) -> String {
         let doc = NoteDocument(markdown)
-        let memberReference: String?
-        if case .user(let key) = property, context.propertyRegistry.registeredType(forKey: key) == .entityMember {
-            memberReference = context.currentMemberReference
-        } else {
-            memberReference = nil
-        }
-        let value = substitutePlaceholders(
-            raw.trimmingCharacters(in: .whitespacesAndNewlines),
-            context: context,
-            wholeValueMemberReference: memberReference
-        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        let source = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = substitutePlaceholders(source, context: context).trimmingCharacters(in: .whitespacesAndNewlines)
         return (try? doc.settingDraftProperty(
             property, value: value, registry: context.propertyRegistry, roster: context.roster
-        )) ?? markdown
+        ) {
+            guard let reference = context.currentMemberReference else { return value }
+            return substitutePlaceholders(source, context: context, wholeValueMemberReference: reference)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }) ?? markdown
     }
 
     private static func renderBody(_ markdown: String, context: TemplateRenderContext) -> (String?, String) {

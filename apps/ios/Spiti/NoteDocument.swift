@@ -613,7 +613,8 @@ struct NoteDocument {
         _ property: DraftProperty,
         value: String,
         registry: PropertyRegistry,
-        roster: HouseholdRoster?
+        roster: HouseholdRoster?,
+        renderingMemberValue: () -> String
     ) throws -> String {
         switch property {
         case .documentType: return try settingType(value)
@@ -622,7 +623,8 @@ struct NoteDocument {
             let existing = propertyKey(matching: key)
             return try settingTypedProperty(
                 key: existing ?? key, value: value.isEmpty ? nil : value,
-                renaming: existing, registry: registry, roster: roster
+                renaming: existing, registry: registry, roster: roster,
+                renderingMemberValue: { renderingMemberValue() }
             )
         }
     }
@@ -632,13 +634,16 @@ struct NoteDocument {
         value: String?,
         renaming oldKey: String?,
         registry: PropertyRegistry,
-        roster: HouseholdRoster?
+        roster: HouseholdRoster?,
+        renderingMemberValue: () -> String? = { nil }
     ) throws -> String {
         let type = registry.resolvedType(forKey: key, sampleRawValue: value)
         let normalized = value.map { raw in
             switch type {
             case .date: Self.parseFlexibleISODate(from: raw) ?? raw
-            case .entityMember: Self.resolvePersonReference(raw, roster: roster) ?? raw
+            case .entityMember:
+                let candidate = renderingMemberValue() ?? raw
+                return Self.resolvePersonReference(candidate, roster: roster) ?? candidate
             default: raw
             }
         }

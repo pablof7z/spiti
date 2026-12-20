@@ -201,9 +201,9 @@ enum CommandTarget: Codable, Hashable, Sendable {
 
     static func quickAction(resolved: ResolvedPathQuickAction) -> CommandTarget {
         .quickAction(
-            definedAtScopePath: CanonicalLogicalPath(resolved.definedAtScopePath),
+            definedAtScopePath: resolved.definedAtScopePath,
             actionID: CommandID.normalize(resolved.action.id),
-            anchorScopePath: CanonicalLogicalPath(resolved.anchorScopePath)
+            anchorScopePath: resolved.anchorScopePath
         )
     }
 

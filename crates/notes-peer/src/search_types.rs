@@ -34,3 +34,14 @@ pub(crate) fn query_type_operand(value: &str) -> QueryTypeOperand {
 pub fn classify_query_type(value: String) -> QueryTypeOperand {
     query_type_operand(&value)
 }
+
+const NON_CONTENT_DOCUMENT_KINDS: &[DocumentKind] = &[DocumentKind::View, DocumentKind::Template];
+
+pub(crate) fn excludes_from_content(kind: DocumentKind) -> bool {
+    NON_CONTENT_DOCUMENT_KINDS.contains(&kind)
+}
+
+#[uniffi::export]
+pub fn excluded_content_document_kinds() -> Vec<DocumentKind> {
+    NON_CONTENT_DOCUMENT_KINDS.to_vec()
+}

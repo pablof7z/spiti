@@ -844,6 +844,13 @@ final class WorkspaceStore: ObservableObject {
     private var cachedResolvedQuickActions: [QuickActionsCacheKey: [ResolvedPathQuickAction]] = [:]
 
     func resolvedQuickActions(
+        in scope: CanonicalLogicalPath,
+        surface: QuickActionSurface
+    ) -> [ResolvedPathQuickAction] {
+        resolvedQuickActions(forScopePath: pathCatalog.casedScope(for: scope), surface: surface)
+    }
+
+    private func resolvedQuickActions(
         forScopePath scopePath: String,
         surface: QuickActionSurface
     ) -> [ResolvedPathQuickAction] {
@@ -1001,7 +1008,7 @@ final class WorkspaceStore: ObservableObject {
             workspaceSession: templateWorkspaceSession,
             template: snapshot,
             targetDirectory: resolved.targetDirectory,
-            anchorScopePath: CanonicalLogicalPath(resolved.anchorScopePath),
+            anchorScopePath: resolved.anchorScopePath,
             titleOverride: initialTitle,
             overrides: resolved.action.templateOverrides
         )

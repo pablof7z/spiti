@@ -1137,7 +1137,7 @@ struct WorkspaceRootView: View {
             },
             scopedCommandsProvider: { scopeDirectory, scopeNotePath in
                 buildPathTargetCommands(
-                    scopeDirectory: scopeDirectory,
+                    scope: store.pathCatalog.scope(forStorageDirectory: scopeDirectory),
                     scopeNotePath: scopeNotePath,
                     isActiveNote: false,
                     includeScopedCreation: true
@@ -2012,14 +2012,14 @@ struct WorkspaceRootView: View {
             return tokens
         }
         let target = LauncherRanker.resolveTarget(
-            forScope: CanonicalLogicalPath(resolved.anchorScopePath),
+            forScope: resolved.anchorScopePath,
             entries: store.index.entries,
             pathCatalog: store.pathCatalog
         )
         let commandTarget = CommandTarget.quickAction(resolved: resolved)
         return LauncherCommand(
             descriptor: LauncherCommandDescriptor(
-                id: "quick-action.\(resolved.definedAtScopePath.lowercased()).\(resolved.action.id.lowercased())",
+                id: resolved.launcherCommandID,
                 target: commandTarget,
                 title: resolved.action.name,
                 subtitle: nil,
@@ -2038,15 +2038,12 @@ struct WorkspaceRootView: View {
     /// Single source of truth for all path-targeted commands & quick actions (used both
     /// for active-note context at root and for drilled-in path scopes via Tab).
     private func buildPathTargetCommands(
-        scopeDirectory: String,
+        scope canonicalScope: CanonicalLogicalPath,
         scopeNotePath: String?,
         isActiveNote: Bool,
         includeScopedCreation: Bool
     ) -> [LauncherCommand] {
         var commands: [LauncherCommand] = []
-        let trimmedDir = scopeDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let canonicalScope = store.pathCatalog.scope(forStorageDirectory: scopeDirectory)
-        let scopePath = store.pathCatalog.casedScope(for: canonicalScope)
         let target = LauncherRanker.resolveTarget(
             forScope: canonicalScope,
             entries: store.index.entries,
@@ -2103,7 +2100,7 @@ struct WorkspaceRootView: View {
 
         // 1. Path Quick Actions resolved for this scope (preserving surface: .commandPalette)
         let quickActions = store.resolvedQuickActions(
-            forScopePath: scopePath,
+            in: canonicalScope,
             surface: .commandPalette
         )
         for resolved in quickActions {
@@ -2114,17 +2111,17 @@ struct WorkspaceRootView: View {
         if includeScopedCreation {
             add("create-note", title: "New Note", category: .create, systemImage: "square.and.pencil",
                 keywords: ["new", "create", "note", "page"], footerVerb: "create") { _ in
-                createNewNote(inDirectory: trimmedDir)
+                createNewNote(inDirectory: target.directoryPath)
             }
             add("create-view", title: "New View", category: .create, systemImage: "rectangle.grid.1x2",
                 keywords: ["new", "create", "view", "kanban", "table", "list", "calendar"],
                 acceptsTypedTitle: true, footerVerb: "create") { typedTitle in
-                newViewTarget = CreationDirectoryTarget(directory: trimmedDir, initialTitle: typedTitle ?? "")
+                newViewTarget = CreationDirectoryTarget(directory: target.directoryPath, initialTitle: typedTitle ?? "")
             }
             add("create-contact", title: "New Contact", category: .create, systemImage: "person.crop.circle.badge.plus",
                 keywords: ["new", "create", "contact", "person", "people"],
                 acceptsTypedTitle: true, footerVerb: "create") { typedTitle in
-                newContactTarget = CreationDirectoryTarget(directory: trimmedDir, initialTitle: typedTitle ?? "")
+                newContactTarget = CreationDirectoryTarget(directory: target.directoryPath, initialTitle: typedTitle ?? "")
             }
             let createTemplate = CommandTarget.boundCommand(id: CommandID.newTemplate, scope: canonicalScope)
             add(CommandID.newTemplate, target: createTemplate, title: "New Template", category: .create,
@@ -2144,7 +2141,7 @@ struct WorkspaceRootView: View {
                     acceptsTypedTitle: true, footerVerb: "mount") { typedTitle in
                     let resolvedInput: String?
                     if let raw = typedTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
-                        let scope = trimmedDir.isEmpty ? nil : CanonicalLogicalPath(scopePath)
+                        let scope = canonicalScope.isRoot ? nil : canonicalScope
                         resolvedInput = CanonicalLogicalPath.resolvedPromptPath(scopePath: scope, input: raw)?.rawValue
                     } else {
                         resolvedInput = nil
@@ -2311,7 +2308,7 @@ struct WorkspaceRootView: View {
         if let activePath = activeNotePathForCommands {
             let activeDir = store.pathCatalog.companionDirectory(forStorage: activePath)
             commands.append(contentsOf: buildPathTargetCommands(
-                scopeDirectory: activeDir,
+                scope: store.pathCatalog.scope(forStorageDirectory: activeDir),
                 scopeNotePath: activePath,
                 isActiveNote: true,
                 includeScopedCreation: false
@@ -2700,24 +2697,19 @@ struct WorkspaceRootView: View {
     private func resolveLauncherCommand(for target: CommandTarget) -> LauncherCommand? {
         switch target {
         case .scopedCommand(_, let scopePath):
-            let canonicalDir = store.pathCatalog.storageDirectory(for: scopePath)
             let notePath = store.pathCatalog.resolveStoragePath(for: scopePath)
             return buildPathTargetCommands(
-                scopeDirectory: canonicalDir,
+                scope: scopePath,
                 scopeNotePath: notePath,
                 isActiveNote: false,
                 includeScopedCreation: true
             ).first(where: { $0.target == target })
-        case .quickAction(let definedAt, let actionID, let anchor):
+        case .quickAction(_, _, let anchor):
             let resolvedList = store.resolvedQuickActions(
-                forScopePath: store.pathCatalog.casedScope(for: anchor),
+                in: anchor,
                 surface: .commandPalette
             )
-            guard let resolved = resolvedList.first(where: {
-                CanonicalLogicalPath($0.definedAtScopePath) == definedAt
-                    && CommandID.normalize($0.action.id) == actionID
-                    && CanonicalLogicalPath($0.anchorScopePath) == anchor
-            }) else {
+            guard let resolved = resolvedList.first(where: { CommandTarget.quickAction(resolved: $0) == target }) else {
                 return nil
             }
             return makeQuickActionCommand(resolved)
@@ -3107,14 +3099,14 @@ struct WorkspaceRootView: View {
             if let cmd = resolveLauncherCommand(for: target) {
                 return ResolvedCommandTargetInfo(
                     title: cmd.descriptor.title,
-                    subtitle: scopePath.rawValue,
+                    subtitle: store.pathCatalog.displayLogicalPath(for: scopePath),
                     systemImage: cmd.descriptor.systemImage,
                     isStale: false
                 )
             }
             return ResolvedCommandTargetInfo(
                 title: KeymapStore.shared.title(for: target),
-                subtitle: scopePath.rawValue,
+                subtitle: store.pathCatalog.displayLogicalPath(for: scopePath),
                 systemImage: "bolt",
                 isStale: true
             )

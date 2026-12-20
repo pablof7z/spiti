@@ -9,7 +9,7 @@ use crate::{
     logical_path::LogicalPath,
     markdown::{DocumentKind, frontmatter_metadata},
     property_schema::{is_plugin_computed_property_key_str, normalize_property_key_str},
-    search_types::{QueryTypeOperand, query_type_operand},
+    search_types::{QueryTypeOperand, excludes_from_content, query_type_operand},
     workspace_path::WorkspacePath,
 };
 
@@ -373,7 +373,7 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
 
     extract_hashtags(body, &mut meta.tags);
 
-    if !meta.document_kind.is_some_and(DocumentKind::excludes_from_content) {
+    if !meta.document_kind.is_some_and(excludes_from_content) {
         let mut in_fence = false;
         for line in body.lines() {
             let trimmed = line.trim_start();

@@ -445,8 +445,8 @@ final class TemplateTests: XCTestCase {
                 targetPath: "briefs",
                 templatePath: CanonicalLogicalPath("/templates/brief")
             ),
-            definedAtScopePath: "/projects",
-            anchorScopePath: "/projects/spiti",
+            definedAtScopePath: CanonicalLogicalPath("/projects"),
+            anchorScopePath: CanonicalLogicalPath("/projects/spiti"),
             targetDirectory: "projects/spiti/briefs",
             isPersonal: false
         )
