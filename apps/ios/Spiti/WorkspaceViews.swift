@@ -2007,7 +2007,7 @@ struct WorkspaceRootView: View {
             entries: store.index.entries,
             pathCatalog: store.pathCatalog
         )
-        let commandTarget = CommandTarget.quickAction(resolved: resolved)
+        let commandTarget = resolved.id
         return LauncherCommand(
             descriptor: LauncherCommandDescriptor(
                 id: commandTarget.storageID,
@@ -2700,7 +2700,7 @@ struct WorkspaceRootView: View {
                 in: anchor,
                 surface: .commandPalette
             )
-            guard let resolved = resolvedList.first(where: { CommandTarget.quickAction(resolved: $0) == target }) else {
+            guard let resolved = resolvedList.first(where: { $0.id == target }) else {
                 return nil
             }
             return makeQuickActionCommand(resolved)

@@ -4011,9 +4011,7 @@ extension BlockWorkspaceWorkflowTests {
             XCTAssertTrue(input.waitForExistence(timeout: 5))
             input.tap()
             input.typeText(">New from Template")
-            let row = app.descendants(matching: .any).matching(NSPredicate(
-                format: "identifier BEGINSWITH %@", "launcher-row-cmd:template:"
-            )).firstMatch.buttons.firstMatch
+            let row = app.descendants(matching: .any)["launcher-row-cmd:template"].firstMatch.buttons.firstMatch
             XCTAssertTrue(row.waitForExistence(timeout: 8), app.debugDescription)
             row.tap()
         }

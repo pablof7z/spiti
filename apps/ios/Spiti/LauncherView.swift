@@ -19,7 +19,7 @@ struct LauncherView: View {
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @ObservedObject private var keymap = KeymapStore.shared
-    @State private var selectedItemID: String?
+    @State private var selectedItemID: LauncherItem.ID?
     @State private var keyboardScrollToken: Int = 0
     @State private var pinnedTargetsSnapshot: [CommandTarget]
     @State private var historySnapshot: [CommandTarget: LauncherHistoryEntry]
@@ -550,7 +550,7 @@ struct LauncherView: View {
     // MARK: - Results Container
 
     @ViewBuilder
-    private func resultsContainer(activeItemID: String?) -> some View {
+    private func resultsContainer(activeItemID: LauncherItem.ID?) -> some View {
         if let prompt = presentation.commandPrompt {
             let resolvedPath = CanonicalLogicalPath.resolvedPromptPath(
                 scopePath: presentation.spec.scopePath,
@@ -611,7 +611,7 @@ struct LauncherView: View {
         }
     }
 
-    private func resultsList(tab: LauncherTab, items: [LauncherItem], activeItemID: String?) -> some View {
+    private func resultsList(tab: LauncherTab, items: [LauncherItem], activeItemID: LauncherItem.ID?) -> some View {
         ScrollViewReader { proxy in
             if items.isEmpty {
                 ScrollView {
@@ -1283,7 +1283,19 @@ private struct LauncherRowView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-        .accessibilityIdentifier("launcher-row-\(item.id)")
+        .accessibilityIdentifier(rowAccessibilityIdentifier)
+    }
+
+    private var rowAccessibilityIdentifier: String {
+        switch item.kind {
+        case .note(let path, _, _): return "launcher-row-note:\(path)"
+        case .folder: return "launcher-row-folder"
+        case .create: return "launcher-row-create"
+        case .webURL: return "launcher-row-web"
+        case .command(let descriptor, _):
+            if case .template = descriptor.target { return "launcher-row-cmd:template" }
+            return "launcher-row-cmd:action"
+        }
     }
 
     @ViewBuilder

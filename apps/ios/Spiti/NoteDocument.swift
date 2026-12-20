@@ -255,7 +255,7 @@ struct NoteDocument {
     }
 
     private enum Header {
-        case absent
+        case absent(EditorFrontmatterHeader?)
         case opaque
         case parsed(EditorFrontmatterHeader, rows: [Row], editable: Bool)
     }
@@ -270,7 +270,8 @@ struct NoteDocument {
     init(_ source: String) {
         self.source = source
         let projection = editorFrontmatter(markdown: source)
-        if case let .parsed(frontmatter, body, rawKind, archived, properties, editable) = projection {
+        switch projection {
+        case let .parsed(frontmatter, body, rawKind, archived, properties, editable):
             self.body = body
             documentKind = rawKind ?? .note
             isArchived = archived
@@ -279,13 +280,18 @@ struct NoteDocument {
             })
             let rows = properties.map { Row(key: $0.key, value: $0.value, searchableValue: $0.searchableValue) }
             header = .parsed(frontmatter, rows: rows, editable: editable)
-        } else {
+        case let .absent(preamble, body):
+            self.body = body
+            documentKind = .note
+            isArchived = false
+            propertyTexts = [:]
+            header = .absent(preamble)
+        case .opaque:
             body = source
             documentKind = .note
             isArchived = false
             propertyTexts = [:]
-            if case .opaque = projection { header = .opaque }
-            else { header = .absent }
+            header = .opaque
         }
     }
 
@@ -306,8 +312,15 @@ struct NoteDocument {
     }
 
     var bodyOffset: Int {
-        if case .parsed(let frontmatter, _, _) = header { return Int(frontmatter.bodyOffsetUtf16()) }
-        return 0
+        bodyEnvelope.map { Int($0.bodyOffsetUtf16()) } ?? 0
+    }
+
+    private var bodyEnvelope: EditorFrontmatterHeader? {
+        switch header {
+        case .absent(let preamble): return preamble
+        case .parsed(let frontmatter, _, _): return frontmatter
+        case .opaque: return nil
+        }
     }
 
     var canEditProperties: Bool {
@@ -559,8 +572,7 @@ struct NoteDocument {
     }
 
     func replacingBody(with body: String) -> String {
-        guard case .parsed(let frontmatter, _, _) = header else { return body }
-        return frontmatter.replacingBody(body: body)
+        bodyEnvelope?.replacingBody(body: body) ?? body
     }
 
     func settingProperty(

@@ -483,7 +483,7 @@ final class LauncherTests: XCTestCase {
         let ids = items.map(\.id)
 
         XCTAssertEqual(LauncherSelection.resolve(currentID: ids[2], in: items), ids[2])
-        XCTAssertEqual(LauncherSelection.resolve(currentID: "missing", in: items), ids[0])
+        XCTAssertEqual(LauncherSelection.resolve(currentID: .note("missing"), in: items), ids[0])
         XCTAssertNil(LauncherSelection.resolve(currentID: ids[0], in: []))
 
         XCTAssertEqual(LauncherSelection.moved(from: ids.last, by: 1, in: items), ids.first)

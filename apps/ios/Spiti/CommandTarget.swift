@@ -199,14 +199,6 @@ enum CommandTarget: Codable, Hashable, Sendable {
         .scopedCommand(commandID: CommandID.normalize(id), scopePath: scope)
     }
 
-    static func quickAction(resolved: ResolvedPathQuickAction) -> CommandTarget {
-        .quickAction(
-            definedAtScopePath: resolved.definedAtScopePath,
-            actionID: CommandID.normalize(resolved.action.id),
-            anchorScopePath: resolved.anchorScopePath
-        )
-    }
-
     var isPath: Bool {
         if case .path = self { return true }
         return false

@@ -2,19 +2,13 @@ import Foundation
 import NotesPeer
 
 /// A free-text prompt variable declared in a `type: template` note's frontmatter `vars:`.
-struct TemplateVariable: Equatable, Hashable, Identifiable, Sendable {
-    var name: String
-    var label: String?
-    var defaultValue: String?
+typealias TemplateVariable = TemplateVariableDefinition
 
+extension TemplateVariableDefinition {
     var id: String { Self.identifier(for: name) ?? name }
 
-    init(name: String, label: String? = nil, defaultValue: String? = nil) {
-        self.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.label = (trimmedLabel?.isEmpty == false) ? trimmedLabel : nil
-        let trimmedDefault = defaultValue?.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.defaultValue = (trimmedDefault?.isEmpty == false) ? trimmedDefault : nil
+    init(name: String, label: String? = nil) {
+        self.init(name: name, label: label, defaultValue: nil)
     }
 
     var displayLabel: String {
@@ -53,9 +47,7 @@ extension NoteDocument {
     /// Ordered free-text variables, written as names or mappings with a label and default.
     var templateVariables: [TemplateVariable] {
         guard isTemplate else { return [] }
-        return readAuthoredTemplateVariables().map {
-            TemplateVariable(name: $0.name, label: $0.label, defaultValue: $0.defaultValue)
-        }
+        return readAuthoredTemplateVariables()
     }
 
     func settingTemplateVariables(
@@ -64,9 +56,7 @@ extension NoteDocument {
     ) throws -> String {
         guard isTemplate else { throw EditError.unavailable }
         guard templateVariables == previous else { throw EditError.templateVariablesChanged }
-        return try writeAuthoredTemplateVariables(variables.map {
-            TemplateVariableDefinition(name: $0.name, label: $0.label, defaultValue: $0.defaultValue)
-        })
+        return try writeAuthoredTemplateVariables(variables)
     }
 }
 
@@ -233,17 +223,9 @@ enum TemplateRenderer {
             return ""
         }()
 
-        let assembledBody: String = {
-            let headingLine = NoteSummary.updatingLeadingTitle(in: "", to: finalTitle)
-            let trimmedRest = bodyWithoutLeadingH1.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmedRest.isEmpty {
-                return headingLine
-            }
-            let leadingTrimmedRest = bodyWithoutLeadingH1.drop(while: { $0 == "\n" || $0 == "\r" })
-            return headingLine + "\n" + String(leadingTrimmedRest) + (bodyWithoutLeadingH1.hasSuffix("\n") ? "" : "\n")
-        }()
-
-        var working = assembledBody
+        var working = NoteSummary.updatingLeadingTitle(
+            in: bodyWithoutLeadingH1, to: finalTitle, replacingExistingTitle: false
+        )
 
         if let template {
             if let targetType = template.targetType {
@@ -298,7 +280,7 @@ enum TemplateRenderer {
         let heading = title.map {
             substitutePlaceholders($0.source, context: context).trimmingCharacters(in: .whitespacesAndNewlines)
         }.flatMap { $0.isEmpty ? nil : $0 }
-        let body = String(title?.rest ?? markdown[...]).replacingOccurrences(of: "\r\n", with: "\n")
+        let body = String(title?.rest ?? markdown[...])
         return (heading, substitutePlaceholders(body, context: context))
     }
 }

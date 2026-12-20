@@ -291,8 +291,12 @@ struct ResolvedPathQuickAction: Equatable, Hashable, Identifiable, Sendable {
     let targetDirectory: String
     let isPersonal: Bool
 
-    var id: String {
-        "\(definedAtScopePath.rawValue)::\(action.id.lowercased())::\(anchorScopePath.rawValue)"
+    var id: CommandTarget {
+        .quickAction(
+            definedAtScopePath: definedAtScopePath,
+            actionID: CommandID.normalize(action.id),
+            anchorScopePath: anchorScopePath
+        )
     }
 
     var displayTargetPath: String {

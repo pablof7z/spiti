@@ -177,7 +177,10 @@ impl FrontmatterProperty {
 
 #[derive(uniffi::Enum)]
 pub enum EditorFrontmatter {
-    Absent,
+    Absent {
+        header: Option<std::sync::Arc<EditorFrontmatterHeader>>,
+        body: String,
+    },
     Opaque,
     Parsed {
         header: std::sync::Arc<EditorFrontmatterHeader>,
@@ -211,11 +214,13 @@ impl EditorFrontmatterHeader {
     }
 
     pub fn replacing_body(&self, body: String) -> String {
-        if body.is_empty() {
-            return self.source.clone();
-        }
-        format!("{}{}{body}", self.source, self.separator)
+        assemble_body(&self.source, &self.separator, &body)
     }
+}
+
+fn assemble_body(prefix: &str, separator: &str, body: &str) -> String {
+    let separator = if body.is_empty() { "" } else { separator };
+    format!("{prefix}{separator}{body}")
 }
 
 #[derive(uniffi::Record)]
@@ -308,20 +313,14 @@ impl<'a> FrontmatterSource<'a> {
 
     /// Replace the body while preserving the original BOM, YAML, and header spacing.
     pub fn replacing_body(&self, body: &str) -> String {
-        if !self.has_frontmatter() {
-            return format!("{}{body}", self.bom);
-        }
-        let (_, prior_body) = self.body_after_header_spacing();
-        let prefix = &self.original[..self.original.len() - prior_body.len()];
-        let separator = if body.is_empty() || prefix.ends_with('\n') {
-            ""
-        } else {
-            self.newline
-        };
-        format!("{prefix}{separator}{body}")
+        let (prefix, separator, _) = self.body_envelope();
+        assemble_body(prefix, separator, body)
     }
 
-    fn body_after_header_spacing(&self) -> (&'a str, &'a str) {
+    fn body_envelope(&self) -> (&'a str, &'a str, &'a str) {
+        if !self.has_frontmatter() {
+            return (self.bom, "", self.body);
+        }
         let blank_bytes = self
             .body
             .split_inclusive('\n')
@@ -333,8 +332,15 @@ impl<'a> FrontmatterSource<'a> {
                         .is_empty()
             })
             .map(str::len)
-            .sum();
-        self.body.split_at(blank_bytes)
+            .sum::<usize>();
+        let body = &self.body[blank_bytes..];
+        let prefix = &self.original[..self.original.len() - body.len()];
+        let separator = if prefix.ends_with('\n') {
+            ""
+        } else {
+            self.newline
+        };
+        (prefix, separator, body)
     }
 
     fn semantic_properties(&self) -> Option<Vec<FrontmatterProperty>> {
@@ -975,23 +981,30 @@ pub fn editor_frontmatter(markdown: String) -> EditorFrontmatter {
     let Ok(header) = parse_frontmatter(&markdown) else {
         return EditorFrontmatter::Opaque;
     };
+    let (prefix, separator, body) = header.body_envelope();
     if !header.has_frontmatter() {
-        return EditorFrontmatter::Absent;
+        return EditorFrontmatter::Absent {
+            header: (!prefix.is_empty()).then(|| {
+                std::sync::Arc::new(EditorFrontmatterHeader {
+                    source: prefix.to_owned(),
+                    separator: separator.to_owned(),
+                    can_edit_structured_properties: true,
+                })
+            }),
+            body: if prefix.is_empty() {
+                markdown
+            } else {
+                body.to_owned()
+            },
+        };
     }
     let Some(properties) = header.semantic_properties() else {
         return EditorFrontmatter::Opaque;
     };
-    let (_, body) = header.body_after_header_spacing();
-    let prefix = &markdown[..markdown.len() - body.len()];
     EditorFrontmatter::Parsed {
         header: std::sync::Arc::new(EditorFrontmatterHeader {
             source: prefix.to_owned(),
-            separator: if prefix.ends_with('\n') {
-                ""
-            } else {
-                header.newline
-            }
-            .to_owned(),
+            separator: separator.to_owned(),
             can_edit_structured_properties: header.has_structured_editing_layout(&properties),
         }),
         body: body.to_owned(),
@@ -1133,7 +1146,7 @@ impl FrontmatterSource<'_> {
     }
 
     pub fn changing_argument_properties(
-        self,
+        &self,
         properties: &BTreeMap<String, JsonValue>,
     ) -> Result<String> {
         let mut current = self.original.to_owned();

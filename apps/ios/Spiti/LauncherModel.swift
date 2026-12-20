@@ -700,6 +700,14 @@ struct LauncherCommand {
 }
 
 struct LauncherItem: Identifiable, Equatable {
+    enum ID: Hashable {
+        case note(String)
+        case folder(String)
+        case create(String)
+        case command(CommandTarget, typedTitle: String?)
+        case webURL(URL)
+    }
+
     enum Kind: Equatable {
         case note(path: String, title: String, icon: String?)
         case folder(path: String)
@@ -744,21 +752,18 @@ struct LauncherItem: Identifiable, Equatable {
         self.isHidden = isHidden
     }
 
-    var id: String {
+    var id: ID {
         switch kind {
         case .note(let path, _, _):
-            return "note:\(path)"
+            return .note(path)
         case .folder(let path):
-            return "folder:\(path)"
+            return .folder(path)
         case .create(let path):
-            return "create:\(path)"
+            return .create(path)
         case .command(let descriptor, let typedTitle):
-            if let typedTitle, !typedTitle.isEmpty {
-                return "cmd:\(descriptor.target.storageID):\(typedTitle)"
-            }
-            return "cmd:\(descriptor.target.storageID)"
+            return .command(descriptor.target, typedTitle: typedTitle?.isEmpty == false ? typedTitle : nil)
         case .webURL(let url):
-            return "web:\(url.absoluteString)"
+            return .webURL(url)
         }
     }
 
@@ -865,14 +870,14 @@ struct LauncherItem: Identifiable, Equatable {
 // MARK: - Selection Helpers
 
 enum LauncherSelection {
-    static func resolve(currentID: String?, in items: [LauncherItem]) -> String? {
+    static func resolve(currentID: LauncherItem.ID?, in items: [LauncherItem]) -> LauncherItem.ID? {
         if let currentID, items.contains(where: { $0.id == currentID }) {
             return currentID
         }
         return items.first?.id
     }
 
-    static func moved(from currentID: String?, by delta: Int, in items: [LauncherItem]) -> String? {
+    static func moved(from currentID: LauncherItem.ID?, by delta: Int, in items: [LauncherItem]) -> LauncherItem.ID? {
         guard !items.isEmpty else { return nil }
         guard let currentID,
               let index = items.firstIndex(where: { $0.id == currentID }) else {
@@ -1261,7 +1266,7 @@ enum LauncherRanker {
     ) -> [LauncherItem] {
         let commandLookup = context.commandLookup()
         var items: [LauncherItem] = []
-        var seenIDs = Set<String>()
+        var seenIDs = Set<LauncherItem.ID>()
         for target in targets {
             if let limit, items.count >= limit { break }
             guard let item = resolveTarget(target, context: context, commandLookup: commandLookup) else { continue }

@@ -157,7 +157,7 @@ struct TemplateVariablesEditorSheet: View {
                     }
                 } else {
                     Section {
-                        ForEach(variables) { variable in
+                        ForEach(variables, id: \.id) { variable in
                             NavigationLink(value: Destination.edit(variable)) {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(variable.displayLabel)
