@@ -1880,8 +1880,8 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
-    var documentPropertyLabels: [String: String] {
-        var labels = pathMetadata.fieldLabelsByKey
+    func documentPropertyLabels(excludingMetadata keys: Set<String> = []) -> [String: String] {
+        var labels = pathMetadata.fieldLabelsByKey.filter { !keys.contains($0.key) }
         for key in linkMetadataAllPropertyKeys + propertyRegistry.allRegisteredKeys {
             let normalized = PropertySchema.normalizeKey(key)
             if labels[normalized] == nil { labels[normalized] = key }
@@ -1890,9 +1890,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     var notesRowPropertyOptions: [NotesRowPropertyOption] {
-        var labels = documentPropertyLabels
-        labels.removeValue(forKey: "updated_at")
-        labels.removeValue(forKey: "unread")
+        let labels = documentPropertyLabels(excludingMetadata: ["updated_at", "unread"])
         return [
             NotesRowPropertyOption(key: .status, label: "Status"),
             NotesRowPropertyOption(key: .updatedAt, label: "Updated"),

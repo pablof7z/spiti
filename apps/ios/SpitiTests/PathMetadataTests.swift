@@ -130,6 +130,7 @@ final class PathMetadataTests: XCTestCase {
         Phase: implementation
         status: open
         hidden: private
+        unread: custom
         mosaico-agent: stale-assignment
         reviewer: household-member:11111111-1111-4111-8111-111111111111
         ---
@@ -161,6 +162,7 @@ final class PathMetadataTests: XCTestCase {
         ])
         XCTAssertEqual(titleFields(path).map(\.key), keys + ["mosaico-agent"])
         XCTAssertEqual(titleFields(path).last?.value, .text("@test-agent"))
+        XCTAssertTrue(store.notesRowPropertyOptions.contains { $0.key == .custom("unread") })
         XCTAssertEqual(titleFields(landing).map(\.key).prefix(4), keys[...])
         XCTAssertTrue(store.documentTitleProperties(for: "Elsewhere/task.md", document: NoteDocument(text)).isEmpty)
         XCTAssertEqual(titleFields(path).first(where: { $0.key == "updated_by" })?.value.displayText(), "Alex")
@@ -179,6 +181,19 @@ final class PathMetadataTests: XCTestCase {
         try store.notes.setFolderTitleProperties(scopePath: "/Work/Nested", keys: nil)
         try store.reload()
         XCTAssertEqual(titleFields(path).map(\.key), keys + ["mosaico-agent"])
+    }
+
+    func testTitlePropertiesInheritAcrossCombiningMarkPathBoundary() {
+        let path = "/work/\u{301}leaf"
+        let rules = ["/work": ["phase"]]
+        XCTAssertEqual(LayeredSettingsResolver.folderTitleProperties(at: path + "/note", rules: rules), ["phase"])
+        let catalog = LogicalPathCatalog(storagePaths: ["work/\u{301}leaf/note.md"])
+        XCTAssertTrue(catalog.hasDescendant(of: "/work"))
+
+        let distinct = "/work/plain\u{00a0}"
+        let separateRules = ["/work/plain": ["phase"], distinct: ["status"]]
+        XCTAssertEqual(LayeredSettingsResolver.folderTitleProperties(at: distinct, rules: separateRules), ["status"])
+        XCTAssertEqual(LayeredSettingsResolver.folderTitleProperties(at: distinct + "/note", rules: separateRules), ["status"])
     }
 
     func testFilesystemMetadataKeysAreReservedInNoteDocument() {

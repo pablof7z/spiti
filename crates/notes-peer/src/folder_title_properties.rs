@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
-use crate::{logical_path::LogicalPath, property_schema::normalize_property_key_str};
+use crate::{property_schema::normalize_property_key_str, workspace_path::SettingsPath};
 
 pub(crate) const TITLE_PROPERTIES: &str = "title_properties";
 
@@ -17,9 +17,9 @@ pub(crate) fn normalized_keys<'a>(keys: impl IntoIterator<Item = &'a str>) -> Ve
 /// Canonical comparison key for the logical folder scope in a settings snapshot.
 #[uniffi::export]
 pub fn folder_settings_scope_key(scope_path: String) -> Option<String> {
-    LogicalPath::parse(&scope_path)
+    SettingsPath::from_exact_scope_path(&scope_path)
         .ok()
-        .map(|path| path.comparison_key())
+        .map(|path| path.scope_comparison_key())
 }
 
 /// Decodes only directory-level rules from the already loaded settings snapshot.
@@ -44,6 +44,25 @@ pub fn folder_title_property_rules(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn title_rule_scope_retains_portable_filename_whitespace() {
+        let rules = folder_title_property_rules(HashMap::from([
+            (
+                "/work/plain".into(),
+                r#"{"title_properties":["phase"]}"#.into(),
+            ),
+            (
+                "/work/plain\u{00a0}".into(),
+                r#"{"title_properties":["status"]}"#.into(),
+            ),
+        ]));
+        assert_eq!(rules.get("/work/plain"), Some(&vec!["phase".into()]));
+        assert_eq!(
+            rules.get("/work/plain\u{00a0}"),
+            Some(&vec!["status".into()])
+        );
+    }
 
     #[test]
     fn title_rules_preserve_order_explicit_empty_and_canonical_folder_identity() {

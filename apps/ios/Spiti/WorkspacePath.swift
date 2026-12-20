@@ -107,7 +107,7 @@ struct LogicalPathCatalog {
         let prefix = scope == "/" ? scope : scope + "/"
         return byLowerStorage.values.contains { entry in
             guard let key = folderSettingsScopeKey(scopePath: entry.logicalPath) else { return false }
-            return key != scope && key.hasPrefix(prefix)
+            return key != scope && key.utf8.starts(with: prefix.utf8)
         }
     }
 

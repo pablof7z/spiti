@@ -106,7 +106,7 @@ struct FolderTitlePropertiesSettings: View {
     }
 
     private var propertyOptions: [String: String] {
-        var labels = store.documentPropertyLabels
+        var labels = store.documentPropertyLabels()
         for field in HistoryMetadataField.allCases {
             labels[field.rawValue] = field.label
         }

@@ -678,10 +678,7 @@ struct SettingsPathTarget: Equatable, Sendable {
 
 enum LayeredSettingsResolver {
     static func normalizePath(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parts = trimmed
-            .split(separator: "/", omittingEmptySubsequences: true)
-            .map(String.init)
+        let parts = raw.unicodeScalars.split(separator: "/").map(String.init)
         guard !parts.isEmpty else { return "/" }
         return "/" + parts.joined(separator: "/")
     }
@@ -718,7 +715,7 @@ enum LayeredSettingsResolver {
     static func ancestors(of path: String) -> [String] {
         let normalized = normalizePath(path)
         if normalized == "/" { return ["/"] }
-        let parts = normalized.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        let parts = normalized.unicodeScalars.split(separator: "/").map(String.init)
         var result = ["/"]
         var current = ""
         for part in parts {
@@ -731,7 +728,7 @@ enum LayeredSettingsResolver {
     static func parentAndStem(of normalizedPath: String) -> (parentDir: String, stem: String)? {
         let normalized = normalizePath(normalizedPath)
         guard normalized != "/" else { return nil }
-        let parts = normalized.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        let parts = normalized.unicodeScalars.split(separator: "/").map(String.init)
         guard let stem = parts.last else { return nil }
         let parentParts = parts.dropLast()
         let parentDir = parentParts.isEmpty ? "/" : "/" + parentParts.joined(separator: "/")

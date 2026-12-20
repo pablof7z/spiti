@@ -809,7 +809,8 @@ impl LocalNotes {
     ) -> Result<(), WorkspaceError> {
         use crate::folder_title_properties::{TITLE_PROPERTIES, normalized_keys};
 
-        let path = SettingsPath::from_scope_path(&scope_path).map_err(|_| WorkspaceError::Save)?;
+        let path =
+            SettingsPath::from_exact_scope_path(&scope_path).map_err(|_| WorkspaceError::Save)?;
         self.update_path_settings(path, |store, entries, _| {
             let mut node = Self::read_settings_claims(store, entries, true)?;
             match keys {

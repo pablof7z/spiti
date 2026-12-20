@@ -437,4 +437,15 @@ fn title_property_updates_preserve_other_folder_settings_and_distinguish_reset_f
         .set_folder_title_properties(path.into(), None)
         .unwrap();
     assert_eq!(read(), json!({"untouched":{"sort":"oldest"}}));
+
+    let distinct = "/Work\u{00a0}";
+    local
+        .set_folder_title_properties(distinct.into(), Some(vec!["status".into()]))
+        .unwrap();
+    let settings = local.path_settings().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&settings[distinct]).unwrap(),
+        json!({"title_properties":["status"]})
+    );
+    assert_eq!(read(), json!({"untouched":{"sort":"oldest"}}));
 }
