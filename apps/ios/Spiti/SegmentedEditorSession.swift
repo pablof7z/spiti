@@ -2502,21 +2502,24 @@ final class SegmentedEditorSession {
     // MARK: - Inline View Widget Mutations
 
     @discardableResult
-    func updateInlineViewBlock(blockID: UUID, rawCode: String) -> Bool {
-        editInlineViewBlock(blockID: blockID, rawCode: rawCode, undoName: "Edit View")
+    func updateInlineViewBlock(blockID: UUID, rawCode: String, expectedRawCode: String? = nil) -> Bool {
+        editInlineViewBlock(blockID: blockID, rawCode: rawCode, expectedRawCode: expectedRawCode, undoName: "Edit View")
     }
 
     @discardableResult
     func deleteInlineViewBlock(blockID: UUID) -> Bool {
-        editInlineViewBlock(blockID: blockID, rawCode: "", undoName: "Delete View")
+        editInlineViewBlock(blockID: blockID, rawCode: "", expectedRawCode: nil, undoName: "Delete View")
     }
 
-    private func editInlineViewBlock(blockID: UUID, rawCode: String, undoName: String) -> Bool {
+    private func editInlineViewBlock(
+        blockID: UUID, rawCode: String, expectedRawCode: String?, undoName: String
+    ) -> Bool {
         guard allowsEditing else { return false }
         flushPendingPersist()
         var document = parsed
         guard let blockIndex = document.blocks.firstIndex(where: { $0.id == blockID }),
-              case .inlineView(let id, _, let fence) = document.blocks[blockIndex] else { return false }
+              case .inlineView(let id, let currentCode, let fence) = document.blocks[blockIndex],
+              expectedRawCode == nil || expectedRawCode == currentCode else { return false }
         let trimmed = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             document.blocks.remove(at: blockIndex)

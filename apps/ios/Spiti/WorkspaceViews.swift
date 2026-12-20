@@ -299,6 +299,14 @@ private final class DocumentBlockRequest {
     }
 }
 
+private struct CanInsertDocumentBlock: PreferenceKey {
+    static let defaultValue = false
+
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = nextValue() || value
+    }
+}
+
 private extension EnvironmentValues {
     @Entry var documentBlockRequests: PassthroughSubject<DocumentBlockRequest, Never>? = nil
 }
@@ -434,6 +442,7 @@ struct WorkspaceRootView: View {
     @State private var commandPaletteToast: String? = nil
     @State private var commandPaletteToastTask: Task<Void, Never>? = nil
     @State private var commandPalettePageSettingsPath: String? = nil
+    @State private var canInsertDocumentBlockInScene = false
     @State private var documentBlockRequests = PassthroughSubject<DocumentBlockRequest, Never>()
     @State private var drawerPathSettingsTarget: SettingsPathTarget? = nil
     @State private var commandPaletteDeletePath: String? = nil
@@ -752,6 +761,7 @@ struct WorkspaceRootView: View {
                 compactNavPath = splitDetailNavPath
             }
         }
+        .onPreferenceChange(CanInsertDocumentBlock.self) { canInsertDocumentBlockInScene = $0 }
         .onChange(of: compactNavPath) { oldPath, newPath in
             let remainingWebIDs = Set(newPath.compactMap { destination -> UUID? in
                 if case .web(let id, _) = destination { return id }
@@ -2166,11 +2176,7 @@ struct WorkspaceRootView: View {
             }
         }
 
-        let canInsertBlocks = isShowingNewDraftForCommands || (activeNotePathForCommands.map {
-            let note = NoteDocument(store.text(for: $0))
-            return !note.isView && !note.isContact
-        } ?? false)
-        if canInsertBlocks {
+        if canInsertDocumentBlockInScene {
             add(CommandID.insertInlineView, target: .command(id: CommandID.insertInlineView),
                    title: "Insert Inline View…", category: .note, systemImage: "list.bullet.rectangle",
                    keywords: ["insert", "view", "filter", "embed"], footerVerb: "insert") {
@@ -3619,6 +3625,7 @@ struct WorkspaceDocumentScreen: View {
                 markExplicitSave(for: activePath, force: true)
             }
         }
+        .preference(key: CanInsertDocumentBlock.self, value: canInsertDocumentBlock)
         .onReceive(blockRequests?.eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher()) { request in
             guard !request.accepted else { return }
             request.accepted = beginBlockInsertion(request.kind)
@@ -3628,7 +3635,7 @@ struct WorkspaceDocumentScreen: View {
             case .inlineView:
                 InlineViewBlockEditorSheet(
                     store: store, parentPath: request.hostPath, initialRawCode: nil, mode: .insert
-                ) { code in
+                ) { _, code in
                     commitBlockInsertion(
                         request,
                         markdown: SegmentedDocumentCodec.formatFencedBlock(language: ViewDocument.fenceLanguage, rawCode: code),
@@ -3886,7 +3893,7 @@ struct WorkspaceDocumentScreen: View {
                 usesInspectorSidebar: usesInspectorSidebar,
                 isPropertiesPresented: isPropertiesPresented,
                 showsContactEdit: showsContactEdit,
-                showsInsertInlineView: !documentIsContact && !document.isView,
+                showsInsertInlineView: canInsertDocumentBlock,
                 pluginOverflowActions: resolvedPluginOverflowActions.map {
                     DocumentPluginOverflowActionDescriptor(
                         id: $0.id,

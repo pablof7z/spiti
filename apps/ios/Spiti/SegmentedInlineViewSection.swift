@@ -176,7 +176,7 @@ struct SegmentedInlineViewSection: View {
     let onOpenPage: (String) -> Void
     let onProjectFullView: () -> Void
     let onOpenSubNote: ((PendingSubNote) -> Void)?
-    let onUpdateRawCode: (String) -> Bool
+    let onUpdateRawCode: (_ expected: String, _ updated: String) -> Bool
     let onDelete: () -> Bool
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -379,7 +379,10 @@ struct SegmentedInlineViewSection: View {
                 parentPath: parentPath,
                 initialRawCode: rawCode,
                 mode: .edit,
-                onSave: onUpdateRawCode
+                onSave: { expected, updated in
+                    guard let expected else { return false }
+                    return onUpdateRawCode(expected, updated)
+                }
             )
         }
     }
@@ -490,7 +493,7 @@ struct SegmentedInlineViewSection: View {
                                 Button {
                                     var updated = spec
                                     updated.todoLayout = layout
-                                    _ = onUpdateRawCode(InlineViewBlockParser.serialize(updated))
+                                    _ = onUpdateRawCode(rawCode, InlineViewBlockParser.serialize(updated))
                                 } label: {
                                     if view.todoLayout == layout {
                                         Label(layout.label, systemImage: "checkmark")
@@ -1090,11 +1093,12 @@ struct InlineViewBlockEditorSheet: View {
     @ObservedObject var store: WorkspaceStore
     let parentPath: String
     let mode: Mode
-    let onSave: (String) -> Bool
+    let onSave: (_ expected: String?, _ updated: String) -> Bool
 
     @Environment(\.dismiss) private var dismiss
 
     private let initialResolvedBasePath: String?
+    @State private var originalRawCode: String?
     @State private var selectedBasePath: String
     @State private var unresolvedInitialBasePath: String?
     @State private var customTitle: String
@@ -1124,7 +1128,7 @@ struct InlineViewBlockEditorSheet: View {
         parentPath: String,
         initialRawCode: String?,
         mode: Mode,
-        onSave: @escaping (String) -> Bool
+        onSave: @escaping (_ expected: String?, _ updated: String) -> Bool
     ) {
         self.store = store
         self.parentPath = parentPath
@@ -1155,6 +1159,7 @@ struct InlineViewBlockEditorSheet: View {
         let effectiveLayout = parsed.todoLayout ?? resolvedView?.todoLayout ?? .nested
         let initialJSON = initialRawCode ?? InlineViewBlockParser.serialize(parsed)
 
+        _originalRawCode = State(initialValue: initialRawCode)
         _preservedSpec = State(initialValue: parsed)
         initialResolvedBasePath = initialBaseTag == Self.customSourceTag ? nil : initialBaseTag
         _selectedBasePath = State(initialValue: initialBaseTag)
@@ -1455,7 +1460,7 @@ struct InlineViewBlockEditorSheet: View {
                         } else {
                             output = InlineViewBlockParser.serialize(buildSpecFromForm())
                         }
-                        if onSave(output) {
+                        if onSave(originalRawCode, output) {
                             dismiss()
                         } else {
                             saveRejected = true

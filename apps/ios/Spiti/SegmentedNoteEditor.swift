@@ -931,8 +931,8 @@ struct SegmentedNoteEditor: View {
                                     onOpenPage: openInlineViewResult,
                                     onProjectFullView: { inlineViewProjection = .init(id: blockID) },
                                     onOpenSubNote: onOpenSubNote,
-                                    onUpdateRawCode: { updatedRaw in
-                                        session.updateInlineViewBlock(blockID: blockID, rawCode: updatedRaw)
+                                    onUpdateRawCode: { expected, updated in
+                                        session.updateInlineViewBlock(blockID: blockID, rawCode: updated, expectedRawCode: expected)
                                     },
                                     onDelete: {
                                         session.deleteInlineViewBlock(blockID: blockID)
