@@ -66,7 +66,7 @@ Mapped `<feature>` names (see [`features/README.md`](./features/README.md)):
 - `prose-typing` — fast-burst plain-ASCII prose & newline typing, full-style byte-for-byte parity, 8400-char & huge-note timing probes, Mac Catalyst `showWritingTools(_:)` short-circuit, debounced persist coalescing, and `NSFontManager` check.
 - `code-block-typing` — Spec 043 fenced code-block live syntax highlighting, 60-line block timing probe, `CodeSyntaxHighlighter` cache hit behavior, `CodeBlockEditEngine` auto-close/indent, and native UIKit editor/read-card hierarchy.
 - `tree-and-view-switching` — sidebar tree hierarchy (`.top`, `.pinned`, `.notes`), file-backed Views (`Todos`, `Calendar`, `Contacts`, `Kanban`), and large-workspace snapshot isolation.
-- `inlined-views` — `` ```spiti-view `` fenced blocks embedding live bounded Todo Views inside notes, live checkbox toggling, **Full View** navigation, and `InlineViewBlockEditorSheet`.
+- `inlined-views` — `` ```spiti-view `` fenced blocks embedding live bounded Notes and Todo Views inside notes, live checkbox toggling, **Full View** navigation, and `InlineViewBlockEditorSheet`.
 - `pad-annotations` — silent highlights, comments on the same anchor, and the margin or compact popover.
 - `split-panes` — Mac Catalyst recursive split panes & tabs, detached windows, sibling `UINavigationBar` structural identity, native `SplitDividerUIView` pan/pointer handles, and scoped `todosRevisionTick` / `linkMetadataTick` isolation.
 - `command-palette` — `⌘P` Command Palette (`FloatingPaletteOverlay` with `Esc` dismissal on Mac/iPad; `.sheet` on compact iPhone), contextual commands, fuzzy matching, MRU recency, and clipboard path/link formatting.
