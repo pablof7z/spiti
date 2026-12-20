@@ -65,6 +65,8 @@ pub(crate) struct SearchEngineNote {
     pub markdown: String,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub plugin_properties: HashMap<String, String>,
 }
 
 impl From<SearchNote> for SearchEngineNote {
@@ -74,6 +76,7 @@ impl From<SearchNote> for SearchEngineNote {
             markdown: note.markdown,
             created_at_ms: note.created_at_ms,
             updated_at_ms: note.updated_at_ms,
+            plugin_properties: note.plugin_properties,
         }
     }
 }
@@ -89,6 +92,8 @@ pub(crate) struct SearchEngineRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub presence: Option<Vec<Value>>,
     pub property_types: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugin_owned_property_keys: Vec<String>,
     pub notes: Vec<SearchEngineNote>,
     pub catalog_paths: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -591,6 +591,9 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                             members: roster.members,
                             presence: Some(presence_json),
                             property_types: roster.property_types,
+                            plugin_owned_property_keys:
+                                notes_peer::plugins::PluginRegistry::compiled()
+                                    .owned_property_keys(),
                             notes: search_notes.notes.into_iter().map(Into::into).collect(),
                             catalog_paths: &search_notes.catalog_paths,
                             view: None,
@@ -708,6 +711,7 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                     ControlResponse::Ok { ok: true, body }
                 }
                 Ok(Ok(ReadNoteOutcome::Found {
+                    note_id,
                     display_path,
                     text,
                     created_at_ms,
@@ -715,6 +719,7 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                     structured,
                 })) => {
                     let mut body = structured.unwrap_or_default();
+                    body.insert("note_id".into(), serde_json::Value::String(note_id));
                     body.insert("path".into(), serde_json::Value::String(display_path));
                     body.insert("exists".into(), serde_json::Value::Bool(true));
                     body.insert("text".into(), serde_json::Value::String(text));

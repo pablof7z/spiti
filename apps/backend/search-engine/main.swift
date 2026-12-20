@@ -5,6 +5,7 @@ private struct Note: Decodable {
     let text: String
     let createdAtMs: Int64?
     let updatedAtMs: Int64
+    let pluginProperties: [String: String]?
 }
 
 private struct MemberInput: Decodable {
@@ -31,6 +32,7 @@ private struct Request: Decodable {
     let members: [MemberInput]?
     let presence: [PresenceInput]?
     let propertyTypes: [String: String]?
+    let pluginOwnedPropertyKeys: [String]?
     let timeZone: String?
     let nowMs: Int64?
 }
@@ -251,6 +253,12 @@ private func evaluate(_ request: Request) throws -> Response {
             )
         }
     }
+    var pluginPropertiesByPath: [String: [String: String]] = [:]
+    for note in request.notes {
+        if let props = note.pluginProperties, !props.isEmpty {
+            pluginPropertiesByPath[note.path] = props
+        }
+    }
     let context = ViewEvaluator.Context(
         index: index,
         textForPath: textForPath,
@@ -258,6 +266,8 @@ private func evaluate(_ request: Request) throws -> Response {
         roster: roster,
         presenceByPath: presenceByPath,
         propertyRegistry: propertyRegistry,
+        pluginPropertiesByPath: pluginPropertiesByPath,
+        pluginOwnedPropertyKeys: Set(request.pluginOwnedPropertyKeys ?? []),
         now: request.nowMs.map(date(milliseconds:)) ?? Date()
     )
     let activeView: WorkspaceView

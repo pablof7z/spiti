@@ -932,6 +932,8 @@ impl CheckpointStore {
             if room.starts_with("note/") {
                 let has_doc = !checkpoint.document.oplog_vv().is_empty();
                 search_index::index_note_in_tx(&transaction, room, &checkpoint.document, has_doc)?;
+            } else if let Some(note_id) = crate::plugins::note_data::parse_plugin_data_room(room) {
+                search_index::index_plugin_data_in_tx(&transaction, note_id, &checkpoint.document)?;
             }
         }
         for projection in projections {
@@ -1000,9 +1002,29 @@ impl CheckpointStore {
             let cp = self.load(&room)?;
             rooms_to_index.push((room, cp, has_doc));
         }
+        let plugin_rooms: Vec<(uuid::Uuid, RoomCheckpoint)> = {
+            let mut stmt = self
+                .db
+                .prepare("SELECT room FROM room_checkpoint WHERE room LIKE 'plugin/%'")?;
+            let names: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            drop(stmt);
+            let mut loaded = Vec::new();
+            for room in names {
+                if let Some(note_id) = crate::plugins::note_data::parse_plugin_data_room(&room) {
+                    let cp = self.load(&room)?;
+                    loaded.push((note_id, cp));
+                }
+            }
+            loaded
+        };
         let tx = self.db.transaction()?;
         for (room, cp, has_doc) in &rooms_to_index {
             search_index::index_note_in_tx(&tx, room, &cp.document, *has_doc)?;
+        }
+        for (note_id, cp) in &plugin_rooms {
+            search_index::index_plugin_data_in_tx(&tx, *note_id, &cp.document)?;
         }
         tx.execute(
             "INSERT INTO peer_setting VALUES (?1, ?2)

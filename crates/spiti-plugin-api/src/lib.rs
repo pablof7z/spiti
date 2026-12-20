@@ -35,6 +35,26 @@ pub struct PluginCapabilities {
     pub provides_note_actions: bool,
 }
 
+/// Semantic kind of a plugin-owned note property declared by a compiled plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginPropertyKind {
+    Text,
+    Boolean,
+}
+
+/// Static declaration of a note property owned by a compiled Rust plugin.
+///
+/// Declared keys are reserved after lowercase normalization: raw YAML frontmatter
+/// cannot shadow them, generic frontmatter editors hide them, and `spiti edit --prop`
+/// routes mutations through the owning plugin's `set_property` note action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginPropertyDescriptor {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub kind: PluginPropertyKind,
+}
+
 /// Static metadata describing a compiled Rust plugin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginDescriptor {
@@ -369,6 +389,19 @@ pub trait SpitiRustPlugin: Send + Sync {
         Err(PluginError::NotFound(format!(
             "unsupported plugin query: {query_id}"
         )))
+    }
+
+    /// Declares note properties owned by this plugin (stored out-of-band in
+    /// `plugin/<note_uuid>` rather than Markdown YAML frontmatter).
+    fn owned_property_descriptors(&self) -> Vec<PluginPropertyDescriptor> {
+        Vec::new()
+    }
+
+    /// Deterministically projects this plugin's per-note CRDT entries into
+    /// canonical `(property_key, string_value)` pairs for unified read, search,
+    /// View evaluation, and Inspector display.
+    fn extract_note_properties(&self, _entries: &[PluginNoteEntry]) -> Vec<(String, String)> {
+        Vec::new()
     }
 
     /// Declares the note-scoped actions this plugin supports for live command discovery.

@@ -437,6 +437,7 @@ pub struct NoteEventContext {
     pub group_id: Uuid,
     pub group_name: Option<String>,
     pub group_slug: Option<String>,
+    pub note_id: Option<String>,
     pub path: String,
     pub logical_path: Option<String>,
     pub file_path: PathBuf,
@@ -450,6 +451,7 @@ pub struct NoteEventContext {
     pub added_lines: u32,
     pub removed_lines: u32,
     pub frontmatter: BTreeMap<String, Value>,
+    pub plugin_properties: HashMap<String, String>,
     pub body: Option<String>,
     pub diff: Option<String>,
 }
@@ -705,6 +707,7 @@ impl HookSearchCatalog {
             markdown: document.get_text("content").to_string(),
             created_at_ms: timestamp,
             updated_at_ms: timestamp,
+            plugin_properties: HashMap::new(),
         })
     }
 }
@@ -752,6 +755,7 @@ fn build_search_engine_payload<'a>(
         markdown: ctx.body.clone().unwrap_or_default(),
         created_at_ms: ctx.timestamp_ms,
         updated_at_ms: ctx.timestamp_ms,
+        plugin_properties: ctx.plugin_properties.clone(),
     });
     notes.extend(scope.extra_notes.iter().cloned());
     SearchEngineRequest {
@@ -760,6 +764,8 @@ fn build_search_engine_payload<'a>(
         members: roster.members.clone(),
         presence: None,
         property_types: roster.property_types.clone(),
+        plugin_owned_property_keys: notes_peer::plugins::PluginRegistry::compiled()
+            .owned_property_keys(),
         notes,
         catalog_paths: &scope.catalog_paths,
         view: hook.where_clause.as_ref().map(|where_clause| {
@@ -927,6 +933,8 @@ pub struct HookPayload {
     pub event: HookEvent,
     pub group: String,
     pub group_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note_id: Option<String>,
     pub path: String,
     pub file_path: String,
     pub timestamp_ms: i64,
@@ -954,6 +962,7 @@ impl HookPayload {
             event: ctx.event,
             group,
             group_name: ctx.group_name.clone(),
+            note_id: ctx.note_id.clone(),
             path: ctx.effective_logical_path(),
             file_path: ctx.file_path.to_string_lossy().into_owned(),
             timestamp_ms: ctx.timestamp_ms,
@@ -1507,12 +1516,37 @@ pub fn build_note_context_from_store(
         group_name,
         markdown_dir,
         local_endpoint,
+        Some(note_uuid),
         path,
         logical_path,
         event,
         fallback_is_local,
         checkpoint.as_ref().map(|cp| &cp.document),
     )
+}
+
+fn extract_plugin_properties_from_store(
+    store: &CheckpointStore,
+    note_uuid: Uuid,
+) -> Result<HashMap<String, String>> {
+    let plugin_room = notes_peer::plugins::note_data::plugin_data_room(note_uuid);
+    if !store.contains(&plugin_room)? {
+        return Ok(HashMap::new());
+    }
+    let enabled_plugins =
+        notes_peer::plugins::config::enabled_plugins_with(|r| store.contains(r), |r| store.load(r))
+            .unwrap_or_default();
+    if enabled_plugins.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let plugin_cp = store.load(&plugin_room)?;
+    let mut out = HashMap::new();
+    for prop in notes_peer::plugins::PluginRegistry::compiled()
+        .extract_note_properties_from_doc(&plugin_cp.document, Some(&enabled_plugins))
+    {
+        out.entry(prop.key).or_insert(prop.value);
+    }
+    Ok(out)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1522,6 +1556,7 @@ fn build_note_context(
     group_name: Option<String>,
     markdown_dir: &Path,
     local_endpoint: EndpointId,
+    note_uuid: Option<Uuid>,
     path: String,
     logical_path: Option<String>,
     event: HookEvent,
@@ -1533,6 +1568,7 @@ fn build_note_context(
         .map(slugify_group_name)
         .filter(|s| !s.is_empty());
     let file_path = markdown_dir.join(&path);
+    let note_id = note_uuid.map(|u| u.to_string());
 
     let Some(document) = document else {
         return Ok(NoteEventContext {
@@ -1540,6 +1576,7 @@ fn build_note_context(
             group_id,
             group_name,
             group_slug,
+            note_id,
             path,
             logical_path,
             file_path,
@@ -1553,6 +1590,7 @@ fn build_note_context(
             added_lines: 0,
             removed_lines: 0,
             frontmatter: BTreeMap::new(),
+            plugin_properties: HashMap::new(),
             body: None,
             diff: None,
         });
@@ -1560,9 +1598,17 @@ fn build_note_context(
 
     let text = document.get_text("content").to_string();
     let content_sha256 = Some(sha256_hex(&text));
-    let frontmatter = Frontmatter::parse(&text)
+    let registry = notes_peer::plugins::PluginRegistry::compiled();
+    let mut frontmatter = Frontmatter::parse(&text)
         .and_then(|fm| fm.properties_map())
         .unwrap_or_default();
+    frontmatter.retain(|k, _| registry.property_owner(k).is_none());
+    let plugin_properties = note_uuid
+        .and_then(|uuid| extract_plugin_properties_from_store(store, uuid).ok())
+        .unwrap_or_default();
+    for (k, v) in &plugin_properties {
+        frontmatter.insert(k.clone(), Value::String(v.clone()));
+    }
     let people = if store.contains(PEOPLE_ROOM)? {
         People::load(&store.load(PEOPLE_ROOM)?.document).ok()
     } else {
@@ -1623,6 +1669,7 @@ fn build_note_context(
         group_id,
         group_name,
         group_slug,
+        note_id,
         path,
         logical_path,
         file_path,
@@ -1636,6 +1683,7 @@ fn build_note_context(
         added_lines,
         removed_lines,
         frontmatter,
+        plugin_properties,
         body: Some(text),
         diff,
     })
@@ -2361,6 +2409,7 @@ fn process_ready_note(
             group_name,
             markdown_dir,
             local_endpoint,
+            Some(note_uuid),
             prev.path,
             logical_path,
             HookEvent::NoteDeleted,
@@ -2399,6 +2448,7 @@ fn process_ready_note(
         group_name,
         markdown_dir,
         local_endpoint,
+        Some(note_uuid),
         path.clone(),
         catalog.logical_path(&path),
         event,
@@ -2519,7 +2569,7 @@ mod tests {
             group: Some("personal".to_owned()),
             events: vec![HookEvent::NoteUpdated],
             paths: vec!["projects/**/*.md".to_owned()],
-            frontmatter: BTreeMap::from([("mosaico".to_owned(), "*".to_owned())]),
+            frontmatter: BTreeMap::from([("workflow".to_owned(), "*".to_owned())]),
             where_clause: None,
             view_as: None,
             view_path: None,
@@ -2541,6 +2591,7 @@ mod tests {
             group_id: Uuid::nil(),
             group_name: Some("Personal".to_owned()),
             group_slug: Some("personal".to_owned()),
+            note_id: None,
             path: "projects/spiti/ideas/hooks.md".to_owned(),
             logical_path: None,
             file_path: PathBuf::from("/tmp/projects/spiti/ideas/hooks.md"),
@@ -2554,9 +2605,10 @@ mod tests {
             added_lines: 2,
             removed_lines: 0,
             frontmatter: BTreeMap::from([(
-                "mosaico".to_owned(),
+                "workflow".to_owned(),
                 Value::String("@tango-agy".into()),
             )]),
+            plugin_properties: HashMap::new(),
             body: Some("SECRET PRIVATE BODY".to_owned()),
             diff: Some("@@ -1,1 +1,1 @@\n-old\n+SECRET PRIVATE DIFF\n".to_owned()),
         }
@@ -2585,7 +2637,7 @@ mod tests {
         fs::write(
             &script,
             format!(
-                "#!/bin/sh\ncat > '{}'\nprintf '%s|%s' \"$SPITI_HOOK_ID\" \"$SPITI_FM_MOSAICO\" > '{}'\n",
+                "#!/bin/sh\ncat > '{}'\nprintf '%s|%s' \"$SPITI_HOOK_ID\" \"$SPITI_FM_WORKFLOW\" > '{}'\n",
                 out_file.display(),
                 env_file.display(),
             ),
@@ -2608,7 +2660,7 @@ mod tests {
         let captured: Value = serde_json::from_str(&fs::read_to_string(&out_file)?)?;
         assert_eq!(captured["hook_id"], "mosaico-reply");
         assert_eq!(captured["path"], "/projects/spiti/ideas/hooks");
-        assert_eq!(captured["frontmatter"]["mosaico"], "@tango-agy");
+        assert_eq!(captured["frontmatter"]["workflow"], "@tango-agy");
         assert!(captured.get("body").is_none());
 
         assert_eq!(fs::read_to_string(&env_file)?, "mosaico-reply|@tango-agy");
@@ -2675,7 +2727,7 @@ mod tests {
             seed_doc.set_peer_id(42)?;
             seed_doc
                 .get_text("content")
-                .insert(0, "---\nmosaico: \"@tango-agy\"\n---\nseed\n")?;
+                .insert(0, "---\nworkflow: \"@tango-agy\"\n---\nseed\n")?;
             seed_doc.commit();
             store.save(
                 &format!("note/{seed_uuid}"),
@@ -2689,7 +2741,7 @@ mod tests {
             note_doc.set_peer_id(42)?;
             note_doc
                 .get_text("content")
-                .insert(0, "---\nmosaico: \"@tango-agy\"\n---\ninitial\n")?;
+                .insert(0, "---\nworkflow: \"@tango-agy\"\n---\ninitial\n")?;
             note_doc.commit();
             store.save(
                 &format!("note/{note_uuid}"),
@@ -2867,7 +2919,7 @@ mod tests {
             note_doc.set_peer_id(42)?;
             note_doc
                 .get_text("content")
-                .insert(0, "---\nmosaico: \"@tango-agy\"\n---\ninitial\n")?;
+                .insert(0, "---\nworkflow: \"@tango-agy\"\n---\ninitial\n")?;
             note_doc.commit();
             store.save(
                 &format!("note/{note_uuid}"),
@@ -2964,7 +3016,7 @@ mod tests {
             note_doc.set_peer_id(42)?;
             note_doc
                 .get_text("content")
-                .insert(0, "---\nmosaico: \"@tango-agy\"\n---\ninitial\n")?;
+                .insert(0, "---\nworkflow: \"@tango-agy\"\n---\ninitial\n")?;
             note_doc.commit();
             store.save(
                 &format!("note/{note_uuid}"),
@@ -3177,6 +3229,7 @@ mod tests {
                     .into(),
             created_at_ms: 1_797_360_000_000,
             updated_at_ms: 1_797_360_000_000,
+            plugin_properties: HashMap::new(),
         };
         let ctx = sample_ctx(false, None);
         let scope = HookSearchScope {
@@ -3345,7 +3398,7 @@ mod tests {
             note_doc.set_peer_id(42)?;
             note_doc
                 .get_text("content")
-                .insert(0, "---\nmosaico: \"@tango-agy\"\n---\ninitial\n")?;
+                .insert(0, "---\nworkflow: \"@tango-agy\"\n---\ninitial\n")?;
             note_doc.commit();
             store.save(
                 &format!("note/{note_uuid}"),
@@ -3449,7 +3502,10 @@ esac
             let text = cp.document.get_text("content");
             let len = text.len_unicode();
             text.delete(0, len)?;
-            text.insert(0, "---\nmosaico: \"@tango-agy\"\n---\nNOTE_TRIGGER_TOKEN\n")?;
+            text.insert(
+                0,
+                "---\nworkflow: \"@tango-agy\"\n---\nNOTE_TRIGGER_TOKEN\n",
+            )?;
             cp.document.commit();
             store.save_from_peer(&format!("note/{note_uuid}"), &cp, remote_peer, true)?;
             Ok(())
@@ -3545,7 +3601,7 @@ esac
             note_doc.set_peer_id(42)?;
             note_doc.get_text("content").insert(
                 0,
-                "---\nmosaico: \"@tango-agy\"\n---\n# Plan\n\nline one\nold line\n",
+                "---\nworkflow: \"@tango-agy\"\n---\n# Plan\n\nline one\nold line\n",
             )?;
             note_doc.commit();
             store.save(
@@ -3595,7 +3651,7 @@ esac
             text.delete(0, len)?;
             text.insert(
                 0,
-                "---\nmosaico: \"@tango-agy\"\n---\n# Plan\n\nline one\nPABLO_REPLY_SECRET\n",
+                "---\nworkflow: \"@tango-agy\"\n---\n# Plan\n\nline one\nPABLO_REPLY_SECRET\n",
             )?;
             cp.document.commit();
             store.save_from_peer(&format!("note/{note_uuid}"), &cp, remote_peer, true)?;
@@ -3646,7 +3702,7 @@ esac
             note_doc.set_peer_id(42)?;
             note_doc.get_text("content").insert(
                 0,
-                "---\nmosaico: \"@tango-agy\"\n---\n# Draft\n\nbase line\n",
+                "---\nworkflow: \"@tango-agy\"\n---\n# Draft\n\nbase line\n",
             )?;
             note_doc
                 .get_map("note")
@@ -4048,6 +4104,7 @@ esac
         ctx.is_local_device = false;
         ctx.added_lines = 3;
         ctx.removed_lines = 1;
+        ctx.frontmatter.clear();
         ctx.frontmatter
             .insert("mosaico".into(), Value::String("true".into()));
         ctx.body = Some("# Title\n\nBody\n".into());

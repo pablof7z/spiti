@@ -88,6 +88,7 @@ pub struct SearchNote {
     pub markdown: String,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+    pub plugin_properties: HashMap<String, String>,
 }
 
 #[derive(uniffi::Record)]
@@ -1701,6 +1702,16 @@ impl LocalNotes {
         let entries = store
             .search_catalog_winners()
             .map_err(|_| WorkspaceError::Read)?;
+        let enabled_plugins: HashSet<String> = Self::path_settings_locked(&store)
+            .ok()
+            .map(|settings| {
+                crate::plugins::config::parse_group_config_from_map(&settings)
+                    .enabled
+                    .into_iter()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let registry = self.plugin_registry();
         let mut catalog_paths = Vec::with_capacity(entries.len());
         let mut notes = Vec::new();
         for (room, path) in entries {
@@ -1716,11 +1727,32 @@ impl LocalNotes {
             }
             let checkpoint = store.load(&room).map_err(|_| WorkspaceError::Read)?;
             let document = &checkpoint.document;
+            let mut plugin_properties = HashMap::new();
+            if !enabled_plugins.is_empty()
+                && let Some(note_id) = room
+                    .strip_prefix("note/")
+                    .and_then(|raw| Uuid::parse_str(raw).ok())
+            {
+                let plugin_room = crate::plugins::note_data::plugin_data_room(note_id);
+                if store
+                    .contains(&plugin_room)
+                    .map_err(|_| WorkspaceError::Read)?
+                {
+                    let plugin_cp = store.load(&plugin_room).map_err(|_| WorkspaceError::Read)?;
+                    for prop in registry.extract_note_properties_from_doc(
+                        &plugin_cp.document,
+                        Some(&enabled_plugins),
+                    ) {
+                        plugin_properties.entry(prop.key).or_insert(prop.value);
+                    }
+                }
+            }
             notes.push(SearchNote {
                 path,
                 markdown: document.get_text("content").to_string(),
                 created_at_ms: history::note_created_at_ms(document),
                 updated_at_ms: history::note_updated_at_ms(document),
+                plugin_properties,
             });
         }
         Ok(SearchNoteSnapshot {

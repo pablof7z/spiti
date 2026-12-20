@@ -194,6 +194,10 @@ pub(crate) fn commit_staged_writes(
     let mut deleted_created_by_key: HashMap<String, i64> = HashMap::new();
     let mut deleted_created_by_hash: HashMap<String, Vec<i64>> = HashMap::new();
     let mut all_deleted_created: Vec<i64> = Vec::new();
+    let mut deleted_doc_by_key: HashMap<String, Uuid> = HashMap::new();
+    let mut deleted_doc_by_hash: HashMap<String, Vec<Uuid>> = HashMap::new();
+    let mut all_deleted_docs: Vec<Uuid> = Vec::new();
+    let mut moved_plugin_pairs: Vec<(Uuid, Uuid)> = Vec::new();
 
     // Process deletes before creates/updates so case-only renames (same comparison_key,
     // different casing) tombstone the old UUID before inserting the new UUID.
@@ -205,12 +209,18 @@ pub(crate) fn commit_staged_writes(
             .map(|e| e.document);
         if let Some(doc_id) = existing_doc_id {
             let room = format!("note/{doc_id}");
+            deleted_doc_by_key.entry(key.clone()).or_insert(doc_id);
+            all_deleted_docs.push(doc_id);
             if let Ok(cp) = store.load(&room) {
+                let text = cp.document.get_text("content").to_string();
+                let hash = sha256_hex(&text);
+                deleted_doc_by_hash
+                    .entry(hash.clone())
+                    .or_default()
+                    .push(doc_id);
                 let created = notes_peer::note_created_at_ms(&cp.document);
                 if created > 0 {
                     deleted_created_by_key.entry(key).or_insert(created);
-                    let text = cp.document.get_text("content").to_string();
-                    let hash = sha256_hex(&text);
                     deleted_created_by_hash
                         .entry(hash)
                         .or_default()
@@ -255,6 +265,11 @@ pub(crate) fn commit_staged_writes(
         .count();
     let single_move_created_at_ms = if all_deleted_created.len() == 1 && new_write_count == 1 {
         all_deleted_created.first().copied()
+    } else {
+        None
+    };
+    let single_move_doc_id = if all_deleted_docs.len() == 1 && new_write_count == 1 {
+        all_deleted_docs.first().copied()
     } else {
         None
     };
@@ -304,6 +319,7 @@ pub(crate) fn commit_staged_writes(
                     write.path,
                     commit_message,
                 )?;
+                moved_plugin_pairs.push((entry.document, id));
                 (id, true, preserved)
             }
             None => {
@@ -316,6 +332,14 @@ pub(crate) fn commit_staged_writes(
                             .and_then(|list| (!list.is_empty()).then(|| list.remove(0)))
                     })
                     .or(single_move_created_at_ms);
+                let moved_from_doc = deleted_doc_by_key
+                    .remove(&key)
+                    .or_else(|| {
+                        deleted_doc_by_hash
+                            .get_mut(&content_hash)
+                            .and_then(|list| (!list.is_empty()).then(|| list.remove(0)))
+                    })
+                    .or(single_move_doc_id);
                 let id = Uuid::new_v4();
                 catalog.insert_with_message(
                     &catalog_doc.document,
@@ -323,6 +347,9 @@ pub(crate) fn commit_staged_writes(
                     write.path,
                     commit_message,
                 )?;
+                if let Some(old_id) = moved_from_doc {
+                    moved_plugin_pairs.push((old_id, id));
+                }
                 (id, true, preserved)
             }
         };
@@ -407,6 +434,9 @@ pub(crate) fn commit_staged_writes(
     for (room, _) in &owned_checkpoints {
         // A failed disk write leaves a pending job for the normal folder reconciler.
         let _ = folder.load_room(room);
+    }
+    for (old_id, new_id) in moved_plugin_pairs {
+        notes_peer::plugins::note_data::copy_plugin_data_on_move(store, old_id, new_id)?;
     }
 
     if let Some(sid) = session_id {

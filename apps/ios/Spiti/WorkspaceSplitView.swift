@@ -2381,6 +2381,7 @@ struct InspectorTabHostView: View {
                     pageIcon: pageIcon,
                     pageIconImage: pageIconImage,
                     workspacePropertyKeys: store.linkMetadataAllPropertyKeys,
+                    hiddenEditablePropertyKeys: store.pluginHost.pluginOwnedPropertyKeys,
                     propertyRegistry: store.propertyRegistry,
                     workspacePaths: store.paths.map { store.pathCatalog.logicalPath(forStorage: $0) },
                     readOnlyMetadataFields: store.readOnlyMetadataFields(for: storagePath),

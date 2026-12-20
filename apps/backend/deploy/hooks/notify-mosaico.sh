@@ -55,6 +55,35 @@ def main() -> int:
 
     group = payload.get("group") or payload.get("group_name") or "personal"
     path = payload.get("path") or ""
+    payload_note_id = (payload.get("note_id") or "").strip()
+
+    # Re-check current opt-in, binding, and note identity before sending so an
+    # opt-out, rebind, or path move while queued is honored.
+    if path:
+        live = subprocess.run(
+            ["spiti", "read", path, "--json", "--group", group],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        if live.returncode != 0:
+            if "note not found" in (live.stderr or "").lower():
+                return 0
+        else:
+            try:
+                note = json.loads(live.stdout)
+                current_note_id = (note.get("note_id") or "").strip()
+                if payload_note_id and current_note_id and current_note_id != payload_note_id:
+                    return 0
+                props = note.get("properties") if isinstance(note.get("properties"), dict) else {}
+                live_mosaico = lookup_ci(note, "mosaico") or lookup_ci(props, "mosaico")
+                live_archived = lookup_ci(note, "archived") or lookup_ci(props, "archived")
+                if not is_truthy_flag(live_mosaico) or is_truthy_flag(live_archived):
+                    return 0
+                live_target = lookup_ci(note, "mosaico-agent") or lookup_ci(props, "mosaico-agent")
+                target = live_target.strip().lstrip("@") if isinstance(live_target, str) else ""
+                if not target:
+                    return 0
+            except ValueError:
+                pass
     author = payload.get("author_name") or "Someone"
     added = payload.get("added_lines", 0)
     removed = payload.get("removed_lines", 0)

@@ -246,6 +246,7 @@ struct InlinePropertiesPanel: View {
     var isReadOnly: Bool = false
     var allowsArchiving: Bool = true
     var workspacePropertyKeys: [String] = []
+    var hiddenEditablePropertyKeys: Set<String> = []
     var propertyRegistry: PropertyRegistry = .empty
     var workspacePaths: [String] = []
     var layoutStyle: LayoutStyle = .inline
@@ -349,6 +350,9 @@ struct InlinePropertiesPanel: View {
             result.append(.archived)
         }
         for prop in document.userProperties {
+            if hiddenEditablePropertyKeys.contains(PropertySchema.normalizeKey(prop.key)) {
+                continue
+            }
             if isContact && prop.id == "type" && prop.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "contact" {
                 continue
             }
@@ -452,7 +456,9 @@ struct InlinePropertiesPanel: View {
     }
 
     private func filteredSuggestions(for document: NoteDocument) -> [String] {
-        let all = availableSuggestions(for: document)
+        let all = availableSuggestions(for: document).filter {
+            !hiddenEditablePropertyKeys.contains(PropertySchema.normalizeKey($0))
+        }
         let query = draftKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return all }
         return all.filter { $0.localizedCaseInsensitiveContains(query) }
@@ -772,6 +778,10 @@ struct InlinePropertiesPanel: View {
     private func commitDraftProperty(refocusKey: Bool) {
         let key = draftKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return }
+        if hiddenEditablePropertyKeys.contains(PropertySchema.normalizeKey(key)) {
+            issue = "`\(key)` is managed by a plugin and cannot be edited in frontmatter."
+            return
+        }
         let type = effectiveDraftType
         let valueToSave: String
         switch type {
@@ -1727,6 +1737,7 @@ struct NotePropertiesInspectorView: View {
     var pageIcon: String? = nil
     var pageIconImage: UIImage? = nil
     var workspacePropertyKeys: [String] = []
+    var hiddenEditablePropertyKeys: Set<String> = []
     var propertyRegistry: PropertyRegistry = .empty
     var workspacePaths: [String] = []
     var readOnlyMetadataFields: [PathMetadataField] = []

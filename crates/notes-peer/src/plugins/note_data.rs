@@ -42,6 +42,46 @@ pub fn parse_plugin_data_room(room: &str) -> Option<Uuid> {
     (room == plugin_data_room(id)).then_some(id)
 }
 
+/// Copies a note's sibling `plugin/<old_note_id>` CRDT room to `plugin/<new_note_id>`
+/// when a note is moved/renamed to a new catalog document UUID, updating `PLUGIN_DATA_ROOM`
+/// and the SQLite search index atomically.
+pub fn copy_plugin_data_on_move(
+    store: &mut CheckpointStore,
+    old_note_id: Uuid,
+    new_note_id: Uuid,
+) -> Result<bool> {
+    if old_note_id == new_note_id {
+        return Ok(false);
+    }
+    let old_room = plugin_data_room(old_note_id);
+    if !store.contains(&old_room)? {
+        return Ok(false);
+    }
+    let old_cp = store.load(&old_room)?;
+    let snapshot = old_cp
+        .document
+        .export(loro::ExportMode::Snapshot)
+        .context("export plugin data snapshot for move")?;
+    let new_room = plugin_data_room(new_note_id);
+    let new_cp = store.load(&new_room)?;
+    new_cp
+        .document
+        .import(&snapshot)
+        .context("import plugin data snapshot for moved note")?;
+
+    let catalog_doc = store.load(PLUGIN_DATA_ROOM)?;
+    let catalog_changed = PluginDataCatalog::mark_active(&catalog_doc.document, new_note_id)?;
+    if catalog_changed {
+        store.save_all(&[
+            (PLUGIN_DATA_ROOM, &catalog_doc),
+            (new_room.as_str(), &new_cp),
+        ])?;
+    } else {
+        store.save(&new_room, &new_cp)?;
+    }
+    Ok(true)
+}
+
 /// Tiny Loro catalog of note UUIDs that have a sibling `plugin/<note_uuid>` room.
 pub struct PluginDataCatalog;
 

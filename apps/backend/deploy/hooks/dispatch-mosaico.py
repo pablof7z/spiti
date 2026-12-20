@@ -72,12 +72,6 @@ def is_archived(note_or_fm: dict) -> bool:
     return is_truthy_flag(lookup_prop(note_or_fm, "archived"))
 
 
-def has_dispatch_tag(group: str, path: str) -> bool:
-    query = {"viewAs": "notes", "where": ["tags", "in", ["#mosaico"]]}
-    report = json.loads(run_spiti(group, "search", "--view", "-", data=json.dumps(query)).stdout)
-    return path in report["matchingNotePaths"]
-
-
 def dispatch(group: str, path: str) -> str:
     workspace = resolve_workspace(path)
     state_dir = Path(__file__).resolve().parent
@@ -109,18 +103,24 @@ def main() -> None:
     payload = json.load(sys.stdin)
     group = payload["group"]
     path = payload["path"]
+    payload_note_id = (payload.get("note_id") or "").strip()
     fm = payload.get("frontmatter") or {}
-    if is_archived(fm) or extract_mosaico_agent(fm):
+    if is_archived(fm) or extract_mosaico_agent(fm) or not is_truthy_flag(extract_mosaico_flag(fm)):
         return
     state = Path(__file__).resolve().parent / "dispatch-claims"
     state.mkdir(mode=0o700, exist_ok=True)
-    identity = hashlib.sha256(f"{group}\n{path}".encode()).hexdigest()
+    claim_key = f"{group}\n{payload_note_id or path}"
+    identity = hashlib.sha256(claim_key.encode()).hexdigest()
     receipt = state / f"{identity}.receipt"
     with (state / f"{identity}.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         note = json.loads(run_spiti(group, "read", path, "--json").stdout)
+        current_note_id = (note.get("note_id") or "").strip()
+        if payload_note_id and current_note_id and current_note_id != payload_note_id:
+            receipt.unlink(missing_ok=True)
+            return
         flagged = is_truthy_flag(extract_mosaico_flag(note))
-        if is_archived(note) or extract_mosaico_agent(note) or (not flagged and not has_dispatch_tag(group, note["path"])):
+        if is_archived(note) or extract_mosaico_agent(note) or not flagged:
             receipt.unlink(missing_ok=True)
             return
         if receipt.exists():
@@ -130,11 +130,8 @@ def main() -> None:
             tmp_receipt = receipt.with_suffix(".tmp")
             tmp_receipt.write_text(handle)
             tmp_receipt.replace(receipt)
-        properties = ["--prop", f"mosaico-agent={handle}"]
-        if not flagged:
-            properties.extend(["--prop", "mosaico=true"])
         run_spiti(
-            group, "edit", path, *properties,
+            group, "edit", path, "--prop", f"mosaico-agent={handle}",
             env={**os.environ, "SPITI_SESSION_ID": "mosaico-hook"},
         )
         # Emit an initial short-TTL presence lease immediately on dispatch; the

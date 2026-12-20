@@ -15,14 +15,17 @@ pub mod note_data;
 pub mod router;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use loro::{LoroDoc, LoroValue, ValueOrContainer};
 pub use spiti_plugin_api;
 use spiti_plugin_api::{
     CommandDescriptor, PathProvider, PluginDescriptor, PluginError, PluginHookSubscriber,
-    PluginNoteActionContext, PluginNoteActionResult, PluginNoteStore, SpitiRustPlugin,
-    canonical_plugin_command_id,
+    PluginNoteActionContext, PluginNoteActionResult, PluginNoteEntry, PluginNoteStore,
+    PluginPropertyDescriptor, SpitiRustPlugin, canonical_plugin_command_id,
 };
+
+use crate::property_schema::normalize_property_key_str;
 
 use self::guard::{
     GuardedHookSubscriber, GuardedPathProvider, call_plugin, call_plugin_infallible,
@@ -35,6 +38,19 @@ pub struct PluginRegistry {
     descriptors: Vec<PluginDescriptor>,
     by_id: HashMap<&'static str, Arc<dyn SpitiRustPlugin>>,
     descriptors_by_id: HashMap<&'static str, PluginDescriptor>,
+    owned_properties: Vec<(String, PluginPropertyDescriptor)>,
+    property_owner_by_key: HashMap<String, &'static str>,
+}
+
+static COMPILED_REGISTRY: OnceLock<PluginRegistry> = OnceLock::new();
+
+/// Single extracted plugin-owned property value for a note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractedPluginProperty {
+    pub plugin_id: String,
+    pub key: String,
+    pub label: String,
+    pub value: String,
 }
 
 impl PluginRegistry {
@@ -42,16 +58,36 @@ impl PluginRegistry {
         Self::new(generated_registry::compiled_rust_plugins())
     }
 
+    pub fn compiled() -> &'static Self {
+        COMPILED_REGISTRY.get_or_init(Self::from_compiled)
+    }
+
     pub fn new(plugins: Vec<Arc<dyn SpitiRustPlugin>>) -> Self {
         let mut live_plugins = Vec::with_capacity(plugins.len());
         let mut descriptors = Vec::with_capacity(plugins.len());
         let mut by_id = HashMap::new();
         let mut descriptors_by_id = HashMap::new();
+        let mut owned_properties = Vec::new();
+        let mut property_owner_by_key = HashMap::new();
         for p in plugins {
             let Ok(desc) = call_plugin_infallible("<unknown>", "descriptor", || p.descriptor())
             else {
                 continue;
             };
+            if let Ok(prop_descs) =
+                call_plugin_infallible(desc.id, "owned_property_descriptors", || {
+                    p.owned_property_descriptors()
+                })
+            {
+                for prop in prop_descs {
+                    let key = normalize_property_key_str(prop.key);
+                    if key.is_empty() || property_owner_by_key.contains_key(&key) {
+                        continue;
+                    }
+                    property_owner_by_key.insert(key, desc.id);
+                    owned_properties.push((desc.id.to_string(), prop));
+                }
+            }
             by_id.insert(desc.id, Arc::clone(&p));
             descriptors_by_id.insert(desc.id, desc.clone());
             live_plugins.push(p);
@@ -62,7 +98,92 @@ impl PluginRegistry {
             descriptors,
             by_id,
             descriptors_by_id,
+            owned_properties,
+            property_owner_by_key,
         }
+    }
+
+    /// Returns all `(plugin_id, descriptor)` pairs for properties owned by compiled plugins.
+    pub fn owned_property_descriptors(&self) -> &[(String, PluginPropertyDescriptor)] {
+        &self.owned_properties
+    }
+
+    /// Returns the sorted list of canonical lowercase keys owned by compiled plugins.
+    pub fn owned_property_keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self.property_owner_by_key.keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+
+    /// Returns the owning `plugin_id` if `raw_key` (after lowercase normalization) is owned by a plugin.
+    pub fn property_owner(&self, raw_key: &str) -> Option<&'static str> {
+        let canonical = normalize_property_key_str(raw_key);
+        self.property_owner_by_key.get(&canonical).copied()
+    }
+
+    /// Extracts all declared plugin-owned properties from a note's `plugin/<note_uuid>` LoroDoc.
+    ///
+    /// When `enabled_plugins` is `Some(set)`, only plugins present in `set` are projected.
+    /// When `None`, all compiled plugins with declared properties are projected (used by
+    /// conservative SQLite index updates).
+    pub fn extract_note_properties_from_doc(
+        &self,
+        plugin_doc: &LoroDoc,
+        enabled_plugins: Option<&HashSet<String>>,
+    ) -> Vec<ExtractedPluginProperty> {
+        let mut out = Vec::new();
+        for (plugin, desc) in self.plugins.iter().zip(self.descriptors.iter()) {
+            if let Some(enabled) = enabled_plugins
+                && !enabled.contains(desc.id)
+            {
+                continue;
+            }
+            let declared: HashMap<String, &str> = self
+                .owned_properties
+                .iter()
+                .filter(|(pid, _)| pid == desc.id)
+                .map(|(_, prop)| (normalize_property_key_str(prop.key), prop.label))
+                .collect();
+            if declared.is_empty() {
+                continue;
+            }
+            let map = plugin_doc.get_map(format!("plugin:{}", desc.id));
+            let mut entries = Vec::new();
+            map.for_each(|key, val| {
+                if let ValueOrContainer::Value(LoroValue::String(s)) = val {
+                    entries.push(PluginNoteEntry {
+                        key: key.to_string(),
+                        value_json: s.to_string(),
+                    });
+                }
+            });
+            if entries.is_empty() {
+                continue;
+            }
+            entries.sort_by(|a, b| a.key.cmp(&b.key));
+            let Ok(extracted) = call_plugin_infallible(desc.id, "extract_note_properties", || {
+                plugin.extract_note_properties(&entries)
+            }) else {
+                continue;
+            };
+            for (raw_key, raw_val) in extracted {
+                let key = normalize_property_key_str(&raw_key);
+                let val = raw_val.trim().to_string();
+                if val.is_empty() {
+                    continue;
+                }
+                let Some(&label) = declared.get(&key) else {
+                    continue;
+                };
+                out.push(ExtractedPluginProperty {
+                    plugin_id: desc.id.to_string(),
+                    key,
+                    label: label.to_string(),
+                    value: val,
+                });
+            }
+        }
+        out
     }
 
     pub fn descriptors(&self) -> Vec<PluginDescriptor> {

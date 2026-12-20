@@ -32,6 +32,7 @@ pub enum ReadNoteOutcome {
         hint: Option<LogicalPath>,
     },
     Found {
+        note_id: String,
         display_path: String,
         text: String,
         created_at_ms: i64,
@@ -330,14 +331,15 @@ impl FolderWorkspace {
                     if unchanged {
                         None
                     } else {
-                        Some((sid.to_owned(), key, room, ver, hash, updated_at_ms))
+                        Some((sid.to_owned(), key, room.clone(), ver, hash, updated_at_ms))
                     }
                 } else {
                     None
                 };
 
                 let display_path = canonical_tree_path_with_resolver(&parsed, &resolver);
-                let structured_map = if structured {
+                let note_id = room.strip_prefix("note/").unwrap_or(&room).to_string();
+                let mut structured_map = if structured {
                     DocumentOutline::parse_with_resolver(&parsed, &text, Some(&resolver))
                         .and_then(|outline| {
                             outline.to_read_json(depth.unwrap_or(0), &|child_path| {
@@ -362,8 +364,46 @@ impl FolderWorkspace {
                     None
                 };
 
+                if let Some(map) = structured_map.as_mut() {
+                    let registry = notes_peer::plugins::PluginRegistry::compiled();
+                    // Strip any YAML frontmatter keys that are owned by compiled plugins so
+                    // raw YAML can never shadow plugin-owned metadata.
+                    map.retain(|k, _| {
+                        matches!(k.as_str(), "ok" | "path" | "title" | "content" | "note_id")
+                            || registry.property_owner(k).is_none()
+                    });
+                    // Merge persisted plugin-owned properties from `plugin/<note_uuid>` for enabled plugins.
+                    if let Ok(uuid) = uuid::Uuid::parse_str(&note_id) {
+                        let plugin_room = notes_peer::plugins::note_data::plugin_data_room(uuid);
+                        if tx.contains(&plugin_room)? {
+                            let enabled_plugins =
+                                notes_peer::plugins::config::enabled_plugins_with(
+                                    |r| tx.contains(r),
+                                    |r| tx.load(r),
+                                )
+                                .unwrap_or_default();
+                            if !enabled_plugins.is_empty() {
+                                let plugin_cp = tx.load(&plugin_room)?;
+                                let extracted = registry.extract_note_properties_from_doc(
+                                    &plugin_cp.document,
+                                    Some(&enabled_plugins),
+                                );
+                                for prop in extracted {
+                                    if !matches!(
+                                        prop.key.as_str(),
+                                        "ok" | "path" | "title" | "content" | "note_id"
+                                    ) {
+                                        map.insert(prop.key, serde_json::Value::String(prop.value));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Ok((
                     ReadNoteOutcome::Found {
+                        note_id,
                         display_path,
                         text,
                         created_at_ms,

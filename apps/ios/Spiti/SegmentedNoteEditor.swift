@@ -399,6 +399,7 @@ struct SegmentedNoteEditor: View {
                                 isReadOnly: !allowsEditing,
                                 allowsArchiving: !WorkspacePath.isRoot(path),
                                 workspacePropertyKeys: workspacePropertyKeys,
+                                hiddenEditablePropertyKeys: store.pluginHost.pluginOwnedPropertyKeys,
                                 propertyRegistry: store.propertyRegistry,
                                 workspacePaths: store.paths.map { store.pathCatalog.logicalPath(forStorage: $0) },
                                 onChangePropertyType: { key, type in
