@@ -321,7 +321,7 @@ final class SegmentedEditorSession {
         didSet {
             if oldValue != path { editSnapshot = nil }
         }
-    }""
+    }
     @ObservationIgnored var allowsEditing: Bool = true {
         didSet {
             if allowsEditing != oldValue {
