@@ -11,7 +11,7 @@ struct LauncherView: View {
     let onCreateNote: (String) -> Void
     let onOpenWebURL: (URL) -> Void
     let globalCommandsProvider: () -> [LauncherCommand]
-    let scopedCommandsProvider: (_ scopeDirectory: String, _ scopeNotePath: String?) -> [LauncherCommand]
+    let scopedCommandsProvider: (CanonicalLogicalPath) -> [LauncherCommand]
     let resolveCommandForTarget: (_ target: CommandTarget) -> LauncherCommand?
     let onRunCommand: (LauncherCommand, _ typedTitle: String?) -> Void
     let onRunPromptCommand: (LauncherCommandPrompt, _ scopePath: CanonicalLogicalPath?, _ query: String) -> Void
@@ -29,7 +29,13 @@ struct LauncherView: View {
     @State private var cachedScopedDescriptors: [LauncherCommandDescriptor] = []
     @State private var cachedTargetDescriptors: [CommandTarget: LauncherCommandDescriptor] = [:]
     @State private var cachedActiveEntries: [WorkspaceEntrySummary] = []
-    @State private var cachedCommandsVersion: String? = nil
+    private struct CommandsVersion: Equatable {
+        let revision: Int
+        let presetCount: Int
+        let scope: CanonicalLogicalPath?
+    }
+
+    @State private var cachedCommandsVersion: CommandsVersion? = nil
     @State private var rankedItemsByTab: [LauncherTab: [LauncherItem]] = [:]
 
     // Inline hotkey capture & conflict state
@@ -53,7 +59,7 @@ struct LauncherView: View {
         onCreateNote: @escaping (String) -> Void,
         onOpenWebURL: @escaping (URL) -> Void,
         globalCommandsProvider: @escaping () -> [LauncherCommand],
-        scopedCommandsProvider: @escaping (_ scopeDirectory: String, _ scopeNotePath: String?) -> [LauncherCommand],
+        scopedCommandsProvider: @escaping (CanonicalLogicalPath) -> [LauncherCommand],
         resolveCommandForTarget: @escaping (_ target: CommandTarget) -> LauncherCommand?,
         onRunCommand: @escaping (LauncherCommand, _ typedTitle: String?) -> Void,
         onRunPromptCommand: @escaping (LauncherCommandPrompt, _ scopePath: CanonicalLogicalPath?, _ query: String) -> Void,
@@ -235,7 +241,7 @@ struct LauncherView: View {
         let prepSignpost = trackPerf ? probe.signposter.beginInterval("refreshTabs.prep") : nil
 
         let scope = activeScope
-        let commandsVersion = "\(store.revisionTick)|\(keymap.presets.count)|\(scope?.directoryPath ?? "")"
+        let commandsVersion = CommandsVersion(revision: store.revisionTick, presetCount: keymap.presets.count, scope: scope?.logicalPath)
         let activeEntries: [WorkspaceEntrySummary]
         let targetDescriptors: [CommandTarget: LauncherCommandDescriptor]
         let globalDescriptorsWithViews: [LauncherCommandDescriptor]
@@ -252,7 +258,6 @@ struct LauncherView: View {
             let filtered = store.index.entries.filter { !$0.isArchived }
             let savePresetCommand = LauncherCommand(
                 descriptor: LauncherCommandDescriptor(
-                    id: CommandID.launcherSavePreset,
                     target: .command(id: CommandID.launcherSavePreset),
                     title: "Save Current Launcher View as Command…",
                     subtitle: "Create a bindable meta-command for this tab, scope, and query",
@@ -268,10 +273,8 @@ struct LauncherView: View {
             let globalWithViews = globalCommandsProvider() + [savePresetCommand]
 
             let scopedCmds: [LauncherCommand]
-            if let scopeDir = scope?.directoryPath {
-                let scopePath = store.pathCatalog.scope(forStorageDirectory: scopeDir)
-                let notePath = store.pathCatalog.resolveStoragePath(for: scopePath)
-                scopedCmds = scopedCommandsProvider(scopeDir, notePath) + [savePresetCommand]
+            if let scopePath = scope?.logicalPath {
+                scopedCmds = scopedCommandsProvider(scopePath) + [savePresetCommand]
             } else {
                 scopedCmds = []
             }
@@ -514,7 +517,7 @@ struct LauncherView: View {
                 }
                 Button {
                     if let truncated = activeScope.truncated(to: index) {
-                        presentation.spec.scopePath = CanonicalLogicalPath("/\(truncated.directoryPath)")
+                        presentation.spec.scopePath = truncated.logicalPath
                     } else {
                         presentation.spec.scopePath = nil
                     }
@@ -894,7 +897,7 @@ struct LauncherView: View {
 
     private func selectTab(_ tab: LauncherTab) {
         let nextScope = LauncherScope.resolvedScope(forSwitchingTo: tab, current: activeScope)
-        let nextScopePath = nextScope.map { CanonicalLogicalPath("/\($0.directoryPath)") }
+        let nextScopePath = nextScope?.logicalPath
         guard presentation.spec.tab != tab || presentation.spec.scopePath != nextScopePath else { return }
         var next = presentation
         next.spec.scopePath = nextScopePath
@@ -915,7 +918,7 @@ struct LauncherView: View {
             entries: store.index.entries.filter { !$0.isArchived },
             pathCatalog: store.pathCatalog
         ) {
-            presentation.spec.scopePath = CanonicalLogicalPath("/\(nextScope.directoryPath)")
+            presentation.spec.scopePath = nextScope.logicalPath
             presentation.spec.query = ""
             return
         }
@@ -930,7 +933,7 @@ struct LauncherView: View {
             return
         }
         if let popped = current.popped() {
-            presentation.spec.scopePath = CanonicalLogicalPath("/\(popped.directoryPath)")
+            presentation.spec.scopePath = popped.logicalPath
         } else {
             presentation.spec.scopePath = nil
         }
@@ -1042,7 +1045,7 @@ struct LauncherView: View {
             onOpenWebURL(url)
         case .command(let descriptor, let typedTitle):
             clearMacKeyModifiers()
-            if descriptor.id == CommandID.launcherSavePreset {
+            if descriptor.target == .globalCommand(CommandID.launcherSavePreset) {
                 beginSavePreset()
                 return
             }
@@ -1288,13 +1291,11 @@ private struct LauncherRowView: View {
 
     private var rowAccessibilityIdentifier: String {
         switch item.kind {
-        case .note(let path, _, _): return "launcher-row-note:\(path)"
+        case .note: return "launcher-row-note"
         case .folder: return "launcher-row-folder"
         case .create: return "launcher-row-create"
         case .webURL: return "launcher-row-web"
-        case .command(let descriptor, _):
-            if case .template = descriptor.target { return "launcher-row-cmd:template" }
-            return "launcher-row-cmd:action"
+        case .command: return "launcher-row-cmd:action"
         }
     }
 

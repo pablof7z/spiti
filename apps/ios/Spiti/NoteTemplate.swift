@@ -40,7 +40,7 @@ extension NoteDocument {
         authoredUserProperties.first(where: { $0.id == Self.templateTargetTypeKey })?.value
     }
 
-    var templateDefaultProperties: [Property] {
+    var templateDefaultProperties: [AuthoredProperty] {
         authoredUserProperties.filter { $0.id != "type" && $0.id != Self.templateTargetTypeKey }
     }
 
@@ -123,7 +123,7 @@ struct TemplateSnapshot: Equatable, Sendable {
     let variables: [TemplateVariable]
     let targetType: String?
     let icon: String?
-    let defaultProperties: [NoteDocument.Property]
+    let defaultProperties: [NoteDocument.AuthoredProperty]
 
     init?(_ document: NoteDocument) {
         guard document.isTemplate else { return nil }
@@ -235,7 +235,9 @@ enum TemplateRenderer {
                 working = applyConfiguredProperty(.icon, raw: icon, context: context, to: working)
             }
             for property in template.defaultProperties {
-                working = applyConfiguredProperty(.user(property.key), raw: property.value, context: context, to: working)
+                working = applyConfiguredProperty(
+                    .user(property.key), raw: property.value, authoredType: property.type, context: context, to: working
+                )
             }
         }
 
@@ -260,14 +262,16 @@ enum TemplateRenderer {
     private static func applyConfiguredProperty(
         _ property: NoteDocument.DraftProperty,
         raw: String,
+        authoredType: PropertyType? = nil,
         context: TemplateRenderContext,
         to markdown: String
     ) -> String {
         let doc = NoteDocument(markdown)
-        let source = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let value = substitutePlaceholders(source, context: context).trimmingCharacters(in: .whitespacesAndNewlines)
+        let source = authoredType == nil ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : raw
+        let rendered = substitutePlaceholders(source, context: context)
+        let value = authoredType == nil ? rendered.trimmingCharacters(in: .whitespacesAndNewlines) : rendered
         return (try? doc.settingDraftProperty(
-            property, value: value, registry: context.propertyRegistry, roster: context.roster
+            property, value: value, authoredType: authoredType, registry: context.propertyRegistry, roster: context.roster
         ) {
             guard let reference = context.currentMemberReference else { return value }
             return substitutePlaceholders(source, context: context, wholeValueMemberReference: reference)

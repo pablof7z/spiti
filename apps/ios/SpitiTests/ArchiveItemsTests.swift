@@ -330,7 +330,7 @@ final class ArchiveItemsTests: XCTestCase {
             pageIcon: "🏠",
             isSheetPresentation: false,
             onSaveIcon: { _ in },
-            onChange: { _ in },
+            onChange: { try $0.applying(to: source) },
             onDismiss: {}
         )
         let (w1, h1) = mountInWindow(sidebar)
@@ -351,7 +351,7 @@ final class ArchiveItemsTests: XCTestCase {
             pageIcon: "🏠",
             isSheetPresentation: true,
             onSaveIcon: { _ in },
-            onChange: { _ in },
+            onChange: { try $0.applying(to: source) },
             onDismiss: {}
         )
         let (w2, h2) = mountInWindow(sheet)

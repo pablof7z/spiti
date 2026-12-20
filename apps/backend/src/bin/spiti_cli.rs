@@ -666,6 +666,8 @@ fn parse_key_value_json(raw: &str) -> Result<KeyJsonValue, String> {
     };
     let key = parse_non_empty_key(k)?;
     let value = parse_json_property_value(v)?;
+    notes_peer::markdown::validate_property_argument(&key, &value)
+        .map_err(|error| error.to_string())?;
     Ok(KeyJsonValue { key, value })
 }
 
@@ -1512,6 +1514,18 @@ where
     match cmd.try_get_matches_from(&raw_args) {
         Ok(matches) => match Cli::from_arg_matches(&matches) {
             Ok(cli) => {
+                if let Some(Command::Prop {
+                    action: PropCommand::Set(args),
+                }) = &cli.command
+                    && let Some(value) = &args.value_json
+                    && let Err(error) =
+                        notes_peer::markdown::validate_property_argument(&args.key, value)
+                {
+                    return ParseOutcome::UsageError(clap::Error::raw(
+                        ErrorKind::ValueValidation,
+                        error.to_string(),
+                    ));
+                }
                 if cli.command.is_none() {
                     ParseOutcome::RootHelp
                 } else {

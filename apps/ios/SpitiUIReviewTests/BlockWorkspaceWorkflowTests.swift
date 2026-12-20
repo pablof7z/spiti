@@ -4011,7 +4011,8 @@ extension BlockWorkspaceWorkflowTests {
             XCTAssertTrue(input.waitForExistence(timeout: 5))
             input.tap()
             input.typeText(">New from Template")
-            let row = app.descendants(matching: .any)["launcher-row-cmd:template"].firstMatch.buttons.firstMatch
+            let row = app.descendants(matching: .any).matching(identifier: "launcher-row-cmd:action")
+                .buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "New from Template: Planning Session")).firstMatch
             XCTAssertTrue(row.waitForExistence(timeout: 8), app.debugDescription)
             row.tap()
         }
@@ -4095,7 +4096,8 @@ extension BlockWorkspaceWorkflowTests {
         XCTAssertTrue(pathsOption.waitForExistence(timeout: 5), app.debugDescription)
         pathsOption.tap()
 
-        let projectsRow = app.descendants(matching: .any)["launcher-row-note:projects.md"].buttons.firstMatch
+        let projectsRow = app.descendants(matching: .any).matching(identifier: "launcher-row-note")
+            .buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Projects")).firstMatch
         XCTAssertTrue(projectsRow.waitForExistence(timeout: 5), app.debugDescription)
         projectsRow.tap()
         assertLauncherStaysDismissed("sidebar open -> Paths tab -> tap Projects")
@@ -4120,7 +4122,8 @@ extension BlockWorkspaceWorkflowTests {
         XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
         input.tap()
         input.typeText("Tile samples")
-        let tileRow = app.descendants(matching: .any)["launcher-row-note:projects/project-1/tile-samples.md"].buttons.firstMatch
+        let tileRow = app.descendants(matching: .any).matching(identifier: "launcher-row-note")
+            .buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Tile samples")).firstMatch
         XCTAssertTrue(tileRow.waitForExistence(timeout: 5), app.debugDescription)
         tileRow.tap()
         assertLauncherStaysDismissed("sidebar open -> typed query -> tap result")

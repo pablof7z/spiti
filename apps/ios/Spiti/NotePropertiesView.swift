@@ -1748,7 +1748,7 @@ struct NotePropertiesInspectorView: View {
     var onChangePropertyType: ((String, PropertyType) -> Void)? = nil
     var onOpenPath: ((String) -> Void)? = nil
     let onSaveIcon: (String?) throws -> Void
-    let onChange: (NotePropertiesView.Change) throws -> Void
+    let onChange: (NotePropertiesView.Change) throws -> String
     let onDismiss: () -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -1798,7 +1798,8 @@ struct NotePropertiesInspectorView: View {
                 variables: parsedDocument.templateVariables,
                 isReadOnly: isReadOnly,
                 onSave: { updated, previous in
-                    try onChange(.setTemplateVariables(updated, replacing: previous))
+                    let saved = try onChange(.setTemplateVariables(updated, replacing: previous))
+                    return NoteDocument(saved).templateVariables
                 }
             )
         }

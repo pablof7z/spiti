@@ -134,6 +134,21 @@ pub struct FrontmatterProperty {
 }
 
 impl FrontmatterProperty {
+    fn authored_type(&self) -> Option<FfiPropertyType> {
+        match &self.value {
+            Some(FrontmatterScalar::Text(_)) => Some(FfiPropertyType::String),
+            Some(FrontmatterScalar::Boolean(_)) => Some(FfiPropertyType::Boolean),
+            Some(FrontmatterScalar::Number(_)) => Some(FfiPropertyType::Number),
+            Some(FrontmatterScalar::Null) => None,
+            None => match self.semantic.as_ref()?.scalar_type() {
+                ScalarType::String => Some(FfiPropertyType::String),
+                ScalarType::Boolean => Some(FfiPropertyType::Boolean),
+                ScalarType::Integer | ScalarType::Float => Some(FfiPropertyType::Number),
+                _ => None,
+            },
+        }
+    }
+
     fn semantic_text(&self) -> Option<&str> {
         self.semantic
             .as_ref()
@@ -229,6 +244,7 @@ pub struct EditorFrontmatterProperty {
     pub value: Option<String>,
     pub searchable_value: Option<String>,
     pub text: Option<String>,
+    pub authored_type: Option<FfiPropertyType>,
 }
 
 pub enum FrontmatterScalar {
@@ -522,7 +538,7 @@ impl<'a> FrontmatterSource<'a> {
                 self.bom, self.body
             );
         }
-        if yaml.trim().is_empty()
+        if matches!(yaml.trim(), "" | "{}")
             && frontmatter_opening_length(self.body.trim_start_matches(['\r', '\n'])).is_none()
         {
             return format!("{}{}", self.bom, self.body.trim_start_matches(['\r', '\n']));
@@ -799,6 +815,7 @@ fn editor_property(property: &FrontmatterProperty) -> EditorFrontmatterProperty 
         value: property.editable_scalar(),
         searchable_value: property.semantic_scalar(),
         text: property.semantic_text().map(str::to_owned),
+        authored_type: property.authored_type(),
     }
 }
 
@@ -832,6 +849,23 @@ fn yaml_json(value: YamlValue) -> Option<JsonValue> {
 }
 
 const TEMPLATE_VARIABLES_KEY: &str = "vars";
+
+enum ArgumentProperty {
+    Scalar(FrontmatterScalar),
+    Variables(Vec<TemplateVariableDefinition>),
+}
+
+fn parse_argument_property(key: &str, value: &JsonValue) -> Result<ArgumentProperty> {
+    if is_template_variables_key_str(key) && value.is_array() {
+        return parse_template_variables(value, true).map(ArgumentProperty::Variables);
+    }
+    FrontmatterScalar::from_json_argument(value).map(ArgumentProperty::Scalar)
+}
+
+/// Validate the property argument before the caller opens a note.
+pub fn validate_property_argument(key: &str, value: &JsonValue) -> Result<()> {
+    parse_argument_property(key, value).map(drop)
+}
 
 fn is_template_variables_key_str(key: &str) -> bool {
     normalize_property_key_str(key) == TEMPLATE_VARIABLES_KEY
@@ -1128,20 +1162,24 @@ impl FrontmatterSource<'_> {
         key: &str,
         value: Option<&JsonValue>,
     ) -> Result<String> {
+        let argument = value
+            .map(|value| parse_argument_property(key, value))
+            .transpose()?;
+        let scalar = match argument {
+            Some(ArgumentProperty::Variables(variables)) => {
+                return self.changing_template_variables(&variables);
+            }
+            Some(ArgumentProperty::Scalar(scalar)) => Some(scalar),
+            None => None,
+        };
         if is_template_variables_key_str(key)
             && self.semantic_properties().is_some_and(|properties| {
                 semantic_document_kind(&properties) == Some(DocumentKind::Template)
             })
         {
-            let variables = value
-                .map(|value| parse_template_variables(value, true))
-                .transpose()?
-                .unwrap_or_default();
-            return self.changing_template_variables(&variables);
+            ensure!(scalar.is_none(), "template vars must be a YAML list");
+            return self.changing_template_variables(&[]);
         }
-        let scalar = value
-            .map(FrontmatterScalar::from_json_argument)
-            .transpose()?;
         self.changing_property(key, scalar.as_ref())
     }
 

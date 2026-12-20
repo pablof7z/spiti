@@ -250,6 +250,7 @@ struct NoteDocument {
         let key: String?
         let value: String?
         let searchableValue: String?
+        let authoredType: PropertyType?
 
         var id: String? { key.map(NoteDocument.normalizedKey) }
     }
@@ -278,7 +279,9 @@ struct NoteDocument {
             propertyTexts = Dictionary(uniqueKeysWithValues: properties.compactMap { property in
                 property.text.map { (Self.normalizedKey(property.key), $0) }
             })
-            let rows = properties.map { Row(key: $0.key, value: $0.value, searchableValue: $0.searchableValue) }
+            let rows = properties.map {
+                Row(key: $0.key, value: $0.value, searchableValue: $0.searchableValue, authoredType: $0.authoredType.map(PropertyType.init(ffi:)))
+            }
             header = .parsed(frontmatter, rows: rows, editable: editable)
         case let .absent(preamble, body):
             self.body = body
@@ -345,18 +348,26 @@ struct NoteDocument {
 
     /// All editable user frontmatter properties in document order (everything except mechanical/system keys).
     var userProperties: [Property] {
-        userProperties(projecting: \.value)
+        rows.compactMap { row in
+            guard let key = row.key, let value = row.value, !isReservedUserPropertyKey(key) else { return nil }
+            return Property(key: key, value: value)
+        }
+    }
+
+    struct AuthoredProperty: Equatable, Sendable {
+        let key: String
+        let value: String
+        let type: PropertyType
+
+        var id: String { NoteDocument.normalizedKey(key) }
     }
 
     /// Authored scalars, including values whose source cannot be edited in one inspector row.
-    var authoredUserProperties: [Property] {
-        userProperties(projecting: \.searchableValue)
-    }
-
-    private func userProperties(projecting value: KeyPath<Row, String?>) -> [Property] {
+    var authoredUserProperties: [AuthoredProperty] {
         rows.compactMap { row in
-            guard let key = row.key, let value = row[keyPath: value], !isReservedUserPropertyKey(key) else { return nil }
-            return Property(key: key, value: value)
+            guard let key = row.key, let value = row.searchableValue, let type = row.authoredType,
+                  !isReservedUserPropertyKey(key) else { return nil }
+            return AuthoredProperty(key: key, value: value, type: type)
         }
     }
 
@@ -619,6 +630,7 @@ struct NoteDocument {
     func settingDraftProperty(
         _ property: DraftProperty,
         value: String,
+        authoredType: PropertyType? = nil,
         registry: PropertyRegistry,
         roster: HouseholdRoster?,
         renderingMemberValue: () -> String
@@ -628,9 +640,11 @@ struct NoteDocument {
         case .icon: return try settingRawIconProperty(value)
         case .user(let key):
             let existing = propertyKey(matching: key)
+            let type = authoredType == .string && registry.registeredType(forKey: key) == .entityMember
+                ? .entityMember : authoredType
             return try settingTypedProperty(
-                key: existing ?? key, value: value.isEmpty ? nil : value,
-                renaming: existing, registry: registry, roster: roster,
+                key: existing ?? key, value: authoredType == nil && value.isEmpty ? nil : value,
+                propertyType: type, renaming: existing, registry: registry, roster: roster,
                 renderingMemberValue: { renderingMemberValue() }
             )
         }
@@ -639,12 +653,13 @@ struct NoteDocument {
     func settingTypedProperty(
         key: String,
         value: String?,
+        propertyType: PropertyType? = nil,
         renaming oldKey: String?,
         registry: PropertyRegistry,
         roster: HouseholdRoster?,
         renderingMemberValue: () -> String? = { nil }
     ) throws -> String {
-        let type = registry.resolvedType(forKey: key, sampleRawValue: value)
+        let type = propertyType ?? registry.resolvedType(forKey: key, sampleRawValue: value)
         let normalized = value.map { raw in
             switch type {
             case .date: return Self.parseFlexibleISODate(from: raw) ?? raw

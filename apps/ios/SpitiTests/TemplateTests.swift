@@ -204,7 +204,7 @@ final class TemplateTests: XCTestCase {
             titleOverride: "Next Week"
         )
         XCTAssertEqual(result.title, "Next Week")
-        XCTAssertEqual(result.markdown, "# Next Week\n\nKeep this text.\n")
+        XCTAssertEqual(result.markdown, "# Next Week\r\n\r\nKeep this text.\r\n")
     }
 
     func testOnlyNoteTypeUnderscoreIsReservedForTheOutputType() {
@@ -229,6 +229,9 @@ final class TemplateTests: XCTestCase {
         type: template
         note_type: bug
         status: open
+        code: "true"
+        confirmed: true
+        empty: ""
         icon: |-
           {{badge}}
         description: >-
@@ -267,6 +270,10 @@ final class TemplateTests: XCTestCase {
         XCTAssertNil(doc.propertyKey(matching: "vars"))
         XCTAssertNil(doc.templateTargetNoteType)
         XCTAssertEqual(doc.propertyValue(forKey: "status"), "open")
+        let authored = Dictionary(uniqueKeysWithValues: doc.authoredUserProperties.map { ($0.id, $0.type) })
+        XCTAssertEqual(authored["code"], .string)
+        XCTAssertEqual(authored["confirmed"], .boolean)
+        XCTAssertEqual(doc.propertyValue(forKey: "empty"), "")
         XCTAssertEqual(doc.propertyValue(forKey: "description"), "Owner: Clicking cancel")
         XCTAssertEqual(doc.icon, "🐛")
         // Single-pass guarantee: `{{details}}` inside the value of `title` is NOT double-substituted.
@@ -548,7 +555,7 @@ final class TemplateTests: XCTestCase {
             TemplateVariablesEditorSheet(
                 variables: [TemplateVariable(name: "topic", label: "Topic", defaultValue: "Weekly")],
                 isReadOnly: false,
-                onSave: { _, _ in }
+                onSave: { updated, _ in updated }
             )
         )
         defer { window.isHidden = true }

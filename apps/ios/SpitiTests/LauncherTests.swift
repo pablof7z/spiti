@@ -28,7 +28,7 @@ final class LauncherTests: XCTestCase {
     private func makeSampleGlobalCommands() -> [LauncherCommandDescriptor] {
         [
             LauncherCommandDescriptor(
-                id: "copy-relative-path",
+                target: .globalCommand("copy-relative-path"),
                 title: "Copy Relative File Path",
                 subtitle: nil,
                 category: .clipboard,
@@ -36,7 +36,7 @@ final class LauncherTests: XCTestCase {
                 keywords: ["copy", "path", "relative", "file"]
             ),
             LauncherCommandDescriptor(
-                id: "copy-full-path",
+                target: .globalCommand("copy-full-path"),
                 title: "Copy Full File Path",
                 subtitle: nil,
                 category: .clipboard,
@@ -44,7 +44,7 @@ final class LauncherTests: XCTestCase {
                 keywords: ["copy", "full", "absolute", "mirror", "disk"]
             ),
             LauncherCommandDescriptor(
-                id: "delete-note",
+                target: .globalCommand("delete-note"),
                 title: "Delete Note",
                 subtitle: nil,
                 category: .note,
@@ -53,7 +53,7 @@ final class LauncherTests: XCTestCase {
                 isDestructive: true
             ),
             LauncherCommandDescriptor(
-                id: "split-right",
+                target: .globalCommand("split-right"),
                 title: "Split Right",
                 subtitle: "Split vertically",
                 category: .window,
@@ -61,7 +61,7 @@ final class LauncherTests: XCTestCase {
                 keywords: ["vertical", "pane"]
             ),
             LauncherCommandDescriptor(
-                id: "open-settings",
+                target: .globalCommand("open-settings"),
                 title: "Open Settings",
                 category: .settings,
                 systemImage: "gearshape",
@@ -95,7 +95,6 @@ final class LauncherTests: XCTestCase {
             anchorScopePath: CanonicalLogicalPath("/projects/pod0")
         )
         let qaDescriptor = LauncherCommandDescriptor(
-            id: "quick-action./projects.new-item",
             target: qaKey,
             title: "New Item",
             subtitle: nil,
@@ -109,7 +108,6 @@ final class LauncherTests: XCTestCase {
         let agentTarget = LauncherRanker.resolveTarget(forScope: CanonicalLogicalPath("/projects/pod0/ideas/agent"), entries: entries)
         let scopedCmdKey = CommandTarget.boundCommand(id: "open-new-window", scope: CanonicalLogicalPath("/projects/pod0/ideas/agent"))
         let scopedCmdDescriptor = LauncherCommandDescriptor(
-            id: "open-new-window",
             target: scopedCmdKey,
             title: "Open in New Window",
             subtitle: nil,
@@ -221,7 +219,6 @@ final class LauncherTests: XCTestCase {
 
         let pod0Target = LauncherRanker.resolveTarget(forScope: CanonicalLogicalPath("/projects/pod0"), entries: entries)
         let qaDescriptor = LauncherCommandDescriptor(
-            id: "quick-action./projects.new-item",
             target: qaKey,
             title: "New Item",
             category: .quickActions,
@@ -249,7 +246,7 @@ final class LauncherTests: XCTestCase {
             entries: entries,
             globalCommands: makeSampleGlobalCommands()
         )
-        XCTAssertEqual(searchSettings.first?.commandDescriptor?.id, "open-settings")
+        XCTAssertEqual(searchSettings.first?.commandDescriptor?.target, .globalCommand("open-settings"))
 
         let searchCrete = LauncherRanker.rank(
             tab: .recent,
@@ -284,23 +281,23 @@ final class LauncherTests: XCTestCase {
         )
         XCTAssertTrue(emptyCommands.allSatisfy(\.isCommand))
         XCTAssertEqual(
-            emptyCommands.compactMap { $0.commandDescriptor?.id },
-            ["open-settings", "copy-full-path", "copy-relative-path", "delete-note", "split-right"]
+            emptyCommands.compactMap { $0.commandDescriptor?.target },
+            ["open-settings", "copy-full-path", "copy-relative-path", "delete-note", "split-right"].map(CommandTarget.globalCommand)
         )
 
         // Fuzzy, keyword, and multi-token matching
         let copyPath = LauncherRanker.rank(tab: .commands, query: "copy path", entries: entries, globalCommands: commands)
-        XCTAssertEqual(Set(copyPath.compactMap { $0.commandDescriptor?.id }), ["copy-relative-path", "copy-full-path"])
+        XCTAssertEqual(Set(copyPath.compactMap { $0.commandDescriptor?.target }), [.globalCommand("copy-relative-path"), .globalCommand("copy-full-path")])
         XCTAssertFalse(copyPath[0].matchedTitleIndices.isEmpty)
 
         let mirror = LauncherRanker.rank(tab: .commands, query: "mirror", entries: entries, globalCommands: commands)
-        XCTAssertEqual(mirror.compactMap { $0.commandDescriptor?.id }, ["copy-full-path"])
+        XCTAssertEqual(mirror.compactMap { $0.commandDescriptor?.target }, [.globalCommand("copy-full-path")])
 
         let hotkeys = LauncherRanker.rank(tab: .commands, query: "hotkeys", entries: entries, globalCommands: commands)
-        XCTAssertEqual(hotkeys.compactMap { $0.commandDescriptor?.id }, ["open-settings"])
+        XCTAssertEqual(hotkeys.compactMap { $0.commandDescriptor?.target }, [.globalCommand("open-settings")])
 
         let reordered = LauncherRanker.rank(tab: .commands, query: "note trash", entries: entries, globalCommands: commands)
-        XCTAssertEqual(reordered.compactMap { $0.commandDescriptor?.id }, ["delete-note"])
+        XCTAssertEqual(reordered.compactMap { $0.commandDescriptor?.target }, [.globalCommand("delete-note")])
 
         // Leading `>` from Recent or Paths tab switches to commands-only (excludes settings-notes.md!)
         for tab in [LauncherTab.recent, .paths, .pinned] {
@@ -311,7 +308,7 @@ final class LauncherTests: XCTestCase {
                 globalCommands: commands
             )
             XCTAssertTrue(prefixed.allSatisfy(\.isCommand))
-            XCTAssertEqual(prefixed.compactMap { $0.commandDescriptor?.id }, ["open-settings"])
+            XCTAssertEqual(prefixed.compactMap { $0.commandDescriptor?.target }, [.globalCommand("open-settings")])
         }
     }
 
@@ -353,7 +350,6 @@ final class LauncherTests: XCTestCase {
         )
         let scopedCommands: [LauncherCommandDescriptor] = [
             LauncherCommandDescriptor(
-                id: actionTarget.storageID,
                 target: actionTarget,
                 title: "Open Issue",
                 category: .quickActions,
@@ -363,7 +359,6 @@ final class LauncherTests: XCTestCase {
                 boundTarget: agentTarget
             ),
             LauncherCommandDescriptor(
-                id: "open-new-window",
                 target: .boundCommand(id: "open-new-window", scope: CanonicalLogicalPath(scope.directoryPath)),
                 title: "Open in New Window",
                 category: .window,
@@ -373,7 +368,6 @@ final class LauncherTests: XCTestCase {
                 footerVerb: "open"
             ),
             LauncherCommandDescriptor(
-                id: "open-split-right",
                 target: .boundCommand(id: "open-split-right", scope: CanonicalLogicalPath(scope.directoryPath)),
                 title: "Open in Split Right",
                 category: .window,
@@ -383,7 +377,6 @@ final class LauncherTests: XCTestCase {
                 footerVerb: "open"
             ),
             LauncherCommandDescriptor(
-                id: "create-view",
                 target: .boundCommand(id: "create-view", scope: CanonicalLogicalPath(scope.directoryPath)),
                 title: "New View",
                 category: .create,
@@ -409,8 +402,8 @@ final class LauncherTests: XCTestCase {
         )
 
         XCTAssertTrue(scopedOpen.contains(where: { $0.notePath == "projects/pod0/ideas/agent/open-questions.md" }))
-        XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.id == "open-new-window" }))
-        XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.id == "open-split-right" }))
+        XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.target == .boundCommand(id: "open-new-window", scope: CanonicalLogicalPath(scope.directoryPath)) }))
+        XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.target == .boundCommand(id: "open-split-right", scope: CanonicalLogicalPath(scope.directoryPath)) }))
         XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.target == actionTarget }))
         let createOpen = scopedOpen.first(where: \.isCreate)
         XCTAssertNotNil(createOpen)
@@ -679,10 +672,11 @@ final class LauncherTests: XCTestCase {
 
     func testSwitchingTabClearsScopeForPinnedAndRecentOnly() {
         let scope = LauncherScope(
+            logicalPath: CanonicalLogicalPath("/Projects/Pod0"),
             directoryPath: "Projects/Pod0",
             breadcrumbs: [
-                QuickOpenBreadcrumb(directoryPath: "Projects", title: "Projects", icon: "🛠"),
-                QuickOpenBreadcrumb(directoryPath: "Projects/Pod0", title: "Pod0", icon: "🟣"),
+                QuickOpenBreadcrumb(logicalPath: CanonicalLogicalPath("/Projects"), directoryPath: "Projects", title: "Projects", icon: "🛠"),
+                QuickOpenBreadcrumb(logicalPath: CanonicalLogicalPath("/Projects/Pod0"), directoryPath: "Projects/Pod0", title: "Pod0", icon: "🟣"),
             ]
         )
 
@@ -792,7 +786,7 @@ final class LauncherTests: XCTestCase {
         ]
         var commands = makeSampleGlobalCommands()
         commands.append(LauncherCommandDescriptor(
-            id: "view-open.projects/board.md",
+            target: .globalCommand("view-open.projects/board.md"),
             title: "Open Board",
             subtitle: "Kanban view",
             category: .views,
@@ -811,7 +805,7 @@ final class LauncherTests: XCTestCase {
             globalCommands: commands
         )
         XCTAssertTrue(results.allSatisfy(\.isCommand))
-        XCTAssertEqual(results.first?.commandDescriptor?.id, "view-open.projects/board.md")
+        XCTAssertEqual(results.first?.commandDescriptor?.target, .globalCommand("view-open.projects/board.md"))
     }
 
     func testFolderBreadcrumbsExcludeOwnFolderName() {
@@ -912,7 +906,6 @@ final class LauncherTests: XCTestCase {
         let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
         let viewTarget = LauncherRanker.pathTarget(forStoragePath: viewPath, pathCatalog: catalog)
         let viewCommand = LauncherCommandDescriptor(
-            id: "view-\(viewPath)",
             target: viewTarget,
             title: "Open Todos",
             category: .views,
@@ -936,14 +929,13 @@ final class LauncherTests: XCTestCase {
             globalCommands: LauncherRanker.nonViewCommands(from: globalWithViews),
             pathCatalog: catalog
         )
-        let todosRows = recent.filter { $0.notePath == viewPath || $0.commandDescriptor?.id == viewCommand.id }
+        let todosRows = recent.filter { $0.notePath == viewPath || $0.commandDescriptor?.target == viewCommand.target }
         XCTAssertEqual(todosRows.count, 1)
         XCTAssertEqual(todosRows.first?.notePath, viewPath)
     }
 
     func testSingleCommandListFilteringExcludesViewOpenCommandsWhenPathsAreVisible() {
         let viewCommand = LauncherCommandDescriptor(
-            id: "view-views/board.md",
             target: .logicalPath("/views/board"),
             title: "Open Board",
             category: .views,
@@ -953,8 +945,8 @@ final class LauncherTests: XCTestCase {
         let withoutViews = LauncherRanker.nonViewCommands(from: globalWithViews)
 
         XCTAssertEqual(withoutViews.count, globalWithViews.count - 1)
-        XCTAssertFalse(withoutViews.contains(where: { $0.id == viewCommand.id }))
-        XCTAssertTrue(globalWithViews.contains(where: { $0.id == viewCommand.id }))
+        XCTAssertFalse(withoutViews.contains(where: { $0.target == viewCommand.target }))
+        XCTAssertTrue(globalWithViews.contains(where: { $0.target == viewCommand.target }))
     }
 
     func testNewNoteInRootSuppressedAtRootAndShownInSubdirectory() {
@@ -1046,7 +1038,7 @@ final class LauncherTests: XCTestCase {
                 onCreateNote: { _ in },
                 onOpenWebURL: { _ in },
                 globalCommandsProvider: { [] },
-                scopedCommandsProvider: { _, _ in [] },
+                scopedCommandsProvider: { _ in [] },
                 resolveCommandForTarget: { _ in nil },
                 onRunCommand: { _, _ in },
                 onRunPromptCommand: { _, _, _ in },
@@ -1406,7 +1398,7 @@ final class LauncherTests: XCTestCase {
         for i in 0..<35 {
             cmds.append(
                 LauncherCommandDescriptor(
-                    id: "bench-cmd-\(i)",
+                    target: .globalCommand("bench-cmd-\(i)"),
                     title: "Workspace Command Action \(i)",
                     subtitle: "Synthetic command \(i)",
                     category: categories[i % categories.count],

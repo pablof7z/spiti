@@ -1126,10 +1126,10 @@ struct WorkspaceRootView: View {
             globalCommandsProvider: {
                 buildGlobalLauncherCommands()
             },
-            scopedCommandsProvider: { scopeDirectory, scopeNotePath in
+            scopedCommandsProvider: { scope in
                 buildPathTargetCommands(
-                    scope: store.pathCatalog.scope(forStorageDirectory: scopeDirectory),
-                    scopeNotePath: scopeNotePath,
+                    scope: scope,
+                    scopeNotePath: store.pathCatalog.resolveScope(scope).ownerPath,
                     isActiveNote: false,
                     includeScopedCreation: true
                 )
@@ -1981,7 +1981,6 @@ struct WorkspaceRootView: View {
         let target = CommandTarget.template(path: template.logicalPath, scope: scope)
         return LauncherCommand(
             descriptor: LauncherCommandDescriptor(
-                id: target.storageID,
                 target: target,
                 title: "New from Template: \(template.label)",
                 category: scope == nil ? .note : .create,
@@ -2010,7 +2009,6 @@ struct WorkspaceRootView: View {
         let commandTarget = resolved.id
         return LauncherCommand(
             descriptor: LauncherCommandDescriptor(
-                id: commandTarget.storageID,
                 target: commandTarget,
                 title: resolved.action.name,
                 subtitle: nil,
@@ -2059,7 +2057,6 @@ struct WorkspaceRootView: View {
         ) {
             commands.append(LauncherCommand(
                 descriptor: LauncherCommandDescriptor(
-                    id: id,
                     target: explicitTarget ?? commandTarget(for: id),
                     title: title,
                     subtitle: nil,
@@ -2282,8 +2279,7 @@ struct WorkspaceRootView: View {
         ) {
             commands.append(LauncherCommand(
                 descriptor: LauncherCommandDescriptor(
-                    id: id,
-                    target: target,
+                    target: target ?? .globalCommand(id),
                     title: title,
                     subtitle: subtitle,
                     category: category,
@@ -2647,7 +2643,6 @@ struct WorkspaceRootView: View {
     private func makeLauncherPresetCommand(_ preset: LauncherPreset) -> LauncherCommand {
         LauncherCommand(
             descriptor: LauncherCommandDescriptor(
-                id: "preset.\(preset.id.uuidString.lowercased())",
                 target: .launcherPreset(id: preset.id),
                 title: preset.title,
                 subtitle: preset.spec.summarySubtitle,
@@ -3557,19 +3552,23 @@ struct WorkspaceDocumentScreen: View {
             : NoteMarkdown.synthesizedDirectoryBody(forDocumentPath: path, descendants: descendants)
     }
 
-    private func handlePropertyChange(_ change: NotePropertiesView.Change) throws {
+    private func handlePropertyChange(_ change: NotePropertiesView.Change) throws -> String {
         if let activePath {
             editorFlushHandle.flush?()
             let baseSource = metadataBaseSource(for: activePath)
-            try saveMetadata(change.applying(to: baseSource), at: activePath)
+            let saved = try change.applying(to: baseSource)
+            try saveMetadata(saved, at: activePath)
+            return saved
         } else if draft != nil {
             draftSource = try change.applying(to: draftSource)
             hasEditedSinceLastExplicitSave = true
+            return draftSource
         }
+        throw NoteDocument.EditError.unavailable
     }
 
     private func handleIconSave(_ icon: String?) throws {
-        try handlePropertyChange(.setIcon(icon))
+        _ = try handlePropertyChange(.setIcon(icon))
     }
 
     private var draftDirectory: String? {
@@ -4548,7 +4547,7 @@ struct WorkspaceDocumentScreen: View {
                 }
             },
             onHideProperties: {},
-            onPropertyChange: handlePropertyChange,
+            onPropertyChange: { _ = try handlePropertyChange($0) },
             imageProvider: { store.image(for: $0, relativeTo: effectivePath) },
             onEdit: { original, body, snapshot in
                 let baseSource: String
