@@ -692,7 +692,7 @@ final class WorkspaceLayoutTests: XCTestCase {
 
     func testMacBreadcrumbMeasuredWidthFitsEmojiTrailWithoutTruncation() {
         let crumbs = [
-            WorkspaceSplitView.MacBreadcrumb(title: "Home", systemImage: "house", hidesTitle: true) {},
+            WorkspaceSplitView.MacBreadcrumb(title: "Home", icon: "🧭", systemImage: "house", hidesTitle: true) {},
             WorkspaceSplitView.MacBreadcrumb(title: "Spiti+", icon: "🏠") {},
             WorkspaceSplitView.MacBreadcrumb(title: "Work", icon: "🛠️") {},
             WorkspaceSplitView.MacBreadcrumb(title: "Plans", icon: "🗺️") {}

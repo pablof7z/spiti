@@ -757,8 +757,12 @@ struct WorkspaceSplitView: View {
             hoistRootPath: activeHoistRootPath
         )
         if adjusted.isHoistedMatch {
+            let rootIcon = store.rootNoteIcon
+            let rootIconImage = store.noteIconImage(forPath: WorkspacePath.rootStoragePath, frontmatterIcon: rootIcon)
             crumbs.append(MacBreadcrumb(
                 title: "Home",
+                icon: rootIcon,
+                iconImage: rootIconImage,
                 systemImage: "house",
                 hidesTitle: true,
                 open: onOpenHome
