@@ -3746,19 +3746,10 @@ extension BlockWorkspaceWorkflowTests {
         XCTAssertFalse(app.cells["inline-view-note-workshop.md"].exists)
         XCTAssertFalse(app.buttons["inline-view-notes-expand"].exists)
         XCTAssertFalse(app.buttons["inline-view-open-full-button"].exists)
+        XCTAssertFalse(app.buttons["inline-view-menu-button"].exists)
+        XCTAssertFalse(app.buttons["inline-view-empty-edit-button"].exists)
         XCTAssertFalse(app.staticTexts["Project Work"].exists)
         capture("Inline Notes View chromeless with capped relative results and trailing metadata", in: app)
-
-        let blockMenu = app.buttons["inline-view-menu-button"].firstMatch
-        XCTAssertTrue(blockMenu.waitForExistence(timeout: 5))
-        blockMenu.tap()
-        let edit = app.buttons["Edit View…"].firstMatch
-        XCTAssertTrue(edit.waitForExistence(timeout: 5), app.debugDescription)
-        edit.tap()
-        let editBar = app.navigationBars["Edit Inline View"]
-        XCTAssertTrue(editBar.waitForExistence(timeout: 5))
-        capture("Edit Inline View with the existing Notes fields", in: app)
-        editBar.buttons["Cancel"].tap()
     }
 
     @MainActor

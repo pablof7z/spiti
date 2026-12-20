@@ -93,11 +93,13 @@ struct SegmentedInlineViewSection: View {
     let appearance: AppearanceSettings
     let accentColor: Color
     let allowsEditing: Bool
+    var isSelected: Bool = false
 
     let onOpenPage: (String) -> Void
     let onOpenSubNote: ((PendingSubNote) -> Void)?
     let onUpdateRawCode: (_ expected: String, _ updated: String) -> Bool
     let onDelete: () -> Bool
+    var onSelect: (() -> Void)? = nil
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -194,7 +196,7 @@ struct SegmentedInlineViewSection: View {
             if let resolution = prepared.resolution {
                 switch resolution {
                 case .resolved(let view, _, _):
-                    if allowsEditing {
+                    if allowsEditing && isSelected {
                         optionsMenuRow(view: view, spec: prepared.spec)
                     }
                     if view.viewAs == .todos {
@@ -265,18 +267,15 @@ struct SegmentedInlineViewSection: View {
                 Text("No matching notes.")
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 8)
-                if allowsEditing {
-                    Button("Edit View…") {
-                        showsEditorSheet = true
-                    }
-                    .font(.subheadline)
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .accessibilityIdentifier("inline-view-empty-edit-button")
-                }
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if allowsEditing {
+                    onSelect?()
+                }
+            }
             .accessibilityIdentifier("inline-view-no-matching-notes")
         } else if view.notesLayout == .cards {
             NotesCardGridView(entries: entries, nonMatchingPaths: [], onSelectPath: onOpenPage)

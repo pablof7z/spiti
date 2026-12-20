@@ -16,21 +16,18 @@ final class SelfSizingLinkListCollectionView: UICollectionView {
 
     static func separatorConfiguration(
         base: UIListSeparatorConfiguration,
-        isLastRow: Bool,
-        showsBottomSeparatorOnLastRow: Bool,
+        isFirstRow: Bool,
         hasAnyIcon: Bool,
         isAccessibilitySize: Bool
     ) -> UIListSeparatorConfiguration {
         var config = base
         let iconSize = LinkListDisplayCell.iconPointSize(isAccessibilitySize: isAccessibilitySize)
         let leading: CGFloat = hasAnyIcon ? (20 + iconSize + LinkListDisplayCell.imageToTextPadding) : 20
-        config.topSeparatorVisibility = .hidden
-        config.bottomSeparatorInsets = NSDirectionalEdgeInsets(top: 0, leading: leading, bottom: 0, trailing: 0)
-        if isLastRow && !showsBottomSeparatorOnLastRow {
-            config.bottomSeparatorVisibility = .hidden
-        } else {
-            config.bottomSeparatorVisibility = .visible
-        }
+        let insets = NSDirectionalEdgeInsets(top: 0, leading: leading, bottom: 0, trailing: 0)
+        config.topSeparatorVisibility = isFirstRow ? .visible : .hidden
+        config.topSeparatorInsets = insets
+        config.bottomSeparatorVisibility = .visible
+        config.bottomSeparatorInsets = insets
         return config
     }
 
@@ -561,8 +558,8 @@ struct ReadOnlyLinkList: UIViewRepresentable {
         let layout = SelfSizingLinkListCollectionView.makePlainListLayout(itemSeparatorHandler: { [weak coordinator] indexPath, base in
             guard let list = coordinator?.list else { return base }
             return SelfSizingLinkListCollectionView.separatorConfiguration(
-                base: base, isLastRow: indexPath.item == list.rows.count - 1,
-                showsBottomSeparatorOnLastRow: false, hasAnyIcon: list.hasAnyIcon,
+                base: base, isFirstRow: indexPath.item == 0,
+                hasAnyIcon: list.hasAnyIcon,
                 isAccessibilitySize: list.isAccessibilitySize
             )
         })

@@ -387,6 +387,75 @@ final class InlineViewBlockTests: XCTestCase {
         XCTAssertNil(find(UIView.self, in: host.view, identifier: "inline-view-open-full-button"))
         XCTAssertNil(find(UIView.self, in: host.view, identifier: "inline-view-notes-expand"))
         XCTAssertNil(find(UIView.self, in: host.view, identifier: "inline-view-show-more-button"))
+        XCTAssertNil(find(UIView.self, in: host.view, identifier: "inline-view-menu-button"))
+    }
+
+    func testInlineViewMenuAppearsOnlyWhenSelectedAndEmptyNeverShowsEditButton() throws {
+        let (store, root) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let rawCode = #"{"title":"Empty","viewAs":"notes","where":["path","under","nonexistent"]}"#
+
+        let unselected = SegmentedInlineViewSection(
+            rawCode: rawCode,
+            store: store,
+            sync: nil,
+            parentPath: "README.md",
+            appearance: .default,
+            accentColor: .primary,
+            allowsEditing: true,
+            isSelected: false,
+            onOpenPage: { _ in },
+            onOpenSubNote: nil,
+            onUpdateRawCode: { _, _ in true },
+            onDelete: { true }
+        )
+        let hostUnselected = UIHostingController(rootView: unselected)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 520, height: 400))
+        window.rootViewController = hostUnselected
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        pump(hostUnselected)
+        let unselectedHeight = hostUnselected.sizeThatFits(in: CGSize(width: 520, height: 400)).height
+        XCTAssertFalse(hasAccessibilityIdentifier("inline-view-menu-button", in: hostUnselected.view))
+        XCTAssertFalse(hasAccessibilityIdentifier("inline-view-empty-edit-button", in: hostUnselected.view))
+
+        let selected = SegmentedInlineViewSection(
+            rawCode: rawCode,
+            store: store,
+            sync: nil,
+            parentPath: "README.md",
+            appearance: .default,
+            accentColor: .primary,
+            allowsEditing: true,
+            isSelected: true,
+            onOpenPage: { _ in },
+            onOpenSubNote: nil,
+            onUpdateRawCode: { _, _ in true },
+            onDelete: { true }
+        )
+        let hostSelected = UIHostingController(rootView: selected)
+        window.rootViewController = hostSelected
+        pump(hostSelected)
+        let selectedHeight = hostSelected.sizeThatFits(in: CGSize(width: 520, height: 400)).height
+        XCTAssertGreaterThan(selectedHeight, unselectedHeight, "Selecting an inline view should reveal the options menu row")
+        XCTAssertFalse(hasAccessibilityIdentifier("inline-view-empty-edit-button", in: hostSelected.view))
+    }
+
+    func testLinkListSeparatorAlwaysShowsTopOnFirstRowAndBottomOnAllRows() {
+        let base = UIListSeparatorConfiguration(listAppearance: .plain)
+        let first = SelfSizingLinkListCollectionView.separatorConfiguration(
+            base: base, isFirstRow: true, hasAnyIcon: true, isAccessibilitySize: false
+        )
+        let middle = SelfSizingLinkListCollectionView.separatorConfiguration(
+            base: base, isFirstRow: false, hasAnyIcon: true, isAccessibilitySize: false
+        )
+
+        XCTAssertEqual(first.topSeparatorVisibility, .visible)
+        XCTAssertEqual(first.bottomSeparatorVisibility, .visible)
+        XCTAssertEqual(first.topSeparatorInsets, first.bottomSeparatorInsets)
+        XCTAssertEqual(middle.topSeparatorVisibility, .hidden)
+        XCTAssertEqual(middle.bottomSeparatorVisibility, .visible)
     }
 
     func testRelativePathFilterEditorMountsNativeTextField() throws {
@@ -427,6 +496,25 @@ final class InlineViewBlockTests: XCTestCase {
             if let match = firstView(type, in: child, where: matches) { return match }
         }
         return nil
+    }
+
+    private func hasAccessibilityIdentifier(_ identifier: String, in node: Any) -> Bool {
+        if let identifiable = node as? UIAccessibilityIdentification,
+           identifiable.accessibilityIdentifier == identifier {
+            return true
+        }
+        if let object = node as? NSObject,
+           let elements = object.accessibilityElements {
+            for element in elements where hasAccessibilityIdentifier(identifier, in: element) {
+                return true
+            }
+        }
+        if let view = node as? UIView {
+            for child in view.subviews where hasAccessibilityIdentifier(identifier, in: child) {
+                return true
+            }
+        }
+        return false
     }
 
     func testInlineViewParserRejectsInvalidAndEmptyJSON() {

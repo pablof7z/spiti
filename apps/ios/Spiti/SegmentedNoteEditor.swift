@@ -886,6 +886,7 @@ struct SegmentedNoteEditor: View {
                                     appearance: appearance,
                                     accentColor: accent,
                                     allowsEditing: allowsEditing,
+                                    isSelected: session.selectedBlockID == blockID,
                                     onOpenPage: openInlineViewResult,
                                     onOpenSubNote: onOpenSubNote,
                                     onUpdateRawCode: { expected, updated in
@@ -893,6 +894,10 @@ struct SegmentedNoteEditor: View {
                                     },
                                     onDelete: {
                                         session.deleteInlineViewBlock(blockID: blockID)
+                                    },
+                                    onSelect: {
+                                        session.selectAtomicBlock(blockID)
+                                        onFocusChange(true)
                                     }
                                 )
                                 .overlay {

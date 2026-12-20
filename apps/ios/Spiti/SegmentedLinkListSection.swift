@@ -208,7 +208,6 @@ struct SegmentedLinkListSection: View {
                 allowsReordering: allowsEditing && !showsFolderSortControls,
                 editingItemID: controller.editingItemID,
                 hasAnyIcon: currentHasAnyIcon,
-                showsBottomSeparatorOnLastRow: showListFooter || collapsedCount > 0,
                 linkMetadataTick: store.linkMetadataTick,
                 isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
             )
@@ -934,7 +933,6 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
     var allowsReordering: Bool = true
     let editingItemID: UUID?
     let hasAnyIcon: Bool
-    let showsBottomSeparatorOnLastRow: Bool
     let linkMetadataTick: Int
     let isAccessibilitySize: Bool
 
@@ -947,8 +945,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             itemSeparatorHandler: { [weak coordinator = context.coordinator] indexPath, sectionSeparatorConfiguration in
                 SelfSizingLinkListCollectionView.separatorConfiguration(
                     base: sectionSeparatorConfiguration,
-                    isLastRow: indexPath.item == (coordinator?.visibleItems.count ?? 0) - 1,
-                    showsBottomSeparatorOnLastRow: coordinator?.showsBottomSeparatorOnLastRow == true,
+                    isFirstRow: indexPath.item == 0,
                     hasAnyIcon: coordinator?.hasAnyIcon == true,
                     isAccessibilitySize: coordinator?.isAccessibilitySize == true
                 )
@@ -984,7 +981,6 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             allowsEditing: allowsEditing,
             editingItemID: editingItemID,
             hasAnyIcon: hasAnyIcon,
-            showsBottomSeparatorOnLastRow: showsBottomSeparatorOnLastRow,
             linkMetadataTick: linkMetadataTick,
             isAccessibilitySize: isAccessibilitySize,
             to: collectionView
@@ -1015,7 +1011,6 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             allowsEditing: allowsEditing,
             editingItemID: editingItemID,
             hasAnyIcon: hasAnyIcon,
-            showsBottomSeparatorOnLastRow: showsBottomSeparatorOnLastRow,
             linkMetadataTick: linkMetadataTick,
             isAccessibilitySize: isAccessibilitySize,
             to: collectionView
@@ -1044,7 +1039,6 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
         var appearance: AppearanceSettings = .default
         var allowsEditing: Bool = false
         var hasAnyIcon: Bool = false
-        var showsBottomSeparatorOnLastRow: Bool = false
         var isAccessibilitySize: Bool = false
 
         private func entry(for item: SegmentedLinkListItem) -> WorkspaceEntrySummary? {
@@ -1115,7 +1109,6 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             allowsEditing: Bool,
             editingItemID: UUID?,
             hasAnyIcon: Bool,
-            showsBottomSeparatorOnLastRow: Bool,
             linkMetadataTick: Int,
             isAccessibilitySize: Bool,
             to collectionView: SelfSizingLinkListCollectionView
@@ -1131,7 +1124,6 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                 || (self.hasAnyIcon != hasAnyIcon)
                 || (self.lastLinkMetadataTick != linkMetadataTick)
                 || (self.isAccessibilitySize != isAccessibilitySize)
-            let separatorChanged = (self.showsBottomSeparatorOnLastRow != showsBottomSeparatorOnLastRow)
 
             let previousEditingID = self.lastEffectiveEditingID
 
@@ -1140,7 +1132,6 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             self.appearance = appearance
             self.allowsEditing = allowsEditing
             self.hasAnyIcon = hasAnyIcon
-            self.showsBottomSeparatorOnLastRow = showsBottomSeparatorOnLastRow
             self.lastLinkMetadataTick = linkMetadataTick
             self.isAccessibilitySize = isAccessibilitySize
             self.lastEffectiveEditingID = effectiveEditingID
@@ -1176,7 +1167,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             collectionView.updateRows(
                 dataSource, section: .main, previous: oldIDs, next: newIDs,
                 reload: toReload, reconfigure: toReconfigure,
-                layoutChanged: metadataChanged || separatorChanged || editingChanged
+                layoutChanged: metadataChanged || editingChanged
             )
         }
 
