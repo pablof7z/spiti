@@ -414,9 +414,10 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
 struct SourceDifference {
     let range: NSRange
     let replacement: String
+    private let previous: NSString
 
     init(from old: String, to new: String) {
-        let previous = old as NSString
+        previous = old as NSString
         let current = new as NSString
         var start = 0
         let sharedLength = min(previous.length, current.length)
@@ -457,7 +458,58 @@ struct SourceDifference {
         if selection.location >= NSMaxRange(range) {
             return NSRange(location: selection.location + delta, length: selection.length)
         }
-        return nil
+        // A remote update can insert on both sides of the caret so the
+        // smallest enclosing difference looks like a replacement. Preserve an
+        // interior selection if that old span survives intact at one offset.
+        guard selection.location >= range.location, NSMaxRange(selection) <= NSMaxRange(range),
+              range.length > 0 else { return nil }
+        let original = previous.substring(with: range)
+        let target = replacement as NSString
+        let match = target.range(of: original, options: .literal)
+        if match.location != NSNotFound,
+           target.range(of: original, options: [.literal, .backwards]).location == match.location {
+            return NSRange(location: selection.location + match.location, length: selection.length)
+        }
+
+        // A caret can survive several insertions inside the encompassing
+        // difference. An edit or undo range must remain contiguous, so never
+        // use subsequence alignment for a nonempty selection.
+        guard selection.length == 0 else { return nil }
+        let offset = selection.location - range.location
+        let oldUnits = Array(original.utf16)
+        let newUnits = Array(replacement.utf16)
+        guard newUnits.count > oldUnits.count else { return nil }
+        var matched = 0
+        var forward = 0
+        for (index, unit) in newUnits.enumerated() {
+            if unit != oldUnits[matched] { continue }
+            matched += 1
+            if matched == offset { forward = index + 1 }
+            if matched == oldUnits.count { break }
+        }
+        guard matched == oldUnits.count else { return nil }
+
+        // Match from both directions. Repeated words inside an insertion can
+        // lure one alignment away from the unchanged text beside the caret.
+        var oldIndex = oldUnits.count - 1
+        var backward = forward
+        for index in newUnits.indices.reversed() where newUnits[index] == oldUnits[oldIndex] {
+            if oldIndex + 1 == offset {
+                backward = index + 1
+                break
+            }
+            oldIndex -= 1
+        }
+        func sharedContext(at caret: Int) -> Int {
+            let before = zip(oldUnits[..<offset].reversed(), newUnits[..<caret].reversed())
+                .prefix(while: { $0 == $1 }).count
+            let after = zip(oldUnits[offset...], newUnits[caret...])
+                .prefix(while: { $0 == $1 }).count
+            return before + after
+        }
+        let caret = backward != forward && sharedContext(at: backward) > sharedContext(at: forward)
+            ? backward : forward
+        return NSRange(location: range.location + caret, length: 0)
     }
 
     func relocate(_ selection: NSRange) -> NSRange {

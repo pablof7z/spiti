@@ -77,6 +77,21 @@ pub struct PeerNote {
     pub note_id: String,
     pub remote_version: String,
     pub content_hash: String,
+    pub edit_base: Arc<PeerNoteEditBase>,
+}
+
+/// The snapshot an editor used to produce an edit. The note ID prevents a
+/// draft for a deleted note from being applied to its replacement.
+#[derive(uniffi::Object)]
+pub struct PeerNoteEditBase {
+    note_id: Uuid,
+    version: loro::VersionVector,
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct PeerNoteEditSnapshot {
+    pub base: Arc<PeerNoteEditBase>,
+    pub markdown: String,
 }
 
 pub struct SearchNoteSnapshot {
@@ -1293,6 +1308,33 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::Save)
     }
 
+    pub fn note_edit_snapshot(&self, path: String) -> Result<PeerNoteEditSnapshot, WorkspaceError> {
+        (|| -> Result<_> {
+            let path = WorkspacePath::parse(&path)?;
+            let store = self
+                .store
+                .lock()
+                .map_err(|_| anyhow::anyhow!("store unavailable"))?;
+            let entry = editor_note_entry(&store, &path)?;
+            let checkpoint = store.load(&format!("note/{}", entry.document))?;
+            Ok(editor_note_snapshot(entry.document, &checkpoint.document))
+        })()
+        .map_err(|_| WorkspaceError::Read)
+    }
+
+    /// Apply the user's edit to the source they saw, then merge those operations
+    /// into the latest note. A remote insert remains independent of a deletion
+    /// of text that was visible to the editor.
+    pub fn apply_note_edit(
+        &self,
+        path: String,
+        snapshot: PeerNoteEditSnapshot,
+        markdown: String,
+    ) -> Result<PeerNoteEditSnapshot, WorkspaceError> {
+        self.apply_note_edit_inner(&path, snapshot, &markdown)
+            .map_err(|_| WorkspaceError::Save)
+    }
+
     /// Commits an editor draft only if the existing note still matches its base.
     pub fn save_note_if_unchanged(
         &self,
@@ -1767,6 +1809,10 @@ impl LocalNotes {
                     note_id: entry.document.to_string(),
                     remote_version,
                     content_hash,
+                    edit_base: Arc::new(PeerNoteEditBase {
+                        note_id: entry.document,
+                        version: vv,
+                    }),
                 });
             }
         }
@@ -2076,6 +2122,72 @@ impl LocalNotes {
             .collect())
     }
 
+    fn apply_note_edit_inner(
+        &self,
+        raw_path: &str,
+        snapshot: PeerNoteEditSnapshot,
+        markdown: &str,
+    ) -> Result<PeerNoteEditSnapshot> {
+        let path = WorkspacePath::parse(raw_path)?;
+        if let Some(folder) = &self.folder {
+            folder.validate_writable_note(&path, markdown)?;
+        }
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("store unavailable"))?;
+        if let Some(people) = GroupMobile::people(&store)? {
+            ensure!(
+                people.is_active_peer(&self.peer.endpoint_id()),
+                "workspace approval is required"
+            );
+        }
+        let entry = editor_note_entry(&store, &path)?;
+        ensure!(entry.document == snapshot.base.note_id, "note was replaced");
+        let room = format!("note/{}", entry.document);
+        if let Some(folder) = &self.folder
+            && store.projection(&room)?.is_some_and(|job| job.pending)
+        {
+            let current = store.load(&room)?;
+            FolderProjection::new(&mut store, folder)
+                .project_or_reconcile_room_at_path(&room, &path, &current)?;
+            ensure!(
+                editor_note_entry(&store, &path)?.document == entry.document,
+                "note was replaced"
+            );
+        }
+        let checkpoint = store.load(&room)?;
+        crate::workspace::apply_note_edit_at_version(
+            &mut store,
+            &checkpoint.document,
+            &snapshot.base.version,
+            Some(&snapshot.markdown),
+            markdown,
+            unix_timestamp_ms(),
+        )?;
+        if snapshot.markdown == markdown {
+            return Ok(editor_note_snapshot(entry.document, &checkpoint.document));
+        }
+        if let Some(folder) = &self.folder {
+            folder.validate_writable_note(
+                &path,
+                &crate::workspace::read_note_content(&checkpoint.document),
+            )?;
+            FolderProjection::new(&mut store, folder).commit_editor_note(
+                &room,
+                &path,
+                &checkpoint,
+            )?;
+            // Projection can itself reconcile an external file edit.
+            if let Ok(projected) = store.load(&room) {
+                return Ok(editor_note_snapshot(entry.document, &projected.document));
+            }
+        } else {
+            store.save_all(&[(&room, &checkpoint)])?;
+        }
+        Ok(editor_note_snapshot(entry.document, &checkpoint.document))
+    }
+
     fn save_notes(&self, notes: &[(String, String)]) -> Result<()> {
         self.save_and_delete_notes(notes, &[])
     }
@@ -2380,6 +2492,33 @@ impl LocalNotes {
         drop(store);
         self.peer.nudge_sync();
         Ok(())
+    }
+}
+
+fn editor_note_entry(store: &CheckpointStore, path: &WorkspacePath) -> Result<CatalogEntry> {
+    let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+    let mut matching = catalog
+        .entries()
+        .filter(|entry| entry.path.comparison_key() == path.comparison_key());
+    let entry = matching.next().context("note no longer exists")?;
+    ensure!(
+        entry.path == *path && matching.next().is_none(),
+        "note path changed"
+    );
+    ensure!(
+        store.contains(&format!("note/{}", entry.document))?,
+        "note room is missing"
+    );
+    Ok(entry)
+}
+
+fn editor_note_snapshot(note_id: Uuid, doc: &loro::LoroDoc) -> PeerNoteEditSnapshot {
+    PeerNoteEditSnapshot {
+        base: Arc::new(PeerNoteEditBase {
+            note_id,
+            version: doc.oplog_vv(),
+        }),
+        markdown: crate::workspace::read_note_content(doc),
     }
 }
 

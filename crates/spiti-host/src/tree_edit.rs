@@ -27,7 +27,8 @@ use crate::{
     },
     workspace_peer::FolderWorkspace,
     write_tx::{
-        EditSession, StagedWrite, commit_staged_writes, sha256_hex, validate_staged_writes,
+        EditSession, NoteEdit, NoteSplice, StagedWrite, commit_staged_writes, sha256_hex,
+        validate_staged_writes,
     },
 };
 
@@ -94,6 +95,7 @@ struct StagedNote {
     original: Option<String>,
     current: Option<String>,
     dirty: bool,
+    edits: Vec<NoteEdit>,
 }
 
 #[derive(Debug)]
@@ -188,6 +190,7 @@ impl WorkspaceOverlay {
                         original: Some(text.clone()),
                         current: Some(text),
                         dirty: false,
+                        edits: Vec::new(),
                     },
                 );
             }
@@ -275,6 +278,9 @@ impl WorkspaceOverlay {
         match self.notes.get_mut(&key) {
             Some(entry) => {
                 entry.path = path;
+                if !entry.edits.is_empty() && entry.current.as_deref() != Some(&text) {
+                    entry.edits.push(NoteEdit::Markdown(text.clone()));
+                }
                 entry.current = Some(text);
                 entry.dirty = true;
             }
@@ -287,15 +293,35 @@ impl WorkspaceOverlay {
                         original: None,
                         current: Some(text),
                         dirty: true,
+                        edits: Vec::new(),
                     },
                 );
             }
         }
     }
 
+    fn replace_text(&mut self, path: &WorkspacePath, text: String, splices: Vec<NoteSplice>) {
+        let entry = self
+            .notes
+            .get_mut(&path.comparison_key())
+            .expect("validated existing note");
+        if entry.edits.is_empty()
+            && entry.current != entry.original
+            && let Some(previous) = &entry.current
+        {
+            entry.edits.push(NoteEdit::Markdown(previous.clone()));
+        }
+        entry
+            .edits
+            .extend(splices.into_iter().map(NoteEdit::Splice));
+        entry.current = Some(text);
+        entry.dirty = true;
+    }
+
     fn mark_deleted(&mut self, path: &WorkspacePath) {
         if let Some(entry) = self.notes.get_mut(&path.comparison_key()) {
             entry.current = None;
+            entry.edits.clear();
             entry.dirty = true;
         }
     }
@@ -1747,11 +1773,8 @@ fn apply_note_patch(
     if let Some(replace) = &patch.replace {
         let fm = Frontmatter::parse(&updated)?;
         let body = fm.body();
-        let fm_prefix = if fm.has_frontmatter() {
-            &updated[..updated.len() - body.len()]
-        } else {
-            ""
-        };
+        let body_offset = updated.len() - body.len();
+        let body_prefix = &updated[..body_offset];
         let count = body.matches(&replace.old).count();
         if count == 0 {
             blocked.push(TreeEditResult {
@@ -1777,7 +1800,13 @@ fn apply_note_patch(
         }
         let replaced_body = body.replacen(&replace.old, &replace.new, 1);
         ensure_no_leading_frontmatter(&replaced_body, fm.has_frontmatter())?;
-        updated = format!("{fm_prefix}{replaced_body}");
+        let offset = body.find(&replace.old).expect("matched one replacement");
+        updated = format!("{body_prefix}{replaced_body}");
+        if patch.content.is_none() {
+            let splices =
+                NoteSplice::for_replacement(body_offset + offset, &replace.old, &replace.new);
+            overlay.replace_text(note_path, updated.clone(), splices);
+        }
     }
     if let Some(new_content) = &patch.content {
         let note_key = note_path.comparison_key();
@@ -1903,12 +1932,14 @@ fn build_staged_writes<'a>(dirty_notes: &'a [StagedNote]) -> Vec<StagedWrite<'a>
                 path: orig_path,
                 original: n.original.as_deref(),
                 current: None,
+                edits: &[],
             });
             if let Some(curr) = n.current.as_deref() {
                 staged.push(StagedWrite {
                     path: &n.path,
                     original: None,
                     current: Some(curr),
+                    edits: &[],
                 });
             }
         } else {
@@ -1916,6 +1947,7 @@ fn build_staged_writes<'a>(dirty_notes: &'a [StagedNote]) -> Vec<StagedWrite<'a>
                 path: &n.path,
                 original: n.original.as_deref(),
                 current: n.current.as_deref(),
+                edits: &n.edits,
             });
         }
     }

@@ -1,3 +1,4 @@
+import NotesPeer
 import SpitiPluginKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -47,7 +48,7 @@ struct SegmentedNoteEditor: View {
     let onPropertyChange: (NotePropertiesView.Change) throws -> Void
     let imageProvider: (String) -> UIImage?
 
-    let onEdit: (_ original: String, _ updated: String) -> Bool
+    let onEdit: (_ original: String, _ updated: String, _ snapshot: PeerNoteEditSnapshot?) -> Bool
     let onOpenLinkedTarget: (String) -> Void
     var onOpenWorkspacePage: ((String) -> Void)? = nil
     let onOpenCreatedPage: (String) -> Void
@@ -271,7 +272,9 @@ struct SegmentedNoteEditor: View {
         session.ensureNotePathForAttachment = ensureNotePathForAttachment
         session.onAttachmentRejected = onAttachmentRejected
         session.liveHighlights = liveHighlights
-        session.onEdit = onEdit
+        session.onEdit = { [weak session] original, updated in
+            onEdit(original, updated, session?.snapshotForEdit())
+        }
         session.onHideProperties = onHideProperties
         session.onOpenLinkedTarget = onOpenLinkedTarget
         session.onOpenPendingSubNote = onOpenPendingSubNote
@@ -1554,9 +1557,7 @@ struct SegmentedNoteEditor: View {
             Text("Your text is still in the quick-note field. Copy it before leaving this note.")
         }
         .onChange(of: bodyText) { _, newValue in
-            if session.persistedBody != newValue {
-                session.loadFromBody(newValue)
-            }
+            session.receiveExternalBody(newValue)
         }
         .onChange(of: focusTitleTrigger) { _, newVal in
             guard newVal != lastFocusTitleTrigger, allowsEditing else { return }

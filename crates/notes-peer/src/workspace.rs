@@ -33,6 +33,59 @@ pub fn write_note_content(doc: &LoroDoc, markdown: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// Saves text in the version the writer saw, retaining concurrent operations
+/// already in the current document. Returns the version the writer produced,
+/// which a file projection uses to identify the Markdown it originally saw.
+pub(crate) fn apply_note_edit_at_version(
+    store: &mut CheckpointStore,
+    current: &LoroDoc,
+    base: &VersionVector,
+    expected: Option<&str>,
+    markdown: &str,
+    now_ms: i64,
+) -> Result<VersionVector> {
+    let latest = current.oplog_vv();
+    ensure!(latest.includes_vv(base), "note edit base is unavailable");
+    let branch = if base == &latest {
+        None
+    } else {
+        let branch = current.fork_at(&current.vv_to_frontiers(base))?;
+        let author = current.peer_id();
+        if latest.get(&author) == base.get(&author) {
+            branch.set_peer_id(author)?;
+        }
+        branch.set_record_timestamp(true);
+        branch.set_change_merge_interval(30);
+        Some(branch)
+    };
+    let edited = branch.as_ref().unwrap_or(current);
+    let text = edited.get_text(NOTE_CONTENT_TEXT);
+    if let Some(expected) = expected {
+        ensure!(
+            text.to_string() == expected,
+            "note source does not match edit base"
+        );
+        if expected == markdown {
+            return Ok(latest);
+        }
+    }
+    text.update(markdown, Default::default())
+        .context("update note Markdown")?;
+    edited.get_map("note").insert("updated_at_ms", now_ms)?;
+    edited.commit();
+
+    let written_version = edited.oplog_vv();
+    if let Some(branch) = branch {
+        current.import(&branch.export(loro::ExportMode::updates(base))?)?;
+        let fork_author = branch.peer_id();
+        if fork_author != current.peer_id() {
+            store.record_local_fork_author(fork_author)?;
+            let _ = crate::group::register_fork_author(store, fork_author);
+        }
+    }
+    Ok(written_version)
+}
+
 #[doc(hidden)]
 pub mod perf_counters {
     use super::*;

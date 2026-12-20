@@ -44,10 +44,96 @@ impl std::fmt::Display for ProjectionChanged {
 
 impl std::error::Error for ProjectionChanged {}
 
+/// The changed part of one exact Markdown replacement. Offsets are UTF-8 bytes.
+#[derive(Clone, Debug)]
+pub(crate) struct NoteSplice {
+    start: usize,
+    remove: usize,
+    insert: String,
+}
+
+impl NoteSplice {
+    pub(crate) fn for_replacement(start: usize, old: &str, new: &str) -> Vec<Self> {
+        if let Some(after) = new.strip_prefix(old) {
+            return vec![Self {
+                start: start + old.len(),
+                remove: 0,
+                insert: after.into(),
+            }];
+        }
+        if let Some(before) = new.strip_suffix(old) {
+            return vec![Self {
+                start,
+                remove: 0,
+                insert: before.into(),
+            }];
+        }
+        let mut matches = new.match_indices(old);
+        if let Some((offset, _)) = matches.next()
+            && matches.next().is_none()
+        {
+            return vec![
+                Self {
+                    start: start + old.len(),
+                    remove: 0,
+                    insert: new[offset + old.len()..].into(),
+                },
+                Self {
+                    start,
+                    remove: 0,
+                    insert: new[..offset].into(),
+                },
+            ];
+        }
+
+        // Preserve the matched suffix first for a replacement with no intact anchor. With `--replace anchor 'new anchor'`,
+        // all of the original anchor remains old text even if it shares a prefix
+        // with the insertion. A concurrent delete can then remove the anchor
+        // without deleting part of the insertion.
+        let suffix: usize = old
+            .chars()
+            .rev()
+            .zip(new.chars().rev())
+            .take_while(|(a, b)| a == b)
+            .map(|(ch, _)| ch.len_utf8())
+            .sum();
+        let old = &old[..old.len() - suffix];
+        let new = &new[..new.len() - suffix];
+        let prefix: usize = old
+            .chars()
+            .zip(new.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(ch, _)| ch.len_utf8())
+            .sum();
+        vec![Self {
+            start: start + prefix,
+            remove: old.len() - prefix,
+            insert: new[prefix..].into(),
+        }]
+    }
+
+    fn apply(&self, text: &loro::LoroText) -> Result<()> {
+        if self.remove != 0 {
+            text.delete_utf8(self.start, self.remove)?;
+        }
+        if !self.insert.is_empty() {
+            text.insert_utf8(self.start, &self.insert)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum NoteEdit {
+    Markdown(String),
+    Splice(NoteSplice),
+}
+
 pub(crate) struct StagedWrite<'a> {
     pub path: &'a WorkspacePath,
     pub original: Option<&'a str>,
     pub current: Option<&'a str>,
+    pub edits: &'a [NoteEdit],
 }
 
 pub(crate) struct WriteViolation {
@@ -364,7 +450,26 @@ pub(crate) fn commit_staged_writes(
         let text_container = note_cp.document.get_text("content");
         let existing_text = text_container.to_string();
         if existing_text != new_text {
-            text_container.update(new_text, Default::default())?;
+            if write.edits.is_empty() || is_create {
+                text_container.update(new_text, Default::default())?;
+            } else {
+                ensure!(
+                    write.original == Some(existing_text.as_str()),
+                    "replacement source changed before commit"
+                );
+                for edit in write.edits {
+                    match edit {
+                        NoteEdit::Markdown(markdown) => {
+                            text_container.update(markdown, Default::default())?
+                        }
+                        NoteEdit::Splice(splice) => splice.apply(&text_container)?,
+                    }
+                }
+                ensure!(
+                    text_container.to_string() == new_text,
+                    "replacement does not match staged Markdown"
+                );
+            }
         }
         let meta = note_cp.document.get_map("note");
         if is_empty_doc {
@@ -554,4 +659,38 @@ pub(crate) fn save_live_note(
         .map(|id| format!("{}:{}", id.peer, id.counter))
         .unwrap_or_else(|| "0:0".into());
     Ok(tip)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use loro::{ExportMode, LoroDoc};
+
+    #[test]
+    fn exact_replacement_keeps_inserted_punctuation_when_a_peer_deletes_the_anchor() -> Result<()> {
+        for (replacement, surviving) in [
+            ("[burst 03] [cli anchor]", "[burst 03] "),
+            ("[cli anchor] [burst 03]", " [burst 03]"),
+            ("[before] [cli anchor] [after]", "[before]  [after]"),
+        ] {
+            let doc = LoroDoc::new();
+            let original = "🌱 [cli anchor] tail";
+            let text = doc.get_text("content");
+            text.insert(0, original)?;
+            doc.commit();
+            let base = doc.oplog_vv();
+            let clear = doc.fork();
+            for splice in NoteSplice::for_replacement("🌱 ".len(), "[cli anchor]", replacement) {
+                splice.apply(&text)?;
+            }
+            doc.commit();
+            assert_eq!(text.to_string(), format!("🌱 {replacement} tail"));
+
+            clear.get_text("content").delete_utf8(0, original.len())?;
+            clear.commit();
+            doc.import(&clear.export(ExportMode::updates(&base))?)?;
+            assert_eq!(text.to_string(), surviving);
+        }
+        Ok(())
+    }
 }

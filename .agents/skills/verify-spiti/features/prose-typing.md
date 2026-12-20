@@ -33,6 +33,19 @@ Preconditions:
 - **Verify persist flush on Done.** Confirm `testSessionCoalescesRapidProseEditsAndFlushesDeterministically` and `testFlushPendingPersistPreservesFastDebouncedEditsBeforeLeavingEditMode` appear in `passed_cases` in `summary.json`, proving debounced bursts are persisted without dropping trailing keystrokes.
 - **Inspect proof artifacts.** Read `/tmp/verify-spiti-evidence/<timestamp>-prose-typing/summary.json` and `nsfontmanager-check.log`, then run `.agents/skills/verify-spiti/scripts/verify-spiti.sh cleanup` and verify the evidence directory still exists.
 
+## Verify concurrent CLI and editor changes
+
+On an idle Mac with Accessibility access for the input driver, build the CLI and the loopback fixture for the same revision as the Debug Catalyst app.
+
+```sh
+tools/bazelw build //apps/backend:spiti //tools/verify:concurrent_editor_fixture
+tools/verify/spiti-concurrent-editor-harness --spiti-bin "$PWD/bazel-bin/apps/backend/spiti"
+```
+
+The harness opens a synthetic group through a disposable app and CLI daemon. It records before, during, and after screenshots, the on-screen selection and text, timestamped CLI receipts and readbacks, and both peers' final Markdown. Check the same-paragraph and separate-paragraph typing bursts, then confirm that select-all and Delete remove the visible body and preserve an insertion made after the selection. The heading is a separate editor field.
+
+To use a prebuilt Debug Catalyst app, pass `--app` and `--app-revision`. To use a prebuilt fixture, pass `--fixture-bin`. Evidence is written under `/tmp/spiti-concurrent-evidence` unless `--out` is set.
+
 ## Gotchas
 
 - Always check `configuration` in `summary.json`: Debug builds include `-Onone` unoptimized code that inflates per-keystroke latency compared to Release (`-O`). Report Release numbers when evaluating `<5 ms` / 120Hz budgets. Because `SpitiTests` uses `@testable import Spiti` and `#if DEBUG` test hooks (`setReviewRoster`, `SPITI_UI_REVIEW_ID`) while SwiftPM dependencies like `Yams` require their own compilation conditions, `verify-spiti.sh drive ... --config Release` runs `-configuration Debug` with `SWIFT_OPTIMIZATION_LEVEL=-O` so perf probes execute with full `-O` optimization.

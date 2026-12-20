@@ -1,0 +1,799 @@
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import Foundation
+
+/// Out-of-process macOS UI driver for paired Mac Catalyst + CLI concurrency verification.
+/// - Reuses the same safety guarantees as `tools/perf/driver/TypingEventDriver.swift`:
+///   `.privateState` event source, `syntheticMagicTag`, `postToPid(pid)`, and `.listenOnly`
+///   `HumanInputWatcher` so synthetic input never leaks to other apps and yields immediately
+///   on human keyboard/mouse input.
+let syntheticMagicTag: Int64 = 0x5350495449 // "SPITI"
+
+struct PreflightResult: Encodable {
+    let ax_trusted: Bool
+    let screen_locked: Bool
+    let display_asleep: Bool
+    let load_avg_1m: Double
+    let hid_idle_s: Double
+    let ready: Bool
+}
+
+struct WindowInfoResult: Encodable {
+    let found: Bool
+    let window_id: UInt32
+    let x: Double
+    let y: Double
+    let width: Double
+    let height: Double
+}
+
+struct AXRect: Encodable {
+    let x: Double
+    let y: Double
+    let width: Double
+    let height: Double
+}
+
+struct AXEditorState: Encodable {
+    let found: Bool
+    let text_area_count: Int
+    let focused: Bool
+    let value: String
+    let selected_location: Int
+    let selected_length: Int
+    let frame: AXRect?
+    let alert_texts: [String]
+}
+
+struct KeyEventLog: Encodable {
+    let ts_utc: String
+    let mono_ms: Int64
+    let event: String
+    let detail: String
+    let selected_location: Int?
+    let selected_length: Int?
+}
+
+struct TypeStreamResult: Encodable {
+    let chars_sent: Int
+    let cadence_ms: Double
+    let start_utc: String
+    let end_utc: String
+    let start_mono_ms: Int64
+    let end_mono_ms: Int64
+    let aborted_reason: String?
+}
+
+struct ClearActionResult: Encodable {
+    let ok: Bool
+    let cmd_a_utc: String
+    let cmd_a_mono_ms: Int64
+    let delete_utc: String
+    let delete_mono_ms: Int64
+    let before: AXEditorState
+    let selected: AXEditorState
+    let after: AXEditorState
+}
+
+let isoFormatter: ISO8601DateFormatter = {
+    let f = ISO8601DateFormatter()
+    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return f
+}()
+
+func nowUTC() -> String {
+    isoFormatter.string(from: Date())
+}
+
+func nowMonoMs() -> Int64 {
+    Int64((ProcessInfo.processInfo.systemUptime * 1000.0).rounded())
+}
+
+func printJSON<T: Encodable>(_ value: T) {
+    let enc = JSONEncoder()
+    enc.outputFormatting = [.sortedKeys]
+    if let data = try? enc.encode(value), let str = String(data: data, encoding: .utf8) {
+        print(str)
+        fflush(stdout)
+    }
+}
+
+func appendJSONL<T: Encodable>(_ value: T, to handle: FileHandle?) {
+    guard let handle else { return }
+    let enc = JSONEncoder()
+    enc.outputFormatting = [.sortedKeys]
+    if var data = try? enc.encode(value) {
+        data.append(0x0A)
+        try? handle.write(contentsOf: data)
+    }
+}
+
+func currentLoadAvg1m() -> Double {
+    var loads = [Double](repeating: 0, count: 3)
+    let count = getloadavg(&loads, 3)
+    return count > 0 ? loads[0] : -1
+}
+
+func currentHIDIdleSeconds() -> Double {
+    let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!)
+    return (idle * 100).rounded() / 100
+}
+
+func runPreflight() -> Int32 {
+    let axTrusted = AXIsProcessTrusted()
+    let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+    let screenLocked = (session?["CGSSessionScreenIsLocked"] as? Int ?? 0) == 1
+    let displayAsleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0
+    let load1m = currentLoadAvg1m()
+    let idleS = currentHIDIdleSeconds()
+    let ready = axTrusted && !screenLocked && !displayAsleep
+
+    printJSON(PreflightResult(
+        ax_trusted: axTrusted,
+        screen_locked: screenLocked,
+        display_asleep: displayAsleep,
+        load_avg_1m: (load1m * 100).rounded() / 100,
+        hid_idle_s: idleS,
+        ready: ready
+    ))
+    return ready ? 0 : 2
+}
+
+/// US ANSI keycodes with optional shift flag.
+struct KeyStroke {
+    let keycode: CGKeyCode
+    let shift: Bool
+}
+
+let asciiKeyMap: [Character: KeyStroke] = {
+    var m: [Character: KeyStroke] = [
+        "a": KeyStroke(keycode: 0, shift: false),
+        "s": KeyStroke(keycode: 1, shift: false),
+        "d": KeyStroke(keycode: 2, shift: false),
+        "f": KeyStroke(keycode: 3, shift: false),
+        "h": KeyStroke(keycode: 4, shift: false),
+        "g": KeyStroke(keycode: 5, shift: false),
+        "z": KeyStroke(keycode: 6, shift: false),
+        "x": KeyStroke(keycode: 7, shift: false),
+        "c": KeyStroke(keycode: 8, shift: false),
+        "v": KeyStroke(keycode: 9, shift: false),
+        "b": KeyStroke(keycode: 11, shift: false),
+        "q": KeyStroke(keycode: 12, shift: false),
+        "w": KeyStroke(keycode: 13, shift: false),
+        "e": KeyStroke(keycode: 14, shift: false),
+        "r": KeyStroke(keycode: 15, shift: false),
+        "y": KeyStroke(keycode: 16, shift: false),
+        "t": KeyStroke(keycode: 17, shift: false),
+        "1": KeyStroke(keycode: 18, shift: false),
+        "2": KeyStroke(keycode: 19, shift: false),
+        "3": KeyStroke(keycode: 20, shift: false),
+        "4": KeyStroke(keycode: 21, shift: false),
+        "6": KeyStroke(keycode: 22, shift: false),
+        "5": KeyStroke(keycode: 23, shift: false),
+        "=": KeyStroke(keycode: 24, shift: false),
+        "9": KeyStroke(keycode: 25, shift: false),
+        "7": KeyStroke(keycode: 26, shift: false),
+        "-": KeyStroke(keycode: 27, shift: false),
+        "8": KeyStroke(keycode: 28, shift: false),
+        "0": KeyStroke(keycode: 29, shift: false),
+        "]": KeyStroke(keycode: 30, shift: false),
+        "o": KeyStroke(keycode: 31, shift: false),
+        "u": KeyStroke(keycode: 32, shift: false),
+        "[": KeyStroke(keycode: 33, shift: false),
+        "i": KeyStroke(keycode: 34, shift: false),
+        "p": KeyStroke(keycode: 35, shift: false),
+        "\n": KeyStroke(keycode: 36, shift: false),
+        "l": KeyStroke(keycode: 37, shift: false),
+        "j": KeyStroke(keycode: 38, shift: false),
+        "'": KeyStroke(keycode: 39, shift: false),
+        "k": KeyStroke(keycode: 40, shift: false),
+        ";": KeyStroke(keycode: 41, shift: false),
+        "\\": KeyStroke(keycode: 42, shift: false),
+        ",": KeyStroke(keycode: 43, shift: false),
+        "/": KeyStroke(keycode: 44, shift: false),
+        "n": KeyStroke(keycode: 45, shift: false),
+        "m": KeyStroke(keycode: 46, shift: false),
+        ".": KeyStroke(keycode: 47, shift: false),
+        " ": KeyStroke(keycode: 49, shift: false),
+        ":": KeyStroke(keycode: 41, shift: true),
+        "_": KeyStroke(keycode: 27, shift: true),
+        "!": KeyStroke(keycode: 18, shift: true),
+        "(": KeyStroke(keycode: 25, shift: true),
+        ")": KeyStroke(keycode: 29, shift: true),
+    ]
+    for ch in "abcdefghijklmnopqrstuvwxyz" {
+        if let base = m[ch], let upper = ch.uppercased().first {
+            m[upper] = KeyStroke(keycode: base.keycode, shift: true)
+        }
+    }
+    return m
+}()
+
+func mainWindowInfo(for pid: pid_t) -> (id: UInt32, rect: CGRect)? {
+    guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+        return nil
+    }
+    var best: (UInt32, CGRect)?
+    for win in list {
+        guard let ownerPID = win[kCGWindowOwnerPID as String] as? pid_t, ownerPID == pid else { continue }
+        guard let layer = win[kCGWindowLayer as String] as? Int, layer == 0 else { continue }
+        guard let wid = win[kCGWindowNumber as String] as? UInt32 else { continue }
+        guard let boundsDict = win[kCGWindowBounds as String] as? [String: Any],
+              let rect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
+              rect.width >= 300, rect.height >= 200 else { continue }
+        if best == nil || (rect.width * rect.height) > (best!.1.width * best!.1.height) {
+            best = (wid, rect)
+        }
+    }
+    return best
+}
+
+func setFrontmost(pid: pid_t) {
+    let axApp = AXUIElementCreateApplication(pid)
+    AXUIElementSetAttributeValue(axApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    if let app = NSRunningApplication(processIdentifier: pid) {
+        app.activate(options: [.activateAllWindows])
+    }
+}
+
+func isFrontmost(pid: pid_t) -> Bool {
+    let axApp = AXUIElementCreateApplication(pid)
+    var value: CFTypeRef?
+    if AXUIElementCopyAttributeValue(axApp, kAXFrontmostAttribute as CFString, &value) == .success,
+       let boolVal = value as? Bool {
+        return boolVal
+    }
+    return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+}
+
+func ensureFrontmost(pid: pid_t, timeout: TimeInterval = 3.0) -> Bool {
+    setFrontmost(pid: pid)
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        if isFrontmost(pid: pid) { return true }
+        Thread.sleep(forTimeInterval: 0.05)
+        setFrontmost(pid: pid)
+    }
+    return isFrontmost(pid: pid)
+}
+
+func axString(_ elem: AXUIElement, _ attr: String) -> String? {
+    var val: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(elem, attr as CFString, &val) == .success else { return nil }
+    return val as? String
+}
+
+func axBool(_ elem: AXUIElement, _ attr: String) -> Bool {
+    var val: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(elem, attr as CFString, &val) == .success else { return false }
+    return (val as? Bool) ?? false
+}
+
+func axRange(_ elem: AXUIElement, _ attr: String) -> CFRange? {
+    var val: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(elem, attr as CFString, &val) == .success, let v = val else { return nil }
+    guard CFGetTypeID(v) == AXValueGetTypeID() else { return nil }
+    let axVal = v as! AXValue
+    var range = CFRange(location: 0, length: 0)
+    if AXValueGetValue(axVal, .cfRange, &range) {
+        return range
+    }
+    return nil
+}
+
+func axFrame(_ elem: AXUIElement) -> CGRect? {
+    var posVal: CFTypeRef?
+    var sizeVal: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(elem, kAXPositionAttribute as CFString, &posVal) == .success,
+          AXUIElementCopyAttributeValue(elem, kAXSizeAttribute as CFString, &sizeVal) == .success,
+          let pv = posVal, let sv = sizeVal,
+          CFGetTypeID(pv) == AXValueGetTypeID(), CFGetTypeID(sv) == AXValueGetTypeID() else {
+        return nil
+    }
+    var pt = CGPoint.zero
+    var sz = CGSize.zero
+    guard AXValueGetValue(pv as! AXValue, .cgPoint, &pt),
+          AXValueGetValue(sv as! AXValue, .cgSize, &sz) else { return nil }
+    return CGRect(origin: pt, size: sz)
+}
+
+func axChildren(_ elem: AXUIElement) -> [AXUIElement] {
+    var val: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(elem, kAXChildrenAttribute as CFString, &val) == .success else { return [] }
+    return (val as? [AXUIElement]) ?? []
+}
+
+struct DiscoveredTextArea {
+    let element: AXUIElement
+    let value: String
+    let frame: CGRect?
+    let focused: Bool
+    let selectedRange: CFRange?
+}
+
+func discoverEditorElements(for pid: pid_t) -> (areas: [DiscoveredTextArea], alerts: [String]) {
+    let appElem = AXUIElementCreateApplication(pid)
+    var areas: [DiscoveredTextArea] = []
+    var alerts: [String] = []
+    var queue: [AXUIElement] = [appElem]
+    var visited = 0
+    let maxNodes = 4000
+
+    while !queue.isEmpty && visited < maxNodes {
+        let elem = queue.removeFirst()
+        visited += 1
+        let role = axString(elem, kAXRoleAttribute) ?? ""
+        if role == (kAXTextAreaRole as String) {
+            let val = axString(elem, kAXValueAttribute) ?? ""
+            let frame = axFrame(elem)
+            let focused = axBool(elem, kAXFocusedAttribute)
+            let range = axRange(elem, kAXSelectedTextRangeAttribute)
+            areas.append(DiscoveredTextArea(element: elem, value: val, frame: frame, focused: focused, selectedRange: range))
+        } else if role == "AXSheet" || role == "AXDialog" {
+            // Collect static text inside alerts/sheets so test catches conflict alerts!
+            var subq = axChildren(elem)
+            while !subq.isEmpty {
+                let s = subq.removeFirst()
+                if axString(s, kAXRoleAttribute) == (kAXStaticTextRole as String),
+                   let t = axString(s, kAXValueAttribute), !t.isEmpty {
+                    alerts.append(t)
+                }
+                subq.append(contentsOf: axChildren(s))
+            }
+        }
+        queue.append(contentsOf: axChildren(elem))
+    }
+    return (areas, alerts)
+}
+
+func choosePrimaryTextArea(_ areas: [DiscoveredTextArea]) -> DiscoveredTextArea? {
+    // Prefer the largest visible text area (prose editor, not a tiny title field).
+    if let focused = areas.first(where: { $0.focused && ($0.frame?.height ?? 0) >= 24 }) {
+        return focused
+    }
+    return areas.max { lhs, rhs in
+        let la = (lhs.frame?.width ?? 0) * (lhs.frame?.height ?? 0)
+        let ra = (rhs.frame?.width ?? 0) * (rhs.frame?.height ?? 0)
+        if abs(la - ra) > 10 { return la < ra }
+        return lhs.value.count < rhs.value.count
+    }
+}
+
+func readEditorState(pid: pid_t) -> (AXEditorState, DiscoveredTextArea?) {
+    let (areas, alerts) = discoverEditorElements(for: pid)
+    guard let primary = choosePrimaryTextArea(areas) else {
+        return (AXEditorState(
+            found: false,
+            text_area_count: areas.count,
+            focused: false,
+            value: "",
+            selected_location: -1,
+            selected_length: 0,
+            frame: nil,
+            alert_texts: alerts
+        ), nil)
+    }
+    let rect = primary.frame.map { AXRect(x: $0.minX, y: $0.minY, width: $0.width, height: $0.height) }
+    let state = AXEditorState(
+        found: true,
+        text_area_count: areas.count,
+        focused: primary.focused,
+        value: primary.value,
+        selected_location: primary.selectedRange?.location ?? -1,
+        selected_length: primary.selectedRange?.length ?? 0,
+        frame: rect,
+        alert_texts: alerts
+    )
+    return (state, primary)
+}
+
+func postKey(pid: pid_t, source: CGEventSource?, keycode: CGKeyCode, flags: CGEventFlags) {
+    if let down = CGEvent(keyboardEventSource: source, virtualKey: keycode, keyDown: true),
+       let up = CGEvent(keyboardEventSource: source, virtualKey: keycode, keyDown: false) {
+        down.flags = flags
+        up.flags = flags
+        down.setIntegerValueField(.eventSourceUserData, value: syntheticMagicTag)
+        up.setIntegerValueField(.eventSourceUserData, value: syntheticMagicTag)
+        down.postToPid(pid)
+        up.postToPid(pid)
+    }
+}
+
+func postClick(pid: pid_t, source: CGEventSource?, point: CGPoint) {
+    if let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left),
+       let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
+       let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) {
+        move.setIntegerValueField(.eventSourceUserData, value: syntheticMagicTag)
+        down.setIntegerValueField(.eventSourceUserData, value: syntheticMagicTag)
+        up.setIntegerValueField(.eventSourceUserData, value: syntheticMagicTag)
+        move.postToPid(pid)
+        Thread.sleep(forTimeInterval: 0.03)
+        down.postToPid(pid)
+        Thread.sleep(forTimeInterval: 0.03)
+        up.postToPid(pid)
+    }
+}
+
+final class HumanInputWatcher {
+    private let lock = NSLock()
+    private var interruptedReason: String?
+    private var lastHumanMousePos: CGPoint?
+    private var tap: CFMachPort?
+    private var thread: Thread?
+
+    var reason: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return interruptedReason
+    }
+
+    private func recordInterruption(_ why: String) {
+        lock.lock()
+        if interruptedReason == nil { interruptedReason = why }
+        lock.unlock()
+    }
+
+    func start() {
+        let t = Thread { [weak self] in
+            guard let self else { return }
+            let mask: CGEventMask =
+                (1 << CGEventType.keyDown.rawValue)
+                | (1 << CGEventType.leftMouseDown.rawValue)
+                | (1 << CGEventType.rightMouseDown.rawValue)
+                | (1 << CGEventType.mouseMoved.rawValue)
+                | (1 << CGEventType.scrollWheel.rawValue)
+            let refcon = Unmanaged.passUnretained(self).toOpaque()
+            let cb: CGEventTapCallBack = { _, type, event, userInfo in
+                guard let userInfo else { return Unmanaged.passUnretained(event) }
+                if event.getIntegerValueField(.eventSourceUserData) == syntheticMagicTag {
+                    return Unmanaged.passUnretained(event)
+                }
+                let watcher = Unmanaged<HumanInputWatcher>.fromOpaque(userInfo).takeUnretainedValue()
+                switch type {
+                case .keyDown:
+                    let keycode = event.getIntegerValueField(.keyboardEventKeycode)
+                    watcher.recordInterruption("human_keydown_\(keycode)")
+                case .leftMouseDown, .rightMouseDown:
+                    watcher.recordInterruption("human_mouse_click")
+                case .scrollWheel:
+                    watcher.recordInterruption("human_scroll")
+                case .mouseMoved:
+                    let loc = event.location
+                    if let prev = watcher.lastHumanMousePos {
+                        if hypot(loc.x - prev.x, loc.y - prev.y) > 8.0 {
+                            watcher.recordInterruption("human_mouse_move")
+                        }
+                    } else {
+                        watcher.lastHumanMousePos = loc
+                    }
+                default:
+                    break
+                }
+                return Unmanaged.passUnretained(event)
+            }
+            guard let port = CGEvent.tapCreate(
+                tap: .cgSessionEventTap,
+                place: .headInsertEventTap,
+                options: .listenOnly,
+                eventsOfInterest: mask,
+                callback: cb,
+                userInfo: refcon
+            ) else { return }
+            self.tap = port
+            let src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), src, .commonModes)
+            CGEvent.tapEnable(tap: port, enable: true)
+            CFRunLoopRun()
+        }
+        t.start()
+        self.thread = t
+    }
+
+    func stop() {
+        if let port = tap { CGEvent.tapEnable(tap: port, enable: false) }
+    }
+}
+
+func runFocusEditor(pid: pid_t, caretMode: String) -> Int32 {
+    guard ensureFrontmost(pid: pid) else {
+        fputs("failed_to_focus_app\n", stderr)
+        return 4
+    }
+    let source = CGEventSource(stateID: .privateState)
+    let (_, primaryOpt) = readEditorState(pid: pid)
+    guard let primary = primaryOpt else {
+        fputs("no_ax_text_area_found\n", stderr)
+        return 6
+    }
+    if !primary.focused {
+        AXUIElementSetAttributeValue(primary.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        Thread.sleep(forTimeInterval: 0.1)
+    }
+    let (stateAfterAX, _) = readEditorState(pid: pid)
+    if !stateAfterAX.focused, let rect = primary.frame {
+        let clickPt = CGPoint(x: rect.minX + min(rect.width * 0.5, 160), y: rect.minY + min(rect.height * 0.5, 40))
+        postClick(pid: pid, source: source, point: clickPt)
+        Thread.sleep(forTimeInterval: 0.15)
+    }
+
+    // Position caret using AXSelectedTextRange first, with keyboard fallback.
+    let (currentState, currentArea) = readEditorState(pid: pid)
+    let valueNS = currentState.value as NSString
+    let targetOffset: Int = {
+        if caretMode == "start" { return 0 }
+        if caretMode == "end" { return valueNS.length }
+        if caretMode == "line1-end" {
+            let nl = valueNS.range(of: "\n")
+            return nl.location == NSNotFound ? valueNS.length : nl.location
+        }
+        if caretMode.hasPrefix("offset:"), let n = Int(caretMode.dropFirst("offset:".count)) {
+            return max(0, min(n, valueNS.length))
+        }
+        return valueNS.length
+    }()
+
+    if let area = currentArea {
+        var cfRange = CFRange(location: targetOffset, length: 0)
+        if let axRangeVal = AXValueCreate(.cfRange, &cfRange) {
+            AXUIElementSetAttributeValue(area.element, kAXSelectedTextRangeAttribute as CFString, axRangeVal)
+            Thread.sleep(forTimeInterval: 0.08)
+        }
+    }
+
+    // Verify; if AXSelectedTextRange didn't stick, use real keyboard navigation.
+    let (checkState, _) = readEditorState(pid: pid)
+    if checkState.selected_location != targetOffset {
+        if caretMode == "end" {
+            postKey(pid: pid, source: source, keycode: 125, flags: .maskCommand) // Cmd+Down
+        } else if caretMode == "start" {
+            postKey(pid: pid, source: source, keycode: 126, flags: .maskCommand) // Cmd+Up
+        } else if caretMode == "line1-end" {
+            postKey(pid: pid, source: source, keycode: 126, flags: .maskCommand) // Cmd+Up
+            Thread.sleep(forTimeInterval: 0.05)
+            postKey(pid: pid, source: source, keycode: 124, flags: .maskCommand) // Cmd+Right
+        }
+        Thread.sleep(forTimeInterval: 0.1)
+    }
+
+    let (finalState, _) = readEditorState(pid: pid)
+    printJSON(finalState)
+    return finalState.found ? 0 : 6
+}
+
+func runTypeStream(pid: pid_t, text: String, cadenceMs: Double, logPath: String?) -> Int32 {
+    guard AXIsProcessTrusted() else {
+        fputs("ax_not_trusted\n", stderr)
+        return 2
+    }
+    guard ensureFrontmost(pid: pid) else {
+        fputs("failed_to_focus_target\n", stderr)
+        return 4
+    }
+
+    var logHandle: FileHandle? = nil
+    if let logPath {
+        if !FileManager.default.fileExists(atPath: logPath) {
+            FileManager.default.createFile(atPath: logPath, contents: nil)
+        }
+        logHandle = FileHandle(forWritingAtPath: logPath)
+        logHandle?.seekToEndOfFile()
+    }
+    defer { try? logHandle?.close() }
+
+    let humanWatcher = HumanInputWatcher()
+    humanWatcher.start()
+    defer { humanWatcher.stop() }
+
+    let source = CGEventSource(stateID: .privateState)
+    let chars = Array(text)
+    let cadenceSec = cadenceMs / 1000.0
+    var sent = 0
+    var aborted: String? = nil
+
+    let startUTC = nowUTC()
+    let startMono = nowMonoMs()
+    let startWall = CFAbsoluteTimeGetCurrent()
+
+    for (i, ch) in chars.enumerated() {
+        let scheduled = startWall + Double(i) * cadenceSec
+        let now = CFAbsoluteTimeGetCurrent()
+        if scheduled > now {
+            Thread.sleep(forTimeInterval: scheduled - now)
+        }
+        if let why = humanWatcher.reason {
+            aborted = why
+            break
+        }
+        if !isFrontmost(pid: pid) {
+            aborted = "focus_lost_at_key_\(i)"
+            break
+        }
+        guard let stroke = asciiKeyMap[ch] else { continue }
+        let flags: CGEventFlags = stroke.shift ? .maskShift : []
+        postKey(pid: pid, source: source, keycode: stroke.keycode, flags: flags)
+        sent += 1
+
+        var selLoc: Int? = nil
+        var selLen: Int? = nil
+        if (i % 8) == 0 || i == chars.count - 1 {
+            let (st, _) = readEditorState(pid: pid)
+            if st.found {
+                selLoc = st.selected_location
+                selLen = st.selected_length
+            }
+        }
+        appendJSONL(KeyEventLog(
+            ts_utc: nowUTC(),
+            mono_ms: nowMonoMs(),
+            event: "key",
+            detail: String(ch),
+            selected_location: selLoc,
+            selected_length: selLen
+        ), to: logHandle)
+    }
+
+    let endUTC = nowUTC()
+    let endMono = nowMonoMs()
+    printJSON(TypeStreamResult(
+        chars_sent: sent,
+        cadence_ms: cadenceMs,
+        start_utc: startUTC,
+        end_utc: endUTC,
+        start_mono_ms: startMono,
+        end_mono_ms: endMono,
+        aborted_reason: aborted
+    ))
+    return aborted == nil ? 0 : 5
+}
+
+func runSelectAllDelete(pid: pid_t, logPath: String?) -> Int32 {
+    guard AXIsProcessTrusted() else {
+        fputs("ax_not_trusted\n", stderr)
+        return 2
+    }
+    guard ensureFrontmost(pid: pid) else {
+        fputs("failed_to_focus_target\n", stderr)
+        return 4
+    }
+
+    var logHandle: FileHandle? = nil
+    if let logPath {
+        if !FileManager.default.fileExists(atPath: logPath) {
+            FileManager.default.createFile(atPath: logPath, contents: nil)
+        }
+        logHandle = FileHandle(forWritingAtPath: logPath)
+        logHandle?.seekToEndOfFile()
+    }
+    defer { try? logHandle?.close() }
+
+    let (before, _) = readEditorState(pid: pid)
+    guard before.focused, !before.value.isEmpty else { return 6 }
+    let source = CGEventSource(stateID: .privateState)
+    let cmdAUTC = nowUTC()
+    let cmdAMono = nowMonoMs()
+    postKey(pid: pid, source: source, keycode: 0, flags: .maskCommand) // Cmd+A
+    appendJSONL(KeyEventLog(ts_utc: cmdAUTC, mono_ms: cmdAMono, event: "cmd_a", detail: "Cmd+A", selected_location: nil, selected_length: nil), to: logHandle)
+    var selected = readEditorState(pid: pid).0
+    let selectionDeadline = Date().addingTimeInterval(0.35)
+    while selected.selected_length != selected.value.utf16.count, Date() < selectionDeadline {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        selected = readEditorState(pid: pid).0
+    }
+    guard selected.found, selected.focused, !selected.value.isEmpty,
+          selected.selected_location == 0, selected.selected_length == selected.value.utf16.count else {
+        printJSON(selected)
+        return 6
+    }
+
+    let delUTC = nowUTC()
+    let delMono = nowMonoMs()
+    postKey(pid: pid, source: source, keycode: 51, flags: []) // Backspace/Delete
+    appendJSONL(KeyEventLog(ts_utc: delUTC, mono_ms: delMono, event: "delete", detail: "Backspace", selected_location: nil, selected_length: nil), to: logHandle)
+    var postState = readEditorState(pid: pid).0
+    let deletionDeadline = Date().addingTimeInterval(0.10)
+    while !postState.value.isEmpty, Date() < deletionDeadline {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        postState = readEditorState(pid: pid).0
+    }
+    printJSON(ClearActionResult(
+        ok: true,
+        cmd_a_utc: cmdAUTC,
+        cmd_a_mono_ms: cmdAMono,
+        delete_utc: delUTC,
+        delete_mono_ms: delMono,
+        before: before,
+        selected: selected,
+        after: postState
+    ))
+    return 0
+}
+
+func runScreenshot(pid: pid_t, outPath: String) -> Int32 {
+    guard let win = mainWindowInfo(for: pid) else {
+        fputs("window_not_found\n", stderr)
+        return 7
+    }
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    proc.arguments = ["-l", String(win.id), "-x", "-o", outPath]
+    do {
+        try proc.run()
+        proc.waitUntilExit()
+        return proc.terminationStatus
+    } catch {
+        fputs("screencapture_failed: \(error)\n", stderr)
+        return 8
+    }
+}
+
+func main() -> Int32 {
+    let args = CommandLine.arguments
+    if args.contains("--preflight") {
+        return runPreflight()
+    }
+    if let idx = args.firstIndex(of: "--activate"), idx + 1 < args.count, let pid = pid_t(args[idx + 1]) {
+        setFrontmost(pid: pid)
+        return 0
+    }
+    if let idx = args.firstIndex(of: "--window-id"), idx + 1 < args.count, let pid = pid_t(args[idx + 1]) {
+        if let win = mainWindowInfo(for: pid) {
+            printJSON(WindowInfoResult(found: true, window_id: win.id, x: win.rect.minX, y: win.rect.minY, width: win.rect.width, height: win.rect.height))
+            return 0
+        }
+        printJSON(WindowInfoResult(found: false, window_id: 0, x: 0, y: 0, width: 0, height: 0))
+        return 7
+    }
+    if let idx = args.firstIndex(of: "--ax-state"), idx + 1 < args.count, let pid = pid_t(args[idx + 1]) {
+        let (state, _) = readEditorState(pid: pid)
+        printJSON(state)
+        return state.found ? 0 : 6
+    }
+
+    var pid: pid_t = 0
+    var mode = ""
+    var caret = "end"
+    var text = ""
+    var cadenceMs = 110.0
+    var logPath: String? = nil
+    var outPath: String? = nil
+
+    var i = 1
+    while i < args.count {
+        switch args[i] {
+        case "--focus-editor": mode = "focus-editor"
+        case "--type-stream": mode = "type-stream"
+        case "--select-all-delete": mode = "select-all-delete"
+        case "--screenshot": mode = "screenshot"
+        case "--pid": i += 1; if i < args.count { pid = pid_t(args[i]) ?? 0 }
+        case "--caret": i += 1; if i < args.count { caret = args[i] }
+        case "--text": i += 1; if i < args.count { text = args[i] }
+        case "--cadence-ms": i += 1; if i < args.count { cadenceMs = Double(args[i]) ?? 110.0 }
+        case "--log": i += 1; if i < args.count { logPath = args[i] }
+        case "--out": i += 1; if i < args.count { outPath = args[i] }
+        default: break
+        }
+        i += 1
+    }
+
+    guard pid > 0 else {
+        fputs("Missing --pid\n", stderr)
+        return 1
+    }
+    switch mode {
+    case "focus-editor":
+        return runFocusEditor(pid: pid, caretMode: caret)
+    case "type-stream":
+        return runTypeStream(pid: pid, text: text, cadenceMs: cadenceMs, logPath: logPath)
+    case "select-all-delete":
+        return runSelectAllDelete(pid: pid, logPath: logPath)
+    case "screenshot":
+        guard let outPath else { fputs("Missing --out\n", stderr); return 1 }
+        return runScreenshot(pid: pid, outPath: outPath)
+    default:
+        fputs("Unknown mode\n", stderr)
+        return 1
+    }
+}
+
+exit(main())
