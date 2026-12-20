@@ -120,6 +120,15 @@ final class TemplateTests: XCTestCase {
         XCTAssertEqual(TemplateRenderer.substitutePlaceholders("{{café}}", context: context), "Planning")
     }
 
+    func testOrdinaryNoteVarsRemainEditable() throws {
+        let source = "---\nvars: project\n---\n# Ordinary Note\n"
+        let document = NoteDocument(source)
+        XCTAssertEqual(document.userProperties.map(\.key), ["vars"])
+        XCTAssertTrue(document.templateVariables.isEmpty)
+        let updated = try document.settingProperty(key: "vars", value: "next", renaming: "vars")
+        XCTAssertEqual(NoteDocument(updated).propertyValue(forKey: "vars"), "next")
+    }
+
     func testFlowVariableDefaultCanContainApostrophe() {
         let template = NoteDocument("""
         ---
@@ -198,6 +207,8 @@ final class TemplateTests: XCTestCase {
         type: template
         note_type: bug
         status: open
+        description: >-
+          Owner: {{details}}
         vars:
           - title
           - details
@@ -228,8 +239,10 @@ final class TemplateTests: XCTestCase {
         XCTAssertEqual(doc.noteType, "bug")
         XCTAssertFalse(doc.isTemplate)
         XCTAssertTrue(doc.templateVariables.isEmpty)
+        XCTAssertNil(doc.propertyKey(matching: "vars"))
         XCTAssertNil(doc.templateTargetNoteType)
         XCTAssertEqual(doc.propertyValue(forKey: "status"), "open")
+        XCTAssertEqual(doc.propertyValue(forKey: "description"), "Owner: Clicking cancel")
         // Single-pass guarantee: `{{details}}` inside the value of `title` is NOT double-substituted.
         XCTAssertEqual(rendered.title, "Crash on {{details}} (Spiti+)")
         XCTAssertTrue(doc.body.contains("Reported by Pablo on 2026-12-16."))
@@ -424,6 +437,11 @@ final class TemplateTests: XCTestCase {
         let request = try XCTUnwrap(store.resolveQuickActionLaunch(resolvedAction))
         XCTAssertEqual(request.variables.map(\.name), ["project"])
         XCTAssertEqual(store.defaultVariableValues(for: request), ["project": "Spiti+"])
+        let otherRoot = root.appendingPathComponent("another-workspace", isDirectory: true)
+        try FileManager.default.createDirectory(at: otherRoot, withIntermediateDirectories: true)
+        let otherStore = try WorkspaceStore(rootDirectory: otherRoot)
+        XCTAssertTrue(otherStore.defaultVariableValues(for: request).isEmpty)
+        XCTAssertNil(otherStore.prepareDraft(for: request, variableValues: ["project": "Templates"]))
 
         // Aborting before prepareDraft/commit writes zero notes.
         XCTAssertEqual(Set(store.paths), pathsBefore)
@@ -436,7 +454,6 @@ final class TemplateTests: XCTestCase {
         let createdPath = try store.commitNewNoteDraft(draft, markdown: draft.initialMarkdown)
         XCTAssertEqual(createdPath, "projects/spiti/briefs/brief-templates.md")
         XCTAssertFalse(NoteDocument(store.text(for: createdPath)).isTemplate)
-        store.edit("templates/README.md", text: "# Templates\n")
         store.edit("templates/README.md", text: "---\narchived: |-\n  true\n---\n# Templates\n")
         XCTAssertTrue(NoteDocument(store.text(for: "templates/README.md")).isArchived)
         XCTAssertNil(store.referencedTemplate(at: CanonicalLogicalPath("/templates/brief")))

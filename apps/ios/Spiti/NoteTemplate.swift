@@ -55,22 +55,27 @@ struct TemplateVariable: Equatable, Hashable, Identifiable, Sendable {
 }
 
 extension NoteDocument {
-    static let templateVarsKey = "vars"
+    private static let templateVarsKey = "vars"
+
+    static func isTemplateVariableKey(_ key: String) -> Bool {
+        normalizedKey(key) == templateVarsKey
+    }
 
     private static let templateTargetTypeKey = normalizedKey("note_type")
 
     /// The optional type to set on an instantiated note.
     var templateTargetNoteType: String? {
-        userProperties.first(where: { $0.id == Self.templateTargetTypeKey })?.value
+        authoredUserProperties.first(where: { $0.id == Self.templateTargetTypeKey })?.value
     }
 
     var templateDefaultProperties: [Property] {
-        userProperties.filter { $0.id != "type" && $0.id != Self.templateTargetTypeKey }
+        authoredUserProperties.filter { $0.id != "type" && $0.id != Self.templateTargetTypeKey }
     }
 
     /// Ordered free-text variables, written as names or mappings with a label and default.
     var templateVariables: [TemplateVariable] {
-        guard let items = structuredYAMLValue(forKey: Self.templateVarsKey) as? [Any] else { return [] }
+        guard isTemplate,
+              let items = structuredYAMLValue(forKey: Self.templateVarsKey) as? [Any] else { return [] }
         let parsed: [TemplateVariable] = items.compactMap { item in
             if let name = item as? String { return TemplateVariable(name: name) }
             guard let fields = item as? [String: Any], let name = fields["name"] as? String else { return nil }
@@ -84,6 +89,7 @@ extension NoteDocument {
     }
 
     func settingTemplateVariables(_ variables: [TemplateVariable]) throws -> String {
+        guard isTemplate else { throw EditError.unavailable }
         let cleaned = TemplateVariable.deduplicated(variables)
         guard !cleaned.isEmpty else {
             return try settingStructuredYAMLValue(nil, forKey: Self.templateVarsKey)
@@ -301,6 +307,7 @@ enum TemplateRenderer {
         }
 
         for property in overrides?.properties ?? [] {
+            if template != nil && NoteDocument.isTemplateVariableKey(property.key) { continue }
             working = applyConfiguredProperty(key: property.key, raw: property.value, context: context, to: working)
         }
 

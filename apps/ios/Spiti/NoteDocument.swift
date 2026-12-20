@@ -323,10 +323,23 @@ struct NoteDocument {
 
     /// All editable user frontmatter properties in document order (everything except mechanical/system keys).
     var userProperties: [Property] {
+        userProperties(projecting: \.value)
+    }
+
+    /// Authored scalars, including values whose source cannot be edited in one inspector row.
+    var authoredUserProperties: [Property] {
+        userProperties(projecting: \.searchableValue)
+    }
+
+    private func userProperties(projecting value: KeyPath<Row, String?>) -> [Property] {
         rows.compactMap { row in
-            guard let key = row.key, let value = row.value, !PropertySchema.isSystemKey(key) else { return nil }
+            guard let key = row.key, let value = row[keyPath: value], !isReservedUserPropertyKey(key) else { return nil }
             return Property(key: key, value: value)
         }
+    }
+
+    func isReservedUserPropertyKey(_ key: String) -> Bool {
+        PropertySchema.isSystemKey(key) || (isTemplate && Self.isTemplateVariableKey(key))
     }
 
     /// All scalar frontmatter properties normalized for structured search/filtering.
@@ -341,7 +354,7 @@ struct NoteDocument {
     var hasUnsupportedProperties: Bool {
         rows.contains { row in
             guard let key = row.key, row.value == nil else { return false }
-            return !PropertySchema.isSystemKey(key)
+            return !isReservedUserPropertyKey(key)
         }
     }
 
@@ -549,7 +562,7 @@ struct NoteDocument {
         renaming oldKey: String? = nil
     ) throws -> String {
         guard Self.isValidKey(key) else { throw EditError.invalidKey }
-        guard !PropertySchema.isSystemKey(key), oldKey.map(PropertySchema.isSystemKey) != true else {
+        guard !isReservedUserPropertyKey(key), oldKey.map(isReservedUserPropertyKey) != true else {
             throw EditError.reservedKey
         }
         guard let value else {
@@ -613,7 +626,7 @@ struct NoteDocument {
     }
 
     func removingProperty(key: String) throws -> String {
-        guard !PropertySchema.isSystemKey(key) else { throw EditError.reservedKey }
+        guard !isReservedUserPropertyKey(key) else { throw EditError.reservedKey }
         return try changingProperty(key: key, value: nil, propertyType: nil, replacingKey: key)
     }
 
@@ -669,7 +682,6 @@ struct NoteDocument {
             let updatedDoc = NoteDocument(replacingBody(with: strippedBody))
             let normalized = Self.normalizedKey(parsed.key)
 
-            guard !PropertySchema.isSystemKey(parsed.key) else { return nil }
             let existingKey = updatedDoc.userProperties.first(where: { $0.id == normalized })?.key
             let targetKey = existingKey ?? parsed.key
             guard let result = try? updatedDoc.settingTypedProperty(

@@ -451,7 +451,7 @@ struct InlinePropertiesPanel: View {
         var combined: [String] = []
         for key in workspacePropertyKeys + propertyRegistry.allRegisteredKeys {
             let norm = PropertySchema.normalizeKey(key)
-            if !norm.isEmpty && !PropertySchema.isSystemKey(norm) && seen.insert(norm).inserted {
+            if !norm.isEmpty && !document.isReservedUserPropertyKey(norm) && seen.insert(norm).inserted {
                 combined.append(key)
             }
         }

@@ -487,7 +487,7 @@ struct WorkspaceSearchIndex {
             } else {
                 todoGroupsActive.append(gid)
             }
-            todoGroupIDsByKind[entry?.documentKind ?? .note, default: []].append(gid)
+            todoGroupIDsByKind[group.documentKind, default: []].append(gid)
             if calendarLowerPaths.contains(lowerPath) {
                 todoGroupsCalendar.append(gid)
             }
@@ -545,7 +545,7 @@ struct WorkspaceSearchIndex {
             } else {
                 calItemsActive.append(cid)
             }
-            calendarItemIDsByKind[entry?.documentKind ?? .note, default: []].append(cid)
+            calendarItemIDsByKind[item.documentKind, default: []].append(cid)
 
             calFacetsBuilder.add(
                 id: cid,

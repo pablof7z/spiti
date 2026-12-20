@@ -742,7 +742,7 @@ enum ViewEvaluator {
                     entryForLowerPath: context.index.entry(forPath:)
                 )
                 let target = EvalTarget(
-                    documentKind: entry?.documentKind ?? .note,
+                    documentKind: pageGroup.documentKind,
                     hasTodo: true,
                     hasCalendarDate: hasCalendarDate,
                     status: item.isChecked ? "done" : "open",
@@ -776,7 +776,7 @@ enum ViewEvaluator {
                     pagePath: pageGroup.pagePath,
                     title: displayPageTitle,
                     icon: pageGroup.icon,
-                    isContact: pageGroup.isContact,
+                    documentKind: pageGroup.documentKind,
                     directoryLabel: pageGroup.directoryLabel,
                     topLevelFolder: pageGroup.topLevelFolder,
                     updatedAt: pageGroup.updatedAt,
@@ -793,7 +793,7 @@ enum ViewEvaluator {
                         pagePath: pageGroup.pagePath,
                         title: displayPageTitle,
                         icon: pageGroup.icon,
-                        isContact: pageGroup.isContact,
+                        documentKind: pageGroup.documentKind,
                         directoryLabel: pageGroup.directoryLabel,
                         topLevelFolder: pageGroup.topLevelFolder,
                         updatedAt: pageGroup.updatedAt,
@@ -847,7 +847,7 @@ enum ViewEvaluator {
             guard matchesArchiveMode(entry?.isArchived ?? false, mode: archived) else { continue }
             guard includeHidden || !(entry?.isHidden ?? false) else { continue }
             let target = EvalTarget(
-                documentKind: entry?.documentKind ?? .note,
+                documentKind: item.documentKind,
                 hasTodo: false,
                 hasCalendarDate: true,
                 status: nil,
@@ -868,7 +868,7 @@ enum ViewEvaluator {
                         pagePath: item.pagePath,
                         title: WorkspaceArchiveDisplay.titled(item.title, isArchived: true),
                         icon: item.icon,
-                        isContact: item.isContact,
+                        documentKind: item.documentKind,
                         directoryLabel: item.directoryLabel,
                         topLevelFolder: item.topLevelFolder,
                         updatedAt: item.updatedAt,
@@ -1877,7 +1877,7 @@ struct ViewStickyRetention: Equatable {
                     pagePath: pageGroup.pagePath,
                     title: pageGroup.title,
                     icon: pageGroup.icon,
-                    isContact: pageGroup.isContact,
+                    documentKind: pageGroup.documentKind,
                     directoryLabel: pageGroup.directoryLabel,
                     topLevelFolder: pageGroup.topLevelFolder,
                     updatedAt: pageGroup.updatedAt,

@@ -52,20 +52,17 @@ pub struct FrontmatterProperty {
 
 impl FrontmatterProperty {
     fn semantic_scalar(&self) -> Option<String> {
-        self.text.clone().or_else(|| match &self.value {
-            Some(FrontmatterScalar::Text(value)) => Some(value.clone()),
-            Some(FrontmatterScalar::Boolean(_)) | Some(FrontmatterScalar::Number(_)) => {
-                Some(self.yaml.clone())
-            }
-            Some(FrontmatterScalar::Null) => Some(String::new()),
-            None => None,
-        })
+        self.text.clone().or_else(|| self.scalar_value())
     }
 
     fn editable_scalar(&self) -> Option<String> {
         if self.value_line != Some(self.start_line) {
             return None;
         }
+        self.scalar_value()
+    }
+
+    fn scalar_value(&self) -> Option<String> {
         match &self.value {
             Some(FrontmatterScalar::Text(value)) => Some(value.clone()),
             Some(FrontmatterScalar::Boolean(_)) | Some(FrontmatterScalar::Number(_)) => {
@@ -701,11 +698,8 @@ fn yaml_json(value: YamlValue) -> Option<JsonValue> {
 #[uniffi::export]
 pub fn editor_frontmatter_value(markdown: String, key: String) -> Option<String> {
     let header = parse_frontmatter(&markdown).ok()?;
-    let normalized = normalize_property_key_str(&key);
-    let property = header
-        .semantic_properties()?
-        .into_iter()
-        .find(|property| normalize_property_key_str(&property.key) == normalized)?;
+    let properties = header.semantic_properties()?;
+    let property = property_matching(&properties, &key)?;
     let value = header.document.get_resolved(property.key.as_str()).ok()??;
     serde_json::to_string(&yaml_json(value)?).ok()
 }

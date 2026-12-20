@@ -7,6 +7,7 @@ import UIKit
 /// A resolved launch whose template and destination remain owned by the store.
 struct TemplateLaunchRequest: Equatable, Sendable {
     let displayName: String
+    fileprivate let workspaceSession: UUID
     fileprivate let template: TemplateSnapshot?
     fileprivate let targetDirectory: String
     fileprivate let anchorScopePath: CanonicalLogicalPath
@@ -53,8 +54,11 @@ final class WorkspaceStore: ObservableObject {
     static let defaultAutoHidePropertyKeys: [String] = ["short-description", "description"]
     private static let logger = Logger(subsystem: "app.pfer.spiti", category: "WorkspaceStore")
 
+    private var templateWorkspaceSession = UUID()
+
     @Published private(set) var groupID: UUID? {
         didSet {
+            if groupID != oldValue { templateWorkspaceSession = UUID() }
             cachedResolvedQuickActions.removeAll()
             cachedHiddenSettingsSignature = nil
         }
@@ -972,6 +976,7 @@ final class WorkspaceStore: ObservableObject {
         guard let template = loadTemplate(at: templateLogicalPath) else { return nil }
         return TemplateLaunchRequest(
             displayName: template.entry.title,
+            workspaceSession: templateWorkspaceSession,
             template: template.snapshot,
             targetDirectory: scope.map { pathCatalog.storageDirectory(for: $0) } ?? targetDirectory,
             anchorScopePath: scope ?? pathCatalog.scope(forStorageDirectory: targetDirectory),
@@ -993,6 +998,7 @@ final class WorkspaceStore: ObservableObject {
         }
         return TemplateLaunchRequest(
             displayName: resolved.action.name,
+            workspaceSession: templateWorkspaceSession,
             template: snapshot,
             targetDirectory: resolved.targetDirectory,
             anchorScopePath: CanonicalLogicalPath(resolved.anchorScopePath),
@@ -1033,7 +1039,8 @@ final class WorkspaceStore: ObservableObject {
 
     /// Expands built-in placeholders inside declared variable defaults for prompt prefill.
     func defaultVariableValues(for request: TemplateLaunchRequest, now: Date = Date()) -> [String: String] {
-        guard !request.variables.isEmpty else { return [:] }
+        guard request.workspaceSession == templateWorkspaceSession,
+              !request.variables.isEmpty else { return [:] }
         let context = makeTemplateRenderContext(anchorScopePath: request.anchorScopePath, now: now)
         var defaults: [String: String] = [:]
         defaults.reserveCapacity(request.variables.count)
@@ -1053,7 +1060,8 @@ final class WorkspaceStore: ObservableObject {
         variableValues: [String: String] = [:],
         now: Date = Date()
     ) -> NewNoteDraft? {
-        guard request.variables.allSatisfy({ variableValues[$0.name] != nil }) else { return nil }
+        guard request.workspaceSession == templateWorkspaceSession,
+              request.variables.allSatisfy({ variableValues[$0.name] != nil }) else { return nil }
         let context = makeTemplateRenderContext(
             anchorScopePath: request.anchorScopePath,
             variableValues: variableValues,
