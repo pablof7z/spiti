@@ -315,15 +315,7 @@ enum ViewEvaluator {
             contactsOnlyDefault: false,
             context: context
         )
-        let board = bucketKanbanEntries(
-            base.entries,
-            config: config,
-            currentMemberID: context.currentMemberID,
-            currentMemberNames: context.currentMemberNames,
-            roster: context.roster,
-            pathCatalog: context.index.pathCatalog,
-            context: context
-        )
+        let board = bucketKanbanEntries(base.entries, config: config, context: context)
         let visibleEntries = board.buckets.flatMap(\.entries)
         var visiblePaths = Set(visibleEntries.map { $0.path.lowercased() })
         for bucket in board.buckets {
@@ -345,27 +337,16 @@ enum ViewEvaluator {
         )
     }
 
-    static func bucketKanbanEntries(
+    private static func bucketKanbanEntries(
         _ entries: [WorkspaceEntrySummary],
         config: KanbanBoardConfig,
-        currentMemberID: UUID?,
-        currentMemberNames: Set<String> = [],
-        roster: HouseholdRoster? = nil,
-        pathCatalog: LogicalPathCatalog? = nil,
-        context: Context? = nil
+        context: Context
     ) -> KanbanBoardResult {
         let fallbackColumn = config.columns.first(where: \.isFallback)
-        let evalContext = context ?? Context(
-            index: WorkspaceIndex(entries: entries, allTags: [], contactTags: [], pathCatalog: pathCatalog),
-            textForPath: { _ in "" },
-            currentMemberID: currentMemberID,
-            roster: roster,
-            currentMemberNames: currentMemberNames
-        )
         let todoGroupsByPath: [String: WorkspaceTodoPageGroup] = Dictionary(
-            uniqueKeysWithValues: evalContext.index.todos.sourceGroups.map { ($0.pagePath.lowercased(), $0) }
+            uniqueKeysWithValues: context.index.todos.sourceGroups.map { ($0.pagePath.lowercased(), $0) }
         )
-        let calendarPathsLower: Set<String> = Set(evalContext.index.calendar.items.map { $0.pagePath.lowercased() })
+        let calendarPathsLower: Set<String> = Set(context.index.calendar.items.map { $0.pagePath.lowercased() })
         let typoCache = TypoQueryCache()
 
         // Step 1: Determine column eligibility for each entry so invisible parents
@@ -379,7 +360,7 @@ enum ViewEvaluator {
             if let matchedColumn = firstMatchingColumnInternal(
                 for: entry,
                 in: config.columns,
-                context: evalContext,
+                context: context,
                 todoGroupsByPath: todoGroupsByPath,
                 calendarPathsLower: calendarPathsLower,
                 typoCache: typoCache
@@ -398,11 +379,10 @@ enum ViewEvaluator {
         case .separate:
             foldedRoots = onBoardEntries.map { ($0, []) }
         case .hidden, .grouped:
-            let kanbanCatalog = pathCatalog ?? LogicalPathCatalog(storagePaths: onBoardEntries.map(\.path))
             foldedRoots = foldKanbanHierarchy(
                 onBoardEntries,
                 includeDirectChildren: config.childNotes == .grouped,
-                pathCatalog: kanbanCatalog
+                pathCatalog: context.index.pathCatalog
             )
         }
 
@@ -419,7 +399,7 @@ enum ViewEvaluator {
             let propertyKey = columnByID[columnID]?.trimmedChildPropertyKey
             let childItems: [KanbanChildCardItem] = item.children.map { child in
                 let formattedValue = propertyKey.flatMap {
-                    formattedChildPropertyValue(forKey: $0, in: child, roster: roster)
+                    formattedChildPropertyValue(forKey: $0, in: child, context: context)
                 }
                 return KanbanChildCardItem(entry: child, propertyValue: formattedValue)
             }
@@ -520,11 +500,10 @@ enum ViewEvaluator {
         return roots
     }
 
-    static func formattedChildPropertyValue(
+    private static func formattedChildPropertyValue(
         forKey rawKey: String,
         in entry: WorkspaceEntrySummary,
-        roster: HouseholdRoster?,
-        propertyRegistry: PropertyRegistry = .empty
+        context: Context
     ) -> String? {
         let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return nil }
@@ -534,9 +513,9 @@ enum ViewEvaluator {
               !raw.isEmpty else {
             return nil
         }
-        let resolvedType = propertyRegistry.resolvedType(forKey: key, sampleRawValue: raw)
+        let resolvedType = context.propertyRegistry.resolvedType(forKey: key, sampleRawValue: raw)
         let parsed = PropertySchema.parseValue(raw, as: resolvedType)
-        let formatted = PropertySchema.formattedSummaryValue(parsed, raw: raw, roster: roster)
+        let formatted = PropertySchema.formattedSummaryValue(parsed, raw: raw, roster: context.roster)
         return formatted.isEmpty ? raw : formatted
     }
 

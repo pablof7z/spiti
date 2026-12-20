@@ -993,6 +993,77 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertNil(store.noteIconImage(forPath: "projects/plain.md", frontmatterIcon: "  assets/missing.png  "))
     }
 
+    func testDirectoryCardsReordersWhenPropertyTypeChanges() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try WorkspaceStore(rootDirectory: root)
+        store.edit("projects/README.md", text: "# Projects\n")
+        store.edit("projects/flag.md", text: "---\nlabel: true\n---\n# Flag\n")
+        store.edit("projects/alpha.md", text: "---\nlabel: alpha\n---\n# Alpha\n")
+        let sort = SortSpec(key: .property("label"), direction: .ascending)
+
+        XCTAssertEqual(
+            store.directoryCards(forDocumentPath: "projects/README.md", sort: sort).map(\.path),
+            ["projects/flag.md", "projects/alpha.md"]
+        )
+
+        try store.setPropertyType(.string, forKey: "label")
+
+        XCTAssertEqual(
+            store.directoryCards(forDocumentPath: "projects/README.md", sort: sort).map(\.path),
+            ["projects/alpha.md", "projects/flag.md"]
+        )
+    }
+
+    #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
+    func testDirectoryCardsReordersWhenMemberNamesChange() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try WorkspaceStore(rootDirectory: root)
+        let first = UUID()
+        let second = UUID()
+        func setRoster(firstName: String, secondName: String, firstAvatar: Data? = nil) {
+            store.setReviewRoster(HouseholdRoster(
+                currentMemberID: first,
+                members: [
+                    HouseholdMember(
+                        id: first, name: firstName, detail: nil, active: true, avatarData: firstAvatar
+                    ),
+                    HouseholdMember(id: second, name: secondName, detail: nil, active: true),
+                ]
+            ))
+        }
+
+        setRoster(firstName: "Amy", secondName: "Zoe")
+        try store.setPropertyType(.entityMember, forKey: "reviewer")
+        store.edit("projects/README.md", text: "# Projects\n")
+        store.edit("projects/first.md", text: "---\nreviewer: \"[@Zoe](household-member:\(first.uuidString))\"\n---\n# First\n")
+        store.edit("projects/second.md", text: "---\nreviewer: \"[@Amy](household-member:\(second.uuidString))\"\n---\n# Second\n")
+        let sort = SortSpec(key: .property("reviewer"), direction: .ascending)
+
+        XCTAssertEqual(
+            store.directoryCards(forDocumentPath: "projects/README.md", sort: sort).map(\.path),
+            ["projects/first.md", "projects/second.md"]
+        )
+
+        let cachedSortRevisions = [store.sidebarRevisionTick, store.todosRevisionTick, store.linkMetadataTick]
+        setRoster(firstName: "Amy", secondName: "Zoe", firstAvatar: Data([1]))
+        XCTAssertEqual(
+            [store.sidebarRevisionTick, store.todosRevisionTick, store.linkMetadataTick],
+            cachedSortRevisions
+        )
+
+        setRoster(firstName: "Zoe", secondName: "Amy")
+
+        XCTAssertEqual(
+            store.directoryCards(forDocumentPath: "projects/README.md", sort: sort).map(\.path),
+            ["projects/second.md", "projects/first.md"]
+        )
+    }
+    #endif
+
     func testDirectoryTopologyRevisionAndLinkMetadataProseTypingHotPathIsolation() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("spiti-topology-rev-\(UUID().uuidString)", isDirectory: true)

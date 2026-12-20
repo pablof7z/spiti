@@ -1025,6 +1025,31 @@ final class KanbanTests: XCTestCase {
     }
     #endif
 
+    func testChildPropertyLabelUsesWorkspacePropertyType() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("items/epic.md", text: "# Epic\n")
+        store.edit("items/epic/task.md", text: "---\nlabel: true\n---\n# Task\n")
+        var fallback = KanbanColumn.defaultFallback(startsFolded: false)
+        fallback.childPropertyKey = "label"
+        let view = WorkspaceView(
+            title: "Board",
+            filter: FilterGroup(),
+            viewAs: .kanban,
+            kanbanConfig: KanbanBoardConfig(columns: [fallback], childNotes: .grouped)
+        )
+
+        let inferredChild = try XCTUnwrap(store.evaluateView(view).kanbanBoard?.buckets.first?.cards.first?.children.first)
+        XCTAssertEqual(inferredChild.propertyValue, "Yes")
+
+        try store.setPropertyType(.string, forKey: "label")
+
+        let typedChild = try XCTUnwrap(store.evaluateView(view).kanbanBoard?.buckets.first?.cards.first?.children.first)
+        XCTAssertEqual(typedChild.propertyValue, "true")
+    }
+
     func testChildNotesAndChildPropertyKeyCodableRoundTripAndCanonicalStrictness() throws {
         // Legacy payload without childNotes or childPropertyKey decodes cleanly to defaults.
         let legacyJSON = Data("""

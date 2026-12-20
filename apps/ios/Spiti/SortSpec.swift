@@ -615,13 +615,13 @@ struct ItemSortContext: Sendable {
     let propertyRegistry: PropertyRegistry
     let roster: HouseholdRoster?
 
-    static let empty = ItemSortContext()
+    static let empty = ItemSortContext(propertyRegistry: .empty, roster: nil)
 
     init(
         pluginPropertiesByPath: [String: [String: String]] = [:],
         presenceByPath: [String: NotePresenceInfo] = [:],
-        propertyRegistry: PropertyRegistry = .empty,
-        roster: HouseholdRoster? = nil
+        propertyRegistry: PropertyRegistry,
+        roster: HouseholdRoster?
     ) {
         var normalizedPlugins: [String: [String: String]] = [:]
         normalizedPlugins.reserveCapacity(pluginPropertiesByPath.count)
