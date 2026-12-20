@@ -829,7 +829,10 @@ mod frontmatter_tests {
     #[test]
     fn alias_uses_the_same_scalar_for_type_classification_and_property_reads() {
         let source = "---\nkind: &kind template\ntype: *kind\n---\n# Body\n";
-        assert_eq!(frontmatter_metadata(source).kind, Some(DocumentKind::Template));
+        assert_eq!(
+            frontmatter_metadata(source).kind,
+            Some(DocumentKind::Template)
+        );
         assert_eq!(
             editor_frontmatter_value(source.to_owned(), "type".into()).as_deref(),
             Some("\"template\"")
