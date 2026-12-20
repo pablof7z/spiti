@@ -265,9 +265,9 @@ private func evaluate(_ request: Request) throws -> Response {
         currentMemberID: request.memberId,
         roster: roster,
         presenceByPath: presenceByPath,
-        propertyRegistry: propertyRegistry,
         pluginPropertiesByPath: pluginPropertiesByPath,
         pluginOwnedPropertyKeys: Set(request.pluginOwnedPropertyKeys ?? []),
+        propertyRegistry: propertyRegistry,
         now: request.nowMs.map(date(milliseconds:)) ?? Date()
     )
     let activeView: WorkspaceView

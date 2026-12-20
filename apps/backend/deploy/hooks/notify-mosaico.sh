@@ -41,6 +41,33 @@ def load_nsec() -> str:
     raise RuntimeError("No Mosaico key found in MOSAICO_NSEC, ~/.mosaico/config.json, or mosaico-dispatch.nsec")
 
 
+TRANSIENT_RELAY_ERRORS = (
+    "relay not connected",
+    "relay acceptance was not confirmed",
+    "connection reset",
+    "broken pipe",
+    "timed out",
+    "deadline has elapsed",
+)
+RETRY_BACKOFF_SECS = (1.0, 2.0, 4.0)
+
+
+def is_transient_relay_error(stderr: str) -> bool:
+    lower = stderr.lower()
+    return any(needle in lower for needle in TRANSIENT_RELAY_ERRORS)
+
+
+def send_session_message(nsec: str, target: str, message: str) -> subprocess.CompletedProcess:
+    cmd = ["mosaico", "session", "send", "--nsec", nsec, target, "--message", "-"]
+    res = subprocess.run(cmd, input=message, text=True, capture_output=True)
+    for delay in RETRY_BACKOFF_SECS:
+        if res.returncode == 0 or not is_transient_relay_error(res.stderr or ""):
+            return res
+        time.sleep(delay)
+        res = subprocess.run(cmd, input=message, text=True, capture_output=True)
+    return res
+
+
 def main() -> int:
     payload = json.load(sys.stdin)
     fm = payload.get("frontmatter") or {}
@@ -112,8 +139,7 @@ def main() -> int:
         message = f"{header}\n{read_hint}"
 
     nsec = load_nsec()
-    cmd = ["mosaico", "session", "send", "--nsec", nsec, target, "--message", "-"]
-    res = subprocess.run(cmd, input=message, text=True, capture_output=True)
+    res = send_session_message(nsec, target, message)
     if res.returncode != 0:
         sys.stderr.write(res.stderr or f"mosaico session send failed with exit {res.returncode}\n")
         return res.returncode

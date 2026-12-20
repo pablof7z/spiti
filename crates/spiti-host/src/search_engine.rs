@@ -1,4 +1,9 @@
-use std::{collections::HashMap, env, path::PathBuf};
+use std::{
+    collections::HashMap,
+    env,
+    ffi::OsStr,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use notes_peer::{LocalNotes, PeerRoster, SearchNote};
@@ -105,10 +110,28 @@ pub(crate) struct SearchEngineRequest<'a> {
 }
 
 /// Resolves the `spiti-search-engine` executable path, checking `SPITI_SEARCH_ENGINE`
-/// first, then a sibling binary beside the current executable, and on macOS/Catalyst
-/// standard local CLI install directories.
+/// first, then a sibling binary beside the current executable, then `PATH`, and on
+/// macOS/Catalyst standard local CLI install directories (including `~/.cargo/bin`).
 pub fn resolve_search_engine_path() -> Result<PathBuf> {
-    if let Some(override_path) = env::var_os("SPITI_SEARCH_ENGINE").filter(|v| !v.is_empty()) {
+    let override_path = env::var_os("SPITI_SEARCH_ENGINE");
+    let current_exe = env::current_exe().context("resolve current executable path")?;
+    let path_env = env::var_os("PATH");
+    let home = env::var_os("HOME");
+    resolve_search_engine_path_with(
+        override_path.as_deref(),
+        &current_exe,
+        path_env.as_deref(),
+        home.as_deref(),
+    )
+}
+
+fn resolve_search_engine_path_with(
+    override_path: Option<&OsStr>,
+    current_exe: &Path,
+    path_env: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> Result<PathBuf> {
+    if let Some(override_path) = override_path.filter(|v| !v.is_empty()) {
         let path = PathBuf::from(override_path);
         ensure!(
             path.is_file(),
@@ -118,18 +141,30 @@ pub fn resolve_search_engine_path() -> Result<PathBuf> {
         return Ok(path);
     }
 
-    let sibling = env::current_exe()
-        .context("resolve current executable path")?
-        .with_file_name("spiti-search-engine");
+    let sibling = current_exe.with_file_name("spiti-search-engine");
     if sibling.is_file() {
         return Ok(sibling);
+    }
+
+    if let Some(path_env) = path_env.filter(|v| !v.is_empty()) {
+        for dir in env::split_paths(path_env) {
+            if dir.as_os_str().is_empty() {
+                continue;
+            }
+            let candidate = dir.join("spiti-search-engine");
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
     }
 
     #[cfg(any(target_os = "macos", target_abi = "macabi"))]
     {
         let mut candidates = Vec::new();
-        if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
-            candidates.push(PathBuf::from(home).join(".local/bin/spiti-search-engine"));
+        if let Some(home) = home.filter(|v| !v.is_empty()) {
+            let home_dir = PathBuf::from(home);
+            candidates.push(home_dir.join(".local/bin/spiti-search-engine"));
+            candidates.push(home_dir.join(".cargo/bin/spiti-search-engine"));
         }
         candidates.push(PathBuf::from("/opt/homebrew/bin/spiti-search-engine"));
         candidates.push(PathBuf::from("/usr/local/bin/spiti-search-engine"));
@@ -140,8 +175,54 @@ pub fn resolve_search_engine_path() -> Result<PathBuf> {
         }
     }
 
+    #[cfg(not(any(target_os = "macos", target_abi = "macabi")))]
+    let _ = home;
+
     bail!(
         "spiti-search-engine not found at {} (set SPITI_SEARCH_ENGINE or install beside spiti)",
         sibling.display()
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::TempDir;
+
+    #[test]
+    fn resolves_from_path_when_not_beside_exe() {
+        let tmp = TempDir::new().unwrap();
+        let app_exe = tmp.path().join("Spiti+.app/Contents/MacOS/Spiti");
+        let bin_dir = tmp.path().join("custom-bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let engine = bin_dir.join("spiti-search-engine");
+        fs::write(&engine, b"").unwrap();
+
+        let path_env = env::join_paths([&bin_dir]).unwrap();
+        let resolved =
+            resolve_search_engine_path_with(None, &app_exe, Some(path_env.as_os_str()), None)
+                .unwrap();
+        assert_eq!(resolved, engine);
+    }
+
+    #[cfg(any(target_os = "macos", target_abi = "macabi"))]
+    #[test]
+    fn resolves_from_cargo_bin_when_running_from_mac_app() {
+        let tmp = TempDir::new().unwrap();
+        let app_exe = tmp.path().join("Spiti+.app/Contents/MacOS/Spiti");
+        let cargo_bin = tmp.path().join(".cargo/bin");
+        fs::create_dir_all(&cargo_bin).unwrap();
+        let engine = cargo_bin.join("spiti-search-engine");
+        fs::write(&engine, b"").unwrap();
+
+        let resolved = resolve_search_engine_path_with(
+            None,
+            &app_exe,
+            Some(OsStr::new("/usr/bin:/bin")),
+            Some(tmp.path().as_os_str()),
+        )
+        .unwrap();
+        assert_eq!(resolved, engine);
+    }
 }
