@@ -44,6 +44,41 @@ pub struct FrontmatterProperty {
     pub key: String,
     pub yaml: String,
     pub value: Option<FrontmatterScalar>,
+    start_line: usize,
+    start_column: usize,
+    value_line: Option<usize>,
+}
+
+impl FrontmatterProperty {
+    fn editable_scalar(&self) -> Option<String> {
+        if self.value_line != Some(self.start_line) {
+            return None;
+        }
+        match &self.value {
+            Some(FrontmatterScalar::Text(value)) => Some(value.clone()),
+            Some(FrontmatterScalar::Boolean(_)) | Some(FrontmatterScalar::Number(_)) => {
+                Some(self.yaml.clone())
+            }
+            Some(FrontmatterScalar::Null) => Some(String::new()),
+            None => None,
+        }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct EditorFrontmatter {
+    pub yaml: String,
+    pub row_count: u32,
+    pub document_kind: String,
+    pub properties: Option<Vec<EditorFrontmatterProperty>>,
+}
+
+#[derive(uniffi::Record)]
+pub struct EditorFrontmatterProperty {
+    pub key: String,
+    pub line: u32,
+    pub value: Option<String>,
+    pub block_scalar: bool,
 }
 
 pub enum FrontmatterScalar {
@@ -131,16 +166,26 @@ impl<'a> FrontmatterSource<'a> {
         !self.prefix.is_empty()
     }
 
-    /// Block properties have scalar keys whose source positions occupy a whole row.
-    fn has_block_properties(&self) -> bool {
-        !self.has_frontmatter()
-            || self.document.as_mapping().is_none_or(|mapping| {
-                !mapping.is_flow_style()
-                    && mapping.iter().all(|(key, _)| {
-                        key.as_scalar()
-                            .is_some_and(|key| key.start_position(self.yaml).column == 1)
-                    })
-            })
+    fn editable_properties(&self) -> Option<Vec<FrontmatterProperty>> {
+        if self
+            .document
+            .as_mapping()
+            .is_some_and(|mapping| mapping.is_flow_style())
+        {
+            return None;
+        }
+        let properties = self.properties().ok()?;
+        let mut previous_line = 0;
+        for property in &properties {
+            if property.start_column != 1
+                || property.start_line <= previous_line
+                || !is_valid_frontmatter_key_str(&property.key)
+            {
+                return None;
+            }
+            previous_line = property.start_line;
+        }
+        Some(properties)
     }
 
     pub fn properties(&self) -> Result<Vec<FrontmatterProperty>> {
@@ -151,23 +196,32 @@ impl<'a> FrontmatterSource<'a> {
         mapping
             .iter()
             .map(|(key, value)| {
-                let key = key
-                    .as_scalar()
-                    .context("frontmatter keys must be scalar")?
-                    .as_string();
+                let key = key.as_scalar().context("frontmatter keys must be scalar")?;
+                let position = key.start_position(self.yaml);
+                let key = key.as_string();
                 let id = normalize_property_key_str(&key);
                 ensure!(
                     !id.is_empty() && keys.insert(id),
                     "frontmatter contains empty or duplicate property keys"
                 );
                 let yaml = value.to_string().trim().to_owned();
-                let value = value
-                    .as_scalar()
+                let scalar = value.as_scalar();
+                let value_line = scalar
+                    .as_ref()
+                    .map(|value| value.start_position(self.yaml).line);
+                let value = scalar
                     .filter(|_| {
                         !yaml.contains(['\r', '\n']) && !yaml.starts_with(['|', '>', '&', '*'])
                     })
                     .map(|scalar| FrontmatterScalar::decode(&yaml, scalar.as_string()));
-                Ok(FrontmatterProperty { key, yaml, value })
+                Ok(FrontmatterProperty {
+                    key,
+                    yaml,
+                    value,
+                    start_line: position.line,
+                    start_column: position.column,
+                    value_line,
+                })
             })
             .collect()
     }
@@ -247,7 +301,7 @@ impl<'a> FrontmatterSource<'a> {
     }
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum DocumentKind {
     #[default]
     Note,
@@ -272,6 +326,10 @@ impl DocumentKind {
         }
     }
 
+    pub(crate) fn excludes_from_content(self) -> bool {
+        matches!(self, Self::View | Self::Template)
+    }
+
     pub(crate) fn as_str(&self) -> &'static str {
         match self {
             Self::Note => "note",
@@ -280,6 +338,65 @@ impl DocumentKind {
             Self::Template => "template",
             Self::Uncertain => "uncertain",
         }
+    }
+}
+
+const QUERY_TYPE_ALIASES: &[(&str, &str)] = &[
+    ("note", "note"),
+    ("notes", "note"),
+    ("contact", "contact"),
+    ("contacts", "contact"),
+    ("view", "view"),
+    ("views", "view"),
+    ("template", "template"),
+    ("templates", "template"),
+    ("todo", "todo"),
+    ("todos", "todo"),
+    ("calendar", "calendar"),
+    ("event", "calendar"),
+    ("events", "calendar"),
+];
+
+pub(crate) fn query_type_operand(value: &str) -> Option<&'static str> {
+    let value = value.trim();
+    QUERY_TYPE_ALIASES
+        .iter()
+        .find_map(|(alias, operand)| value.eq_ignore_ascii_case(alias).then_some(*operand))
+}
+
+#[uniffi::export]
+pub fn query_type_aliases() -> std::collections::HashMap<String, String> {
+    QUERY_TYPE_ALIASES
+        .iter()
+        .map(|(alias, operand)| (alias.to_string(), operand.to_string()))
+        .collect()
+}
+
+#[uniffi::export]
+pub fn excluded_content_document_kinds() -> Vec<String> {
+    [
+        DocumentKind::Note,
+        DocumentKind::Contact,
+        DocumentKind::View,
+        DocumentKind::Template,
+    ]
+    .into_iter()
+    .filter(|kind| kind.excludes_from_content())
+    .map(|kind| kind.as_str().to_owned())
+    .collect()
+}
+
+fn editable_document_kind(properties: &[FrontmatterProperty]) -> DocumentKind {
+    let type_property = properties
+        .iter()
+        .find(|property| normalize_property_key_str(&property.key) == "type");
+    match type_property {
+        Some(property) => property
+            .editable_scalar()
+            .map_or(DocumentKind::Uncertain, |value| {
+                DocumentKind::from_type(&value)
+            }),
+        None => DocumentKind::Note,
     }
 }
 
@@ -308,39 +425,19 @@ pub(crate) fn frontmatter_metadata(markdown: &str) -> FrontmatterMetadata<'_> {
             uncertain()
         };
     };
-    let Ok(properties) = header.properties() else {
+    let Some(properties) = header.editable_properties() else {
         return uncertain();
     };
-    if !header.has_block_properties()
-        || properties
-            .iter()
-            .any(|property| !is_valid_frontmatter_key_str(&property.key))
-    {
-        return uncertain();
-    }
-    let mut kind = DocumentKind::Note;
+    let kind = editable_document_kind(&properties);
     let mut scalars = Vec::new();
     for property in properties {
         let key = normalize_property_key_str(&property.key);
-        let value = match property.value {
-            Some(FrontmatterScalar::Text(value)) => value,
-            Some(FrontmatterScalar::Boolean(_)) | Some(FrontmatterScalar::Number(_)) => {
-                property.yaml
-            }
-            Some(FrontmatterScalar::Null) => continue,
-            None => {
-                if key == "type" {
-                    kind = DocumentKind::Uncertain;
-                }
-                continue;
-            }
+        let Some(value) = property.editable_scalar() else {
+            continue;
         };
         let trimmed = value.trim();
         if trimmed.is_empty() {
             continue;
-        }
-        if key == "type" {
-            kind = DocumentKind::from_type(trimmed);
         }
         scalars.push((key, trimmed.to_owned()));
     }
@@ -456,6 +553,35 @@ pub fn parse_frontmatter(markdown: &str) -> Result<FrontmatterSource<'_>> {
         body: &markdown[bounds.body_start..],
         newline,
         document,
+    })
+}
+
+/// Provide the same admitted Markdown property rows to the native editors and search evaluator.
+#[uniffi::export]
+pub fn editor_frontmatter(markdown: String) -> Option<EditorFrontmatter> {
+    let bounds = frontmatter_bounds(&markdown).ok()??;
+    let yaml = &markdown[bounds.yaml_start..bounds.yaml_end];
+    let properties = parse_frontmatter(&markdown)
+        .ok()
+        .and_then(|header| header.editable_properties());
+    let document_kind = properties
+        .as_deref()
+        .map_or(DocumentKind::Uncertain, editable_document_kind);
+    Some(EditorFrontmatter {
+        document_kind: document_kind.as_str().to_owned(),
+        row_count: yaml.lines().count().try_into().ok()?,
+        yaml: yaml.to_owned(),
+        properties: properties.map(|properties| {
+            properties
+                .into_iter()
+                .map(|property| EditorFrontmatterProperty {
+                    value: property.editable_scalar(),
+                    key: property.key,
+                    line: property.start_line as u32,
+                    block_scalar: property.yaml.starts_with(['|', '>']),
+                })
+                .collect()
+        }),
     })
 }
 

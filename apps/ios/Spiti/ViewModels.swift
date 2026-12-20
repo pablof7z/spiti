@@ -1,4 +1,5 @@
 import Foundation
+import NotesPeer
 
 enum ViewPresentation: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case notes
@@ -971,14 +972,15 @@ enum ViewTypeOperand: Equatable {
     case document(NoteDocument.DocumentKind)
     case custom(PropertyEqualityKey)
 
+    private static let aliases = queryTypeAliases()
+
     init(_ value: String) {
-        let normalized = value.lowercased()
-        switch normalized {
-        case "todo", "todos": self = .todo
-        case "calendar", "event", "events": self = .calendar
+        let token = Self.aliases[value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
+        switch token {
+        case "todo": self = .todo
+        case "calendar": self = .calendar
         default:
-            let token = normalized.hasSuffix("s") ? String(normalized.dropLast()) : normalized
-            self = NoteDocument.DocumentKind(rawValue: token).map(Self.document)
+            self = token.flatMap(NoteDocument.DocumentKind.init(rawValue:)).map(Self.document)
                 ?? .custom(PropertyEqualityKey(value))
         }
     }

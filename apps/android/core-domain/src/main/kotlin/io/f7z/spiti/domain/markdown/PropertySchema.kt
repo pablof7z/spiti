@@ -99,7 +99,6 @@ object PropertySchema {
         "pinned",
         "archived",
         "views",
-        "vars",
         "created_at",
         "created at",
         "created_by",

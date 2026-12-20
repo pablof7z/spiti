@@ -351,7 +351,8 @@ struct PathQuickActionEditorView: View {
             fallbackName: PathQuickAction.fallbackNoteName(from: trimmedName),
             renderedTitle: defaultTitle
         )
-        return "Creates \(WorkspacePath.storageNotePath(inDirectory: dir, slug: slug))"
+        let storagePath = WorkspacePath.storageNotePath(inDirectory: dir, slug: slug)
+        return "Creates \(store.pathCatalog.logicalPath(forStorage: storagePath))"
     }
 
     var body: some View {

@@ -7,7 +7,7 @@ use serde_json::Value as JsonValue;
 
 use crate::{
     logical_path::LogicalPath,
-    markdown::{DocumentKind, frontmatter_metadata},
+    markdown::{DocumentKind, frontmatter_metadata, query_type_operand},
     property_schema::{is_plugin_computed_property_key_str, normalize_property_key_str},
     workspace_path::WorkspacePath,
 };
@@ -196,15 +196,6 @@ struct ExtractedMetadata {
     has_done_todo: bool,
 }
 
-impl ExtractedMetadata {
-    fn is_non_content_doc(&self) -> bool {
-        matches!(
-            self.document_kind,
-            DocumentKind::View | DocumentKind::Template
-        )
-    }
-}
-
 fn is_hashtag_trailing_punct(c: char) -> bool {
     matches!(c, '.' | ',' | ';' | ':' | '!' | '?')
 }
@@ -384,7 +375,7 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
 
     extract_hashtags(body, &mut meta.tags);
 
-    if !meta.is_non_content_doc() {
+    if !meta.document_kind.excludes_from_content() {
         let mut in_fence = false;
         for line in body.lines() {
             let trimmed = line.trim_start();
@@ -819,22 +810,19 @@ pub fn query_candidate_rooms(
             }
             "type" if matches!(clause.op.as_str(), "=" | "equals" | "in" | "inList") => {
                 if clause.values.len() == 1 {
-                    let val = clause.values[0].trim().to_lowercase();
-                    let token = val.strip_suffix('s').unwrap_or(&val);
-                    if let Some(kind) = DocumentKind::from_token(token) {
-                        constrain_document_kind(&mut sql_wheres, &mut bind_values, kind);
-                        narrowed_by_index = true;
-                        continue;
-                    }
-                    match val.as_str() {
-                        "todo" | "todos" => {
+                    let value = clause.values[0].trim();
+                    match query_type_operand(value) {
+                        Some("todo") => {
                             sql_wheres.push("sn.has_todo = 1".to_owned());
                             narrowed_by_index = true;
                         }
-                        other
-                            if !other.is_empty()
-                                && !matches!(other, "calendar" | "event" | "events") =>
-                        {
+                        Some(operand) => {
+                            if let Some(kind) = DocumentKind::from_token(operand) {
+                                constrain_document_kind(&mut sql_wheres, &mut bind_values, kind);
+                                narrowed_by_index = true;
+                            }
+                        }
+                        None if !value.is_empty() => {
                             constrain_property_key(
                                 "type".to_owned(),
                                 false,
@@ -843,7 +831,7 @@ pub fn query_candidate_rooms(
                             );
                             narrowed_by_index = true;
                         }
-                        _ => {}
+                        None => {}
                     }
                 }
             }

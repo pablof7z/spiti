@@ -229,9 +229,9 @@ struct NoteDocument {
 
         /// Non-content document types (`view`, `template`) are hidden from default content
         /// Views, Todos, Calendar, and tag/property suggestions unless explicitly queried.
-        var excludesFromContentViews: Bool {
-            self == .view || self == .template
-        }
+        private static let excludedContentKinds = Set(excludedContentDocumentKinds().compactMap(Self.init(rawValue:)))
+
+        var excludesFromContentViews: Bool { Self.excludedContentKinds.contains(self) }
     }
 
     struct Property: Identifiable, Equatable, Sendable {
@@ -287,7 +287,6 @@ struct NoteDocument {
         let line: Line
         let key: String?
         let value: String?
-        var yaml: Node? = nil
 
         var id: String? { key.map(NoteDocument.normalizedKey) }
     }
@@ -314,42 +313,44 @@ struct NoteDocument {
     // One recognized leading block can be projected away from the editor without changing persisted text.
     let body: String
     private let header: Header
-    private let yamlMapping: Node.Mapping?
+    private let yamlSource: String?
+    let documentKind: DocumentKind
 
     init(_ source: String) {
         var bytes = source.utf8[...]
         guard Self.startsWithFence(source), let opening = Line.take(from: &bytes) else {
             body = source
             header = .absent
-            yamlMapping = nil
+            yamlSource = nil
+            documentKind = .note
             return
         }
 
-        var lines: [Line] = []
-        var mapping: Node.Mapping?
-        while let line = Line.take(from: &bytes) {
-            if line.text == "---" || line.text == "..." {
-                mapping = (try? Yams.compose(yaml: lines.map(\.source).joined()))?.mapping
-                guard let rows = Self.parseRows(lines, mapping: mapping) else { break }
-                var trailingBlankLines = ""
-                var remainder = bytes
-                while let nextLine = Line.take(from: &remainder),
-                      nextLine.text.trimmingCharacters(in: Self.horizontalWhitespace).isEmpty,
-                      !nextLine.ending.isEmpty {
-                    trailingBlankLines += nextLine.source
-                    bytes = remainder
-                }
-                body = String(decoding: bytes, as: UTF8.self)
-                header = .editable(Frontmatter(opening: opening, rows: rows, closing: line, trailingBlankLines: trailingBlankLines))
-                yamlMapping = mapping
-                return
-            }
-            lines.append(line)
+        let projection = editorFrontmatter(markdown: source)
+        yamlSource = projection?.yaml
+        documentKind = projection.flatMap { DocumentKind(rawValue: $0.documentKind) } ?? .note
+        guard let projection, let properties = projection.properties else {
+            body = source
+            header = .opaque
+            return
         }
-
-        body = source
-        header = .opaque
-        yamlMapping = mapping
+        let lines = (0..<projection.rowCount).compactMap { _ in Line.take(from: &bytes) }
+        guard let closing = Line.take(from: &bytes) else {
+            body = source
+            header = .opaque
+            return
+        }
+        let rows = Self.sourceRows(lines, properties: properties)
+        var trailingBlankLines = ""
+        var remainder = bytes
+        while let nextLine = Line.take(from: &remainder),
+              nextLine.text.trimmingCharacters(in: Self.horizontalWhitespace).isEmpty,
+              !nextLine.ending.isEmpty {
+            trailingBlankLines += nextLine.source
+            bytes = remainder
+        }
+        body = String(decoding: bytes, as: UTF8.self)
+        header = .editable(Frontmatter(opening: opening, rows: rows, closing: closing, trailingBlankLines: trailingBlankLines))
     }
 
     var propertiesSource: String {
@@ -361,8 +362,10 @@ struct NoteDocument {
     }
 
     var linkedDescriptions: (short: String?, long: String?) {
+        guard let yamlSource, yamlSource.contains("description"),
+              let mapping = (try? Yams.compose(yaml: yamlSource))?.mapping else { return (nil, nil) }
         func text(for key: String) -> String? {
-            guard let value = yamlMapping?[key], value.tag == Tag(.str),
+            guard let value = mapping[key], value.tag == Tag(.str),
                   let text = value.scalar?.string,
                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
             return text
@@ -440,10 +443,6 @@ struct NoteDocument {
         return type?.isEmpty == false ? type : nil
     }
 
-    var documentKind: DocumentKind {
-        DocumentKind(noteType: noteType)
-    }
-
     var isContact: Bool {
         documentKind == .contact
     }
@@ -459,8 +458,9 @@ struct NoteDocument {
     /// Reads and parses a structured YAML frontmatter property value (sequence, mapping, or scalar)
     /// using `Yams` without coupling `NoteDocument` to feature-specific schemas.
     func structuredYAMLValue(forKey key: String) -> Any? {
-        let targetID = Self.normalizedKey(key)
-        return rows.first(where: { $0.id == targetID })?.yaml?.any
+        guard let yamlSource, let storedKey = propertyKey(matching: key),
+              let mapping = (try? Yams.compose(yaml: yamlSource))?.mapping else { return nil }
+        return mapping[storedKey]?.any
     }
 
     /// Replaces, inserts, or removes a structured YAML frontmatter block for `key`.
@@ -947,53 +947,29 @@ struct NoteDocument {
         isValidFrontmatterKey(key: key)
     }
 
-    /// Use YAML key marks to retain original rows while exposing the same parsed values to readers.
-    private static func parseRows(_ lines: [Line], mapping: Node.Mapping?) -> [Row]? {
-        func isTrivia(_ line: Line) -> Bool {
-            let text = line.text.trimmingCharacters(in: horizontalWhitespace)
-            return text.isEmpty || text.hasPrefix("#")
-        }
+    /// Reassemble source lines around the shared Markdown owner's property positions.
+    private static func sourceRows(_ lines: [Line], properties: [EditorFrontmatterProperty]) -> [Row] {
         func triviaRows(_ lines: ArraySlice<Line>) -> [Row] {
             lines.map { Row(line: $0, key: nil, value: nil) }
         }
 
-        if lines.allSatisfy(isTrivia) { return triviaRows(lines[...]) }
-        guard let mapping, mapping.style == .block else { return nil }
-
-        var keys = Set<String>()
         var rows: [Row] = []
         var cursor = 0
-        for index in mapping.indices {
-            let pair = mapping[index]
-            guard let key = pair.key.scalar?.string, isValidKey(key), keys.insert(normalizedKey(key)).inserted,
-                  let mark = pair.key.mark, mark.column == 1, (cursor..<lines.count).contains(mark.line - 1) else {
-                return nil
-            }
-            let start = mark.line - 1
-            guard lines[cursor..<start].allSatisfy(isTrivia) else { return nil }
+        for (index, property) in properties.enumerated() {
+            let start = Int(property.line) - 1
             rows.append(contentsOf: triviaRows(lines[cursor..<start]))
-            let nextIndex = mapping.index(after: index)
-            let nextLine = nextIndex == mapping.endIndex ? lines.count : (mapping[nextIndex].key.mark?.line ?? 0) - 1
-            guard (start + 1...lines.count).contains(nextLine) else { return nil }
-            let scalar = pair.value.scalar
-            let isBlockScalar = scalar?.style == .literal || scalar?.style == .folded
-            var end = nextLine
-            if !isBlockScalar {
-                while end > start + 1 && isTrivia(lines[end - 1]) { end -= 1 }
+            let nextIndex = index + 1
+            var end = nextIndex < properties.count ? Int(properties[nextIndex].line) - 1 : lines.count
+            while !property.blockScalar && end > start + 1 {
+                let text = lines[end - 1].text.trimmingCharacters(in: horizontalWhitespace)
+                guard text.isEmpty || text.hasPrefix("#") else { break }
+                end -= 1
             }
             let last = lines[end - 1]
-            let source = lines[start..<(end - 1)].map(\.source).joined() + last.text
-            let value: String?
-            if end == start + 1, !isBlockScalar, let scalar, scalar.mark?.line == mark.line,
-               scalar.style != .plain || !scalar.string.isEmpty {
-                value = scalar.style == .plain && pair.value.tag == Tag(.null) ? "" : scalar.string
-            } else {
-                value = nil
-            }
-            rows.append(Row(line: Line(text: source, ending: last.ending), key: key, value: value, yaml: pair.value))
+            let text = lines[start..<(end - 1)].map(\.source).joined() + last.text
+            rows.append(Row(line: Line(text: text, ending: last.ending), key: property.key, value: property.value))
             cursor = end
         }
-        guard lines[cursor...].allSatisfy(isTrivia) else { return nil }
         rows.append(contentsOf: triviaRows(lines[cursor...]))
         return rows
     }
