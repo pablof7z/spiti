@@ -495,12 +495,19 @@ final class WorkspacePool: ObservableObject {
 
         let targetLocation = opened.location
         let normalizedLogicalPath: String? = {
-            guard let rel = opened.resolvedRelativePath?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !rel.isEmpty
+            guard let raw = opened.resolvedRelativePath?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty
             else {
                 return nil
             }
-            return SpitiNoteDeepLink.normalizePath("/\(rel)")
+            if raw.hasPrefix("/") {
+                return SpitiNoteDeepLink.normalizePath(raw)
+            }
+            if let normalizedStorage = WorkspacePath.normalize(raw) {
+                let logical = opened.session.store.pathCatalog.logicalPath(forStorage: normalizedStorage)
+                return SpitiNoteDeepLink.normalizePath(logical)
+            }
+            return SpitiNoteDeepLink.normalizePath("/\(raw)")
         }()
 
         // If a primary window for this workspace is already open, reuse/focus it unless `--new-window`
@@ -1174,6 +1181,7 @@ final class WorkspacePool: ObservableObject {
         let rootPath: String
         let workspaceName: String
         let prefixRelative: String?
+        let existingGroupID: UUID?
         #if targetEnvironment(macCatalyst)
         let matched = try localWorkspaceRegisterOrResolve(
             folderPath: canonicalPath,
@@ -1183,18 +1191,20 @@ final class WorkspacePool: ObservableObject {
         rootPath = matched.record.rootPath
         workspaceName = matched.record.name
         prefixRelative = matched.relativePath
+        existingGroupID = matched.record.groupId.flatMap(UUID.init(uuidString:))
         #else
         shortID = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8)).lowercased()
         rootPath = canonicalPath
         workspaceName = URL(fileURLWithPath: canonicalPath).lastPathComponent
         prefixRelative = nil
+        existingGroupID = nil
         #endif
 
         let location = WorkspaceLocation.localFolder(shortID)
         var next = groupRegistry
         next.upsert(
             location: location,
-            groupID: nil,
+            groupID: existingGroupID,
             name: workspaceName,
             memberCount: 0,
             localFolderPath: rootPath,
@@ -1271,6 +1281,7 @@ final class WorkspacePool: ObservableObject {
                 baseDirOverride: localWorkspaceRegistryBaseDirOverride
             )
         }
+        registerSessionWithControlHost(session)
         #endif
 
         session.coordinator.setActive(true)
@@ -1587,9 +1598,10 @@ final class WorkspacePool: ObservableObject {
     ) async throws -> (replacement: WorkspaceSession?, hadFallback: Bool) {
         if let loaded = sessions.removeValue(forKey: entry.location) {
             #if targetEnvironment(macCatalyst)
-            let removedID = entry.groupID
-            Task.detached(priority: .utility) {
-                MacControlHostBridge.shared.unregisterGroup(groupID: removedID)
+            if let removedID = entry.groupID {
+                Task.detached(priority: .utility) {
+                    MacControlHostBridge.shared.unregisterGroup(groupID: removedID)
+                }
             }
             #endif
             loaded.calendarMirror.disableAll(removeCalendars: true)

@@ -21,6 +21,8 @@ use crate::{
 
 pub(crate) const MAX_MARKDOWN_BYTES: usize = 8 * 1024 * 1024;
 
+pub const SETTING_APPLY_IGNORE_RULES: &str = "apply-ignore-rules";
+
 pub struct MarkdownRoot {
     directory: File,
     root_path: PathBuf,
@@ -68,6 +70,11 @@ impl MarkdownRoot {
             use_ignore_rules,
             global_ignore_override,
         })
+    }
+
+    pub fn open_for_store(path: &Path, store: &crate::checkpoint::CheckpointStore) -> Result<Self> {
+        let use_ignore = store.setting(SETTING_APPLY_IGNORE_RULES)?.as_deref() == Some(b"1");
+        Self::open_with_options(path, use_ignore, None)
     }
 
     pub fn root_path(&self) -> &Path {

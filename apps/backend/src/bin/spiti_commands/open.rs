@@ -117,7 +117,15 @@ pub(crate) async fn open(
     // Only touch the daemon for default-workspace prefix probing when no explicit CLI selector
     // was given and the path does not already exist on disk.
     let raw_trimmed = args.path.trim();
+    let candidate_exists_on_disk = if raw_trimmed.is_empty() {
+        false
+    } else if raw_trimmed.starts_with('/') {
+        std::fs::metadata(raw_trimmed).is_ok()
+    } else {
+        std::fs::metadata(cwd.join(raw_trimmed)).is_ok()
+    };
     let needs_default_probe = explicit_flag.is_none()
+        && !candidate_exists_on_disk
         && raw_trimmed != "/"
         && !raw_trimmed.starts_with("./")
         && !raw_trimmed.starts_with("../")

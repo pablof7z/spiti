@@ -624,7 +624,7 @@ pub fn resolve_workspace_link(
     resolver.resolve_workspace_link(raw_target, from_storage_path)
 }
 
-const SETTING_APPLY_IGNORE_RULES: &str = "apply-ignore-rules";
+use crate::markdown::SETTING_APPLY_IGNORE_RULES;
 
 #[uniffi::export(async_runtime = "tokio")]
 impl LocalNotes {
@@ -646,13 +646,8 @@ impl LocalNotes {
         std::fs::create_dir_all(&folder_path).map_err(|_| WorkspaceError::Open)?;
         let state_ref = Path::new(&state_path);
         let mut store = CheckpointStore::open(state_ref).map_err(|_| WorkspaceError::Open)?;
-        let use_ignore = store
-            .setting(SETTING_APPLY_IGNORE_RULES)
-            .map_err(|_| WorkspaceError::Open)?
-            .as_deref()
-            == Some(b"1");
         let folder = Arc::new(
-            MarkdownRoot::open_with_options(Path::new(&folder_path), use_ignore, None)
+            MarkdownRoot::open_for_store(Path::new(&folder_path), &store)
                 .map_err(|_| WorkspaceError::Open)?,
         );
         FolderProjection::new(&mut store, &folder)
