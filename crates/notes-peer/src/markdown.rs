@@ -28,8 +28,8 @@ pub struct FrontmatterSource<'a> {
     pub document: Document,
 }
 
-impl FrontmatterSource<'_> {
-    pub fn body(&self) -> &str {
+impl<'a> FrontmatterSource<'a> {
+    pub fn body(&self) -> &'a str {
         self.suffix.split_once('\n').map_or("", |(_, body)| body)
     }
 }
