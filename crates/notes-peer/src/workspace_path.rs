@@ -24,8 +24,48 @@ pub fn slugify_label(label: &str) -> String {
     }
 }
 
-pub(crate) fn draft_name_slug(label: &str) -> String {
-    note_name_slug(label, NoteNameStyle::UnicodeFilename)
+pub(crate) fn preferred_note_slug(title: &str, fallback_name: &str) -> String {
+    [title, fallback_name]
+        .into_iter()
+        .map(|name| note_name_slug(name, NoteNameStyle::UnicodeFilename))
+        .find(|slug| !slug.is_empty())
+        .unwrap_or_else(|| "note".to_owned())
+}
+
+#[uniffi::export]
+pub fn suggested_note_slug(title: String, fallback_name: String) -> String {
+    preferred_note_slug(&title, &fallback_name)
+}
+
+#[uniffi::export]
+pub fn edited_draft_slug(
+    explicit_path: bool,
+    initial_markdown: String,
+    current_markdown: String,
+    fallback_slug: String,
+) -> String {
+    fn authored_title(markdown: &str) -> &str {
+        let (_, body) = crate::markdown::split_verbatim_frontmatter(markdown);
+        if let Some(heading) = crate::markdown::leading_h1(body)
+            && !heading.text.is_empty()
+        {
+            return heading.text;
+        }
+        body.lines()
+            .map(str::trim)
+            .find(|line| !matches!(*line, "" | "#"))
+            .unwrap_or_default()
+    }
+
+    let current_title = authored_title(&current_markdown);
+    if !explicit_path
+        && !current_title.is_empty()
+        && current_title != authored_title(&initial_markdown)
+    {
+        preferred_note_slug(current_title, &fallback_slug)
+    } else {
+        fallback_slug
+    }
 }
 
 fn note_name_slug(label: &str, style: NoteNameStyle) -> String {
@@ -547,6 +587,16 @@ fn reserved_device_name(component: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_identity_keeps_authored_spaces() {
+        let first = WorkspacePath::parse("Planning.md").unwrap();
+        let second = WorkspacePath::parse("Planning .md").unwrap();
+        let paths = crate::logical_path::PathResolver::new([&first, &second]);
+        let key = crate::logical_path::parse_logical_path_key("/Planning ".into()).unwrap();
+        let identity = crate::logical_path::LogicalPath::parse_identity(&key).unwrap();
+        assert_eq!(paths.resolve_existing(&identity), Some(second));
+    }
 
     #[test]
     fn draft_creation_does_not_replace_a_case_equivalent_note() {

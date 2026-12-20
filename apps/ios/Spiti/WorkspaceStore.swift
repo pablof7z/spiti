@@ -845,6 +845,7 @@ final class WorkspaceStore: ObservableObject {
         let scopePath: String
         let surface: QuickActionSurface
     }
+    private var cachedQuickActionTopology = -1
     private var cachedResolvedQuickActions: [QuickActionsCacheKey: [ResolvedPathQuickAction]] = [:]
 
     func resolvedQuickActions(
@@ -858,6 +859,10 @@ final class WorkspaceStore: ObservableObject {
         forScopePath scopePath: String,
         surface: QuickActionSurface
     ) -> [ResolvedPathQuickAction] {
+        if cachedQuickActionTopology != directoryTopologyRevision {
+            cachedResolvedQuickActions.removeAll()
+            cachedQuickActionTopology = directoryTopologyRevision
+        }
         let key = QuickActionsCacheKey(scopePath: scopePath, surface: surface)
         if let cached = cachedResolvedQuickActions[key] {
             return cached
@@ -1082,16 +1087,12 @@ final class WorkspaceStore: ObservableObject {
             context: context,
             titleOverride: request.titleOverride
         )
-        let trimmedFallback = request.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let displayTitle = !rendered.title.isEmpty
-            ? rendered.title
-            : (trimmedFallback.isEmpty ? "New Note" : trimmedFallback)
         return NewNoteDraft(
             directory: request.targetDirectory,
             explicitPath: nil,
             fallbackSlug: rendered.suggestedSlug,
             initialMarkdown: rendered.markdown,
-            displayTitle: displayTitle
+            displayTitle: rendered.displayTitle
         )
     }
 
@@ -1180,12 +1181,10 @@ final class WorkspaceStore: ObservableObject {
     func commitNewNoteDraft(_ draft: NewNoteDraft, markdown rawMarkdown: String) throws -> String {
         let working = rawMarkdown
 
-        let initialTitle = NewNoteDraft.extractedTitle(fromBody: NoteDocument(draft.initialMarkdown).body)
-        let currentTitle = NewNoteDraft.extractedTitle(fromBody: NoteDocument(working).body)
-        let useCurrentTitle = draft.explicitPath == nil && !currentTitle.isEmpty && currentTitle != initialTitle
-        let slug = useCurrentTitle
-            ? suggestedNoteSlug(title: currentTitle, fallbackName: draft.fallbackSlug)
-            : draft.fallbackSlug
+        let slug = editedDraftSlug(
+            explicitPath: draft.explicitPath != nil, initialMarkdown: draft.initialMarkdown,
+            currentMarkdown: working, fallbackSlug: draft.fallbackSlug
+        )
 
         try beforeSave?(working)
         let candidate = try notes.createDraftNote(

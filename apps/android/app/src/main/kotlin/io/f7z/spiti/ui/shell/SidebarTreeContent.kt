@@ -92,7 +92,6 @@ import io.f7z.spiti.domain.workspace.WorkspaceSidebarIconKind
 import io.f7z.spiti.domain.workspace.WorkspaceSidebarNode
 import io.f7z.spiti.domain.workspace.WorkspaceSidebarTree
 import io.f7z.spiti.ui.commands.launchableInWorkspace
-import io.f7z.spiti.ui.commands.resolveWorkspaceQuickActions
 import io.f7z.spiti.state.SyncStatus
 import io.f7z.spiti.state.WorkspaceDestination
 import io.f7z.spiti.state.WorkspaceStore
@@ -489,7 +488,7 @@ fun SidebarTreeContent(
                                 val actionTarget = LayeredSettingsResolver.target(node.notePath, node.title)
                                 val groupId = state.activeGroupId
                                 if (groupId != null && state.canMutateGroupSettings && onRunQuickAction != null) {
-                                    for (action in state.resolveWorkspaceQuickActions(actionTarget.scopePath, QuickActionSurface.SIDEBAR).launchableInWorkspace()) {
+                                    for (action in store.resolveWorkspaceQuickActions(actionTarget.scopePath, QuickActionSurface.SIDEBAR).launchableInWorkspace()) {
                                         DropdownMenuItem(text = { Text(action.action.name) }, onClick = {
                                             contextNode = null
                                             onRunQuickAction(action)

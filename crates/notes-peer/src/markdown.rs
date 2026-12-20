@@ -1142,6 +1142,7 @@ pub fn substitute_template_text(
 #[derive(uniffi::Record)]
 pub struct RenderedTemplateDraft {
     pub title: String,
+    pub display_title: String,
     pub markdown: String,
     pub slug: String,
 }
@@ -1153,6 +1154,7 @@ pub struct TemplateDraftRequest {
     pub title_override: Option<String>,
     pub action_title: Option<String>,
     pub fallback_name: String,
+    pub display_name: String,
     pub properties: Vec<TemplateDraftProperty>,
 }
 
@@ -1208,9 +1210,15 @@ pub fn render_template_draft(
         property_context,
         template_backed,
     );
-    let slug = template_draft_slug(&title, &request.fallback_name);
+    let slug = crate::workspace_path::preferred_note_slug(&title, &request.fallback_name);
+    let display_title = [title.as_str(), request.display_name.trim(), "New Note"]
+        .into_iter()
+        .find(|value| !value.is_empty())
+        .unwrap_or_default()
+        .to_owned();
     RenderedTemplateDraft {
         title,
+        display_title,
         markdown,
         slug,
     }
@@ -1249,19 +1257,6 @@ pub fn quick_action_fallback_name(name: String) -> String {
         return rest.trim().to_owned();
     }
     name.to_owned()
-}
-
-#[uniffi::export]
-pub fn suggested_note_slug(title: String, fallback_name: String) -> String {
-    template_draft_slug(&title, &fallback_name)
-}
-
-fn template_draft_slug(rendered_title: &str, fallback_name: &str) -> String {
-    [rendered_title, fallback_name]
-        .into_iter()
-        .map(crate::workspace_path::draft_name_slug)
-        .find(|slug| !slug.is_empty())
-        .unwrap_or_else(|| "note".to_owned())
 }
 
 #[derive(uniffi::Record)]
@@ -2058,6 +2053,7 @@ mod frontmatter_tests {
                 title_override: None,
                 action_title: Some("{{parent}}: {{ DATE }}".to_owned()),
                 fallback_name: "Report".to_owned(),
+                display_name: "New Report".to_owned(),
                 properties: Vec::new(),
             },
             TemplateBindings {

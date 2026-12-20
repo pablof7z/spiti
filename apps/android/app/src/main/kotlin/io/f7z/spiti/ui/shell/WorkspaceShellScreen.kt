@@ -90,7 +90,6 @@ import io.f7z.spiti.ui.commands.LauncherShortcutRequest
 import io.f7z.spiti.ui.commands.LauncherTarget
 import io.f7z.spiti.ui.commands.WorkspaceHotkeys
 import io.f7z.spiti.ui.commands.launchableInWorkspace
-import io.f7z.spiti.ui.commands.resolveWorkspaceQuickActions
 import io.f7z.spiti.ui.commands.prepareQuickActionDraft
 import io.f7z.spiti.ui.editor.InlineNoteActions
 import io.f7z.spiti.ui.editor.NoteChangesScreen
@@ -130,7 +129,9 @@ fun WorkspaceShellScreen(
     val runAction: (ResolvedQuickAction) -> Unit = { action ->
         val current = store.uiState.value
         if (current.activeGroupId == state.activeGroupId && current.canMutateGroupSettings) {
-            prepareQuickActionDraft(current, action)?.let(store::openNoteDraft)
+            store.quickActionScope(action.anchor)?.let { anchor ->
+                prepareQuickActionDraft(current, action, anchor)?.let(store::openNoteDraft)
+            }
         }
     }
 
@@ -170,7 +171,7 @@ fun WorkspaceShellScreen(
                 }
             }
             is LauncherTarget.QuickAction -> {
-                val action = resolveLauncherQuickAction(target, current)
+                val action = resolveLauncherQuickAction(store, target, current)
                 if (action == null) {
                     launcherError = "This Quick Action is unavailable in the active workspace."
                     return
@@ -312,9 +313,9 @@ fun WorkspaceShellScreen(
     if (target != null && groupId != null) {
         QuickActionsSettings(
             path = target.scopePath,
-            storagePaths = state.notesMap.keys,
+            isValidDestination = { store.isQuickActionDestinationValid(target.scopePath, it) },
             sharedActions = PathQuickActions.definedShared(target.scopePath, state.sharedPathSettings),
-            inheritedActions = state.resolveWorkspaceQuickActions(target.scopePath, QuickActionSurface.PAGE).filterNot { it.definedAt.equals(target.scopePath, ignoreCase = true) },
+            inheritedActions = store.resolveWorkspaceQuickActions(target.scopePath, QuickActionSurface.PAGE).filterNot { it.definedAt.equals(target.scopePath, ignoreCase = true) },
             canEditShared = state.canMutateGroupSettings,
             onSaveShared = { actions ->
                 val current = store.uiState.value
@@ -420,8 +421,8 @@ private fun ShellMainContent(
 
     val groupId = state.activeGroupId
     val scopePath = LayeredSettingsResolver.scopePath(activeNotePath.orEmpty())
-    val pageActions = remember(scopePath, groupId, state.localSettings, state.sharedPathSettings, state.canMutateGroupSettings) {
-        if (groupId == null || !state.canMutateGroupSettings) emptyList() else state.resolveWorkspaceQuickActions(scopePath, QuickActionSurface.PAGE).launchableInWorkspace()
+    val pageActions = remember(scopePath, groupId, state.localSettings, state.sharedPathSettings, state.notesMap.keys, state.canMutateGroupSettings) {
+        if (groupId == null || !state.canMutateGroupSettings) emptyList() else store.resolveWorkspaceQuickActions(scopePath, QuickActionSurface.PAGE).launchableInWorkspace()
     }
     var actionsExpanded by remember(groupId, activeNotePath) { mutableStateOf(false) }
     val activeView = remember(draftDestination, activeNotePath, persistedMarkdown, state.fileViews) {

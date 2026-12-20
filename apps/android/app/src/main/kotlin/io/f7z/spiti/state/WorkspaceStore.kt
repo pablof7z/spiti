@@ -15,6 +15,9 @@ import io.f7z.spiti.domain.invites.ParsedSpitiLink
 import io.f7z.spiti.domain.markdown.MarkdownBlocks
 import io.f7z.spiti.domain.markdown.ChecklistSegment
 import io.f7z.spiti.domain.markdown.NoteDocument
+import io.f7z.spiti.domain.views.PathQuickActions
+import io.f7z.spiti.domain.views.QuickActionSurface
+import io.f7z.spiti.domain.views.ResolvedQuickAction
 import io.f7z.spiti.domain.views.AppearanceSettings
 import io.f7z.spiti.domain.views.LayeredSettingsResolver
 import io.f7z.spiti.domain.views.LocalSettingsDocument
@@ -2810,6 +2813,20 @@ class WorkspaceStore(
         val normalized = WorkspacePath.normalizeAsset(rawPath) ?: return null
         return assetMetasByLowerPath[normalized.lowercase(Locale.ROOT)]
     }
+
+    fun resolveWorkspaceQuickActions(scopePath: String, surface: QuickActionSurface): List<ResolvedQuickAction> {
+        val state = _uiState.value
+        val groupId = state.activeGroupId ?: return emptyList()
+        val resolver = currentPathResolver()
+        return PathQuickActions.resolve(scopePath, surface, groupId, state.localSettings, state.sharedPathSettings) { target, anchor ->
+            resolver.resolveActionDirectory(anchor, target)
+        }
+    }
+
+    fun isQuickActionDestinationValid(anchor: String, target: String): Boolean =
+        currentPathResolver().resolveActionDirectory(anchor, target) != null
+
+    internal fun quickActionScope(anchor: String) = currentPathResolver().resolveScope(anchor)
 
     private fun currentPathResolver(): LogicalPathResolver {
         val state = _uiState.value

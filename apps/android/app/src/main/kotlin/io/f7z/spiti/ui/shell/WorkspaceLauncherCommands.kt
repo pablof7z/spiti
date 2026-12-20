@@ -15,7 +15,6 @@ import io.f7z.spiti.ui.commands.LauncherTarget
 import io.f7z.spiti.ui.commands.WorkspaceCommand
 import io.f7z.spiti.ui.commands.WorkspaceCommandID
 import io.f7z.spiti.ui.commands.launchableInWorkspace
-import io.f7z.spiti.ui.commands.resolveWorkspaceQuickActions
 
 internal enum class LauncherPageAction { DELETE, SETTINGS, CHANGES }
 
@@ -41,7 +40,7 @@ internal fun workspaceLauncherCommands(
         }
         if (state.canMutateGroupSettings) {
             val scope = LayeredSettingsResolver.scopePath(activeNotePath.orEmpty())
-            for (action in state.resolveWorkspaceQuickActions(scope, QuickActionSurface.PALETTE).launchableInWorkspace()) {
+            for (action in store.resolveWorkspaceQuickActions(scope, QuickActionSurface.PALETTE).launchableInWorkspace()) {
                 add(WorkspaceCommand(
                     LauncherTarget.QuickAction(action.reference),
                     action.action.name,
@@ -97,8 +96,8 @@ internal fun workspaceLauncherCommands(
     }
 }
 
-internal fun resolveLauncherQuickAction(target: LauncherTarget.QuickAction, state: WorkspaceUiState): ResolvedQuickAction? {
+internal fun resolveLauncherQuickAction(store: WorkspaceStore, target: LauncherTarget.QuickAction, state: WorkspaceUiState): ResolvedQuickAction? {
     if (!state.canMutateGroupSettings || !state.index.notePaths.containsLogicalScope(target.reference.anchor)) return null
-    return state.resolveWorkspaceQuickActions(target.reference.anchor, QuickActionSurface.PALETTE)
+    return store.resolveWorkspaceQuickActions(target.reference.anchor, QuickActionSurface.PALETTE)
         .launchableInWorkspace().firstOrNull { it.id == target.reference.id }
 }

@@ -63,6 +63,19 @@ enum NoteWriteCondition<'a> {
     Unchanged(&'a str),
 }
 
+struct DraftNoteWrite<'a> {
+    directory: &'a str,
+    explicit_path: Option<&'a str>,
+    slug: &'a str,
+    markdown: &'a str,
+}
+
+enum NoteWriteOutcome {
+    Rejected,
+    Saved,
+    CreatedDraft(WorkspacePath),
+}
+
 #[derive(uniffi::Record)]
 pub struct PeerNote {
     pub path: String,
@@ -574,7 +587,7 @@ impl LogicalPathResolver {
     }
 
     pub fn resolve_scope(&self, logical_path: String) -> Option<WorkspaceScopeLocation> {
-        let logical = LogicalPath::parse(&logical_path).ok()?;
+        let logical = LogicalPath::parse_identity(&logical_path).ok()?;
         let location = self.inner.resolve_scope(&logical);
         Some(WorkspaceScopeLocation {
             directory: location.directory,
@@ -584,7 +597,7 @@ impl LogicalPathResolver {
     }
 
     pub fn resolve_action_directory(&self, anchor: String, target: String) -> Option<String> {
-        let anchor = LogicalPath::parse(&anchor).ok()?;
+        let anchor = LogicalPath::parse_identity(&anchor).ok()?;
         self.inner.resolve_action_directory(&anchor, &target)
     }
 
@@ -1488,42 +1501,16 @@ impl LocalNotes {
         slug: String,
         markdown: String,
     ) -> Result<String, WorkspaceError> {
-        let explicit = explicit_path
-            .as_deref()
-            .map(WorkspacePath::parse_normalized)
-            .transpose()
-            .map_err(|_| WorkspaceError::Save)?;
-        let directory = explicit
-            .as_ref()
-            .map(WorkspacePath::parent_dir)
-            .unwrap_or(directory.trim_matches('/'));
-        let slug = if slug.is_empty() { "note" } else { &slug };
-        let mut rejected = HashSet::new();
-        for _ in 0..32 {
-            let mut existing: HashSet<_> = self
-                .store
-                .lock()
-                .map_err(|_| WorkspaceError::Read)?
-                .search_catalog_winners()
-                .map_err(|_| WorkspaceError::Read)?
-                .into_iter()
-                .map(|(_, path)| crate::logical_path::path_comparison_key(&path))
-                .collect();
-            existing.extend(rejected.iter().cloned());
-            let candidate = match &explicit {
-                Some(path) if !existing.contains(&path.comparison_key()) => path.clone(),
-                _ => WorkspacePath::parse_normalized(
-                    &crate::workspace_path::select_note_storage_path(directory, slug, &existing),
-                )
-                .map_err(|_| WorkspaceError::Save)?,
-            };
-            let path = candidate.as_str().to_owned();
-            if self.create_note_if_absent(path.clone(), markdown.clone())? {
-                return Ok(path);
-            }
-            rejected.insert(candidate.comparison_key());
+        let draft = DraftNoteWrite {
+            directory: &directory,
+            explicit_path: explicit_path.as_deref(),
+            slug: &slug,
+            markdown: &markdown,
+        };
+        match self.save_note_write_plan(&[], &[], None, &[], Some(draft)) {
+            Ok(NoteWriteOutcome::CreatedDraft(path)) => Ok(path.as_str().to_owned()),
+            _ => Err(WorkspaceError::Save),
         }
-        Err(WorkspaceError::Save)
     }
 
     pub fn create_linked_note_if_unchanged(
@@ -2415,11 +2402,23 @@ impl LocalNotes {
         commit_message: Option<&str>,
         conditions: &[(&str, NoteWriteCondition<'_>)],
     ) -> Result<bool> {
+        self.save_note_write_plan(notes, deletes, commit_message, conditions, None)
+            .map(|outcome| !matches!(outcome, NoteWriteOutcome::Rejected))
+    }
+
+    fn save_note_write_plan(
+        &self,
+        notes: &[(String, String)],
+        deletes: &[String],
+        commit_message: Option<&str>,
+        conditions: &[(&str, NoteWriteCondition<'_>)],
+        draft: Option<DraftNoteWrite<'_>>,
+    ) -> Result<NoteWriteOutcome> {
         let parsed_deletes: Vec<WorkspacePath> = deletes
             .iter()
             .map(|raw_path| WorkspacePath::parse(raw_path))
             .collect::<Result<Vec<_>>>()?;
-        let parsed_notes: Vec<(WorkspacePath, &str)> = notes
+        let mut parsed_notes: Vec<(WorkspacePath, &str)> = notes
             .iter()
             .map(|(raw_path, markdown)| {
                 let path = WorkspacePath::parse(raw_path)?;
@@ -2436,7 +2435,7 @@ impl LocalNotes {
             .map_err(|_| anyhow::anyhow!("could not save notes"))?;
         let catalog_doc = store.load(CATALOG_ROOM)?;
         let mut catalog = Catalog::load(&catalog_doc.document)?;
-        if !conditions.is_empty()
+        if (!conditions.is_empty() || draft.is_some())
             && let Some(people) = GroupMobile::people(&store)?
         {
             ensure!(
@@ -2444,6 +2443,38 @@ impl LocalNotes {
                 "workspace approval is required"
             );
         }
+        let outcome = if let Some(draft) = draft {
+            let existing: HashSet<_> = catalog
+                .entries()
+                .map(|entry| entry.path.comparison_key())
+                .collect();
+            let explicit = draft
+                .explicit_path
+                .map(WorkspacePath::parse_normalized)
+                .transpose()?;
+            let directory = explicit
+                .as_ref()
+                .map(WorkspacePath::parent_dir)
+                .unwrap_or(draft.directory.trim_matches('/'));
+            let slug = if draft.slug.is_empty() {
+                "note"
+            } else {
+                draft.slug
+            };
+            let path = match &explicit {
+                Some(path) if !existing.contains(&path.comparison_key()) => path.clone(),
+                _ => WorkspacePath::parse_normalized(
+                    &crate::workspace_path::select_note_storage_path(directory, slug, &existing),
+                )?,
+            };
+            if let Some(folder) = &self.folder {
+                folder.validate_writable_note(&path, draft.markdown)?;
+            }
+            parsed_notes.push((path.clone(), draft.markdown));
+            NoteWriteOutcome::CreatedDraft(path)
+        } else {
+            NoteWriteOutcome::Saved
+        };
         for (raw_path, condition) in conditions {
             let path = WorkspacePath::parse(raw_path)?;
             let key = path.comparison_key();
@@ -2462,7 +2493,7 @@ impl LocalNotes {
                 _ => false,
             };
             if !allowed {
-                return Ok(false);
+                return Ok(NoteWriteOutcome::Rejected);
             }
         }
         let _ = crate::folder::resolve_catalog_conflicts_in_doc(
@@ -2591,7 +2622,7 @@ impl LocalNotes {
             writes.push((CATALOG_ROOM, &catalog_doc));
         }
         if writes.is_empty() {
-            return Ok(true);
+            return Ok(outcome);
         }
         store.save_all(&writes)?;
         if let Some(folder) = &self.folder {
@@ -2609,7 +2640,7 @@ impl LocalNotes {
                 projection.project_or_reconcile_room_at_path(room, path, checkpoint)?;
             }
         }
-        Ok(true)
+        Ok(outcome)
     }
     pub(crate) fn prepare_paired_bundle(
         &self,

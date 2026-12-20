@@ -61,11 +61,11 @@ class PathQuickActionsTest {
             if (it.id == "brief") it.copy(name = "Project brief") else it
         })
         val saved = requireNotNull(PathQuickActions.fromNode(edited)).first { it.id == "brief" }
-        assertEquals("/templates/brief", saved.templatePath)
+        assertEquals("/templates/brief", saved.templatePath?.path)
         assertEquals("Project brief", saved.name)
         assertTrue(PathQuickActions.resolve(
             "/", QuickActionSurface.PAGE, "group", LocalSettingsDocument(), mapOf("/" to edited),
-        ) { _, _ -> "" }.any { it.action.templatePath == "/templates/brief" })
+        ) { _, _ -> "" }.any { it.action.templatePath?.path == "/templates/brief" })
     }
 
     @Test

@@ -98,7 +98,8 @@ struct LogicalPathCatalog {
     }
 
     func canonicalLogicalPath(forStorage storagePath: String) -> CanonicalLogicalPath {
-        CanonicalLogicalPath(logicalPath(forStorage: storagePath))
+        let identity = logicalPath(forStorage: storagePath)
+        return CanonicalLogicalPath(catalogIdentity: identity) ?? CanonicalLogicalPath(identity)
     }
 
     func containingDirectory(forStorage path: String) -> CanonicalLogicalPath? {
@@ -253,7 +254,7 @@ struct LogicalPathCatalog {
     }
 
     func resolveStoragePath(for path: CanonicalLogicalPath) -> String? {
-        resolveStoragePath(forLogical: path.rawValue)
+        storageByLowerLogical[path.rawValue]
     }
 
     func resolveStoragePath(forLogical rawLogical: String) -> String? {

@@ -34,6 +34,11 @@ data class QuickActionProperty(
     val normalizedKey: String get() = NoteDocument.normalizedKey(key)
 }
 
+/** A template reference carried in shared settings. Android preserves it for clients that can launch it. */
+@Serializable
+@JvmInline
+value class TemplateNoteReference(val path: String)
+
 @Serializable
 data class PathQuickAction(
     val name: String,
@@ -46,7 +51,7 @@ data class PathQuickAction(
     @SerialName("open_mode") val openMode: QuickActionOpenMode = QuickActionOpenMode.SPLIT_RIGHT,
     val properties: List<QuickActionProperty> = emptyList(),
     val order: Int = 0,
-    @SerialName("template_path") val templatePath: String? = null,
+    @SerialName("template_path") val templatePath: TemplateNoteReference? = null,
 )
 
 enum class QuickActionSurface { PAGE, SIDEBAR, PALETTE }

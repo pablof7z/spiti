@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use unicode_casefold::UnicodeCaseFold;
 use unicode_normalization::UnicodeNormalization;
 
@@ -80,16 +80,24 @@ impl LogicalPath {
         let trimmed = raw.trim();
         ensure!(!trimmed.is_empty(), "invalid note path: {raw:?}");
 
-        let normalized: String = trimmed.nfc().collect();
-        if normalized.chars().all(|c| c == '/') {
-            return Ok(Self("/".to_owned()));
+        let inner = trimmed.trim_matches('/');
+        Self::parse_identity(&format!("/{inner}"))
+    }
+
+    /// Parse a catalog identity without trimming authored spaces from its leaf.
+    pub fn parse_identity(raw: &str) -> Result<Self> {
+        if raw == "/" {
+            return Ok(Self::root());
         }
-
-        let inner = normalized.trim_matches('/');
-        ensure!(!inner.is_empty(), "invalid note path: {raw:?}");
-
-        // Validate every path segment using WorkspacePath's portable Unicode rules.
-        let _ = WorkspacePath::parse(&format!("{inner}.md"))?;
+        let inner = raw
+            .strip_prefix('/')
+            .context("logical identity must start with /")?;
+        ensure!(
+            !inner.is_empty() && !inner.ends_with('/'),
+            "invalid logical path: {raw:?}"
+        );
+        let inner: String = inner.nfc().collect();
+        WorkspacePath::parse(&format!("{inner}.md"))?;
         Ok(Self(format!("/{inner}")))
     }
 
@@ -189,7 +197,7 @@ pub(crate) fn path_comparison_key(path: &str) -> String {
 
 #[uniffi::export]
 pub fn parse_logical_path_key(path: String) -> Option<String> {
-    LogicalPath::parse(&path)
+    LogicalPath::parse_identity(&path)
         .ok()
         .map(|logical| logical.comparison_key())
 }

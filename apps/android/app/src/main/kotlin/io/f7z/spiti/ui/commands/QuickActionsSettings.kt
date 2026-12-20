@@ -1,7 +1,6 @@
 package io.f7z.spiti.ui.commands
 
 import uniffi.notes_peer.acceptsTemplateDraftProperty
-import uniffi.notes_peer.LogicalPathResolver
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,7 +16,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,7 +32,7 @@ import io.f7z.spiti.domain.views.ResolvedQuickAction
 @Composable
 fun QuickActionsSettings(
     path: String,
-    storagePaths: Set<String>,
+    isValidDestination: (String) -> Boolean,
     sharedActions: List<PathQuickAction>,
     inheritedActions: List<ResolvedQuickAction>,
     canEditShared: Boolean,
@@ -45,13 +43,9 @@ fun QuickActionsSettings(
 
     val action = editing
     if (action != null) {
-        val resolver = remember(storagePaths) { LogicalPathResolver(storagePaths.toList(), emptyList()) }
-        DisposableEffect(resolver) {
-            onDispose { resolver.close() }
-        }
         QuickActionEditor(
             action = action,
-            validTarget = { resolver.resolveActionDirectory(path, it) != null },
+            validTarget = isValidDestination,
             onCancel = { editing = null },
             onSave = { updated ->
                 val updatedActions = if (action.id.isBlank()) {

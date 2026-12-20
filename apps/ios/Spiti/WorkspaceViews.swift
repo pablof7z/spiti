@@ -48,14 +48,6 @@ struct NewNoteDraft: Codable, Hashable, Sendable {
         propertiesSource.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func extractedTitle(fromBody body: String) -> String {
-        let summary = NoteSummary(text: body, pending: false, blocked: false, showsApproval: false)
-        if !summary.isUntitled { return summary.title }
-        return normalizedComparableBody(body)
-            .components(separatedBy: .newlines)
-            .first ?? ""
-    }
-
     static func shouldCommit(initialMarkdown: String, currentMarkdown: String) -> Bool {
         if currentMarkdown == initialMarkdown {
             return false

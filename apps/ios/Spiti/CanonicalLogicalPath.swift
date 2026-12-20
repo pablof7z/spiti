@@ -2,8 +2,7 @@ import Foundation
 import NotesPeer
 
 /// Canonical case-folded logical path (trimmed, with a leading `/`; never strips `.md`).
-/// Custom single-value `Codable` routes `init(from:)` through `init(_:)` so unnormalized strings
-/// can never enter `rawValue`. Display casing and storage paths are resolved via `LogicalPathCatalog`.
+/// Persisted paths are validated at the wire boundary. Display casing and storage paths are resolved via `LogicalPathCatalog`.
 struct CanonicalLogicalPath: Codable, Hashable, Sendable, CustomStringConvertible {
     let rawValue: String
 
@@ -14,7 +13,7 @@ struct CanonicalLogicalPath: Codable, Hashable, Sendable, CustomStringConvertibl
         self.rawValue = normalized.isEmpty ? "/" : normalized
     }
 
-    init?(validating logicalPath: String) {
+    init?(catalogIdentity logicalPath: String) {
         guard let key = parseLogicalPathKey(path: logicalPath) else { return nil }
         rawValue = key
     }
@@ -22,7 +21,10 @@ struct CanonicalLogicalPath: Codable, Hashable, Sendable, CustomStringConvertibl
     init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         let raw = try container.decode(String.self)
-        self.init(raw)
+        guard let path = Self(catalogIdentity: raw) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid logical path")
+        }
+        self = path
     }
 
     func encode(to encoder: Encoder) throws {
