@@ -8,8 +8,7 @@ GUARDRAILS_SCRIPT="$REPO_ROOT/apps/ios/scripts/check-ios-guardrails.py"
 XCODE_VERIFY="$REPO_ROOT/tools/xcode-verify"
 NOTES_PEER_PKG="$REPO_ROOT/build/notes-peer/NotesPeer/Package.swift"
 
-EXPLICIT_DERIVED_DATA_PATH="${VERIFY_SPITI_DERIVED_DATA:-}"
-DERIVED_DATA_PATH="${EXPLICIT_DERIVED_DATA_PATH:-/tmp/verify-spiti-dd}"
+OLD_SCRATCH_DERIVED_DATA="/tmp/verify-spiti-dd"
 EVIDENCE_ROOT="${VERIFY_SPITI_EVIDENCE_ROOT:-/tmp/verify-spiti-evidence}"
 SCRATCH_GLOB="/tmp/verify-spiti-scratch-*"
 LIVE_CONTAINER="$HOME/Library/Containers/app.pfer.spiti"
@@ -260,11 +259,11 @@ cmd_doctor() {
 
   echo "[OK] Mac Catalyst host: $(sw_vers -productName) $(sw_vers -productVersion) ($(uname -m))"
 
-  if [[ "$DERIVED_DATA_PATH" == "$LIVE_CONTAINER"* ]] || [[ "$EVIDENCE_ROOT" == "$LIVE_CONTAINER"* ]]; then
+  if [[ "$EVIDENCE_ROOT" == "$LIVE_CONTAINER"* ]]; then
     echo "[FAIL] Verification paths must never point into live container $LIVE_CONTAINER"
     failures=$((failures + 1))
   else
-    echo "[OK] Isolation: derivedData=$DERIVED_DATA_PATH evidenceRoot=$EVIDENCE_ROOT (live container untouched)"
+    echo "[OK] Evidence root: $EVIDENCE_ROOT (outside the live container)"
   fi
 
   if python3 "$GUARDRAILS_SCRIPT" "$REPO_ROOT"; then
@@ -516,11 +515,7 @@ cmd_drive() {
   echo "Platform:    $platform ($destination)"
   echo "Config:      $config"
   echo "Review ID:   $review_id"
-  if [[ -n "$EXPLICIT_DERIVED_DATA_PATH" ]]; then
-    echo "DerivedData: $EXPLICIT_DERIVED_DATA_PATH (explicit override)"
-  else
-    echo "DerivedData: managed warm slot via tools/xcode-verify (serialized, bounded, internal Logs auto-pruned)"
-  fi
+  echo "DerivedData: managed warm slot via tools/xcode-verify"
   echo "Evidence:    $evidence_dir"
 
   local guardrails_rc=0
@@ -541,27 +536,16 @@ cmd_drive() {
   legacy_new_diff_hits="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["new_diff_hits"])' "$legacy_json")"
 
   local xcode_rc=0
-  local -a cmd
-  if [[ -n "$EXPLICIT_DERIVED_DATA_PATH" ]]; then
-    cmd=(
-      xcodebuild test
-      -project "$PROJECT_PATH"
-      -scheme Spiti
-      -configuration "$xcode_config"
-      -derivedDataPath "$EXPLICIT_DERIVED_DATA_PATH"
-      -destination "$destination"
-      "${only_testing[@]}"
-    )
-  else
-    cmd=(
-      "$XCODE_VERIFY" test
-      -project "$PROJECT_PATH"
-      -scheme Spiti
-      -configuration "$xcode_config"
-      -destination "$destination"
-      "${only_testing[@]}"
-    )
-  fi
+  local result_bundle="$evidence_dir/tests-$review_id.xcresult"
+  local -a cmd=(
+    "$XCODE_VERIFY" test
+    -project "$PROJECT_PATH"
+    -scheme Spiti
+    -configuration "$xcode_config"
+    -destination "$destination"
+    -resultBundlePath "$result_bundle"
+    "${only_testing[@]}"
+  )
   if [[ ${#extra_build_args[@]} -gt 0 ]]; then
     cmd+=("${extra_build_args[@]}")
   fi
@@ -578,7 +562,7 @@ cmd_drive() {
   local git_rev
   git_rev="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 
-  python3 - "$evidence_dir" "$feature" "$platform" "$config" "$effective_build_config" "$destination" "$review_id" "$git_rev" "$guardrails_rc" "$xcode_rc" "$nsfont_hits" "$legacy_existing_hits" "$legacy_new_diff_hits" <<'PY'
+  python3 - "$evidence_dir" "$feature" "$platform" "$config" "$effective_build_config" "$destination" "$review_id" "$git_rev" "$guardrails_rc" "$xcode_rc" "$nsfont_hits" "$legacy_existing_hits" "$legacy_new_diff_hits" "$result_bundle" <<'PY'
 import json, pathlib, re, sys
 
 (
@@ -595,6 +579,7 @@ import json, pathlib, re, sys
     nsfont_hits,
     legacy_existing_hits,
     legacy_new_diff_hits,
+    result_bundle,
 ) = sys.argv[1:]
 
 log_path = pathlib.Path(evidence_dir) / "xcodebuild.log"
@@ -614,6 +599,7 @@ summary = {
     "spiti_ui_review_id": review_id,
     "guardrails_exit_code": int(guardrails_rc),
     "xcodebuild_exit_code": int(xcode_rc),
+    "result_bundle": result_bundle,
     "nsfontmanager_hits": int(nsfont_hits),
     "legacy_compat_existing_hits": int(legacy_existing_hits),
     "legacy_compat_new_diff_hits": int(legacy_new_diff_hits),
@@ -654,11 +640,11 @@ PY
 
 cmd_cleanup() {
   echo "=== verify-spiti cleanup ==="
-  if [[ -d "$DERIVED_DATA_PATH" ]]; then
-    rm -rf "$DERIVED_DATA_PATH"
-    echo "[OK] Removed derived data: $DERIVED_DATA_PATH"
+  if [[ -d "$OLD_SCRATCH_DERIVED_DATA" ]]; then
+    rm -rf "$OLD_SCRATCH_DERIVED_DATA"
+    echo "[OK] Removed derived data: $OLD_SCRATCH_DERIVED_DATA"
   else
-    echo "[OK] Derived data already clean: $DERIVED_DATA_PATH"
+    echo "[OK] Derived data already clean: $OLD_SCRATCH_DERIVED_DATA"
   fi
 
   local removed=0

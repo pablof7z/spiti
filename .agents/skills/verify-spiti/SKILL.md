@@ -138,7 +138,7 @@ Rules:
 
 - [`.agents/skills/verify-spiti/scripts/verify-spiti.sh`](./scripts/verify-spiti.sh) — executable driver with four subcommands:
   - `verify-spiti.sh doctor` — read-only environment & guardrails check.
-  - `verify-spiti.sh drive <feature> [--platform ios|mac] [--config Debug|Release] [--simulator-id <UUID>] [--evidence-dir <path>]` — runs guardrails + mapped `tools/xcode-verify test` targets (isolated per-run DerivedData auto-cleaned on exit) with `SPITI_UI_REVIEW_ID=$(uuidgen)` and writes `summary.json` + logs to `/tmp/verify-spiti-evidence/<timestamp>-<feature>/`.
+  - `verify-spiti.sh drive <feature> [--platform ios|mac] [--config Debug|Release] [--simulator-id <UUID>] [--evidence-dir <path>]` — runs guardrails + mapped `tools/xcode-verify test` targets through the managed DerivedData slot with `SPITI_UI_REVIEW_ID=$(uuidgen)` and retains the XCTest result bundle, summary, and logs in `/tmp/verify-spiti-evidence/<timestamp>-<feature>/`.
   - `verify-spiti.sh snapshot-db <source-sqlite> [dest-dir]` — creates a read-only `sqlite3 -readonly ... .backup` copy in `/tmp/verify-spiti-scratch-*` and refuses to write inside `~/Library/Containers/app.pfer.spiti/`.
   - `verify-spiti.sh cleanup` — deletes any legacy `/tmp/verify-spiti-dd` and `/tmp/verify-spiti-scratch-*`, leaving `/tmp/verify-spiti-evidence/` and active `tools/xcode-verify` runs intact.
-  - Environment overrides: `VERIFY_SPITI_DERIVED_DATA` (optional explicit DerivedData path; omit to use managed per-run scratch via `tools/xcode-verify`), `VERIFY_SPITI_EVIDENCE_ROOT` (default `/tmp/verify-spiti-evidence`).
+  - Set `VERIFY_SPITI_EVIDENCE_ROOT` to change the evidence root (default `/tmp/verify-spiti-evidence`).

@@ -21,6 +21,7 @@ This directory is the maintained source for verifying the user-facing behavior a
 ## Proof and skip reporting
 
 - Every `verify-spiti.sh drive` iOS/Mac run writes `summary.json`, `xcodebuild.log`, `guardrails.log`, and `nsfontmanager-check.log` to `/tmp/verify-spiti-evidence/<timestamp>-<feature>/`. (`android-iphone-parity` delegates to `scripts/verify-cross-platform-sync.sh` and writes its own parity log/`xcresult`/marker bundle into that directory; `tools/perf/spiti-typing-bench` writes `report.json`, `typing-metrics.json`, `sample.txt`, and `sample-summary.json` to `/tmp/spiti-typing-bench-evidence/`.)
+- Each iOS or Mac feature drive retains its XCTest result bundle at the path recorded in `summary.json`.
 - Performance claims must include the exact `PERF_BENCHMARK_*` line, build configuration (`Debug` vs `Release`), and platform (`ios` vs `mac`).
 - Report any skipped platform or unreachable UI entry point with the attempted command and unmet precondition; never report a skipped entry point as verified.
 
