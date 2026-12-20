@@ -5,10 +5,10 @@ use anyhow::{Context, Result, bail, ensure};
 use notes_peer::{
     LocalNotes,
     checkpoint::CheckpointStore,
-    history::format_agent_session_message,
     logical_path::{
         LogicalPath, PathResolver, ResolvedWrite, WorkspaceLinkTarget, format_markdown_destination,
     },
+    presence::PresenceActivity,
     workspace::{CATALOG_ROOM, Catalog},
     workspace_path::{AssetPath, WorkspacePath, slugify_label},
 };
@@ -119,7 +119,12 @@ enum ResolvedTarget {
     },
 }
 
+const CLI_EXTERNAL_PRESENCE_TTL_SECS: u64 = 5;
+
 fn presence_display_name(session: Option<&EditSession>) -> String {
+    if let Some(actor) = session.and_then(|s| s.actor.as_ref()) {
+        return actor.handle.clone();
+    }
     let title = session
         .and_then(|s| s.title.as_deref())
         .map(str::trim)
@@ -135,6 +140,35 @@ fn presence_display_name(session: Option<&EditSession>) -> String {
         }
         None => "Agent".to_owned(),
     }
+}
+
+pub(crate) fn publish_session_external_presence(
+    peer: &LocalNotes,
+    path: &str,
+    session: Option<&EditSession>,
+) {
+    let Some(session) = session else {
+        return;
+    };
+    if session.id == crate::hooks::HOOK_LOOPBACK_SESSION_ID {
+        return;
+    }
+    let (system, id, name) = match session.actor.as_ref() {
+        Some(actor) => (actor.system.clone(), actor.id.clone(), actor.handle.clone()),
+        None => (
+            "agent".to_owned(),
+            session.id.clone(),
+            presence_display_name(Some(session)),
+        ),
+    };
+    let _ = peer.publish_external_presence(
+        path.to_owned(),
+        system,
+        id,
+        name,
+        PresenceActivity::Editing,
+        CLI_EXTERNAL_PRESENCE_TTL_SECS,
+    );
 }
 
 fn join_tree_path(note_path: &WorkspacePath, suffix: &str) -> String {
@@ -998,8 +1032,7 @@ async fn apply_tree_changes(
 
     let _edit_guard = edit_lock.lock().await;
 
-    let display_name = presence_display_name(session);
-    let commit_message = session.map(|s| format_agent_session_message(&s.id, s.title.as_deref()));
+    let commit_message = session.map(EditSession::commit_message);
     let effective_baseline_session_id = baseline_session_id
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1712,6 +1745,11 @@ async fn apply_tree_changes(
         if !overlay.moved_assets.is_empty() {
             notes_peer::workspace_ops::relocate_assets(store, Some(files), &overlay.moved_assets)?;
         }
+        let presence_paths: Vec<String> = committed
+            .iter()
+            .filter(|w| w.status != "deleted")
+            .map(|w| w.path.as_str().to_owned())
+            .collect();
         let results = committed
             .into_iter()
             .map(|w| {
@@ -1742,7 +1780,7 @@ async fn apply_tree_changes(
             .collect();
         Ok(PlanResult::Committed {
             results,
-            primary_path: dirty_notes.first().map(|n| n.path.as_str().to_owned()),
+            presence_paths,
             plugin_mutations,
         })
     })?;
@@ -1752,7 +1790,7 @@ async fn apply_tree_changes(
         PlanResult::DryRun(results) => Ok(TreeEditResponse { results }),
         PlanResult::Committed {
             mut results,
-            primary_path,
+            presence_paths,
             plugin_mutations,
         } => {
             if !plugin_mutations.is_empty() {
@@ -1782,9 +1820,8 @@ async fn apply_tree_changes(
                     }
                 }
             }
-            if let Some(p) = primary_path {
-                peer.set_open_note(Some(p), display_name, true, Some(0), Some(0));
-                peer.set_open_note(None, String::new(), false, None, None);
+            for p in presence_paths {
+                publish_session_external_presence(peer, &p, session);
             }
             peer.notify_local_data_changed();
             peer.nudge_sync();
@@ -1970,7 +2007,7 @@ enum PlanResult {
     DryRun(Vec<TreeEditResult>),
     Committed {
         results: Vec<TreeEditResult>,
-        primary_path: Option<String>,
+        presence_paths: Vec<String>,
         plugin_mutations: Vec<(String, String, String, Value)>,
     },
 }
@@ -2594,8 +2631,7 @@ pub async fn apply_move(
 ) -> Result<MoveResponse> {
     let _edit_guard = edit_lock.lock().await;
 
-    let display_name = presence_display_name(session);
-    let commit_message = session.map(|s| format_agent_session_message(&s.id, s.title.as_deref()));
+    let commit_message = session.map(EditSession::commit_message);
     let effective_baseline_session_id = baseline_session_id
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -2760,8 +2796,7 @@ pub async fn apply_move(
     let (response, primary_path) = outcome;
     if !dry_run && !response.has_blocked() {
         if let Some(p) = primary_path {
-            peer.set_open_note(Some(p), display_name, true, Some(0), Some(0));
-            peer.set_open_note(None, String::new(), false, None, None);
+            publish_session_external_presence(peer, &p, session);
         }
         peer.notify_local_data_changed();
         peer.nudge_sync();
@@ -2831,6 +2866,7 @@ mod nostr_agent_tests {
             id: "agent:a".into(),
             title: Some("Agent A".into()),
             agent_proof: Some(SignedAgentProof::sign(&agent_a_kp, now_ms)),
+            actor: None,
         };
         let agent_patches = OrderedPatches(vec![(
             "/agent-note".into(),

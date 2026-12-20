@@ -399,7 +399,31 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         let oldBody = NoteDocument(previous[openPath] ?? "").body
         let newBody = NoteDocument(updated[openPath] ?? "").body
         guard let splice = TextSplice.diff(from: oldBody, to: newBody) else { return }
-        let activeAuthor = collaborators.first(where: \.editing)?.name ?? collaborators.first?.name
+        let projectedAuthor: String? = {
+            guard let field = store.pathMetadata
+                .fields(for: openPath)
+                .first(where: { $0.key == "updated_by" }) else {
+                return nil
+            }
+            if case .person(let id, _) = field.value,
+               let id,
+               id == store.roster?.currentMemberID {
+                return nil
+            }
+            let text = field.value
+                .displayText(roster: store.roster)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : text
+        }()
+        let editingCollaborator = collaborators
+            .first(where: \.editing)?
+            .name
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let activeAuthor: String? = {
+            if let projectedAuthor { return projectedAuthor }
+            if let editingCollaborator, !editingCollaborator.isEmpty { return editingCollaborator }
+            return nil
+        }()
         highlightsState.apply(splice: splice, author: activeAuthor)
         liveHighlights = highlightsState.ranges
     }

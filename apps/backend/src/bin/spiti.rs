@@ -25,7 +25,9 @@ use spiti_cli::{
 };
 use spiti_host::{
     cli_path::{display_path_without_catalog, missing_note_error},
-    cli_session::{ResolvedCliSession, resolve_current_cli_session},
+    cli_session::{
+        ResolvedCliSession, resolve_current_cli_session, resolve_current_cli_write_session,
+    },
     config::{HookEvent, ResolvedConfig, slugify_group_name, sync_group_symlinks},
     control_socket::{ControlRequest, ControlSocketServer},
     daemon::{DaemonLock, GroupManager},
@@ -274,11 +276,15 @@ async fn run_presence(action: PresenceCommand) -> Result<()> {
 }
 
 pub(crate) fn env_session() -> Option<EditSession> {
-    resolve_current_cli_session().and_then(|resolved| resolved.attribution)
+    resolve_current_cli_write_session().and_then(|resolved| resolved.attribution)
 }
 
 fn resolved_cli_session() -> Option<ResolvedCliSession> {
     resolve_current_cli_session()
+}
+
+fn resolved_cli_write_session() -> Option<ResolvedCliSession> {
+    resolve_current_cli_write_session()
 }
 
 pub(crate) async fn send_rpc(socket: &Path, request: &ControlRequest) -> Result<serde_json::Value> {
@@ -1324,7 +1330,7 @@ fn has_blocked_tree_result(resp: &serde_json::Value) -> bool {
 }
 
 async fn run_move(socket: &Path, group: Option<String>, args: MoveArgs) -> Result<()> {
-    let resolved = resolved_cli_session();
+    let resolved = resolved_cli_write_session();
     let session = resolved.as_ref().and_then(|s| s.attribution.clone());
     let baseline_session_id = resolved.map(|s| s.baseline_session_id);
     let force: Vec<ForceOption> = args.force.into_iter().map(ForceOption::from).collect();
@@ -1388,7 +1394,7 @@ async fn run_attach(args: AttachArgs) -> Result<()> {
 }
 
 async fn run_apply(socket: &Path, group: Option<String>, args: ApplyArgs) -> Result<()> {
-    let resolved = resolved_cli_session();
+    let resolved = resolved_cli_write_session();
     let session = resolved.as_ref().and_then(|s| s.attribution.clone());
     let baseline_session_id = resolved.map(|s| s.baseline_session_id);
     let force: Vec<ForceOption> = args.force.into_iter().map(ForceOption::from).collect();
@@ -1419,7 +1425,7 @@ async fn run_apply(socket: &Path, group: Option<String>, args: ApplyArgs) -> Res
 }
 
 async fn run_edit(socket: &Path, group: Option<String>, args: EditArgs) -> Result<()> {
-    let resolved = resolved_cli_session();
+    let resolved = resolved_cli_write_session();
     let session = resolved.as_ref().and_then(|s| s.attribution.clone());
     let baseline_session_id = resolved.map(|s| s.baseline_session_id);
     let force: Vec<ForceOption> = args.force.into_iter().map(ForceOption::from).collect();

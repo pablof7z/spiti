@@ -110,6 +110,23 @@ final class Spec010FeatureTests: XCTestCase {
 
         let projected = LiveCursor.project(11..<11, from: old, to: new)
         XCTAssertEqual(projected, 18..<18)
+
+        // Pure deletion records a zero-width deletion cue attributed to the editing agent,
+        // and shifts cleanly when earlier text is inserted.
+        let afterDelete = "Hello world"
+        let deleteSplice = TextSplice.diff(from: new, to: afterDelete)!
+        highlights.apply(splice: deleteSplice, author: "@yonder-468-agy")
+        XCTAssertEqual(highlights.ranges, [AuthoredRange(author: "@yonder-468-agy", range: 6..<6)])
+
+        let prefixInsert = TextSplice(start: 0, removed: 0, inserted: 3)
+        highlights.apply(splice: prefixInsert, author: "Pablo")
+        XCTAssertEqual(
+            highlights.ranges,
+            [
+                AuthoredRange(author: "Pablo", range: 0..<3),
+                AuthoredRange(author: "@yonder-468-agy", range: 9..<9),
+            ]
+        )
     }
 
     @MainActor

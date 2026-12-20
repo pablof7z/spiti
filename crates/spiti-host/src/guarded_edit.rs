@@ -200,6 +200,11 @@ pub(crate) async fn execute(
                 })
                 .unwrap_or_else(|error| Receipt::error(&display_path, error));
             if result.change_id.is_some() {
+                crate::tree_edit::publish_session_external_presence(
+                    peer,
+                    storage_path.as_str(),
+                    session.as_ref(),
+                );
                 peer.notify_local_data_changed();
                 peer.nudge_sync();
             }
@@ -212,9 +217,7 @@ pub(crate) async fn execute(
 }
 
 fn commit_message(session: Option<&EditSession>) -> Option<String> {
-    session.map(|session| {
-        notes_peer::history::format_agent_session_message(&session.id, session.title.as_deref())
-    })
+    session.map(EditSession::commit_message)
 }
 
 fn check_projection(files: &MarkdownRoot, path: &WorkspacePath, note: Option<&Note>) -> Result<()> {

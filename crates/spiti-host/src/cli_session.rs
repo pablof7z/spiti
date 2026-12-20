@@ -1,4 +1,12 @@
-use std::{collections::HashSet, env, path::Path, process::Command};
+use std::{
+    collections::HashSet,
+    env,
+    path::Path,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+use notes_peer::history::CommitActor;
 
 use crate::write_tx::{EditSession, sha256_hex};
 
@@ -7,6 +15,9 @@ const MAX_ATTRIBUTED_SESSION_ID_CHARS: usize = 64;
 
 /// Maximum parent-process hops walked when disambiguating inherited harness env vars.
 const MAX_ANCESTOR_HOPS: usize = 16;
+
+/// Upper bound on `mosaico session find <pubkey> --json` resolution on write commands.
+const MOSAICO_LOOKUP_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// Resolved caller identity for a `spiti` CLI invocation.
 ///
@@ -100,14 +111,142 @@ impl Harness {
 
 /// Resolve the caller's CLI session identity from the current process environment
 /// (and nearest harness ancestor only when needed to disambiguate inherited agent env vars).
+///
+/// Fast path for read commands: never shells out to `mosaico`.
 pub fn resolve_current_cli_session() -> Option<ResolvedCliSession> {
     resolve_cli_session_with(|key| env::var(key).ok(), || find_nearest_ancestor_harness())
+}
+
+/// Resolve the caller's CLI session identity for write commands (`edit`, `apply`, `mv`, `attach`),
+/// additionally enriching Mosaico actor identity (`CommitActor`) from env or bounded
+/// `mosaico session find <pubkey> --json`.
+pub fn resolve_current_cli_write_session() -> Option<ResolvedCliSession> {
+    resolve_cli_write_session_with(
+        |key| env::var(key).ok(),
+        || find_nearest_ancestor_harness(),
+        lookup_mosaico_session_by_pubkey,
+    )
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct MosaicoSessionLookup {
+    pub handle: String,
+    pub title: Option<String>,
+}
+
+pub(crate) fn resolve_cli_write_session_with<E, A, L>(
+    env_get: E,
+    ancestor_harness_fn: A,
+    mosaico_lookup_fn: L,
+) -> Option<ResolvedCliSession>
+where
+    E: Fn(&str) -> Option<String>,
+    A: FnOnce() -> Option<Harness>,
+    L: FnOnce(&str) -> Option<MosaicoSessionLookup>,
+{
+    let (mut resolved, allow_mosaico_actor) =
+        resolve_cli_session_inner(&env_get, ancestor_harness_fn)?;
+    if !allow_mosaico_actor {
+        return Some(resolved);
+    }
+    let Some(attribution) = resolved.attribution.as_mut() else {
+        return Some(resolved);
+    };
+    if attribution.id == crate::hooks::HOOK_LOOPBACK_SESSION_ID {
+        return Some(resolved);
+    }
+    let Some(pubkey) = trimmed_var(&env_get, "MOSAICO_PUBKEY") else {
+        return Some(resolved);
+    };
+
+    if let Some(handle) = trimmed_var(&env_get, "MOSAICO_HANDLE")
+        .or_else(|| trimmed_var(&env_get, "SPITI_ACTOR_HANDLE"))
+        && let Some(actor) = CommitActor::new("mosaico", &pubkey, &handle)
+    {
+        attribution.actor = Some(actor);
+        return Some(resolved);
+    }
+
+    if let Some(found) = mosaico_lookup_fn(&pubkey) {
+        if let Some(actor) = CommitActor::new("mosaico", &pubkey, &found.handle) {
+            attribution.actor = Some(actor);
+        }
+        if attribution.title.is_none() {
+            attribution.title = found
+                .title
+                .map(|t| t.trim().to_owned())
+                .filter(|t| !t.is_empty());
+        }
+    }
+    Some(resolved)
+}
+
+fn lookup_mosaico_session_by_pubkey(pubkey: &str) -> Option<MosaicoSessionLookup> {
+    let mut child = Command::new("mosaico")
+        .args(["session", "find", pubkey, "--json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + MOSAICO_LOOKUP_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let output = child.wait_with_output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    let session = parsed.get("sessions")?.as_array()?.iter().find(|row| {
+        row.get("pubkey").and_then(serde_json::Value::as_str) == Some(pubkey)
+            || row.get("npub").and_then(serde_json::Value::as_str) == Some(pubkey)
+    })?;
+    let handle = session
+        .get("handle")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    let title = session
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    Some(MosaicoSessionLookup { handle, title })
 }
 
 pub(crate) fn resolve_cli_session_with<E, A>(
     env_get: E,
     ancestor_harness_fn: A,
 ) -> Option<ResolvedCliSession>
+where
+    E: Fn(&str) -> Option<String>,
+    A: FnOnce() -> Option<Harness>,
+{
+    resolve_cli_session_inner(env_get, ancestor_harness_fn).map(|(resolved, _)| resolved)
+}
+
+fn resolve_cli_session_inner<E, A>(
+    env_get: E,
+    ancestor_harness_fn: A,
+) -> Option<(ResolvedCliSession, bool)>
 where
     E: Fn(&str) -> Option<String>,
     A: FnOnce() -> Option<Harness>,
@@ -127,26 +266,35 @@ where
     //    never re-trigger hooks locally or across P2P sync.
     if trimmed_var(&env_get, "SPITI_HOOK_LOOPBACK").as_deref() == Some("1") {
         let id = crate::hooks::HOOK_LOOPBACK_SESSION_ID.to_owned();
-        return Some(ResolvedCliSession {
-            baseline_session_id: id.clone(),
-            attribution: Some(EditSession {
-                id,
-                title: explicit_title,
-                agent_proof,
-            }),
-        });
+        return Some((
+            ResolvedCliSession {
+                baseline_session_id: id.clone(),
+                attribution: Some(EditSession {
+                    id,
+                    title: explicit_title,
+                    actor: None,
+                    agent_proof,
+                }),
+            },
+            false,
+        ));
     }
 
-    // 1. Explicit SPITI_SESSION_ID always wins verbatim (household-agent, scripts, tests).
+    // 1. Explicit SPITI_SESSION_ID always wins verbatim (household-agent, scripts, tests)
+    //    and must never inherit ambient Mosaico actor identity from an outer shell.
     if let Some(id) = trimmed_var(&env_get, "SPITI_SESSION_ID") {
-        return Some(ResolvedCliSession {
-            baseline_session_id: id.clone(),
-            attribution: Some(EditSession {
-                id,
-                title: explicit_title,
-                agent_proof,
-            }),
-        });
+        return Some((
+            ResolvedCliSession {
+                baseline_session_id: id.clone(),
+                attribution: Some(EditSession {
+                    id,
+                    title: explicit_title,
+                    actor: None,
+                    agent_proof,
+                }),
+            },
+            false,
+        ));
     }
 
     // 2. Agent harness / Mosaico session fallback (provides both read-baseline and attribution).
@@ -167,32 +315,46 @@ where
 
     if mosaico_harness.is_some() || mosaico_id.is_some() || !native_matches.is_empty() {
         let ancestor_harness = ancestor_harness_fn();
-        return resolve_agent_session(
+        let resolved = resolve_agent_session(
             ancestor_harness,
             mosaico_harness,
             mosaico_id.as_deref(),
             &native_matches,
             explicit_title,
             agent_proof,
-        );
+        )?;
+        let allow_mosaico_actor = match (ancestor_harness, mosaico_harness) {
+            (Some(active), Some(mh)) => active == mh,
+            _ => true,
+        };
+        return Some((resolved, allow_mosaico_actor));
     }
 
     if let Some(proof) = agent_proof {
         let id = format!("agent:{}", proof.npub);
-        return Some(ResolvedCliSession {
-            baseline_session_id: id.clone(),
-            attribution: Some(EditSession {
-                id,
-                title: explicit_title,
-                agent_proof: Some(proof),
-            }),
-        });
+        return Some((
+            ResolvedCliSession {
+                baseline_session_id: id.clone(),
+                attribution: Some(EditSession {
+                    id,
+                    title: explicit_title,
+                    agent_proof: Some(proof),
+                    actor: None,
+                }),
+            },
+            false,
+        ));
     }
 
     // 3. Interactive terminal/multiplexer fallback (read-baseline ONLY; never attributed as Agent).
-    resolve_terminal_baseline(&env_get).map(|baseline_session_id| ResolvedCliSession {
-        baseline_session_id,
-        attribution: None,
+    resolve_terminal_baseline(&env_get).map(|baseline_session_id| {
+        (
+            ResolvedCliSession {
+                baseline_session_id,
+                attribution: None,
+            },
+            false,
+        )
     })
 }
 
@@ -218,6 +380,7 @@ fn resolve_agent_session(
                 id,
                 title,
                 agent_proof,
+                actor: None,
             }),
         }
     };
@@ -487,6 +650,7 @@ mod tests {
                 id: "custom:session-1".into(),
                 title: Some("Kitchen research".into()),
                 agent_proof: None,
+                actor: None,
             })
         );
     }
@@ -523,6 +687,7 @@ mod tests {
                 id: "agy-cd7b5453-918d-41a4-b9f8-cc85445b81e4".into(),
                 title: None,
                 agent_proof: None,
+                actor: None,
             })
         );
     }
@@ -728,6 +893,147 @@ mod tests {
                 "--dangerously-skip-permissions",
             ])),
             None
+        );
+    }
+
+    #[test]
+    fn write_session_resolves_mosaico_actor_from_env_fast_path() {
+        let mut lookup_called = false;
+        let resolved = resolve_cli_write_session_with(
+            env_map(&[
+                ("ANTIGRAVITY_CONVERSATION_ID", "conv-123"),
+                ("MOSAICO_PUBKEY", "abcdef123456"),
+                ("MOSAICO_HANDLE", "yonder-468-agy"),
+            ]),
+            || Some(Harness::Agy),
+            |_| {
+                lookup_called = true;
+                None
+            },
+        )
+        .expect("resolved");
+        assert!(!lookup_called);
+        let attr = resolved.attribution.expect("attribution");
+        assert_eq!(attr.id, "agy-conv-123");
+        assert_eq!(
+            attr.actor,
+            CommitActor::new("mosaico", "abcdef123456", "@yonder-468-agy")
+        );
+    }
+
+    #[test]
+    fn write_session_resolves_mosaico_actor_from_lookup_and_populates_title() {
+        let resolved = resolve_cli_write_session_with(
+            env_map(&[
+                ("CODEX_THREAD_ID", "thread-9"),
+                ("MOSAICO_PUBKEY", "pk-999"),
+            ]),
+            || Some(Harness::Codex),
+            |pk| {
+                assert_eq!(pk, "pk-999");
+                Some(MosaicoSessionLookup {
+                    handle: "@mesa-063-codex".to_owned(),
+                    title: Some("Title projection".to_owned()),
+                })
+            },
+        )
+        .expect("resolved");
+        let attr = resolved.attribution.expect("attribution");
+        assert_eq!(attr.id, "codex-thread-9");
+        assert_eq!(attr.title.as_deref(), Some("Title projection"));
+        assert_eq!(
+            attr.actor,
+            CommitActor::new("mosaico", "pk-999", "@mesa-063-codex")
+        );
+    }
+
+    #[test]
+    fn write_session_degrades_honestly_when_mosaico_lookup_fails() {
+        let resolved = resolve_cli_write_session_with(
+            env_map(&[
+                ("CODEX_THREAD_ID", "thread-9"),
+                ("MOSAICO_PUBKEY", "pk-offline"),
+            ]),
+            || Some(Harness::Codex),
+            |_| None,
+        )
+        .expect("resolved");
+        let attr = resolved.attribution.expect("attribution");
+        assert_eq!(attr.id, "codex-thread-9");
+        assert_eq!(attr.actor, None);
+    }
+
+    #[test]
+    fn write_session_never_attributes_plain_human_terminal() {
+        let resolved = resolve_cli_write_session_with(
+            env_map(&[("ITERM_SESSION_ID", "w0t0p0:HUMAN")]),
+            || None,
+            |_| {
+                panic!("lookup must not run for human terminal sessions");
+            },
+        )
+        .expect("resolved");
+        assert_eq!(resolved.attribution, None);
+    }
+
+    #[test]
+    fn write_session_does_not_attach_ambient_mosaico_actor_to_explicit_session_or_mismatched_harness()
+     {
+        let explicit = resolve_cli_write_session_with(
+            env_map(&[
+                ("SPITI_SESSION_ID", "nightly-bot"),
+                ("MOSAICO_PUBKEY", "pk-ambient"),
+                ("MOSAICO_HANDLE", "@ambient-agent"),
+            ]),
+            || None,
+            |_| panic!("lookup must not run for explicit SPITI_SESSION_ID"),
+        )
+        .expect("explicit");
+        let explicit_attr = explicit.attribution.expect("attr");
+        assert_eq!(explicit_attr.id, "nightly-bot");
+        assert_eq!(explicit_attr.actor, None);
+
+        let child = resolve_cli_write_session_with(
+            env_map(&[
+                ("CODEX_THREAD_ID", "codex-child-1"),
+                ("MOSAICO_OBSERVED_HARNESS", "agy"),
+                ("MOSAICO_PUBKEY", "pk-parent-agy"),
+                ("MOSAICO_HANDLE", "@parent-agy"),
+            ]),
+            || Some(Harness::Codex),
+            |_| {
+                panic!(
+                    "lookup must not run when child harness disagrees with MOSAICO_OBSERVED_HARNESS"
+                )
+            },
+        )
+        .expect("child");
+        let child_attr = child.attribution.expect("attr");
+        assert_eq!(child_attr.id, "codex-codex-child-1");
+        assert_eq!(child_attr.actor, None);
+    }
+
+    #[test]
+    fn write_session_falls_back_to_lookup_when_env_handle_is_invalid() {
+        let resolved = resolve_cli_write_session_with(
+            env_map(&[
+                ("CODEX_THREAD_ID", "thread-2"),
+                ("MOSAICO_PUBKEY", "pk-valid"),
+                ("MOSAICO_HANDLE", "@"),
+            ]),
+            || Some(Harness::Codex),
+            |_| {
+                Some(MosaicoSessionLookup {
+                    handle: "@recovered-codex".to_owned(),
+                    title: None,
+                })
+            },
+        )
+        .expect("resolved");
+        let attr = resolved.attribution.expect("attr");
+        assert_eq!(
+            attr.actor,
+            CommitActor::new("mosaico", "pk-valid", "@recovered-codex")
         );
     }
 }

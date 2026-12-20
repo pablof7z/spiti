@@ -6,6 +6,7 @@ use loro::{LoroValue, VersionVector};
 use notes_peer::{
     checkpoint::{CheckpointStore, FileProjection, RoomCheckpoint, RoomStore},
     folder::{FolderProjection, prepare_blob_asset},
+    history::{CommitActor, AgentCommitAttribution, format_commit_attribution},
     markdown::MarkdownRoot,
     workspace::{CATALOG_ROOM, Catalog},
     workspace_path::{AssetPath, WorkspacePath},
@@ -23,6 +24,22 @@ pub struct EditSession {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_proof: Option<notes_peer::nostr_identity::SignedAgentProof>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<CommitActor>,
+}
+
+impl EditSession {
+    pub fn to_commit_attribution(&self) -> AgentCommitAttribution {
+        AgentCommitAttribution {
+            session_id: self.id.clone(),
+            session_title: self.title.clone(),
+            actor: self.actor.clone(),
+        }
+    }
+
+    pub fn commit_message(&self) -> String {
+        format_commit_attribution(&self.to_commit_attribution())
+    }
 }
 
 pub fn sha256_hex(text: &str) -> String {
