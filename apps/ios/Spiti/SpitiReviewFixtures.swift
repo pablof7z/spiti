@@ -571,16 +571,19 @@ enum SpitiReviewFixtures {
             # Projects
             All active projects.
             """)
-            store.edit("projects/spiti.md", text: """
+            let pinnedProject = "projects/spiti.md"
+            let outsideNote = "personal-notes.md"
+            let outsideLink = WorkspacePath.relativeLink(from: pinnedProject, to: outsideNote)
+            store.edit(pinnedProject, text: """
             ---
             icon: 🏠
             ---
             # Spiti+
             Household notes app overview.
 
-            - [[../personal-notes.md|Personal Notes]]
+            - [[\(outsideLink)|Personal Notes]]
             """)
-            store.edit("personal-notes.md", text: "# Personal Notes\nOutside the pinned projects.\n")
+            store.edit(outsideNote, text: "# Personal Notes\nOutside the pinned projects.\n")
             store.edit("projects/spiti/browser-command-missing.md", text: "# Browser command missing\nDetails here.\n")
             store.edit("projects/spiti/work.md", text: """
             ---
@@ -610,7 +613,7 @@ enum SpitiReviewFixtures {
             """)
             store.edit("projects/spiti-archive/old-note.md", text: "# Old archive note\nMust not be elided.\n")
             try? store.setPinned(true, path: "projects.md")
-            try? store.setPinned(true, path: "projects/spiti.md")
+            try? store.setPinned(true, path: pinnedProject)
 
         case .sidebarTitleLayout:
             store.edit("a-long-note.md", text: "# A detailed list of supplies and measurements for the upstairs renovation")

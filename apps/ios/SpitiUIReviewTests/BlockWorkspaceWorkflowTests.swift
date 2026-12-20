@@ -4224,6 +4224,10 @@ extension BlockWorkspaceWorkflowTests {
 
     @MainActor
     func testPinnedHoistHeaderElidedBreadcrumbsAndTopSettings() throws {
+        #if !targetEnvironment(macCatalyst)
+        guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("Requires the regular-width sidebar.") }
+        #endif
+        continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "pinned-hoist-showcase"
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
@@ -4263,27 +4267,28 @@ extension BlockWorkspaceWorkflowTests {
         Thread.sleep(forTimeInterval: 0.4)
         saveShot("01-hoisted-pin")
 
-        // Expand Work -> Editor -> Mac editor toolbar and verify elided breadcrumb: [Home] > Spiti+ > Work > Editor > Mac editor toolbar.
         let workRow = app.descendants(matching: .any)["sidebar-note-projects/spiti/work.md"].firstMatch
         XCTAssertTrue(workRow.waitForExistence(timeout: 10), app.debugDescription)
         workRow.tap()
-        Thread.sleep(forTimeInterval: 0.3)
 
         let editorRow = app.descendants(matching: .any)["sidebar-note-projects/spiti/work/editor.md"].firstMatch
-        if editorRow.waitForExistence(timeout: 5) {
-            editorRow.tap()
-            Thread.sleep(forTimeInterval: 0.3)
-        }
+        XCTAssertTrue(editorRow.waitForExistence(timeout: 5), app.debugDescription)
+        editorRow.tap()
+
         let docRow = app.descendants(matching: .any)["sidebar-note-projects/spiti/work/editor/mac-editor-toolbar.md"].firstMatch
-        if docRow.waitForExistence(timeout: 5) {
-            docRow.tap()
-            Thread.sleep(forTimeInterval: 0.5)
-        }
+        XCTAssertTrue(docRow.waitForExistence(timeout: 5), app.debugDescription)
+        docRow.tap()
+
+        let editor = app.textViews.matching(
+            NSPredicate(format: "value CONTAINS %@", "Configurable editor toolbar notes for Mac Catalyst verification.")
+        ).firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(hoistHeader.exists)
         saveShot("02-hoisted-descendant")
 
-        // Verify top Settings button opens Settings.
         settingsBtn.tap()
-        Thread.sleep(forTimeInterval: 0.5)
+        let settingsGroups = app.buttons["settings-groups-row"].firstMatch
+        XCTAssertTrue(settingsGroups.waitForExistence(timeout: 5), app.debugDescription)
         saveShot("03-settings-opened")
     }
 }
