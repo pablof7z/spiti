@@ -27,34 +27,18 @@ final class SegmentedEditorSession {
         let text: String
     }
 
-    enum FocusTarget: Equatable {
-        case title
-        case prose(UUID)
-        case checklistItem(UUID)
-        case table(UUID)
-        case linkList(UUID)
-        case selectedBlock(UUID)
-    }
-
     enum UndoSelection: Equatable {
         case none
         case title
         case prose(blockIndex: Int, range: NSRange)
         case selectedBlock(blockIndex: Int)
+        case gapCursor(GapAnchor)
+        case linkListRows(blockIndex: Int, selectedTargets: [String], anchorTarget: String, focusTarget: String)
     }
 
     struct ScrollToBlockRequest: Equatable {
         let id: UUID
         let token: Int
-    }
-
-    static func isAtomicBlock(_ block: SegmentedBlock) -> Bool {
-        switch block {
-        case .attachment, .cards, .inlineView, .kanbanColumn, .mermaid, .pluginBlock:
-            return true
-        case .prose, .checklist, .linkList, .table:
-            return false
-        }
     }
 
     enum LinkListFocusTarget: Equatable {
@@ -73,56 +57,204 @@ final class SegmentedEditorSession {
         case prose(blockID: UUID, selection: NSRange)
         case checklistItem(blockID: UUID, itemID: UUID)
         case afterBlock(UUID)
+        case gapCursor(GapAnchor)
         case atBlockIndex(Int)
     }
 
-    var activeFocus: FocusTarget? = nil
+    /// Single source of truth for active selection/focus in this editor session.
+    var selection: EditorSelection? = nil {
+        didSet {
+            if selection != oldValue {
+                refreshToolbarState()
+            }
+        }
+    }
+
+    var linkListDisplayOptions = LinkListDisplayOptions()
+    var expandedLinkListBlockIDs: Set<UUID> = []
+
     var linkListFocusRequest: LinkListFocusRequest? = nil
     @ObservationIgnored private var linkListFocusCounter: Int = 0
     var responderFocusToken: Int = 0
     var scrollToBlockRequest: ScrollToBlockRequest? = nil
     @ObservationIgnored private var scrollToBlockCounter: Int = 0
-    @ObservationIgnored private var isTransitioningToSelectedBlock: Bool = false
     @ObservationIgnored var onAttach: ((EditorAttachmentAction) -> Void)? = nil
     @ObservationIgnored var canTakePhoto: Bool = false
     @ObservationIgnored var ensureNotePathForAttachment: (() -> String?)? = nil
     @ObservationIgnored var onAttachmentRejected: (() -> Void)? = nil
 
+    var focusedProseID: UUID? {
+        if case .prose(let id) = selection { return id }
+        return nil
+    }
+
+    var focusedItemID: UUID? {
+        if case .checklistItem(_, let itemID) = selection { return itemID }
+        return nil
+    }
+
     var selectedBlockID: UUID? {
-        if case .selectedBlock(let id) = activeFocus {
-            return id
+        if case .atomicBlock(let id) = selection { return id }
+        return nil
+    }
+
+    var gapCursorAnchor: GapAnchor? {
+        if case .gapCursor(let anchor) = selection { return anchor }
+        return nil
+    }
+
+    var responderNeedsSoftwareKeyboard: Bool {
+        if case .gapCursor = selection { return true }
+        return false
+    }
+
+    func selectedLinkListRowIDs(for blockID: UUID) -> Set<UUID> {
+        if case .linkListRows(let activeID, let rows) = selection, activeID == blockID {
+            return rows.selectedIDs
+        }
+        return []
+    }
+
+    var activeLinkListRowSelection: (blockID: UUID, rows: LinkRowSelection)? {
+        if case .linkListRows(let blockID, let rows) = selection {
+            return (blockID, rows)
         }
         return nil
     }
 
     var isAnyBlockFocused: Bool {
-        activeFocus != nil || focusedProseID != nil || focusedItemID != nil
+        selection != nil
     }
 
-    func setWidgetFocus(_ target: FocusTarget?) {
-        activeFocus = target
-        switch target {
-        case .table(let id), .linkList(let id), .selectedBlock(let id):
+    func linkListProjection(for blockID: UUID, now: Date = Date()) -> LinkListProjection {
+        guard let block = parsed.blocks.first(where: { $0.id == blockID }),
+              case .linkList(_, let items) = block else {
+            return LinkListProjection(displayed: [], collapsedCount: 0, showsFolderSortControls: false)
+        }
+        return LinkListDisplayProjection.project(
+            items: items,
+            store: store,
+            parentPath: path,
+            options: linkListDisplayOptions,
+            isExpanded: expandedLinkListBlockIDs.contains(blockID),
+            now: now
+        )
+    }
+
+    func displayedLinkItemIDs(for blockID: UUID) -> [UUID] {
+        linkListProjection(for: blockID).displayed.map(\.id)
+    }
+
+    func syncLinkListDisplayOptions(_ options: LinkListDisplayOptions) {
+        guard linkListDisplayOptions != options else { return }
+        linkListDisplayOptions = options
+        reconcileSelection()
+    }
+
+    func toggleLinkListExpanded(blockID: UUID) {
+        if expandedLinkListBlockIDs.contains(blockID) {
+            expandedLinkListBlockIDs.remove(blockID)
+        } else {
+            expandedLinkListBlockIDs.insert(blockID)
+        }
+        reconcileSelection()
+    }
+
+    func isGapBoundary(at index: Int) -> Bool {
+        SegmentedEditorNavigation.isGapBoundary(
+            at: index,
+            in: parsed.blocks,
+            displayedLinkItemIDs: { self.displayedLinkItemIDs(for: $0) }
+        )
+    }
+
+    /// Synchronously prunes an unpersisted empty `.prose` block when leaving it, returning
+    /// the gap anchor at its former position if it was removed.
+    @discardableResult
+    private func pruneUnpersistedEmptyProseIfNeeded(leaving blockID: UUID) -> GapAnchor? {
+        guard let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
+              case .prose(_, let text) = parsed.blocks[blockIndex],
+              text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        let persistedHasBlock = persistedDocument.blocks.contains(where: { $0.id == blockID })
+        guard !persistedHasBlock else { return nil }
+        parsed.blocks.remove(at: blockIndex)
+        mergeAdjacentProseBlocks()
+        let anchor = SegmentedEditorNavigation.gapAnchor(forBoundaryIndex: blockIndex, in: parsed.blocks)
+        return anchor
+    }
+
+    func setSelection(_ next: EditorSelection?, pruneEmptyProse: Bool = true) {
+        let previous = selection
+        if pruneEmptyProse,
+           case .prose(let prevID) = previous,
+           next != .prose(blockID: prevID) {
+            if let prunedAnchor = pruneUnpersistedEmptyProseIfNeeded(leaving: prevID), next == nil {
+                lastInsertionAnchor = .gapCursor(prunedAnchor)
+            }
+        }
+        selection = next
+        switch next {
+        case .table(let id), .linkListEdit(let id), .atomicBlock(let id):
             lastInsertionAnchor = .afterBlock(id)
-            focusedProseID = nil
-            focusedItemID = nil
             onRequestActiveField?(nil)
+        case .linkListRows(let id, _):
+            lastInsertionAnchor = .afterBlock(id)
+            onRequestActiveField?(nil)
+            responderFocusToken &+= 1
+        case .gapCursor(let anchor):
+            lastInsertionAnchor = .gapCursor(anchor)
+            onRequestActiveField?(nil)
+            responderFocusToken &+= 1
         case .title:
             lastInsertionAnchor = .startOfDocument
-            focusedProseID = nil
-            focusedItemID = nil
         case .prose(let id):
-            let selection = lastProseSelectionByBlockID[id] ?? defaultProseSelection(for: id)
-            lastInsertionAnchor = .prose(blockID: id, selection: selection)
-            focusedProseID = id
-            focusedItemID = nil
-        case .checklistItem(let id):
-            if let idx = blockIndex(containing: id) {
-                lastInsertionAnchor = .checklistItem(blockID: parsed.blocks[idx].id, itemID: id)
-            }
-            focusedProseID = nil
-            focusedItemID = id
+            let sel = lastProseSelectionByBlockID[id] ?? defaultProseSelection(for: id)
+            lastInsertionAnchor = .prose(blockID: id, selection: sel)
+        case .checklistItem(let blockID, let itemID):
+            lastInsertionAnchor = .checklistItem(blockID: blockID, itemID: itemID)
         case nil:
+            break
+        }
+    }
+
+    func clearSelectionIfMatches(_ expected: EditorSelection) {
+        if selection == expected {
+            setSelection(nil)
+        }
+    }
+
+    func reconcileSelection() {
+        guard let current = selection else { return }
+        switch current {
+        case .linkListRows(let blockID, let rows):
+            let displayed = displayedLinkItemIDs(for: blockID)
+            if let reconciled = rows.reconciled(with: displayed) {
+                if reconciled != rows {
+                    selection = .linkListRows(blockID: blockID, rows: reconciled)
+                }
+            } else if let idx = parsed.blocks.firstIndex(where: { $0.id == blockID }) {
+                let anchor = SegmentedEditorNavigation.gapAnchor(forBoundaryIndex: idx, in: parsed.blocks)
+                selection = isGapBoundary(at: idx) ? .gapCursor(anchor) : nil
+            } else {
+                selection = nil
+            }
+        case .gapCursor(let anchor):
+            if let idx = SegmentedEditorNavigation.boundaryIndex(for: anchor, in: parsed.blocks) {
+                if !isGapBoundary(at: idx) {
+                    selection = nil
+                }
+            } else if isGapBoundary(at: parsed.blocks.count) {
+                selection = .gapCursor(.trailing)
+            } else {
+                selection = nil
+            }
+        case .atomicBlock(let blockID):
+            if !parsed.blocks.contains(where: { $0.id == blockID && $0.isAtomicBlock }) {
+                selection = nil
+            }
+        default:
             break
         }
     }
@@ -134,23 +266,9 @@ final class SegmentedEditorSession {
     /// Populated on `loadFromBody` and updated on `persist` / `applyUndoStep`
     /// only when the edit diff touches link syntax (`[`, `]`, `.md`, or inside an existing link span).
 
-    var focusedItemID: UUID? {
-        didSet {
-            if focusedItemID != oldValue {
-                refreshToolbarState()
-            }
-        }
-    }
     /// Tracks checklist rows currently edited as raw inline Markdown so keystrokes that temporarily
     /// or permanently match a note link never overwrite the target note's `# H1` title mid-edit.
     @ObservationIgnored private var rawInlineEditingItemID: UUID?
-    var focusedProseID: UUID? {
-        didSet {
-            if focusedProseID != oldValue {
-                refreshToolbarState()
-            }
-        }
-    }
     var proseAction: SegmentedProseAction = .none
     @ObservationIgnored var proseActiveState = SegmentedProseActiveState() {
         didSet {
@@ -266,9 +384,8 @@ final class SegmentedEditorSession {
             pendingSelectionBeforeTyping = nil
             lastProseSelectionByBlockID.removeAll()
             lastInsertionAnchor = nil
-            activeFocus = nil
-            focusedProseID = nil
-            focusedItemID = nil
+            expandedLinkListBlockIDs.removeAll()
+            selection = nil
         }
         let fenceLanguages = overrideFenceLanguages ?? pluginFenceLanguages
         parsed = preserveBlockIDs
@@ -276,6 +393,7 @@ final class SegmentedEditorSession {
             : SegmentedDocumentCodec.parse(text, pluginFenceLanguages: fenceLanguages)
         persistedBody = text
         persistedDocument = parsed
+        reconcileSelection()
     }
 
     func updateProseSelection(blockID: UUID, selection: NSRange) {
@@ -292,19 +410,42 @@ final class SegmentedEditorSession {
     }
 
     func captureCurrentSelection() -> UndoSelection {
-        if activeFocus == .title {
+        switch selection {
+        case .title:
             return .title
+        case .atomicBlock(let id):
+            if let idx = parsed.blocks.firstIndex(where: { $0.id == id }) {
+                return .selectedBlock(blockIndex: idx)
+            }
+            return .none
+        case .gapCursor(let anchor):
+            return .gapCursor(anchor)
+        case .linkListRows(let blockID, let rows):
+            if let idx = parsed.blocks.firstIndex(where: { $0.id == blockID }),
+               case .linkList(_, let items) = parsed.blocks[idx] {
+                let targetByID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.target) })
+                let selectedTargets = items.filter { rows.selectedIDs.contains($0.id) }.map(\.target)
+                if let anchorTarget = targetByID[rows.anchorID],
+                   let focusTarget = targetByID[rows.focusID],
+                   !selectedTargets.isEmpty {
+                    return .linkListRows(
+                        blockIndex: idx,
+                        selectedTargets: selectedTargets,
+                        anchorTarget: anchorTarget,
+                        focusTarget: focusTarget
+                    )
+                }
+            }
+            return .none
+        case .prose(let id):
+            if let idx = parsed.blocks.firstIndex(where: { $0.id == id }) {
+                let range = lastProseSelectionByBlockID[id] ?? NSRange(location: 0, length: 0)
+                return .prose(blockIndex: idx, range: range)
+            }
+            return .none
+        case .checklistItem, .table, .linkListEdit, nil:
+            return .none
         }
-        if case .selectedBlock(let id) = activeFocus,
-           let idx = parsed.blocks.firstIndex(where: { $0.id == id }) {
-            return .selectedBlock(blockIndex: idx)
-        }
-        if let id = focusedProseID,
-           let idx = parsed.blocks.firstIndex(where: { $0.id == id }) {
-            let range = lastProseSelectionByBlockID[id] ?? NSRange(location: 0, length: 0)
-            return .prose(blockIndex: idx, range: range)
-        }
-        return .none
     }
 
     private func closeOpenTypingUndoGroupIfNeeded() {
@@ -321,12 +462,10 @@ final class SegmentedEditorSession {
         scrollToBlockRequest = ScrollToBlockRequest(id: id, token: scrollToBlockCounter)
     }
 
-    private func restoreSelection(_ selection: UndoSelection) {
-        switch selection {
+    private func restoreSelection(_ undoSel: UndoSelection) {
+        switch undoSel {
         case .title:
-            focusedProseID = nil
-            focusedItemID = nil
-            activeFocus = .title
+            setSelection(.title, pruneEmptyProse: false)
             onRequestActiveField?(.title)
         case .selectedBlock(let idx):
             guard idx >= 0, idx < parsed.blocks.count else {
@@ -334,12 +473,42 @@ final class SegmentedEditorSession {
                 return
             }
             let block = parsed.blocks[idx]
-            if Self.isAtomicBlock(block) {
+            if block.isAtomicBlock {
                 selectAtomicBlock(block.id)
                 requestScrollToBlock(block.id)
             } else if case .prose(let id, _) = block {
                 focusProseBlock(id, at: 0)
                 requestScrollToBlock(id)
+            }
+        case .gapCursor(let anchor):
+            if let idx = SegmentedEditorNavigation.boundaryIndex(for: anchor, in: parsed.blocks),
+               isGapBoundary(at: idx) {
+                selectGapCursor(anchor)
+            } else if isGapBoundary(at: parsed.blocks.count) {
+                selectGapCursor(.trailing)
+            } else {
+                responderFocusToken &+= 1
+            }
+        case .linkListRows(let blockIdx, let selectedTargets, let anchorTarget, let focusTarget):
+            guard blockIdx >= 0, blockIdx < parsed.blocks.count,
+                  case .linkList(let blockID, _) = parsed.blocks[blockIdx] else {
+                responderFocusToken &+= 1
+                return
+            }
+            let displayed = linkListProjection(for: blockID).displayed
+            let displayedIDs = displayed.map(\.id)
+            let selectedTargetSet = Set(selectedTargets)
+            let matchedIDs = Set(displayed.filter { selectedTargetSet.contains($0.target) }.map(\.id))
+            let anchorID = displayed.first(where: { $0.target == anchorTarget })?.id
+                ?? displayed.first(where: { matchedIDs.contains($0.id) })?.id
+            let focusID = displayed.first(where: { $0.target == focusTarget })?.id
+                ?? anchorID
+            if let anchorID, let focusID,
+               let rows = LinkRowSelection(anchorID: anchorID, focusID: focusID, selectedIDs: matchedIDs, in: displayedIDs) {
+                setSelection(.linkListRows(blockID: blockID, rows: rows), pruneEmptyProse: false)
+                requestScrollToBlock(blockID)
+            } else {
+                responderFocusToken &+= 1
             }
         case .prose(let idx, let range):
             guard idx >= 0, idx < parsed.blocks.count else {
@@ -353,7 +522,7 @@ final class SegmentedEditorSession {
                 focusProseBlock(id, selection: NSRange(location: loc, length: len))
                 requestScrollToBlock(id)
             } else {
-                focusEndOfBlock(at: idx)
+                enterBlock(at: idx, edge: .end)
             }
         case .none:
             responderFocusToken &+= 1
@@ -624,27 +793,21 @@ final class SegmentedEditorSession {
     }
 
     private func resolveInsertionAnchor() -> InsertionAnchor? {
-        if activeFocus == .title {
+        switch selection {
+        case .title:
             return .startOfDocument
-        }
-        if let selectedBlockID {
-            return .afterBlock(selectedBlockID)
-        }
-        if let focusedProseID {
-            let selection = lastProseSelectionByBlockID[focusedProseID]
-                ?? defaultProseSelection(for: focusedProseID)
-            return .prose(blockID: focusedProseID, selection: selection)
-        }
-        if let focusedItemID, let idx = blockIndex(containing: focusedItemID) {
-            return .checklistItem(blockID: parsed.blocks[idx].id, itemID: focusedItemID)
-        }
-        if case .table(let id) = activeFocus {
+        case .atomicBlock(let id), .table(let id), .linkListEdit(let id), .linkListRows(let id, _):
             return .afterBlock(id)
+        case .gapCursor(let anchor):
+            return .gapCursor(anchor)
+        case .prose(let id):
+            let sel = lastProseSelectionByBlockID[id] ?? defaultProseSelection(for: id)
+            return .prose(blockID: id, selection: sel)
+        case .checklistItem(let blockID, let itemID):
+            return .checklistItem(blockID: blockID, itemID: itemID)
+        case nil:
+            return lastInsertionAnchor
         }
-        if case .linkList(let id) = activeFocus {
-            return .afterBlock(id)
-        }
-        return lastInsertionAnchor
     }
 
     typealias CapturedBlockInsertion = (String, String) -> Bool
@@ -750,7 +913,7 @@ final class SegmentedEditorSession {
 
         case .afterBlock(let blockID):
             if let blockIndex = document.blocks.firstIndex(where: { $0.id == blockID }) {
-                if Self.isAtomicBlock(document.blocks[blockIndex]) {
+                if document.blocks[blockIndex].isAtomicBlock {
                     beforeSelection = .selectedBlock(blockIndex: blockIndex)
                 }
                 insertedFirstIndex = blockIndex + 1
@@ -759,6 +922,12 @@ final class SegmentedEditorSession {
                 insertedFirstIndex = document.blocks.count
                 document.blocks.append(contentsOf: blocks)
             }
+
+        case .gapCursor(let anchor):
+            beforeSelection = .gapCursor(anchor)
+            insertedFirstIndex = SegmentedEditorNavigation.boundaryIndex(for: anchor, in: document.blocks)
+                ?? document.blocks.count
+            document.blocks.insert(contentsOf: blocks, at: insertedFirstIndex)
 
         case .atBlockIndex(let rawIndex):
             insertedFirstIndex = max(0, min(rawIndex, document.blocks.count))
@@ -774,7 +943,7 @@ final class SegmentedEditorSession {
         }
 
         let singleInsertedAtomic: (id: UUID, index: Int)? = {
-            guard blocks.count == 1, Self.isAtomicBlock(blocks[0]),
+            guard blocks.count == 1, blocks[0].isAtomicBlock,
                   let idx = document.blocks.firstIndex(where: { $0.id == blocks[0].id }) else {
                 return nil
             }
@@ -876,10 +1045,8 @@ final class SegmentedEditorSession {
         pruneEmptyChecklistItems(keeping: nil)
         pruneEmptyProseBlocks(keeping: nil)
         withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-            activeFocus = nil
-            focusedItemID = nil
+            selection = nil
             rawInlineEditingItemID = nil
-            focusedProseID = nil
             duePickerItemID = nil
             linkListFocusRequest = nil
         }
@@ -1230,11 +1397,9 @@ final class SegmentedEditorSession {
         }
         let entering = focusedItemID != itemID || quickNoteBaseline?.itemID != itemID
         if let blockIdx = blockIndex(containing: itemID) {
-            lastInsertionAnchor = .checklistItem(blockID: parsed.blocks[blockIdx].id, itemID: itemID)
-        }
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
-            focusedItemID = itemID
-            focusedProseID = nil
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+                setSelection(.checklistItem(blockID: parsed.blocks[blockIdx].id, itemID: itemID))
+            }
         }
         if entering {
             var childPath: String?
@@ -1311,59 +1476,253 @@ final class SegmentedEditorSession {
         proseFocusSelection = offset.map { NSRange(location: $0, length: 0) }
         let resolvedSelection = proseFocusSelection ?? defaultProseSelection(for: blockID)
         lastProseSelectionByBlockID[blockID] = resolvedSelection
-        lastInsertionAnchor = .prose(blockID: blockID, selection: resolvedSelection)
-        focusedItemID = nil
         onRequestActiveField?(nil)
-        activeFocus = .prose(blockID)
-        focusedProseID = blockID
+        setSelection(.prose(blockID: blockID))
+        lastInsertionAnchor = .prose(blockID: blockID, selection: resolvedSelection)
         proseFocusTokens[blockID, default: 0] += 1
     }
 
-    func focusProseBlock(_ blockID: UUID, selection: NSRange) {
-        proseFocusOffset = selection.location
-        proseFocusSelection = selection
-        lastProseSelectionByBlockID[blockID] = selection
-        lastInsertionAnchor = .prose(blockID: blockID, selection: selection)
-        focusedItemID = nil
+    func focusProseBlock(_ blockID: UUID, selection range: NSRange) {
+        proseFocusOffset = range.location
+        proseFocusSelection = range
+        lastProseSelectionByBlockID[blockID] = range
         onRequestActiveField?(nil)
-        activeFocus = .prose(blockID)
-        focusedProseID = blockID
+        setSelection(.prose(blockID: blockID))
+        lastInsertionAnchor = .prose(blockID: blockID, selection: range)
         proseFocusTokens[blockID, default: 0] += 1
     }
 
     func selectAtomicBlock(_ blockID: UUID) {
         guard allowsEditing,
               let block = parsed.blocks.first(where: { $0.id == blockID }),
-              Self.isAtomicBlock(block) else { return }
+              block.isAtomicBlock else { return }
         flushPendingPersist()
         commitQuickNoteIfNeeded()
-        isTransitioningToSelectedBlock = true
-        lastInsertionAnchor = .afterBlock(blockID)
-        activeFocus = .selectedBlock(blockID)
-        focusedProseID = nil
-        focusedItemID = nil
-        onRequestActiveField?(nil)
+        setSelection(.atomicBlock(blockID: blockID))
         responderFocusToken &+= 1
-        DispatchQueue.main.async { [weak self] in
-            self?.isTransitioningToSelectedBlock = false
+    }
+
+    func selectGapCursor(_ anchor: GapAnchor) {
+        guard allowsEditing else { return }
+        flushPendingPersist()
+        commitQuickNoteIfNeeded()
+        setSelection(.gapCursor(anchor))
+        reconcileSelection()
+    }
+
+    func selectGapCursor(at boundaryIndex: Int) {
+        let anchor = SegmentedEditorNavigation.gapAnchor(forBoundaryIndex: boundaryIndex, in: parsed.blocks)
+        selectGapCursor(anchor)
+    }
+
+    func clearNonTextSelection() {
+        switch selection {
+        case .atomicBlock, .gapCursor, .linkListRows:
+            setSelection(nil)
+        default:
+            break
         }
     }
 
-    func clearSelectedBlock() {
-        guard selectedBlockID != nil else { return }
-        activeFocus = nil
+    /// Single prose-materialization primitive used by GapCursor Return/typing,
+    /// atomic-block Return, and trailing bottom-canvas tap.
+    /// Empty or whitespace-only text is kept unpersisted so navigation/Return never dirties Markdown.
+    @discardableResult
+    func materializeProse(at anchor: GapAnchor, initialText: String = "") -> Bool {
+        guard allowsEditing else { return false }
+        let insertIndex = SegmentedEditorNavigation.boundaryIndex(for: anchor, in: parsed.blocks)
+            ?? parsed.blocks.count
+        let newID = UUID()
+        let utf16Len = (initialText as NSString).length
+        let hasSubstantiveText = !initialText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+        parsed.blocks.insert(.prose(id: newID, text: initialText), at: insertIndex)
+        if hasSubstantiveText {
+            let afterRange = NSRange(location: utf16Len, length: 0)
+            persist(
+                scope: .document,
+                undoActionName: "Typing",
+                isStructural: false,
+                selectionBefore: .gapCursor(anchor),
+                selectionAfter: .prose(blockIndex: insertIndex, range: afterRange)
+            )
+        }
+        focusProseBlock(newID, at: utf16Len)
+        return true
     }
 
-    func deleteSelectedBlock() -> Bool {
-        guard let blockID = selectedBlockID else { return false }
-        return deleteAtomicBlock(blockID: blockID)
+    // MARK: - Unified EditorCommandResponder Handlers
+
+    @discardableResult
+    func handleResponderInsertText(_ text: String) -> Bool {
+        guard allowsEditing, !text.isEmpty else { return false }
+        if text == "\n" || text == "\r" {
+            return handleResponderReturn()
+        }
+        if case .gapCursor(let anchor) = selection {
+            return materializeProse(at: anchor, initialText: text)
+        }
+        // Forward rapid keystrokes arriving before the newly materialized UITextView takes first responder.
+        if case .prose(let proseID) = selection,
+           let blockIndex = parsed.blocks.firstIndex(where: { $0.id == proseID }),
+           case .prose(_, let existing) = parsed.blocks[blockIndex] {
+            let updated = existing + text
+            updateProse(blockID: proseID, text: updated)
+            let newOffset = (updated as NSString).length
+            proseFocusOffset = newOffset
+            proseFocusSelection = NSRange(location: newOffset, length: 0)
+            lastProseSelectionByBlockID[proseID] = NSRange(location: newOffset, length: 0)
+            proseFocusTokens[proseID, default: 0] += 1
+            return true
+        }
+        return false
+    }
+
+    @discardableResult
+    func handleResponderReturn() -> Bool {
+        guard allowsEditing else { return false }
+        switch selection {
+        case .gapCursor(let anchor):
+            return materializeProse(at: anchor, initialText: "")
+        case .atomicBlock(let blockID):
+            guard let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }) else { return false }
+            let nextIdx = blockIndex + 1
+            if nextIdx < parsed.blocks.count, case .prose(let nextID, _) = parsed.blocks[nextIdx] {
+                focusProseBlock(nextID, at: 0)
+                return true
+            }
+            let anchor = SegmentedEditorNavigation.gapAnchor(forBoundaryIndex: nextIdx, in: parsed.blocks)
+            return materializeProse(at: anchor, initialText: "")
+        case .linkListRows(let blockID, let rows):
+            focusLinkList(blockID: blockID, target: .item(rows.focusID))
+            return true
+        default:
+            return false
+        }
+    }
+
+    @discardableResult
+    func handleResponderDeleteBackward() -> Bool {
+        guard allowsEditing else { return false }
+        switch selection {
+        case .atomicBlock(let blockID):
+            return deleteAtomicBlock(blockID: blockID)
+        case .linkListRows(let blockID, let rows):
+            removeLinkListItems(blockID: blockID, itemIDs: rows.selectedIDs)
+            return true
+        case .gapCursor(let anchor):
+            guard let idx = SegmentedEditorNavigation.boundaryIndex(for: anchor, in: parsed.blocks),
+                  idx > 0 else { return false }
+            let prev = parsed.blocks[idx - 1]
+            if prev.isAtomicBlock {
+                selectAtomicBlock(prev.id)
+                return true
+            }
+            if case .linkList(let listID, _) = prev, let lastID = displayedLinkItemIDs(for: listID).last {
+                selectLinkRow(blockID: listID, itemID: lastID)
+                return true
+            }
+            return navigate(direction: .up)
+        default:
+            return false
+        }
+    }
+
+    @discardableResult
+    func handleResponderDeleteForward() -> Bool {
+        guard allowsEditing else { return false }
+        switch selection {
+        case .atomicBlock(let blockID):
+            return deleteAtomicBlock(blockID: blockID)
+        case .linkListRows(let blockID, let rows):
+            removeLinkListItems(blockID: blockID, itemIDs: rows.selectedIDs)
+            return true
+        case .gapCursor(let anchor):
+            guard let idx = SegmentedEditorNavigation.boundaryIndex(for: anchor, in: parsed.blocks),
+                  idx < parsed.blocks.count else { return false }
+            let next = parsed.blocks[idx]
+            if next.isAtomicBlock {
+                selectAtomicBlock(next.id)
+                return true
+            }
+            if case .linkList(let listID, _) = next, let firstID = displayedLinkItemIDs(for: listID).first {
+                selectLinkRow(blockID: listID, itemID: firstID)
+                return true
+            }
+            return navigate(direction: .down)
+        default:
+            return false
+        }
+    }
+
+    @discardableResult
+    func handleResponderMove(direction: VerticalDirection, extendingSelection: Bool) -> Bool {
+        guard allowsEditing else { return false }
+        return navigate(direction: direction, extendingSelection: extendingSelection)
+    }
+
+    @discardableResult
+    func handleResponderSelectAll() -> Bool {
+        guard allowsEditing else { return false }
+        if case .linkListRows(let blockID, _) = selection {
+            selectAllLinkRows(blockID: blockID)
+            return true
+        }
+        return false
+    }
+
+    // MARK: - Link-List Row Selection Intents
+
+    func selectLinkRow(blockID: UUID, itemID: UUID) {
+        guard allowsEditing else { return }
+        let displayed = displayedLinkItemIDs(for: blockID)
+        guard displayed.contains(itemID) else { return }
+        flushPendingPersist()
+        commitQuickNoteIfNeeded()
+        setSelection(.linkListRows(blockID: blockID, rows: LinkRowSelection(single: itemID)))
+    }
+
+    func extendLinkRowSelection(blockID: UUID, to targetID: UUID) {
+        guard allowsEditing else { return }
+        let displayed = displayedLinkItemIDs(for: blockID)
+        guard displayed.contains(targetID) else { return }
+        if case .linkListRows(let activeID, let rows) = selection, activeID == blockID,
+           let extended = rows.extending(to: targetID, in: displayed) {
+            setSelection(.linkListRows(blockID: blockID, rows: extended))
+        } else {
+            selectLinkRow(blockID: blockID, itemID: targetID)
+        }
+    }
+
+    func toggleLinkRowSelection(blockID: UUID, itemID: UUID) {
+        guard allowsEditing else { return }
+        let displayed = displayedLinkItemIDs(for: blockID)
+        guard displayed.contains(itemID) else { return }
+        if case .linkListRows(let activeID, let rows) = selection, activeID == blockID {
+            if let toggled = rows.toggling(itemID, in: displayed) {
+                setSelection(.linkListRows(blockID: blockID, rows: toggled))
+            } else {
+                setSelection(nil)
+            }
+        } else {
+            selectLinkRow(blockID: blockID, itemID: itemID)
+        }
+    }
+
+    func selectAllLinkRows(blockID: UUID, preferredFocus: UUID? = nil) {
+        guard allowsEditing else { return }
+        let displayed = displayedLinkItemIDs(for: blockID)
+        guard let allRows = LinkRowSelection(all: displayed, preferredFocus: preferredFocus) else { return }
+        flushPendingPersist()
+        commitQuickNoteIfNeeded()
+        setSelection(.linkListRows(blockID: blockID, rows: allRows))
     }
 
     @discardableResult
     func deleteAtomicBlock(blockID: UUID) -> Bool {
         guard allowsEditing,
               let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
-              Self.isAtomicBlock(parsed.blocks[blockIndex]) else { return false }
+              parsed.blocks[blockIndex].isAtomicBlock else { return false }
         flushPendingPersist()
 
         let block = parsed.blocks[blockIndex]
@@ -1423,11 +1782,10 @@ final class SegmentedEditorSession {
             )
             focusProseBlock(prev.id, at: prev.length)
         } else if !parsed.blocks.isEmpty {
-            // Avoid silently arming an adjacent atomic block (e.g. [imageA, imageB]) for accidental deletion.
-            let gapID = UUID()
+            // Land on an ephemeral GapCursor instead of arming an adjacent atomic block or persisting blank prose.
             let insertIdx = min(blockIndex, parsed.blocks.count)
-            parsed.blocks.insert(.prose(id: gapID, text: ""), at: insertIdx)
-            afterSelection = .prose(blockIndex: insertIdx, range: NSRange(location: 0, length: 0))
+            let anchor = SegmentedEditorNavigation.gapAnchor(forBoundaryIndex: insertIdx, in: parsed.blocks)
+            afterSelection = .gapCursor(anchor)
             persist(
                 scope: .document,
                 undoActionName: actionName,
@@ -1435,11 +1793,9 @@ final class SegmentedEditorSession {
                 selectionBefore: beforeSelection,
                 selectionAfter: afterSelection
             )
-            focusProseBlock(gapID, at: 0)
+            selectGapCursor(anchor)
         } else {
-            activeFocus = nil
-            focusedProseID = nil
-            focusedItemID = nil
+            setSelection(nil, pruneEmptyProse: false)
             afterSelection = .none
             persist(
                 scope: .document,
@@ -1453,108 +1809,84 @@ final class SegmentedEditorSession {
         return true
     }
 
-    func moveFocusFromSelectedBlock(direction: Int) -> Bool {
-        guard allowsEditing,
-              let blockID = selectedBlockID,
-              let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }) else { return false }
-        if direction < 0 {
-            if blockIndex == 0 {
-                activeFocus = .title
-                focusedProseID = nil
-                focusedItemID = nil
-                onRequestActiveField?(.title)
-                return true
-            }
-            focusEndOfBlock(at: blockIndex - 1)
-            return true
-        } else if direction > 0 {
-            let nextIdx = blockIndex + 1
-            if nextIdx < parsed.blocks.count {
-                focusStartOfBlock(at: nextIdx)
-                return true
-            }
-            let newID = UUID()
-            parsed.blocks.append(.prose(id: newID, text: ""))
-            persist(scope: .document)
-            focusProseBlock(newID, at: 0)
-            return true
-        }
-        return false
-    }
+    // MARK: - Unified Navigation
 
-    func insertProseAfterSelectedBlock() -> Bool {
-        guard allowsEditing,
-              let blockID = selectedBlockID,
-              let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }) else { return false }
-        let nextIdx = blockIndex + 1
-        if nextIdx < parsed.blocks.count, case .prose(let nextID, _) = parsed.blocks[nextIdx] {
-            focusProseBlock(nextID, at: 0)
-            return true
+    @discardableResult
+    func navigate(direction: VerticalDirection, extendingSelection: Bool = false) -> Bool {
+        guard allowsEditing, let current = selection else { return false }
+        if extendingSelection, case .linkListRows(let blockID, let rows) = current {
+            let displayed = displayedLinkItemIDs(for: blockID)
+            if let nextRows = rows.steppingFocus(direction: direction, in: displayed) {
+                setSelection(.linkListRows(blockID: blockID, rows: nextRows))
+                return true
+            }
+            return false
         }
-        let newID = UUID()
-        parsed.blocks.insert(.prose(id: newID, text: ""), at: nextIdx)
-        persist(scope: .document)
-        focusProseBlock(newID, at: 0)
+
+        // If leaving an unpersisted empty prose block, prune first and navigate from its former gap boundary.
+        var effectiveCurrent = current
+        if case .prose(let proseID) = current,
+           let prunedAnchor = pruneUnpersistedEmptyProseIfNeeded(leaving: proseID) {
+            effectiveCurrent = .gapCursor(prunedAnchor)
+            selection = effectiveCurrent
+        }
+
+        guard let destination = SegmentedEditorNavigation.step(
+            from: effectiveCurrent,
+            direction: direction,
+            blocks: parsed.blocks,
+            displayedLinkItemIDs: { self.displayedLinkItemIDs(for: $0) }
+        ) else { return false }
+        applyNavigationDestination(destination)
         return true
     }
 
-    func focusStartOfBlock(at index: Int) {
-        guard index >= 0, index < parsed.blocks.count else {
-            let newID = UUID()
-            parsed.blocks.append(.prose(id: newID, text: ""))
-            persist(scope: .document)
-            focusProseBlock(newID, at: 0)
-            return
-        }
-        switch parsed.blocks[index] {
-        case .prose(let id, _):
-            focusProseBlock(id, at: 0)
-        case .checklist(_, let items):
-            if let first = items.first {
-                focusChecklistItem(first.id)
+    func enterBlock(at index: Int, edge: BlockEdge) {
+        guard let destination = SegmentedEditorNavigation.enterBlock(
+            at: index,
+            edge: edge,
+            in: parsed.blocks,
+            displayedLinkItemIDs: { self.displayedLinkItemIDs(for: $0) }
+        ) else { return }
+        applyNavigationDestination(destination)
+    }
+
+    private func applyNavigationDestination(_ destination: NavigationDestination) {
+        switch destination {
+        case .title:
+            setSelection(.title)
+            onRequestActiveField?(.title)
+        case .prose(let blockID, let atEnd):
+            if atEnd {
+                focusProseBlock(blockID)
             } else {
-                focusStartOfBlock(at: index + 1)
+                focusProseBlock(blockID, at: 0)
             }
-        case .linkList(let listID, let items):
-            if allowsEditing, let first = visibleLinkListItems(in: items).first {
-                focusLinkList(blockID: listID, target: .item(first.id))
-            } else {
-                focusStartOfBlock(at: index + 1)
-            }
-        case .attachment(let id, _, _), .cards(let id, _, _), .inlineView(let id, _, _), .kanbanColumn(let id, _, _), .mermaid(let id, _, _), .pluginBlock(let id, _, _, _):
-            selectAtomicBlock(id)
-        case .table:
-            focusStartOfBlock(at: index + 1)
+        case .checklistItem(_, let itemID):
+            focusChecklistItem(itemID)
+        case .linkListEdit(let blockID, let itemID):
+            focusLinkList(blockID: blockID, target: .item(itemID))
+        case .linkListRow(let blockID, let itemID):
+            selectLinkRow(blockID: blockID, itemID: itemID)
+        case .atomicBlock(let blockID):
+            selectAtomicBlock(blockID)
+            requestScrollToBlock(blockID)
+        case .gapCursor(let anchor):
+            selectGapCursor(anchor)
         }
     }
 
     func focusChecklistItem(_ itemID: UUID) {
-        if let blockIdx = blockIndex(containing: itemID) {
-            lastInsertionAnchor = .checklistItem(blockID: parsed.blocks[blockIdx].id, itemID: itemID)
-        }
-        focusedProseID = nil
-        focusedItemID = itemID
+        guard let blockIdx = blockIndex(containing: itemID) else { return }
+        setSelection(.checklistItem(blockID: parsed.blocks[blockIdx].id, itemID: itemID))
         onRequestActiveField?(.checklistItem(itemID))
         itemFocusTokens[itemID, default: 0] += 1
     }
 
-    func visibleLinkListItems(in items: [SegmentedLinkListItem]) -> [SegmentedLinkListItem] {
-        guard let store else { return items }
-        return items.filter { item in
-            guard let resolved = store.linkedNoteSummary(item.target, from: path) else {
-                return true
-            }
-            return !resolved.isArchived
-        }
-    }
-
     func focusLinkList(blockID: UUID, target: LinkListFocusTarget) {
         guard allowsEditing else { return }
-        lastInsertionAnchor = .afterBlock(blockID)
-        focusedProseID = nil
-        focusedItemID = nil
         onRequestActiveField?(nil)
-        activeFocus = .linkList(blockID)
+        setSelection(.linkListEdit(blockID: blockID))
         linkListFocusCounter += 1
         linkListFocusRequest = LinkListFocusRequest(
             blockID: blockID,
@@ -1563,81 +1895,31 @@ final class SegmentedEditorSession {
         )
     }
 
+    @discardableResult
     func moveFocusOutOfLinkList(blockID: UUID, delta: Int) -> Bool {
-        guard allowsEditing,
-              let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }) else { return false }
-        if activeFocus == .linkList(blockID) {
-            activeFocus = nil
-        }
-        if delta < 0 {
-            if blockIndex == 0 {
-                focusedProseID = nil
-                focusedItemID = nil
-                onRequestActiveField?(.title)
-                return true
-            }
-            focusEndOfBlock(at: blockIndex - 1)
-            return true
-        } else if delta > 0 {
-            var nextIdx = blockIndex + 1
-            while nextIdx < parsed.blocks.count {
-                switch parsed.blocks[nextIdx] {
-                case .prose(let id, _):
-                    focusProseBlock(id, at: 0)
-                    return true
-                case .checklist(_, let items):
-                    if let first = items.first {
-                        focusChecklistItem(first.id)
-                        return true
-                    }
-                    nextIdx += 1
-                case .linkList(let nextListID, let items):
-                    if let first = visibleLinkListItems(in: items).first {
-                        focusLinkList(blockID: nextListID, target: .item(first.id))
-                        return true
-                    }
-                    nextIdx += 1
-                case .attachment, .table, .cards, .inlineView, .kanbanColumn, .mermaid, .pluginBlock:
-                    nextIdx += 1
-                }
-            }
-            let newID = UUID()
-            parsed.blocks.append(.prose(id: newID, text: ""))
-            persist(scope: .document)
-            focusProseBlock(newID, at: 0)
-            return true
-        }
-        return false
+        guard allowsEditing else { return false }
+        let direction: VerticalDirection = delta < 0 ? .up : .down
+        guard let destination = SegmentedEditorNavigation.step(
+            from: .linkListEdit(blockID: blockID),
+            direction: direction,
+            blocks: parsed.blocks,
+            displayedLinkItemIDs: { self.displayedLinkItemIDs(for: $0) }
+        ) else { return false }
+        applyNavigationDestination(destination)
+        return true
     }
 
-    func focusEndOfBlock(at index: Int) {
-        guard index >= 0, index < parsed.blocks.count else {
-            focusedItemID = nil
-            focusedProseID = nil
-            onRequestActiveField?(.title)
-            return
-        }
-        switch parsed.blocks[index] {
-        case .prose(let id, _):
-            focusProseBlock(id)
-        case .checklist(_, let items):
-            if let last = items.last {
-                focusChecklistItem(last.id)
-            } else {
-                focusEndOfBlock(at: index - 1)
-            }
-        case .linkList(let listID, let items):
-            if allowsEditing,
-               let last = visibleLinkListItems(in: items).last {
-                focusLinkList(blockID: listID, target: .item(last.id))
-            } else {
-                focusEndOfBlock(at: index - 1)
-            }
-        case .attachment(let id, _, _), .cards(let id, _, _), .inlineView(let id, _, _), .kanbanColumn(let id, _, _), .mermaid(let id, _, _), .pluginBlock(let id, _, _, _):
-            selectAtomicBlock(id)
-        case .table:
-            focusEndOfBlock(at: index - 1)
-        }
+    @discardableResult
+    func moveFocusFromTitleDown() -> Bool {
+        guard allowsEditing else { return false }
+        guard let destination = SegmentedEditorNavigation.step(
+            from: .title,
+            direction: .down,
+            blocks: parsed.blocks,
+            displayedLinkItemIDs: { self.displayedLinkItemIDs(for: $0) }
+        ) else { return false }
+        applyNavigationDestination(destination)
+        return true
     }
 
     private func mergeAdjacentProseBlocks() {
@@ -1672,9 +1954,6 @@ final class SegmentedEditorSession {
         guard expectedBody == persistedBody else { return }
 
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            if isTransitioningToSelectedBlock || selectedBlockID != nil {
-                return
-            }
             removeEmptyProseBlock(at: blockIndex)
             return
         }
@@ -1709,53 +1988,12 @@ final class SegmentedEditorSession {
     }
 
     func moveFocusAcrossBlocks(fromProseID blockID: UUID, delta: Int) -> Bool {
-        guard allowsEditing,
-              let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }) else { return false }
-        if delta < 0 {
-            if blockIndex == 0 {
-                focusedProseID = nil
-                onRequestActiveField?(.title)
-                return true
-            }
-            focusEndOfBlock(at: blockIndex - 1)
-            return true
-        } else if delta > 0 {
-            var nextIdx = blockIndex + 1
-            while nextIdx < parsed.blocks.count {
-                switch parsed.blocks[nextIdx] {
-                case .prose(let id, _):
-                    focusProseBlock(id, at: 0)
-                    return true
-                case .checklist(_, let items):
-                    if let first = items.first {
-                        focusChecklistItem(first.id)
-                        return true
-                    }
-                    nextIdx += 1
-                case .linkList(let listID, let items):
-                    if let first = visibleLinkListItems(in: items).first {
-                        focusLinkList(blockID: listID, target: .item(first.id))
-                        return true
-                    }
-                    nextIdx += 1
-                case .attachment(let id, _, _), .cards(let id, _, _), .inlineView(let id, _, _), .kanbanColumn(let id, _, _), .mermaid(let id, _, _), .pluginBlock(let id, _, _, _):
-                    selectAtomicBlock(id)
-                    return true
-                case .table:
-                    nextIdx += 1
-                }
-            }
-            // If we stepped over a trailing widget (so there's no prose below), create a trailing prose block.
-            if blockIndex < parsed.blocks.count - 1 {
-                let newID = UUID()
-                parsed.blocks.append(.prose(id: newID, text: ""))
-                persist(scope: .document)
-                focusProseBlock(newID, at: 0)
-                return true
-            }
-            return false
+        guard allowsEditing else { return false }
+        let direction: VerticalDirection = delta < 0 ? .up : .down
+        if selection != .prose(blockID: blockID) {
+            selection = .prose(blockID: blockID)
         }
-        return false
+        return navigate(direction: direction)
     }
 
     func handleProseBackspaceAtStart(blockID: UUID) -> Bool {
@@ -1773,7 +2011,7 @@ final class SegmentedEditorSession {
             if isEmpty {
                 parsed.blocks.remove(at: 0)
                 persist(scope: .document)
-                focusedProseID = nil
+                setSelection(.title, pruneEmptyProse: false)
                 onRequestActiveField?(.title)
                 return true
             }
@@ -1799,7 +2037,7 @@ final class SegmentedEditorSession {
         }
 
         // Two-step atomic block deletion: first Backspace selects the preceding atomic block instead of deleting it.
-        if Self.isAtomicBlock(parsed.blocks[blockIndex - 1]) {
+        if parsed.blocks[blockIndex - 1].isAtomicBlock {
             selectAtomicBlock(parsed.blocks[blockIndex - 1].id)
             return true
         }
@@ -1808,11 +2046,11 @@ final class SegmentedEditorSession {
             parsed.blocks.remove(at: blockIndex)
             mergeAdjacentProseBlocks()
             persist(scope: .document, undoActionName: "Delete", isStructural: true)
-            focusEndOfBlock(at: min(blockIndex - 1, parsed.blocks.count - 1))
+            enterBlock(at: min(blockIndex - 1, parsed.blocks.count - 1), edge: .end)
             return true
         }
 
-        focusEndOfBlock(at: blockIndex - 1)
+        enterBlock(at: blockIndex - 1, edge: .end)
         return true
     }
 
@@ -1822,7 +2060,7 @@ final class SegmentedEditorSession {
               case .prose(_, let text) = parsed.blocks[blockIndex] else { return false }
         let nextIndex = blockIndex + 1
         if nextIndex < parsed.blocks.count {
-            if Self.isAtomicBlock(parsed.blocks[nextIndex]) {
+            if parsed.blocks[nextIndex].isAtomicBlock {
                 selectAtomicBlock(parsed.blocks[nextIndex].id)
                 return true
             }
@@ -1864,7 +2102,7 @@ final class SegmentedEditorSession {
         parsed.blocks.remove(at: blockIndex)
         mergeAdjacentProseBlocks()
         persist(scope: .document)
-        focusedProseID = nil
+        setSelection(nil, pruneEmptyProse: false)
         if blockIndex < parsed.blocks.count {
             switch parsed.blocks[blockIndex] {
             case .prose(let id, _):
@@ -1873,13 +2111,13 @@ final class SegmentedEditorSession {
                 if let first = items.first {
                     focusChecklistItem(first.id)
                 } else {
-                    focusEndOfBlock(at: blockIndex - 1)
+                    enterBlock(at: blockIndex - 1, edge: .end)
                 }
             case .attachment, .linkList, .table, .cards, .inlineView, .kanbanColumn, .mermaid, .pluginBlock:
-                focusEndOfBlock(at: blockIndex - 1)
+                enterBlock(at: blockIndex - 1, edge: .end)
             }
         } else {
-            focusEndOfBlock(at: blockIndex - 1)
+            enterBlock(at: blockIndex - 1, edge: .end)
         }
         return true
     }
@@ -1912,7 +2150,7 @@ final class SegmentedEditorSession {
             }
             persist(scope: .checklist)
             if allowsEditing {
-                focusEndOfBlock(at: blockIndex - 1)
+                enterBlock(at: blockIndex - 1, edge: .end)
             } else {
                 dismissEditing()
             }
@@ -1929,7 +2167,7 @@ final class SegmentedEditorSession {
         if focusedItemID != nil {
             commitQuickNoteIfNeeded()
             withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                focusedItemID = nil
+                setSelection(nil, pruneEmptyProse: false)
             }
             onRequestActiveField?(nil)
         }
@@ -1946,10 +2184,7 @@ final class SegmentedEditorSession {
                 focusProseBlock(lastID, at: lastLen)
             }
         } else {
-            let newID = UUID()
-            parsed.blocks.append(.prose(id: newID, text: ""))
-            persist(scope: .document)
-            focusProseBlock(newID)
+            _ = materializeProse(at: .trailing, initialText: "")
         }
     }
 
@@ -1976,16 +2211,27 @@ final class SegmentedEditorSession {
         }
     }
 
-    /// Restores the last active prose block + selection (or checklist item) if focus was
+    private func activeGapAnchorForFormatting() -> GapAnchor? {
+        if case .gapCursor(let anchor) = selection {
+            return anchor
+        }
+        if selection == nil, case .gapCursor(let anchor) = lastInsertionAnchor {
+            return anchor
+        }
+        return nil
+    }
+
+    /// Restores the last active prose block + selection (or checklist item / gap cursor) if focus was
     /// temporarily stolen by a modal overlay such as the Command Palette.
     private func restoreLastEditableFocusIfNeeded() {
-        guard focusedProseID == nil, focusedItemID == nil else { return }
+        guard focusedProseID == nil, focusedItemID == nil, gapCursorAnchor == nil else { return }
         switch lastInsertionAnchor {
-        case .prose(let blockID, let selection) where hasProseBlock(id: blockID):
-            focusProseBlock(blockID, selection: selection)
-        case .checklistItem(_, let itemID) where blockIndex(containing: itemID) != nil:
-            focusedItemID = itemID
-            activeFocus = .checklistItem(itemID)
+        case .prose(let blockID, let sel) where hasProseBlock(id: blockID):
+            focusProseBlock(blockID, selection: sel)
+        case .checklistItem(let blockID, let itemID) where blockIndex(containing: itemID) != nil:
+            setSelection(.checklistItem(blockID: blockID, itemID: itemID), pruneEmptyProse: false)
+        case .gapCursor(let anchor):
+            selectGapCursor(anchor)
         default:
             break
         }
@@ -2021,11 +2267,10 @@ final class SegmentedEditorSession {
                 breakOutOfChecklistIntoProse(asBullet: true)
             } else if focusedProseID != nil {
                 proseAction = .toggleBullet
+            } else if let anchor = activeGapAnchorForFormatting() {
+                _ = materializeProse(at: anchor, initialText: "- ")
             } else {
-                let newID = UUID()
-                parsed.blocks.append(.prose(id: newID, text: "- "))
-                persist(scope: .document)
-                focusProseBlock(newID)
+                _ = materializeProse(at: .trailing, initialText: "- ")
             }
             return true
         case .createPageFromSelection:
@@ -2055,10 +2300,8 @@ final class SegmentedEditorSession {
             case .h3: prefix = "### "
             case .body: prefix = ""
             }
-            let newID = UUID()
-            parsed.blocks.append(.prose(id: newID, text: prefix))
-            persist(scope: .document)
-            focusProseBlock(newID)
+            let targetAnchor = activeGapAnchorForFormatting() ?? .trailing
+            _ = materializeProse(at: targetAnchor, initialText: prefix)
         }
     }
 
@@ -2068,13 +2311,26 @@ final class SegmentedEditorSession {
             breakOutOfChecklistIntoProse()
         } else if focusedProseID != nil {
             proseAction = .convertLineToChecklist
+        } else if let anchor = activeGapAnchorForFormatting(),
+                  let insertIndex = SegmentedEditorNavigation.boundaryIndex(for: anchor, in: parsed.blocks) {
+            let newItem = SegmentedChecklistItem(isChecked: false, title: "")
+            let checklistID = UUID()
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                parsed.blocks.insert(.checklist(id: checklistID, items: [newItem]), at: insertIndex)
+                setSelection(.checklistItem(blockID: checklistID, itemID: newItem.id), pruneEmptyProse: false)
+                quickNoteBaseline = QuickNoteBaseline(itemID: newItem.id, childPath: nil, text: "")
+                quickNoteDraft = ""
+                itemFocusTokens[newItem.id, default: 0] += 1
+            }
+            onRequestActiveField?(.checklistItem(newItem.id))
+            persist(scope: .document)
         } else {
             // Reuse trailing empty checklist item instead of stacking blank rows
-            if case .checklist(_, let items) = parsed.blocks.last,
+            if case .checklist(let checklistID, let items) = parsed.blocks.last,
                let existingEmpty = items.last,
                existingEmpty.linkTarget == nil,
                existingEmpty.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                focusedItemID = existingEmpty.id
+                setSelection(.checklistItem(blockID: checklistID, itemID: existingEmpty.id), pruneEmptyProse: false)
                 quickNoteDraft = ""
                 onRequestActiveField?(.checklistItem(existingEmpty.id))
                 itemFocusTokens[existingEmpty.id, default: 0] += 1
@@ -2082,13 +2338,17 @@ final class SegmentedEditorSession {
             }
             let newItem = SegmentedChecklistItem(isChecked: false, title: "")
             withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                let targetChecklistID: UUID
                 if case .checklist(let id, var items) = parsed.blocks.last {
                     items.append(newItem)
                     parsed.blocks[parsed.blocks.count - 1] = .checklist(id: id, items: items)
+                    targetChecklistID = id
                 } else {
-                    parsed.blocks.append(.checklist(items: [newItem]))
+                    let id = UUID()
+                    parsed.blocks.append(.checklist(id: id, items: [newItem]))
+                    targetChecklistID = id
                 }
-                focusedItemID = newItem.id
+                setSelection(.checklistItem(blockID: targetChecklistID, itemID: newItem.id), pruneEmptyProse: false)
                 quickNoteBaseline = QuickNoteBaseline(itemID: newItem.id, childPath: nil, text: "")
                 quickNoteDraft = ""
                 itemFocusTokens[newItem.id, default: 0] += 1
@@ -2173,15 +2433,15 @@ final class SegmentedEditorSession {
         let cleanAfter = after.trimmingCharacters(in: .newlines)
         let newItem = SegmentedDocumentCodec.parseChecklistLine("- [ ] \(initialTitle)")
             ?? SegmentedChecklistItem(isChecked: false, title: initialTitle)
+        let checklistID = UUID()
         var replacement: [SegmentedBlock] = []
         if !cleanBefore.isEmpty { replacement.append(.prose(text: cleanBefore)) }
-        replacement.append(.checklist(items: [newItem]))
+        replacement.append(.checklist(id: checklistID, items: [newItem]))
         if !cleanAfter.isEmpty { replacement.append(.prose(text: cleanAfter)) }
 
         withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
             parsed.blocks.replaceSubrange(blockIndex...blockIndex, with: replacement)
-            focusedProseID = nil
-            focusedItemID = newItem.id
+            setSelection(.checklistItem(blockID: checklistID, itemID: newItem.id), pruneEmptyProse: false)
             quickNoteBaseline = QuickNoteBaseline(itemID: newItem.id, childPath: nil, text: "")
             quickNoteDraft = ""
             itemFocusTokens[newItem.id, default: 0] += 1
@@ -2302,7 +2562,7 @@ final class SegmentedEditorSession {
         withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
             items.insert(next, at: idx + 1)
             parsed.blocks[blockIndex] = .checklist(id: id, items: items)
-            focusedItemID = next.id
+            setSelection(.checklistItem(blockID: id, itemID: next.id), pruneEmptyProse: false)
             rawInlineEditingItemID = next.id
             quickNoteBaseline = QuickNoteBaseline(itemID: next.id, childPath: nil, text: "")
             quickNoteDraft = ""
@@ -2391,7 +2651,7 @@ final class SegmentedEditorSession {
     func moveChecklistFocus(blockIndex: Int, itemID: UUID, delta: Int, proxy: ScrollViewProxy? = nil) {
         guard allowsEditing,
               blockIndex < parsed.blocks.count,
-              case .checklist(_, let items) = parsed.blocks[blockIndex],
+              case .checklist(let blockID, let items) = parsed.blocks[blockIndex],
               let idx = items.firstIndex(where: { $0.id == itemID }) else { return }
 
         let targetIdx = idx + delta
@@ -2399,63 +2659,33 @@ final class SegmentedEditorSession {
             let nextID = items[targetIdx].id
             activateChecklistFocus(itemID: nextID, proxy: proxy)
             focusChecklistItem(nextID)
-        } else if delta < 0 {
-            guard allowsEditing else { return }
-            commitQuickNoteIfNeeded()
-            pruneEmptyChecklistItems(keeping: nil)
-            focusEndOfBlock(at: blockIndex - 1)
-        } else if delta > 0 {
-            var nextBlockIdx = blockIndex + 1
-            while nextBlockIdx < parsed.blocks.count {
-                switch parsed.blocks[nextBlockIdx] {
-                case .prose(let id, _):
-                    guard allowsEditing else { return }
-                    commitQuickNoteIfNeeded()
-                    pruneEmptyChecklistItems(keeping: nil)
-                    focusProseBlock(id, at: 0)
-                    return
-                case .checklist(_, let nextItems):
-                    if let first = nextItems.first {
-                        commitQuickNoteIfNeeded()
-                        pruneEmptyChecklistItems(keeping: nil)
-                        activateChecklistFocus(itemID: first.id, proxy: proxy)
-                        focusChecklistItem(first.id)
-                        return
-                    }
-                    nextBlockIdx += 1
-                case .linkList(let listID, let nextItems):
-                    if allowsEditing,
-                       let first = visibleLinkListItems(in: nextItems).first {
-                        commitQuickNoteIfNeeded()
-                        pruneEmptyChecklistItems(keeping: nil)
-                        focusLinkList(blockID: listID, target: .item(first.id))
-                        return
-                    }
-                    nextBlockIdx += 1
-                case .attachment, .table, .cards, .inlineView, .kanbanColumn, .mermaid, .pluginBlock:
-                    nextBlockIdx += 1
-                }
+            return
+        }
+
+        commitQuickNoteIfNeeded()
+        pruneEmptyChecklistItems(keeping: nil)
+        let direction: VerticalDirection = delta < 0 ? .up : .down
+        if let destination = SegmentedEditorNavigation.step(
+            from: .checklistItem(blockID: blockID, itemID: itemID),
+            direction: direction,
+            blocks: parsed.blocks,
+            displayedLinkItemIDs: { self.displayedLinkItemIDs(for: $0) }
+        ) {
+            if case .checklistItem(_, let nextID) = destination {
+                activateChecklistFocus(itemID: nextID, proxy: proxy)
             }
-            // Always allow pressing Down past a trailing checklist into a new prose block.
-            if allowsEditing {
-                commitQuickNoteIfNeeded()
-                pruneEmptyChecklistItems(keeping: nil)
-                let newID = UUID()
-                parsed.blocks.append(.prose(id: newID, text: ""))
-                persist(scope: .document)
-                focusProseBlock(newID, at: 0)
-            }
+            applyNavigationDestination(destination)
         }
     }
 
     func appendNewItem(blockIndex: Int) {
         guard allowsEditing else { return }
         if blockIndex < parsed.blocks.count,
-           case .checklist(_, let items) = parsed.blocks[blockIndex],
+           case .checklist(let checklistID, let items) = parsed.blocks[blockIndex],
            let existingEmpty = items.last,
            existingEmpty.linkTarget == nil,
            existingEmpty.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            focusedItemID = existingEmpty.id
+            setSelection(.checklistItem(blockID: checklistID, itemID: existingEmpty.id), pruneEmptyProse: false)
             quickNoteDraft = ""
             itemFocusTokens[existingEmpty.id, default: 0] += 1
             onRequestActiveField?(.checklistItem(existingEmpty.id))
@@ -2467,7 +2697,9 @@ final class SegmentedEditorSession {
             mutateChecklist(blockIndex: blockIndex) { items in
                 items.append(newItem)
             }
-            focusedItemID = newItem.id
+            if blockIndex < parsed.blocks.count {
+                setSelection(.checklistItem(blockID: parsed.blocks[blockIndex].id, itemID: newItem.id), pruneEmptyProse: false)
+            }
             quickNoteBaseline = QuickNoteBaseline(itemID: newItem.id, childPath: nil, text: "")
             quickNoteDraft = ""
             itemFocusTokens[newItem.id, default: 0] += 1
@@ -2496,19 +2728,136 @@ final class SegmentedEditorSession {
         persist(scope: .document)
     }
 
-    func removeLinkListItem(blockID: UUID, itemID: UUID) {
+    func removeLinkListItems(blockID: UUID, itemIDs: Set<UUID>) {
         guard allowsEditing,
+              !itemIDs.isEmpty,
               let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
-              case .linkList(let id, var items) = parsed.blocks[blockIndex],
-              let itemIndex = items.firstIndex(where: { $0.id == itemID }) else { return }
-        items.remove(at: itemIndex)
+              case .linkList(let id, var items) = parsed.blocks[blockIndex] else { return }
+        flushPendingPersist()
+
+        // Reconcile against currently displayed items so hidden/archived rows are never silently deleted.
+        let displayedBefore = linkListProjection(for: blockID).displayed
+        let allowedIDs = Set(displayedBefore.map(\.id))
+        let targetIDs = itemIDs.intersection(allowedIDs)
+        guard !targetIDs.isEmpty else {
+            reconcileSelection()
+            return
+        }
+
+        let targetByID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.target) })
+        let selectedTargets = displayedBefore.filter { targetIDs.contains($0.id) }.map(\.target)
+        let beforeSelection: UndoSelection = {
+            if case .linkListRows(let activeID, let rows) = selection,
+               activeID == blockID,
+               let anchorTarget = targetByID[rows.anchorID],
+               let focusTarget = targetByID[rows.focusID],
+               !selectedTargets.isEmpty {
+                return .linkListRows(
+                    blockIndex: blockIndex,
+                    selectedTargets: selectedTargets,
+                    anchorTarget: anchorTarget,
+                    focusTarget: focusTarget
+                )
+            }
+            let firstTarget = selectedTargets.first ?? ""
+            let lastTarget = selectedTargets.last ?? firstTarget
+            return .linkListRows(
+                blockIndex: blockIndex,
+                selectedTargets: selectedTargets,
+                anchorTarget: firstTarget,
+                focusTarget: lastTarget
+            )
+        }()
+
+        let firstRemovedDisplayedIdx = displayedBefore.firstIndex(where: { targetIDs.contains($0.id) }) ?? 0
+        items.removeAll(where: { targetIDs.contains($0.id) })
+
+        let hadPrevProse: (id: UUID, length: Int)? = {
+            guard blockIndex > 0, case .prose(let prevID, let prevText) = parsed.blocks[blockIndex - 1] else { return nil }
+            return (prevID, (prevText as NSString).length)
+        }()
+        let hadNextProse: Bool = {
+            guard blockIndex + 1 < parsed.blocks.count, case .prose = parsed.blocks[blockIndex + 1] else { return false }
+            return true
+        }()
+
+        let actionName = targetIDs.count == 1 ? "Remove Link" : "Remove \(targetIDs.count) Links"
+
         if items.isEmpty {
             parsed.blocks.remove(at: blockIndex)
-            mergeAdjacentProseBlocks()
-        } else {
-            parsed.blocks[blockIndex] = .linkList(id: id, items: items)
+            if let prev = hadPrevProse, hadNextProse {
+                mergeAdjacentProseBlocks()
+                let afterSel = UndoSelection.prose(blockIndex: blockIndex - 1, range: NSRange(location: prev.length, length: 0))
+                persist(scope: .document, undoActionName: actionName, isStructural: true, selectionBefore: beforeSelection, selectionAfter: afterSel)
+                focusProseBlock(prev.id, at: prev.length)
+            } else if let prev = hadPrevProse {
+                let afterSel = UndoSelection.prose(blockIndex: blockIndex - 1, range: NSRange(location: prev.length, length: 0))
+                persist(scope: .document, undoActionName: actionName, isStructural: true, selectionBefore: beforeSelection, selectionAfter: afterSel)
+                focusProseBlock(prev.id, at: prev.length)
+            } else if blockIndex < parsed.blocks.count, case .prose(let nextID, _) = parsed.blocks[blockIndex] {
+                let afterSel = UndoSelection.prose(blockIndex: blockIndex, range: NSRange(location: 0, length: 0))
+                persist(scope: .document, undoActionName: actionName, isStructural: true, selectionBefore: beforeSelection, selectionAfter: afterSel)
+                focusProseBlock(nextID, at: 0)
+            } else if !parsed.blocks.isEmpty {
+                let insertIdx = min(blockIndex, parsed.blocks.count)
+                let anchor = SegmentedEditorNavigation.gapAnchor(forBoundaryIndex: insertIdx, in: parsed.blocks)
+                let afterSel = UndoSelection.gapCursor(anchor)
+                persist(scope: .document, undoActionName: actionName, isStructural: true, selectionBefore: beforeSelection, selectionAfter: afterSel)
+                selectGapCursor(anchor)
+            } else {
+                setSelection(nil, pruneEmptyProse: false)
+                persist(scope: .document, undoActionName: actionName, isStructural: true, selectionBefore: beforeSelection, selectionAfter: .none)
+                responderFocusToken &+= 1
+            }
+            return
         }
-        persist(scope: .document)
+
+        parsed.blocks[blockIndex] = .linkList(id: id, items: items)
+        let remainingDisplayed = linkListProjection(for: blockID).displayed
+        let afterSelection: UndoSelection
+        let nextRowSelection: LinkRowSelection?
+        if !remainingDisplayed.isEmpty {
+            let nextIdx = min(firstRemovedDisplayedIdx, remainingDisplayed.count - 1)
+            let nextItem = remainingDisplayed[nextIdx]
+            nextRowSelection = LinkRowSelection(single: nextItem.id)
+            afterSelection = .linkListRows(
+                blockIndex: blockIndex,
+                selectedTargets: [nextItem.target],
+                anchorTarget: nextItem.target,
+                focusTarget: nextItem.target
+            )
+        } else {
+            nextRowSelection = nil
+            let anchor = SegmentedEditorNavigation.gapAnchor(forBoundaryIndex: blockIndex, in: parsed.blocks)
+            afterSelection = .gapCursor(anchor)
+        }
+
+        persist(
+            scope: .document,
+            undoActionName: actionName,
+            isStructural: true,
+            selectionBefore: beforeSelection,
+            selectionAfter: afterSelection
+        )
+
+        // If removing rows caused the codec to demote a remaining 1-item link list into an adjacent plain bullet list,
+        // keep `parsed` synchronized with `persistedDocument`.
+        if persistedDocument.blocks.count != parsed.blocks.count {
+            parsed = persistedDocument
+            reconcileSelection()
+            return
+        }
+
+        if let nextRowSelection {
+            setSelection(.linkListRows(blockID: blockID, rows: nextRowSelection), pruneEmptyProse: false)
+        } else {
+            let anchor = SegmentedEditorNavigation.gapAnchor(forBoundaryIndex: blockIndex, in: parsed.blocks)
+            if isGapBoundary(at: blockIndex) {
+                selectGapCursor(anchor)
+            } else {
+                setSelection(nil, pruneEmptyProse: false)
+            }
+        }
     }
 
     func reorderLinkListItem(blockID: UUID, draggedID: UUID, targetID: UUID) {
@@ -2529,7 +2878,7 @@ final class SegmentedEditorSession {
               delta != 0,
               let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
               case .linkList(let id, var items) = parsed.blocks[blockIndex] else { return }
-        let visible = visibleLinkListItems(in: items)
+        let visible = linkListProjection(for: blockID).displayed
         guard let fromVisibleIndex = visible.firstIndex(where: { $0.id == itemID }) else { return }
         let toVisibleIndex = fromVisibleIndex + delta
         guard visible.indices.contains(toVisibleIndex) else { return }

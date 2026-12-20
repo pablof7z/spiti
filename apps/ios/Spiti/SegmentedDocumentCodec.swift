@@ -153,6 +153,15 @@ enum SegmentedBlock: Identifiable, Equatable {
         case .attachment(let id, _, _): return id
         }
     }
+
+    var isAtomicBlock: Bool {
+        switch self {
+        case .attachment, .cards, .inlineView, .kanbanColumn, .mermaid, .pluginBlock:
+            return true
+        case .prose, .checklist, .linkList, .table:
+            return false
+        }
+    }
 }
 
 struct SegmentedDocument: Equatable {
@@ -682,13 +691,6 @@ enum SegmentedDocumentCodec {
                 if let matchIdx = oldItems.indices.first(where: { idx in
                     !usedOld.contains(idx) && oldItems[idx].target == item.target
                 }) {
-                    usedOld.insert(matchIdx)
-                    result[newIdx].id = oldItems[matchIdx].id
-                }
-            }
-            for newIdx in result.indices {
-                if oldItems.contains(where: { $0.id == result[newIdx].id }) { continue }
-                if let matchIdx = oldItems.indices.first(where: { !usedOld.contains($0) }) {
                     usedOld.insert(matchIdx)
                     result[newIdx].id = oldItems[matchIdx].id
                 }

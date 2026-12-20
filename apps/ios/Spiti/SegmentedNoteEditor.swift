@@ -258,6 +258,12 @@ struct SegmentedNoteEditor: View {
         session.store = store
         session.path = path
         session.showsProperties = showsProperties
+        session.syncLinkListDisplayOptions(LinkListDisplayOptions(
+            folderSort: folderSort,
+            collapseWindow: collapseWindow,
+            showArchived: showArchived,
+            allowsFolderSortControls: onChangeFolderSort != nil
+        ))
         session.liveMarkers = liveMarkers
         session.onAttach = onAttach
         session.canTakePhoto = canTakePhoto
@@ -363,7 +369,12 @@ struct SegmentedNoteEditor: View {
                                                     activeField = nil
                                                 }
                                             }
-                                        )
+                                        ),
+                                        onMoveDown: {
+                                            if session.moveFocusFromTitleDown() {
+                                                activeField = nil
+                                            }
+                                        }
                                     )
                                     .accessibilityIdentifier("segmented-note-title")
                                     #else
@@ -428,6 +439,18 @@ struct SegmentedNoteEditor: View {
                         ForEach(Array(session.parsed.blocks.enumerated()), id: \.element.id) { blockIndex, block in
                             if imageDropInsertionIndex == blockIndex {
                                 imageDropIndicator
+                            }
+                            if allowsEditing, session.isGapBoundary(at: blockIndex) {
+                                let anchor = GapAnchor.before(blockID: block.id)
+                                EditorGapSlotView(
+                                    isActive: session.gapCursorAnchor == anchor,
+                                    accessibilityID: "editor-gap-slot-\(blockIndex)",
+                                    onTap: {
+                                        activeField = nil
+                                        session.selectGapCursor(anchor)
+                                        onFocusChange(true)
+                                    }
+                                )
                             }
                             switch block {
                             case .prose(let blockID, let text):
@@ -522,16 +545,11 @@ struct SegmentedNoteEditor: View {
                                         if focused {
                                             session.commitQuickNoteIfNeeded()
                                             session.pruneEmptyChecklistItems(keeping: nil)
-                                            session.setWidgetFocus(.prose(blockID))
+                                            session.setSelection(.prose(blockID: blockID))
                                             onFocusChange(true)
                                         } else {
                                             session.resegmentAfterProseBlur(blockID: blockID)
-                                            if session.focusedProseID == blockID {
-                                                session.focusedProseID = nil
-                                            }
-                                            if session.activeFocus == .prose(blockID) {
-                                                session.activeFocus = nil
-                                            }
+                                            session.clearSelectionIfMatches(.prose(blockID: blockID))
                                             if !session.isAnyBlockFocused && activeField == nil {
                                                 onFocusChange(false)
                                             }
@@ -676,29 +694,27 @@ struct SegmentedNoteEditor: View {
                                 }
 
                             case .linkList(let blockID, let items):
-                                let isFolderLinkList = onChangeFolderSort != nil && (
-                                    items.contains(where: { !WorkspacePath.isExternalURL($0.target) })
-                                        || !store.directoryCards(
-                                            forDocumentPath: path,
-                                            includeHidden: store.showHiddenPaths,
-                                            includeArchived: true
-                                        ).isEmpty
-                                )
+                                let projection = session.linkListProjection(for: blockID)
+                                let selectedRowIDs = session.selectedLinkListRowIDs(for: blockID)
                                 SegmentedLinkListSection(
                                     items: items,
+                                    projection: projection,
                                     store: store,
                                     parentPath: path,
                                     appearance: appearance,
                                     allowsEditing: allowsEditing,
                                     isNoteActivelyEditing: allowsEditing && (session.isAnyBlockFocused || activeField != nil),
                                     focusRequest: session.linkListFocusRequest?.blockID == blockID ? session.linkListFocusRequest : nil,
+                                    selectedRowIDs: selectedRowIDs,
                                     folderSort: folderSort,
                                     collapseWindow: collapseWindow,
                                     showArchived: showArchived,
-                                    showsFolderSortControls: isFolderLinkList,
                                     onChangeFolderSort: onChangeFolderSort,
                                     onChangeCollapseWindow: onChangeCollapseWindow,
                                     onToggleShowArchived: onToggleShowArchived,
+                                    onToggleExpanded: {
+                                        session.toggleLinkListExpanded(blockID: blockID)
+                                    },
                                     onOpenLink: { target in
                                         onOpenLinkedTarget(target)
                                     },
@@ -711,8 +727,33 @@ struct SegmentedNoteEditor: View {
                                     onUpdateItem: { updatedItem in
                                         session.updateLinkListItem(blockID: blockID, item: updatedItem)
                                     },
-                                    onRemoveItem: { itemID in
-                                        session.removeLinkListItem(blockID: blockID, itemID: itemID)
+                                    onRemoveItems: { itemIDs in
+                                        session.removeLinkListItems(blockID: blockID, itemIDs: itemIDs)
+                                    },
+                                    onSelectRow: { itemID in
+                                        activeField = nil
+                                        session.selectLinkRow(blockID: blockID, itemID: itemID)
+                                        onFocusChange(true)
+                                    },
+                                    onExtendRowSelection: { itemID in
+                                        activeField = nil
+                                        session.extendLinkRowSelection(blockID: blockID, to: itemID)
+                                        onFocusChange(true)
+                                    },
+                                    onToggleRowSelection: { itemID in
+                                        activeField = nil
+                                        session.toggleLinkRowSelection(blockID: blockID, itemID: itemID)
+                                        if session.isAnyBlockFocused {
+                                            onFocusChange(true)
+                                        }
+                                    },
+                                    onSelectAllRows: { preferredFocus in
+                                        activeField = nil
+                                        session.selectAllLinkRows(blockID: blockID, preferredFocus: preferredFocus)
+                                        onFocusChange(true)
+                                    },
+                                    onClearRowSelection: {
+                                        session.clearNonTextSelection()
                                     },
                                     onArchiveLink: allowsEditing ? onArchiveLink : nil,
                                     canArchiveLink: { store.canArchive(path: $0) },
@@ -728,13 +769,11 @@ struct SegmentedNoteEditor: View {
                                     onFocusChange: { focused in
                                         if focused {
                                             session.flushPendingPersist()
-                                            session.setWidgetFocus(.linkList(blockID))
+                                            session.setSelection(.linkListEdit(blockID: blockID))
                                             activeField = nil
                                             onFocusChange(true)
                                         } else {
-                                            if session.activeFocus == .linkList(blockID) {
-                                                session.activeFocus = nil
-                                            }
+                                            session.clearSelectionIfMatches(.linkListEdit(blockID: blockID))
                                             session.flushPendingPersist()
                                             if !session.isAnyBlockFocused && activeField == nil {
                                                 onFocusChange(false)
@@ -789,7 +828,7 @@ struct SegmentedNoteEditor: View {
                                     onFocusChange: { focused in
                                         if focused {
                                             session.flushPendingPersist()
-                                            session.setWidgetFocus(.table(blockID))
+                                            session.setSelection(.table(blockID: blockID))
                                             activeField = nil
                                             onFocusChange(true)
                                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
@@ -798,9 +837,7 @@ struct SegmentedNoteEditor: View {
                                                 }
                                             }
                                         } else {
-                                            if session.activeFocus == .table(blockID) {
-                                                session.activeFocus = nil
-                                            }
+                                            session.clearSelectionIfMatches(.table(blockID: blockID))
                                             session.flushPendingPersist()
                                             if !session.isAnyBlockFocused && activeField == nil {
                                                 onFocusChange(false)
@@ -1228,6 +1265,18 @@ struct SegmentedNoteEditor: View {
                             imageDropIndicator
                         }
 
+                        if allowsEditing, session.isGapBoundary(at: session.parsed.blocks.count) {
+                            EditorGapSlotView(
+                                isActive: session.gapCursorAnchor == .trailing,
+                                accessibilityID: "editor-gap-slot-trailing",
+                                onTap: {
+                                    activeField = nil
+                                    session.selectGapCursor(.trailing)
+                                    onFocusChange(true)
+                                }
+                            )
+                        }
+
                         // Full-screen tappable empty canvas below content so tapping anywhere opens/focuses editor
                         Spacer(minLength: 0)
                             .frame(maxWidth: .infinity, minHeight: max(360, geo.size.height * 0.65))
@@ -1293,13 +1342,16 @@ struct SegmentedNoteEditor: View {
                     EditorCommandResponderView(
                         isActive: allowsEditing,
                         focusToken: session.responderFocusToken,
+                        needsSoftwareKeyboard: session.responderNeedsSoftwareKeyboard,
                         sessionUndoManager: session.undoManager,
-                        onDeleteBackward: { session.deleteSelectedBlock() },
-                        onDeleteForward: { session.deleteSelectedBlock() },
-                        onMoveUp: { session.moveFocusFromSelectedBlock(direction: -1) },
-                        onMoveDown: { session.moveFocusFromSelectedBlock(direction: 1) },
-                        onReturn: { session.insertProseAfterSelectedBlock() },
-                        onEscape: { session.clearSelectedBlock() },
+                        onInsertText: { session.handleResponderInsertText($0) },
+                        onDeleteBackward: { session.handleResponderDeleteBackward() },
+                        onDeleteForward: { session.handleResponderDeleteForward() },
+                        onMoveUp: { extending in session.handleResponderMove(direction: .up, extendingSelection: extending) },
+                        onMoveDown: { extending in session.handleResponderMove(direction: .down, extendingSelection: extending) },
+                        onReturn: { session.handleResponderReturn() },
+                        onSelectAll: { session.handleResponderSelectAll() },
+                        onEscape: { session.clearNonTextSelection() },
                         onUndo: { session.undo() },
                         onRedo: { session.redo() }
                     )
@@ -1417,13 +1469,11 @@ struct SegmentedNoteEditor: View {
                     case .title:
                         session.commitQuickNoteIfNeeded()
                         session.pruneEmptyChecklistItems(keeping: nil)
-                        session.setWidgetFocus(.title)
+                        session.setSelection(.title)
                         onFocusChange(true)
                     case nil:
                         session.flushPendingPersist()
-                        if session.activeFocus == .title {
-                            session.activeFocus = nil
-                        }
+                        session.clearSelectionIfMatches(.title)
                         if !session.isAnyBlockFocused {
                             session.commitQuickNoteIfNeeded()
                             session.pruneEmptyChecklistItems(keeping: nil)
@@ -1510,6 +1560,33 @@ struct SegmentedNoteEditor: View {
             guard newVal != lastInsertToken, let inserted = pendingInsertText, !inserted.isEmpty else { return }
             lastInsertToken = newVal
             session.insertExternalSnippet(inserted)
+        }
+        .onChange(of: store.linkMetadataTick) { _, _ in
+            session.reconcileSelection()
+        }
+        .onChange(of: folderSort) { _, _ in
+            session.syncLinkListDisplayOptions(LinkListDisplayOptions(
+                folderSort: folderSort,
+                collapseWindow: collapseWindow,
+                showArchived: showArchived,
+                allowsFolderSortControls: onChangeFolderSort != nil
+            ))
+        }
+        .onChange(of: collapseWindow) { _, _ in
+            session.syncLinkListDisplayOptions(LinkListDisplayOptions(
+                folderSort: folderSort,
+                collapseWindow: collapseWindow,
+                showArchived: showArchived,
+                allowsFolderSortControls: onChangeFolderSort != nil
+            ))
+        }
+        .onChange(of: showArchived) { _, _ in
+            session.syncLinkListDisplayOptions(LinkListDisplayOptions(
+                folderSort: folderSort,
+                collapseWindow: collapseWindow,
+                showArchived: showArchived,
+                allowsFolderSortControls: onChangeFolderSort != nil
+            ))
         }
     }
 }
@@ -1847,11 +1924,30 @@ private struct SegmentedEditorToolbarModifier: ViewModifier {
 
 #if targetEnvironment(macCatalyst)
 private final class MacPlainTitleInputView: UITextView {
+    var onMoveDown: (() -> Void)?
+
     override func target(forAction action: Selector, withSender sender: Any?) -> Any? {
         if action == #selector(UIResponder.showWritingTools(_:)), writingToolsBehavior == .none {
             return nil
         }
         return super.target(forAction: action, withSender: sender)
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if presses.count == 1,
+           let key = presses.first?.key,
+           key.keyCode == .keyboardDownArrow,
+           key.modifierFlags.intersection([.command, .control, .alternate, .shift]).isEmpty,
+           let selectedRange = selectedTextRange,
+           selectedRange.isEmpty {
+            let currentCaretRect = self.caretRect(for: selectedRange.end)
+            let endRect = self.caretRect(for: endOfDocument)
+            if abs(currentCaretRect.midY - endRect.midY) < max(4, (font?.lineHeight ?? 20) * 0.5) {
+                onMoveDown?()
+                return
+            }
+        }
+        super.pressesBegan(presses, with: event)
     }
 }
 
@@ -1861,6 +1957,7 @@ private struct MacPlainTitleTextView: UIViewRepresentable {
     let placeholder: String
     let font: UIFont
     @Binding var isFocused: Bool
+    var onMoveDown: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -1868,6 +1965,9 @@ private struct MacPlainTitleTextView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UITextView {
         let tv = MacPlainTitleInputView()
+        tv.onMoveDown = { [weak coord = context.coordinator] in
+            coord?.parent.onMoveDown?()
+        }
         tv.delegate = context.coordinator
         tv.isScrollEnabled = false
         tv.backgroundColor = .clear
@@ -2088,18 +2188,67 @@ private struct EditorImageBlockDropDelegate: DropDelegate {
     }
 }
 
-/// Persistent invisible first-responder host that handles keyboard navigation, two-step atomic
-/// block deletion, and document-level Undo/Redo when a non-text block is selected or after
-/// deleting the last block in a note.
+/// Tappable inter-block gap strip and blinking `GapCursor` caret rendered before,
+/// between, and after non-prose blocks (e.g. adjacent `spiti-view` inline views).
+private struct EditorGapSlotView: View {
+    let isActive: Bool
+    let accessibilityID: String
+    let onTap: () -> Void
+
+    @State private var caretVisible = true
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            Color.clear
+                .frame(maxWidth: .infinity)
+                .frame(height: isActive ? 20 : 12)
+                .contentShape(Rectangle())
+
+            if isActive {
+                HStack(spacing: 6) {
+                    RoundedRectangle(cornerRadius: 1, style: .continuous)
+                        .fill(Color.primary)
+                        .frame(width: 2, height: 18)
+                        .opacity(caretVisible ? 1 : 0.15)
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.18))
+                        .frame(height: 1)
+                }
+                .padding(.horizontal, 20)
+                .allowsHitTesting(false)
+                .task(id: isActive) {
+                    caretVisible = true
+                    while !Task.isCancelled {
+                        try? await Task.sleep(nanoseconds: 530_000_000)
+                        caretVisible.toggle()
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier(accessibilityID)
+        .accessibilityLabel(isActive ? "Insertion cursor between blocks" : "Insert line here")
+        .accessibilityAddTraits(.isButton)
+        .onTapGesture {
+            onTap()
+        }
+    }
+}
+
+/// Persistent invisible first-responder host that handles keyboard navigation, `GapCursor` typing,
+/// atomic block selection, link-list multi-row selection, and document-level Undo/Redo.
 private struct EditorCommandResponderView: UIViewRepresentable {
     let isActive: Bool
     let focusToken: Int
+    let needsSoftwareKeyboard: Bool
     let sessionUndoManager: UndoManager
+    let onInsertText: (String) -> Bool
     let onDeleteBackward: () -> Bool
     let onDeleteForward: () -> Bool
-    let onMoveUp: () -> Bool
-    let onMoveDown: () -> Bool
+    let onMoveUp: (Bool) -> Bool
+    let onMoveDown: (Bool) -> Bool
     let onReturn: () -> Bool
+    let onSelectAll: () -> Bool
     let onEscape: () -> Void
     let onUndo: () -> Void
     let onRedo: () -> Void
@@ -2121,7 +2270,11 @@ private struct EditorCommandResponderView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: EditorCommandResponderUIView, context: Context) {
+        let keyboardModeChanged = uiView.needsSoftwareKeyboard != needsSoftwareKeyboard
         sync(uiView)
+        if keyboardModeChanged, uiView.isFirstResponder {
+            uiView.reloadInputViews()
+        }
         if isActive, focusToken != context.coordinator.lastFocusToken {
             context.coordinator.lastFocusToken = focusToken
             if uiView.window != nil, !uiView.isFirstResponder {
@@ -2137,12 +2290,15 @@ private struct EditorCommandResponderView: UIViewRepresentable {
 
     private func sync(_ view: EditorCommandResponderUIView) {
         view.isActive = isActive
+        view.needsSoftwareKeyboard = needsSoftwareKeyboard
         view.sessionUndoManager = sessionUndoManager
+        view.onInsertText = onInsertText
         view.onDeleteBackward = onDeleteBackward
         view.onDeleteForward = onDeleteForward
         view.onMoveUp = onMoveUp
         view.onMoveDown = onMoveDown
         view.onReturn = onReturn
+        view.onSelectAll = onSelectAll
         view.onEscape = onEscape
         view.onUndo = onUndo
         view.onRedo = onRedo
@@ -2151,29 +2307,45 @@ private struct EditorCommandResponderView: UIViewRepresentable {
 
 private final class EditorCommandResponderUIView: UIView, UIKeyInput {
     var isActive: Bool = true
+    var needsSoftwareKeyboard: Bool = false
+    private let emptyInputView = UIView(frame: .zero)
     weak var sessionUndoManager: UndoManager?
+    var onInsertText: ((String) -> Bool)?
     var onDeleteBackward: (() -> Bool)?
     var onDeleteForward: (() -> Bool)?
-    var onMoveUp: (() -> Bool)?
-    var onMoveDown: (() -> Bool)?
+    var onMoveUp: ((Bool) -> Bool)?
+    var onMoveDown: ((Bool) -> Bool)?
     var onReturn: (() -> Bool)?
+    var onSelectAll: (() -> Bool)?
     var onEscape: (() -> Void)?
     var onUndo: (() -> Void)?
     var onRedo: (() -> Void)?
 
     override var canBecomeFirstResponder: Bool { isActive }
     override var undoManager: UndoManager? { sessionUndoManager }
+    override var inputView: UIView? {
+        needsSoftwareKeyboard ? nil : emptyInputView
+    }
 
     var hasText: Bool { true }
 
     func insertText(_ text: String) {
-        if text == "\n" || text == "\r" {
-            _ = onReturn?()
-        }
+        _ = onInsertText?(text)
     }
 
     func deleteBackward() {
         _ = onDeleteBackward?()
+    }
+
+    override func selectAll(_ sender: Any?) {
+        _ = onSelectAll?()
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(UIResponderStandardEditActions.selectAll(_:)) {
+            return isActive
+        }
+        return super.canPerformAction(action, withSender: sender)
     }
 
     override var keyCommands: [UIKeyCommand]? {
@@ -2182,36 +2354,46 @@ private final class EditorCommandResponderUIView: UIView, UIKeyInput {
         undo.wantsPriorityOverSystemBehavior = true
         let redo = UIKeyCommand(input: "z", modifierFlags: [.command, .shift], action: #selector(handleRedo))
         redo.wantsPriorityOverSystemBehavior = true
+        let selectAllCmd = UIKeyCommand(input: "a", modifierFlags: .command, action: #selector(handleSelectAll))
+        selectAllCmd.wantsPriorityOverSystemBehavior = true
         let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleEscape))
         esc.wantsPriorityOverSystemBehavior = true
-        return [undo, redo, esc] + (super.keyCommands ?? [])
+        return [undo, redo, selectAllCmd, esc] + (super.keyCommands ?? [])
     }
 
     @objc private func handleUndo() { onUndo?() }
     @objc private func handleRedo() { onRedo?() }
+    @objc private func handleSelectAll() { _ = onSelectAll?() }
     @objc private func handleEscape() { onEscape?() }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         if isActive,
            presses.count == 1,
-           let key = presses.first?.key,
-           key.modifierFlags.intersection([.command, .control, .alternate, .shift]).isEmpty {
-            switch key.keyCode {
-            case .keyboardDeleteOrBackspace:
-                if onDeleteBackward?() == true { return }
-            case .keyboardDeleteForward:
-                if onDeleteForward?() == true { return }
-            case .keyboardUpArrow, .keyboardLeftArrow:
-                if onMoveUp?() == true { return }
-            case .keyboardDownArrow, .keyboardRightArrow:
-                if onMoveDown?() == true { return }
-            case .keyboardReturnOrEnter:
-                if onReturn?() == true { return }
-            case .keyboardEscape:
-                onEscape?()
-                return
-            default:
-                break
+           let key = presses.first?.key {
+            let nonShiftModifiers = key.modifierFlags.intersection([.command, .control, .alternate])
+            let isShift = key.modifierFlags.contains(.shift)
+            if nonShiftModifiers.isEmpty {
+                switch key.keyCode {
+                case .keyboardDeleteOrBackspace where !isShift:
+                    if onDeleteBackward?() == true { return }
+                case .keyboardDeleteForward where !isShift:
+                    if onDeleteForward?() == true { return }
+                case .keyboardUpArrow:
+                    if onMoveUp?(isShift) == true { return }
+                case .keyboardLeftArrow where !isShift:
+                    if onMoveUp?(false) == true { return }
+                case .keyboardDownArrow:
+                    if onMoveDown?(isShift) == true { return }
+                case .keyboardRightArrow where !isShift:
+                    if onMoveDown?(false) == true { return }
+                case .keyboardReturnOrEnter where !isShift:
+                    if onReturn?() == true { return }
+                case .keyboardEscape where !isShift:
+                    onEscape?()
+                    return
+                default:
+                    break
+                }
             }
         }
         super.pressesBegan(presses, with: event)

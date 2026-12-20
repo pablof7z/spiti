@@ -1,0 +1,131 @@
+import Foundation
+import NotesPeer
+
+/// Note-level link-list display options shared by `SegmentedEditorSession` and `SegmentedLinkListSection`.
+struct LinkListDisplayOptions: Equatable {
+    var folderSort: SortSpec = .defaultFolder
+    var collapseWindow: FolderCollapseWindow = .default
+    var showArchived: Bool = false
+    /// Note-level capability (true when the host note exposes folder sort controls).
+    var allowsFolderSortControls: Bool = false
+}
+
+/// Deterministic visual projection of a `.linkList` block's displayed rows.
+struct LinkListProjection: Equatable {
+    let displayed: [SegmentedLinkListItem]
+    let collapsedCount: Int
+    /// Per-block derived flag computed from `options.allowsFolderSortControls`,
+    /// internal link presence, and directory cards.
+    let showsFolderSortControls: Bool
+}
+
+/// Single owner of link-list filtering, sorting, and collapse partitioning so
+/// keyboard navigation, multi-row selection, off-screen `LazyVStack` blocks,
+/// headless tests, and `SegmentedLinkListSection` always observe identical row order.
+enum LinkListDisplayProjection {
+    static func displayTitle(for item: SegmentedLinkListItem, resolved: WorkspaceEntrySummary?) -> String {
+        if item.usesWikilink {
+            return item.alias ?? resolved?.title ?? item.label
+        }
+        return item.label.isEmpty ? (resolved?.title ?? WorkspacePath.displayName(for: item.target)) : item.label
+    }
+
+    @MainActor
+    static func project(
+        items: [SegmentedLinkListItem],
+        store: WorkspaceStore?,
+        parentPath: String,
+        options: LinkListDisplayOptions,
+        isExpanded: Bool,
+        now: Date = Date()
+    ) -> LinkListProjection {
+        let showsFolderSortControls: Bool = {
+            guard options.allowsFolderSortControls else { return false }
+            if items.contains(where: { !WorkspacePath.isExternalURL($0.target) }) {
+                return true
+            }
+            guard let store else { return false }
+            return !store.directoryCards(
+                forDocumentPath: parentPath,
+                includeHidden: store.showHiddenPaths,
+                includeArchived: true
+            ).isEmpty
+        }()
+
+        let visible: [SegmentedLinkListItem] = items.filter { item in
+            guard let store,
+                  let resolved = store.linkedNoteSummary(item.target, from: parentPath) else {
+                return true
+            }
+            return options.showArchived || !resolved.isArchived
+        }
+
+        let sorted: [SegmentedLinkListItem]
+        if showsFolderSortControls, let store {
+            let sortContext = store.currentItemSortContext
+            sorted = ItemSorter.sort(visible, by: options.folderSort) { item in
+                let resolved = store.linkedNoteSummary(item.target, from: parentPath)
+                let itemPath = resolved?.path ?? item.target
+                return SortableItem(
+                    title: displayTitle(for: item, resolved: resolved),
+                    canonicalPath: itemPath,
+                    createdAt: resolved?.createdAt,
+                    updatedAt: resolved?.updatedAt,
+                    lastPresence: sortContext.lastPresence(forPath: itemPath),
+                    matchingCount: nil,
+                    properties: resolved?.frontmatterProperties ?? [:],
+                    pluginProperties: sortContext.pluginProperties(forPath: itemPath),
+                    propertyRegistry: sortContext.propertyRegistry,
+                    roster: sortContext.roster
+                )
+            }
+        } else {
+            sorted = visible
+        }
+
+        guard showsFolderSortControls,
+              !isExpanded,
+              sorted.count > WorkspaceSidebarTree.siblingCollapseThreshold,
+              let interval = options.collapseWindow.timeInterval,
+              let store else {
+            return LinkListProjection(
+                displayed: sorted,
+                collapsedCount: 0,
+                showsFolderSortControls: showsFolderSortControls
+            )
+        }
+
+        let recentCutoff = now.addingTimeInterval(-interval)
+        let activeLower = store.activeVisiblePath?.lowercased()
+        let recentOpens = store.recentlyOpenedNoteDates()
+        let unseenLower = Set(store.activeUnseenPaths.map { $0.lowercased() })
+
+        var displayed: [SegmentedLinkListItem] = []
+        displayed.reserveCapacity(sorted.count)
+        var collapsedCount = 0
+
+        for item in sorted {
+            guard let resolved = store.linkedNoteSummary(item.target, from: parentPath) else {
+                displayed.append(item)
+                continue
+            }
+            if store.entryOrDescendantIsActive(
+                resolved,
+                recentCutoff: recentCutoff,
+                activeLowerPath: activeLower,
+                recentOpens: recentOpens,
+                unseenLower: unseenLower
+            ) {
+                displayed.append(item)
+            } else {
+                collapsedCount += 1
+            }
+        }
+
+        return LinkListProjection(
+            displayed: displayed,
+            collapsedCount: collapsedCount,
+            showsFolderSortControls: showsFolderSortControls
+        )
+    }
+}

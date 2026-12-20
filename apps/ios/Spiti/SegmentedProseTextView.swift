@@ -1023,9 +1023,14 @@ struct SegmentedProseTextView: UIViewRepresentable {
         context.coordinator.lastRosterSignature = WorkspaceMentions.RosterSignature(roster: roster)
         context.coordinator.loadMarkdown(markdown)
         if requestFocusToken > 0 && isEditable {
-            DispatchQueue.main.async {
+            if tv.window != nil {
                 tv.becomeFirstResponder()
                 context.coordinator.placeRequestedCaret()
+            } else {
+                DispatchQueue.main.async {
+                    tv.becomeFirstResponder()
+                    context.coordinator.placeRequestedCaret()
+                }
             }
         }
         return tv

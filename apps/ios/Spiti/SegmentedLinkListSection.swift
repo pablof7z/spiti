@@ -7,25 +7,32 @@ import UIKit
 /// for true native live-reordering drag & drop, native swipe actions, and native context menus.
 struct SegmentedLinkListSection: View {
     let items: [SegmentedLinkListItem]
+    let projection: LinkListProjection
     let store: WorkspaceStore
     let parentPath: String
     let appearance: AppearanceSettings
     let allowsEditing: Bool
     var isNoteActivelyEditing: Bool = false
     var focusRequest: SegmentedEditorSession.LinkListFocusRequest? = nil
+    var selectedRowIDs: Set<UUID> = []
     var folderSort: SortSpec = .defaultFolder
     var collapseWindow: FolderCollapseWindow = .default
     var showArchived: Bool = false
-    var showsFolderSortControls: Bool = false
     var onChangeFolderSort: ((SortSpec) -> Void)? = nil
     var onChangeCollapseWindow: ((FolderCollapseWindow) -> Void)? = nil
     var onToggleShowArchived: (() -> Void)? = nil
+    var onToggleExpanded: (() -> Void)? = nil
 
     let onOpenLink: (String) -> Void
     let onAddItem: (SegmentedLinkListItem) -> Void
     let onCreateNoteForTitle: (String) -> String?
     let onUpdateItem: (SegmentedLinkListItem) -> Void
-    let onRemoveItem: (UUID) -> Void
+    let onRemoveItems: (Set<UUID>) -> Void
+    var onSelectRow: (UUID) -> Void = { _ in }
+    var onExtendRowSelection: (UUID) -> Void = { _ in }
+    var onToggleRowSelection: (UUID) -> Void = { _ in }
+    var onSelectAllRows: (UUID?) -> Void = { _ in }
+    var onClearRowSelection: () -> Void = {}
     var onArchiveLink: ((String) -> Void)? = nil
     var canArchiveLink: (String) -> Bool = { _ in false }
     let onReorder: (UUID, UUID) -> Void
@@ -43,78 +50,6 @@ struct SegmentedLinkListSection: View {
 
     @State private var controller = SegmentedLinkListController()
     @State private var lastHandledFocusToken: Int = 0
-    @State private var isExpandedForCollapsedItems = false
-
-    private func computeVisibleItems() -> [SegmentedLinkListItem] {
-        let visible: [SegmentedLinkListItem] = items.filter { item in
-            guard let resolved = store.linkedNoteSummary(item.target, from: parentPath) else {
-                return true
-            }
-            return showArchived || !resolved.isArchived
-        }
-
-        guard showsFolderSortControls else {
-            return visible
-        }
-
-        let sortContext = store.currentItemSortContext
-        return ItemSorter.sort(visible, by: folderSort) { item in
-            let resolved = store.linkedNoteSummary(item.target, from: parentPath)
-            let itemPath = resolved?.path ?? item.target
-            return SortableItem(
-                title: displayTitle(for: item, resolved: resolved),
-                canonicalPath: itemPath,
-                createdAt: resolved?.createdAt,
-                updatedAt: resolved?.updatedAt,
-                lastPresence: sortContext.lastPresence(forPath: itemPath),
-                matchingCount: nil,
-                properties: resolved?.frontmatterProperties ?? [:],
-                pluginProperties: sortContext.pluginProperties(forPath: itemPath),
-                propertyRegistry: sortContext.propertyRegistry,
-                roster: sortContext.roster
-            )
-        }
-    }
-
-    private func partitionVisibleItemsForCollapse(
-        _ sortedItems: [SegmentedLinkListItem],
-        now: Date = Date()
-    ) -> (displayed: [SegmentedLinkListItem], collapsedCount: Int) {
-        guard showsFolderSortControls,
-              !isExpandedForCollapsedItems,
-              sortedItems.count > WorkspaceSidebarTree.siblingCollapseThreshold,
-              let interval = collapseWindow.timeInterval else {
-            return (sortedItems, 0)
-        }
-
-        let recentCutoff = now.addingTimeInterval(-interval)
-        let activeLower = store.activeVisiblePath?.lowercased()
-        let recentOpens = store.recentlyOpenedNoteDates()
-        let unseenLower = Set(store.activeUnseenPaths.map { $0.lowercased() })
-
-        var displayed: [SegmentedLinkListItem] = []
-        displayed.reserveCapacity(sortedItems.count)
-        var collapsedCount = 0
-
-        for item in sortedItems {
-            guard let resolved = store.linkedNoteSummary(item.target, from: parentPath) else {
-                displayed.append(item)
-                continue
-            }
-            if store.entryOrDescendantIsActive(
-                resolved,
-                recentCutoff: recentCutoff,
-                activeLowerPath: activeLower,
-                recentOpens: recentOpens,
-                unseenLower: unseenLower
-            ) {
-                displayed.append(item)
-            } else {
-                collapsedCount += 1
-            }
-        }
-        return (displayed, collapsedCount)
-    }
 
     private func computeHasAnyIcon(for visibleItems: [SegmentedLinkListItem]) -> Bool {
         visibleItems.contains { item in
@@ -130,10 +65,7 @@ struct SegmentedLinkListSection: View {
     }
 
     private func displayTitle(for item: SegmentedLinkListItem, resolved: WorkspaceEntrySummary?) -> String {
-        if item.usesWikilink {
-            return item.alias ?? resolved?.title ?? item.label
-        }
-        return item.label.isEmpty ? (resolved?.title ?? WorkspacePath.displayName(for: item.target)) : item.label
+        LinkListDisplayProjection.displayTitle(for: item, resolved: resolved)
     }
 
     private func syncController(visibleItems: [SegmentedLinkListItem], hasAnyIcon: Bool) {
@@ -144,6 +76,7 @@ struct SegmentedLinkListSection: View {
         controller.appearance = appearance
         controller.allowsEditing = allowsEditing
         controller.isNoteActivelyEditing = isNoteActivelyEditing
+        controller.selectedRowIDs = selectedRowIDs
         controller.hasAnyIcon = hasAnyIcon
         if controller.observedHasAnyIcon != hasAnyIcon {
             controller.observedHasAnyIcon = hasAnyIcon
@@ -153,7 +86,12 @@ struct SegmentedLinkListSection: View {
         controller.onAddItem = onAddItem
         controller.onCreateNoteForTitle = onCreateNoteForTitle
         controller.onUpdateItem = onUpdateItem
-        controller.onRemoveItem = onRemoveItem
+        controller.onRemoveItems = onRemoveItems
+        controller.onSelectRow = onSelectRow
+        controller.onExtendRowSelection = onExtendRowSelection
+        controller.onToggleRowSelection = onToggleRowSelection
+        controller.onSelectAllRows = onSelectAllRows
+        controller.onClearRowSelection = onClearRowSelection
         controller.onArchiveLink = onArchiveLink
         controller.canArchiveLink = canArchiveLink
         controller.onReorder = onReorder
@@ -169,16 +107,41 @@ struct SegmentedLinkListSection: View {
 
     var body: some View {
         let _ = store.linkMetadataTick
-        let allVisibleItems = computeVisibleItems()
-        let collapsePartition = partitionVisibleItemsForCollapse(allVisibleItems)
-        let currentVisibleItems = collapsePartition.displayed
-        let collapsedCount = collapsePartition.collapsedCount
+        let currentVisibleItems = projection.displayed
+        let collapsedCount = projection.collapsedCount
+        let showsFolderSortControls = projection.showsFolderSortControls
         let currentHasAnyIcon = computeHasAnyIcon(for: currentVisibleItems)
         let _ = syncController(visibleItems: currentVisibleItems, hasAnyIcon: currentHasAnyIcon)
         let showListFooter = allowsEditing && controller.isListFocused
 
         VStack(alignment: .leading, spacing: 0) {
-            if showsFolderSortControls {
+            if allowsEditing && !selectedRowIDs.isEmpty {
+                HStack(spacing: 12) {
+                    Text("\(selectedRowIDs.count) selected")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    if selectedRowIDs.count < currentVisibleItems.count {
+                        Button("Select All") {
+                            onSelectAllRows(nil)
+                        }
+                        .font(.footnote)
+                        .accessibilityIdentifier("link-list-select-all-button")
+                    }
+                    Button("Remove", role: .destructive) {
+                        onRemoveItems(selectedRowIDs)
+                    }
+                    .font(.footnote.weight(.medium))
+                    .accessibilityIdentifier("link-list-batch-remove-button")
+                    Button("Done") {
+                        onClearRowSelection()
+                    }
+                    .font(.footnote)
+                    .accessibilityIdentifier("link-list-selection-done-button")
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 6)
+            } else if showsFolderSortControls {
                 HStack(spacing: 0) {
                     Spacer(minLength: 0)
                     FolderSortMenuButton(
@@ -205,8 +168,9 @@ struct SegmentedLinkListSection: View {
                 parentPath: parentPath,
                 appearance: appearance,
                 allowsEditing: allowsEditing,
-                allowsReordering: allowsEditing && !showsFolderSortControls,
+                allowsReordering: allowsEditing && !showsFolderSortControls && selectedRowIDs.isEmpty,
                 editingItemID: controller.editingItemID,
+                selectedRowIDs: selectedRowIDs,
                 hasAnyIcon: currentHasAnyIcon,
                 linkMetadataTick: store.linkMetadataTick,
                 isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
@@ -214,7 +178,7 @@ struct SegmentedLinkListSection: View {
 
             if collapsedCount > 0 {
                 Button {
-                    isExpandedForCollapsedItems = true
+                    onToggleExpanded?()
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "ellipsis")
@@ -271,9 +235,6 @@ struct SegmentedLinkListSection: View {
                 controller.endAllEditing()
             }
         }
-        .onChange(of: parentPath) { _, _ in
-            isExpandedForCollapsedItems = false
-        }
         .confirmationDialog(
             "Remove link?",
             isPresented: Binding(
@@ -287,7 +248,7 @@ struct SegmentedLinkListSection: View {
                 if controller.editingItemID == itemID {
                     controller.editingItemID = nil
                 }
-                onRemoveItem(itemID)
+                onRemoveItems([itemID])
             }
         }
     }
@@ -481,13 +442,19 @@ final class SegmentedLinkListController {
     @ObservationIgnored var appearance: AppearanceSettings = .default
     @ObservationIgnored var allowsEditing: Bool = false
     @ObservationIgnored var isNoteActivelyEditing: Bool = false
+    @ObservationIgnored var selectedRowIDs: Set<UUID> = []
     @ObservationIgnored var hasAnyIcon: Bool = false
     @ObservationIgnored var blockID: UUID = UUID()
     @ObservationIgnored var onOpenLink: (String) -> Void = { _ in }
     @ObservationIgnored var onAddItem: (SegmentedLinkListItem) -> Void = { _ in }
     @ObservationIgnored var onCreateNoteForTitle: (String) -> String? = { _ in nil }
     @ObservationIgnored var onUpdateItem: (SegmentedLinkListItem) -> Void = { _ in }
-    @ObservationIgnored var onRemoveItem: (UUID) -> Void = { _ in }
+    @ObservationIgnored var onRemoveItems: (Set<UUID>) -> Void = { _ in }
+    @ObservationIgnored var onSelectRow: (UUID) -> Void = { _ in }
+    @ObservationIgnored var onExtendRowSelection: (UUID) -> Void = { _ in }
+    @ObservationIgnored var onToggleRowSelection: (UUID) -> Void = { _ in }
+    @ObservationIgnored var onSelectAllRows: (UUID?) -> Void = { _ in }
+    @ObservationIgnored var onClearRowSelection: () -> Void = {}
     @ObservationIgnored var onArchiveLink: ((String) -> Void)? = nil
     @ObservationIgnored var canArchiveLink: (String) -> Bool = { _ in false }
     @ObservationIgnored var onReorder: (UUID, UUID) -> Void = { _, _ in }
@@ -767,11 +734,38 @@ final class SegmentedLinkListController {
     }
 
     func handleEditItemEscape() {
+        let escapedItemID = editingItemID
         focusTransitionGeneration += 1
         commitInlineEditIfNeeded()
         activeField = nil
         notifyFocusIfChanged(false)
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        if let escapedItemID, allowsEditing {
+            onSelectRow(escapedItemID)
+        } else {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
+    }
+
+    func handleEditItemShiftMove(itemID: UUID, delta: Int) {
+        focusTransitionGeneration += 1
+        commitInlineEditIfNeeded()
+        activeField = nil
+        notifyFocusIfChanged(false)
+        onSelectRow(itemID)
+        if let idx = visibleItems.firstIndex(where: { $0.id == itemID }) {
+            let nextIdx = idx + delta
+            if visibleItems.indices.contains(nextIdx) {
+                onExtendRowSelection(visibleItems[nextIdx].id)
+            }
+        }
+    }
+
+    func handleEditItemSelectAllRows(itemID: UUID) {
+        focusTransitionGeneration += 1
+        commitInlineEditIfNeeded()
+        activeField = nil
+        notifyFocusIfChanged(false)
+        onSelectAllRows(itemID)
     }
 
     func handleNewItemMoveUp() {
@@ -924,6 +918,23 @@ final class SegmentedLinkListController {
 
 // MARK: - Native UICollectionView Backing (Live Reorder Drag & Drop + Native Swipe Actions + Context Menus)
 
+private final class LinkListModifierTrackingGestureRecognizer: UIGestureRecognizer {
+    var lastModifierFlags: UIKeyModifierFlags = []
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        lastModifierFlags = event.modifierFlags
+        super.touchesBegan(touches, with: event)
+        state = .failed
+    }
+}
+
 private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
     let controller: SegmentedLinkListController
     let visibleItems: [SegmentedLinkListItem]
@@ -932,6 +943,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
     let allowsEditing: Bool
     var allowsReordering: Bool = true
     let editingItemID: UUID?
+    let selectedRowIDs: Set<UUID>
     let hasAnyIcon: Bool
     let linkMetadataTick: Int
     let isAccessibilitySize: Bool
@@ -958,11 +970,16 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             }
         )
         let collectionView = SelfSizingLinkListCollectionView.makeConfigured(layout: layout)
+        collectionView.allowsMultipleSelection = allowsEditing
         collectionView.delegate = context.coordinator
         collectionView.dragDelegate = context.coordinator
         collectionView.dropDelegate = context.coordinator
         collectionView.dragInteractionEnabled = allowsReordering
         collectionView.reorderingCadence = .immediate
+
+        let modifierTracker = LinkListModifierTrackingGestureRecognizer(target: nil, action: nil)
+        collectionView.addGestureRecognizer(modifierTracker)
+        context.coordinator.modifierTracker = modifierTracker
 
         context.coordinator.collectionView = collectionView
         context.coordinator.configureDataSource(for: collectionView)
@@ -980,6 +997,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             appearance: appearance,
             allowsEditing: allowsEditing,
             editingItemID: editingItemID,
+            selectedRowIDs: selectedRowIDs,
             hasAnyIcon: hasAnyIcon,
             linkMetadataTick: linkMetadataTick,
             isAccessibilitySize: isAccessibilitySize,
@@ -994,6 +1012,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
     }
 
     func updateUIView(_ collectionView: SelfSizingLinkListCollectionView, context: Context) {
+        collectionView.allowsMultipleSelection = allowsEditing
         collectionView.dragInteractionEnabled = allowsReordering
         context.coordinator.controller = controller
         controller.onLayoutInvalidationNeeded = { [weak collectionView] in
@@ -1010,6 +1029,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             appearance: appearance,
             allowsEditing: allowsEditing,
             editingItemID: editingItemID,
+            selectedRowIDs: selectedRowIDs,
             hasAnyIcon: hasAnyIcon,
             linkMetadataTick: linkMetadataTick,
             isAccessibilitySize: isAccessibilitySize,
@@ -1035,7 +1055,9 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
 
         var controller: SegmentedLinkListController
         weak var collectionView: SelfSizingLinkListCollectionView?
+        weak var modifierTracker: LinkListModifierTrackingGestureRecognizer?
         var visibleItems: [SegmentedLinkListItem] = []
+        var selectedRowIDs: Set<UUID> = []
         var appearance: AppearanceSettings = .default
         var allowsEditing: Bool = false
         var hasAnyIcon: Bool = false
@@ -1108,6 +1130,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             appearance: AppearanceSettings,
             allowsEditing: Bool,
             editingItemID: UUID?,
+            selectedRowIDs: Set<UUID>,
             hasAnyIcon: Bool,
             linkMetadataTick: Int,
             isAccessibilitySize: Bool,
@@ -1128,6 +1151,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             let previousEditingID = self.lastEffectiveEditingID
 
             self.visibleItems = visibleItems
+            self.selectedRowIDs = selectedRowIDs
             self.lastParentPath = parentPath
             self.appearance = appearance
             self.allowsEditing = allowsEditing
@@ -1169,9 +1193,27 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                 reload: toReload, reconfigure: toReconfigure,
                 layoutChanged: metadataChanged || editingChanged
             )
+            syncCollectionViewSelection(collectionView)
         }
 
-        // MARK: - Selection (Browse -> Open Link, Actively Editing -> Inline Edit)
+        private func syncCollectionViewSelection(_ collectionView: UICollectionView) {
+            guard let dataSource else { return }
+            let currentSelected = Set(collectionView.indexPathsForSelectedItems ?? [])
+            var desiredSelected = Set<IndexPath>()
+            for id in selectedRowIDs where id != controller.editingItemID {
+                if let ip = dataSource.indexPath(for: id) {
+                    desiredSelected.insert(ip)
+                }
+            }
+            for ip in currentSelected.subtracting(desiredSelected) {
+                collectionView.deselectItem(at: ip, animated: false)
+            }
+            for ip in desiredSelected.subtracting(currentSelected) {
+                collectionView.selectItem(at: ip, animated: false, scrollPosition: [])
+            }
+        }
+
+        // MARK: - Selection (Browse -> Open Link, Multi-Select -> Row Range, Editing -> Inline Edit)
 
         func collectionView(_ collectionView: UICollectionView, shouldHighlightItemAt indexPath: IndexPath) -> Bool {
             guard let itemID = dataSource?.itemIdentifier(for: indexPath) else { return false }
@@ -1183,11 +1225,35 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             return controller.editingItemID != itemID
         }
 
+        func collectionView(_ collectionView: UICollectionView, shouldDeselectItemAt indexPath: IndexPath) -> Bool {
+            guard let itemID = dataSource?.itemIdentifier(for: indexPath) else { return false }
+            return controller.editingItemID != itemID
+        }
+
         func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-            collectionView.deselectItem(at: indexPath, animated: true)
             guard let itemID = dataSource?.itemIdentifier(for: indexPath),
                   controller.editingItemID != itemID,
                   let item = visibleItems.first(where: { $0.id == itemID }) else { return }
+            let modifiers = modifierTracker?.lastModifierFlags ?? []
+            if allowsEditing {
+                if modifiers.contains(.shift) {
+                    controller.onExtendRowSelection(itemID)
+                    syncCollectionViewSelection(collectionView)
+                    return
+                }
+                if modifiers.contains(.command) {
+                    controller.onToggleRowSelection(itemID)
+                    syncCollectionViewSelection(collectionView)
+                    return
+                }
+                if !selectedRowIDs.isEmpty {
+                    controller.onToggleRowSelection(itemID)
+                    syncCollectionViewSelection(collectionView)
+                    return
+                }
+            }
+
+            collectionView.deselectItem(at: indexPath, animated: true)
             if allowsEditing && (controller.isNoteActivelyEditing || controller.isListFocused) {
                 let resolved = entry(for: item)
                 let title = controller.displayTitle(for: item, resolved: resolved)
@@ -1195,6 +1261,19 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             } else {
                 controller.onOpenLink(item.target)
             }
+        }
+
+        func collectionView(_ collectionView: UICollectionView, didDeselectItemAt indexPath: IndexPath) {
+            guard allowsEditing,
+                  let itemID = dataSource?.itemIdentifier(for: indexPath),
+                  controller.editingItemID != itemID else { return }
+            let modifiers = modifierTracker?.lastModifierFlags ?? []
+            if modifiers.contains(.shift) {
+                controller.onExtendRowSelection(itemID)
+            } else {
+                controller.onToggleRowSelection(itemID)
+            }
+            syncCollectionViewSelection(collectionView)
         }
 
         // MARK: - Native Swipe Actions
@@ -1282,6 +1361,9 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
 
                 if self.allowsEditing {
                     var editActions: [UIMenuElement] = [
+                        UIAction(title: "Select", image: UIImage(systemName: "checkmark.circle")) { _ in
+                            self.controller.onSelectRow(item.id)
+                        },
                         UIAction(title: "Edit", image: UIImage(systemName: "pencil")) { _ in
                             self.controller.beginInlineEdit(for: item, currentTitle: title, tapPoint: nil)
                         }
@@ -1492,6 +1574,15 @@ private struct SegmentedLinkListEditCellView: View {
                         onMoveDown: {
                             controller.handleEditItemMoveDownOrReturn(itemID: item.id)
                         },
+                        onShiftMoveUp: {
+                            controller.handleEditItemShiftMove(itemID: item.id, delta: -1)
+                        },
+                        onShiftMoveDown: {
+                            controller.handleEditItemShiftMove(itemID: item.id, delta: 1)
+                        },
+                        onSelectAllRows: {
+                            controller.handleEditItemSelectAllRows(itemID: item.id)
+                        },
                         onEscape: {
                             controller.handleEditItemEscape()
                         }
@@ -1684,6 +1775,9 @@ private struct SegmentedLinkListEditCellView: View {
 private final class LinkListUITextField: UITextField {
     var onMoveUp: (() -> Void)?
     var onMoveDown: (() -> Void)?
+    var onShiftMoveUp: (() -> Void)?
+    var onShiftMoveDown: (() -> Void)?
+    var onSelectAllRows: (() -> Void)?
     var onEscape: (() -> Void)?
     var pendingFocusOnMoveToWindow = false
     var pendingTapPoint: CGPoint?
@@ -1719,13 +1813,32 @@ private final class LinkListUITextField: UITextField {
     }
 
     override var keyCommands: [UIKeyCommand]? {
+        var cmds: [UIKeyCommand] = []
         let up = UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: [], action: #selector(handleMoveUp))
         up.wantsPriorityOverSystemBehavior = true
+        cmds.append(up)
         let down = UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: [], action: #selector(handleMoveDown))
         down.wantsPriorityOverSystemBehavior = true
+        cmds.append(down)
+        if onShiftMoveUp != nil {
+            let shiftUp = UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: .shift, action: #selector(handleShiftMoveUp))
+            shiftUp.wantsPriorityOverSystemBehavior = true
+            cmds.append(shiftUp)
+        }
+        if onShiftMoveDown != nil {
+            let shiftDown = UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: .shift, action: #selector(handleShiftMoveDown))
+            shiftDown.wantsPriorityOverSystemBehavior = true
+            cmds.append(shiftDown)
+        }
+        if onSelectAllRows != nil {
+            let selectAllCmd = UIKeyCommand(input: "a", modifierFlags: .command, action: #selector(handleCommandA))
+            selectAllCmd.wantsPriorityOverSystemBehavior = true
+            cmds.append(selectAllCmd)
+        }
         let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleEscape))
         esc.wantsPriorityOverSystemBehavior = true
-        return [up, down, esc]
+        cmds.append(esc)
+        return cmds
     }
 
     @objc private func handleMoveUp() {
@@ -1734,6 +1847,24 @@ private final class LinkListUITextField: UITextField {
 
     @objc private func handleMoveDown() {
         onMoveDown?()
+    }
+
+    @objc private func handleShiftMoveUp() {
+        onShiftMoveUp?()
+    }
+
+    @objc private func handleShiftMoveDown() {
+        onShiftMoveDown?()
+    }
+
+    @objc private func handleCommandA() {
+        let allRange = textRange(from: beginningOfDocument, to: endOfDocument)
+        let isEmpty = (text ?? "").isEmpty
+        if isEmpty || selectedTextRange == allRange {
+            onSelectAllRows?()
+        } else {
+            selectAll(nil)
+        }
     }
 
     @objc private func handleEscape() {
@@ -1756,6 +1887,9 @@ private struct LinkListInlineTextField: UIViewRepresentable {
     let onReturn: () -> Void
     let onMoveUp: () -> Void
     let onMoveDown: () -> Void
+    var onShiftMoveUp: (() -> Void)? = nil
+    var onShiftMoveDown: (() -> Void)? = nil
+    var onSelectAllRows: (() -> Void)? = nil
     let onEscape: () -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -1794,6 +1928,15 @@ private struct LinkListInlineTextField: UIViewRepresentable {
         tf.onMoveDown = { [weak coord = context.coordinator] in
             coord?.parent.onMoveDown()
         }
+        tf.onShiftMoveUp = onShiftMoveUp != nil ? { [weak coord = context.coordinator] in
+            coord?.parent.onShiftMoveUp?()
+        } : nil
+        tf.onShiftMoveDown = onShiftMoveDown != nil ? { [weak coord = context.coordinator] in
+            coord?.parent.onShiftMoveDown?()
+        } : nil
+        tf.onSelectAllRows = onSelectAllRows != nil ? { [weak coord = context.coordinator] in
+            coord?.parent.onSelectAllRows?()
+        } : nil
         tf.onEscape = { [weak coord = context.coordinator] in
             coord?.parent.onEscape()
         }

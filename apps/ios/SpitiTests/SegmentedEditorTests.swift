@@ -702,7 +702,7 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(session.toolbarState.heading, .body)
         XCTAssertFalse(session.toolbarState.canFormatProse)
 
-        session.focusedProseID = proseID
+        session.setSelection(.prose(blockID: proseID))
         XCTAssertTrue(session.toolbarState.canFormatProse)
         XCTAssertFalse(session.toolbarState.isInChecklist)
 
@@ -710,7 +710,7 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(session.toolbarState.heading, .h2)
         XCTAssertTrue(session.toolbarState.isBullet)
 
-        session.focusedItemID = itemID
+        session.setSelection(.checklistItem(blockID: UUID(), itemID: itemID))
         XCTAssertTrue(session.toolbarState.isInChecklist)
         XCTAssertFalse(session.toolbarState.isBullet)
         XCTAssertFalse(session.toolbarState.canFormatProse)
@@ -1300,20 +1300,26 @@ final class SegmentedEditorTests: XCTestCase {
             return XCTFail("Expected .prose followed by .linkList")
         }
         XCTAssertTrue(session.moveFocusAcrossBlocks(fromProseID: introID, delta: 1))
-        XCTAssertEqual(session.activeFocus, .linkList(listID))
+        XCTAssertEqual(session.selection, .linkListEdit(blockID: listID))
         XCTAssertEqual(session.linkListFocusRequest?.blockID, listID)
         XCTAssertEqual(session.linkListFocusRequest?.target, .item(listItems[0].id))
 
+        // Exiting downward from a trailing linkList lands on an ephemeral trailing GapCursor (without dirtying Markdown).
         XCTAssertTrue(session.moveFocusOutOfLinkList(blockID: listID, delta: 1))
+        XCTAssertEqual(session.parsed.blocks.count, 2)
+        XCTAssertEqual(session.selection, .gapCursor(.trailing))
+
+        // Pressing Return at the trailing GapCursor materializes an unpersisted trailing prose block.
+        XCTAssertTrue(session.handleResponderReturn())
         XCTAssertEqual(session.parsed.blocks.count, 3)
         guard case .prose(let trailingID, _) = session.parsed.blocks[2] else {
             return XCTFail("Expected trailing prose block")
         }
         XCTAssertEqual(session.focusedProseID, trailingID)
 
-        // Pressing Up from trailing prose re-enters the last item of the linkList
+        // Pressing Up from empty trailing prose prunes it and re-enters the last item of the linkList.
         XCTAssertTrue(session.moveFocusAcrossBlocks(fromProseID: trailingID, delta: -1))
-        XCTAssertEqual(session.activeFocus, .linkList(listID))
+        XCTAssertEqual(session.selection, .linkListEdit(blockID: listID))
         XCTAssertEqual(session.linkListFocusRequest?.target, .item(listItems[1].id))
 
         // Exiting upward from linkList returns focus to Intro prose
@@ -1488,6 +1494,7 @@ final class SegmentedEditorTests: XCTestCase {
             LazyVStack(alignment: .leading, spacing: 0) {
                 SegmentedLinkListSection(
                     items: items,
+                    projection: LinkListProjection(displayed: items, collapsedCount: 0, showsFolderSortControls: false),
                     store: store,
                     parentPath: "projects/README.md",
                     appearance: .default,
@@ -1496,7 +1503,7 @@ final class SegmentedEditorTests: XCTestCase {
                     onAddItem: { _ in },
                     onCreateNoteForTitle: { _ in nil },
                     onUpdateItem: { _ in },
-                    onRemoveItem: { _ in },
+                    onRemoveItems: { _ in },
                     onReorder: { _, _ in },
                     onMoveItem: { _, _ in },
                     blockID: UUID()
@@ -1579,6 +1586,7 @@ final class SegmentedEditorTests: XCTestCase {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     SegmentedLinkListSection(
                         items: items,
+                        projection: LinkListProjection(displayed: items, collapsedCount: 0, showsFolderSortControls: false),
                         store: store,
                         parentPath: "projects/README.md",
                         appearance: .default,
@@ -1588,7 +1596,7 @@ final class SegmentedEditorTests: XCTestCase {
                         onAddItem: { _ in },
                         onCreateNoteForTitle: { _ in nil },
                         onUpdateItem: { _ in },
-                        onRemoveItem: { _ in },
+                        onRemoveItems: { _ in },
                         onReorder: { _, _ in },
                         onMoveItem: { _, _ in },
                         onFocusChange: { focusEvents.append($0) },
@@ -1726,6 +1734,7 @@ final class SegmentedEditorTests: XCTestCase {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     SegmentedLinkListSection(
                         items: items,
+                        projection: LinkListProjection(displayed: items, collapsedCount: 0, showsFolderSortControls: false),
                         store: store,
                         parentPath: parentPath,
                         appearance: .default,
@@ -1735,7 +1744,7 @@ final class SegmentedEditorTests: XCTestCase {
                         onAddItem: { _ in },
                         onCreateNoteForTitle: { _ in nil },
                         onUpdateItem: { _ in },
-                        onRemoveItem: { _ in },
+                        onRemoveItems: { _ in },
                         onReorder: { _, _ in },
                         onMoveItem: { _, _ in },
                         blockID: sharedBlockID
@@ -1992,6 +2001,7 @@ final class SegmentedEditorTests: XCTestCase {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     SegmentedLinkListSection(
                         items: items,
+                        projection: LinkListProjection(displayed: items, collapsedCount: 0, showsFolderSortControls: false),
                         store: store,
                         parentPath: "projects/README.md",
                         appearance: .default,
@@ -2001,7 +2011,7 @@ final class SegmentedEditorTests: XCTestCase {
                         onAddItem: { _ in },
                         onCreateNoteForTitle: { _ in nil },
                         onUpdateItem: { _ in },
-                        onRemoveItem: { _ in },
+                        onRemoveItems: { _ in },
                         onReorder: { _, _ in },
                         onMoveItem: { _, _ in },
                         blockID: blockID
@@ -2220,17 +2230,14 @@ final class SegmentedEditorTests: XCTestCase {
         session.path = "projects/README.md"
         session.allowsEditing = true
         session.loadFromBody("# Projects\n\n- [[alpha|Alpha]]\n- [[archived-mid|Archived Mid]]\n- [[beta|Beta]]\n")
-        guard case .linkList(let listID, let initialItems) = session.parsed.blocks.first else {
+        guard case .linkList(let listID, _) = session.parsed.blocks.first else {
             return XCTFail("Expected linkList block")
         }
-        let visibleBefore = session.visibleLinkListItems(in: initialItems)
+        let visibleBefore = session.linkListProjection(for: listID).displayed
         XCTAssertEqual(visibleBefore.map(\.label), ["Alpha", "Beta"])
         session.moveLinkListItem(blockID: listID, itemID: visibleBefore[0].id, delta: 1)
-        guard case .linkList(_, let reorderedItems) = session.parsed.blocks.first else {
-            return XCTFail("Expected linkList block after move")
-        }
         XCTAssertEqual(
-            session.visibleLinkListItems(in: reorderedItems).map(\.label),
+            session.linkListProjection(for: listID).displayed.map(\.label),
             ["Beta", "Alpha"],
             "moveLinkListItem must step across hidden archived siblings"
         )
@@ -2254,6 +2261,7 @@ final class SegmentedEditorTests: XCTestCase {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     SegmentedLinkListSection(
                         items: items,
+                        projection: LinkListProjection(displayed: items, collapsedCount: 0, showsFolderSortControls: false),
                         store: store,
                         parentPath: "projects/README.md",
                         appearance: .default,
@@ -2263,7 +2271,7 @@ final class SegmentedEditorTests: XCTestCase {
                         onAddItem: { _ in },
                         onCreateNoteForTitle: { _ in nil },
                         onUpdateItem: { _ in },
-                        onRemoveItem: { _ in },
+                        onRemoveItems: { _ in },
                         onReorder: { _, _ in },
                         onMoveItem: { _, _ in },
                         blockID: blockID
@@ -2512,7 +2520,7 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertTrue(persisted.contains("![Photo](assets/gift.jpg)"))
 
         // Second Backspace deletes the selected image.
-        XCTAssertTrue(session.deleteSelectedBlock())
+        XCTAssertTrue(session.handleResponderDeleteBackward())
         XCTAssertNil(session.selectedBlockID)
         XCTAssertFalse(persisted.contains("![Photo](assets/gift.jpg)"))
         XCTAssertTrue(session.undoManager.canUndo)
@@ -2551,7 +2559,7 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertTrue(persisted.contains("![Photo](assets/gift.jpg)"))
 
         // Second Delete removes it.
-        XCTAssertTrue(session.deleteSelectedBlock())
+        XCTAssertTrue(session.handleResponderDeleteForward())
         XCTAssertFalse(persisted.contains("![Photo](assets/gift.jpg)"))
 
         // Undo restores it.
@@ -2574,7 +2582,7 @@ final class SegmentedEditorTests: XCTestCase {
         let imageID = session.parsed.blocks[1].id
 
         session.selectAtomicBlock(imageID)
-        XCTAssertTrue(session.deleteSelectedBlock())
+        XCTAssertTrue(session.handleResponderDeleteBackward())
         XCTAssertFalse(persisted.contains("![Photo](assets/gift.jpg)"))
 
         // Simulate remote collaborator appending text at the bottom of the note.
@@ -2603,7 +2611,7 @@ final class SegmentedEditorTests: XCTestCase {
 
         let secondImageID = session.parsed.blocks[1].id
         session.selectAtomicBlock(secondImageID)
-        XCTAssertTrue(session.deleteSelectedBlock())
+        XCTAssertTrue(session.handleResponderDeleteBackward())
         // Deleting the second image must NOT immediately select the first image.
         XCTAssertNil(session.selectedBlockID)
         XCTAssertTrue(session.undoManager.canUndo)

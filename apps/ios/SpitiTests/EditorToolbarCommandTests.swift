@@ -79,8 +79,7 @@ struct EditorToolbarCommandTests {
         let selection = NSRange(location: 6, length: 5)
         session.focusProseBlock(proseID, selection: selection)
         let tokenBeforeBlur = session.proseFocusTokens[proseID, default: 0]
-        session.focusedProseID = nil
-        session.activeFocus = nil
+        session.setSelection(nil, pruneEmptyProse: false)
 
         // Formatting must still report available while Launcher is open.
         #expect(session.canPerformProseFormatting == true)
@@ -96,7 +95,7 @@ struct EditorToolbarCommandTests {
 
         // Simulate blur again and run Editor: Heading 2 — must target same prose block, not append.
         session.proseAction = .none
-        session.focusedProseID = nil
+        session.setSelection(nil, pruneEmptyProse: false)
         let didRunH2 = session.performEditorCommand(.heading(.h2))
         #expect(didRunH2 == true)
         #expect(session.focusedProseID == proseID)

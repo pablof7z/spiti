@@ -1673,13 +1673,12 @@ final class KanbanTests: XCTestCase {
         // Put cursor on the blank line between "## Needs Decision" and "## In Progress".
         let ns = proseText as NSString
         let afterFirstHeading = ns.range(of: "## Needs Decision\n").upperBound
-        session.setWidgetFocus(.prose(proseID))
+        session.setSelection(.prose(blockID: proseID))
         session.updateProseSelection(blockID: proseID, selection: NSRange(location: afterFirstHeading, length: 0))
 
         // Simulate opening ⌘P or the "..." picker sheet: editor blurs and loses all live focus.
         session.resegmentAfterProseBlur(blockID: proseID)
-        session.focusedProseID = nil
-        session.activeFocus = nil
+        session.setSelection(nil, pruneEmptyProse: false)
         XCTAssertFalse(session.isAnyBlockFocused)
 
         // Insert first column via external snippet (exact path used by ⌘P and "..." picker sheet).
@@ -1742,11 +1741,10 @@ final class KanbanTests: XCTestCase {
             session.onEdit = { _, updated in saved = updated; return true }
             session.loadFromBody(initial, preserveBlockIDs: false)
             let proseID = try XCTUnwrap(session.parsed.blocks.first?.id)
-            session.setWidgetFocus(.prose(proseID))
+            session.setSelection(.prose(blockID: proseID))
             session.updateProseSelection(blockID: proseID, selection: NSRange(location: 0, length: 0))
             session.resegmentAfterProseBlur(blockID: proseID)
-            session.focusedProseID = nil
-            session.activeFocus = nil
+            session.setSelection(nil, pruneEmptyProse: false)
 
             session.insertExternalSnippet(snippet, undoActionName: "Insert Kanban Column")
             XCTAssertEqual(session.parsed.blocks.count, 2)
@@ -1769,8 +1767,8 @@ final class KanbanTests: XCTestCase {
             session.persistDebounceNanoseconds = 0
             session.onEdit = { _, _ in true }
             session.loadFromBody(initial, preserveBlockIDs: false)
-            session.setWidgetFocus(.title)
-            session.activeFocus = nil
+            session.setSelection(.title)
+            session.setSelection(nil, pruneEmptyProse: false)
 
             session.insertExternalSnippet(snippet, undoActionName: "Insert Kanban Column")
             if case .kanbanColumn = session.parsed.blocks.first {} else {
@@ -1793,8 +1791,7 @@ final class KanbanTests: XCTestCase {
             session.focusProseBlock(emptyProseID, at: 0)
             // Blur removes the empty prose block, but must remap anchor to block index 1 (between col-a and col-b).
             session.resegmentAfterProseBlur(blockID: emptyProseID)
-            session.focusedProseID = nil
-            session.activeFocus = nil
+            session.setSelection(nil, pruneEmptyProse: false)
             XCTAssertEqual(session.parsed.blocks.count, 2)
 
             session.insertExternalSnippet(snippet, undoActionName: "Insert Kanban Column")
@@ -1822,8 +1819,7 @@ final class KanbanTests: XCTestCase {
                 return XCTFail("Expected 3-item checklist")
             }
             session.focusChecklistItem(items[0].id)
-            session.focusedItemID = nil
-            session.activeFocus = nil
+            session.setSelection(nil, pruneEmptyProse: false)
 
             session.insertExternalSnippet(snippet, undoActionName: "Insert Kanban Column")
             XCTAssertEqual(session.parsed.blocks.count, 3)
@@ -1844,8 +1840,8 @@ final class KanbanTests: XCTestCase {
             session.persistDebounceNanoseconds = 0
             session.onEdit = { _, _ in true }
             session.loadFromBody("# Note A\n\nAlpha\n", preserveBlockIDs: false)
-            session.setWidgetFocus(.title)
-            session.activeFocus = nil
+            session.setSelection(.title)
+            session.setSelection(nil, pruneEmptyProse: false)
 
             session.loadFromBody("# Note B\n\nBeta\n", preserveBlockIDs: false)
             session.insertExternalSnippet(snippet, undoActionName: "Insert Kanban Column")
