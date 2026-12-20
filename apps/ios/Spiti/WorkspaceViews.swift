@@ -2047,15 +2047,16 @@ struct WorkspaceRootView: View {
     ) -> [LauncherCommand] {
         var commands: [LauncherCommand] = []
         let trimmedDir = scopeDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let scopePath = trimmedDir.isEmpty ? WorkspacePath.rootLogicalPath : "/\(trimmedDir)"
+        let canonicalScope = store.pathCatalog.scope(forStorageDirectory: trimmedDir)
+        let scopePath = store.pathCatalog.casedScope(for: canonicalScope)
         let target = LauncherRanker.resolveTarget(
-            forDirectory: trimmedDir,
+            forScope: canonicalScope,
             entries: store.index.entries,
             pathCatalog: store.pathCatalog
         )
 
         func commandTarget(for id: String) -> CommandTarget {
-            isActiveNote ? .globalCommand(id) : .boundCommand(id: id, scopePath: scopePath)
+            isActiveNote ? .globalCommand(id) : .boundCommand(id: id, scope: canonicalScope)
         }
 
         func add(
@@ -2127,16 +2128,15 @@ struct WorkspaceRootView: View {
                 acceptsTypedTitle: true, footerVerb: "create") { typedTitle in
                 newContactTarget = CreationDirectoryTarget(directory: trimmedDir, initialTitle: typedTitle ?? "")
             }
-            let createTemplate = CommandTarget.boundCommand(id: CommandID.newTemplate, scopePath: scopePath)
+            let createTemplate = CommandTarget.boundCommand(id: CommandID.newTemplate, scope: canonicalScope)
             add(CommandID.newTemplate, target: createTemplate, title: "New Template", category: .create,
                 systemImage: NoteDocument.DocumentKind.template.defaultSystemIcon,
                 keywords: ["new", "create", "template"],
                 footerVerb: "create") { _ in
-                dispatchCommandTarget(createTemplate, input: nil)
+                createNewTemplate(inDirectory: trimmedDir)
             }
-            let templateScope = store.pathCatalog.scope(forStorageDirectory: trimmedDir)
             commands += store.allTemplates.map { template in
-                makeTemplateCommand(template, scope: templateScope, destination: target)
+                makeTemplateCommand(template, scope: canonicalScope, destination: target)
             }
             for hostCmd in store.pluginHost.launcherCommands() where hostCmd.command.acceptsPathInput {
                 let pluginCmd = hostCmd.command
@@ -2777,15 +2777,6 @@ struct WorkspaceRootView: View {
     @discardableResult
     private func dispatchCommandTarget(_ target: CommandTarget, input: String?) -> CommandDispatchResult {
         switch target {
-        case .command(CommandID.newTemplate), .scopedCommand(CommandID.newTemplate, _):
-            let directory: String
-            if case .scopedCommand(_, let scope) = target {
-                directory = store.pathCatalog.storageDirectory(for: scope)
-            } else {
-                directory = activeNewNoteDirectory
-            }
-            createNewTemplate(inDirectory: directory)
-            return .executed
         case .command(let id):
             if id == CommandID.launcher {
                 if isLauncherOpen {
@@ -2811,6 +2802,9 @@ struct WorkspaceRootView: View {
                 return .executed
             case CommandID.newView:
                 presentNewView(inDirectory: activeNewNoteDirectory)
+                return .executed
+            case CommandID.newTemplate:
+                createNewTemplate(inDirectory: activeNewNoteDirectory)
                 return .executed
             case CommandID.saveNote:
                 saveActiveNote()

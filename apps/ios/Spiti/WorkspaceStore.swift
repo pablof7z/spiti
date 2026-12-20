@@ -2911,14 +2911,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func availablePath(inDirectory directory: String, slug: String) -> String {
-        let lowerExisting = Set(paths.map { $0.lowercased() })
-        var candidate = WorkspacePath.storageNotePath(inDirectory: directory, slug: slug)
-        var suffix = 2
-        while lowerExisting.contains(candidate.lowercased()) {
-            candidate = WorkspacePath.storageNotePath(inDirectory: directory, slug: "\(slug)-\(suffix)")
-            suffix += 1
-        }
-        return candidate
+        WorkspacePath.availableNotePath(inDirectory: directory, slug: slug, existingPaths: paths)
     }
 
     func proposedSubNotePath(for draft: PendingSubNote) -> String {

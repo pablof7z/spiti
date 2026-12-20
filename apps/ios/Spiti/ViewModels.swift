@@ -979,7 +979,7 @@ enum ViewTypeOperand: Equatable {
         switch operand {
         case .todo: self = .todo
         case .calendar: self = .calendar
-        case .document(let kind): self = .document(NoteDocument.DocumentKind(kind))
+        case .document(let kind): self = .document(kind)
         case .custom: self = .custom(PropertyEqualityKey(value))
         }
     }

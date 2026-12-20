@@ -196,10 +196,11 @@ enum CommandTarget: Codable, Hashable, Sendable {
     }
 
     static func boundCommand(id: String, scopePath: String) -> CommandTarget {
-        .scopedCommand(
-            commandID: CommandID.normalize(id),
-            scopePath: CanonicalLogicalPath(scopePath)
-        )
+        boundCommand(id: id, scope: CanonicalLogicalPath(scopePath))
+    }
+
+    static func boundCommand(id: String, scope: CanonicalLogicalPath) -> CommandTarget {
+        .scopedCommand(commandID: CommandID.normalize(id), scopePath: scope)
     }
 
     static func quickAction(resolved: ResolvedPathQuickAction) -> CommandTarget {

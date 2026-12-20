@@ -214,25 +214,7 @@ struct WorkspaceDateRange: Equatable, Hashable {
 }
 
 struct NoteDocument {
-    enum DocumentKind: String, Codable, Equatable, Hashable, CaseIterable, Sendable {
-        case note
-        case contact
-        case view
-        case template
-
-        init(_ value: NotesPeer.DocumentKind) {
-            switch value {
-            case .note, .uncertain: self = .note
-            case .contact: self = .contact
-            case .view: self = .view
-            case .template: self = .template
-            }
-        }
-
-        static let excludedContentKinds = Set(excludedContentDocumentKinds().map(Self.init))
-
-        var excludesFromContentViews: Bool { Self.excludedContentKinds.contains(self) }
-    }
+    typealias DocumentKind = NotesPeer.DocumentKind
 
     struct Property: Identifiable, Equatable, Sendable {
         let key: String
@@ -265,6 +247,7 @@ struct NoteDocument {
     private struct Row {
         let key: String?
         let value: String?
+        let searchableValue: String?
 
         var id: String? { key.map(NoteDocument.normalizedKey) }
     }
@@ -272,7 +255,7 @@ struct NoteDocument {
     private enum Header {
         case absent
         case opaque
-        case parsed(prefix: String, bodySeparator: String, rows: [Row], editable: Bool)
+        case parsed(EditorFrontmatterHeader, rows: [Row], editable: Bool)
     }
 
     let body: String
@@ -284,14 +267,14 @@ struct NoteDocument {
     init(_ source: String) {
         self.source = source
         let projection = editorFrontmatter(markdown: source)
-        if case let .parsed(prefix, body, bodySeparator, rawKind, properties, editable) = projection {
+        if case let .parsed(frontmatter, body, rawKind, properties, editable) = projection {
             self.body = body
-            documentKind = DocumentKind(rawKind)
+            documentKind = rawKind == .uncertain ? .note : rawKind
             propertyTexts = Dictionary(uniqueKeysWithValues: properties.compactMap { property in
                 property.text.map { (property.key, $0) }
             })
-            let rows = properties.map { Row(key: $0.key, value: $0.value) }
-            header = .parsed(prefix: prefix, bodySeparator: bodySeparator, rows: rows, editable: editable)
+            let rows = properties.map { Row(key: $0.key, value: $0.value, searchableValue: $0.searchableValue) }
+            header = .parsed(frontmatter, rows: rows, editable: editable)
         } else {
             body = source
             documentKind = .note
@@ -313,20 +296,20 @@ struct NoteDocument {
     var propertiesSource: String {
         switch header {
         case .absent: return ""
-        case .parsed(let prefix, _, _, _): return prefix
+        case .parsed(let frontmatter, _, _): return frontmatter.displaySource()
         case .opaque: return body
         }
     }
 
     var bodyOffset: Int {
-        if case .parsed(let prefix, _, _, _) = header { return prefix.utf16.count }
+        if case .parsed(let frontmatter, _, _) = header { return Int(frontmatter.bodyOffsetUtf16()) }
         return 0
     }
 
     var canEditProperties: Bool {
         switch header {
         case .absent: return true
-        case .parsed(_, _, _, let editable): return editable
+        case .parsed(_, _, let editable): return editable
         case .opaque: return false
         }
     }
@@ -346,7 +329,7 @@ struct NoteDocument {
     /// All scalar frontmatter properties normalized for structured search/filtering.
     var searchableScalarProperties: [(key: String, value: String)] {
         rows.compactMap { row in
-            guard let key = row.key, let value = row.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+            guard let key = row.key, let value = row.searchableValue?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !value.isEmpty else { return nil }
             return (key, value)
         }
@@ -448,13 +431,13 @@ struct NoteDocument {
     func settingPinned(_ pinned: Bool) throws -> String {
         let previous = rows.first { $0.id == "pinned" }?.key
         return try writingScalarProperty(key: previous ?? "pinned", value: pinned ? "true" : nil,
-                                         propertyType: .boolean, replacingKey: previous)
+                                         propertyType: .boolean, replacingKey: previous, allowsStructuredReplacement: true)
     }
 
     func settingArchived(_ archived: Bool) throws -> String {
         let previous = rows.first { $0.id == "archived" }?.key
         return try writingScalarProperty(key: previous ?? "archived", value: archived ? "true" : nil,
-                                         propertyType: .boolean, replacingKey: previous)
+                                         propertyType: .boolean, replacingKey: previous, allowsStructuredReplacement: true)
     }
 
     /// Parses an ISO-8601 timestamp (with or without fractional seconds) or `YYYY-MM-DD` date string.
@@ -554,8 +537,8 @@ struct NoteDocument {
     }
 
     func replacingBody(with body: String) -> String {
-        guard case .parsed(let prefix, let separator, _, _) = header else { return body }
-        return body.isEmpty ? prefix : prefix + separator + body
+        guard case .parsed(let frontmatter, _, _) = header else { return body }
+        return frontmatter.replacingBody(body: body)
     }
 
     func settingProperty(
@@ -794,17 +777,28 @@ struct NoteDocument {
     }
 
     private var rows: [Row] {
-        if case .parsed(_, _, let rows, _) = header { return rows }
+        if case .parsed(_, let rows, _) = header { return rows }
         return []
     }
 
     private func writingScalarProperty(
-        key: String, value: String?, propertyType: PropertyType, replacingKey: String?
+        key: String, value: String?, propertyType: PropertyType, replacingKey: String?,
+        allowsStructuredReplacement: Bool = false
     ) throws -> String {
-        guard let updated = editorSetScalarFrontmatter(
-            markdown: source, key: key, replacingKey: replacingKey, value: value, propertyType: propertyType.ffi
-        ) else { throw EditError.unavailable }
-        return updated
+        do {
+            return try editorSetScalarFrontmatter(
+                markdown: source, key: key, replacingKey: replacingKey, value: value,
+                propertyType: propertyType.ffi, allowsStructuredReplacement: allowsStructuredReplacement
+            )
+        } catch EditorPropertyError.DuplicateKey {
+            throw EditError.duplicateKey
+        } catch EditorPropertyError.MissingProperty {
+            throw EditError.missingProperty
+        } catch EditorPropertyError.UnsupportedProperty {
+            throw EditError.unsupportedProperty
+        } catch {
+            throw EditError.unavailable
+        }
     }
 
     private func changingProperty(
@@ -813,13 +807,6 @@ struct NoteDocument {
         propertyType: PropertyType? = nil,
         replacingKey: String?
     ) throws -> String {
-        guard canEditProperties else { throw EditError.unavailable }
-        let id = Self.normalizedKey(key)
-        let previousID = replacingKey.map(Self.normalizedKey)
-        let old = previousID.flatMap { id in rows.first { $0.id == id } }
-        if previousID != nil && old == nil { throw EditError.missingProperty }
-        if let old, old.value == nil { throw EditError.unsupportedProperty }
-        if id != previousID && rows.contains(where: { $0.id == id }) { throw EditError.duplicateKey }
         let effectiveType = propertyType ?? value.map(PropertySchema.inferType(fromRawValue:)) ?? .string
         return try writingScalarProperty(key: key, value: value, propertyType: effectiveType, replacingKey: replacingKey)
     }
@@ -839,4 +826,18 @@ struct NoteDocument {
     static func isValidKey(_ key: String) -> Bool {
         isValidFrontmatterKey(key: key)
     }
+}
+
+extension NotesPeer.DocumentKind {
+    private static let byToken = documentKindTokens()
+    private static let tokens = Dictionary(uniqueKeysWithValues: byToken.map { (token, kind) in (kind, token) })
+    static let excludedContentKinds = Set(excludedContentDocumentKinds())
+
+    init?(rawValue: String) {
+        guard let kind = Self.byToken[rawValue] else { return nil }
+        self = kind
+    }
+
+    var rawValue: String { Self.tokens[self] ?? "" }
+    var excludesFromContentViews: Bool { Self.excludedContentKinds.contains(self) }
 }

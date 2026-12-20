@@ -501,16 +501,15 @@ enum WorkspacePath {
     ) -> String {
         let slug = slugify(label)
         let dir = catalog.companionDirectory(forStorage: parentPath)
+        return availableNotePath(inDirectory: dir, slug: slug, existingPaths: existingPaths)
+    }
+
+    static func availableNotePath(inDirectory directory: String, slug: String, existingPaths: some Sequence<String>) -> String {
         let lowerExisting = Set(existingPaths.map { $0.lowercased() })
-
-        func candidate(_ name: String) -> String {
-            storageNotePath(inDirectory: dir, slug: name)
-        }
-
-        var path = candidate(slug)
+        var path = storageNotePath(inDirectory: directory, slug: slug)
         var suffix = 2
         while lowerExisting.contains(path.lowercased()) {
-            path = candidate("\(slug)-\(suffix)")
+            path = storageNotePath(inDirectory: directory, slug: "\(slug)-\(suffix)")
             suffix += 1
         }
         return path

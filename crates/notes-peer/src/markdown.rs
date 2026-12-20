@@ -51,6 +51,17 @@ pub struct FrontmatterProperty {
 }
 
 impl FrontmatterProperty {
+    fn semantic_scalar(&self) -> Option<String> {
+        self.text.clone().or_else(|| match &self.value {
+            Some(FrontmatterScalar::Text(value)) => Some(value.clone()),
+            Some(FrontmatterScalar::Boolean(_)) | Some(FrontmatterScalar::Number(_)) => {
+                Some(self.yaml.clone())
+            }
+            Some(FrontmatterScalar::Null) => Some(String::new()),
+            None => None,
+        })
+    }
+
     fn editable_scalar(&self) -> Option<String> {
         if self.value_line != Some(self.start_line) {
             return None;
@@ -71,19 +82,43 @@ pub enum EditorFrontmatter {
     Absent,
     Opaque,
     Parsed {
-        prefix: String,
+        header: std::sync::Arc<EditorFrontmatterHeader>,
         body: String,
-        body_separator: String,
         document_kind: DocumentKind,
         properties: Vec<EditorFrontmatterProperty>,
         can_edit_properties: bool,
     },
 }
 
+#[derive(uniffi::Object)]
+pub struct EditorFrontmatterHeader {
+    source: String,
+    separator: String,
+}
+
+#[uniffi::export]
+impl EditorFrontmatterHeader {
+    pub fn display_source(&self) -> String {
+        self.source.clone()
+    }
+
+    pub fn body_offset_utf16(&self) -> u64 {
+        self.source.encode_utf16().count() as u64
+    }
+
+    pub fn replacing_body(&self, body: String) -> String {
+        if body.is_empty() {
+            return self.source.clone();
+        }
+        format!("{}{}{body}", self.source, self.separator)
+    }
+}
+
 #[derive(uniffi::Record)]
 pub struct EditorFrontmatterProperty {
     pub key: String,
     pub value: Option<String>,
+    pub searchable_value: Option<String>,
     pub text: Option<String>,
 }
 
@@ -483,6 +518,20 @@ pub fn excluded_content_document_kinds() -> Vec<DocumentKind> {
     .collect()
 }
 
+#[uniffi::export]
+pub fn document_kind_tokens() -> std::collections::HashMap<String, DocumentKind> {
+    [
+        DocumentKind::Note,
+        DocumentKind::Contact,
+        DocumentKind::View,
+        DocumentKind::Template,
+        DocumentKind::Uncertain,
+    ]
+    .into_iter()
+    .map(|kind| (kind.as_str().to_owned(), kind))
+    .collect()
+}
+
 fn semantic_document_kind(properties: &[FrontmatterProperty]) -> DocumentKind {
     let type_property = properties
         .iter()
@@ -533,7 +582,7 @@ pub(crate) fn frontmatter_metadata(markdown: &str) -> FrontmatterMetadata<'_> {
     let mut scalars = Vec::new();
     for property in properties {
         let key = normalize_property_key_str(&property.key);
-        let Some(value) = property.editable_scalar() else {
+        let Some(value) = property.semantic_scalar() else {
             continue;
         };
         let trimmed = value.trim();
@@ -664,6 +713,7 @@ fn editor_property(property: &FrontmatterProperty) -> EditorFrontmatterProperty 
     EditorFrontmatterProperty {
         key: property.key.clone(),
         value: property.editable_scalar(),
+        searchable_value: property.semantic_scalar(),
         text: property.text.clone(),
     }
 }
@@ -737,18 +787,32 @@ pub fn editor_frontmatter(markdown: String) -> EditorFrontmatter {
     let (_, body) = header.body.split_at(blank_bytes);
     let prefix = &markdown[..markdown.len() - body.len()];
     EditorFrontmatter::Parsed {
-        prefix: prefix.to_owned(),
+        header: std::sync::Arc::new(EditorFrontmatterHeader {
+            source: prefix.to_owned(),
+            separator: if prefix.ends_with('\n') {
+                ""
+            } else {
+                header.newline
+            }
+            .to_owned(),
+        }),
         body: body.to_owned(),
-        body_separator: if prefix.ends_with('\n') {
-            ""
-        } else {
-            header.newline
-        }
-        .to_owned(),
         document_kind: semantic_document_kind(&properties),
         properties: properties.iter().map(editor_property).collect(),
         can_edit_properties: header.has_editable_layout(&properties),
     }
+}
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum EditorPropertyError {
+    #[error("frontmatter cannot be edited")]
+    Unavailable,
+    #[error("property already exists")]
+    DuplicateKey,
+    #[error("property does not exist")]
+    MissingProperty,
+    #[error("property value cannot be edited as a scalar")]
+    UnsupportedProperty,
 }
 
 /// Update a scalar property using the same lossless writer as the CLI.
@@ -759,25 +823,41 @@ pub fn editor_set_scalar_frontmatter(
     replacing_key: Option<String>,
     value: Option<String>,
     property_type: FfiPropertyType,
-) -> Option<String> {
-    let header = parse_frontmatter(&markdown).ok()?;
-    let properties = header.semantic_properties()?;
+    allows_structured_replacement: bool,
+) -> std::result::Result<String, EditorPropertyError> {
+    let header = parse_frontmatter(&markdown).map_err(|_| EditorPropertyError::Unavailable)?;
+    let properties = header
+        .semantic_properties()
+        .ok_or(EditorPropertyError::Unavailable)?;
     if !header.has_editable_layout(&properties) {
-        return None;
+        return Err(EditorPropertyError::Unavailable);
     }
-    let existing = replacing_key
-        .as_deref()
-        .and_then(|key| property_matching(&properties, key));
-    let encoded = match value {
-        Some(value) => Some(
-            format_property_yaml_scalar_str(&value, property_type)
-                .or_else(|| serde_json::to_string(&value).ok())?,
-        ),
+    let existing = match replacing_key {
+        Some(key) => {
+            Some(property_matching(&properties, &key).ok_or(EditorPropertyError::MissingProperty)?)
+        }
         None => None,
     };
+    if existing.is_some_and(|property| property.editable_scalar().is_none())
+        && !allows_structured_replacement
+    {
+        return Err(EditorPropertyError::UnsupportedProperty);
+    }
+    if property_matching(&properties, &key)
+        .is_some_and(|property| !existing.is_some_and(|existing| existing.key == property.key))
+    {
+        return Err(EditorPropertyError::DuplicateKey);
+    }
+    let encoded = value
+        .map(|value| {
+            format_property_yaml_scalar_str(&value, property_type)
+                .map_or_else(|| serde_json::to_string(&value), Ok)
+        })
+        .transpose()
+        .map_err(|_| EditorPropertyError::Unavailable)?;
     header
         .changing_encoded_property(&key, existing, encoded.as_deref(), false)
-        .ok()
+        .map_err(|_| EditorPropertyError::Unavailable)
 }
 
 /// Encode a structured property as YAML and edit its complete source span.
@@ -816,6 +896,7 @@ mod frontmatter_tests {
             Some("status".to_owned()),
             Some("[draft]".to_owned()),
             FfiPropertyType::String,
+            false,
         )
         .expect("update a scalar property");
         assert_eq!(
