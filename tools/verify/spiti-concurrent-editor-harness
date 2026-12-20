@@ -988,6 +988,7 @@ def main() -> int:
                 and converged
                 and final_ax.get("focused", False)
                 and final_ax.get("selected_length") == 0
+                and 0 <= final_ax.get("selected_location", -1) <= len(final_ax_val.encode("utf-16-le")) // 2
                 and not alerts
             )
             if not passed:

@@ -466,11 +466,36 @@ struct SourceDifference {
         let original = previous.substring(with: range)
         let target = replacement as NSString
         let match = target.range(of: original, options: .literal)
-        guard match.location != NSNotFound,
-              target.range(of: original, options: [.literal, .backwards]).location == match.location else {
-            return nil
+        if match.location != NSNotFound,
+           target.range(of: original, options: [.literal, .backwards]).location == match.location {
+            return NSRange(location: selection.location + match.location, length: selection.length)
         }
-        return NSRange(location: selection.location + match.location, length: selection.length)
+
+        // An insertion-only burst can split the old span several times. Align
+        // its original code units in order, and keep a collapsed caret just
+        // after the preceding unit so later insertions do not pull it forward.
+        let local = NSRange(location: selection.location - range.location, length: selection.length)
+        let oldUnits = Array(original.utf16)
+        let newUnits = Array(replacement.utf16)
+        guard newUnits.count > oldUnits.count else { return nil }
+        var matched = 0
+        var start = 0
+        var end = 0
+        for (index, unit) in newUnits.enumerated() {
+            if unit != oldUnits[matched] { continue }
+            if local.length == 0, matched + 1 == local.location {
+                start = index + 1
+                end = start
+            } else if local.length > 0 {
+                if matched == local.location { start = index }
+                if matched + 1 == NSMaxRange(local) { end = index + 1 }
+            }
+            matched += 1
+            if matched == oldUnits.count {
+                return NSRange(location: range.location + start, length: end - start)
+            }
+        }
+        return nil
     }
 
     func relocate(_ selection: NSRange) -> NSRange {

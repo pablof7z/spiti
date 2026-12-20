@@ -4755,6 +4755,7 @@ struct WorkspaceDocumentScreen: View {
         }
         let retryButton = Button("Retry") {
             guard let activePath else { return }
+            editorFlushHandle.flush?()
             store.retrySave(activePath)
         }
         .buttonStyle(.borderedProminent)

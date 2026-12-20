@@ -420,8 +420,6 @@ final class SegmentedEditorSession {
         if let snapshot = store?.editorSnapshot(for: path),
            NoteDocument(snapshot.markdown).body.utf16.elementsEqual(persistedBody.utf16) {
             editSnapshot = snapshot
-        } else if store?.didFailSave(path) != true {
-            editSnapshot = nil
         }
     }
 
@@ -721,6 +719,9 @@ final class SegmentedEditorSession {
     }
 
     func schedulePersist(scope: PersistenceScope = .document) {
+        if pendingPersistScope == nil {
+            refreshEditSnapshot()
+        }
         if persistDebounceNanoseconds == 0 {
             persist(scope: scope)
             return
@@ -741,7 +742,6 @@ final class SegmentedEditorSession {
         pendingPersistTask?.cancel()
         pendingPersistTask = nil
         guard let scope = pendingPersistScope else { return }
-        pendingPersistScope = nil
         persist(scope: scope)
     }
 
@@ -753,6 +753,9 @@ final class SegmentedEditorSession {
         selectionBefore: UndoSelection? = nil,
         selectionAfter: UndoSelection? = nil
     ) -> Bool {
+        if pendingPersistScope == nil {
+            refreshEditSnapshot()
+        }
         pendingPersistTask?.cancel()
         pendingPersistTask = nil
         let effectiveScope: PersistenceScope = (pendingPersistScope == .document || scope == .document) ? .document : .checklist

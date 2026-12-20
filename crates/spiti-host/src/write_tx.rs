@@ -450,7 +450,7 @@ pub(crate) fn commit_staged_writes(
         let text_container = note_cp.document.get_text("content");
         let existing_text = text_container.to_string();
         if existing_text != new_text {
-            if write.edits.is_empty() {
+            if write.edits.is_empty() || is_create {
                 text_container.update(new_text, Default::default())?;
             } else {
                 ensure!(

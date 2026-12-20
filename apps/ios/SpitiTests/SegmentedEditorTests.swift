@@ -853,15 +853,14 @@ final class SegmentedEditorTests: XCTestCase {
         failsSave = true
         store.applyEditorEdit(path, from: original, markdown: draft)
         session.loadFromBody(draft)
-        XCTAssertEqual(session.snapshotForEdit(), original)
+        XCTAssertTrue(session.snapshotForEdit()?.base === original.base)
         XCTAssertTrue(store.didFailSave(path))
 
         failsSave = false
         store.retrySave(path)
         let saved = try XCTUnwrap(session.snapshotForEdit())
         XCTAssertEqual(saved.markdown, draft)
-        XCTAssertEqual(saved.noteId, original.noteId)
-        XCTAssertNotEqual(saved.version, original.version)
+        XCTAssertFalse(saved.base === original.base)
     }
 
     func testFlushPendingPersistPreservesFastDebouncedEditsBeforeLeavingEditMode() {

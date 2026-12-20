@@ -2106,3 +2106,18 @@ fn exact_replacement_with_properties_preserves_unicode_markdown_prefix() {
         "{markdown:?}"
     );
 }
+
+#[test]
+fn exact_replacement_can_target_a_note_created_earlier_in_the_batch() {
+    let daemon = TestDaemon::start();
+    let batch = r#"{
+        "/new": {"content": "🌱 [cli anchor] tail"},
+        "/new": {"replace": {"old": "[cli anchor]", "new": "[burst] [cli anchor]"}}
+    }"#;
+    let (code, receipt, error) =
+        daemon.run_spiti(&["apply", "-"], Some(batch), Some("create-replace"));
+    assert_eq!(code, 0, "{receipt} {error}");
+    let (code, markdown, error) = daemon.run_spiti(&["read", "/new"], None, Some("create-replace"));
+    assert_eq!(code, 0, "{error}");
+    assert_eq!(markdown.trim_end(), "🌱 [burst] [cli anchor] tail");
+}

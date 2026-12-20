@@ -1188,7 +1188,7 @@ final class WorkspaceStore: ObservableObject {
         let previous = markdown
         let files = Dictionary(saved.map { ($0.path, $0.markdown) }, uniquingKeysWith: { first, _ in first })
         editorSnapshots = Dictionary(saved.map { note in
-            (note.path, PeerNoteEditSnapshot(noteId: note.noteId, version: note.editVersion, markdown: note.markdown))
+            (note.path, PeerNoteEditSnapshot(base: note.editBase, markdown: note.markdown))
         }, uniquingKeysWith: { first, _ in first })
         var dates: [String: Date] = [:]
         var createdDates: [String: Date] = [:]
