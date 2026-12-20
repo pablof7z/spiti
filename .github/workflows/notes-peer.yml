@@ -15,6 +15,9 @@ on:
       - rust-toolchain.toml
       - tools/bazelw
       - tools/worktree-rm
+      - tools/xcode-verify
+      - tools/xcode_test_results.py
+      - tools/test_xcode_verify.py
       - tools/plugin_manifest.py
       - tools/sync-plugins.py
       - crates/notes-peer/BUILD.bazel
@@ -82,6 +85,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 apps/ios/scripts/check-ios-guardrails.py
+      - run: python3 -m unittest discover -s tools -p test_xcode_verify.py
 
   apple-framework:
     runs-on: macos-26

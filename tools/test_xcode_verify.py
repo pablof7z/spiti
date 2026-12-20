@@ -43,6 +43,12 @@ if dd is not None:
         (app / "Spiti").write_text("binary-payload")
         (dd / "Build" / "Products" / "SpitiUIReview.xctestrun").write_text("xctestrun-payload")
 
+results = os.environ.get("FAKE_TEST_RESULTS")
+if results is not None and "-resultBundlePath" in args:
+    bundle = pathlib.Path(args[args.index("-resultBundlePath") + 1])
+    bundle.mkdir(parents=True, exist_ok=True)
+    (bundle / "tests.json").write_text(results)
+
 start = time.monotonic()
 if mode == "sleep":
     time.sleep(float(os.environ.get("FAKE_SLEEP", "0.4")))
@@ -127,6 +133,72 @@ class XcodeVerifyTests(unittest.TestCase):
         self.assertEqual(args[args.index("-jobs") + 1], "6")
         self.assertIn("COMPILER_INDEX_STORE_ENABLE=NO", args)
         self.assertTrue((self.cache_dir / "slot-0").is_dir())
+
+    def test_targeted_run_requires_a_pass_for_every_selector(self) -> None:
+        xcrun = self.tmp_path / "xcrun"
+        xcrun.write_text(
+            "#!/usr/bin/env python3\n"
+            "import pathlib, sys\n"
+            "args = sys.argv[1:]\n"
+            "assert args[:4] == ['xcresulttool', 'get', 'test-results', 'tests']\n"
+            "print((pathlib.Path(args[args.index('--path') + 1]) / 'tests.json').read_text())\n",
+            encoding="utf-8",
+        )
+        xcrun.chmod(xcrun.stat().st_mode | stat.S_IXUSR)
+
+        def run(
+            nodes: list[dict], *selection: str, action: str = "test", build_args: tuple[str, ...] = ()
+        ) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [str(XCODE_VERIFY), action, "-scheme", "Spiti",
+                 *(f"-only-testing:{value}" for value in selection), *build_args],
+                env=self.base_env(
+                    FAKE_TEST_RESULTS=json.dumps({"testNodes": nodes}),
+                    PATH=str(self.tmp_path) + os.pathsep + os.environ["PATH"],
+                ),
+                capture_output=True,
+                text=True,
+            )
+
+        # A stale suite was still selected after the Views rename. Xcode could
+        # report zero tests, or report only the other suites as passed.
+        stale = "SpitiTests/SavedViewsTests"
+        result = run([], stale)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f"no passing test matched -only-testing:{stale}", result.stderr)
+
+        valid = "SpitiTests/WorkspaceSidebarTreeTests/testSidebarTreeGuideGeometryMergesConsecutiveChildrenIntoContinuousBars"
+        nodes = [{
+            "name": "SpitiTests",
+            "nodeType": "Unit test bundle",
+            "children": [
+                {"nodeType": "Test Case", "result": "Passed",
+                 "nodeIdentifier": valid.removeprefix("SpitiTests/") + "()"},
+                {"nodeType": "Test Case", "result": "Skipped",
+                 "nodeIdentifier": "WorkspaceSidebarTreeTests/testFixtureForAnotherPlatform()"},
+            ],
+        }]
+        result = run(nodes, valid, stale)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(stale, result.stderr)
+        self.assertNotIn(valid, result.stderr)
+
+        skipped = "SpitiTests/WorkspaceSidebarTreeTests/testFixtureForAnotherPlatform"
+        result = run(nodes, skipped, action="test-without-building")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(skipped, result.stderr)
+
+        bundle = self.tmp_path / "retained.xcresult"
+        result = run(
+            nodes, valid, "SpitiTests/WorkspaceSidebarTreeTests", "SpitiTests",
+            build_args=("-resultBundlePath", str(bundle)),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((bundle / "tests.json").is_file())
+        self.assertFalse((self.cache_dir / "slot-0" / "Logs").exists())
+
+        result = run([], stale, action="build-for-testing")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_respects_explicit_jobs_and_index_setting(self) -> None:
         rec = self.tmp_path / "rec.json"

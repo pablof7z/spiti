@@ -25,6 +25,9 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
+
+from xcode_test_results import missing_test_selectors, test_cases
 
 
 LIVE_CONTAINER = (pathlib.Path.home() / "Library" / "Containers" / "app.pfer.spiti").resolve()
@@ -73,6 +76,7 @@ def usage() -> str:
         "\n"
         "Notes:\n"
         "  - Do not pass -derivedDataPath (managed automatically).\n"
+        "  - A targeted test run requires a passed test for every -only-testing selector.\n"
         "  - Pass -resultBundlePath <retained-path> to keep .xcresult output outside the warm slot.\n"
         "  - For TestFlight .xcarchive exports or remote M1 simulator runs, use their dedicated workflows.\n"
     )
@@ -505,6 +509,31 @@ def terminate_process_group(proc: subprocess.Popen[bytes], sig: int) -> None:
             pass
 
 
+def check_selected_tests(result_bundle: pathlib.Path, selectors: list[str]) -> bool:
+    try:
+        result = subprocess.run(
+            ["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", str(result_bundle), "--compact"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        nodes = json.loads(result.stdout)["testNodes"]
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
+        detail = exc.stderr.strip() if isinstance(exc, subprocess.CalledProcessError) else str(exc)
+        print(f"tools/xcode-verify: could not read test results at {result_bundle}: {detail}", file=sys.stderr)
+        return False
+
+    passed = (case["name"] for outcome, case in test_cases(nodes) if outcome == "Passed")
+    missing = missing_test_selectors(selectors, passed)
+    for selector in missing:
+        print(
+            f"tools/xcode-verify: no passing test matched -only-testing:{selector}. "
+            "Use a test identifier included in this scheme and destination.",
+            file=sys.stderr,
+        )
+    return not missing
+
+
 def main(argv: list[str]) -> int:
     if not argv or (len(argv) == 1 and argv[0] in ("-h", "--help")):
         print(usage(), end="")
@@ -558,6 +587,16 @@ def main(argv: list[str]) -> int:
     lock_path = cache_dir / "build.lock"
     slot_dd = cache_dir / "slot-0"
     spm_dir = cache_dir / "spm"
+
+    selectors = []
+    if {"test", "test-without-building"}.intersection(xcode_args):
+        selectors = [
+            arg.removeprefix("-only-testing:")
+            for arg in xcode_args
+            if arg.startswith("-only-testing:")
+        ]
+    result_path = get_flag_value(xcode_args, "-resultBundlePath")
+    result_bundle = pathlib.Path(result_path) if result_path else None
 
     xcodebuild_bin = os.environ.get("SPITI_XCODEBUILD_BIN", "xcodebuild")
     cmd = [xcodebuild_bin, *xcode_args, "-derivedDataPath", str(slot_dd)]
@@ -653,6 +692,11 @@ def main(argv: list[str]) -> int:
         if not is_inspection_invocation(xcode_args):
             maybe_invalidate_explicit_module_caches(slot_dd, xcode_args)
 
+        if selectors and result_bundle is None:
+            result_bundle = slot_dd / "Logs" / "Test" / f"targeted-{uuid.uuid4()}.xcresult"
+            result_bundle.parent.mkdir(parents=True, exist_ok=True)
+            cmd.extend(["-resultBundlePath", str(result_bundle)])
+
         proc = subprocess.Popen(cmd, start_new_session=True)
         launched_xcodebuild = True
         try:
@@ -665,6 +709,9 @@ def main(argv: list[str]) -> int:
 
         if received_signal is not None:
             return 128 + received_signal
+
+        if rc == 0 and selectors and result_bundle is not None and not check_selected_tests(result_bundle, selectors):
+            return 1
 
         if rc == 0 and exports:
             try:
