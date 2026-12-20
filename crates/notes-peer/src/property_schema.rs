@@ -561,7 +561,7 @@ fn days_in_month(year: i32, month: u32) -> u32 {
 
 pub fn is_valid_iso_date(s: &str) -> bool {
     let b = s.as_bytes();
-    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' || !s.is_ascii() {
         return false;
     }
     let Ok(year) = s[0..4].parse::<i32>() else {
@@ -583,7 +583,7 @@ fn parse_iso_datetime(s: &str) -> Option<(String, u8, u8, u8)> {
     if s.len() < 16 {
         return None;
     }
-    let date_part = &s[0..10];
+    let date_part = s.get(..10)?;
     if !is_valid_iso_date(date_part) {
         return None;
     }
@@ -598,14 +598,14 @@ fn parse_iso_datetime(s: &str) -> Option<(String, u8, u8, u8)> {
         .or_else(|| time_part.strip_suffix('z'))
     {
         time_part = stripped;
-    } else if time_part.len() >= 6 {
-        let tz_start = time_part.len() - 6;
-        let tz = &time_part[tz_start..];
+    } else if let Some(tz_start) = time_part.len().checked_sub(6)
+        && let Some(tz) = time_part.get(tz_start..)
+    {
         let tz_b = tz.as_bytes();
         if (tz_b[0] == b'+' || tz_b[0] == b'-')
             && tz_b[3] == b':'
-            && tz[1..3].bytes().all(|c| c.is_ascii_digit())
-            && tz[4..6].bytes().all(|c| c.is_ascii_digit())
+            && tz_b[1..3].iter().all(u8::is_ascii_digit)
+            && tz_b[4..6].iter().all(u8::is_ascii_digit)
         {
             time_part = &time_part[..tz_start];
         }
@@ -717,6 +717,23 @@ pub fn parse_member_reference(s: &str) -> Option<(String, Option<String>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn infers_unicode_text_without_splitting_utf8() {
+        for value in [
+            "123456789éabcdef",
+            "abcd-é-xyz",
+            "2026-12-20Té12345",
+            "2026-12-20T14:30+1é:00",
+            "2026-12-20 to 123456789éabcdef",
+        ] {
+            assert_eq!(infer_property_type_str(value), FfiPropertyType::String);
+        }
+        assert_eq!(
+            infer_property_type_str("2026-12-20T14:30+01:00"),
+            FfiPropertyType::Datetime
+        );
+    }
 
     #[test]
     fn normalizes_keys_with_nfc_whitespace_and_case() {
