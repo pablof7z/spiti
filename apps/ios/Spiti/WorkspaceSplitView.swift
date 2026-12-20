@@ -139,9 +139,9 @@ struct WorkspaceSplitView: View {
         .onChange(of: selection) { _, newValue in
             detailNavPath = []
             if showsSidebar {
-                if pendingSidebarNavigationTarget == newValue {
-                    pendingSidebarNavigationTarget = nil
-                } else {
+                let handledBySidebar = pendingSidebarNavigationTarget == newValue
+                pendingSidebarNavigationTarget = nil
+                if !handledBySidebar {
                     hoistState.applyNavigation(
                         selection: newValue,
                         origin: .detailNavigation,
@@ -428,7 +428,7 @@ struct WorkspaceSplitView: View {
                 #if targetEnvironment(macCatalyst)
                 if handleMacModifiedOpen(target: target, sourcePaneID: nil) { return }
                 #endif
-                pendingSidebarNavigationTarget = target
+                pendingSidebarNavigationTarget = selection == target ? nil : target
                 hoistState.applyNavigation(
                     selection: target,
                     origin: .sidebar,
@@ -444,7 +444,7 @@ struct WorkspaceSplitView: View {
                 #if targetEnvironment(macCatalyst)
                 if handleMacModifiedOpen(target: target, sourcePaneID: nil) { return }
                 #endif
-                pendingSidebarNavigationTarget = target
+                pendingSidebarNavigationTarget = selection == target ? nil : target
                 hoistState.applyNavigation(
                     selection: target,
                     origin: .sidebar,
