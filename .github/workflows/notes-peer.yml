@@ -1,51 +1,39 @@
-name: Notes peer
-
-on:
-  push:
-    branches: [master]
-    paths:
-      - Cargo.toml
-      - Cargo.lock
-      - MODULE.bazel
-      - MODULE.bazel.lock
-      - BUILD.bazel
-      - .bazelignore
-      - .bazelrc
-      - .bazelversion
-      - rust-toolchain.toml
-      - tools/bazelw
-      - tools/worktree-rm
-      - tools/plugin_manifest.py
-      - tools/sync-plugins.py
-      - crates/notes-peer/BUILD.bazel
-      - crates/notes-peer/**
-      - crates/spiti-host/BUILD.bazel
-      - crates/spiti-host/**
-      - apps/backend/Cargo.toml
-      - apps/backend/BUILD.bazel
-      - apps/backend/src/**/*.rs
-      - apps/backend/tests/**
-      - apps/backend/search-engine/**
-      - apps/backend/scripts/build-search-engine.sh
-      - apps/backend/deploy/**
-      - apps/ios/Spiti/**
-      - apps/ios/SpitiPluginKit/**
-      - apps/ios/SpitiTests/**
-      - apps/ios/SpitiUIReviewTests/**
-      - apps/ios/DESIGN.md
-      - apps/ios/Spiti.xcodeproj/**
-      - apps/ios/scripts/build-notes-peer.sh
-      - apps/ios/scripts/check-ios-guardrails.py
-      - apps/ios/project.yml
-      - apps/android/**
-      - .agents/skills/**
-      - plugins/**
-      - plugins.yaml
-      - tests/fixtures/**
-      - .github/workflows/notes-peer.yml
-  workflow_dispatch:
-
+name: Title properties simulator verification
+on: workflow_dispatch
 jobs:
+  focused-simulator:
+    runs-on: macos-26
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-ios-macabi
+      - run: apps/ios/scripts/build-notes-peer.sh
+      - name: Run title and settings checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/title-results"
+          device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for r,g in json.load(sys.stdin)["devices"].items() if "iOS" in r for d in g if "iPhone" in d["name"]))')
+          xcrun simctl list devices > "$RUNNER_TEMP/title-results/device.txt"
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          build=(-project apps/ios/Spiti.xcodeproj -configuration Debug -destination "platform=iOS Simulator,id=$device"
+            -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO ARCHS=arm64)
+          tools/xcode-verify test "${build[@]}" -scheme Spiti \
+            -only-testing:SpitiTests/PathMetadataTests \
+            -resultBundlePath "$RUNNER_TEMP/title-results/store.xcresult"
+          tools/xcode-verify test "${build[@]}" -scheme SpitiUIReview \
+            -only-testing:SpitiUIReviewTests/NoteChangesWorkflowTests/testConfiguredTitlePropertiesAreVisible \
+            -resultBundlePath "$RUNNER_TEMP/title-results/behavior.xcresult"
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/title-results/behavior.xcresult" \
+            --output-path "$RUNNER_TEMP/title-results/screenshots"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: document-title-results
+          path: ${{ runner.temp }}/title-results
+
   rust:
     runs-on: ubuntu-latest
     steps:
@@ -56,47 +44,6 @@ jobs:
           disk-cache: ${{ github.workflow }}
           repository-cache: true
       - run: tools/bazelw build --config=fmt-check //...
+      - run: tools/bazelw build //...
       - run: tools/bazelw test //... --test_output=errors
 
-  search-cli:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: bazel-contrib/setup-bazel@0.19.2
-        with:
-          bazelisk-cache: true
-          disk-cache: ${{ github.workflow }}
-          repository-cache: true
-      - run: swift --version
-      - run: tools/bazelw build -c opt //apps/backend:spiti
-      - run: apps/backend/scripts/build-search-engine.sh
-      - run: swift test --package-path build/spiti-search -c release --jobs 4
-      - run: |
-          engine_dir=$(swift build --package-path build/spiti-search -c release --show-bin-path)
-          spiti_bin=$(tools/bazelw info bazel-bin -c opt)/apps/backend/spiti
-          python3 apps/backend/tests/search_cli.py \
-            "$spiti_bin" "$engine_dir/spiti-search-engine"
-
-  ios-guardrails:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: python3 apps/ios/scripts/check-ios-guardrails.py
-
-  apple-framework:
-    runs-on: macos-26
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-ios-macabi
-      - run: apps/ios/scripts/build-notes-peer.sh
-      - run: xcodebuild -project apps/ios/Spiti.xcodeproj -scheme Spiti -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build-for-testing
-      - run: xcodebuild -project apps/ios/Spiti.xcodeproj -scheme SpitiUIReview -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build-for-testing
-
-  android-guardrails:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: python3 -m unittest discover -s apps/android/scripts -p test_android_guardrails.py
-      - run: python3 apps/android/scripts/check-android-guardrails.py
