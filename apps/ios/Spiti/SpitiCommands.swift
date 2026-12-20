@@ -31,6 +31,10 @@ struct CommandMenuCapabilities: Equatable, Sendable {
     var isShowingHiddenPaths: Bool = false
     var isLauncherOpen: Bool = false
     var hasFocusLocationBar: Bool = false
+    var canEditActiveNote: Bool = false
+    var canFormatProse: Bool = false
+    var canTakePhoto: Bool = false
+    var isEditorToolbarVisible: Bool = false
 }
 
 /// Resolved live display metadata for a `CommandTarget`, used by Settings (even in Mac's separate
@@ -436,6 +440,126 @@ final class WorkspaceCommandRouter: ObservableObject {
                 available: hasWindow && caps.hasSplitHorizontally,
                 reason: hasWindow ? (caps.hasSplitHorizontally ? nil : "Split panes unavailable") : noWindowReason
             ),
+            Spec(
+                id: CommandID.editorToggleBold,
+                title: "Editor: Toggle Bold",
+                description: "Toggle bold formatting on the active selection or caret",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow && caps.canFormatProse,
+                reason: hasWindow ? (caps.canFormatProse ? nil : "No editable prose block active") : noWindowReason
+            ),
+            Spec(
+                id: CommandID.editorToggleBullet,
+                title: "Editor: Toggle Bullet List",
+                description: "Toggle bullet list formatting on the active line",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow && caps.canEditActiveNote,
+                reason: hasWindow ? (caps.canEditActiveNote ? nil : "No editable note active") : noWindowReason
+            ),
+            Spec(
+                id: CommandID.editorToggleChecklist,
+                title: "Editor: Toggle Checklist",
+                description: "Toggle checklist formatting on the active line",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow && caps.canEditActiveNote,
+                reason: hasWindow ? (caps.canEditActiveNote ? nil : "No editable note active") : noWindowReason
+            ),
+            Spec(
+                id: CommandID.editorHeading1,
+                title: "Editor: Heading 1",
+                description: "Format the active line as Heading 1",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow && caps.canEditActiveNote,
+                reason: hasWindow ? (caps.canEditActiveNote ? nil : "No editable note active") : noWindowReason
+            ),
+            Spec(
+                id: CommandID.editorHeading2,
+                title: "Editor: Heading 2",
+                description: "Format the active line as Heading 2",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow && caps.canEditActiveNote,
+                reason: hasWindow ? (caps.canEditActiveNote ? nil : "No editable note active") : noWindowReason
+            ),
+            Spec(
+                id: CommandID.editorHeading3,
+                title: "Editor: Heading 3",
+                description: "Format the active line as Heading 3",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow && caps.canEditActiveNote,
+                reason: hasWindow ? (caps.canEditActiveNote ? nil : "No editable note active") : noWindowReason
+            ),
+            Spec(
+                id: CommandID.editorBody,
+                title: "Editor: Body",
+                description: "Format the active line as Body text",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow && caps.canEditActiveNote,
+                reason: hasWindow ? (caps.canEditActiveNote ? nil : "No editable note active") : noWindowReason
+            ),
+            Spec(
+                id: CommandID.editorCreatePage,
+                title: "Editor: Create Page from Selection",
+                description: "Promote the selected text or line into a linked child page",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow && caps.canEditActiveNote,
+                reason: hasWindow ? (caps.canEditActiveNote ? nil : "No editable note active") : noWindowReason
+            ),
+            Spec(
+                id: CommandID.editorAttachPhoto,
+                title: "Editor: Attach Photo",
+                description: "Insert a photo from your library into the active note",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow && caps.canEditActiveNote,
+                reason: hasWindow ? (caps.canEditActiveNote ? nil : "No editable note active") : noWindowReason
+            ),
+            Spec(
+                id: CommandID.editorRecordVoiceNote,
+                title: "Editor: Record Voice Note",
+                description: "Record and attach a voice note to the active note",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow && caps.canEditActiveNote,
+                reason: hasWindow ? (caps.canEditActiveNote ? nil : "No editable note active") : noWindowReason
+            ),
+            Spec(
+                id: CommandID.editorChooseFile,
+                title: "Editor: Choose File",
+                description: "Attach a file to the active note",
+                scope: "window",
+                mode: "ui",
+                producesOutput: false,
+                available: hasWindow && caps.canEditActiveNote,
+                reason: hasWindow ? (caps.canEditActiveNote ? nil : "No editable note active") : noWindowReason
+            ),
+            Spec(
+                id: CommandID.editorToggleToolbar,
+                title: "Editor: Toggle Toolbar",
+                description: "Show or hide the Mac editor formatting toolbar",
+                scope: "app",
+                mode: "ui",
+                producesOutput: false,
+                available: true,
+                reason: nil
+            ),
         ]
 
         var result = specs.map { spec in
@@ -711,6 +835,97 @@ struct SpitiCommands: Commands {
             }
             .hotkeyShortcut(shortcut(for: CommandID.findInAllNotes))
             .disabled(!capabilities.hasActiveWorkspace)
+        }
+
+        CommandMenu("Format") {
+            Button("Bold") {
+                router.dispatch(.command(id: CommandID.editorToggleBold))
+            }
+            .hotkeyShortcut(shortcut(for: CommandID.editorToggleBold))
+            .disabled(!capabilities.canFormatProse)
+
+            Divider()
+
+            Button("Heading 1") {
+                router.dispatch(.command(id: CommandID.editorHeading1))
+            }
+            .hotkeyShortcut(shortcut(for: CommandID.editorHeading1))
+            .disabled(!capabilities.canEditActiveNote)
+
+            Button("Heading 2") {
+                router.dispatch(.command(id: CommandID.editorHeading2))
+            }
+            .hotkeyShortcut(shortcut(for: CommandID.editorHeading2))
+            .disabled(!capabilities.canEditActiveNote)
+
+            Button("Heading 3") {
+                router.dispatch(.command(id: CommandID.editorHeading3))
+            }
+            .hotkeyShortcut(shortcut(for: CommandID.editorHeading3))
+            .disabled(!capabilities.canEditActiveNote)
+
+            Button("Body") {
+                router.dispatch(.command(id: CommandID.editorBody))
+            }
+            .hotkeyShortcut(shortcut(for: CommandID.editorBody))
+            .disabled(!capabilities.canEditActiveNote)
+
+            Divider()
+
+            Button("Toggle Bullet List") {
+                router.dispatch(.command(id: CommandID.editorToggleBullet))
+            }
+            .hotkeyShortcut(shortcut(for: CommandID.editorToggleBullet))
+            .disabled(!capabilities.canEditActiveNote)
+
+            Button("Toggle Checklist") {
+                router.dispatch(.command(id: CommandID.editorToggleChecklist))
+            }
+            .hotkeyShortcut(shortcut(for: CommandID.editorToggleChecklist))
+            .disabled(!capabilities.canEditActiveNote)
+
+            Button("Create Page from Selection") {
+                router.dispatch(.command(id: CommandID.editorCreatePage))
+            }
+            .hotkeyShortcut(shortcut(for: CommandID.editorCreatePage))
+            .disabled(!capabilities.canEditActiveNote)
+
+            Divider()
+
+            Button("Attach Photo…") {
+                router.dispatch(.command(id: CommandID.editorAttachPhoto))
+            }
+            .hotkeyShortcut(shortcut(for: CommandID.editorAttachPhoto))
+            .disabled(!capabilities.canEditActiveNote)
+
+            if capabilities.canTakePhoto {
+                Button("Take Photo…") {
+                    router.dispatch(.command(id: CommandID.editorTakePhoto))
+                }
+                .hotkeyShortcut(shortcut(for: CommandID.editorTakePhoto))
+                .disabled(!capabilities.canEditActiveNote)
+            }
+
+            Button("Record Voice Note…") {
+                router.dispatch(.command(id: CommandID.editorRecordVoiceNote))
+            }
+            .hotkeyShortcut(shortcut(for: CommandID.editorRecordVoiceNote))
+            .disabled(!capabilities.canEditActiveNote)
+
+            Button("Choose File…") {
+                router.dispatch(.command(id: CommandID.editorChooseFile))
+            }
+            .hotkeyShortcut(shortcut(for: CommandID.editorChooseFile))
+            .disabled(!capabilities.canEditActiveNote)
+
+            #if targetEnvironment(macCatalyst)
+            Divider()
+
+            Button(capabilities.isEditorToolbarVisible ? "Hide Editor Toolbar" : "Show Editor Toolbar") {
+                router.dispatch(.command(id: CommandID.editorToggleToolbar))
+            }
+            .hotkeyShortcut(shortcut(for: CommandID.editorToggleToolbar))
+            #endif
         }
 
         CommandMenu("Go") {

@@ -90,6 +90,7 @@ struct SegmentedNoteEditor: View {
     }
 
     @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
+    @Environment(\.activeEditorTarget) private var activeEditorTarget
     @State private var revealedSwipeRow: UUID?
     @State private var session = SegmentedEditorSession()
     @State private var initialLoadTracker = InitialLoadTracker()
@@ -1429,6 +1430,9 @@ struct SegmentedNoteEditor: View {
         }
         .modifier(SegmentedEditorToolbarModifier(session: session))
         .onAppear {
+            if isActiveWorkspacePane {
+                activeEditorTarget?.register(session: session)
+            }
             syncSessionContext()
             session.allowsEditing = allowsEditing
             if session.persistedBody != bodyText {
@@ -1460,7 +1464,20 @@ struct SegmentedNoteEditor: View {
                 session.dismissEditing()
             }
         }
+        .onChange(of: isActiveWorkspacePane) { _, active in
+            if active {
+                activeEditorTarget?.register(session: session)
+            } else {
+                activeEditorTarget?.unregister(session: session)
+            }
+        }
+        .onChange(of: session.toolbarState) { _, _ in
+            if isActiveWorkspacePane {
+                activeEditorTarget?.notifyStateChanged(from: session)
+            }
+        }
         .onDisappear {
+            activeEditorTarget?.unregister(session: session)
             flushHandle?.captureBlockInsertion = nil
             session.flushPendingPersist()
             session.commitQuickNoteIfNeeded()
@@ -1494,21 +1511,48 @@ struct SegmentedNoteEditor: View {
 
 // MARK: - Isolated Native System Editing Toolbar
 
-/// Observes only `session.toolbarState` so typing in prose blocks does not
-/// re-evaluate the toolbar or trigger Mac Catalyst `NSToolbar` / `NSMenu` rebuilds.
+/// Observes only `session.toolbarState` (and on Mac, `EditorPreferencesStore.shared`) so typing
+/// in prose blocks does not re-evaluate the toolbar or trigger Mac Catalyst `NSToolbar` / `NSMenu` rebuilds.
 private struct SegmentedEditorToolbarModifier: ViewModifier {
     let session: SegmentedEditorSession
     @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
+    #if targetEnvironment(macCatalyst)
+    @ObservedObject private var editorPrefs = EditorPreferencesStore.shared
+    @State private var paneWidth: CGFloat = 0
+    #endif
 
     func body(content: Content) -> some View {
         let state = session.toolbarState
+        #if targetEnvironment(macCatalyst)
+        let placement = editorPrefs.toolbarPlacement
+        let showsTopBar = placement == .topBar && isActiveWorkspacePane && state.allowsDocumentEditing
+        let showsFloatingRail = placement == .floatingLeftRail
+            && isActiveWorkspacePane
+            && state.allowsDocumentEditing
+            && paneWidth >= MacEditorToolbarPlacement.minimumFloatingRailPaneWidth
+        #endif
+
         content
             #if targetEnvironment(macCatalyst)
-            .toolbarRole(isActiveWorkspacePane ? .editor : .automatic)
+            .toolbarRole(showsTopBar ? .editor : .automatic)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.width
+            } action: { newWidth in
+                if abs(paneWidth - newWidth) > 1 {
+                    paneWidth = newWidth
+                }
+            }
+            .overlay(alignment: .leading) {
+                if showsFloatingRail {
+                    floatingLeftRail(state: state)
+                        .padding(.leading, 12)
+                        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .leading)))
+                }
+            }
             #endif
             .toolbar {
                 #if targetEnvironment(macCatalyst)
-                if isActiveWorkspacePane && state.allowsDocumentEditing {
+                if showsTopBar {
                     ToolbarItemGroup(placement: .secondaryAction) {
                         editingToolbarControls(state: state)
                     }
@@ -1530,6 +1574,143 @@ private struct SegmentedEditorToolbarModifier: ViewModifier {
                 #endif
             }
     }
+
+    #if targetEnvironment(macCatalyst)
+    private func floatingLeftRail(state: SegmentedToolbarState) -> some View {
+        let actions = SegmentedEditorToolbarActions.forSession(
+            session,
+            canTakePhoto: session.canTakePhoto,
+            onAttach: { session.onAttach?($0) }
+        )
+
+        return VStack(spacing: 4) {
+            Menu {
+                ForEach(SegmentedEditorToolbarSpec.headingLevels) { option in
+                    Button {
+                        actions.onHeading(option.level)
+                    } label: {
+                        Label(
+                            option.title,
+                            systemImage: SegmentedEditorToolbarSpec.isHeadingActive(option.level, in: state) ? "checkmark" : ""
+                        )
+                    }
+                }
+                Divider()
+                Button {
+                    actions.onHeading(SegmentedEditorToolbarSpec.bodyOption.level)
+                } label: {
+                    Label(
+                        SegmentedEditorToolbarSpec.bodyOption.title,
+                        systemImage: SegmentedEditorToolbarSpec.isHeadingActive(SegmentedEditorToolbarSpec.bodyOption.level, in: state) ? "checkmark" : ""
+                    )
+                }
+            } label: {
+                Text(SegmentedEditorToolbarSpec.textStyleTitle)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color(.label))
+                    .frame(width: 32, height: 32)
+                    .contentShape(Circle())
+            }
+            .menuIndicator(.hidden)
+            .accessibilityLabel(SegmentedEditorToolbarSpec.textStyleAccessibilityLabel)
+            .help(SegmentedEditorToolbarSpec.textStyleAccessibilityLabel)
+
+            railIconButton(
+                systemImage: SegmentedEditorToolbarSpec.boldSymbol,
+                accessibilityLabel: SegmentedEditorToolbarSpec.boldAccessibilityLabel,
+                isDisabled: !state.canFormatProse,
+                action: actions.onToggleBold
+            )
+
+            railIconButton(
+                systemImage: SegmentedEditorToolbarSpec.checklistSymbol(for: state),
+                accessibilityLabel: SegmentedEditorToolbarSpec.checklistAccessibilityLabel(for: state),
+                isSelected: state.isInChecklist,
+                action: actions.onToggleChecklist
+            )
+
+            railIconButton(
+                systemImage: SegmentedEditorToolbarSpec.bulletSymbol,
+                accessibilityLabel: SegmentedEditorToolbarSpec.bulletAccessibilityLabel,
+                isSelected: SegmentedEditorToolbarSpec.isBulletActive(in: state),
+                action: actions.onToggleBullet
+            )
+
+            Divider()
+                .frame(width: 18)
+                .padding(.vertical, 2)
+
+            railIconButton(
+                systemImage: SegmentedEditorToolbarSpec.createPageSymbol,
+                accessibilityLabel: SegmentedEditorToolbarSpec.createPageAccessibilityLabel,
+                action: actions.onCreatePage
+            )
+
+            Menu {
+                Button {
+                    actions.onAttach(.photoLibrary)
+                } label: {
+                    Label("Photo Library", systemImage: "photo.on.rectangle")
+                }
+                if actions.canTakePhoto {
+                    Button {
+                        actions.onAttach(.takePhoto)
+                    } label: {
+                        Label("Take Photo", systemImage: "camera")
+                    }
+                }
+                Button {
+                    actions.onAttach(.recordVoiceNote)
+                } label: {
+                    Label("Record Voice Note", systemImage: "mic")
+                }
+                Button {
+                    actions.onAttach(.chooseFile)
+                } label: {
+                    Label("Choose File", systemImage: "doc")
+                }
+            } label: {
+                Image(systemName: SegmentedEditorToolbarSpec.attachSymbol)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Color(.label))
+                    .frame(width: 32, height: 32)
+                    .contentShape(Circle())
+            }
+            .menuIndicator(.hidden)
+            .accessibilityLabel(SegmentedEditorToolbarSpec.attachAccessibilityLabel)
+            .help(SegmentedEditorToolbarSpec.attachAccessibilityLabel)
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, 8)
+        .padding(.horizontal, 4)
+        .glassEffect(.regular, in: Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("mac-editor-floating-toolbar")
+    }
+
+    private func railIconButton(
+        systemImage: String,
+        accessibilityLabel: String,
+        isSelected: Bool = false,
+        isDisabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(isDisabled ? Color(.tertiaryLabel) : Color(.label))
+                .frame(width: 32, height: 32)
+                .background(
+                    Circle()
+                        .fill(isSelected ? Color(.secondarySystemFill) : .clear)
+                )
+                .contentShape(Circle())
+        }
+        .disabled(isDisabled)
+        .accessibilityLabel(accessibilityLabel)
+        .help(accessibilityLabel)
+    }
+    #endif
 
     @ViewBuilder
     private func editingToolbarControls(state: SegmentedToolbarState) -> some View {

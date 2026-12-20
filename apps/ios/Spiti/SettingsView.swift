@@ -24,6 +24,7 @@ enum AvatarInitials {
 enum SettingsDestination: Hashable {
     case profile
     case appearance
+    case editor // Mac Catalyst only
     case hotkeys
     case groups
     case devices
@@ -151,6 +152,17 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("settings-appearance-row")
 
+                    if DevicePlatform.isMac {
+                        NavigationLink(value: SettingsDestination.editor) {
+                            HStack(spacing: 10) {
+                                SettingsIconBadge(systemImage: "square.and.pencil", color: Color(.secondaryLabel), size: 24)
+                                Text("Editor")
+                                    .foregroundStyle(Color(.label))
+                            }
+                        }
+                        .accessibilityIdentifier("settings-editor-row")
+                    }
+
                     if DevicePlatform.supportsHotkeysUI {
                         NavigationLink(value: SettingsDestination.hotkeys) {
                             HStack(spacing: 10) {
@@ -236,6 +248,8 @@ struct SettingsView: View {
             ProfileSettingsView(store: store, sync: sync)
         case .appearance:
             AppearanceSettingsView(store: store, sync: sync)
+        case .editor:
+            EditorSettingsView(preferences: .shared)
         case .hotkeys:
             HotkeysSettingsView(keymap: .shared)
         case .groups:
@@ -2152,6 +2166,26 @@ struct ChooseNotesFolderButton: View {
             .fileImporter(isPresented: $isChoosing, allowedContentTypes: [.folder]) {
                 action($0.map(Optional.some))
             }
+    }
+}
+
+struct EditorSettingsView: View {
+    @ObservedObject var preferences: EditorPreferencesStore
+
+    var body: some View {
+        List {
+            Section("Toolbar") {
+                Picker("Mac Editor Toolbar", selection: $preferences.toolbarPlacement) {
+                    ForEach(MacEditorToolbarPlacement.allCases) { placement in
+                        Text(placement.displayName).tag(placement)
+                    }
+                }
+                .accessibilityIdentifier("settings-editor-toolbar-picker")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("Editor")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

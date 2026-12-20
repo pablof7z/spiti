@@ -455,6 +455,7 @@ struct LauncherBoundTarget: Equatable, Hashable {
 enum LauncherCommandCategory: String, CaseIterable, Hashable, Sendable {
     case quickActions
     case create
+    case editor
     case note
     case clipboard
     case navigation
@@ -467,6 +468,7 @@ enum LauncherCommandCategory: String, CaseIterable, Hashable, Sendable {
         switch self {
         case .quickActions: return "Quick Action"
         case .create: return "Create"
+        case .editor: return "Editor"
         case .note: return "Note"
         case .clipboard: return "Clipboard"
         case .navigation: return "Navigation"

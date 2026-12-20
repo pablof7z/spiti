@@ -359,6 +359,8 @@ struct WorkspaceRootView: View {
     var initialDetachedTarget: DetachedWindowTarget? = nil
     var onDetachedTitleChange: ((String) -> Void)? = nil
     @State private var commandBridge = WorkspaceSceneCommandBridge()
+    @State private var activeEditorTarget = ActiveEditorTarget()
+    @State private var editorCapabilitiesRevision: Int = 0
 
     init(
         store: WorkspaceStore,
@@ -559,10 +561,18 @@ struct WorkspaceRootView: View {
             hasToggleHiddenPaths: true,
             isShowingHiddenPaths: store.showHiddenPaths,
             isLauncherOpen: isLauncherOpen,
-            hasFocusLocationBar: focusLocationBarAction != nil
+            hasFocusLocationBar: focusLocationBarAction != nil,
+            canEditActiveNote: activeEditorTarget.canEdit,
+            canFormatProse: activeEditorTarget.canFormatProse,
+            canTakePhoto: activeEditorTarget.canTakePhoto,
+            isEditorToolbarVisible: EditorPreferencesStore.shared.toolbarPlacement.isVisible
         )
+        let _ = editorCapabilitiesRevision
         let resolvedSceneID = windowSceneID ?? "default"
         let _ = {
+            activeEditorTarget.onStateChanged = {
+                editorCapabilitiesRevision &+= 1
+            }
             commandBridge.dispatchHandler = { target, input in
                 dispatchCommandTarget(target, input: input)
             }
@@ -645,6 +655,7 @@ struct WorkspaceRootView: View {
                 )
                 .environment(\.workspaceWebViewPool, webViewPool)
                 .environment(\.documentBlockRequests, documentBlockRequests)
+                .environment(\.activeEditorTarget, activeEditorTarget)
                 #if targetEnvironment(macCatalyst)
                 .environment(\.workspaceWindowSceneID, windowSceneID)
                 #endif
@@ -653,6 +664,7 @@ struct WorkspaceRootView: View {
                     compactUnifiedView
                         .environment(\.workspaceWebViewPool, webViewPool)
                         .environment(\.documentBlockRequests, documentBlockRequests)
+                        .environment(\.activeEditorTarget, activeEditorTarget)
                         .environment(\.workspaceRunQuickAction, { resolved in
                             executeAndOpenQuickAction(resolved)
                         })
@@ -752,6 +764,9 @@ struct WorkspaceRootView: View {
         .onReceive(MacRestartCoordinator.shared.$pendingWhatsNewMarkdown) { markdown in
             guard markdown != nil, scenePhase == .active else { return }
             openPendingWhatsNewTabIfNeeded()
+        }
+        .onReceive(EditorPreferencesStore.shared.$toolbarPlacement.dropFirst()) { _ in
+            editorCapabilitiesRevision &+= 1
         }
         #endif
         .onChange(of: usesSidebarNavigation) { _, isSidebar in
@@ -2368,7 +2383,107 @@ struct WorkspaceRootView: View {
 
         addDispatched(CommandID.newWindow, title: "New Window", category: .window, systemImage: "macwindow.badge.plus",
             keywords: ["window", "new", "open"])
+
+        addDispatched(
+            CommandID.editorToggleToolbar,
+            title: "Editor: Toggle Toolbar",
+            subtitle: EditorPreferencesStore.shared.toolbarPlacement.isVisible ? "Hide editor toolbar" : "Show editor toolbar",
+            category: .editor,
+            systemImage: "menubar.rectangle",
+            keywords: ["editor", "toolbar", "formatting", "bar", "hide", "show", "toggle", "chrome"]
+        )
         #endif
+
+        if activeEditorTarget.canEdit {
+            if activeEditorTarget.canFormatProse {
+                addDispatched(
+                    CommandID.editorToggleBold,
+                    title: "Editor: Toggle Bold",
+                    category: .editor,
+                    systemImage: SegmentedEditorToolbarSpec.boldSymbol,
+                    keywords: ["editor", "bold", "strong", "format", "style", "text"]
+                )
+            }
+            addDispatched(
+                CommandID.editorToggleBullet,
+                title: "Editor: Toggle Bullet List",
+                category: .editor,
+                systemImage: SegmentedEditorToolbarSpec.bulletSymbol,
+                keywords: ["editor", "bullet", "list", "unordered", "point", "format"]
+            )
+            addDispatched(
+                CommandID.editorToggleChecklist,
+                title: "Editor: Toggle Checklist",
+                category: .editor,
+                systemImage: "checklist",
+                keywords: ["editor", "checklist", "todo", "task", "checkbox", "list"]
+            )
+            addDispatched(
+                CommandID.editorHeading1,
+                title: "Editor: Heading 1",
+                category: .editor,
+                systemImage: "textformat.size.larger",
+                keywords: ["editor", "heading", "h1", "title", "header", "style"]
+            )
+            addDispatched(
+                CommandID.editorHeading2,
+                title: "Editor: Heading 2",
+                category: .editor,
+                systemImage: "textformat.size",
+                keywords: ["editor", "heading", "h2", "subtitle", "header", "style"]
+            )
+            addDispatched(
+                CommandID.editorHeading3,
+                title: "Editor: Heading 3",
+                category: .editor,
+                systemImage: "textformat.size.smaller",
+                keywords: ["editor", "heading", "h3", "header", "style"]
+            )
+            addDispatched(
+                CommandID.editorBody,
+                title: "Editor: Body",
+                category: .editor,
+                systemImage: "text.alignleft",
+                keywords: ["editor", "body", "paragraph", "plain", "normal", "style"]
+            )
+            addDispatched(
+                CommandID.editorCreatePage,
+                title: "Editor: Create Page from Selection",
+                category: .editor,
+                systemImage: SegmentedEditorToolbarSpec.createPageSymbol,
+                keywords: ["editor", "create", "page", "promote", "selection", "link", "subnote"]
+            )
+            addDispatched(
+                CommandID.editorAttachPhoto,
+                title: "Editor: Attach Photo",
+                category: .editor,
+                systemImage: "photo.on.rectangle",
+                keywords: ["editor", "attach", "photo", "image", "picture", "library", "insert"]
+            )
+            if activeEditorTarget.canTakePhoto {
+                addDispatched(
+                    CommandID.editorTakePhoto,
+                    title: "Editor: Take Photo",
+                    category: .editor,
+                    systemImage: "camera",
+                    keywords: ["editor", "attach", "camera", "photo", "capture", "insert"]
+                )
+            }
+            addDispatched(
+                CommandID.editorRecordVoiceNote,
+                title: "Editor: Record Voice Note",
+                category: .editor,
+                systemImage: "mic",
+                keywords: ["editor", "record", "voice", "audio", "note", "mic", "microphone", "attach"]
+            )
+            addDispatched(
+                CommandID.editorChooseFile,
+                title: "Editor: Choose File",
+                category: .editor,
+                systemImage: "doc",
+                keywords: ["editor", "attach", "file", "document", "pdf", "insert"]
+            )
+        }
 
         // Saved Launcher Presets ("meta-commands")
         for preset in KeymapStore.shared.presets {
@@ -2651,7 +2766,20 @@ struct WorkspaceRootView: View {
                 guard let action = macFocusPaneAction else { return .unavailable(reason: "Split panes unavailable") }
                 action(.down)
                 return .executed
+            case CommandID.editorToggleToolbar:
+                #if targetEnvironment(macCatalyst)
+                EditorPreferencesStore.shared.toggleToolbar()
+                return .executed
+                #else
+                return .unavailable(reason: "Editor toolbar toggle is only available on Mac")
+                #endif
             default:
+                if let editorAction = CommandID.editorAction(for: id) {
+                    if activeEditorTarget.perform(editorAction) {
+                        return .executed
+                    }
+                    return .unavailable(reason: "Open an editable note to run editor commands")
+                }
                 if let tabIdx = CommandID.tabIndex(for: id) {
                     guard let action = macSelectTabAtIndexAction else { return .unavailable(reason: "Tabs unavailable") }
                     action(tabIdx)

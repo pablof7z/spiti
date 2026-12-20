@@ -74,6 +74,39 @@ enum CommandID {
     static let focusPaneUp = "panes.focus-up"
     static let focusPaneDown = "panes.focus-down"
 
+    // Editor
+    static let editorToggleBold = "editor.toggle-bold"
+    static let editorToggleBullet = "editor.toggle-bullet"
+    static let editorToggleChecklist = "editor.toggle-checklist"
+    static let editorHeading1 = "editor.heading-1"
+    static let editorHeading2 = "editor.heading-2"
+    static let editorHeading3 = "editor.heading-3"
+    static let editorBody = "editor.body"
+    static let editorCreatePage = "editor.create-page"
+    static let editorAttachPhoto = "editor.attach-photo"
+    static let editorTakePhoto = "editor.take-photo"
+    static let editorRecordVoiceNote = "editor.record-voice-note"
+    static let editorChooseFile = "editor.choose-file"
+    static let editorToggleToolbar = "editor.toggle-toolbar"
+
+    static func editorAction(for commandID: String) -> EditorCommandAction? {
+        switch normalize(commandID) {
+        case editorToggleBold: return .toggleBold
+        case editorToggleBullet: return .toggleBullet
+        case editorToggleChecklist: return .toggleChecklist
+        case editorHeading1: return .heading(.h1)
+        case editorHeading2: return .heading(.h2)
+        case editorHeading3: return .heading(.h3)
+        case editorBody: return .heading(.body)
+        case editorCreatePage: return .createPageFromSelection
+        case editorAttachPhoto: return .attach(.photoLibrary)
+        case editorTakePhoto: return .attach(.takePhoto)
+        case editorRecordVoiceNote: return .attach(.recordVoiceNote)
+        case editorChooseFile: return .attach(.chooseFile)
+        default: return nil
+        }
+    }
+
     enum PluginCommandValidationError: LocalizedError, Equatable, Sendable {
         case invalidPluginID(String)
         case invalidLocalActionID(pluginID: String, actionID: String)

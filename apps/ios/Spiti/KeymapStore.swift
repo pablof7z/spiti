@@ -401,6 +401,7 @@ enum KeymapOverride: Codable, Equatable, Sendable {
 
 enum HotkeyCategory: String, CaseIterable, Identifiable, Sendable {
     case general
+    case editor
     case search
     case navigation
     case tabs
@@ -411,6 +412,7 @@ enum HotkeyCategory: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .general: return "General"
+        case .editor: return "Editor"
         case .search: return "Search & Launcher"
         case .navigation: return "Navigation"
         case .tabs: return "Tabs"
@@ -421,7 +423,7 @@ enum HotkeyCategory: String, CaseIterable, Identifiable, Sendable {
     var isMacOnly: Bool {
         switch self {
         case .tabs, .splitPanes: return true
-        case .general, .search, .navigation: return false
+        case .general, .editor, .search, .navigation: return false
         }
     }
 }
@@ -732,6 +734,80 @@ enum CommandRegistry {
             category: .splitPanes, scope: .global, host: .menuBar, isMacOnly: true,
             macDefault: HotkeyBinding(key: .downArrow, modifiers: [.command, .option]),
             iPadDefault: nil
+        ),
+
+        // Editor
+        BuiltInCommandDefinition(
+            id: CommandID.editorToggleBold, title: "Editor: Toggle Bold", subtitle: nil,
+            category: .editor, scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character("b"), modifiers: .command),
+            iPadDefault: HotkeyBinding(key: .character("b"), modifiers: .command)
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.editorToggleBullet, title: "Editor: Toggle Bullet List", subtitle: nil,
+            category: .editor, scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character("8"), modifiers: [.command, .shift]),
+            iPadDefault: HotkeyBinding(key: .character("8"), modifiers: [.command, .shift])
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.editorToggleChecklist, title: "Editor: Toggle Checklist", subtitle: nil,
+            category: .editor, scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character("l"), modifiers: [.command, .shift]),
+            iPadDefault: HotkeyBinding(key: .character("l"), modifiers: [.command, .shift])
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.editorHeading1, title: "Editor: Heading 1", subtitle: nil,
+            category: .editor, scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character("1"), modifiers: [.command, .option]),
+            iPadDefault: HotkeyBinding(key: .character("1"), modifiers: [.command, .option])
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.editorHeading2, title: "Editor: Heading 2", subtitle: nil,
+            category: .editor, scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character("2"), modifiers: [.command, .option]),
+            iPadDefault: HotkeyBinding(key: .character("2"), modifiers: [.command, .option])
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.editorHeading3, title: "Editor: Heading 3", subtitle: nil,
+            category: .editor, scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character("3"), modifiers: [.command, .option]),
+            iPadDefault: HotkeyBinding(key: .character("3"), modifiers: [.command, .option])
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.editorBody, title: "Editor: Body", subtitle: nil,
+            category: .editor, scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: HotkeyBinding(key: .character("0"), modifiers: [.command, .option]),
+            iPadDefault: HotkeyBinding(key: .character("0"), modifiers: [.command, .option])
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.editorCreatePage, title: "Editor: Create Page from Selection", subtitle: nil,
+            category: .editor, scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: nil, iPadDefault: nil
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.editorAttachPhoto, title: "Editor: Attach Photo", subtitle: nil,
+            category: .editor, scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: nil, iPadDefault: nil
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.editorTakePhoto, title: "Editor: Take Photo", subtitle: nil,
+            category: .editor, scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: nil, iPadDefault: nil
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.editorRecordVoiceNote, title: "Editor: Record Voice Note", subtitle: nil,
+            category: .editor, scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: nil, iPadDefault: nil
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.editorChooseFile, title: "Editor: Choose File", subtitle: nil,
+            category: .editor, scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: nil, iPadDefault: nil
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.editorToggleToolbar, title: "Editor: Toggle Toolbar", subtitle: "Show or hide the Mac editor toolbar",
+            category: .editor, scope: .global, host: .menuBar, isMacOnly: true,
+            macDefault: nil, iPadDefault: nil
         ),
     ]
 

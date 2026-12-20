@@ -46,7 +46,7 @@ enum SegmentedEditorToolbarSpec {
     }
 }
 
-enum EditorAttachmentAction {
+enum EditorAttachmentAction: Equatable, Hashable, Sendable {
     case photoLibrary
     case takePhoto
     case recordVoiceNote
@@ -69,26 +69,11 @@ struct SegmentedEditorToolbarActions {
         onAttach: @escaping (EditorAttachmentAction) -> Void
     ) -> SegmentedEditorToolbarActions {
         SegmentedEditorToolbarActions(
-            onHeading: { session.applyHeading($0) },
-            onToggleBold: {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                if session.focusedProseID != nil {
-                    session.proseAction = .toggleBold
-                }
-            },
-            onToggleChecklist: {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                session.toggleChecklistMode()
-            },
-            onToggleBullet: {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                if session.isInChecklist {
-                    session.breakOutOfChecklistIntoProse(asBullet: true)
-                } else if session.focusedProseID != nil {
-                    session.proseAction = .toggleBullet
-                }
-            },
-            onCreatePage: { session.createPageFromCurrentContext() },
+            onHeading: { _ = session.performEditorCommand(.heading($0)) },
+            onToggleBold: { _ = session.performEditorCommand(.toggleBold) },
+            onToggleChecklist: { _ = session.performEditorCommand(.toggleChecklist) },
+            onToggleBullet: { _ = session.performEditorCommand(.toggleBullet) },
+            onCreatePage: { _ = session.performEditorCommand(.createPageFromSelection) },
             onAttach: onAttach,
             canTakePhoto: canTakePhoto
         )

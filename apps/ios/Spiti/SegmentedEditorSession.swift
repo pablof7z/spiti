@@ -1953,6 +1953,89 @@ final class SegmentedEditorSession {
         }
     }
 
+    // MARK: - Unified Editor Action System
+
+    /// True when prose formatting commands (e.g. Toggle Bold) have either a live focused prose
+    /// block or a restorable prose selection snapshot (e.g. while the Command Palette is open).
+    var canPerformProseFormatting: Bool {
+        guard allowsEditing else { return false }
+        if focusedItemID != nil { return false }
+        if focusedProseID != nil { return true }
+        if case .prose(let blockID, _) = lastInsertionAnchor {
+            return hasProseBlock(id: blockID)
+        }
+        return false
+    }
+
+    private func hasProseBlock(id: UUID) -> Bool {
+        parsed.blocks.contains { block in
+            if case .prose(let blockID, _) = block {
+                return blockID == id
+            }
+            return false
+        }
+    }
+
+    /// Restores the last active prose block + selection (or checklist item) if focus was
+    /// temporarily stolen by a modal overlay such as the Command Palette.
+    private func restoreLastEditableFocusIfNeeded() {
+        guard focusedProseID == nil, focusedItemID == nil else { return }
+        switch lastInsertionAnchor {
+        case .prose(let blockID, let selection) where hasProseBlock(id: blockID):
+            focusProseBlock(blockID, selection: selection)
+        case .checklistItem(_, let itemID) where blockIndex(containing: itemID) != nil:
+            focusedItemID = itemID
+            activeFocus = .checklistItem(itemID)
+        default:
+            break
+        }
+    }
+
+    @discardableResult
+    func performEditorCommand(_ action: EditorCommandAction) -> Bool {
+        guard allowsEditing else { return false }
+        switch action {
+        case .attach(let attachmentAction):
+            guard let onAttach else { return false }
+            onAttach(attachmentAction)
+            return true
+        case .heading(let level):
+            restoreLastEditableFocusIfNeeded()
+            applyHeading(level)
+            return true
+        case .toggleBold:
+            restoreLastEditableFocusIfNeeded()
+            guard focusedProseID != nil else { return false }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            proseAction = .toggleBold
+            return true
+        case .toggleChecklist:
+            restoreLastEditableFocusIfNeeded()
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            toggleChecklistMode()
+            return true
+        case .toggleBullet:
+            restoreLastEditableFocusIfNeeded()
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            if isInChecklist {
+                breakOutOfChecklistIntoProse(asBullet: true)
+            } else if focusedProseID != nil {
+                proseAction = .toggleBullet
+            } else {
+                let newID = UUID()
+                parsed.blocks.append(.prose(id: newID, text: "- "))
+                persist(scope: .document)
+                focusProseBlock(newID)
+            }
+            return true
+        case .createPageFromSelection:
+            restoreLastEditableFocusIfNeeded()
+            guard focusedItemID != nil || focusedProseID != nil else { return false }
+            createPageFromCurrentContext()
+            return true
+        }
+    }
+
     // MARK: - Toolbar Actions
 
     func applyHeading(_ level: SegmentedHeadingLevel) {
