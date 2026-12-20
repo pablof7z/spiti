@@ -345,8 +345,8 @@ struct NoteSummary: Equatable {
     }
 
     /// Identify the first nonempty Markdown line as an H1 and preserve its source and body boundary.
-    static func leadingTitle(in markdown: String) -> (source: String, rest: Substring)? {
-        var result: (String, Substring)?
+    static func leadingTitle(in markdown: String) -> (source: String, rest: Substring, rawLine: Substring)? {
+        var result: (String, Substring, Substring)?
         forEachLine(in: markdown) { rawLine in
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             if line.isEmpty { return true }
@@ -358,7 +358,7 @@ struct NoteSummary: Equatable {
                 .trimmingCharacters(in: .whitespaces)
             let end = rawLine.endIndex
             let bodyStart = end < markdown.endIndex ? markdown.index(after: end) : end
-            result = (source, markdown[bodyStart...])
+            result = (source, markdown[bodyStart...], rawLine)
             return false
         }
         return result
@@ -367,7 +367,7 @@ struct NoteSummary: Equatable {
     /// Returns the cleaned text of the note's authored H1.
     static func explicitTitle(from markdown: String) -> String? {
         guard let title = leadingTitle(in: markdown) else { return nil }
-        let cleaned = plainLine(from: "# " + title.source)
+        let cleaned = plainLine(from: title.rawLine)
         return cleaned.isEmpty ? nil : cleaned
     }
 
