@@ -44,6 +44,12 @@ final class MarkdownNativeEditorTests: XCTestCase {
         }
     }
 
+    func testCaretRebasesThroughSeveralInsertionsWithoutExtendingUndoAcrossRemoteText() {
+        let diff = SourceDifference(from: "0ABCD9", to: "0qABxCDy9")
+        XCTAssertEqual(diff.rebase(NSRange(location: 2, length: 0)), NSRange(location: 3, length: 0))
+        XCTAssertNil(diff.rebase(NSRange(location: 2, length: 2)))
+    }
+
     func testNativeMarkedTextRemainsVisibleUntilItCanMergeWithRemoteSource() throws {
         try withEditor(markdown: "[Pantelis](contacts/pantelis.md) ") { editor, document in
             XCTAssertEqual(editor.text, "Pantelis ")

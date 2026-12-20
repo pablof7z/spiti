@@ -471,28 +471,22 @@ struct SourceDifference {
             return NSRange(location: selection.location + match.location, length: selection.length)
         }
 
-        // An insertion-only burst can split the old span several times. Align
-        // its original code units in order, and keep a collapsed caret just
-        // after the preceding unit so later insertions do not pull it forward.
-        let local = NSRange(location: selection.location - range.location, length: selection.length)
+        // A caret can survive several insertions inside the encompassing
+        // difference. An edit or undo range must remain contiguous, so never
+        // use subsequence alignment for a nonempty selection.
+        guard selection.length == 0 else { return nil }
+        let offset = selection.location - range.location
         let oldUnits = Array(original.utf16)
         let newUnits = Array(replacement.utf16)
         guard newUnits.count > oldUnits.count else { return nil }
         var matched = 0
-        var start = 0
-        var end = 0
+        var caret = 0
         for (index, unit) in newUnits.enumerated() {
             if unit != oldUnits[matched] { continue }
-            if local.length == 0, matched + 1 == local.location {
-                start = index + 1
-                end = start
-            } else if local.length > 0 {
-                if matched == local.location { start = index }
-                if matched + 1 == NSMaxRange(local) { end = index + 1 }
-            }
             matched += 1
+            if matched == offset { caret = index + 1 }
             if matched == oldUnits.count {
-                return NSRange(location: range.location + start, length: end - start)
+                return NSRange(location: range.location + caret, length: 0)
             }
         }
         return nil
