@@ -114,10 +114,10 @@ def is_m3_admission_enabled() -> bool:
         return False
     if force in ("1", "true", "yes"):
         return True
-    if sys.platform != "darwin":
-        return False
     brand = os.environ.get("SPITI_XCODE_VERIFY_TEST_CPU_BRAND")
     if brand is None:
+        if sys.platform != "darwin":
+            return False
         try:
             brand = subprocess.check_output(
                 ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"],
