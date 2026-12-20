@@ -271,11 +271,7 @@ impl<'a> FrontmatterSource<'a> {
     }
 
     /// Replace or remove an existing property, or append a new scalar row.
-    pub fn changing_property(
-        &self,
-        key: &str,
-        value: Option<&FrontmatterScalar>,
-    ) -> Result<String> {
+    pub fn changing_property(self, key: &str, value: Option<&FrontmatterScalar>) -> Result<String> {
         let properties = self.properties()?;
         let existing = property_matching(&properties, key);
         let key = if existing.is_none() && value.is_some() {
@@ -288,7 +284,7 @@ impl<'a> FrontmatterSource<'a> {
     }
 
     fn changing_encoded_property(
-        &self,
+        self,
         key: &str,
         existing: Option<&FrontmatterProperty>,
         value: Option<&str>,
@@ -395,33 +391,36 @@ pub enum DocumentKind {
     Uncertain,
 }
 
+const DOCUMENT_KINDS: &[(DocumentKind, &str, bool)] = &[
+    (DocumentKind::Note, "note", false),
+    (DocumentKind::Contact, "contact", false),
+    (DocumentKind::View, "view", true),
+    (DocumentKind::Template, "template", true),
+    (DocumentKind::Uncertain, "uncertain", false),
+];
+
 impl DocumentKind {
+    pub(crate) fn from_token(token: &str) -> Option<Self> {
+        DOCUMENT_KINDS
+            .iter()
+            .find_map(|&(kind, name, _)| (kind != Self::Uncertain && token == name).then_some(kind))
+    }
+
     fn from_type(value: &str) -> Self {
         Self::from_token(&value.trim().to_ascii_lowercase()).unwrap_or_default()
     }
 
-    pub(crate) fn from_token(token: &str) -> Option<Self> {
-        match token {
-            "note" => Some(Self::Note),
-            "contact" => Some(Self::Contact),
-            "view" => Some(Self::View),
-            "template" => Some(Self::Template),
-            _ => None,
-        }
-    }
-
     pub(crate) fn excludes_from_content(self) -> bool {
-        matches!(self, Self::View | Self::Template)
+        DOCUMENT_KINDS
+            .iter()
+            .any(|&(kind, _, excluded)| kind == self && excluded)
     }
 
     pub(crate) fn as_str(&self) -> &'static str {
-        match self {
-            Self::Note => "note",
-            Self::Contact => "contact",
-            Self::View => "view",
-            Self::Template => "template",
-            Self::Uncertain => "uncertain",
-        }
+        DOCUMENT_KINDS
+            .iter()
+            .find_map(|&(kind, token, _)| (kind == *self).then_some(token))
+            .expect("document kinds have canonical tokens")
     }
 }
 
@@ -433,55 +432,7 @@ pub enum QueryTypeOperand {
     Custom,
 }
 
-const QUERY_TYPE_ALIASES: &[(&str, QueryTypeOperand)] = &[
-    (
-        "note",
-        QueryTypeOperand::Document {
-            kind: DocumentKind::Note,
-        },
-    ),
-    (
-        "notes",
-        QueryTypeOperand::Document {
-            kind: DocumentKind::Note,
-        },
-    ),
-    (
-        "contact",
-        QueryTypeOperand::Document {
-            kind: DocumentKind::Contact,
-        },
-    ),
-    (
-        "contacts",
-        QueryTypeOperand::Document {
-            kind: DocumentKind::Contact,
-        },
-    ),
-    (
-        "view",
-        QueryTypeOperand::Document {
-            kind: DocumentKind::View,
-        },
-    ),
-    (
-        "views",
-        QueryTypeOperand::Document {
-            kind: DocumentKind::View,
-        },
-    ),
-    (
-        "template",
-        QueryTypeOperand::Document {
-            kind: DocumentKind::Template,
-        },
-    ),
-    (
-        "templates",
-        QueryTypeOperand::Document {
-            kind: DocumentKind::Template,
-        },
-    ),
+const ITEM_QUERY_ALIASES: &[(&str, QueryTypeOperand)] = &[
     ("todo", QueryTypeOperand::Todo),
     ("todos", QueryTypeOperand::Todo),
     ("calendar", QueryTypeOperand::Calendar),
@@ -490,46 +441,48 @@ const QUERY_TYPE_ALIASES: &[(&str, QueryTypeOperand)] = &[
 ];
 
 pub(crate) fn query_type_operand(value: &str) -> QueryTypeOperand {
-    let value = value.trim();
-    QUERY_TYPE_ALIASES
+    let normalized = value.trim().to_ascii_lowercase();
+    let token = normalized.strip_suffix('s').unwrap_or(&normalized);
+    if let Some(kind) = DocumentKind::from_token(token) {
+        return QueryTypeOperand::Document { kind };
+    }
+    ITEM_QUERY_ALIASES
         .iter()
-        .find_map(|(alias, operand)| value.eq_ignore_ascii_case(alias).then_some(*operand))
+        .find_map(|&(alias, operand)| (normalized == alias).then_some(operand))
         .unwrap_or(QueryTypeOperand::Custom)
 }
 
 #[uniffi::export]
 pub fn query_type_aliases() -> std::collections::HashMap<String, QueryTypeOperand> {
-    QUERY_TYPE_ALIASES
+    DOCUMENT_KINDS
         .iter()
-        .map(|(alias, operand)| (alias.to_string(), *operand))
+        .filter(|(kind, _, _)| *kind != DocumentKind::Uncertain)
+        .flat_map(|&(kind, token, _)| {
+            let operand = QueryTypeOperand::Document { kind };
+            [(token.to_owned(), operand), (format!("{token}s"), operand)]
+        })
+        .chain(
+            ITEM_QUERY_ALIASES
+                .iter()
+                .map(|&(alias, operand)| (alias.to_owned(), operand)),
+        )
         .collect()
 }
 
 #[uniffi::export]
 pub fn excluded_content_document_kinds() -> Vec<DocumentKind> {
-    [
-        DocumentKind::Note,
-        DocumentKind::Contact,
-        DocumentKind::View,
-        DocumentKind::Template,
-    ]
-    .into_iter()
-    .filter(|kind| kind.excludes_from_content())
-    .collect()
+    DOCUMENT_KINDS
+        .iter()
+        .filter_map(|&(kind, _, excluded)| excluded.then_some(kind))
+        .collect()
 }
 
 #[uniffi::export]
 pub fn document_kind_tokens() -> std::collections::HashMap<String, DocumentKind> {
-    [
-        DocumentKind::Note,
-        DocumentKind::Contact,
-        DocumentKind::View,
-        DocumentKind::Template,
-        DocumentKind::Uncertain,
-    ]
-    .into_iter()
-    .map(|kind| (kind.as_str().to_owned(), kind))
-    .collect()
+    DOCUMENT_KINDS
+        .iter()
+        .map(|&(kind, token, _)| (token.to_owned(), kind))
+        .collect()
 }
 
 fn semantic_document_kind(properties: &[FrontmatterProperty]) -> DocumentKind {

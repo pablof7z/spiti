@@ -89,7 +89,7 @@ impl<'a> Frontmatter<'a> {
         Ok(current)
     }
 
-    pub(crate) fn change(&self, key: &str, value: Option<&Value>) -> Result<String> {
+    pub(crate) fn change(self, key: &str, value: Option<&Value>) -> Result<String> {
         let scalar = value.map(property_scalar).transpose()?;
         self.source.changing_property(key, scalar.as_ref())
     }

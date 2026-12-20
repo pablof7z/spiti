@@ -1235,20 +1235,13 @@ enum LauncherRanker {
     ) -> LauncherItem? {
         switch target {
         case .path(let canonicalPath):
-            let logical = canonicalPath.rawValue
-            if let storagePath = context.pathCatalog.resolveStoragePath(forLogical: logical),
+            if let storagePath = context.pathCatalog.resolveStoragePath(for: canonicalPath),
                let entry = context.visibleEntries.first(where: { $0.path.caseInsensitiveCompare(storagePath) == .orderedSame }) {
                 return makeNoteItem(for: entry, context: context)
             }
-            let lowerDir = canonicalPath.relativeDirectoryPath
-            guard !lowerDir.isEmpty else { return nil }
-            let prefix = lowerDir + "/"
-            guard let sampleEntry = context.allEntries.first(where: { $0.path.lowercased().hasPrefix(prefix) }) else {
-                return nil
-            }
-            let folderHidden = context.isHiddenFolder?(lowerDir) ?? false
+            guard let casedDir = context.pathCatalog.existingFolderDirectory(for: canonicalPath) else { return nil }
+            let folderHidden = context.isHiddenFolder?(casedDir.lowercased()) ?? false
             if !context.includeHidden && folderHidden { return nil }
-            let casedDir = String(sampleEntry.path.prefix(lowerDir.count))
             let parentDir = WorkspacePath.parentDirectory(of: casedDir)
             return LauncherItem(
                 kind: .folder(path: casedDir + "/"),
