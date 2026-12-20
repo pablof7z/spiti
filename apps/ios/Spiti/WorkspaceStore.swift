@@ -926,7 +926,7 @@ final class WorkspaceStore: ObservableObject {
     private func templateSummary(for entry: WorkspaceEntrySummary) -> TemplateSummary {
         let displayPath = pathCatalog.logicalPath(forStorage: entry.path)
         return TemplateSummary(
-            logicalPath: CanonicalLogicalPath(displayPath),
+            logicalPath: pathCatalog.canonicalLogicalPath(forStorage: entry.path),
             displayPath: displayPath,
             title: entry.title
         )

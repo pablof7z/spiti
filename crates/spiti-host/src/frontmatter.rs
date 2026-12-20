@@ -110,13 +110,7 @@ impl<'a> Frontmatter<'a> {
             && let Err(error) = new_property_key(key)
             && !value.is_null()
         {
-            let normalized = normalized_key(key);
-            if !self
-                .source
-                .properties()?
-                .iter()
-                .any(|property| normalized_key(&property.key) == normalized)
-            {
+            if !self.source.contains_property(key)? {
                 return Err(error);
             }
         }

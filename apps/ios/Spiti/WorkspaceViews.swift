@@ -2011,9 +2011,8 @@ struct WorkspaceRootView: View {
             if let val = spec.defaultValue { tokens.append(val) }
             return tokens
         }
-        let anchorDir = resolved.anchorScopePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let target = LauncherRanker.resolveTarget(
-            forDirectory: anchorDir,
+            forScope: CanonicalLogicalPath(resolved.anchorScopePath),
             entries: store.index.entries,
             pathCatalog: store.pathCatalog
         )
@@ -2346,7 +2345,7 @@ struct WorkspaceRootView: View {
         let activeCreateTarget = activeNewNoteDirectory.isEmpty
             ? nil
             : LauncherRanker.resolveTarget(
-                forDirectory: activeNewNoteDirectory,
+                forScope: store.pathCatalog.scope(forStorageDirectory: activeNewNoteDirectory),
                 entries: store.index.entries,
                 pathCatalog: store.pathCatalog
             )

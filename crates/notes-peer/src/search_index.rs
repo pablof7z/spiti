@@ -15,6 +15,7 @@ use crate::{
 
 pub const SEARCH_INDEX_VERSION: &[u8] = b"6";
 pub const SEARCH_INDEX_VERSION_KEY: &str = "search-index-version";
+const UNCLASSIFIED_DOCUMENT_KIND: &str = "uncertain";
 
 pub(crate) fn create_tables(db: &Connection) -> Result<()> {
     let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
@@ -191,7 +192,7 @@ struct ExtractedMetadata {
     properties: HashMap<String, String>,
     tags: BTreeSet<String>,
     is_directly_archived: bool,
-    document_kind: DocumentKind,
+    document_kind: Option<DocumentKind>,
     has_todo: bool,
     has_open_todo: bool,
     has_done_todo: bool,
@@ -372,7 +373,7 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
 
     extract_hashtags(body, &mut meta.tags);
 
-    if !meta.document_kind.excludes_from_content() {
+    if !meta.document_kind.is_some_and(DocumentKind::excludes_from_content) {
         let mut in_fence = false;
         for line in body.lines() {
             let trimmed = line.trim_start();
@@ -574,7 +575,9 @@ pub(crate) fn index_note_in_tx(
         i64::from(has_document),
         i64::from(meta.is_directly_archived),
         i64::from(inherited_archived),
-        meta.document_kind.as_str(),
+        meta.document_kind
+            .as_ref()
+            .map_or(UNCLASSIFIED_DOCUMENT_KIND, DocumentKind::as_str),
         i64::from(meta.has_todo),
         i64::from(meta.has_open_todo),
         i64::from(meta.has_done_todo),
@@ -933,9 +936,8 @@ struct SimpleClause {
 
 fn constrain_document_kind(wheres: &mut Vec<String>, values: &mut Vec<String>, kind: DocumentKind) {
     // The full evaluator receives any header whose type cannot be established here.
-    let uncertain = DocumentKind::Uncertain.as_str();
     wheres.push(format!(
-        "sn.document_kind IN (?{}, '{uncertain}')",
+        "sn.document_kind IN (?{}, '{UNCLASSIFIED_DOCUMENT_KIND}')",
         values.len() + 1
     ));
     values.push(kind.as_str().to_owned());
@@ -1803,7 +1805,7 @@ type: template
 - [ ] Placeholder
 "#,
         );
-        assert_eq!(meta.document_kind, DocumentKind::Template);
+        assert_eq!(meta.document_kind, Some(DocumentKind::Template));
         assert!(!meta.has_todo);
     }
 
@@ -1813,7 +1815,7 @@ type: template
             "template.md",
             "---\nvars: [{name: topic, default: don't forget}]\ntype: template\n---\n# Example\n",
         );
-        assert_eq!(meta.document_kind, DocumentKind::Template);
+        assert_eq!(meta.document_kind, Some(DocumentKind::Template));
     }
 
     #[test]
@@ -1842,7 +1844,7 @@ type: template
             "template.md",
             "---\r\ntype: template\r\nvars:\r\n# Prompt fields\r\n  - topic\r\n...\r\n# Example\r\n",
         );
-        assert_eq!(meta.document_kind, DocumentKind::Template);
+        assert_eq!(meta.document_kind, Some(DocumentKind::Template));
     }
 
     #[test]
@@ -1856,7 +1858,7 @@ type: template
             let markdown = format!("---\n{yaml}\n---\n# Example\n");
             assert_eq!(
                 extract_metadata("note.md", &markdown).document_kind,
-                DocumentKind::Template,
+                Some(DocumentKind::Template),
                 "{yaml}"
             );
         }
@@ -1868,7 +1870,7 @@ type: template
             let markdown = format!("---\n{yaml}\n---\n# Ordinary note\n");
             assert_eq!(
                 extract_metadata("note.md", &markdown).document_kind,
-                DocumentKind::Uncertain,
+                None,
                 "{yaml}"
             );
         }

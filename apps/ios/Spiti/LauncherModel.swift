@@ -729,7 +729,7 @@ struct LauncherItem: Identifiable, Equatable {
         } else {
             switch kind {
             case .note(let path, _, _):
-                self.target = .path(CanonicalLogicalPath(LogicalPathCatalog.empty.logicalPath(forStorage: path)))
+                self.target = .path(LogicalPathCatalog.empty.canonicalLogicalPath(forStorage: path))
             case .folder(let path):
                 self.target = .path(CanonicalLogicalPath(path))
             case .create, .webURL:
@@ -996,7 +996,7 @@ enum LauncherRanker {
         forStoragePath path: String,
         pathCatalog: LogicalPathCatalog
     ) -> CommandTarget {
-        .path(CanonicalLogicalPath(pathCatalog.logicalPath(forStorage: path)))
+        .path(pathCatalog.canonicalLogicalPath(forStorage: path))
     }
 
     static func isPinnedNote(
@@ -1026,8 +1026,9 @@ enum LauncherRanker {
     static func resolveTarget(
         forScope scope: CanonicalLogicalPath,
         entries: [WorkspaceEntrySummary],
-        pathCatalog: LogicalPathCatalog
+        pathCatalog existingCatalog: LogicalPathCatalog? = nil
     ) -> LauncherBoundTarget {
+        let pathCatalog = existingCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
         let target = pathCatalog.resolveScope(scope)
         let dir = target.directory
         if let ownerPath = target.ownerPath,
@@ -1050,16 +1051,6 @@ enum LauncherRanker {
             title: fallbackTitle,
             icon: nil
         )
-    }
-
-    /// Resolves a human-readable target from a storage directory.
-    static func resolveTarget(
-        forDirectory directory: String,
-        entries: [WorkspaceEntrySummary],
-        pathCatalog existingCatalog: LogicalPathCatalog? = nil
-    ) -> LauncherBoundTarget {
-        let catalog = existingCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
-        return resolveTarget(forScope: catalog.scope(forStorageDirectory: directory), entries: entries, pathCatalog: catalog)
     }
 
     static func scopeForTab(

@@ -270,7 +270,7 @@ struct NoteDocument {
         let projection = editorFrontmatter(markdown: source)
         if case let .parsed(frontmatter, body, rawKind, archived, properties, editable) = projection {
             self.body = body
-            documentKind = rawKind == .uncertain ? .note : rawKind
+            documentKind = rawKind ?? .note
             isArchived = archived
             propertyTexts = Dictionary(uniqueKeysWithValues: properties.compactMap { property in
                 property.text.map { (Self.normalizedKey(property.key), $0) }

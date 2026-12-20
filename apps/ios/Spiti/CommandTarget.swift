@@ -195,10 +195,6 @@ enum CommandTarget: Codable, Hashable, Sendable {
         .path(CanonicalLogicalPath(rawPath))
     }
 
-    static func boundCommand(id: String, scopePath: String) -> CommandTarget {
-        boundCommand(id: id, scope: CanonicalLogicalPath(scopePath))
-    }
-
     static func boundCommand(id: String, scope: CanonicalLogicalPath) -> CommandTarget {
         .scopedCommand(commandID: CommandID.normalize(id), scopePath: scope)
     }

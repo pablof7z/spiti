@@ -85,7 +85,7 @@ final class LauncherTests: XCTestCase {
             makeEntry(path: "groceries.md", title: "Groceries", isPinned: true), // sidebar-pinned, NOT launcher-pinned
         ]
 
-        let pod0Target = LauncherRanker.resolveTarget(forDirectory: "projects/pod0", entries: entries)
+        let pod0Target = LauncherRanker.resolveTarget(forScope: CanonicalLogicalPath("/projects/pod0"), entries: entries)
         XCTAssertEqual(pod0Target.title, "Pod0")
         XCTAssertEqual(pod0Target.icon, "🎙️")
 
@@ -106,8 +106,8 @@ final class LauncherTests: XCTestCase {
             boundTarget: pod0Target
         )
 
-        let agentTarget = LauncherRanker.resolveTarget(forDirectory: "projects/pod0/ideas/agent", entries: entries)
-        let scopedCmdKey = CommandTarget.boundCommand(id: "open-new-window", scopePath: "/projects/pod0/ideas/agent")
+        let agentTarget = LauncherRanker.resolveTarget(forScope: CanonicalLogicalPath("/projects/pod0/ideas/agent"), entries: entries)
+        let scopedCmdKey = CommandTarget.boundCommand(id: "open-new-window", scope: CanonicalLogicalPath("/projects/pod0/ideas/agent"))
         let scopedCmdDescriptor = LauncherCommandDescriptor(
             id: "open-new-window",
             target: scopedCmdKey,
@@ -219,7 +219,7 @@ final class LauncherTests: XCTestCase {
         historyStore.recordUse(target: cmdKey, at: now.addingTimeInterval(-100))
         historyStore.recordUse(target: qaKey, at: now)
 
-        let pod0Target = LauncherRanker.resolveTarget(forDirectory: "projects/pod0", entries: entries)
+        let pod0Target = LauncherRanker.resolveTarget(forScope: CanonicalLogicalPath("/projects/pod0"), entries: entries)
         let qaDescriptor = LauncherCommandDescriptor(
             id: "quick-action./projects.new-item",
             target: qaKey,
@@ -345,7 +345,7 @@ final class LauncherTests: XCTestCase {
         XCTAssertEqual(scope.breadcrumbs.map(\.title), ["Projects", "Pod0", "Ideas", "Agent"])
         XCTAssertEqual(scope.breadcrumbs.map(\.icon), ["🛠️", "🎙️", "💡", "🤖"])
 
-        let agentTarget = LauncherRanker.resolveTarget(forDirectory: scope.directoryPath, entries: entries)
+        let agentTarget = LauncherRanker.resolveTarget(forScope: CanonicalLogicalPath(scope.directoryPath), entries: entries)
         let scopedCommands: [LauncherCommandDescriptor] = [
             LauncherCommandDescriptor(
                 id: "quick-action./projects.open-issue",
@@ -359,7 +359,7 @@ final class LauncherTests: XCTestCase {
             ),
             LauncherCommandDescriptor(
                 id: "open-new-window",
-                target: .boundCommand(id: "open-new-window", scopePath: "/\(scope.directoryPath)"),
+                target: .boundCommand(id: "open-new-window", scope: CanonicalLogicalPath(scope.directoryPath)),
                 title: "Open in New Window",
                 category: .window,
                 systemImage: "macwindow.badge.plus",
@@ -369,7 +369,7 @@ final class LauncherTests: XCTestCase {
             ),
             LauncherCommandDescriptor(
                 id: "open-split-right",
-                target: .boundCommand(id: "open-split-right", scopePath: "/\(scope.directoryPath)"),
+                target: .boundCommand(id: "open-split-right", scope: CanonicalLogicalPath(scope.directoryPath)),
                 title: "Open in Split Right",
                 category: .window,
                 systemImage: "rectangle.split.2x1",
@@ -379,7 +379,7 @@ final class LauncherTests: XCTestCase {
             ),
             LauncherCommandDescriptor(
                 id: "create-view",
-                target: .boundCommand(id: "create-view", scopePath: "/\(scope.directoryPath)"),
+                target: .boundCommand(id: "create-view", scope: CanonicalLogicalPath(scope.directoryPath)),
                 title: "New View",
                 category: .create,
                 systemImage: "rectangle.grid.1x2",

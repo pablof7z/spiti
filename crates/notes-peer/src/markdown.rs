@@ -101,7 +101,7 @@ pub enum EditorFrontmatter {
     Parsed {
         header: std::sync::Arc<EditorFrontmatterHeader>,
         body: String,
-        document_kind: DocumentKind,
+        document_kind: Option<DocumentKind>,
         is_archived: bool,
         properties: Vec<EditorFrontmatterProperty>,
         can_edit_properties: bool,
@@ -299,6 +299,10 @@ impl<'a> FrontmatterSource<'a> {
             .collect()
     }
 
+    pub fn contains_property(&self, key: &str) -> Result<bool> {
+        Ok(property_matching(&self.properties()?, key).is_some())
+    }
+
     /// Replace or remove an existing property, or append a new scalar row.
     pub fn changing_property(self, key: &str, value: Option<&FrontmatterScalar>) -> Result<String> {
         let properties = self.properties()?;
@@ -420,7 +424,6 @@ pub enum DocumentKind {
     Contact,
     View,
     Template,
-    Uncertain,
 }
 
 const DOCUMENT_KINDS: &[(DocumentKind, &str, bool)] = &[
@@ -428,14 +431,13 @@ const DOCUMENT_KINDS: &[(DocumentKind, &str, bool)] = &[
     (DocumentKind::Contact, "contact", false),
     (DocumentKind::View, "view", true),
     (DocumentKind::Template, "template", true),
-    (DocumentKind::Uncertain, "uncertain", false),
 ];
 
 impl DocumentKind {
     pub(crate) fn from_token(token: &str) -> Option<Self> {
         DOCUMENT_KINDS
             .iter()
-            .find_map(|&(kind, name, _)| (kind != Self::Uncertain && token == name).then_some(kind))
+            .find_map(|&(kind, name, _)| (token == name).then_some(kind))
     }
 
     fn from_type(value: &str) -> Self {
@@ -472,20 +474,14 @@ pub fn document_kind_tokens() -> std::collections::HashMap<String, DocumentKind>
         .collect()
 }
 
-fn semantic_document_kind(properties: &[FrontmatterProperty]) -> DocumentKind {
-    match property_matching(properties, "type") {
-        Some(property) => property.semantic_text().map_or_else(
-            || {
-                if property.semantic.is_some() || property.value.is_some() {
-                    DocumentKind::Note
-                } else {
-                    DocumentKind::Uncertain
-                }
-            },
-            DocumentKind::from_type,
-        ),
-        None => DocumentKind::Note,
+fn semantic_document_kind(properties: &[FrontmatterProperty]) -> Option<DocumentKind> {
+    let Some(property) = property_matching(properties, "type") else {
+        return Some(DocumentKind::Note);
+    };
+    if let Some(text) = property.semantic_text() {
+        return Some(DocumentKind::from_type(text));
     }
+    (property.semantic.is_some() || property.value.is_some()).then_some(DocumentKind::Note)
 }
 
 fn semantic_archive_flag(properties: &[FrontmatterProperty]) -> bool {
@@ -495,7 +491,7 @@ fn semantic_archive_flag(properties: &[FrontmatterProperty]) -> bool {
 }
 
 pub(crate) struct FrontmatterMetadata<'a> {
-    pub(crate) kind: DocumentKind,
+    pub(crate) kind: Option<DocumentKind>,
     pub(crate) is_archived: bool,
     pub(crate) body: &'a str,
     pub(crate) properties: Vec<(String, String)>,
@@ -504,7 +500,7 @@ pub(crate) struct FrontmatterMetadata<'a> {
 /// Project document metadata and keep uncertain documents in the query candidate set.
 pub(crate) fn frontmatter_metadata(markdown: &str) -> FrontmatterMetadata<'_> {
     let uncertain = || FrontmatterMetadata {
-        kind: DocumentKind::Uncertain,
+        kind: None,
         is_archived: false,
         body: markdown,
         properties: Vec::new(),
@@ -512,7 +508,7 @@ pub(crate) fn frontmatter_metadata(markdown: &str) -> FrontmatterMetadata<'_> {
     let Ok(header) = parse_frontmatter(markdown) else {
         return if split_verbatim_frontmatter(markdown).0.is_empty() {
             FrontmatterMetadata {
-                kind: DocumentKind::Note,
+                kind: Some(DocumentKind::Note),
                 is_archived: false,
                 body: markdown,
                 properties: Vec::new(),
@@ -847,7 +843,7 @@ mod frontmatter_tests {
     #[test]
     fn alias_uses_the_same_scalar_for_type_classification_and_property_reads() {
         let source = "---\nkind: &kind template\ntype: *kind\n---\n# Body\n";
-        assert_eq!(frontmatter_metadata(source).kind, DocumentKind::Template);
+        assert_eq!(frontmatter_metadata(source).kind, Some(DocumentKind::Template));
         assert_eq!(
             editor_frontmatter_value(source.to_owned(), "type".into()).as_deref(),
             Some("\"template\"")
@@ -872,7 +868,7 @@ mod frontmatter_tests {
             editor_frontmatter(archived_template.to_owned()),
             EditorFrontmatter::Parsed {
                 is_archived: true,
-                document_kind: DocumentKind::Template,
+                document_kind: Some(DocumentKind::Template),
                 ..
             }
         ));

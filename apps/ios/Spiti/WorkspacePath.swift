@@ -97,6 +97,10 @@ struct LogicalPathCatalog {
         return "/" + storagePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     }
 
+    func canonicalLogicalPath(forStorage storagePath: String) -> CanonicalLogicalPath {
+        CanonicalLogicalPath(logicalPath(forStorage: storagePath))
+    }
+
     func containingDirectory(forStorage path: String) -> CanonicalLogicalPath? {
         guard !path.isEmpty else { return nil }
         return logicalParentPath(logicalPath: logicalPath(forStorage: path)).map(CanonicalLogicalPath.init)
