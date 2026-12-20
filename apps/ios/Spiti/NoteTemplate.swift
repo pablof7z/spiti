@@ -137,61 +137,23 @@ struct TemplateSnapshot: Equatable, Sendable {
 
 /// Single rendering engine shared by standalone `type: template` notes and Path Quick Actions.
 enum TemplateRenderer {
-    private static let placeholderRegex = try! NSRegularExpression(
-        pattern: #"\{\{[ \t]*([^{} \t\r\n]+)[ \t]*\}\}"#
-    )
+    private static func bindings(for context: TemplateRenderContext) -> TemplateBindings {
+        TemplateBindings(builtIns: [
+            "date": NoteDocument.formatISODate(context.now),
+            "datetime": ISO8601DateFormatter().string(from: context.now),
+            "parent": context.anchorDisplayName,
+            "parent_slug": context.anchorSlug,
+            "user": context.currentUserDisplayName,
+        ], variables: context.variables)
+    }
 
-    /// Single-pass substitution of `{{var}}` and built-in `{{date}}`, `{{datetime}}`, `{{parent}}`,
-    /// `{{parent_slug}}`, `{{user}}` placeholders so user values are never double-substituted.
     static func substitutePlaceholders(
         _ raw: String,
         context: TemplateRenderContext,
         wholeValueMemberReference: String? = nil
     ) -> String {
         guard raw.contains("{{") else { return raw }
-        let builtIns: [String: String] = [
-            "date": NoteDocument.formatISODate(context.now),
-            "datetime": ISO8601DateFormatter().string(from: context.now),
-            "parent": context.anchorDisplayName,
-            "parent_slug": context.anchorSlug,
-            "user": context.currentUserDisplayName,
-        ]
-        var customByID: [String: String] = [:]
-        customByID.reserveCapacity(context.variables.count)
-        for (key, value) in context.variables {
-            if let id = TemplateVariable.identifier(for: key) {
-                customByID[id] = value
-            }
-        }
-
-        let ns = raw as NSString
-        let matches = placeholderRegex.matches(in: raw, range: NSRange(location: 0, length: ns.length))
-        guard !matches.isEmpty else { return raw }
-
-        var result = ""
-        result.reserveCapacity(raw.count)
-        var cursor = 0
-        for match in matches {
-            let fullRange = match.range
-            if fullRange.location > cursor {
-                result += ns.substring(with: NSRange(location: cursor, length: fullRange.location - cursor))
-            }
-            let id = TemplateVariable.identifier(for: ns.substring(with: match.range(at: 1)))
-            if let id, let custom = customByID[id] {
-                result += custom
-            } else if id == "user", fullRange.length == ns.length, let wholeValueMemberReference {
-                result += wholeValueMemberReference
-            } else if let id, let builtIn = builtIns[id] {
-                result += builtIn
-            } else {
-                result += ns.substring(with: fullRange)
-            }
-            cursor = NSMaxRange(fullRange)
-        }
-        if cursor < ns.length {
-            result += ns.substring(from: cursor)
-        }
-        return result
+        return substituteTemplateText(source: raw, bindings: bindings(for: context), userReference: wholeValueMemberReference)
     }
 
     static func render(
@@ -201,31 +163,11 @@ enum TemplateRenderer {
         context: TemplateRenderContext,
         titleOverride: String? = nil
     ) -> RenderedTemplateNote {
-        let (templateHeading, templateBody) = renderBody(template?.body ?? "", context: context)
-        let (bodyH1, bodyWithoutLeadingH1): (String?, String)
-        if templateBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           let inline = overrides?.body {
-            let (inlineHeading, inlineBody) = renderBody(inline, context: context)
-            bodyH1 = templateHeading ?? inlineHeading
-            bodyWithoutLeadingH1 = inlineBody
-        } else {
-            bodyH1 = templateHeading
-            bodyWithoutLeadingH1 = templateBody
-        }
-
-        let trimmedOverride = titleOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let explicitActionTitle = overrides?.title
-            .map { substitutePlaceholders($0, context: context).trimmingCharacters(in: .whitespacesAndNewlines) }
-        let finalTitle: String = {
-            if let trimmedOverride, !trimmedOverride.isEmpty { return trimmedOverride }
-            if let explicitActionTitle, !explicitActionTitle.isEmpty { return explicitActionTitle }
-            if let bodyH1, !bodyH1.isEmpty { return bodyH1 }
-            return ""
-        }()
-
-        var working = NoteSummary.updatingLeadingTitle(
-            in: bodyWithoutLeadingH1, to: finalTitle, replacingExistingTitle: false
+        let rendered = renderTemplateDraft(
+            templateBody: template?.body, inlineBody: overrides?.body,
+            titleOverride: titleOverride, actionTitle: overrides?.title, bindings: bindings(for: context)
         )
+        var working = rendered.markdown
 
         if let template {
             if let targetType = template.targetType {
@@ -245,8 +187,8 @@ enum TemplateRenderer {
             working = applyConfiguredProperty(property.kind, raw: property.value, context: context, to: working)
         }
 
-        let slug = suggestedSlug(fallbackName: overrides?.fallbackName ?? fallbackName, renderedTitle: finalTitle)
-        return RenderedTemplateNote(markdown: working, title: finalTitle, suggestedSlug: slug)
+        let slug = suggestedSlug(fallbackName: overrides?.fallbackName ?? fallbackName, renderedTitle: rendered.title)
+        return RenderedTemplateNote(markdown: working, title: rendered.title, suggestedSlug: slug)
     }
 
     static func suggestedSlug(fallbackName: String, renderedTitle: String) -> String {
@@ -277,14 +219,5 @@ enum TemplateRenderer {
             return substitutePlaceholders(source, context: context, wholeValueMemberReference: reference)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }) ?? markdown
-    }
-
-    private static func renderBody(_ markdown: String, context: TemplateRenderContext) -> (String?, String) {
-        let title = NoteSummary.leadingTitle(in: markdown)
-        let heading = title.map {
-            substitutePlaceholders($0.source, context: context).trimmingCharacters(in: .whitespacesAndNewlines)
-        }.flatMap { $0.isEmpty ? nil : $0 }
-        let body = String(title?.rest ?? markdown[...])
-        return (heading, substitutePlaceholders(body, context: context))
     }
 }

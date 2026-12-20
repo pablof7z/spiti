@@ -380,7 +380,7 @@ final class ArchiveItemsTests: XCTestCase {
             pageIcon: nil,
             pageIconImage: nil,
             onSaveIcon: { _ in },
-            onChange: { _ in }
+            onChange: { try $0.applying(to: "---\nstatus: planning\n---\n# A\n") }
         ))
         XCTAssertTrue(controller.canPresent)
         XCTAssertEqual(controller.activeTarget?.path, "a.md")
@@ -394,7 +394,7 @@ final class ArchiveItemsTests: XCTestCase {
             pageIcon: nil,
             pageIconImage: nil,
             onSaveIcon: { _ in },
-            onChange: { _ in }
+            onChange: { try $0.applying(to: "---\nstatus: done\n---\n# B\n") }
         ))
         // Stale token from previous note must not clear the newly active target.
         controller.clear(token: firstToken)

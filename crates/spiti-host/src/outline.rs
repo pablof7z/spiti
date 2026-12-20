@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Result, bail, ensure};
 use notes_peer::logical_path::PathResolver;
-use notes_peer::markdown::{atx_heading, leading_h1, render_frontmatter};
+use notes_peer::markdown::{atx_heading, leading_h1, render_frontmatter, write_leading_h1};
 use notes_peer::workspace_path::{WorkspacePath, slugify_label};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -1002,11 +1002,8 @@ pub fn materialize_item_input(
                 Some(ContentInput::Markdown(md)) => {
                     if leading_h1(md).is_some() {
                         ContentInput::Markdown(md.clone())
-                    } else if md.trim().is_empty() {
-                        ContentInput::Markdown(format!("# {item_title}"))
                     } else {
-                        let body = md.trim_matches(['\r', '\n']);
-                        ContentInput::Markdown(format!("# {item_title}\n\n{body}"))
+                        ContentInput::Markdown(write_leading_h1(md, item_title, false))
                     }
                 }
                 Some(ContentInput::Blocks(blocks)) => {
@@ -1019,12 +1016,14 @@ pub fn materialize_item_input(
                         Some(ContentBlockInput::Markdown(md)) if leading_h1(md).is_some()
                     );
                     if !starts_with_h1 {
-                        all.push(ContentBlockInput::Markdown(format!("# {item_title}")));
+                        all.push(ContentBlockInput::Markdown(write_leading_h1(
+                            "", item_title, false,
+                        )));
                     }
                     all.extend(blocks.iter().cloned());
                     ContentInput::Blocks(all)
                 }
-                None => ContentInput::Markdown(format!("# {item_title}")),
+                None => ContentInput::Markdown(write_leading_h1("", item_title, false)),
             };
             render_note_tree(
                 &child_path,

@@ -351,37 +351,6 @@ struct NoteSummary: Equatable {
         return (heading.text, markdown[bodyStart...], markdown[start..<end])
     }
 
-    /// Replace the leading title or insert one before the first block, preserving existing line endings.
-    static func updatingLeadingTitle(
-        in markdown: String, to newTitle: String, replacingExistingTitle: Bool = true
-    ) -> String {
-        let title = "# \(newTitle.trimmingCharacters(in: .whitespacesAndNewlines))"
-        let newline = markdown.contains("\r\n") ? "\r\n" : "\n"
-        if replacingExistingTitle, let previous = leadingTitle(in: markdown) {
-            let suffix = previous.rawLine.endIndex == markdown.endIndex ? newline : ""
-            return markdown.replacingCharacters(
-                in: previous.rawLine.startIndex..<previous.rawLine.endIndex, with: title + suffix
-            )
-        }
-        var body = markdown
-        if !replacingExistingTitle {
-            body = String(body.drop(while: \.isNewline))
-            if body.allSatisfy(\.isWhitespace) { return title + newline }
-            if !body.hasSuffix("\n") && !body.hasSuffix("\r\n") { body += newline }
-        }
-        var firstContentIndex: String.Index?
-        forEachLine(in: body) { line in
-            guard !line.allSatisfy(\.isWhitespace) else { return true }
-            firstContentIndex = line.startIndex
-            return false
-        }
-        if let firstContentIndex {
-            return body.replacingCharacters(in: firstContentIndex..<firstContentIndex, with: title + newline + newline)
-        }
-        let separator = body.isEmpty || body.hasSuffix(newline) ? "" : newline
-        return body + separator + title + newline
-    }
-
     /// Returns the cleaned text of the note's authored H1.
     static func explicitTitle(from markdown: String) -> String? {
         guard let title = leadingTitle(in: markdown) else { return nil }

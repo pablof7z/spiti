@@ -12,8 +12,6 @@ import io.f7z.spiti.domain.views.QuickActionSurface
 import io.f7z.spiti.domain.views.SettingsNode
 import org.junit.Assert.*
 import org.junit.Test
-import java.time.Instant
-import java.time.ZoneId
 
 class PathQuickActionsTest {
     @Test
@@ -81,11 +79,9 @@ class PathQuickActionsTest {
     }
 
     @Test
-    fun renderExpandsCurrentContextAndRejectsPrivilegedFields() {
+    fun applyPropertiesKeepsDraftBodyAndRejectsPrivilegedFields() {
         val action = PathQuickAction(
             name = "New Bug",
-            defaultTitle = "{{parent}}: {{date}}",
-            bodyTemplate = "Report by {{user}}.\n",
             properties = listOf(
                 QuickActionProperty("type", "bug"),
                 QuickActionProperty("status", "Open"),
@@ -93,10 +89,8 @@ class PathQuickActionsTest {
                 QuickActionProperty("empty-key", null),
             ),
         )
-        val result = PathQuickActions.render(action, PathQuickActions.RenderContext(
-            "Spiti", "spiti", "Ada", null, Instant.parse("2026-12-16T00:01:00Z"), ZoneId.of("America/New_York"),
-        ))
-        val doc = NoteDocument(result.markdown)
+        val result = PathQuickActions.applyProperties(action, "# Spiti: 2026-12-15\n\nReport by Ada.\n", null) { it }
+        val doc = NoteDocument(result)
         assertEquals("Spiti: 2026-12-15", doc.title)
         assertEquals("bug", doc.noteType)
         assertEquals("Open", doc.propertyValue("status"))
@@ -108,7 +102,7 @@ class PathQuickActionsTest {
     }
 
     @Test
-    fun renderAppliesTypedDateProperty() {
+    fun appliesTypedDatePropertyAfterSubstitution() {
         val action = PathQuickAction(
             name = "New Meeting",
             properties = listOf(
@@ -116,10 +110,10 @@ class PathQuickActionsTest {
                 QuickActionProperty("date", "{{datetime}}"),
             ),
         )
-        val result = PathQuickActions.render(action, PathQuickActions.RenderContext(
-            "Spiti", "spiti", "Ada", null, Instant.parse("2026-12-16T12:00:00Z"), ZoneId.of("UTC"),
-        ))
-        val doc = NoteDocument(result.markdown)
+        val result = PathQuickActions.applyProperties(action, "# Meeting\n", null) {
+            if (it == "{{datetime}}") "2026-12-16T12:00:00Z" else it
+        }
+        val doc = NoteDocument(result)
         assertEquals("meeting", doc.noteType)
         assertEquals("2026-12-16", doc.calendarDateString)
     }

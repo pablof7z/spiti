@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::File,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -90,6 +90,62 @@ pub fn leading_h1(markdown: &str) -> Option<LeadingH1<'_>> {
         });
     }
     None
+}
+
+/// Write a leading H1, keeping existing line endings and authored body text.
+pub fn write_leading_h1(markdown: &str, title: &str, replace_existing: bool) -> String {
+    let heading = format!("# {}", title.trim());
+    let newline = if markdown.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    if replace_existing && let Some(previous) = leading_h1(markdown) {
+        let suffix = if previous.end == markdown.len() {
+            newline
+        } else {
+            ""
+        };
+        return format!(
+            "{}{heading}{suffix}{}",
+            &markdown[..previous.start],
+            &markdown[previous.end..]
+        );
+    }
+
+    let body = if replace_existing {
+        markdown
+    } else {
+        markdown.trim_start_matches(is_body_line_break)
+    };
+    let start = body
+        .split_inclusive(is_body_line_break)
+        .take_while(|line| line.trim().is_empty())
+        .map(str::len)
+        .sum::<usize>();
+    if start < body.len() {
+        let suffix = if !replace_existing && !body.ends_with('\n') {
+            newline
+        } else {
+            ""
+        };
+        return format!(
+            "{}{heading}{newline}{newline}{}{suffix}",
+            &body[..start],
+            &body[start..]
+        );
+    }
+    let separator = if body.is_empty() || body.ends_with(newline) {
+        ""
+    } else {
+        newline
+    };
+    format!("{body}{separator}{heading}{newline}")
+}
+
+#[uniffi::export]
+pub fn set_leading_markdown_h1(markdown: String, title: String, replace_existing: bool) -> String {
+    write_leading_h1(&markdown, &title, replace_existing)
 }
 
 #[derive(uniffi::Record)]
@@ -272,32 +328,22 @@ impl FrontmatterScalar {
         }
     }
 
-    fn decode(raw: &str, decoded: String) -> Self {
-        if raw.starts_with(['"', '\'']) {
-            return Self::Text(decoded);
+    fn from_resolved_scalar(scalar: &ScalarValue) -> Self {
+        let text = || Self::Text(scalar.value().to_owned());
+        match scalar.scalar_type() {
+            ScalarType::Null => Self::Null,
+            ScalarType::Boolean => scalar.to_bool().map_or_else(text, Self::Boolean),
+            ScalarType::Integer => scalar
+                .to_i64()
+                .map(Number::from)
+                .or_else(|| scalar.value().parse::<u64>().ok().map(Number::from))
+                .map_or_else(text, Self::Number),
+            ScalarType::Float => scalar
+                .to_f64()
+                .and_then(Number::from_f64)
+                .map_or_else(text, Self::Number),
+            _ => text(),
         }
-        if raw.eq_ignore_ascii_case("null") || raw == "~" {
-            return Self::Null;
-        }
-        if raw.eq_ignore_ascii_case("true") {
-            return Self::Boolean(true);
-        }
-        if raw.eq_ignore_ascii_case("false") {
-            return Self::Boolean(false);
-        }
-        // Keep ISO dates and leading-zero codes as text.
-        if !raw.starts_with('0') || raw == "0" {
-            if let Ok(value) = raw.parse::<i64>() {
-                return Self::Number(value.into());
-            }
-            if raw.contains('.')
-                && let Ok(value) = raw.parse::<f64>()
-                && let Some(number) = Number::from_f64(value)
-            {
-                return Self::Number(number);
-            }
-        }
-        Self::Text(decoded)
     }
 
     fn encoded(&self) -> Result<String> {
@@ -432,7 +478,11 @@ impl<'a> FrontmatterSource<'a> {
                     .filter(|_| {
                         !yaml.contains(['\r', '\n']) && !yaml.starts_with(['|', '>', '&', '*'])
                     })
-                    .map(|scalar| FrontmatterScalar::decode(&yaml, scalar.as_string()));
+                    .and_then(|_| {
+                        semantic
+                            .as_ref()
+                            .map(FrontmatterScalar::from_resolved_scalar)
+                    });
                 Ok(FrontmatterProperty {
                     key,
                     yaml,
@@ -456,6 +506,13 @@ impl<'a> FrontmatterSource<'a> {
                 let value = match &property.value {
                     Some(FrontmatterScalar::Text(value)) => JsonValue::String(value.clone()),
                     Some(FrontmatterScalar::Boolean(value)) => JsonValue::Bool(*value),
+                    Some(FrontmatterScalar::Number(_))
+                        if property.yaml.len() > 1
+                            && property.yaml.starts_with('0')
+                            && property.yaml.bytes().all(|byte| byte.is_ascii_digit()) =>
+                    {
+                        JsonValue::String(property.yaml.clone())
+                    }
                     Some(FrontmatterScalar::Number(value)) => JsonValue::Number(value.clone()),
                     Some(FrontmatterScalar::Null) => JsonValue::Null,
                     None if is_template_variables_key_str(&property.key) => variables
@@ -877,8 +934,12 @@ fn is_template_variables_key_str(key: &str) -> bool {
 }
 
 #[uniffi::export]
-pub fn is_template_variables_key(key: String) -> bool {
-    is_template_variables_key_str(&key)
+pub fn reserves_template_variables_key(kind: DocumentKind, key: String) -> bool {
+    reserves_template_variables_key_str(kind, &key)
+}
+
+fn reserves_template_variables_key_str(kind: DocumentKind, key: &str) -> bool {
+    kind == DocumentKind::Template && is_template_variables_key_str(key)
 }
 
 fn variable_identifier(name: &str) -> Option<String> {
@@ -895,6 +956,118 @@ fn variable_identifier(name: &str) -> Option<String> {
 #[uniffi::export]
 pub fn template_variable_identifier(name: String) -> Option<String> {
     variable_identifier(&name)
+}
+
+#[derive(uniffi::Record)]
+pub struct TemplateBindings {
+    pub built_ins: HashMap<String, String>,
+    pub variables: HashMap<String, String>,
+}
+
+impl TemplateBindings {
+    fn normalize(&mut self) {
+        self.variables = self
+            .variables
+            .drain()
+            .filter_map(|(name, value)| Some((variable_identifier(&name)?, value)))
+            .collect();
+    }
+
+    fn substitute(&self, source: &str, user_reference: Option<&str>) -> String {
+        let mut remaining = source;
+        let mut rendered = String::new();
+        while let Some(open) = remaining.find("{{") {
+            rendered.push_str(&remaining[..open]);
+            let candidate = &remaining[open + 2..];
+            let close = candidate.find(['{', '}', '\r', '\n']);
+            let Some(close) = close.filter(|close| candidate[*close..].starts_with("}}")) else {
+                rendered.push('{');
+                remaining = &remaining[open + 1..];
+                continue;
+            };
+            let end = open + 2 + close + 2;
+            let replacement = variable_identifier(&candidate[..close]).and_then(|id| {
+                if let Some(value) = self.variables.get(&id) {
+                    return Some(value.as_str());
+                }
+                if id == "user"
+                    && open == 0
+                    && end == source.len()
+                    && rendered.is_empty()
+                    && let Some(reference) = user_reference
+                {
+                    return Some(reference);
+                }
+                self.built_ins.get(&id).map(String::as_str)
+            });
+            rendered.push_str(replacement.unwrap_or(&remaining[open..end]));
+            remaining = &remaining[end..];
+        }
+        rendered.push_str(remaining);
+        rendered
+    }
+
+    fn render_body(&self, body: &str) -> (String, String) {
+        if let Some(heading) = leading_h1(body) {
+            let title = self.substitute(heading.text, None).trim().to_owned();
+            return (title, self.substitute(&body[heading.body_start..], None));
+        }
+        (String::new(), self.substitute(body, None))
+    }
+}
+
+#[uniffi::export]
+pub fn substitute_template_text(
+    source: String,
+    mut bindings: TemplateBindings,
+    user_reference: Option<String>,
+) -> String {
+    bindings.normalize();
+    bindings.substitute(&source, user_reference.as_deref())
+}
+
+#[derive(uniffi::Record)]
+pub struct RenderedTemplateDraft {
+    pub title: String,
+    pub markdown: String,
+}
+
+#[uniffi::export]
+pub fn render_template_draft(
+    template_body: Option<String>,
+    inline_body: Option<String>,
+    title_override: Option<String>,
+    action_title: Option<String>,
+    mut bindings: TemplateBindings,
+) -> RenderedTemplateDraft {
+    bindings.normalize();
+    let (mut heading, mut body) = bindings.render_body(template_body.as_deref().unwrap_or(""));
+    if body.trim().is_empty()
+        && let Some(inline) = inline_body
+    {
+        let (inline_heading, inline_body) = bindings.render_body(&inline);
+        if heading.is_empty() {
+            heading = inline_heading;
+        }
+        body = inline_body;
+    }
+    let action_title = action_title.map(|title| bindings.substitute(&title, None));
+    let title = [
+        title_override.as_deref(),
+        action_title.as_deref(),
+        Some(&heading),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .find(|title| !title.is_empty())
+    .unwrap_or_default()
+    .lines()
+    .map(str::trim)
+    .collect::<Vec<_>>()
+    .join(" ");
+    let markdown = write_leading_h1(&body, &title, false);
+    RenderedTemplateDraft { title, markdown }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -1146,8 +1319,8 @@ fn encode_editor_scalar(
 }
 
 fn template_variables_property(properties: &[FrontmatterProperty], key: &str) -> bool {
-    is_template_variables_key_str(key)
-        && semantic_document_kind(properties) == Some(DocumentKind::Template)
+    semantic_document_kind(properties)
+        .is_some_and(|kind| reserves_template_variables_key_str(kind, key))
 }
 
 fn replace_editor_scalar(
@@ -1295,6 +1468,29 @@ pub fn write_template_variables(
 #[cfg(test)]
 mod frontmatter_tests {
     use super::*;
+
+    #[test]
+    fn shared_draft_renderer_expands_builtin_tokens_once() {
+        let draft = render_template_draft(
+            None,
+            Some("Report by {{user}}.".to_owned()),
+            None,
+            Some("{{parent}}: {{ DATE }}".to_owned()),
+            TemplateBindings {
+                built_ins: HashMap::from([
+                    ("parent".to_owned(), "Spiti".to_owned()),
+                    ("date".to_owned(), "2026-12-15".to_owned()),
+                    ("user".to_owned(), "Ada {{date}}".to_owned()),
+                ]),
+                variables: HashMap::new(),
+            },
+        );
+        assert_eq!(draft.title, "Spiti: 2026-12-15");
+        assert_eq!(
+            draft.markdown,
+            "# Spiti: 2026-12-15\n\nReport by Ada {{date}}.\n"
+        );
+    }
 
     #[test]
     fn h1_text_preserves_indented_code_and_unseparated_hashes() {

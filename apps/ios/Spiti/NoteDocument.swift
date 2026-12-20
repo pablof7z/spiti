@@ -372,12 +372,8 @@ struct NoteDocument {
         }
     }
 
-    static func isTemplateVariableKey(_ key: String) -> Bool {
-        isTemplateVariablesKey(key: key)
-    }
-
     func isReservedUserPropertyKey(_ key: String) -> Bool {
-        PropertySchema.isSystemKey(key) || (isTemplate && Self.isTemplateVariableKey(key))
+        PropertySchema.isSystemKey(key) || reservesTemplateVariablesKey(kind: documentKind, key: key)
     }
 
     /// All scalar frontmatter properties normalized for structured search/filtering.
@@ -616,8 +612,8 @@ struct NoteDocument {
 
         init?(key rawKey: String, source: Source = .inline) {
             let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard NoteDocument.isValidKey(key),
-                  !(source == .template && NoteDocument.isTemplateVariableKey(key)) else { return nil }
+            let kind: DocumentKind = source == .template ? .template : .note
+            guard NoteDocument.isValidKey(key), !reservesTemplateVariablesKey(kind: kind, key: key) else { return nil }
             switch NoteDocument.normalizedKey(key) {
             case "type": self = .documentType
             case "icon": self = .icon

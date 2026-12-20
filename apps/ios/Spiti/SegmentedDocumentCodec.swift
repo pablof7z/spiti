@@ -537,7 +537,7 @@ enum SegmentedDocumentCodec {
         }
         let updated = result as String
         guard edited.title != previous.title || edited.hasLeadingTitle != previous.hasLeadingTitle else { return updated }
-        return NoteSummary.updatingLeadingTitle(in: updated, to: edited.title)
+        return setLeadingMarkdownH1(markdown: updated, title: edited.title, replaceExisting: true)
     }
 
     static func markdown(for block: SegmentedBlock) -> String {
@@ -1094,7 +1094,7 @@ enum SegmentedDocumentCodec {
     /// Updates or inserts the leading `# H1` title in a note's raw source (preserving YAML frontmatter).
     static func updatingLeadingTitle(in source: String, to newTitle: String) -> String {
         let doc = NoteDocument(source)
-        return doc.replacingBody(with: NoteSummary.updatingLeadingTitle(in: doc.body, to: newTitle))
+        return doc.replacingBody(with: setLeadingMarkdownH1(markdown: doc.body, title: newTitle, replaceExisting: true))
     }
 
     private static func leadNoteRange(in document: SegmentedDocument) -> NSRange? {
@@ -1156,7 +1156,7 @@ enum SegmentedDocumentCodec {
         let original = parse(doc.body)
         let body = original.hasLeadingTitle || trimmed.isEmpty
             ? doc.body
-            : NoteSummary.updatingLeadingTitle(in: doc.body, to: titleFallback)
+            : setLeadingMarkdownH1(markdown: doc.body, title: titleFallback, replaceExisting: true)
         let projection = parse(body)
         let text = body as NSString
         if let range = leadNoteRange(in: projection) {

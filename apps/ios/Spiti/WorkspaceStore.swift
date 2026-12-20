@@ -952,7 +952,7 @@ final class WorkspaceStore: ObservableObject {
         scope: CanonicalLogicalPath? = nil,
         inDirectory directory: String
     ) throws -> NewNoteDraft {
-        let body = NoteSummary.updatingLeadingTitle(in: "", to: "")
+        let body = setLeadingMarkdownH1(markdown: "", title: "", replaceExisting: true)
         let initial = try NoteDocument(body).settingType(NoteDocument.DocumentKind.template.rawValue)
         return NewNoteDraft(
             directory: scope.map { pathCatalog.storageDirectory(for: $0) } ?? directory,
@@ -1103,7 +1103,7 @@ final class WorkspaceStore: ObservableObject {
         guard let normalized = WorkspacePath.normalize(rawPath) else { return nil }
         let directory = WorkspacePath.parentDirectory(of: normalized)
         let title = QuickOpenPathFormatting.initialTitle(forNotePath: normalized)
-        let initialBody = title.isEmpty ? "" : NoteSummary.updatingLeadingTitle(in: "", to: title)
+        let initialBody = title.isEmpty ? "" : setLeadingMarkdownH1(markdown: "", title: title, replaceExisting: true)
         let baseSlug = WorkspacePath.slugify(title.isEmpty ? WorkspacePath.displayName(for: normalized) : title)
         return NewNoteDraft(
             directory: directory,

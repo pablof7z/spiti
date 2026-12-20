@@ -121,9 +121,21 @@ struct LogicalPathCatalog {
             descendantPrefix = directory.isEmpty ? "" : directory.lowercased() + "/"
         }
 
-        func contains(storagePath: String) -> Bool {
-            storagePath.lowercased().hasPrefix(descendantPrefix)
+        func contains(storagePath: String, includingOwner: Bool = false) -> Bool {
+            if includingOwner, let ownerPath, storagePath.caseInsensitiveCompare(ownerPath) == .orderedSame {
+                return true
+            }
+            return relativeStoragePath(storagePath) != nil
         }
+
+        func relativeStoragePath(_ path: String) -> Substring? {
+            guard path.lowercased().hasPrefix(descendantPrefix) else { return nil }
+            return path.dropFirst(directory.isEmpty ? 0 : directory.count + 1)
+        }
+    }
+
+    func resolveScope(forStorageOwner ownerPath: String) -> ResolvedScope {
+        ResolvedScope(directory: companionDirectory(forStorage: ownerPath), ownerPath: ownerPath)
     }
 
     func resolveScope(_ scope: CanonicalLogicalPath) -> ResolvedScope {

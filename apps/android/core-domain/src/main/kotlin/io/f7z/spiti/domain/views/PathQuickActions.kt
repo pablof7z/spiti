@@ -11,9 +11,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
-import java.time.Instant
-import java.time.ZoneId
-import java.time.temporal.ChronoUnit
 import java.util.Locale
 
 @Serializable
@@ -256,50 +253,20 @@ object PathQuickActions {
         return WorkspacePath.normalize(combined)?.let(WorkspacePath::parentDirectory)
     }
 
-    data class RenderContext(
-        val anchorTitle: String,
-        val anchorSlug: String,
-        val displayName: String,
-        val roster: HouseholdRoster?,
-        val now: Instant = Instant.now(),
-        val zone: ZoneId = ZoneId.systemDefault(),
-    )
-
-    data class RenderedNote(val slug: String, val markdown: String)
-
-    private val placeholder = Regex("""\{\{(date|datetime|parent|parent_slug|user)\}\}""")
-    private val leadingTitle = Regex("""\A(?:[ \t]*\r?\n)*[ \t]*#(?:[ \t]+([^\r\n]*))?(?:\r?\n|\z)""")
-
-    fun render(
+    fun applyProperties(
         action: PathQuickAction,
-        context: RenderContext,
-    ): RenderedNote {
-        val tokens = mapOf(
-            "date" to context.now.atZone(context.zone).toLocalDate().toString(),
-            "datetime" to context.now.truncatedTo(ChronoUnit.SECONDS).toString(),
-            "parent" to context.anchorTitle,
-            "parent_slug" to context.anchorSlug,
-            "user" to context.displayName,
-        )
-        fun substitute(text: String): String = placeholder.replace(text) { tokens.getValue(it.groupValues[1]) }
-        val templateBody = substitute(action.bodyTemplate.orEmpty()).replace("\r\n", "\n")
-        val heading = leadingTitle.find(templateBody)
-        val title = action.defaultTitle?.let(::substitute)?.trim()?.takeIf(String::isNotEmpty)
-            ?: heading?.groupValues?.get(1)?.trim().orEmpty()
-        val singleLineTitle = title.lineSequence().joinToString(" ") { it.trim() }
-        val rest = (if (heading == null) templateBody else templateBody.substring(heading.range.last + 1)).trimStart('\n')
-        val assembled = if (rest.isBlank()) "# $singleLineTitle\n" else "# $singleLineTitle\n\n${rest.trimEnd('\n')}\n"
-        var markdown = assembled
+        initialMarkdown: String,
+        roster: HouseholdRoster?,
+        substitute: (String) -> String,
+    ): String {
+        var markdown = initialMarkdown
         for (property in action.properties) {
             if (!supportsProperty(property.key)) continue
-            val value = property.defaultValue?.let(::substitute).orEmpty()
+            val value = property.defaultValue?.let(substitute).orEmpty()
             if (value.isEmpty()) continue
-            markdown = setProperty(NoteDocument(markdown), property, value, context.roster)
+            markdown = setProperty(NoteDocument(markdown), property, value, roster)
         }
-        val slug = WorkspacePath.slugify(singleLineTitle).ifEmpty {
-            WorkspacePath.slugify(action.name.replace(Regex("""^(?i:new|add|create)\s+"""), "")).ifEmpty { "note" }
-        }
-        return RenderedNote(slug, markdown)
+        return markdown
     }
 
     private fun setProperty(

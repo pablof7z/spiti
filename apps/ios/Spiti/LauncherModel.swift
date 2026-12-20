@@ -1539,7 +1539,7 @@ enum LauncherRanker {
             visibleEntries: scopedEntries,
             commands: context.scopedCommands,
             activeFolder: scopeDirectory.lowercased(),
-            scopeDirectory: scopeDirectory,
+            scope: resolvedScope,
             context: context
         )
     }
@@ -1551,14 +1551,14 @@ enum LauncherRanker {
         visibleEntries: [WorkspaceEntrySummary],
         commands: [LauncherCommandDescriptor],
         activeFolder: String,
-        scopeDirectory: String = "",
+        scope: LogicalPathCatalog.ResolvedScope? = nil,
         context: RankContext
     ) -> [LauncherItem] {
         let foldedQuery = query.lowercased()
         let normalizedQuery = QuickOpenPathFormatting.normalizedMatchPath(query)
         let strippedQuery = normalizedQuery.isEmpty ? query : normalizedQuery
         let foldedStrippedQuery = strippedQuery.lowercased()
-        let scopePrefixLower = scopeDirectory.isEmpty ? "" : scopeDirectory.lowercased() + "/"
+        let scopeDirectory = scope?.directory ?? ""
 
         enum ScoredPayload {
             case note(entry: WorkspaceEntrySummary, titleMatch: QuickOpenFuzzyMatch?, isPinnedInLauncher: Bool)
@@ -1587,12 +1587,7 @@ enum LauncherRanker {
             let parentDir = WorkspacePath.parentDirectory(of: entry.path)
             let entryLogical = context.pathCatalog.logicalPath(forStorage: entry.path)
             let fullDisplayPath = entryLogical == "/" ? "/" : String(entryLogical.dropFirst())
-            let displayPath: String = {
-                if !scopePrefixLower.isEmpty, fullDisplayPath.lowercased().hasPrefix(scopePrefixLower) {
-                    return String(fullDisplayPath.dropFirst(scopePrefixLower.count))
-                }
-                return fullDisplayPath
-            }()
+            let displayPath = scope?.relativeStoragePath(fullDisplayPath).map(String.init) ?? fullDisplayPath
 
             let pathMatch = QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: displayPath)
             let titleMatch = entry.title.isEmpty ? nil : QuickOpenFuzzyMatcher.match(query: query, candidate: entry.title)
@@ -1705,7 +1700,7 @@ enum LauncherRanker {
         }
         for folder in folders {
             let folderDir = folder.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            if !scopePrefixLower.isEmpty, !folderDir.lowercased().hasPrefix(scopePrefixLower) {
+            if let scope, !scope.contains(storagePath: folderDir) {
                 continue
             }
             let folderScope = context.pathCatalog.scope(forStorageDirectory: folderDir)
@@ -1719,12 +1714,7 @@ enum LauncherRanker {
             if foldedQuery.hasSuffix("/") && folder.lowercased() == foldedQuery {
                 continue
             }
-            let relativeFolder: String = {
-                if !scopePrefixLower.isEmpty, folder.lowercased().hasPrefix(scopePrefixLower) {
-                    return String(folder.dropFirst(scopePrefixLower.count))
-                }
-                return folder
-            }()
+            let relativeFolder = scope?.relativeStoragePath(folder).map(String.init) ?? folder
             let matchFolder = QuickOpenPathFormatting.normalizedMatchPath(relativeFolder)
             guard let match = QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: matchFolder) else { continue }
             let leafName = folderDir.split(separator: "/").last.map(String.init) ?? folderDir
