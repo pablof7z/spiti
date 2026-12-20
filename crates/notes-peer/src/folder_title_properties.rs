@@ -32,7 +32,10 @@ pub fn folder_title_property_rules(
         .filter_map(|(scope, json)| {
             let value: Value = serde_json::from_str(&json).ok()?;
             let items = value.get(TITLE_PROPERTIES)?.as_array()?;
-            let keys = items.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?;
+            let keys = items
+                .iter()
+                .map(Value::as_str)
+                .collect::<Option<Vec<_>>>()?;
             Some((folder_settings_scope_key(scope)?, normalized_keys(keys)))
         })
         .collect()

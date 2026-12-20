@@ -25,6 +25,16 @@ The repository includes Wondelai's UX Heuristics 1.6.0 and iOS HIG Design 1.5.1,
 
 Type, Tags, Todo Status, and Assigned to use independent native switches in the filter editor. Results update live while the filter sheet stays open. Use Back to edit another filter, or Done to return to the results.
 
+## Document title properties
+
+Open a folder's Settings and choose **Show under title**. The checks edit the same shared ordered list as the folder's `.settings.json`.
+
+```json
+{"title_properties":["phase","status","mosaico-agent","updated_at","updated_by"]}
+```
+
+A document uses its nearest folder selection. An omitted setting inherits, and an empty array hides the summary for the folder and its descendants. Use **Use inherited settings** to remove a folder override. The summary wraps beneath the in-content title and skips unavailable values. The author comes from the existing `updated_by` metadata.
+
 ## Review a running build
 
 From the repository root, use a dedicated simulator for review. Choose an installed compact iPhone and use its UUID. Include an iPad for changes that affect layout or navigation there.
