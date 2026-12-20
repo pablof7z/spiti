@@ -1,3 +1,4 @@
+import Combine
 import NotesPeer
 import PhotosUI
 import SpitiPluginKit
@@ -283,23 +284,29 @@ struct PullDownQuickOpenModifier: ViewModifier {
     }
 }
 
-@MainActor
-private final class KanbanColumnInsertPayload {
-    let path: String
-    let markdown: String
-    var consumed = false
+private enum DocumentBlockKind {
+    case inlineView
+    case kanbanColumn
+}
 
-    init(path: String, markdown: String) {
-        self.path = path
-        self.markdown = markdown
+@MainActor
+private final class DocumentBlockRequest {
+    let kind: DocumentBlockKind
+    var accepted = false
+
+    init(_ kind: DocumentBlockKind) {
+        self.kind = kind
     }
+}
+
+private extension EnvironmentValues {
+    @Entry var documentBlockRequests: PassthroughSubject<DocumentBlockRequest, Never>? = nil
 }
 
 extension Notification.Name {
     static let spitiToggleSidebar = Notification.Name("app.pfer.spiti.toggleSidebar")
     static let spitiToggleProperties = Notification.Name("app.pfer.spiti.toggleProperties")
     static let spitiSaveActiveNote = Notification.Name("app.pfer.spiti.saveActiveNote")
-    static let spitiInsertKanbanColumn = Notification.Name("app.pfer.spiti.insertKanbanColumn")
 }
 
 /// Stable reference bridge registered on `WorkspaceCommandRouter.shared` per scene.
@@ -427,7 +434,7 @@ struct WorkspaceRootView: View {
     @State private var commandPaletteToast: String? = nil
     @State private var commandPaletteToastTask: Task<Void, Never>? = nil
     @State private var commandPalettePageSettingsPath: String? = nil
-    @State private var kanbanColumnInsertTargetPath: String? = nil
+    @State private var documentBlockRequests = PassthroughSubject<DocumentBlockRequest, Never>()
     @State private var drawerPathSettingsTarget: SettingsPathTarget? = nil
     @State private var commandPaletteDeletePath: String? = nil
     @State private var commandPaletteAlertMessage: String? = nil
@@ -628,6 +635,7 @@ struct WorkspaceRootView: View {
                     onOpenInNewWindow: macOpenInNewWindowHandler
                 )
                 .environment(\.workspaceWebViewPool, webViewPool)
+                .environment(\.documentBlockRequests, documentBlockRequests)
                 #if targetEnvironment(macCatalyst)
                 .environment(\.workspaceWindowSceneID, windowSceneID)
                 #endif
@@ -635,6 +643,7 @@ struct WorkspaceRootView: View {
                 ZStack {
                     compactUnifiedView
                         .environment(\.workspaceWebViewPool, webViewPool)
+                        .environment(\.documentBlockRequests, documentBlockRequests)
                         .environment(\.workspaceRunQuickAction, { resolved in
                             executeAndOpenQuickAction(resolved)
                         })
@@ -888,30 +897,6 @@ struct WorkspaceRootView: View {
                             commandPalettePageSettingsPath = nil
                         }
                     )
-                }
-            }
-        }
-        .sheet(isPresented: Binding(
-            get: { kanbanColumnInsertTargetPath != nil },
-            set: { if !$0 { kanbanColumnInsertTargetPath = nil } }
-        )) {
-            if let targetPath = kanbanColumnInsertTargetPath {
-                KanbanColumnPickerSheet(
-                    store: store,
-                    initialBoardPath: nil,
-                    initialColumnID: nil,
-                    mode: .insert
-                ) { spec in
-                    let payload = KanbanColumnInsertPayload(
-                        path: targetPath,
-                        markdown: KanbanColumnBlockParser.formatFencedBlock(spec)
-                    )
-                    NotificationCenter.default.post(
-                        name: .spitiInsertKanbanColumn,
-                        object: store,
-                        userInfo: ["payload": payload]
-                    )
-                    kanbanColumnInsertTargetPath = nil
                 }
             }
         }
@@ -2028,15 +2013,7 @@ struct WorkspaceRootView: View {
                     footerVerb: "save") { _ in
                     saveActiveNote()
                 }
-                if !store.isViewNote(notePath) {
-                    add(CommandID.insertKanbanColumn, target: .command(id: CommandID.insertKanbanColumn),
-                        title: "Insert Kanban Column",
-                        category: .note, systemImage: "rectangle.split.3x1",
-                        keywords: ["insert", "kanban", "column", "embed", "board", "inline", "view"],
-                        footerVerb: "insert") { _ in
-                        kanbanColumnInsertTargetPath = notePath
-                    }
-                }
+
             }
 
             #if targetEnvironment(macCatalyst)
@@ -2187,6 +2164,25 @@ struct WorkspaceRootView: View {
             )
             for resolved in rootQuickActions {
                 commands.append(makeQuickActionCommand(resolved))
+            }
+        }
+
+        let canInsertBlocks = isShowingNewDraftForCommands || (activeNotePathForCommands.map {
+            let note = NoteDocument(store.text(for: $0))
+            return !note.isView && !note.isContact
+        } ?? false)
+        if canInsertBlocks {
+            add(CommandID.insertInlineView, target: .command(id: CommandID.insertInlineView),
+                   title: "Insert Inline View…", category: .note, systemImage: "list.bullet.rectangle",
+                   keywords: ["insert", "view", "filter", "embed"], footerVerb: "insert") {
+                let request = DocumentBlockRequest(.inlineView)
+                documentBlockRequests.send(request)
+            }
+            add(CommandID.insertKanbanColumn, target: .command(id: CommandID.insertKanbanColumn),
+                   title: "Insert Kanban Column", category: .note, systemImage: "rectangle.split.3x1",
+                   keywords: ["insert", "kanban", "column", "embed"], footerVerb: "insert") {
+                let request = DocumentBlockRequest(.kanbanColumn)
+                documentBlockRequests.send(request)
             }
         }
 
@@ -2541,13 +2537,11 @@ struct WorkspaceRootView: View {
             case CommandID.saveNote:
                 saveActiveNote()
                 return .executed
-            case CommandID.insertKanbanColumn:
-                guard let activePath = activeNotePathForCommands,
-                      !store.isViewNote(activePath) else {
-                    return .unavailable(reason: "Open an editable note to insert a Kanban column")
-                }
-                kanbanColumnInsertTargetPath = activePath
-                return .executed
+            case CommandID.insertInlineView, CommandID.insertKanbanColumn:
+                let kind: DocumentBlockKind = id == CommandID.insertInlineView ? .inlineView : .kanbanColumn
+                let request = DocumentBlockRequest(kind)
+                documentBlockRequests.send(request)
+                return request.accepted ? .executed : .unavailable(reason: "Open an editable note to insert a View")
             case CommandID.searchWorkspace, CommandID.findInAllNotes, CommandID.goSearch:
                 openSearch(tag: nil, focusField: true)
                 return .executed
@@ -3076,6 +3070,31 @@ struct WorkspaceDocumentScreen: View {
     @State private var focusTitleTrigger = 0
     @State private var focusEditorTrigger = 0
     @State private var editorFlushHandle = EditorFlushHandle()
+    @State private var blockInsertion: BlockInsertionPresentation?
+    @Environment(\.documentBlockRequests) private var blockRequests
+
+    private struct BlockInsertionPresentation: Identifiable {
+        let id = UUID()
+        let kind: DocumentBlockKind
+        let hostPath: String
+        let commit: SegmentedEditorSession.CapturedBlockInsertion
+    }
+
+    @discardableResult
+    private func beginBlockInsertion(_ kind: DocumentBlockKind) -> Bool {
+        let document = NoteDocument(currentSource)
+        guard isActivePane, !document.isContact, !document.isView, blockInsertion == nil,
+              let commit = editorFlushHandle.captureBlockInsertion?() else { return false }
+        blockInsertion = BlockInsertionPresentation(kind: kind, hostPath: effectivePath, commit: commit)
+        return true
+    }
+
+    private func commitBlockInsertion(_ request: BlockInsertionPresentation, markdown: String, undoName: String) {
+        blockInsertion = nil
+        if !request.commit(markdown, undoName) {
+            noteActionIssue = "The note changed. Move the cursor and try inserting again."
+        }
+    }
     @State private var toolbarActions = DocumentToolbarActionsBox()
     @State private var hasEditedSinceLastExplicitSave = false
     @State private var isEditing: Bool
@@ -3576,19 +3595,33 @@ struct WorkspaceDocumentScreen: View {
                 markExplicitSave(for: activePath, force: true)
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .spitiInsertKanbanColumn)) { notification in
-            guard isActivePane else { return }
-            if let senderStore = notification.object as? WorkspaceStore, senderStore !== store {
-                return
+        .onReceive(blockRequests?.eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher()) { request in
+            guard !request.accepted else { return }
+            request.accepted = beginBlockInsertion(request.kind)
+        }
+        .sheet(item: $blockInsertion) { request in
+            switch request.kind {
+            case .inlineView:
+                InlineViewBlockEditorSheet(
+                    store: store, parentPath: request.hostPath, initialRawCode: nil, mode: .insert
+                ) { code in
+                    commitBlockInsertion(
+                        request,
+                        markdown: SegmentedDocumentCodec.formatFencedBlock(language: ViewDocument.fenceLanguage, rawCode: code),
+                        undoName: "Insert Inline View"
+                    )
+                }
+            case .kanbanColumn:
+                KanbanColumnPickerSheet(
+                    store: store, initialBoardPath: nil, initialColumnID: nil, mode: .insert
+                ) { spec in
+                    commitBlockInsertion(
+                        request,
+                        markdown: KanbanColumnBlockParser.formatFencedBlock(spec),
+                        undoName: "Insert Kanban Column"
+                    )
+                }
             }
-            guard let payload = notification.userInfo?["payload"] as? KanbanColumnInsertPayload,
-                  !payload.consumed,
-                  activePath == payload.path else {
-                return
-            }
-            payload.consumed = true
-            pendingInsertText = payload.markdown
-            pendingInsertToken += 1
         }
     }
 
@@ -3824,6 +3857,7 @@ struct WorkspaceDocumentScreen: View {
                 usesInspectorSidebar: usesInspectorSidebar,
                 isPropertiesPresented: isPropertiesPresented,
                 showsContactEdit: showsContactEdit,
+                showsInsertInlineView: !documentIsContact && !document.isView,
                 pluginOverflowActions: resolvedPluginOverflowActions.map {
                     DocumentPluginOverflowActionDescriptor(
                         id: $0.id,
@@ -3882,6 +3916,7 @@ struct WorkspaceDocumentScreen: View {
             toolbarActions.onRequestDelete = { capturedPath in
                 pendingDeletePath = capturedPath
             }
+            toolbarActions.onInsertInlineView = { beginBlockInsertion(.inlineView) }
             toolbarActions.onStartContactEdit = {
                 isEditing = true
                 focusEditorTrigger += 1
@@ -4617,6 +4652,7 @@ private struct DocumentToolbarState: Equatable {
     let usesInspectorSidebar: Bool
     let isPropertiesPresented: Bool
     let showsContactEdit: Bool
+    let showsInsertInlineView: Bool
     let pluginOverflowActions: [DocumentPluginOverflowActionDescriptor]
 
     static let inactive = DocumentToolbarState(
@@ -4638,6 +4674,7 @@ private struct DocumentToolbarState: Equatable {
         usesInspectorSidebar: false,
         isPropertiesPresented: false,
         showsContactEdit: false,
+        showsInsertInlineView: false,
         pluginOverflowActions: []
     )
 }
@@ -4660,6 +4697,7 @@ private final class DocumentToolbarActionsBox {
     var onOpenArchivedParent: (String) -> Void = { _ in }
     var onOpenSettings: () -> Void = {}
     var onRequestDelete: (String) -> Void = { _ in }
+    var onInsertInlineView: () -> Void = {}
     var onStartContactEdit: () -> Void = {}
     var pluginOverflowPerformByID: [String: @MainActor () -> Void] = [:]
 }
@@ -4730,7 +4768,7 @@ private struct DocumentToolbarModifier: ViewModifier {
                             archivedAncestorPath: state.archivedAncestorPath,
                             usesInspectorSidebar: state.usesInspectorSidebar,
                             isPropertiesPresented: state.isPropertiesPresented,
-                            hasViewContributions: state.showsContactEdit,
+                            hasViewContributions: state.showsContactEdit || state.showsInsertInlineView,
                             pluginActions: pluginMenuActions,
                             onToggleProperties: { actions.onToggleProperties() },
                             onTogglePinned: { path, pinned in actions.onTogglePinned(path, pinned) },
@@ -4739,6 +4777,12 @@ private struct DocumentToolbarModifier: ViewModifier {
                             onOpenSettings: { actions.onOpenSettings() },
                             onRequestDelete: { path in actions.onRequestDelete(path) }
                         ) {
+                            if state.showsInsertInlineView {
+                                Button(action: actions.onInsertInlineView) {
+                                    Label("Insert Inline View…", systemImage: "list.bullet.rectangle")
+                                }
+                                .accessibilityIdentifier("note-insert-inline-view")
+                            }
                             if state.showsContactEdit {
                                 Button {
                                     actions.onStartContactEdit()

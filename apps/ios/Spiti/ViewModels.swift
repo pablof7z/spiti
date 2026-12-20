@@ -1425,6 +1425,44 @@ enum ArchiveFilterMode: String, Codable, CaseIterable, Identifiable, Hashable, S
     }
 }
 
+struct RowPropertyKey: Hashable, Codable, Sendable {
+    let rawValue: String
+
+    static let status = Self(rawValue: "status")
+    static let updatedAt = Self(rawValue: "updated_at")
+    static let unread = Self(rawValue: "unread")
+
+    static func custom(_ name: String) -> Self {
+        Self(rawValue: "property:" + PropertySchema.normalizeKey(name))
+    }
+
+    var customName: String? {
+        let prefix = "property:"
+        return rawValue.hasPrefix(prefix) ? String(rawValue.dropFirst(prefix.count)) : nil
+    }
+
+    init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        let key = Self(rawValue: raw)
+        self = key.customName.map(Self.custom) ?? key
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+
+    static func unique(_ selection: [Self]?) -> [Self]? {
+        guard let selection else { return nil }
+        var seen = Set<Self>()
+        return selection.filter { seen.insert($0).inserted }
+    }
+}
+
 struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
     /// Canonical workspace note path (e.g. `"/views/todos.md"`), or a synthetic ID for ad-hoc Search/CLI queries.
     var id: String
@@ -1442,6 +1480,7 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
     var kanbanConfig: KanbanBoardConfig?
     var showMatchingCount: Bool
     var showUnreadIndicator: Bool
+    var rowProperties: [RowPropertyKey]?
 
     init(
         id: String = UUID().uuidString,
@@ -1457,7 +1496,8 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
         calendarLayout: CalendarViewLayout = .month,
         kanbanConfig: KanbanBoardConfig? = nil,
         showMatchingCount: Bool = true,
-        showUnreadIndicator: Bool = false
+        showUnreadIndicator: Bool = false,
+        rowProperties: [RowPropertyKey]? = nil
     ) {
         self.id = id
         self.title = title
@@ -1473,6 +1513,7 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.kanbanConfig = kanbanConfig
         self.showMatchingCount = showMatchingCount
         self.showUnreadIndicator = showUnreadIndicator
+        self.rowProperties = RowPropertyKey.unique(rowProperties)
     }
 
     var effectiveKanbanConfig: KanbanBoardConfig {
@@ -1486,7 +1527,7 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
         case sort, viewAs
         case query = "where"
         case notesLayout, todoLayout, calendarLayout, kanbanConfig
-        case showMatchingCount, showUnreadIndicator
+        case showMatchingCount, showUnreadIndicator, rowProperties
     }
 
     init(from decoder: Decoder) throws {
@@ -1527,6 +1568,7 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
         kanbanConfig = try c.decodeIfPresent(KanbanBoardConfig.self, forKey: .kanbanConfig)
         showMatchingCount = try c.decodeIfPresent(Bool.self, forKey: .showMatchingCount) ?? true
         showUnreadIndicator = try c.decodeIfPresent(Bool.self, forKey: .showUnreadIndicator) ?? false
+        rowProperties = try RowPropertyKey.unique(c.decodeIfPresent([RowPropertyKey].self, forKey: .rowProperties))
     }
 
     func encode(to encoder: Encoder) throws {
@@ -1547,6 +1589,7 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
         try c.encodeIfPresent(kanbanConfig, forKey: .kanbanConfig)
         try c.encode(showMatchingCount, forKey: .showMatchingCount)
         try c.encode(showUnreadIndicator, forKey: .showUnreadIndicator)
+        try c.encodeIfPresent(rowProperties, forKey: .rowProperties)
     }
 
     var emojiIcon: String? {
@@ -1699,6 +1742,7 @@ enum ViewDocument {
         var kanbanConfig: KanbanBoardConfig?
         var showMatchingCount: Bool?
         var showUnreadIndicator: Bool?
+        var rowProperties: [RowPropertyKey]?
         var limit: Int?
 
         init(
@@ -1715,6 +1759,7 @@ enum ViewDocument {
             kanbanConfig: KanbanBoardConfig? = nil,
             showMatchingCount: Bool? = nil,
             showUnreadIndicator: Bool? = nil,
+            rowProperties: [RowPropertyKey]? = nil,
             limit: Int? = nil
         ) {
             self.title = Self.trimmedNonEmpty(title)
@@ -1730,6 +1775,7 @@ enum ViewDocument {
             self.kanbanConfig = kanbanConfig
             self.showMatchingCount = showMatchingCount
             self.showUnreadIndicator = showUnreadIndicator
+            self.rowProperties = RowPropertyKey.unique(rowProperties)
             self.limit = limit
         }
 
@@ -1745,7 +1791,8 @@ enum ViewDocument {
                 calendarLayout: view.calendarLayout,
                 kanbanConfig: view.kanbanConfig,
                 showMatchingCount: view.showMatchingCount,
-                showUnreadIndicator: view.showUnreadIndicator
+                showUnreadIndicator: view.showUnreadIndicator,
+                rowProperties: view.rowProperties
             )
         }
 
@@ -1755,7 +1802,7 @@ enum ViewDocument {
             case filter = "where"
             case archived
             case sort, viewAs, notesLayout, todoLayout, calendarLayout, kanbanConfig
-            case showMatchingCount, showUnreadIndicator
+            case showMatchingCount, showUnreadIndicator, rowProperties
             case limit
         }
 
@@ -1788,6 +1835,7 @@ enum ViewDocument {
             kanbanConfig = try c.decodeIfPresent(KanbanBoardConfig.self, forKey: .kanbanConfig)
             showMatchingCount = try c.decodeIfPresent(Bool.self, forKey: .showMatchingCount)
             showUnreadIndicator = try c.decodeIfPresent(Bool.self, forKey: .showUnreadIndicator)
+            rowProperties = try RowPropertyKey.unique(c.decodeIfPresent([RowPropertyKey].self, forKey: .rowProperties))
             limit = try c.decodeIfPresent(Int.self, forKey: .limit)
         }
 
@@ -1814,6 +1862,7 @@ enum ViewDocument {
             try c.encodeIfPresent(kanbanConfig, forKey: .kanbanConfig)
             try c.encodeIfPresent(showMatchingCount, forKey: .showMatchingCount)
             try c.encodeIfPresent(showUnreadIndicator, forKey: .showUnreadIndicator)
+            try c.encodeIfPresent(rowProperties, forKey: .rowProperties)
             if let limit {
                 try c.encode(Self.clampedLimit(limit), forKey: .limit)
             }
@@ -1833,6 +1882,7 @@ enum ViewDocument {
                 || (filter != nil && !(filter?.children.isEmpty ?? true))
                 || todoLayout != nil
                 || notesLayout != nil
+                || rowProperties != nil
                 || calendarLayout != nil
                 || kanbanConfig != nil
                 || sort != nil
@@ -1901,7 +1951,8 @@ enum ViewDocument {
             calendarLayout: payload.calendarLayout ?? base.calendarLayout,
             kanbanConfig: payload.kanbanConfig ?? base.kanbanConfig,
             showMatchingCount: payload.showMatchingCount ?? base.showMatchingCount,
-            showUnreadIndicator: showUnreadIndicator ?? payload.showUnreadIndicator ?? base.showUnreadIndicator
+            showUnreadIndicator: showUnreadIndicator ?? payload.showUnreadIndicator ?? base.showUnreadIndicator,
+            rowProperties: payload.rowProperties ?? base.rowProperties
         )
     }
 
@@ -1955,7 +2006,8 @@ enum ViewDocument {
             calendarLayout: payload.calendarLayout ?? .month,
             kanbanConfig: payload.kanbanConfig,
             showMatchingCount: payload.showMatchingCount ?? true,
-            showUnreadIndicator: payload.showUnreadIndicator ?? false
+            showUnreadIndicator: payload.showUnreadIndicator ?? false,
+            rowProperties: payload.rowProperties
         )
     }
 

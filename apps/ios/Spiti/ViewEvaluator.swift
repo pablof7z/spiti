@@ -184,6 +184,42 @@ enum ViewEvaluator {
         }
     }
 
+    /// Rewrites only the executable copy of the filter. All query stages consume it.
+    static func prepare(_ view: WorkspaceView, directory: CanonicalLogicalPath?) throws -> WorkspaceView {
+        func bind(_ group: FilterGroup) throws -> FilterGroup {
+            var bound = group
+            bound.children = try group.children.map { node in
+                switch node {
+                case .group(let nested):
+                    return try .group(bind(nested))
+                case .rule(var rule):
+                    guard rule.field == .path else { return node }
+                    switch rule.value {
+                    case .string(let value):
+                        rule.value = try .string(WorkspacePath.bindFilterPath(value, directory: directory))
+                    case .stringList(let values):
+                        rule.value = try .stringList(values.map {
+                            try WorkspacePath.bindFilterPath($0, directory: directory)
+                        })
+                    case .boundedPaths(let bounded):
+                        let paths = try bounded.paths.map {
+                            try WorkspacePath.bindFilterPath($0, directory: directory)
+                        }
+                        rule.value = .boundedPaths(BoundedPathFilter(paths: paths, maxDepth: bounded.maxDepth))
+                    case .date, .none:
+                        break
+                    }
+                    return .rule(rule)
+                }
+            }
+            return bound
+        }
+
+        var prepared = view
+        prepared.filter = try bind(view.filter)
+        return prepared
+    }
+
     static func evaluate(
         view: WorkspaceView,
         extraSearchText: String = "",

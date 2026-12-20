@@ -1,5 +1,7 @@
 import Foundation
 import XCTest
+import SwiftUI
+import UIKit
 @testable import Spiti
 
 @MainActor
@@ -57,6 +59,97 @@ final class InlineViewBlockTests: XCTestCase {
         } else {
             XCTFail("Expected path rule after round-trip")
         }
+    }
+
+    func testNotesRowFieldsRoundTripOrderedSelectionAndEmptySelection() throws {
+        for fields in [nil, [], [.status, .updatedAt, .unread, .custom("unread")]] as [[RowPropertyKey]?] {
+            let payload = InlineViewBlockSpec(viewAs: .notes, rowProperties: fields)
+            let json = InlineViewBlockParser.serialize(payload)
+            let decoded = try XCTUnwrap(InlineViewBlockParser.parse(json))
+            XCTAssertEqual(decoded.rowProperties, fields)
+            guard case .resolved(let view, _, _, _) = decoded.resolve(
+                hostPath: "projects/spiti/overview.md",
+                lookupView: { _ in nil }
+            ) else { return XCTFail("Expected a local Notes View") }
+            let saved = ViewDocument.serialize(view)
+            XCTAssertEqual(ViewDocument.parse(path: "views/example.md", markdown: saved)?.rowProperties, fields)
+        }
+    }
+
+    func testRelativeNotesViewsUseTheCurrentLogicalDirectoryAndRejectInvalidScopes() throws {
+        let (store, root) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        store.edit("projects/spiti/work.md", text: "# Work")
+        store.edit("projects/spiti/work/next.md", text: "# Next")
+        store.edit("projects/spiti/workshop.md", text: "# Workshop")
+        store.edit("projects/other/work.md", text: "# Other work")
+        let code = #"{ "viewAs": "notes", "where": ["path", "under", "./work"] }"#
+        let spec = try XCTUnwrap(InlineViewBlockParser.parse(code))
+        func bound(_ host: String) throws -> WorkspaceView {
+            guard case .resolved(let view, _, _, _) = spec.resolve(in: store, hostPath: host) else {
+                throw XCTSkip("Fixture definition did not resolve")
+            }
+            return try ViewEvaluator.prepare(view, directory: store.pathCatalog.containingDirectory(forStorage: host))
+        }
+        let first = store.evaluateView(try bound("projects/spiti/overview.md"))
+        XCTAssertEqual(Set(first.entries.map(\.path)), ["projects/spiti/work.md", "projects/spiti/work/next.md"])
+        let moved = store.evaluateView(try bound("projects/other/overview.md"))
+        XCTAssertEqual(moved.entries.map(\.path), ["projects/other/work.md"])
+        XCTAssertThrowsError(try bound(""))
+        XCTAssertTrue(InlineViewBlockParser.serialize(spec).contains("./work"))
+    }
+
+    func testCapturedInsertionUsesInvokingCaretAndIsSingleUse() throws {
+        let session = SegmentedEditorSession()
+        session.allowsEditing = true
+        session.path = "projects/spiti/overview.md"
+        session.loadFromBody("First paragraph.\n\nSecond paragraph.", preserveBlockIDs: false)
+        guard case .prose(let id, _) = session.parsed.blocks.first else {
+            return XCTFail("Expected initial prose")
+        }
+        session.focusProseBlock(id)
+        session.updateProseSelection(blockID: id, selection: NSRange(location: 16, length: 0))
+        let insert = try XCTUnwrap(session.captureBlockInsertion())
+        session.updateProseSelection(blockID: id, selection: NSRange(location: 0, length: 0))
+        let markdown = SegmentedDocumentCodec.formatFencedBlock(
+            language: ViewDocument.fenceLanguage, rawCode: #"{ "viewAs": "notes" }"#
+        )
+        XCTAssertTrue(insert(markdown, "Insert Inline View"))
+        XCTAssertFalse(insert(markdown, "Insert Inline View"))
+        let body = SegmentedDocumentCodec.serialize(session.parsed)
+        XCTAssertLessThan(try XCTUnwrap(body.range(of: "First paragraph.")?.lowerBound),
+                          try XCTUnwrap(body.range(of: "```spiti-view")?.lowerBound))
+        XCTAssertLessThan(try XCTUnwrap(body.range(of: "```spiti-view")?.lowerBound),
+                          try XCTUnwrap(body.range(of: "Second paragraph.")?.lowerBound))
+        let stale = try XCTUnwrap(session.captureBlockInsertion())
+        session.path = "projects/other/overview.md"
+        XCTAssertFalse(stale(markdown, "Insert Inline View"))
+    }
+
+    func testResolvedNotesListRealizesNativeMetadataStack() throws {
+        let (store, root) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        store.edit("work.md", text: "---\nstatus: in-progress\npriority: High\n---\n# Work")
+        store.setReviewModifiedAt(Date(), for: "work.md")
+        let entry = try XCTUnwrap(store.index.entries.first(where: { $0.path == "work.md" }))
+        let view = WorkspaceView(title: "Work", rowProperties: [.status, .updatedAt, .custom("priority")])
+        let host = UIHostingController(rootView: NotesResultList(entries: [entry], store: store, view: view) { _ in })
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 520, height: 640))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        for _ in 0..<6 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            host.view.layoutIfNeeded()
+        }
+        func find<T: UIView>(_ type: T.Type, in root: UIView) -> T? {
+            (root as? T) ?? root.subviews.lazy.compactMap { find(type, in: $0) }.first
+        }
+        let collection = try XCTUnwrap(find(SelfSizingLinkListCollectionView.self, in: host.view))
+        let cell = try XCTUnwrap(collection.visibleCells.first as? LinkListDisplayCell)
+        XCTAssertTrue(cell.accessibilityValue?.contains("Status, in-progress") == true)
+        XCTAssertTrue(cell.accessibilityValue?.contains("priority, High") == true)
+        XCTAssertNotNil(find(LinkListStatusPillView.self, in: cell))
     }
 
     func testInlineViewParserRejectsInvalidAndEmptyJSON() {

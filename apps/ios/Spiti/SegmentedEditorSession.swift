@@ -133,8 +133,6 @@ final class SegmentedEditorSession {
     /// Lowercased workspace storage paths linked inside `persistedBody`.
     /// Populated on `loadFromBody` and updated on `persist` / `applyUndoStep`
     /// only when the edit diff touches link syntax (`[`, `]`, `.md`, or inside an existing link span).
-    var bodyLinkedTargets: Set<String> = []
-    @ObservationIgnored private(set) var bodyLinkedTargetsRecomputeCount = 0
 
     var focusedItemID: UUID? {
         didSet {
@@ -278,75 +276,6 @@ final class SegmentedEditorSession {
             : SegmentedDocumentCodec.parse(text, pluginFenceLanguages: fenceLanguages)
         persistedBody = text
         persistedDocument = parsed
-        refreshBodyLinkedTargets(for: text)
-    }
-
-    func refreshBodyLinkedTargets() {
-        refreshBodyLinkedTargets(for: persistedBody)
-    }
-
-    private func refreshBodyLinkedTargets(for body: String) {
-        bodyLinkedTargetsRecomputeCount += 1
-        let catalog = store?.pathCatalog ?? .empty
-        let extracted = MarkdownBlocks.extractLinkedWorkspacePaths(
-            from: body,
-            sourcePath: path,
-            catalog: catalog
-        )
-        let next = Set(extracted.map { $0.lowercased() })
-        if bodyLinkedTargets != next {
-            bodyLinkedTargets = next
-        }
-    }
-
-    private static func containsLinkDelimiter(_ text: String) -> Bool {
-        guard !text.isEmpty else { return false }
-        if text.contains("[") || text.contains("]") {
-            return true
-        }
-        return text.range(of: ".md", options: .caseInsensitive) != nil
-    }
-
-    private static func isOffsetInsideLinkSyntax(_ offset: Int, inLine line: String) -> Bool {
-        guard line.contains("[") || line.range(of: ".md", options: .caseInsensitive) != nil else {
-            return false
-        }
-        let ns = line as NSString
-        var i = min(offset, ns.length) - 1
-        while i >= 0 {
-            let ch = ns.character(at: i)
-            if ch == 0x28 /* ( */ {
-                if i > 0 && ns.character(at: i - 1) == 0x5D /* ] */ {
-                    return true
-                }
-            } else if ch == 0x29 /* ) */ {
-                return false
-            } else if ch == 0x5B /* [ */ {
-                return true
-            } else if ch == 0x5D /* ] */ {
-                return false
-            }
-            i -= 1
-        }
-        return false
-    }
-
-    private static func diffTouchesLinkDelimiters(
-        oldBody: String,
-        diff: SourceDifference
-    ) -> Bool {
-        let oldNS = oldBody as NSString
-        let replacedText = diff.range.length > 0 && NSMaxRange(diff.range) <= oldNS.length
-            ? oldNS.substring(with: diff.range)
-            : ""
-        if containsLinkDelimiter(replacedText) || containsLinkDelimiter(diff.replacement) {
-            return true
-        }
-        let safeLoc = max(0, min(diff.range.location, oldNS.length))
-        let lineRange = oldNS.lineRange(for: NSRange(location: safeLoc, length: 0))
-        let lineText = oldNS.substring(with: lineRange)
-        let localOffset = max(0, min(safeLoc - lineRange.location, (lineText as NSString).length))
-        return isOffsetInsideLinkSyntax(localOffset, inLine: lineText)
     }
 
     func updateProseSelection(blockID: UUID, selection: NSRange) {
@@ -547,10 +476,6 @@ final class SegmentedEditorSession {
             pluginFenceLanguages: pluginFenceLanguages
         )
         persistedDocument = parsed
-        let undoDiff = SourceDifference(from: currentBody, to: restoredBody)
-        if Self.diffTouchesLinkDelimiters(oldBody: currentBody, diff: undoDiff) {
-            refreshBodyLinkedTargets(for: restoredBody)
-        }
         restoreSelection(selectionToRestore)
     }
 
@@ -631,10 +556,6 @@ final class SegmentedEditorSession {
             preservingIDsFrom: parsed.blocks,
             pluginFenceLanguages: pluginFenceLanguages
         )
-        let editDiff = SourceDifference(from: oldBody, to: updated)
-        if Self.diffTouchesLinkDelimiters(oldBody: oldBody, diff: editDiff) {
-            refreshBodyLinkedTargets(for: updated)
-        }
         recordUndo(
             from: oldBody,
             to: updated,
@@ -708,13 +629,40 @@ final class SegmentedEditorSession {
         return lastInsertionAnchor
     }
 
+    typealias CapturedBlockInsertion = (String, String) -> Bool
+
+    func captureBlockInsertion() -> CapturedBlockInsertion? {
+        guard allowsEditing else { return nil }
+        let sourcePath = path
+        let source = parsed
+        let anchor = resolveInsertionAnchor() ?? .atBlockIndex(source.blocks.count)
+        var consumed = false
+        return { [weak self] markdown, undoName in
+            guard !consumed else { return false }
+            consumed = true
+            guard let self, self.allowsEditing, self.path == sourcePath, self.parsed == source else {
+                return false
+            }
+            let blocks = SegmentedDocumentCodec.parse(markdown, pluginFenceLanguages: self.pluginFenceLanguages).blocks
+            guard !blocks.isEmpty else { return false }
+            self.insertBlocksAtCurrentCursor(
+                blocks,
+                undoActionName: undoName,
+                isStructural: true,
+                capturedAnchor: anchor
+            )
+            return true
+        }
+    }
+
     private func insertBlocksAtCurrentCursor(
         _ blocks: [SegmentedBlock],
         undoActionName: String?,
-        isStructural: Bool
+        isStructural: Bool,
+        capturedAnchor: InsertionAnchor? = nil
     ) {
         guard allowsEditing, !blocks.isEmpty else { return }
-        let anchor = resolveInsertionAnchor()
+        let anchor = capturedAnchor ?? resolveInsertionAnchor()
         var beforeSelection = captureCurrentSelection()
         var insertedFirstIndex = parsed.blocks.count
 
@@ -2537,6 +2485,7 @@ final class SegmentedEditorSession {
         guard allowsEditing,
               let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
               case .inlineView(let id, _, let fence) = parsed.blocks[blockIndex] else { return }
+        flushPendingPersist()
         let trimmed = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             parsed.blocks.remove(at: blockIndex)
@@ -2553,7 +2502,7 @@ final class SegmentedEditorSession {
             parsed.blocks[blockIndex] = .prose(id: id, text: fenced)
             mergeAdjacentProseBlocks()
         }
-        persist(scope: .document)
+        persist(scope: .document, undoActionName: "Edit View", isStructural: true)
     }
 
     func deleteInlineViewBlock(blockID: UUID) {

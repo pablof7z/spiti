@@ -2082,11 +2082,14 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sidebar-showcase"
         app.launch()
 
-        // Open Something else from passive unlinked-children footer in Notes root (README is not auto-mutated),
-        // then create sibling Child 2 beside Child 1
         openNotesTab(app)
-        let somethingRow = app.cells["unlinked-child-row-something-else.md"].firstMatch
-        XCTAssertTrue(scrollToFind(somethingRow, in: app, maxSwipes: 3), app.debugDescription)
+        let somethingRow = app.descendants(matching: .any)["sidebar-note-something-else.md"].firstMatch
+        if !somethingRow.exists {
+            let scope = app.buttons["scope-title-button"].firstMatch
+            XCTAssertTrue(scope.waitForExistence(timeout: 5), app.debugDescription)
+            scope.tap()
+        }
+        XCTAssertTrue(scrollToFind(somethingRow, in: app, maxSwipes: 4), app.debugDescription)
         somethingRow.tap()
 
         XCTAssertEqual(app.buttons["nav-back-button"].label, "Back")
@@ -2746,10 +2749,11 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertFalse(app.links["Move to Platy Gialos"].exists, "Unlinked descendants must not auto-mutate parent README Markdown")
         let familyRow = app.cells["unlinked-child-row-family.md"].firstMatch
         let moveRow = app.cells["unlinked-child-row-move-to-platy-gialos.md"].firstMatch
-        XCTAssertTrue(scrollToFind(familyRow, in: app, maxSwipes: 3), app.debugDescription)
-        XCTAssertTrue(scrollToFind(moveRow, in: app, maxSwipes: 3), app.debugDescription)
+        XCTAssertFalse(familyRow.exists)
+        XCTAssertFalse(moveRow.exists)
+        XCTAssertFalse(app.staticTexts["Unlinked Pages"].exists)
 
-        capture("Unlinked descendants shown in passive README footer without mutating Markdown", in: app)
+        capture("Authored README without an automatic child list", in: app)
         try audit(app)
 
         // Verify Search recent rows also show clean previews without raw markdown syntax
@@ -3723,6 +3727,46 @@ extension BlockWorkspaceWorkflowTests {
             XCTAssertTrue(todos.isHittable)
         }
         capture("Default icon restored in the sidebar", in: app)
+    }
+
+    @MainActor
+    func testInlineNotesViewEditorWorkflow() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "inline-notes-view-showcase"
+        app.launch()
+
+        let decision = app.cells["inline-view-note-work/decision.md"].firstMatch
+        XCTAssertTrue(decision.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["Unlinked Pages"].exists)
+        XCTAssertTrue((decision.value as? String)?.contains("in-progress") == true)
+        let expand = app.buttons["inline-view-notes-expand"].firstMatch
+        XCTAssertTrue(expand.waitForExistence(timeout: 5), app.debugDescription)
+        expand.tap()
+        let review = app.cells["inline-view-note-work/review.md"].firstMatch
+        XCTAssertTrue(review.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.cells["inline-view-note-workshop.md"].exists)
+        capture("Inline Notes View with relative results and trailing metadata", in: app)
+
+        let full = app.buttons["inline-view-open-full-button"].firstMatch
+        XCTAssertTrue(full.waitForExistence(timeout: 5))
+        full.tap()
+        XCTAssertTrue(app.cells["view-note-work/review.md"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["inline-full-view-done-button"].tap()
+
+        let noteMenu = app.buttons["note-actions"].firstMatch
+        XCTAssertTrue(noteMenu.waitForExistence(timeout: 5))
+        noteMenu.tap()
+        let insert = app.buttons["note-insert-inline-view"].firstMatch
+        XCTAssertTrue(insert.waitForExistence(timeout: 5), app.debugDescription)
+        insert.tap()
+        XCTAssertTrue(app.navigationBars["Insert Inline View"].waitForExistence(timeout: 5))
+        let status = app.switches["inline-view-property-status"].firstMatch
+        XCTAssertTrue(scrollToFind(status, in: app, maxSwipes: 5), app.debugDescription)
+        status.tap()
+        app.buttons["inline-view-editor-save-button"].tap()
+        XCTAssertTrue(decision.waitForExistence(timeout: 5))
     }
 
     @MainActor

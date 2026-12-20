@@ -2614,7 +2614,7 @@ final class SegmentedEditorTests: XCTestCase {
     }
 
     @MainActor
-    func testBodyLinkedTargetsTracksLinksWithoutProseRegexWork() throws {
+    func testEditingLinkedAndPlainProseDoesNotRebuildIndex() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("spiti-body-links-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -2637,13 +2637,9 @@ final class SegmentedEditorTests: XCTestCase {
         }
         session.loadFromBody(store.text(for: "README.md"), preserveBlockIDs: false)
 
-        XCTAssertEqual(session.bodyLinkedTargets, ["alpha.md"])
-        let baselineRecompute = session.bodyLinkedTargetsRecomputeCount
-        XCTAssertEqual(baselineRecompute, 1)
         let baseIndexBuilds = store.indexBuildCount
         let basePageBuilds = store.indexPageBuildCount
 
-        // Plain prose typing in block 2 (words, punctuation, hashtags, mentions, title) must NOT recompute bodyLinkedTargets or rebuild store.index.
         guard case .prose(let tailID, let tailText) = session.parsed.blocks.last else {
             return XCTFail("Expected tail prose block")
         }
@@ -2651,58 +2647,38 @@ final class SegmentedEditorTests: XCTestCase {
         session.updateProse(blockID: tailID, text: tailText + " Added plain prose.")
         session.updateProse(blockID: tailID, text: tailText + " Added plain prose with #tag and @Alice.")
         session.updateTitle("Home Updated")
-        XCTAssertEqual(session.bodyLinkedTargetsRecomputeCount, baselineRecompute)
-        XCTAssertEqual(session.bodyLinkedTargets, ["alpha.md"])
         XCTAssertEqual(store.indexBuildCount, baseIndexBuilds)
         XCTAssertEqual(store.indexPageBuildCount, basePageBuilds)
 
-        // Switching focus to block 0 and adding links starts a distinct undo group and updates bodyLinkedTargets.
         guard case .prose(let topID, let topText) = session.parsed.blocks.first else {
             return XCTFail("Expected leading prose block")
         }
         session.focusProseBlock(topID)
         session.updateProse(blockID: topID, text: topText + " Added [Beta](beta.md) and [[notes/gamma]].")
-        let afterAddRecompute = session.bodyLinkedTargetsRecomputeCount
-        XCTAssertGreaterThan(afterAddRecompute, baselineRecompute)
-        XCTAssertEqual(session.bodyLinkedTargets, ["alpha.md", "beta.md", "notes/gamma.md"])
 
-        // Switching back to block 2 and editing plain prose opens a separate undo group and skips recomputing bodyLinkedTargets.
         guard case .prose(let tailID2, let tailText2) = session.parsed.blocks.last else {
             return XCTFail("Expected tail prose block")
         }
         session.focusProseBlock(tailID2)
         session.updateProse(blockID: tailID2, text: tailText2 + " More trailing words without delimiters.")
-        XCTAssertEqual(session.bodyLinkedTargetsRecomputeCount, afterAddRecompute)
-
-        // Undo #1 (plain prose in block 2) skips recompute; Undo #2 (link edit in block 0) recomputes.
-        session.undo()
-        XCTAssertEqual(session.bodyLinkedTargetsRecomputeCount, afterAddRecompute)
-        XCTAssertEqual(session.bodyLinkedTargets, ["alpha.md", "beta.md", "notes/gamma.md"])
 
         session.undo()
-        XCTAssertGreaterThan(session.bodyLinkedTargetsRecomputeCount, afterAddRecompute)
-        XCTAssertEqual(session.bodyLinkedTargets, ["alpha.md"])
 
-        // Unresolved link fixed without typing delimiters (`missng` -> `beta`) still refreshes bodyLinkedTargets.
-        let unresolvedCount = session.bodyLinkedTargetsRecomputeCount
+        session.undo()
+
         guard case .prose(let topID2, let topText2) = session.parsed.blocks.first else {
             return XCTFail("Expected leading prose block")
         }
         session.focusProseBlock(topID2)
         session.updateProse(blockID: topID2, text: topText2 + " [Fixed](missng)")
-        let afterUnresolved = session.bodyLinkedTargetsRecomputeCount
-        XCTAssertGreaterThan(afterUnresolved, unresolvedCount)
-        XCTAssertEqual(session.bodyLinkedTargets, ["alpha.md", "missng.md"])
         session.updateProse(blockID: topID2, text: topText2 + " [Fixed](beta)")
-        XCTAssertGreaterThan(session.bodyLinkedTargetsRecomputeCount, afterUnresolved)
-        XCTAssertEqual(session.bodyLinkedTargets, ["alpha.md", "beta.md"])
 
         XCTAssertEqual(store.indexBuildCount, baseIndexBuilds)
         XCTAssertEqual(store.indexPageBuildCount, basePageBuilds)
     }
 
     @MainActor
-    func testOpeningNoteWithUnlinkedChildrenDoesNotMutateMarkdownAndRendersPassiveFooter() throws {
+    func testOpeningNoteWithUnlinkedChildrenDoesNotMutateMarkdownAndDoesNotRenderAutomaticRows() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("spiti-passive-footer-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -2721,7 +2697,6 @@ final class SegmentedEditorTests: XCTestCase {
 
         var saveCount = 0
         store.didSave = { saveCount += 1 }
-        var navigatedDestinations: [WorkspaceDestination] = []
         let baseIndexBuilds = store.indexBuildCount
         let basePageBuilds = store.indexPageBuildCount
 
@@ -2732,7 +2707,7 @@ final class SegmentedEditorTests: XCTestCase {
                 autoFocus: false,
                 store: store,
                 sync: sync,
-                onNavigate: { navigatedDestinations.append($0) },
+                onNavigate: { _ in },
                 onNavigateBack: {},
                 onJumpToHierarchy: { _ in },
                 onOpenTagSearch: { _ in }
@@ -2745,17 +2720,6 @@ final class SegmentedEditorTests: XCTestCase {
                 host.view.setNeedsLayout()
                 host.view.layoutIfNeeded()
             }
-        }
-
-        func findCollectionViews(in root: UIView) -> [SelfSizingLinkListCollectionView] {
-            var result: [SelfSizingLinkListCollectionView] = []
-            if let cv = root as? SelfSizingLinkListCollectionView {
-                result.append(cv)
-            }
-            for child in root.subviews {
-                result.append(contentsOf: findCollectionViews(in: child))
-            }
-            return result
         }
 
         func collectCells(in root: UIView) -> [LinkListDisplayCell] {
@@ -2783,159 +2747,8 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(store.indexBuildCount, baseIndexBuilds)
         XCTAssertEqual(store.indexPageBuildCount, basePageBuilds)
 
-        // 2. Passive footer renders unlinked active child beta.md, excluding linked alpha, hidden secret, and archived child.
-        let cells = collectCells(in: host.view)
-        let cellIDs = cells.compactMap(\.accessibilityIdentifier)
-        XCTAssertEqual(cellIDs, ["unlinked-child-row-projects/beta.md"])
-
-        // 3. Tapping the passive footer row opens projects/beta.md cleanly WITHOUT mutating projects/README.md.
-        let cv = try XCTUnwrap(findCollectionViews(in: host.view).last)
-        cv.delegate?.collectionView?(cv, didSelectItemAt: IndexPath(item: 0, section: 0))
-        pump(host)
-
-        XCTAssertEqual(saveCount, 0)
-        XCTAssertEqual(store.text(for: "projects/README.md"), originalReadme)
-        XCTAssertEqual(navigatedDestinations, [.file(path: "projects/beta.md", autoFocus: false)])
-        XCTAssertEqual(store.indexBuildCount, baseIndexBuilds)
-        XCTAssertEqual(store.indexPageBuildCount, basePageBuilds)
-
-        window.isHidden = true
-    }
-
-    @MainActor
-    func testNoteFooterSlotViewEquatableSkipsBodyEvaluationOnProseEditsAndHonorsControls() throws {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("spiti-footer-equatable-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let store = try WorkspaceStore(rootDirectory: dir)
-        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
-        store.edit("projects/README.md", text: "# Projects\n\nIntro\n")
-        store.edit("projects/zebra.md", text: "# Zebra\n")
-        store.edit("projects/alpha.md", text: "# Alpha\n")
-        store.edit("projects/archived.md", text: "---\narchived: true\n---\n# Archived Item\n")
-        store.edit("projects/secret.md", text: "# Secret\n")
-        let secretTarget = LayeredSettingsResolver.target(forNotePath: "projects/secret.md", title: "Secret", in: store.pathCatalog)
-        try sync.setSharedPathHidden(true, for: secretTarget)
-
-        var bodyEvalCount = 0
-        struct HostWrapper: View {
-            @ObservedObject var store: WorkspaceStore
-            let bodyLinkedTargets: Set<String>
-            let folderSort: SortSpec
-            let showArchived: Bool
-            let onEvaluate: () -> Void
-            let onOpen: (String) -> Void
-
-            var body: some View {
-                let _ = store.revisionTick
-                NoteFooterSlotView(
-                    store: store,
-                    path: "projects/README.md",
-                    isContact: false,
-                    isDraft: false,
-                    bodyLinkedTargets: bodyLinkedTargets,
-                    directoryTopologyRevision: store.directoryTopologyRevision,
-                    linkMetadataTick: store.linkMetadataTick,
-                    assetRevisionTick: store.assetRevisionTick,
-                    showHiddenPaths: store.showHiddenPaths,
-                    showArchived: showArchived,
-                    folderSort: folderSort,
-                    appearance: .default,
-                    onOpenPage: onOpen,
-                    onDebugEvaluateBody: onEvaluate
-                )
-                .equatable()
-            }
-        }
-
-        func pump(_ host: UIViewController) {
-            for _ in 0..<5 {
-                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-                host.view.setNeedsLayout()
-                host.view.layoutIfNeeded()
-            }
-        }
-
-        func findCollectionView(in root: UIView) -> SelfSizingLinkListCollectionView? {
-            if let cv = root as? SelfSizingLinkListCollectionView { return cv }
-            for child in root.subviews {
-                if let found = findCollectionView(in: child) { return found }
-            }
-            return nil
-        }
-
-        func renderedRowIDs(in cv: UICollectionView) -> [String] {
-            let count = cv.numberOfItems(inSection: 0)
-            return (0..<count).compactMap { idx in
-                cv.cellForItem(at: IndexPath(item: idx, section: 0))?.accessibilityIdentifier
-            }
-        }
-
-        let host = UIHostingController(rootView: HostWrapper(
-            store: store,
-            bodyLinkedTargets: [],
-            folderSort: SortSpec(key: .title, direction: .ascending),
-            showArchived: false,
-            onEvaluate: { bodyEvalCount += 1 },
-            onOpen: { _ in }
-        ))
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 600))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        host.view.frame = window.bounds
-        pump(host)
-
-        let baselineEvalCount = bodyEvalCount
-        XCTAssertGreaterThanOrEqual(baselineEvalCount, 1)
-        let cv = try XCTUnwrap(findCollectionView(in: host.view))
-        XCTAssertEqual(renderedRowIDs(in: cv), [
-            "unlinked-child-row-projects/alpha.md",
-            "unlinked-child-row-projects/zebra.md",
-        ])
-
-        // Plain prose saves bump store.revisionTick and re-run HostWrapper.body,
-        // yet NoteFooterSlotView.== MUST keep footer body evaluation count completely flat.
-        store.edit("projects/README.md", text: "# Projects\n\nIntro typing word 1\n")
-        pump(host)
-        store.edit("projects/README.md", text: "# Projects\n\nIntro typing word 1 and word 2\n")
-        pump(host)
-        XCTAssertEqual(bodyEvalCount, baselineEvalCount, "Plain prose edits must not re-evaluate Equatable NoteFooterSlotView")
-
-        // Changing folderSort reorders footer rows cleanly.
-        host.rootView = HostWrapper(
-            store: store,
-            bodyLinkedTargets: [],
-            folderSort: SortSpec(key: .title, direction: .descending),
-            showArchived: false,
-            onEvaluate: { bodyEvalCount += 1 },
-            onOpen: { _ in }
-        )
-        pump(host)
-        XCTAssertGreaterThan(bodyEvalCount, baselineEvalCount)
-        XCTAssertEqual(renderedRowIDs(in: cv), [
-            "unlinked-child-row-projects/zebra.md",
-            "unlinked-child-row-projects/alpha.md",
-        ])
-
-        // Enabling showArchived reveals unlinked archived children; enabling showHiddenPaths reveals hidden children.
-        host.rootView = HostWrapper(
-            store: store,
-            bodyLinkedTargets: [],
-            folderSort: SortSpec(key: .title, direction: .ascending),
-            showArchived: true,
-            onEvaluate: { bodyEvalCount += 1 },
-            onOpen: { _ in }
-        )
-        store.toggleShowHiddenPaths()
-        pump(host)
-        XCTAssertEqual(renderedRowIDs(in: cv), [
-            "unlinked-child-row-projects/alpha.md",
-            "unlinked-child-row-projects/archived.md",
-            "unlinked-child-row-projects/secret.md",
-            "unlinked-child-row-projects/zebra.md",
-        ])
+        let rowIDs = collectCells(in: host.view).compactMap(\.accessibilityIdentifier)
+        XCTAssertFalse(rowIDs.contains(where: { $0.hasPrefix("unlinked-child-row-") }))
 
         window.isHidden = true
     }

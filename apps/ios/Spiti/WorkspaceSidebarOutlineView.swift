@@ -500,13 +500,9 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
     var disclosureButtonForTesting: UIButton? { hasDisclosureAccessory ? disclosureButton : nil }
     var unreadDotFrameForTesting: CGRect? { unreadDot.isHidden ? nil : unreadDot.frame }
 
-    #if targetEnvironment(macCatalyst)
-    static let unreadDotDiameter: CGFloat = 8
-    #else
-    static let unreadDotDiameter: CGFloat = 9
-    #endif
+    static let unreadDotDiameter = WorkspaceUnreadBadgeView.diameter
 
-    private let unreadDot = UIView()
+    private let unreadDot = WorkspaceUnreadBadgeView()
     private var unreadDotLeadingConstraint: NSLayoutConstraint?
 
     override init(frame: CGRect) {
@@ -515,11 +511,7 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
         disclosureButton.addTarget(self, action: #selector(handleDisclosureTap), for: .touchUpInside)
 
         let dotDiameter = Self.unreadDotDiameter
-        unreadDot.backgroundColor = .spitiAccent
-        unreadDot.layer.cornerRadius = dotDiameter / 2
         unreadDot.isHidden = true
-        unreadDot.isAccessibilityElement = false
-        unreadDot.isUserInteractionEnabled = false
         unreadDot.translatesAutoresizingMaskIntoConstraints = false
         // UIKit replaces the configured content view. Keep the dot in the cell's leading gutter for its nested level.
         addSubview(unreadDot)

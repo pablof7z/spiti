@@ -914,6 +914,7 @@ extension InlineViewBlockSpec {
                 || (viewAs != nil && merged.viewAs != base.viewAs)
                 || (todoLayout != nil && merged.todoLayout != base.todoLayout)
                 || (notesLayout != nil && merged.notesLayout != base.notesLayout)
+                || (rowProperties != nil && merged.rowProperties != base.rowProperties)
                 || (calendarLayout != nil && merged.calendarLayout != base.calendarLayout)
             return .resolved(
                 view: merged,
@@ -938,7 +939,8 @@ extension InlineViewBlockSpec {
                 calendarLayout: calendarLayout ?? .month,
                 kanbanConfig: kanbanConfig,
                 showMatchingCount: true,
-                showUnreadIndicator: false
+                showUnreadIndicator: false,
+                rowProperties: rowProperties
             )
             return .resolved(
                 view: standalone,

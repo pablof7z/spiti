@@ -69,6 +69,14 @@ extension QuickActionOpenMode {
     }
 }
 
+struct WorkspaceResolvedNoteTarget {
+    let path: String
+
+    var selection: WorkspaceSidebarSelection {
+        WorkspacePath.isRoot(path) ? .home : .note(path: path)
+    }
+}
+
 enum NavigationSurface: Equatable, Hashable, Sendable {
     case sidebar
     case pinned
@@ -313,9 +321,9 @@ extension WorkspaceNavigator {
         return true
     }
 
-    static func workspaceNoteContextActions(
-        target: String,
-        openLinkInSplit: @escaping (String, OpenDisposition) -> Void
+    static func workspaceNoteContextActions<Target>(
+        target: Target,
+        openLinkInSplit: @escaping (Target, OpenDisposition) -> Void
     ) -> [UIMenuElement] {
         [
             UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
@@ -336,6 +344,7 @@ extension WorkspaceNavigator {
 
 extension EnvironmentValues {
     @Entry var workspaceOpenLinkInSplit: ((_ target: String, _ disposition: OpenDisposition) -> Void)? = nil
+    @Entry var workspaceOpenResolvedNote: ((WorkspaceResolvedNoteTarget, OpenDisposition) -> Void)? = nil
     @Entry var workspaceOpenWebLink: ((_ url: URL, _ disposition: OpenDisposition) -> Void)? = nil
     @Entry var workspaceOpenInNewWindow: ((_ selection: WorkspaceSidebarSelection) -> Void)? = nil
 }

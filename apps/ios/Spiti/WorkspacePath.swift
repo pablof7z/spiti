@@ -97,6 +97,11 @@ struct LogicalPathCatalog {
         return "/" + storagePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     }
 
+    func containingDirectory(forStorage path: String) -> CanonicalLogicalPath? {
+        guard !path.isEmpty else { return nil }
+        return logicalParentPath(logicalPath: logicalPath(forStorage: path)).map(CanonicalLogicalPath.init)
+    }
+
     func companionDirectory(forStorage storagePath: String) -> String {
         if let entry = byLowerStorage[storagePath.lowercased()] {
             return entry.companionDir
@@ -205,6 +210,21 @@ enum WorkspacePath {
     fileprivate static func isReadme(_ path: String) -> Bool {
         let last = path.split(separator: "/").last.map(String.init) ?? path
         return last.caseInsensitiveCompare("README.md") == .orderedSame
+    }
+
+    static func isRelativeFilterPath(_ operand: String) -> Bool {
+        let path = operand.trimmingCharacters(in: .whitespacesAndNewlines)
+        let first = path.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).first
+        return first == "." || first == ".."
+    }
+
+    static func bindFilterPath(_ operand: String, directory: CanonicalLogicalPath?) throws -> String {
+        guard isRelativeFilterPath(operand) else { return operand }
+        let path = operand.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let directory, let resolved = bindRelativeLogicalPath(reference: path, base: directory.rawValue) else {
+            throw ViewQueryError.invalid("Could not resolve the relative path ‘\(path)’.")
+        }
+        return resolved
     }
 
     static func parentDirectory(of path: String) -> String {
@@ -411,11 +431,7 @@ enum WorkspacePath {
     /// Logical parent container directory (e.g. `trips/athens/hotels.md` -> `"trips/athens"`,
     /// `trips/README.md` -> `""`, `README.md` -> `""`).
     static func parentContainerDirectory(for path: String, in catalog: LogicalPathCatalog) -> String {
-        let logical = catalog.logicalPath(forStorage: path)
-        guard logical != rootLogicalPath else { return "" }
-        let parts = logical.split(separator: "/").map(String.init)
-        guard parts.count >= 2 else { return "" }
-        return parts.dropLast().joined(separator: "/")
+        catalog.containingDirectory(forStorage: path)?.relativeDirectoryPath ?? ""
     }
 
     static func fileStem(for path: String, in catalog: LogicalPathCatalog) -> String {

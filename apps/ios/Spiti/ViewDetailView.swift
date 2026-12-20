@@ -47,26 +47,8 @@ struct ViewDetailView: View {
     @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
     @Environment(AppleCalendarMirrorController.self) private var calendarMirror: AppleCalendarMirrorController?
 
-    private struct EvaluationCacheKey: Equatable {
-        let viewID: String
-        let filter: FilterGroup
-        let archived: ArchiveFilterMode
-        let sort: SortSpec
-        let viewAs: ViewPresentation
-        let notesLayout: NotesViewLayout
-        let todoLayout: TodoViewLayout
-        let calendarLayout: CalendarViewLayout
-        let kanbanConfig: KanbanBoardConfig?
-        let currentMemberID: UUID?
-        let currentMemberNames: Set<String>
-        let rosterSignature: WorkspaceMentions.RosterSignature
-        let revisionTick: Int
-        let pathMetadataTick: UInt64
-        let searchQuery: String
-    }
-
     private final class EvaluationCache {
-        var key: EvaluationCacheKey?
+        var key: WorkspaceStore.ViewEvaluationKey?
         var result: ViewEvaluationResult?
     }
 
@@ -113,23 +95,7 @@ struct ViewDetailView: View {
     }
 
     private func cachedEvaluation(for view: WorkspaceView) -> ViewEvaluationResult {
-        let key = EvaluationCacheKey(
-            viewID: view.id,
-            filter: view.filter,
-            archived: view.archived,
-            sort: view.sort,
-            viewAs: view.viewAs,
-            notesLayout: view.notesLayout,
-            todoLayout: view.todoLayout,
-            calendarLayout: view.calendarLayout,
-            kanbanConfig: view.viewAs == .kanban ? view.effectiveKanbanConfig : nil,
-            currentMemberID: store.roster?.currentMember?.id,
-            currentMemberNames: store.currentMemberMatchNames,
-            rosterSignature: WorkspaceMentions.RosterSignature(roster: store.roster),
-            revisionTick: store.revisionTick,
-            pathMetadataTick: store.pathMetadataTick,
-            searchQuery: inlineSearchQuery
-        )
+        let key = store.viewEvaluationKey(for: view, extraSearchText: inlineSearchQuery)
         if evalCache.key == key, let cached = evalCache.result {
             return cached
         }
@@ -1327,38 +1293,14 @@ struct ViewResultsView<FilterBar: View>: View {
                         .frame(maxWidth: .infinity)
                         .padding(.top, 40)
                 } else {
-                    SegmentedLinkListSection(
-                        items: resolved.entries.map { entry in
-                            SegmentedLinkListItem(
-                                id: Self.stableLinkListItemID(forPath: entry.path),
-                                target: entry.path,
-                                label: entry.title,
-                                alias: nil,
-                                usesWikilink: true
-                            )
-                        },
+                    NotesResultList(
+                        entries: resolved.entries,
                         store: store,
-                        parentPath: "",
-                        appearance: store.resolvedAppearance(forScopePath: "/").effective,
-                        allowsEditing: false,
-                        showArchived: true,
-                        showsFolderSortControls: false,
+                        sync: sync,
+                        view: activeView,
                         dimmedTargets: resolved.nonMatchingEntryPaths,
                         rowAccessibilityIDPrefix: noteRowAccessibilityIDPrefix,
-                        onOpenLink: onOpenPage,
-                        onAddItem: { _ in },
-                        onCreateNoteForTitle: { _ in nil },
-                        onUpdateItem: { _ in },
-                        onRemoveItem: { _ in },
-                        onArchiveLink: sync.map { sync in
-                            { targetPath in
-                                try? sync.setArchived(true, path: targetPath)
-                            }
-                        },
-                        canArchiveLink: { store.canArchive(path: $0) },
-                        onReorder: { _, _ in },
-                        onMoveItem: { _, _ in },
-                        blockID: Self.stableLinkListItemID(forPath: "view-notes:\(activeView.id)")
+                        onOpenPage: onOpenPage
                     )
                     .padding(.bottom, 16)
                 }
@@ -1722,5 +1664,56 @@ extension PathSettingsSectionItem {
             )
         }
         return sections
+    }
+}
+
+/// Presents already evaluated notes in the same native list as authored link rows.
+struct NotesResultList: View {
+    let entries: [WorkspaceEntrySummary]
+    @ObservedObject var store: WorkspaceStore
+    var sync: WorkspaceSyncCoordinator?
+    let view: WorkspaceView
+    var hostPath = WorkspacePath.rootStoragePath
+    var dimmedTargets: Set<String> = []
+    var rowAccessibilityIDPrefix = "view-note-"
+    let onOpenPage: (String) -> Void
+
+    var body: some View {
+        let _ = store.pathMetadataTick
+        let unread = store.activeUnseenPaths
+        let fields = view.rowProperties ?? []
+        let entriesByPath = Dictionary(entries.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+        let metadata = fields.isEmpty ? [:] : entriesByPath.mapValues { entry in
+            NotesRowPropertyCatalog.project(
+                entry, selection: fields, isUnread: unread.contains(entry.path.lowercased()), store: store
+            )
+        }
+        SegmentedLinkListSection(
+            items: entries.map { entry in
+                SegmentedLinkListItem(
+                    id: ViewResultsView<EmptyView>.stableLinkListItemID(forPath: entry.path),
+                    target: entry.path, label: entry.title, alias: nil, usesWikilink: false
+                )
+            },
+            store: store,
+            parentPath: hostPath,
+            appearance: store.resolvedAppearance(forNotePath: hostPath).effective,
+            allowsEditing: false,
+            showArchived: true,
+            dimmedTargets: dimmedTargets,
+            rowAccessibilityIDPrefix: rowAccessibilityIDPrefix,
+            resolvedResults: entriesByPath,
+            resultMetadata: metadata,
+            onOpenLink: onOpenPage,
+            onAddItem: { _ in },
+            onCreateNoteForTitle: { _ in nil },
+            onUpdateItem: { _ in },
+            onRemoveItem: { _ in },
+            onArchiveLink: sync.map { sync in { path in try? sync.setArchived(true, path: path) } },
+            canArchiveLink: { store.canArchive(path: $0) },
+            onReorder: { _, _ in },
+            onMoveItem: { _, _ in },
+            blockID: ViewResultsView<EmptyView>.stableLinkListItemID(forPath: "view-notes:\(view.id)")
+        )
     }
 }

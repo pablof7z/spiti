@@ -148,6 +148,100 @@ final class LinkListStatusPillView: UIView {
 }
 
 /// View model for a single non-editing link-list display row.
+final class WorkspaceUnreadBadgeView: UIView {
+    #if targetEnvironment(macCatalyst)
+    static let diameter: CGFloat = 8
+    #else
+    static let diameter: CGFloat = 9
+    #endif
+
+    init() {
+        let diameter = Self.diameter
+        super.init(frame: CGRect(x: 0, y: 0, width: diameter, height: diameter))
+        backgroundColor = .spitiAccent
+        layer.cornerRadius = diameter / 2
+        isAccessibilityElement = false
+        isUserInteractionEnabled = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: Self.diameter, height: Self.diameter)
+    }
+}
+
+struct NotesRowMetadata: Equatable {
+    struct Field: Equatable {
+        let label: String
+        let text: String
+        var isStatus = false
+    }
+
+    var showsUnread = false
+    var fields: [Field] = []
+}
+
+@MainActor
+enum NotesRowPropertyCatalog {
+    struct Option: Identifiable {
+        let key: RowPropertyKey
+        let label: String
+        var id: RowPropertyKey { key }
+    }
+
+    static func options(in store: WorkspaceStore) -> [Option] {
+        let keys = Set(store.linkMetadataAllPropertyKeys + store.propertyRegistry.allRegisteredKeys)
+        return [
+            Option(key: .status, label: "Status"),
+            Option(key: .updatedAt, label: "Updated"),
+            Option(key: .unread, label: "Unread"),
+        ] + keys.sorted().compactMap { key in
+            let identity = RowPropertyKey.custom(key)
+            guard identity.customName != "status" else { return nil }
+            return Option(key: identity, label: key)
+        }
+    }
+
+    static func project(
+        _ entry: WorkspaceEntrySummary,
+        selection: [RowPropertyKey],
+        isUnread: Bool,
+        store: WorkspaceStore
+    ) -> NotesRowMetadata {
+        let fields = selection.compactMap { key -> NotesRowMetadata.Field? in
+            switch key {
+            case .unread:
+                return nil
+            case .updatedAt:
+                guard entry.updatedAt > .distantPast else { return nil }
+                return .init(label: "Updated", text: PathMetadataValue.date(entry.updatedAt).displayText())
+            case .status:
+                guard let raw = entry.frontmatterProperties["status"],
+                      let text = PropertySchema.parseYAMLScalar(raw), !text.isEmpty else { return nil }
+                return .init(label: "Status", text: text, isStatus: true)
+            default:
+                guard let name = key.customName else { return nil }
+                if let raw = entry.frontmatterProperties[name] {
+                    let type = store.propertyRegistry.resolvedType(forKey: name, sampleRawValue: raw)
+                    let text = PropertySchema.formattedSummaryValue(
+                        PropertySchema.parseValue(raw, as: type),
+                        raw: raw,
+                        roster: store.roster
+                    )
+                    return text.isEmpty ? nil : .init(label: name, text: text)
+                }
+                guard let metadata = store.readOnlyMetadataFields(for: entry.path).first(where: { $0.key == name }) else {
+                    return nil
+                }
+                return .init(label: metadata.label, text: metadata.value.displayText(roster: store.roster))
+            }
+        }
+        return NotesRowMetadata(showsUnread: isUnread && selection.contains(.unread), fields: fields)
+    }
+}
+
 struct LinkListDisplayRow {
     enum MissingIconBehavior {
         /// Reserve an empty transparent icon slot when other rows in the list have icons.
@@ -167,6 +261,7 @@ struct LinkListDisplayRow {
     let listHasAnyIcon: Bool
     let missingIconBehavior: MissingIconBehavior
     let accessibilityIdentifier: String
+    var notesMetadata = NotesRowMetadata()
 
     static func emojiIcon(from rawIcon: String?) -> String? {
         guard let raw = rawIcon?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -298,6 +393,41 @@ final class LinkListDisplayCell: UICollectionViewListCell {
         self.contentView.alpha = rowAlpha
 
         var trailingAccessories: [UICellAccessory] = []
+        if row.notesMetadata.showsUnread {
+            let badge = WorkspaceUnreadBadgeView()
+            badge.accessibilityIdentifier = "notes-row-unread-badge"
+            trailingAccessories.append(.customView(configuration: .init(
+                customView: badge, placement: .leading(displayed: .always), reservedLayoutWidth: .actual
+            )))
+        }
+        if !row.notesMetadata.fields.isEmpty {
+            let stack = UIStackView()
+            stack.axis = .vertical
+            stack.alignment = .trailing
+            stack.spacing = 2
+            stack.alpha = rowAlpha
+            stack.isAccessibilityElement = false
+            stack.accessibilityIdentifier = "notes-row-properties"
+            for field in row.notesMetadata.fields {
+                if field.isStatus {
+                    stack.addArrangedSubview(LinkListStatusPillView(status: field.text))
+                } else {
+                    let label = UILabel()
+                    label.text = field.text
+                    label.font = .preferredFont(forTextStyle: .caption1)
+                    label.adjustsFontForContentSizeCategory = true
+                    label.textColor = .secondaryLabel
+                    label.numberOfLines = 0
+                    label.textAlignment = .right
+                    label.isAccessibilityElement = false
+                    stack.addArrangedSubview(label)
+                }
+            }
+            stack.widthAnchor.constraint(lessThanOrEqualToConstant: isAccessibilitySize ? 140 : 160).isActive = true
+            trailingAccessories.append(.customView(configuration: .init(
+                customView: stack, placement: .trailing(displayed: .always), reservedLayoutWidth: .actual
+            )))
+        }
         if let statusBadge = row.statusBadge, !statusBadge.isEmpty {
             let pillView = LinkListStatusPillView(status: statusBadge)
             pillView.alpha = rowAlpha
@@ -333,7 +463,10 @@ final class LinkListDisplayCell: UICollectionViewListCell {
         }
 
         self.accessibilityIdentifier = row.accessibilityIdentifier
-        self.accessibilityValue = row.isDimmed ? "No longer matches filter" : row.statusBadge
+        var accessibilityValues = [row.isDimmed ? "No longer matches filter" : nil, row.statusBadge].compactMap { $0 }
+        if row.notesMetadata.showsUnread { accessibilityValues.append("Unread changes") }
+        accessibilityValues.append(contentsOf: row.notesMetadata.fields.map { "\($0.label), \($0.text)" })
+        self.accessibilityValue = accessibilityValues.isEmpty ? nil : accessibilityValues.joined(separator: ", ")
         self.accessibilityHint = row.isExternal ? "Opens external link" : "Opens page"
         self.accessibilityTraits = .button
     }

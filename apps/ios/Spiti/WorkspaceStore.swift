@@ -3184,6 +3184,45 @@ final class WorkspaceStore: ObservableObject {
         return names
     }
 
+    struct ViewEvaluationKey: Equatable {
+        fileprivate let filter: FilterGroup
+        fileprivate let archived: ArchiveFilterMode
+        fileprivate let sort: SortSpec
+        fileprivate let presentation: ViewPresentation
+        fileprivate let board: KanbanBoardConfig?
+        fileprivate let indexRevision: Int
+        fileprivate let pathMetadataRevision: UInt64
+        fileprivate let visibility: Bool
+        fileprivate let roster: WorkspaceMentions.RosterSignature
+        fileprivate let memberNames: Set<String>
+        fileprivate let presenceRevision: Int
+        fileprivate let unseen: Set<String>
+        fileprivate let today: Date
+        fileprivate let search: String
+    }
+
+    func viewEvaluationKey(for view: WorkspaceView, extraSearchText: String = "") -> ViewEvaluationKey {
+        let needsBody = view.viewAs != .todos
+            || view.filter.dependsOnBodyOrUpdatedAt
+            || !extraSearchText.isEmpty
+        return ViewEvaluationKey(
+            filter: view.filter,
+            archived: view.archived,
+            sort: view.sort,
+            presentation: view.viewAs,
+            board: view.viewAs == .kanban ? view.effectiveKanbanConfig : nil,
+            indexRevision: needsBody ? revisionTick : todosRevisionTick,
+            pathMetadataRevision: pathMetadataTick,
+            visibility: showHiddenPaths,
+            roster: WorkspaceMentions.RosterSignature(roster: roster),
+            memberNames: currentMemberMatchNames,
+            presenceRevision: groupPresenceTick,
+            unseen: view.showUnreadIndicator ? unseenPaths : [],
+            today: Calendar.current.startOfDay(for: Date()),
+            search: extraSearchText
+        )
+    }
+
     func evaluateView(
         _ view: WorkspaceView,
         extraSearchText: String = "",

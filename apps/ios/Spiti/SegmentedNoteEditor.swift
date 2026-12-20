@@ -6,6 +6,7 @@ import UIKit
 final class EditorFlushHandle {
     var flush: (() -> Void)?
     var dismissEditing: (() -> Void)?
+    var captureBlockInsertion: (() -> SegmentedEditorSession.CapturedBlockInsertion?)?
 }
 
 struct SegmentedNoteEditor: View {
@@ -265,13 +266,12 @@ struct SegmentedNoteEditor: View {
             session.allowsEditing = allowsEditing
             if isInitialLoad || !promotedFromDraft {
                 session.loadFromBody(bodyText, preserveBlockIDs: !isPathSwitch || promotedFromDraft)
-            } else {
-                session.refreshBodyLinkedTargets()
             }
         }
         flushHandle?.flush = { [weak session] in
             session?.flushPendingPersist()
         }
+        flushHandle?.captureBlockInsertion = { [weak session] in session?.captureBlockInsertion() }
         flushHandle?.dismissEditing = { [weak session] in
             session?.flushPendingPersist()
             session?.dismissEditing()
@@ -1219,34 +1219,6 @@ struct SegmentedNoteEditor: View {
                             imageDropIndicator
                         }
 
-                        NoteFooterSlotView(
-                            store: store,
-                            path: path,
-                            isContact: isContact,
-                            isDraft: isDraft,
-                            bodyLinkedTargets: session.bodyLinkedTargets,
-                            directoryTopologyRevision: store.directoryTopologyRevision,
-                            linkMetadataTick: store.linkMetadataTick,
-                            assetRevisionTick: store.assetRevisionTick,
-                            showHiddenPaths: store.showHiddenPaths,
-                            showArchived: showArchived,
-                            folderSort: folderSort,
-                            collapseWindow: collapseWindow,
-                            appearance: appearance,
-                            onOpenPage: { targetPath in
-                                session.flushPendingPersist()
-                                if let onOpenWorkspacePage {
-                                    onOpenWorkspacePage(targetPath)
-                                } else {
-                                    onOpenLinkedTarget(WorkspacePath.relativeLink(from: path, to: targetPath))
-                                }
-                            },
-                            onChangeFolderSort: onChangeFolderSort,
-                            onChangeCollapseWindow: onChangeCollapseWindow,
-                            onToggleShowArchived: onToggleShowArchived
-                        )
-                        .equatable()
-
                         // Full-screen tappable empty canvas below content so tapping anywhere opens/focuses editor
                         Spacer(minLength: 0)
                             .frame(maxWidth: .infinity, minHeight: max(360, geo.size.height * 0.65))
@@ -1407,7 +1379,6 @@ struct SegmentedNoteEditor: View {
                         session.loadFromBody(bodyText, preserveBlockIDs: promotedFromDraft)
                     } else {
                         session.path = newPath
-                        session.refreshBodyLinkedTargets()
                     }
                 }
                 .onChange(of: focusEditorTrigger) { _, _ in
@@ -1487,6 +1458,7 @@ struct SegmentedNoteEditor: View {
             }
         }
         .onDisappear {
+            flushHandle?.captureBlockInsertion = nil
             session.flushPendingPersist()
             session.commitQuickNoteIfNeeded()
             session.pruneEmptyChecklistItems(keeping: nil)
@@ -1504,9 +1476,6 @@ struct SegmentedNoteEditor: View {
                 session.loadFromBody(newValue)
             }
         }
-        .onChange(of: store.directoryTopologyRevision) { _, _ in
-            session.refreshBodyLinkedTargets()
-        }
         .onChange(of: focusTitleTrigger) { _, newVal in
             guard newVal != lastFocusTitleTrigger, allowsEditing else { return }
             lastFocusTitleTrigger = newVal
@@ -1515,10 +1484,7 @@ struct SegmentedNoteEditor: View {
         .onChange(of: pendingInsertToken) { _, newVal in
             guard newVal != lastInsertToken, let inserted = pendingInsertText, !inserted.isEmpty else { return }
             lastInsertToken = newVal
-            let undoName = inserted.contains("```\(KanbanColumnBlockSpec.fenceLanguage)")
-                ? "Insert Kanban Column"
-                : nil
-            session.insertExternalSnippet(inserted, undoActionName: undoName)
+            session.insertExternalSnippet(inserted)
         }
     }
 }

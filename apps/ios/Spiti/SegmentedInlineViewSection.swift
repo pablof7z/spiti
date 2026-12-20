@@ -196,109 +196,84 @@ struct SegmentedInlineViewSection: View {
 
     private struct FullViewSheetPayload: Identifiable {
         let id = UUID()
-        let view: WorkspaceView
-        let baseViewPath: String?
     }
 
-    private struct CacheKey: Equatable {
-        let todosRevisionTick: Int
-        let viewsDefinitionRevisionTick: Int
-        let pathMetadataTick: UInt64
-        let bodyDependentRevisionTick: Int
+    private struct ResolutionKey: Equatable {
         let rawCode: String
-        let parentPath: String
-        let sessionCompletedIDs: Set<String>
-        let showHiddenPaths: Bool
-        let currentMemberID: UUID?
-        let currentMemberNames: Set<String>
-        let rosterSignature: WorkspaceMentions.RosterSignature
-        let todayStart: Date
+        let hostPath: String
+        let directory: CanonicalLogicalPath?
+        let viewsRevision: Int
     }
 
     private struct PreparedState {
         let spec: InlineViewBlockSpec?
         let resolution: InlineViewResolution?
-        let outline: WorkspaceTodoOutline?
-        let includesCompleted: Bool
-        let dependsOnBodyOrUpdatedAt: Bool
+        let pathError: String?
     }
 
     private final class EvaluationCache {
-        var key: CacheKey?
-        var state: PreparedState?
+        var resolutionKey: ResolutionKey?
+        var prepared: PreparedState?
+        var key: WorkspaceStore.ViewEvaluationKey?
+        var evaluation: ViewEvaluationResult?
+        var outlineIDs: Set<String> = []
+        var outline: WorkspaceTodoOutline?
     }
 
     private func cachedState() -> PreparedState {
-        let previousDependsOnBody = cache.state?.dependsOnBodyOrUpdatedAt ?? false
-        let todayStart = Calendar.current.startOfDay(for: Date())
-        let rosterSig = WorkspaceMentions.RosterSignature(roster: store.roster)
-        let key = CacheKey(
-            todosRevisionTick: store.todosRevisionTick,
-            viewsDefinitionRevisionTick: store.viewsDefinitionRevisionTick,
-            pathMetadataTick: store.pathMetadataTick,
-            bodyDependentRevisionTick: previousDependsOnBody ? store.revisionTick : 0,
-            rawCode: rawCode,
-            parentPath: parentPath,
-            sessionCompletedIDs: sessionCompletedIDs,
-            showHiddenPaths: store.showHiddenPaths,
-            currentMemberID: store.roster?.currentMember?.id,
-            currentMemberNames: store.currentMemberMatchNames,
-            rosterSignature: rosterSig,
-            todayStart: todayStart
+        let directory = store.pathCatalog.containingDirectory(forStorage: parentPath)
+        let key = ResolutionKey(
+            rawCode: rawCode, hostPath: parentPath, directory: directory,
+            viewsRevision: store.viewsDefinitionRevisionTick
         )
-        if cache.key == key, let existing = cache.state {
-            return existing
-        }
+        if cache.resolutionKey == key, let state = cache.prepared { return state }
 
         let spec = InlineViewBlockParser.parse(rawCode)
-        let resolution = spec?.resolve(in: store, hostPath: parentPath)
-        var outline: WorkspaceTodoOutline?
-        var includesCompleted = false
-        var dependsOnBodyOrUpdatedAt = false
-
-        if case .resolved(let view, _, _, _) = resolution, view.viewAs == .todos {
-            dependsOnBodyOrUpdatedAt = view.filter.dependsOnBodyOrUpdatedAt
-            let evaluation = store.evaluateView(view)
-            var allowedIDs = Set(evaluation.todoGroups.flatMap(\.items).map(\.id))
-            allowedIDs.formUnion(sessionCompletedIDs)
-            includesCompleted = evaluation.todoGroups.contains { $0.items.contains(where: \.isChecked) }
-            let computed = store.index.todoOutline(
-                sort: view.sort,
-                sortContext: store.currentItemSortContext,
-                scope: .home,
-                sessionCompletedIDs: sessionCompletedIDs,
-                includeHiddenCompleted: false,
-                allowedItemIDs: allowedIDs,
-                nonMatchingItemIDs: [],
-                includeMatchedCompletedInSections: includesCompleted
-            )
-            outline = computed
+        var resolution = spec?.resolve(in: store, hostPath: parentPath)
+        var pathError: String?
+        if case .resolved(let authored, let basePath, let limit, let overrides) = resolution {
+            do {
+                let bound = try ViewEvaluator.prepare(authored, directory: directory)
+                resolution = .resolved(view: bound, baseViewPath: basePath, limit: limit,
+                                       hasInlineOverrides: overrides || bound.filter != authored.filter)
+            } catch {
+                pathError = error.localizedDescription
+                resolution = nil
+            }
         }
-
-        let prepared = PreparedState(
-            spec: spec,
-            resolution: resolution,
-            outline: outline,
-            includesCompleted: includesCompleted,
-            dependsOnBodyOrUpdatedAt: dependsOnBodyOrUpdatedAt
-        )
-        let storedKey = CacheKey(
-            todosRevisionTick: key.todosRevisionTick,
-            viewsDefinitionRevisionTick: key.viewsDefinitionRevisionTick,
-            pathMetadataTick: key.pathMetadataTick,
-            bodyDependentRevisionTick: dependsOnBodyOrUpdatedAt ? store.revisionTick : 0,
-            rawCode: key.rawCode,
-            parentPath: key.parentPath,
-            sessionCompletedIDs: key.sessionCompletedIDs,
-            showHiddenPaths: key.showHiddenPaths,
-            currentMemberID: key.currentMemberID,
-            currentMemberNames: key.currentMemberNames,
-            rosterSignature: key.rosterSignature,
-            todayStart: key.todayStart
-        )
-        cache.key = storedKey
-        cache.state = prepared
+        let prepared = PreparedState(spec: spec, resolution: resolution, pathError: pathError)
+        cache.resolutionKey = key
+        cache.prepared = prepared
         return prepared
+    }
+
+    private func evaluated(_ view: WorkspaceView) -> ViewEvaluationResult {
+        let key = store.viewEvaluationKey(for: view)
+        if cache.key == key, let evaluation = cache.evaluation { return evaluation }
+        let evaluation = store.evaluateView(view)
+        cache.key = key
+        cache.evaluation = evaluation
+        cache.outline = nil
+        return evaluation
+    }
+
+    private func todoOutline(for view: WorkspaceView, evaluation: ViewEvaluationResult) -> WorkspaceTodoOutline {
+        if let outline = cache.outline, cache.outlineIDs == sessionCompletedIDs { return outline }
+        var allowed = Set(evaluation.todoGroups.flatMap(\.items).map(\.id))
+        allowed.formUnion(sessionCompletedIDs)
+        let outline = store.index.todoOutline(
+            sort: view.sort,
+            sortContext: store.currentItemSortContext,
+            scope: .home,
+            sessionCompletedIDs: sessionCompletedIDs,
+            includeHiddenCompleted: false,
+            allowedItemIDs: allowed,
+            nonMatchingItemIDs: [],
+            includeMatchedCompletedInSections: evaluation.todoGroups.contains { $0.items.contains(where: \.isChecked) }
+        )
+        cache.outline = outline
+        cache.outlineIDs = sessionCompletedIDs
+        return outline
     }
 
     var body: some View {
@@ -310,7 +285,10 @@ struct SegmentedInlineViewSection: View {
             if let resolution = prepared.resolution {
                 switch resolution {
                 case .resolved(let view, let baseViewPath, let limit, let hasInlineOverrides):
-                    if view.viewAs == .todos, let outline = prepared.outline {
+                    if view.viewAs == .todos {
+                        let evaluation = evaluated(view)
+                        let outline = todoOutline(for: view, evaluation: evaluation)
+                        let includesCompleted = evaluation.todoGroups.contains { $0.items.contains(where: \.isChecked) }
                         let slice = InlineTodoViewSlice.slice(
                             outline: outline,
                             todoLayout: view.todoLayout,
@@ -320,7 +298,7 @@ struct SegmentedInlineViewSection: View {
                         headerBar(
                             view: view,
                             count: slice.totalCount,
-                            includesCompleted: prepared.includesCompleted,
+                            includesCompleted: includesCompleted,
                             baseViewPath: baseViewPath,
                             hasInlineOverrides: hasInlineOverrides,
                             spec: prepared.spec
@@ -333,6 +311,18 @@ struct SegmentedInlineViewSection: View {
                             slice: slice,
                             limit: limit
                         )
+                    } else if view.viewAs == .notes {
+                        let evaluation = evaluated(view)
+                        headerBar(
+                            view: view,
+                            count: evaluation.matchingCount,
+                            includesCompleted: false,
+                            baseViewPath: baseViewPath,
+                            hasInlineOverrides: hasInlineOverrides,
+                            spec: prepared.spec
+                        )
+                        Divider()
+                        notesBody(view: view, entries: evaluation.entries, limit: limit)
                     } else {
                         headerBar(
                             view: view,
@@ -361,8 +351,8 @@ struct SegmentedInlineViewSection: View {
                 }
             } else {
                 errorCardBody(
-                    title: "Invalid Inline View",
-                    message: "This view block couldn’t be parsed."
+                    title: prepared.pathError == nil ? "Invalid Inline View" : "Invalid View Path",
+                    message: prepared.pathError ?? "This view block couldn’t be parsed."
                 )
             }
         }
@@ -402,12 +392,20 @@ struct SegmentedInlineViewSection: View {
                 onSave: onUpdateRawCode
             )
         }
-        .sheet(item: $fullViewSheetState) { payload in
+        .sheet(item: $fullViewSheetState) { _ in
+            fullViewProjection
+        }
+    }
+
+    @ViewBuilder
+    private var fullViewProjection: some View {
+        let latest = cachedState()
+        if case .resolved(let view, let basePath, _, _) = latest.resolution {
             InlineViewSheet(
                 store: store,
                 sync: sync,
-                view: payload.view,
-                baseViewPath: payload.baseViewPath,
+                view: view,
+                baseViewPath: basePath,
                 onOpenPage: { target in
                     fullViewSheetState = nil
                     onOpenPage(target)
@@ -419,6 +417,41 @@ struct SegmentedInlineViewSection: View {
                     }
                 }
             )
+        } else {
+            NavigationStack {
+                ContentUnavailableView(
+                    "Inline View Unavailable",
+                    systemImage: "list.bullet.rectangle",
+                    description: Text(latest.pathError ?? "Check the View definition in the note.")
+                )
+                .toolbar { Button("Done") { fullViewSheetState = nil } }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func notesBody(view: WorkspaceView, entries: [WorkspaceEntrySummary], limit: Int) -> some View {
+        let visible = isExpanded ? entries : Array(entries.prefix(limit))
+        if visible.isEmpty {
+            Text("No matching notes.")
+                .foregroundStyle(.secondary)
+                .padding()
+                .accessibilityIdentifier("inline-view-no-matching-notes")
+        } else if view.notesLayout == .cards {
+            NotesCardGridView(entries: visible, nonMatchingPaths: [], onSelectPath: onOpenPage)
+        } else {
+            NotesResultList(
+                entries: visible, store: store, sync: sync, view: view,
+                hostPath: parentPath, rowAccessibilityIDPrefix: "inline-view-note-", onOpenPage: onOpenPage
+            )
+        }
+        if entries.count > limit {
+            Button(isExpanded ? "Show less" : "Show \(entries.count - limit) more") {
+                isExpanded.toggle()
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+            .accessibilityIdentifier("inline-view-notes-expand")
         }
     }
 
@@ -434,7 +467,7 @@ struct SegmentedInlineViewSection: View {
         spec: InlineViewBlockSpec?
     ) -> some View {
         let countAccessibilityLabel: String? = count.map { value in
-            if view.todoLayout == .list {
+            if view.viewAs == .notes || view.todoLayout == .list {
                 return "\(value) \(value == 1 ? "note" : "notes")"
             }
             return includesCompleted ? "\(value) matching" : "\(value) open"
@@ -947,7 +980,7 @@ struct SegmentedInlineViewSection: View {
         if let baseViewPath, !hasInlineOverrides {
             onOpenPage(baseViewPath)
         } else {
-            fullViewSheetState = FullViewSheetPayload(view: view, baseViewPath: baseViewPath)
+            fullViewSheetState = FullViewSheetPayload()
         }
     }
 }
@@ -997,9 +1030,7 @@ private struct InlineViewSheet: View {
     }
 
     var body: some View {
-        let _ = store.todosRevisionTick
-        let _ = store.viewsDefinitionRevisionTick
-        let _ = store.pathMetadataTick
+        let dependency = store.viewEvaluationKey(for: view)
         let evaluation = store.evaluateView(view)
         let currentKey = retentionKey
         let resolved = stickyRetention.resolved(
@@ -1029,17 +1060,8 @@ private struct InlineViewSheet: View {
             .onAppear {
                 stickyRetention.sync(with: evaluation, key: currentKey, index: store.index)
             }
-            .onChange(of: currentKey) { _, nextKey in
-                let nextEval = store.evaluateView(view)
-                stickyRetention.sync(with: nextEval, key: nextKey, index: store.index)
-            }
-            .onChange(of: store.revisionTick) { _, _ in
-                let nextEval = store.evaluateView(view)
-                stickyRetention.sync(with: nextEval, key: currentKey, index: store.index)
-            }
-            .onChange(of: store.pathMetadataTick) { _, _ in
-                let nextEval = store.evaluateView(view)
-                stickyRetention.sync(with: nextEval, key: currentKey, index: store.index)
+            .onChange(of: dependency) { _, _ in
+                stickyRetention.sync(with: evaluation, key: currentKey, index: store.index)
             }
             .onDisappear {
                 stickyRetention.clear()
@@ -1099,7 +1121,7 @@ struct InlineViewBlockEditorSheet: View {
 
         var navigationTitle: String {
             switch self {
-            case .insert: return "Insert Todo View"
+            case .insert: return "Insert Inline View"
             case .edit: return "Edit Inline View"
             }
         }
@@ -1119,10 +1141,14 @@ struct InlineViewBlockEditorSheet: View {
 
     @Environment(\.dismiss) private var dismiss
 
+    private let initialResolvedBasePath: String?
     @State private var selectedBasePath: String
     @State private var unresolvedInitialBasePath: String?
     @State private var customTitle: String
     @State private var todoLayout: TodoViewLayout
+    @State private var presentation: ViewPresentation
+    @State private var notesLayout: NotesViewLayout
+    @State private var rowProperties: [RowPropertyKey]?
     @State private var sortSpec: SortSpec
     @State private var didEditSort = false
     @State private var limit: Int
@@ -1155,60 +1181,39 @@ struct InlineViewBlockEditorSheet: View {
         if let initialRawCode, let existing = InlineViewBlockParser.parse(initialRawCode) {
             parsed = existing
         } else {
-            let defaultBase = store.allViews.first(where: { $0.viewAs == .todos && $0.extendsPath == nil })?.id
-            parsed = InlineViewBlockSpec(
-                extendsPath: defaultBase,
-                filter: defaultBase == nil ? InlineViewFilterHelpers.defaultCustomTodoFilter() : nil,
-                viewAs: defaultBase == nil ? .todos : nil,
-                todoLayout: .nested,
-                limit: InlineViewBlockSpec.defaultLimit
-            )
+            parsed = InlineViewBlockSpec(viewAs: .notes, notesLayout: .list, limit: InlineViewBlockSpec.defaultLimit)
         }
 
-        // Resolve existing extendsPath through the exact same canonical + relative path lookup as runtime rendering.
-        let resolvedBaseView: WorkspaceView?
+        let resolvedView: WorkspaceView?
         let initialBaseTag: String
         let missingOrChainedBase: String?
-        if let rawExtends = parsed.extendsPath?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !rawExtends.isEmpty {
-            let normalizedExtends = WorkspacePath.normalize(rawExtends) ?? rawExtends
-            if let direct = store.view(at: rawExtends) {
-                resolvedBaseView = direct
-                initialBaseTag = direct.id
-                missingOrChainedBase = (direct.extendsPath != nil || (direct.viewAs != .todos && parsed.viewAs != .todos))
-                    ? direct.id
-                    : nil
-            } else if let rel = store.pathCatalog.resolveNoteLink(rawExtends, from: parentPath),
-                      let relView = store.view(at: rel) {
-                resolvedBaseView = relView
-                initialBaseTag = relView.id
-                missingOrChainedBase = (relView.extendsPath != nil || (relView.viewAs != .todos && parsed.viewAs != .todos))
-                    ? relView.id
-                    : nil
-            } else {
-                resolvedBaseView = nil
-                initialBaseTag = normalizedExtends
-                missingOrChainedBase = normalizedExtends
-            }
-        } else {
-            resolvedBaseView = nil
-            initialBaseTag = Self.customSourceTag
+        switch parsed.resolve(in: store, hostPath: parentPath) {
+        case .resolved(let effective, let basePath, _, _):
+            resolvedView = effective
+            initialBaseTag = basePath ?? Self.customSourceTag
             missingOrChainedBase = nil
+        case .unresolvedBase(let path), .chainedExtensionNotAllowed(let path):
+            resolvedView = nil
+            initialBaseTag = parsed.extendsPath ?? path
+            missingOrChainedBase = initialBaseTag
         }
-
-        let effectiveSort = parsed.sort ?? resolvedBaseView?.sort ?? .defaultRecent
-        let effectiveLayout = parsed.todoLayout ?? resolvedBaseView?.todoLayout ?? .nested
+        let effectiveSort = parsed.sort ?? resolvedView?.sort ?? .defaultRecent
+        let effectiveLayout = parsed.todoLayout ?? resolvedView?.todoLayout ?? .nested
         let initialJSON = initialRawCode ?? InlineViewBlockParser.serialize(parsed)
 
         _preservedSpec = State(initialValue: parsed)
+        initialResolvedBasePath = initialBaseTag == Self.customSourceTag ? nil : initialBaseTag
         _selectedBasePath = State(initialValue: initialBaseTag)
         _unresolvedInitialBasePath = State(initialValue: missingOrChainedBase)
         _customTitle = State(initialValue: parsed.title ?? "")
         _todoLayout = State(initialValue: effectiveLayout)
+        _presentation = State(initialValue: resolvedView?.viewAs ?? parsed.viewAs ?? .notes)
+        _notesLayout = State(initialValue: resolvedView?.notesLayout ?? parsed.notesLayout ?? .list)
+        _rowProperties = State(initialValue: resolvedView?.rowProperties ?? parsed.rowProperties)
         _sortSpec = State(initialValue: effectiveSort)
         _limit = State(initialValue: parsed.effectiveLimit)
         _filter = State(initialValue: parsed.filter ?? FilterGroup(id: "where"))
-        _archived = State(initialValue: parsed.archived ?? resolvedBaseView?.archived ?? .exclude)
+        _archived = State(initialValue: parsed.archived ?? resolvedView?.archived ?? .exclude)
         _rawJSONText = State(initialValue: initialJSON)
         _lastSyncedJSON = State(initialValue: initialJSON)
     }
@@ -1217,20 +1222,11 @@ struct InlineViewBlockEditorSheet: View {
         store.allViews.filter { $0.extendsPath == nil && $0.viewAs == .todos }
     }
 
-    private var isEditingNonTodoBlock: Bool {
-        if let explicit = preservedSpec.viewAs, explicit != .todos {
-            return true
-        }
-        if let base = store.view(at: selectedBasePath), base.viewAs != .todos, preservedSpec.viewAs == nil {
-            return true
-        }
-        return false
-    }
-
     private var hostDirectory: String? {
-        let dir = WorkspacePath.parentDirectory(of: parentPath)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return dir.isEmpty ? nil : dir
+        guard presentation == .todos,
+              let directory = store.pathCatalog.containingDirectory(forStorage: parentPath),
+              !directory.isRoot else { return nil }
+        return directory.relativeDirectoryPath
     }
 
     private var isScopedToHostDirectory: Bool {
@@ -1245,76 +1241,72 @@ struct InlineViewBlockEditorSheet: View {
         let savedSort = sortSpec
 
         var spec = preservedSpec
-        spec.extendsPath = basePath
+        spec.extendsPath = basePath == initialResolvedBasePath ? preservedSpec.extendsPath : basePath
         spec.title = trimmedTitle.isEmpty ? nil : trimmedTitle
         spec.filter = filter.children.isEmpty ? nil : filter
         spec.limit = limit
 
         if let baseView {
-            // Preserve existing non-todo presentation instead of silently converting it to todos.
-            if !isEditingNonTodoBlock {
-                spec.viewAs = (baseView.viewAs == .todos) ? nil : .todos
-                spec.todoLayout = (todoLayout == baseView.todoLayout) ? nil : todoLayout
+            spec.viewAs = (presentation == baseView.viewAs) ? preservedSpec.viewAs : presentation
+            if presentation == .todos {
+                spec.todoLayout = todoLayout == baseView.todoLayout ? nil : todoLayout
+            } else if presentation == .notes {
+                spec.notesLayout = notesLayout == baseView.notesLayout ? nil : notesLayout
+                spec.rowProperties = rowProperties == baseView.rowProperties ? preservedSpec.rowProperties : rowProperties
             }
             if didEditSort {
-                spec.sort = (savedSort == baseView.sort) ? nil : savedSort
+                spec.sort = savedSort == baseView.sort ? nil : savedSort
             }
-            spec.archived = (archived == baseView.archived) ? nil : archived
+            spec.archived = archived == baseView.archived ? nil : archived
         } else if basePath == nil {
-            if !isEditingNonTodoBlock {
-                spec.viewAs = .todos
+            spec.viewAs = presentation
+            if presentation == .todos {
                 spec.todoLayout = todoLayout
+            } else if presentation == .notes {
+                spec.notesLayout = notesLayout
+                spec.rowProperties = rowProperties
             }
             if didEditSort {
-                spec.sort = (savedSort == .defaultRecent) ? nil : savedSort
+                spec.sort = savedSort == .defaultRecent ? nil : savedSort
             }
-            spec.archived = (archived == .exclude) ? nil : archived
+            spec.archived = archived == .exclude ? nil : archived
         }
         return spec
     }
 
-    private struct PreviewQueryKey: Equatable {
-        let selectedBasePath: String
-        let filter: FilterGroup
-        let archived: ArchiveFilterMode
-        let rawJSONModified: Bool
-        let rawSpec: InlineViewBlockSpec?
-        let todosRevisionTick: Int
-        let viewsDefinitionRevisionTick: Int
+    private var previewView: WorkspaceView? {
+        let spec = rawJSONModified ? InlineViewBlockParser.parse(rawJSONText) : buildSpecFromForm()
+        guard let spec, case .resolved(let view, _, _, _) = spec.resolve(in: store, hostPath: parentPath) else {
+            return nil
+        }
+        let directory = store.pathCatalog.containingDirectory(forStorage: parentPath)
+        return try? ViewEvaluator.prepare(view, directory: directory)
     }
 
-    private var previewQueryKey: PreviewQueryKey {
-        PreviewQueryKey(
-            selectedBasePath: selectedBasePath,
-            filter: filter,
-            archived: archived,
-            rawJSONModified: rawJSONModified,
-            rawSpec: rawJSONModified ? InlineViewBlockParser.parse(rawJSONText) : nil,
-            todosRevisionTick: store.todosRevisionTick,
-            viewsDefinitionRevisionTick: store.viewsDefinitionRevisionTick
-        )
+    private var previewQueryKey: WorkspaceStore.ViewEvaluationKey? {
+        previewView.map { store.viewEvaluationKey(for: $0) }
     }
 
     private func recomputePreviewCount() {
-        let spec: InlineViewBlockSpec?
-        if rawJSONModified {
-            spec = InlineViewBlockParser.parse(rawJSONText)
-        } else {
-            spec = buildSpecFromForm()
-        }
-        guard let spec,
-              case .resolved(let view, _, _, _) = spec.resolve(in: store, hostPath: parentPath) else {
-            cachedPreviewCount = nil
-            return
-        }
-        cachedPreviewCount = store.evaluateView(view).matchingCount
+        cachedPreviewCount = previewView.map { store.evaluateView($0).matchingCount }
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("Source") {
-                    Picker("View", selection: $selectedBasePath) {
+                    if presentation == .notes || presentation == .todos {
+                        Picker("View as", selection: $presentation) {
+                            Text("Notes").tag(ViewPresentation.notes)
+                            Text("Todos").tag(ViewPresentation.todos)
+                        }
+                        .onChange(of: presentation) { _, value in
+                            if value == .notes { selectedBasePath = Self.customSourceTag }
+                            syncRawJSONFromForm()
+                        }
+                    }
+                    if presentation == .todos || selectedBasePath != Self.customSourceTag {
+                    Picker("Source", selection: $selectedBasePath) {
                         Text("Custom Todo Query").tag(Self.customSourceTag)
                         if let unresolvedInitialBasePath,
                            !availableBaseViews.contains(where: { $0.id == unresolvedInitialBasePath }) {
@@ -1329,9 +1321,6 @@ struct InlineViewBlockEditorSheet: View {
                             if filter.children.isEmpty {
                                 filter = InlineViewFilterHelpers.defaultCustomTodoFilter()
                             }
-                            if preservedSpec.viewAs != nil && preservedSpec.viewAs != .todos {
-                                preservedSpec.viewAs = .todos
-                            }
                         } else if let base = store.view(at: newValue) {
                             todoLayout = base.todoLayout
                             sortSpec = base.sort
@@ -1341,17 +1330,44 @@ struct InlineViewBlockEditorSheet: View {
                         syncRawJSONFromForm()
                     }
 
+                    }
                     TextField(
                         selectedBasePath == Self.customSourceTag
-                            ? "Title (optional, defaults to Todos)"
+                            ? "Title (optional)"
                             : "Title override (optional)",
                         text: $customTitle
                     )
                     .onChange(of: customTitle) { _, _ in syncRawJSONFromForm() }
                 }
 
-                if !isEditingNonTodoBlock {
+                if presentation == .todos || presentation == .notes {
                     Section("Display") {
+                        if presentation == .notes {
+                            Picker("Layout", selection: $notesLayout) {
+                                ForEach(NotesViewLayout.allCases) { layout in
+                                    Text(layout.label).tag(layout)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .onChange(of: notesLayout) { _, _ in syncRawJSONFromForm() }
+                            Menu {
+                                ForEach(SortKey.standardViewKeys.filter { $0 != .matchingCount }) { key in
+                                    Button(key.label) {
+                                        let direction = sortSpec.primary.key == key
+                                            ? sortSpec.primary.direction.toggled : key.defaultDirection
+                                        setNotesSort(SortSpec(key: key, direction: direction))
+                                    }
+                                }
+                                CustomSortSubmenu(
+                                    currentSort: sortSpec,
+                                    standardKeys: SortKey.standardViewKeys.filter { $0 != .matchingCount },
+                                    propertyOptions: store.availableCustomSortOptions,
+                                    onSelectSort: setNotesSort
+                                )
+                            } label: {
+                                LabeledContent("Sort", value: sortSpec.shortSummary)
+                            }
+                        } else {
                         Picker("Layout", selection: $todoLayout) {
                             ForEach(TodoViewLayout.allCases) { layout in
                                 Text(layout.label).tag(layout)
@@ -1373,6 +1389,7 @@ struct InlineViewBlockEditorSheet: View {
                             syncRawJSONFromForm()
                         }
 
+                        }
                         Stepper(value: $limit, in: InlineViewBlockSpec.minLimit...InlineViewBlockSpec.maxLimit) {
                             HStack {
                                 Text("Show up to")
@@ -1383,6 +1400,24 @@ struct InlineViewBlockEditorSheet: View {
                             }
                         }
                         .onChange(of: limit) { _, _ in syncRawJSONFromForm() }
+                    }
+                }
+
+                if presentation == .notes && notesLayout == .list {
+                    Section("Show Properties") {
+                        ForEach(NotesRowPropertyCatalog.options(in: store)) { option in
+                            Toggle(option.label, isOn: Binding(
+                                get: { rowProperties?.contains(option.key) ?? false },
+                                set: { selected in
+                                    var fields = rowProperties ?? []
+                                    fields.removeAll { $0 == option.key }
+                                    if selected { fields.append(option.key) }
+                                    rowProperties = fields
+                                    syncRawJSONFromForm()
+                                }
+                            ))
+                            .accessibilityIdentifier("inline-view-property-" + option.key.rawValue)
+                        }
                     }
                 }
 
@@ -1418,7 +1453,7 @@ struct InlineViewBlockEditorSheet: View {
 
                     if let count = cachedPreviewCount {
                         HStack {
-                            Text(isEditingNonTodoBlock ? "Matching items" : "Matching todos")
+                            Text(presentation == .notes ? "Matching notes" : "Matching items")
                                 .foregroundStyle(.secondary)
                             Spacer()
                             Text("\(count)")
@@ -1478,10 +1513,17 @@ struct InlineViewBlockEditorSheet: View {
                     store: store,
                     filter: $filter,
                     archived: $archived,
+                    permitsRelativePaths: true,
                     onFilterChanged: { syncRawJSONFromForm() }
                 )
             }
         }
+    }
+
+    private func setNotesSort(_ sort: SortSpec) {
+        sortSpec = sort
+        didEditSort = true
+        syncRawJSONFromForm()
     }
 
     private func syncRawJSONFromForm() {

@@ -3,6 +3,25 @@ import XCTest
 @testable import spiti_search_engine
 
 final class ViewQueryTests: XCTestCase {
+    func testRelativePathBindingPrecedesCandidateSelection() throws {
+        let texts = [
+            "projects/spiti/work.md": "# Work",
+            "projects/spiti/work/next.md": "# Next",
+            "projects/spiti/workshop.md": "# Workshop",
+        ]
+        let read: (String) -> String = { texts[$0] ?? "" }
+        let index = WorkspaceIndex.build(paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in .distantPast })
+        let context = ViewEvaluator.Context(index: index, textForPath: read, currentMemberID: nil)
+        let local = FilterRule(field: .path, op: .startsWith, value: .string("./work"))
+        let view = WorkspaceView(title: "Work", filter: FilterGroup(children: [.group(FilterGroup(children: [.rule(local)]))]))
+        let prepared = try ViewEvaluator.prepare(view, directory: CanonicalLogicalPath("/projects/spiti"))
+        XCTAssertEqual(
+            ViewEvaluator.evaluate(view: prepared, context: context).matchingNotePaths,
+            ["projects/spiti/work.md", "projects/spiti/work/next.md"]
+        )
+        XCTAssertThrowsError(try ViewEvaluator.prepare(view, directory: nil))
+    }
+
     func testDatePresetsKeepTheSameMatchesAfterEncoding() throws {
         let calendar = Calendar.current
         let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 12)))

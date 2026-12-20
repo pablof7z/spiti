@@ -1074,10 +1074,15 @@ private struct StandaloneFilterCriterionEditor: View {
 /// Unified live-updating Filter popover (iPad / Mac) & medium-detent sheet (iPhone).
 /// Lets users browse active filters, drill into any category, and toggle multiple criteria
 /// in one continuous NavigationStack without stacking modal sheets.
+private extension EnvironmentValues {
+    @Entry var permitsRelativeViewPaths = false
+}
+
 struct FilterBuilderPopover: View {
     @ObservedObject var store: WorkspaceStore
     @Binding var filter: FilterGroup
     var archived: Binding<ArchiveFilterMode>? = nil
+    var permitsRelativePaths = false
     var onFilterChanged: (() -> Void)? = nil
 
     @State private var navigationPath = NavigationPath()
@@ -1094,6 +1099,7 @@ struct FilterBuilderPopover: View {
                 onFilterChanged: onFilterChanged
             )
         }
+        .environment(\.permitsRelativeViewPaths, permitsRelativePaths)
         .frame(minWidth: 320, idealWidth: 360, minHeight: 380, idealHeight: 500)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
@@ -1663,6 +1669,8 @@ struct FilterCriterionEditorView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var state: FilterCriterionEditorState
     @State private var searchText = ""
+    @State private var relativePathInput = ""
+    @Environment(\.permitsRelativeViewPaths) private var permitsRelativePaths
     @FocusState private var dateWindowDaysFocused: Bool
     @State private var expandedTreeNodeIDs: Set<String> = []
     @State private var showsCustomPathDepth = false
@@ -1806,6 +1814,27 @@ struct FilterCriterionEditorView: View {
             VStack(spacing: 8) {
                 inlineSearchBar(prompt: "Search folders & notes")
 
+                if permitsRelativePaths {
+                    HStack {
+                        TextField("Relative path (e.g. ./work)", text: $relativePathInput)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("criterion-relative-path")
+                            .onSubmit(addRelativePath)
+                        Button("Add", action: addRelativePath)
+                            .disabled(!WorkspacePath.isRelativeFilterPath(relativePathInput))
+                    }
+                    ForEach(state.selectedValues.filter(WorkspacePath.isRelativeFilterPath).sorted(), id: \.self) { path in
+                        Button(role: .destructive) {
+                            state.selectedValues.remove(path)
+                        } label: {
+                            Label(path, systemImage: "minus.circle")
+                        }
+                        .accessibilityLabel("Remove path \(path)")
+                    }
+                }
+
+
                 Toggle("Exclude", isOn: $state.isNegated)
                     .toggleStyle(.switch)
                     .accessibilityIdentifier("criterion-negate-toggle")
@@ -1895,6 +1924,13 @@ struct FilterCriterionEditorView: View {
                 )
             }
         }
+    }
+
+    private func addRelativePath() {
+        let path = relativePathInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard WorkspacePath.isRelativeFilterPath(path) else { return }
+        state.selectedValues.insert(path)
+        relativePathInput = ""
     }
 
     private var pathDepthMenu: some View {

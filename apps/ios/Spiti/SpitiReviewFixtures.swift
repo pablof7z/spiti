@@ -26,6 +26,7 @@ enum UIReviewScenario: String {
     case wysiwygMarkdown = "wysiwyg-markdown"
     case linkListShowcase = "link-list-showcase"
     case inlinedViewsShowcase = "inlined-views-showcase"
+    case inlineNotesViewShowcase = "inline-notes-view-showcase"
     case typingPerfLarge = "typing-perf-large"
     case typingPerfLinklist = "typing-perf-linklist"
     case padShowcase = "pad-showcase"
@@ -137,6 +138,7 @@ enum SpitiReviewFixtures {
             || scenario == .linkedNoteRendering
             || scenario == .linkListShowcase
             || scenario == .inlinedViewsShowcase
+            || scenario == .inlineNotesViewShowcase
             || scenario == .typingPerfLarge
             || scenario == .typingPerfLinklist
             || scenario == .padShowcase,
@@ -698,6 +700,27 @@ enum SpitiReviewFixtures {
 
             - [ ] Confirm car deck boarding time #travel
             """)
+
+        case .inlineNotesViewShowcase:
+            store.edit(WorkspacePath.rootStoragePath, text: """
+            # Project Overview
+
+            Notes for the current workstream.
+
+            ```spiti-view
+            {
+              "title": "Project Work",
+              "viewAs": "notes",
+              "where": ["path", "under", "./work"],
+              "sort": "title",
+              "limit": 1,
+              "rowProperties": ["status", "updated_at", "unread"]
+            }
+            ```
+            """)
+            store.edit("work/decision.md", text: "---\nstatus: in-progress\n---\n# Decision")
+            store.edit("work/review.md", text: "# Review")
+            store.edit("workshop.md", text: "# Workshop")
 
         case .noteImageDisplay:
             for (name, size) in [("tall", CGSize(width: 320, height: 560)), ("wide", CGSize(width: 480, height: 120))] {

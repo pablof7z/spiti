@@ -1330,19 +1330,28 @@ struct WorkspaceSplitView: View {
                 return true
             },
             onOpenNote: { resolved in
-                let targetSelection: WorkspaceSidebarSelection = WorkspacePath.isRoot(resolved)
-                    ? .home
-                    : .note(path: resolved)
-                WorkspaceNavigator.execute(
-                    selection: targetSelection,
-                    disposition: disposition,
-                    sourcePaneID: sourcePaneID,
-                    controller: controller,
-                    availableSize: macSplitContainerSize,
-                    openExternalURL: { openURL($0) },
-                    openInNewWindow: onOpenInNewWindow.map { handler in { sel, focus in handler(sel, focus, nil) } }
+                handleMacResolvedNoteOpen(
+                    WorkspaceResolvedNoteTarget(path: resolved), disposition: disposition,
+                    sourcePaneID: sourcePaneID, controller: controller
                 )
             }
+        )
+    }
+
+    private func handleMacResolvedNoteOpen(
+        _ target: WorkspaceResolvedNoteTarget,
+        disposition: OpenDisposition,
+        sourcePaneID: UUID?,
+        controller: WorkspaceLayoutController
+    ) {
+        WorkspaceNavigator.execute(
+            selection: target.selection,
+            disposition: disposition,
+            sourcePaneID: sourcePaneID,
+            controller: controller,
+            availableSize: macSplitContainerSize,
+            openExternalURL: { openURL($0) },
+            openInNewWindow: onOpenInNewWindow.map { handler in { sel, focus in handler(sel, focus, nil) } }
         )
     }
 
@@ -1479,6 +1488,9 @@ struct WorkspaceSplitView: View {
                             controller: controller
                         )
                     }
+                    .environment(\.workspaceOpenResolvedNote) { target, disposition in
+                        handleMacResolvedNoteOpen(target, disposition: disposition, sourcePaneID: controller.activePaneID, controller: controller)
+                    }
                     .environment(\.workspaceOpenWebLink) { url, disposition in
                         handleMacOpenWebLink(url: url, disposition: disposition, sourcePaneID: controller.activePaneID)
                     }
@@ -1609,6 +1621,9 @@ struct WorkspaceSplitView: View {
 
         macSplitLeafRootContent(pane: pane, isActive: true, controller: controller)
         .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
+        .environment(\.workspaceOpenResolvedNote) { target, disposition in
+            handleMacResolvedNoteOpen(target, disposition: disposition, sourcePaneID: pane.id, controller: controller)
+        }
         .environment(\.workspaceOpenWebLink, perPaneWebLinkHandler)
         .environment(\.workspaceOpenInNewWindow, onOpenInNewWindow.map { handler in
             { targetSelection in
@@ -1855,6 +1870,9 @@ struct WorkspaceSplitView: View {
         }
         .environment(\.isActiveWorkspacePane, isActive)
         .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
+        .environment(\.workspaceOpenResolvedNote) { target, disposition in
+            handleMacResolvedNoteOpen(target, disposition: disposition, sourcePaneID: pane.id, controller: controller)
+        }
         .environment(\.workspaceOpenWebLink, perPaneWebLinkHandler)
         .environment(\.workspaceOpenInNewWindow, onOpenInNewWindow.map { handler in
             { targetSelection in
