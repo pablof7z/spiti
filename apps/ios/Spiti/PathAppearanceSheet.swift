@@ -339,14 +339,16 @@ private struct PathGeneralChangesContentView: View {
 }
 
 extension PathSettingsSectionItem {
-    /// Settings contributed by Markdown notes and folders.
+    /// Sidebar Sort / Collapse / Show Archived section contributed only for folder targets.
+    /// Returns `nil` for leaf notes so per-folder sidebar sort controls never appear on leaf note settings.
     @MainActor
-    static func noteSections(
+    static func folderSidebarSortSection(
         store: WorkspaceStore,
         sync: WorkspaceSyncCoordinator,
         target: SettingsPathTarget
-    ) -> [PathSettingsSectionItem] {
-        let sort = PathSettingsSectionItem(
+    ) -> PathSettingsSectionItem? {
+        guard target.isDirectory else { return nil }
+        return PathSettingsSectionItem(
             id: "sort",
             title: "Sort",
             systemImage: "arrow.up.arrow.down",
@@ -356,11 +358,21 @@ extension PathSettingsSectionItem {
         ) {
             PathSortContentView(store: store, sync: sync, target: target)
         }
+    }
+
+    /// Settings contributed by Markdown notes and folders.
+    @MainActor
+    static func noteSections(
+        store: WorkspaceStore,
+        sync: WorkspaceSyncCoordinator,
+        target: SettingsPathTarget
+    ) -> [PathSettingsSectionItem] {
+        let sort = folderSidebarSortSection(store: store, sync: sync, target: target)
         let hasRule = LayeredSettingsResolver.folderTitleProperties(
             at: target.scopePath, rules: store.folderTitleRules, inherited: false
         ) != nil
         guard target.isDirectory || hasRule || store.pathCatalog.hasDescendant(of: target.scopePath) else {
-            return [sort]
+            return [sort].compactMap { $0 }
         }
         return [sort, PathSettingsSectionItem(
             id: "title-properties",
@@ -370,7 +382,7 @@ extension PathSettingsSectionItem {
             accessibilityIdentifier: "folder-title-properties"
         ) {
             FolderTitlePropertiesSettings(store: store, sync: sync, target: target)
-        }]
+        }].compactMap { $0 }
     }
 }
 
@@ -783,7 +795,7 @@ struct PathSortContentView: View {
             } header: {
                 Text("Sort By")
             } footer: {
-                Text("Keeps this folder's sidebar items and link list in the same order.")
+                Text("Sets the order of this folder's items in the sidebar.")
             }
 
             Section("Order") {
@@ -832,7 +844,7 @@ struct PathSortContentView: View {
             } header: {
                 Text("Collapse Inactive")
             } footer: {
-                Text("When a folder has more than 5 items, hides inactive items in the sidebar and link list behind a subtle expand row.")
+                Text("When a folder has more than 5 items, hides inactive items in the sidebar behind a subtle expand row.")
             }
 
             Section {
@@ -851,7 +863,7 @@ struct PathSortContentView: View {
                 .toggleStyle(.switch)
                 .accessibilityIdentifier("path-sort-show-archived-toggle")
             } footer: {
-                Text("Temporarily reveals archived items in this folder's sidebar and link list.")
+                Text("Temporarily reveals archived items in this folder's sidebar.")
             }
 
             if let errorMessage {

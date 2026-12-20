@@ -373,4 +373,90 @@ final class PathShellTests: XCTestCase {
         let ids = collectAccessibilityIDs(in: host.view)
         XCTAssertFalse(ids.contains("filter-builder-done"), "Embedded ViewFiltersSettingsContentView must not render a duplicate Done button")
     }
+
+    func testFolderSidebarSortSectionOnlyAppearsForFoldersAndPreservesSidebarSort() throws {
+        let dir = try makeTempDir()
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+        store.edit("projects/spiti/README.md", text: "# Spiti+\n")
+        store.edit("projects/spiti/alpha.md", text: "# Alpha\n")
+        store.edit("projects/spiti/zeta.md", text: "# Zeta\n")
+
+        // 1. Leaf note: `folderSidebarSortSection` must return nil and PathSettingsSheet must NOT show the Sort row.
+        let leafTarget = LayeredSettingsResolver.target(
+            forNotePath: "projects/spiti/alpha.md",
+            title: "Alpha",
+            in: store.pathCatalog
+        )
+        XCTAssertFalse(leafTarget.isDirectory)
+        XCTAssertNil(
+            PathSettingsSectionItem.folderSidebarSortSection(store: store, sync: sync, target: leafTarget),
+            "Leaf notes must not show the folder sidebar Sort section in Path Settings"
+        )
+
+        func mountedTexts(for target: SettingsPathTarget, notePath: String) -> Set<String> {
+            let sheet = PathSettingsSheet(
+                store: store,
+                sync: sync,
+                target: target,
+                notePath: notePath,
+                noteTitle: target.displayTitle,
+                contributedSections: [
+                    PathSettingsSectionItem.folderSidebarSortSection(store: store, sync: sync, target: target)
+                ].compactMap { $0 }
+            )
+            .environment(\.horizontalSizeClass, .regular)
+
+            let window = UIWindow(frame: CGRect(origin: .zero, size: CGSize(width: 900, height: 700)))
+            let host = UIHostingController(rootView: sheet)
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            host.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            defer { window.isHidden = true }
+
+            var texts = Set<String>()
+            func collect(in view: UIView) {
+                if let label = view as? UILabel, let text = label.text, !text.isEmpty {
+                    texts.insert(text)
+                }
+                for subview in view.subviews {
+                    collect(in: subview)
+                }
+            }
+            collect(in: host.view)
+            return texts
+        }
+
+        let leafTexts = mountedTexts(for: leafTarget, notePath: "projects/spiti/alpha.md")
+        XCTAssertFalse(leafTexts.contains("Sort"), "Leaf note PathSettingsSheet must omit the Sort section")
+        XCTAssertFalse(leafTexts.contains("Collapse Inactive"), "Leaf note PathSettingsSheet must not mount PathSortContentView")
+
+        // 2. Folder: `folderSidebarSortSection` returns Sort, PathSettingsSheet mounts it, and sidebar sort remains independent.
+        let folderTarget = LayeredSettingsResolver.target(
+            forNotePath: "projects/spiti/README.md",
+            title: "Spiti+",
+            in: store.pathCatalog
+        )
+        XCTAssertTrue(folderTarget.isDirectory)
+        let folderSection = PathSettingsSectionItem.folderSidebarSortSection(store: store, sync: sync, target: folderTarget)
+        XCTAssertEqual(folderSection?.id, "sort")
+        let folderTexts = mountedTexts(for: folderTarget, notePath: "projects/spiti/README.md")
+        XCTAssertTrue(
+            folderTexts.contains("Sort") || folderTexts.contains("Collapse Inactive") || folderTexts.contains("Show Archived"),
+            "Folder PathSettingsSheet must render sidebar sort controls (found: \(folderTexts.sorted()))"
+        )
+
+        // Verify independent sidebar sort still reorders children under /projects/spiti.
+        try store.setPersonalPathFolderSort(SortSpec(key: .title, direction: .descending), forScopePath: folderTarget.scopePath)
+        func findNode(named name: String, in nodes: [WorkspaceSidebarNode]) -> WorkspaceSidebarNode? {
+            for node in nodes {
+                if node.title == name { return node }
+                if let children = node.children, let found = findNode(named: name, in: children) { return found }
+            }
+            return nil
+        }
+        let spitiNode = try XCTUnwrap(findNode(named: "Spiti+", in: store.sidebarTree))
+        XCTAssertEqual((spitiNode.children ?? []).map(\.title), ["Zeta", "Alpha"])
+    }
 }
