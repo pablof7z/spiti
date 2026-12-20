@@ -849,6 +849,67 @@ final class MosaicoPluginTests: XCTestCase {
     }
 
     @MainActor
+    func testRebindingAgentDoesNotOverlapBlockingMetadataWaits() async throws {
+        let plugin = MosaicoUIPlugin()
+        let context = MockMosaicoHostContext()
+        context.bindingsByPropertyKey["mosaico-agent"] = [
+            ("/projects/spiti/work/a", "flint-138-agy"),
+        ]
+
+        let snapshot = MosaicoSessionPropertiesSnapshot(
+            revision: "rev-1",
+            sessions: [:]
+        )
+        let snapshotData = try JSONEncoder().encode(snapshot)
+        let firstWaitStarted = expectation(description: "first metadata wait started")
+        let secondWaitStarted = expectation(description: "replacement metadata wait started")
+        var waitCallCount = 0
+        var activeWaitCount = 0
+        var maximumActiveWaitCount = 0
+        var waitContinuations: [CheckedContinuation<Data, Never>] = []
+
+        context.queryHandler = { _, queryID, _ in
+            if queryID == "session_properties" {
+                return snapshotData
+            }
+            guard queryID == "wait_session_properties" else { return Data() }
+            waitCallCount += 1
+            activeWaitCount += 1
+            maximumActiveWaitCount = max(maximumActiveWaitCount, activeWaitCount)
+            if waitCallCount == 1 {
+                firstWaitStarted.fulfill()
+            } else if waitCallCount == 2 {
+                secondWaitStarted.fulfill()
+            }
+            let data = await withCheckedContinuation { continuation in
+                waitContinuations.append(continuation)
+            }
+            activeWaitCount -= 1
+            return data
+        }
+
+        let sink = PluginMetadataSink { _ in }
+        plugin.onComputedMetadataLifecycleChanged(enabled: true, context: context, sink: sink)
+        await fulfillment(of: [firstWaitStarted], timeout: 2.0)
+
+        context.bindingsByPropertyKey["mosaico-agent"] = [
+            ("/projects/spiti/work/b", "ember-agy"),
+        ]
+        plugin.onComputedMetadataLifecycleChanged(enabled: true, context: context, sink: sink)
+        try await Task.sleep(for: .milliseconds(100))
+
+        XCTAssertEqual(waitCallCount, 1, "A lifecycle refresh must not start a second blocking FFI wait")
+        XCTAssertEqual(maximumActiveWaitCount, 1)
+
+        waitContinuations[0].resume(returning: Data())
+        await fulfillment(of: [secondWaitStarted], timeout: 2.0)
+        XCTAssertEqual(maximumActiveWaitCount, 1)
+
+        plugin.onComputedMetadataLifecycleChanged(enabled: false, context: context, sink: sink)
+        waitContinuations[1].resume(returning: Data())
+    }
+
+    @MainActor
     func testRebindingAgentClearsStaleMetadataImmediatelyBeforeAsyncQuery() async throws {
         let plugin = MosaicoUIPlugin()
         let context = MockMosaicoHostContext()
