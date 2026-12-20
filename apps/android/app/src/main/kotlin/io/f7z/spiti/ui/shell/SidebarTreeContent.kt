@@ -79,9 +79,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.views.FolderCollapseWindow
-import io.f7z.spiti.domain.views.FolderSortDirection
-import io.f7z.spiti.domain.views.FolderSortField
-import io.f7z.spiti.domain.views.FolderSortSetting
+import io.f7z.spiti.domain.views.ItemSortContext
+import io.f7z.spiti.domain.views.ItemSorter
 import io.f7z.spiti.domain.views.LayeredSettingsResolver
 import io.f7z.spiti.domain.views.PathQuickActions
 import io.f7z.spiti.domain.views.QuickActionSurface
@@ -97,6 +96,9 @@ import io.f7z.spiti.state.SyncStatus
 import io.f7z.spiti.state.WorkspaceDestination
 import io.f7z.spiti.state.WorkspaceStore
 import io.f7z.spiti.state.WorkspaceUiState
+import io.f7z.spiti.ui.views.SortDialog
+import io.f7z.spiti.domain.workspace.WorkspaceIndex
+import java.time.Instant
 import java.util.Locale
 
 private sealed interface VisibleSidebarRow {
@@ -134,6 +136,7 @@ fun SidebarTreeContent(
     var expandedIds by remember(state.activeGroupId) { mutableStateOf(setOf<String>()) }
     var expandedCollapsedFolders by remember(state.activeGroupId) { mutableStateOf(setOf<String>()) }
     var contextNode by remember { mutableStateOf<WorkspaceSidebarNode?>(null) }
+    var folderSortTarget by remember(state.activeGroupId) { mutableStateOf<SettingsPathTarget?>(null) }
     var moveNodeTarget by remember { mutableStateOf<WorkspaceSidebarNode?>(null) }
     var deleteNodeTarget by remember { mutableStateOf<WorkspaceSidebarNode?>(null) }
     val pluginHostState by store.pluginHost.state.collectAsState()
@@ -160,6 +163,10 @@ fun SidebarTreeContent(
         state.createdAtByPath,
         state.updatedAtByPath,
         state.activeGroupId,
+        state.groupPresenceByPath,
+        state.pathMetadata,
+        state.index,
+        state.roster,
     ) {
         flattenSidebarTree(
             nodes = state.sidebarTree,
@@ -171,6 +178,10 @@ fun SidebarTreeContent(
             localSettings = state.localSettings,
             createdAtByPath = state.createdAtByPath,
             updatedAtByPath = state.updatedAtByPath,
+            index = state.index,
+            sortContext = ItemSortContext(
+                state.groupPresenceByPath, state.pathMetadata, propertyRegistry = state.index.propertyRegistry, roster = state.roster,
+            ),
         )
     }
 
@@ -487,6 +498,12 @@ fun SidebarTreeContent(
                                         })
                                     }
                                 }
+                                if (groupId != null && state.canMutateGroupSettings && (node.isDirectory || hasChildren)) {
+                                    DropdownMenuItem(text = { Text("Sort Folder…") }, onClick = {
+                                        contextNode = null
+                                        folderSortTarget = actionTarget
+                                    })
+                                }
                                 if (onConfigureQuickActions != null) {
                                     DropdownMenuItem(text = { Text("Quick Action Settings") }, onClick = {
                                         contextNode = null
@@ -563,6 +580,22 @@ fun SidebarTreeContent(
         ProfileFooterBar(
             state = state,
             onOpenSettings = onOpenSettings,
+        )
+    }
+
+    folderSortTarget?.let { target ->
+        val groupId = state.activeGroupId
+        SortDialog(
+            sort = LayeredSettingsResolver.resolveFolderSort(
+                target.scopePath, groupId ?: "local", state.sharedPathSettings, state.localSettings,
+            ),
+            fields = io.f7z.spiti.ui.views.buildSortFields(state.index.allPropertyKeys, store.pluginHost.computedPropertyDescriptors),
+            title = "Sort Folder",
+            onApply = { sort ->
+                store.updateFolderSort(target, sort, groupId)
+                folderSortTarget = null
+            },
+            onDismiss = { folderSortTarget = null },
         )
     }
 
@@ -1027,33 +1060,6 @@ fun ProfileAvatar(
 
 private const val SIDEBAR_SIBLING_COLLAPSE_THRESHOLD = 5
 
-private fun sortSidebarNodes(
-    list: List<WorkspaceSidebarNode>,
-    sort: FolderSortSetting,
-    createdAtByPath: Map<String, Long>,
-    updatedAtByPath: Map<String, Long>,
-): List<WorkspaceSidebarNode> {
-    if (sort == FolderSortSetting.DEFAULT || list.size <= 1) return list
-    val comparator = Comparator<WorkspaceSidebarNode> { a, b ->
-        val primary = when (sort.field) {
-            FolderSortField.ALPHABETICAL -> a.title.compareTo(b.title, ignoreCase = true)
-            FolderSortField.CREATED_AT -> {
-                val ac = createdAtByPath[a.notePath] ?: 0L
-                val bc = createdAtByPath[b.notePath] ?: 0L
-                ac.compareTo(bc)
-            }
-            FolderSortField.UPDATED_AT -> {
-                val au = updatedAtByPath[a.notePath] ?: 0L
-                val bu = updatedAtByPath[b.notePath] ?: 0L
-                au.compareTo(bu)
-            }
-        }
-        val ordered = if (sort.direction == FolderSortDirection.DESCENDING) -primary else primary
-        if (ordered != 0) ordered else a.title.compareTo(b.title, ignoreCase = true)
-    }
-    return list.sortedWith(comparator)
-}
-
 private fun flattenSidebarTree(
     nodes: List<WorkspaceSidebarNode>,
     expandedIds: Set<String>,
@@ -1064,6 +1070,8 @@ private fun flattenSidebarTree(
     localSettings: io.f7z.spiti.domain.views.LocalSettingsDocument,
     createdAtByPath: Map<String, Long>,
     updatedAtByPath: Map<String, Long>,
+    index: WorkspaceIndex,
+    sortContext: ItemSortContext,
     nowMs: Long = System.currentTimeMillis(),
 ): List<VisibleSidebarRow> {
     val out = ArrayList<VisibleSidebarRow>()
@@ -1074,7 +1082,16 @@ private fun flattenSidebarTree(
 
     fun visit(list: List<WorkspaceSidebarNode>, folderPath: String, depth: Int) {
         val sort = LayeredSettingsResolver.resolveFolderSort(folderPath, groupKey, sharedSettings, localSettings)
-        val sorted = sortSidebarNodes(list, sort, createdAtByPath, updatedAtByPath)
+        val sorted = ItemSorter.sort(list, sort, sortContext.zone) { node ->
+            val entry = index.entry(node.notePath)
+            sortContext.forPath(
+                title = node.title,
+                path = node.notePath,
+                createdAt = entry?.createdAt ?: createdAtByPath[node.notePath]?.takeIf { it > 0L }?.let(Instant::ofEpochMilli),
+                updatedAtMs = entry?.updatedAtMs ?: updatedAtByPath[node.notePath] ?: 0L,
+                properties = entry?.frontmatterProperties.orEmpty(),
+            )
+        }
         val collapseWindow = LayeredSettingsResolver.resolveFolderCollapseWindow(folderPath, groupKey, sharedSettings, localSettings)
         val windowMs = collapseWindow.millis
         val shouldCollapse = windowMs != null &&

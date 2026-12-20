@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import io.f7z.spiti.domain.invites.NotesInviteLinkParser
 import io.f7z.spiti.state.ExternalLinkPrompt
 import io.f7z.spiti.state.WorkspaceStore
+import io.f7z.spiti.ui.commands.LauncherShortcutRequest
 import io.f7z.spiti.ui.commands.WorkspaceHotkeys
 import io.f7z.spiti.ui.onboarding.OnboardingScreen
 import io.f7z.spiti.ui.settings.SettingsScreen
@@ -35,13 +36,15 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var store: WorkspaceStore
     private var deepLinkSignal by mutableIntStateOf(0)
-    private var commandPaletteRequested by mutableStateOf(false)
+    private lateinit var hotkeys: WorkspaceHotkeys
+    private var shortcutRequest by mutableStateOf<LauncherShortcutRequest?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val app = application as SpitiApplication
         store = app.workspaceStore
+        hotkeys = WorkspaceHotkeys(store.localStore, this)
         routeIntent(intent)
 
         setContent {
@@ -55,16 +58,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(commandPaletteRequested) {
-                if (commandPaletteRequested) showingSettings = false
+            LaunchedEffect(shortcutRequest) {
+                if (shortcutRequest != null) showingSettings = false
             }
 
             SpitiTheme(appearance = appearance) {
                 SpitiAppRoot(
                     store = store,
                     showingSettings = showingSettings,
-                    commandPaletteRequested = commandPaletteRequested,
-                    onCommandPaletteHandled = { commandPaletteRequested = false },
+                    hotkeys = hotkeys,
+                    shortcutRequest = shortcutRequest,
+                    onShortcutHandled = { shortcutRequest = null },
                     onOpenSettings = { showingSettings = true },
                     onCloseSettings = { showingSettings = false },
                 )
@@ -73,12 +77,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (::store.isInitialized && store.uiState.value.activeGroupId != null &&
-            WorkspaceHotkeys.matchesPalette(this, event)
-        ) {
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) commandPaletteRequested = true
-            return true
-        }
+        if (::hotkeys.isInitialized && store.uiState.value.activeGroupId != null &&
+            hotkeys.handle(event) { shortcutRequest = LauncherShortcutRequest(it) }
+        ) return true
         return super.dispatchKeyEvent(event)
     }
 
@@ -101,8 +102,9 @@ class MainActivity : ComponentActivity() {
 private fun SpitiAppRoot(
     store: WorkspaceStore,
     showingSettings: Boolean,
-    commandPaletteRequested: Boolean,
-    onCommandPaletteHandled: () -> Unit,
+    hotkeys: WorkspaceHotkeys,
+    shortcutRequest: LauncherShortcutRequest?,
+    onShortcutHandled: () -> Unit,
     onOpenSettings: () -> Unit,
     onCloseSettings: () -> Unit,
 ) {
@@ -135,6 +137,7 @@ private fun SpitiAppRoot(
             SettingsScreen(
                 store = store,
                 state = state,
+                hotkeys = hotkeys,
                 onClose = onCloseSettings,
             )
         }
@@ -143,8 +146,9 @@ private fun SpitiAppRoot(
                 store = store,
                 state = state,
                 onOpenSettings = onOpenSettings,
-                commandPaletteRequested = commandPaletteRequested,
-                onCommandPaletteHandled = onCommandPaletteHandled,
+                hotkeys = hotkeys,
+                shortcutRequest = shortcutRequest,
+                onShortcutHandled = onShortcutHandled,
             )
         }
     }

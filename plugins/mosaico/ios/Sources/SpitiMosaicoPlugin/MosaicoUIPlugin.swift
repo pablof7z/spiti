@@ -299,7 +299,10 @@ public final class MosaicoUIPlugin:
                 systemImage: "plus.rectangle.on.folder",
                 acceptsPathInput: true,
                 perform: { input in
-                    if let targetPath = Self.resolvedNonExistentMountPath(from: input, context: context) {
+                    let scopePath = context.selectedLogicalPath
+                    if let input, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                       let targetPath = try? context.canonicalMountPath(input, relativeTo: scopePath),
+                       !context.pathExists(targetPath) {
                         context.presentSheet(
                             AnyView(
                                 NavigationStack {
@@ -308,7 +311,6 @@ public final class MosaicoUIPlugin:
                                         suggestedMountPath: targetPath,
                                         context: context,
                                         onSave: { binding in
-                                            try context.upsertMount(binding)
                                             context.dismissSheet()
                                             if let path = binding.mountPath {
                                                 context.openPath(path)
@@ -323,10 +325,9 @@ public final class MosaicoUIPlugin:
                         )
                         return .handled
                     }
-                    let scopePath = Self.defaultScopePath(for: context.selectedLogicalPath)
                     return .promptLauncher(
                         PluginLauncherPrompt(
-                            scopePath: scopePath,
+                            scopePath: scopePath == "/" ? nil : scopePath,
                             query: "mosaico",
                             selectQuery: true,
                             verb: "Mount Mosaico View"
@@ -388,37 +389,6 @@ public final class MosaicoUIPlugin:
             )
         )
         return commands
-    }
-
-    private static func resolvedNonExistentMountPath(
-        from input: String?,
-        context: any PluginHostContext
-    ) -> String? {
-        guard let raw = input?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-            return nil
-        }
-        let candidate: String
-        if raw.hasPrefix("/") {
-            candidate = MosaicoMountEditorView.normalizeLogicalPath(raw)
-        } else if let scope = defaultScopePath(for: context.selectedLogicalPath), scope != "/" {
-            candidate = MosaicoMountEditorView.normalizeLogicalPath("\(scope)/\(raw)")
-        } else {
-            candidate = MosaicoMountEditorView.normalizeLogicalPath("/\(raw)")
-        }
-        guard !candidate.isEmpty, candidate != "/", !context.pathExists(candidate) else {
-            return nil
-        }
-        return candidate
-    }
-
-    private static func defaultScopePath(for selectedLogicalPath: String?) -> String? {
-        guard let selected = selectedLogicalPath?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !selected.isEmpty,
-              selected != "/" else {
-            return nil
-        }
-        let normalized = MosaicoMountEditorView.normalizeLogicalPath(selected)
-        return normalized == "/" ? nil : normalized
     }
 
     @MainActor

@@ -23,6 +23,7 @@ use crate::client::{
     CHAT_BACKFILL_LIMIT, KIND_CHAT, MOSAICO_OP_SESSION_DISPATCH, MosaicoNip29Client,
     all_tag_values, custom_tag, ensure_hash_prefix, first_tag_value, has_tag, strip_hash_prefix,
 };
+use crate::mount_filters::MosaicoMountFilters;
 use crate::signer::MosaicoLocalConfig;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,126 +41,10 @@ pub struct MosaicoMountOptions {
     pub view: MosaicoViewMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub include_workspaces: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub exclude_workspaces: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub include_channels: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub exclude_channels: Vec<String>,
+    #[serde(flatten)]
+    pub(crate) filters: MosaicoMountFilters,
     #[serde(default)]
     pub include_stopped_sessions: bool,
-}
-
-impl MosaicoMountOptions {
-    fn normalize_token(raw: &str) -> Option<String> {
-        let norm = strip_hash_prefix(raw.trim()).to_ascii_lowercase();
-        (!norm.is_empty()).then_some(norm)
-    }
-
-    fn effective_include_workspaces(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        if let Some(ws) = self.workspace.as_deref().and_then(Self::normalize_token) {
-            out.push(ws);
-        }
-        for ws in &self.include_workspaces {
-            if let Some(norm) = Self::normalize_token(ws) {
-                if !out.contains(&norm) {
-                    out.push(norm);
-                }
-            }
-        }
-        out
-    }
-
-    fn effective_exclude_workspaces(&self) -> Vec<String> {
-        self.exclude_workspaces
-            .iter()
-            .filter_map(|ws| Self::normalize_token(ws))
-            .collect()
-    }
-
-    fn matches_workspace_names(&self, ws_names: &[&str]) -> bool {
-        let normalized: Vec<String> = ws_names
-            .iter()
-            .filter_map(|w| Self::normalize_token(w))
-            .collect();
-        let includes = self.effective_include_workspaces();
-        if !includes.is_empty() && !normalized.iter().any(|w| includes.contains(w)) {
-            return false;
-        }
-        let excludes = self.effective_exclude_workspaces();
-        if !excludes.is_empty() && normalized.iter().any(|w| excludes.contains(w)) {
-            return false;
-        }
-        true
-    }
-
-    fn channel_matches_pattern(channel_norm: &str, pattern_norm: &str) -> bool {
-        channel_norm == pattern_norm
-            || channel_norm
-                .strip_prefix(pattern_norm)
-                .is_some_and(|rest| rest.starts_with('/'))
-    }
-
-    fn matches_channel(&self, channel_ref: &str) -> bool {
-        let Some(ch_norm) = Self::normalize_token(channel_ref) else {
-            return false;
-        };
-        let root_ws = ch_norm.split('/').next().unwrap_or("");
-        if !self.matches_workspace_names(&[root_ws]) {
-            return false;
-        }
-        let include_channels: Vec<String> = self
-            .include_channels
-            .iter()
-            .filter_map(|c| Self::normalize_token(c))
-            .collect();
-        if !include_channels.is_empty()
-            && !include_channels
-                .iter()
-                .any(|pat| Self::channel_matches_pattern(&ch_norm, pat))
-        {
-            return false;
-        }
-        let exclude_channels: Vec<String> = self
-            .exclude_channels
-            .iter()
-            .filter_map(|c| Self::normalize_token(c))
-            .collect();
-        if !exclude_channels.is_empty()
-            && exclude_channels
-                .iter()
-                .any(|pat| Self::channel_matches_pattern(&ch_norm, pat))
-        {
-            return false;
-        }
-        true
-    }
-
-    fn matches_session(&self, ws_names: &[&str], channels: &[String]) -> bool {
-        if !self.matches_workspace_names(ws_names) {
-            return false;
-        }
-        let has_include_ch = self
-            .include_channels
-            .iter()
-            .any(|c| Self::normalize_token(c).is_some());
-        let has_exclude_ch = self
-            .exclude_channels
-            .iter()
-            .any(|c| Self::normalize_token(c).is_some());
-        if has_include_ch {
-            return channels.iter().any(|ch| self.matches_channel(ch));
-        }
-        if has_exclude_ch && !channels.is_empty() {
-            return channels.iter().any(|ch| self.matches_channel(ch));
-        }
-        true
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -254,7 +139,8 @@ pub struct MosaicoCatalogChannelDto {
     pub about: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MosaicoCatalogDto {
     pub workspaces: Vec<String>,
     pub channels: Vec<MosaicoCatalogChannelDto>,
@@ -523,7 +409,7 @@ impl MosaicoPathProvider {
                 }
             }
 
-            if !opts.matches_session(&ws_names, &display_channels) {
+            if !opts.filters.matches_session(&ws_names, &display_channels) {
                 continue;
             }
 
@@ -554,7 +440,7 @@ impl MosaicoPathProvider {
         let mut by_slug: BTreeMap<String, MosaicoPermanentAgentDto> = BTreeMap::new();
         for p in profiles.values().filter(|p| p.is_backend) {
             let ws_refs: Vec<&str> = p.workspaces.iter().map(String::as_str).collect();
-            if !ws_refs.is_empty() && !opts.matches_workspace_names(&ws_refs) {
+            if !ws_refs.is_empty() && !opts.filters.matches_workspace_names(&ws_refs) {
                 continue;
             }
             for (slug, desc) in &p.agents {
@@ -619,7 +505,7 @@ impl MosaicoPathProvider {
 
         Ok(channels
             .into_iter()
-            .filter(|c| opts.matches_channel(&c.display_path))
+            .filter(|c| opts.filters.matches_channel(&c.display_path))
             .map(|c| {
                 let slug = strip_hash_prefix(&c.display_path).to_string();
                 let agents = agent_count_by_path
@@ -1197,7 +1083,7 @@ impl PathProvider for MosaicoPathProvider {
                 .collect();
             let permanent_agents = self.load_permanent_agents(&opts, &profiles);
             let dto = MosaicoRosterPayloadDto {
-                workspace: opts.workspace,
+                workspace: opts.filters.workspace,
                 sessions,
                 permanent_agents,
             };

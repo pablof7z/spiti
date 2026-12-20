@@ -527,6 +527,7 @@ fun EditorFormattingToolbar(
     onInsertPhoto: () -> Unit,
     onDone: () -> Unit,
     modifier: Modifier = Modifier,
+    onInsertView: (() -> Unit)? = null,
 ) {
     val activeFormats = remember(value.text, value.selection) {
         val doc = NoteMarkdown(value.text)
@@ -611,6 +612,14 @@ fun EditorFormattingToolbar(
                         onClick = { onApplyValue(MarkdownFormattingActions.insertLink(value)) },
                         testTag = "toolbar-link",
                     )
+                    if (onInsertView != null) {
+                        ToolbarTextChip(
+                            label = "Insert View",
+                            active = false,
+                            onClick = onInsertView,
+                            testTag = "toolbar-insert-view",
+                        )
+                    }
                     ToolbarIconButton(
                         icon = Icons.Default.AddPhotoAlternate,
                         contentDescription = "Insert photo",

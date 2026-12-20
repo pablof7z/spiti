@@ -186,7 +186,9 @@ private fun QuickActionEditor(
                 },
             ) { Text("Save") }
         },
-        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
+        dismissButton = {
+            TextButton(onClick = onCancel, modifier = Modifier.testTag("quick-action-editor-cancel")) { Text("Cancel") }
+        },
     )
 }
 

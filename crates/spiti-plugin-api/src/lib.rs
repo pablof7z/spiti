@@ -10,6 +10,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// Pure provider query that applies a mount editor draft to the current options.
+pub const PATCH_MOUNT_OPTIONS_QUERY: &str = "patch_mount_options";
+
 /// Typed error returned by compiled plugins and host plugin dispatch.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum PluginError {

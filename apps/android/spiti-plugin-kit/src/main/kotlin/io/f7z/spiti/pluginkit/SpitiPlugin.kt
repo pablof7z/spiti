@@ -139,6 +139,7 @@ data class PluginMountBinding(
     val mountPath: String?,
     val pattern: String? = null,
     val optionsJson: String = "{}",
+    val sourceToken: String? = null,
 )
 
 data class PluginLauncherPrompt(
@@ -379,6 +380,7 @@ open class NoopPluginEditorHost : PluginEditorHost {
 
 /** Generic host capabilities exposed to compiled Android UI plugins (zero plugin-specific methods). */
 interface PluginHostContext {
+    val activeGroupId: String? get() = null
     val selectedLogicalPath: String? get() = null
     val groupMembers: List<PluginGroupMember> get() = emptyList()
     val noteData: PluginNoteDataHost get() = NoopPluginNoteDataHost()
@@ -392,7 +394,15 @@ interface PluginHostContext {
     fun pathExists(logicalPath: String): Boolean = false
     fun mountPoints(pluginId: String): List<PluginMountPoint> = emptyList()
     fun mountBindings(pluginId: String): List<PluginMountBinding> = emptyList()
-    fun upsertMount(binding: PluginMountBinding) {}
+    fun canonicalMountPath(path: String, relativeTo: String? = null): String = error("Mount editing is unavailable.")
+    fun upsertMount(binding: PluginMountBinding): Unit = error("Mount editing is unavailable.")
+    suspend fun saveMountOptions(
+        expectedGroupId: String,
+        pluginId: String,
+        original: PluginMountBinding?,
+        path: String?,
+        editsJson: String,
+    ): PluginMountBinding = error("Mount editing is unavailable.")
     fun removeMount(id: String) {}
     fun upsertGroupMember(stableKey: String, name: String, detail: String?): PluginGroupMember =
         PluginGroupMember(id = stableKey, name = name, detail = detail)
@@ -463,7 +473,7 @@ interface PluginMountEditorProviding : SpitiUIPlugin {
         binding: PluginMountBinding?,
         suggestedMountPath: String?,
         context: PluginHostContext,
-        onSave: (PluginMountBinding) -> Unit,
+        onSaved: (PluginMountBinding) -> Unit,
         onCancel: () -> Unit,
     ): (@Composable () -> Unit)?
 }

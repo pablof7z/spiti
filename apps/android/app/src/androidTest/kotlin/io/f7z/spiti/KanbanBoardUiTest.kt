@@ -114,6 +114,7 @@ class KanbanBoardUiTest {
                     onMoveKanbanNote = { path, previous, markdown ->
                         assertEquals(notes[path], previous)
                         notes[path] = markdown
+                        true
                     },
                 )
             }

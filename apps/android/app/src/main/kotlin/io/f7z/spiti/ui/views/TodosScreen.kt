@@ -91,7 +91,8 @@ import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.markdown.SegmentedDocumentCodec
 import io.f7z.spiti.domain.views.ViewStickyRetention
 import io.f7z.spiti.domain.views.TodoDueFilter
-import io.f7z.spiti.domain.views.TodoSortOption
+import io.f7z.spiti.domain.views.ItemSortContext
+import io.f7z.spiti.domain.views.SortSpec
 import io.f7z.spiti.domain.views.TodoViewLayout
 import io.f7z.spiti.domain.views.WorkspaceFilterState
 import io.f7z.spiti.domain.views.WorkspacePersonFilter
@@ -121,22 +122,27 @@ fun TodosScreen(
     nonMatchingItemIds: Set<String> = emptySet(),
     nonMatchingGroupPaths: Set<String> = emptySet(),
     includeMatchedCompletedInSections: Boolean = false,
-    initialSortOption: TodoSortOption = TodoSortOption.MOST_RECENT,
+    sortOverride: SortSpec? = null,
+    sortContext: ItemSortContext = ItemSortContext(),
     statusMessage: String? = null,
     isReadOnly: Boolean = false,
     embeddedInView: Boolean = false,
     searchQueryOverride: String? = null,
     onOpenPage: (String) -> Unit,
     onSaveNote: (path: String, markdown: String) -> Unit,
+    onToggleChecklist: (suspend (path: String, source: String, line: Int) -> Int?)? = null,
     onJumpToNotes: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val canEdit = !isReadOnly && onToggleChecklist != null
 
     var filterState by remember(scope.rootPath) { mutableStateOf(WorkspaceFilterState()) }
-    var sortOption by remember { mutableStateOf(initialSortOption) }
-    var sessionCompletedIds by remember(scope.rootPath) { mutableStateOf(emptySet<String>()) }
+    var sortOption by remember { mutableStateOf(SortSpec.DEFAULT_RECENT) }
+    val effectiveSort = sortOverride ?: sortOption
+    val todoSession = rememberTodoSession(scope.rootPath)
+    val sessionCompletedIds = todoSession.completedIds
     var showingHiddenCompleted by remember(scope.rootPath) { mutableStateOf(false) }
     var showFilterSheet by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
@@ -164,7 +170,8 @@ fun TodosScreen(
     val outline = remember(
         index,
         effectiveFilter,
-        sortOption,
+        effectiveSort,
+        sortContext,
         scope,
         sessionCompletedIds,
         showingHiddenCompleted,
@@ -174,11 +181,12 @@ fun TodosScreen(
     ) {
         index.todoOutline(
             filter = effectiveFilter,
-            sort = sortOption,
+            sort = effectiveSort,
+            sortContext = sortContext,
             scope = scope,
             sessionCompletedIds = sessionCompletedIds,
             includeHiddenCompleted = showingHiddenCompleted,
-            allowedItemIds = allowedItemIds,
+            allowedItemIds = todoSession.allowedItems(allowedItemIds),
             nonMatchingItemIds = nonMatchingItemIds,
             includeMatchedCompletedInSections = includeMatchedCompletedInSections,
         )
@@ -192,25 +200,15 @@ fun TodosScreen(
     }
 
     val toggleItem: (WorkspaceTodoItem) -> Unit = toggle@{ item ->
-        if (isReadOnly) {
+        if (isReadOnly || onToggleChecklist == null) {
             showMessage("Workspace is read-only right now.")
             return@toggle
         }
-        val source = notesMap[item.pagePath] ?: return@toggle
-        val doc = NoteDocument(source)
-        val result = MarkdownBlocks.toggleAndSortChecklist(doc.body, item.lineLocation)
-            ?: return@toggle
-        val newId = "${item.pagePath}#${result.movedToLine}"
-        sessionCompletedIds = if (!item.isChecked) {
-            sessionCompletedIds + newId + item.id
-        } else {
-            sessionCompletedIds - item.id - newId
-        }
-        onSaveNote(item.pagePath, doc.replacingBody(result.body))
+        todoSession.toggle(item, notesMap[item.pagePath], onToggleChecklist, showMessage)
     }
 
     val deleteBranch: (WorkspaceTodoItem) -> Unit = delete@{ item ->
-        if (isReadOnly) {
+        if (!canEdit) {
             showMessage("Workspace is read-only right now.")
             return@delete
         }
@@ -245,7 +243,7 @@ fun TodosScreen(
     }
 
     val moveBranch: (WorkspaceTodoItem, Int) -> Unit = move@{ item, delta ->
-        if (isReadOnly || delta == 0) return@move
+        if (!canEdit || delta == 0) return@move
         val source = notesMap[item.pagePath] ?: return@move
         val doc = NoteDocument(source)
         val blocks = MarkdownBlocks.parse(doc.body)
@@ -383,7 +381,7 @@ fun TodosScreen(
                             Spacer(modifier = Modifier.weight(1f))
                         }
 
-                        if (!isReadOnly && todoLayout != TodoViewLayout.LIST) {
+                        if (canEdit && todoLayout != TodoViewLayout.LIST) {
                             IconButton(
                                 onClick = { reorderMode = !reorderMode },
                                 modifier = Modifier.testTag("todos-reorder-toggle"),
@@ -425,9 +423,9 @@ fun TodosScreen(
                                 expanded = showSortMenu,
                                 onDismissRequest = { showSortMenu = false },
                             ) {
-                                TodoSortOption.entries.forEach { option ->
+                                SortSpec.TODO_PRESETS.forEach { (option, label) ->
                                     DropdownMenuItem(
-                                        text = { Text(option.label) },
+                                        text = { Text(label) },
                                         leadingIcon = {
                                             if (sortOption == option) {
                                                 Icon(Icons.Default.Check, contentDescription = null)
@@ -452,7 +450,7 @@ fun TodosScreen(
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            } else if (!isReadOnly && todoLayout != TodoViewLayout.LIST && outline.sections.isNotEmpty()) {
+            } else if (canEdit && todoLayout != TodoViewLayout.LIST && outline.sections.isNotEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -597,7 +595,7 @@ fun TodosScreen(
                             items = outline.sections,
                             key = { "todo-section-${it.id}" },
                         ) { section ->
-                            val sectionEditable = !isReadOnly
+                            val sectionEditable = canEdit
                             val breadcrumb = scope.relativeBreadcrumb(section.page.pagePath, index)
                             val dueLabel = section.page.dueLabel()
 
@@ -690,7 +688,7 @@ fun TodosScreen(
 
                                     val allSectionRows = section.rows + section.recentlyCompletedRows
                                     allSectionRows.forEach { row ->
-                                        val isRowEditable = !isReadOnly
+                                        val isRowEditable = canEdit
                                         val indent = if (todoLayout == TodoViewLayout.NESTED) row.depth else 0
                                         val blocksForFile = remember(notesMap[row.item.pagePath]) {
                                             val b = NoteDocument(notesMap[row.item.pagePath].orEmpty()).body
@@ -714,6 +712,7 @@ fun TodosScreen(
                                             indentDepth = indent,
                                             isNonMatching = row.id in nonMatchingItemIds,
                                             canEdit = isRowEditable,
+                                            canToggle = isRowEditable && todoSession.canToggle(row.item),
                                             showReorderControls = reorderMode,
                                             canMoveUp = canMoveUp,
                                             canMoveDown = canMoveDown,
@@ -813,12 +812,13 @@ fun TodosScreen(
                                 items = outline.hiddenCompletedRows,
                                 key = { "hidden-completed-${it.id}" },
                             ) { row ->
-                                val rowEditable = !isReadOnly
+                                val rowEditable = canEdit
                                 TodoItemSwipeRow(
                                     row = row,
                                     indentDepth = 0,
                                     isNonMatching = false,
                                     canEdit = rowEditable,
+                                    canToggle = rowEditable && todoSession.canToggle(row.item),
                                     showReorderControls = false,
                                     canMoveUp = false,
                                     canMoveDown = false,
@@ -896,7 +896,7 @@ fun TodosScreen(
 }
 
 @Composable
-private fun TodoItemSwipeRow(
+internal fun TodoItemSwipeRow(
     row: WorkspaceTodoOutline.Row,
     indentDepth: Int,
     isNonMatching: Boolean,
@@ -910,37 +910,10 @@ private fun TodoItemSwipeRow(
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onDelete: () -> Unit,
+    showManagement: Boolean = true,
+    canToggle: Boolean = canEdit,
 ) {
-    val dismissState = rememberSwipeToDismissBoxState(
-        confirmValueChange = { value ->
-            if (value == SwipeToDismissBoxValue.EndToStart && canEdit) {
-                onDelete()
-            }
-            false
-        },
-    )
-
-    SwipeToDismissBox(
-        state = dismissState,
-        enableDismissFromStartToEnd = false,
-        enableDismissFromEndToStart = canEdit,
-        backgroundContent = {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.errorContainer)
-                    .padding(horizontal = 16.dp),
-                contentAlignment = Alignment.CenterEnd,
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Delete,
-                    contentDescription = "Delete todo",
-                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                )
-            }
-        },
-    ) {
+    val content: @Composable () -> Unit = {
         val item = row.item
         val linkedNote = row.linkedNote
         val linkedPreview = remember(linkedNote, item.displayText) {
@@ -963,8 +936,8 @@ private fun TodoItemSwipeRow(
         ) {
             Checkbox(
                 checked = item.isChecked,
-                onCheckedChange = { if (canEdit) onToggle() },
-                enabled = canEdit,
+                onCheckedChange = { if (canToggle) onToggle() },
+                enabled = canToggle,
                 modifier = Modifier.testTag("todos-checkbox-${item.id}"),
             )
 
@@ -1013,7 +986,9 @@ private fun TodoItemSwipeRow(
                 }
             }
 
-            if (showReorderControls && canEdit) {
+            if (!showManagement) {
+                Spacer(Modifier.width(8.dp))
+            } else if (showReorderControls && canEdit) {
                 IconButton(
                     onClick = onMoveUp,
                     enabled = canMoveUp,
@@ -1115,6 +1090,42 @@ private fun TodoItemSwipeRow(
                 }
             }
         }
+    }
+    if (!showManagement) {
+        content()
+        return
+    }
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            if (value == SwipeToDismissBoxValue.EndToStart && canEdit) {
+                onDelete()
+            }
+            false
+        },
+    )
+
+    SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = false,
+        enableDismissFromEndToStart = canEdit,
+        backgroundContent = {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.errorContainer)
+                    .padding(horizontal = 16.dp),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = "Delete todo",
+                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
+        },
+    ) {
+        content()
     }
 }
 

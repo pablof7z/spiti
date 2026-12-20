@@ -8,9 +8,12 @@ import java.util.Locale
 
 object WorkspacePath {
     const val ROOT_README = "README.md"
+    const val ROOT_LOGICAL_PATH = "/"
+
+    fun logicalDirectoryPath(relativeDirectory: String): String = "/${relativeDirectory.trim('/')}"
 
     private val externalSchemes: Set<String> = setOf(
-        "http", "https", "mailto", "tel", "sms", "household-member", "spiti"
+        "http", "https", "mailto", "tel", "sms", "household-member", "spiti", "tts29"
     )
     private val illegalComponentChars: Set<Char> = setOf(
         '\\', '<', '>', ':', '"', '|', '?', '*'
@@ -104,6 +107,13 @@ object WorkspacePath {
         return if (slash < 0) "" else path.substring(0, slash)
     }
 
+    fun relocateNotePath(path: String, directory: String): String? {
+        val source = normalize(path) ?: return null
+        val folder = directory.trim('/')
+        val filename = source.substringAfterLast('/')
+        return normalize(if (folder.isEmpty()) filename else "$folder/$filename")
+    }
+
     /**
      * Option A companion directory for child/unlinked files:
      * - `README.md` -> `""` (workspace root)
@@ -120,6 +130,9 @@ object WorkspacePath {
         }
         return path
     }
+
+    fun presenceKey(path: String): String =
+        (normalize(path) ?: path).trim('/').lowercase(Locale.ROOT)
 
     fun isExternalURL(target: String): Boolean {
         val trimmed = target.trim()
@@ -153,6 +166,12 @@ object WorkspacePath {
 
         fun resolveLogical(path: String): String? = logical[comparisonKey("/${path.trim('/')}")]
 
+        fun containsLogicalScope(path: String): Boolean {
+            val relative = comparisonKey(path.trim('/'))
+            return relative.isEmpty() || resolveLogical(path) != null ||
+                storage.keys.any { it.startsWith("$relative/") }
+        }
+
         fun resolveLink(rawTarget: String, fromSourcePath: String): String? {
             val target = relativeNoteTarget(rawTarget, fromSourcePath) ?: return null
             if (target.path.isEmpty()) return resolveLogical("/") ?: ROOT_README
@@ -164,6 +183,14 @@ object WorkspacePath {
 
         fun existingLink(rawTarget: String, fromSourcePath: String): String? =
             resolveLink(rawTarget, fromSourcePath)?.let { storage[comparisonKey(it)] }
+
+        fun existingDocumentReference(rawTarget: String, fromSourcePath: String): String? {
+            val target = rawTarget.trim()
+            if (target.startsWith("./") || target.startsWith("../")) {
+                return existingLink(target, fromSourcePath)
+            }
+            return existingLink(target, ROOT_README) ?: existingLink(target, fromSourcePath)
+        }
 
         fun linkedNote(rawTarget: String, fromSourcePath: String): String? =
             existingLink(rawTarget, fromSourcePath)

@@ -65,6 +65,7 @@ import uniffi.notes_peer.FfiStatusTone
 import uniffi.notes_peer.FfiTextAnchor
 import uniffi.notes_peer.FfiVirtualNode
 import uniffi.notes_peer.LocalNotes
+import uniffi.notes_peer.canonicalPluginMountPath
 
 data class PluginHostState(
     val enabledPluginIds: Set<String> = emptySet(),
@@ -108,6 +109,7 @@ object PluginRegistrationAudit {
 
 interface PluginHostStoreAdapter {
     val activePeer: LocalNotes?
+    val activeGroupId: String?
     val selectedLogicalPath: String?
     val currentUserName: String
     val groupMembers: List<PluginGroupMember>
@@ -432,7 +434,7 @@ class SpitiPluginHost(
         pluginId: String,
         binding: PluginMountBinding?,
         suggestedMountPath: String?,
-        onSave: (PluginMountBinding) -> Unit,
+        onSaved: (PluginMountBinding) -> Unit,
         onCancel: () -> Unit,
     ): (@Composable () -> Unit)? {
         val plugin = uiPlugins
@@ -440,7 +442,7 @@ class SpitiPluginHost(
             .firstOrNull { it.pluginId == pluginId }
             ?: return null
         return runPluginHookSafely(null) {
-            plugin.makeMountEditorView(binding, suggestedMountPath, this, onSave, onCancel)
+            plugin.makeMountEditorView(binding, suggestedMountPath, this, onSaved, onCancel)
         }
     }
 
@@ -589,6 +591,7 @@ class SpitiPluginHost(
 
     // --- PluginHostContext Implementation ---
 
+    override val activeGroupId: String? get() = adapter?.activeGroupId
     override val selectedLogicalPath: String? get() = adapter?.selectedLogicalPath
     override val groupMembers: List<PluginGroupMember> get() = adapter?.groupMembers.orEmpty()
 
@@ -634,20 +637,39 @@ class SpitiPluginHost(
     override fun mountBindings(pluginId: String): List<PluginMountBinding> =
         _state.value.mounts.filter { it.pluginId == pluginId }
 
+    override fun canonicalMountPath(path: String, relativeTo: String?): String =
+        canonicalPluginMountPath(path, relativeTo)
+
     override fun upsertMount(binding: PluginMountBinding) {
-        val peer = adapter?.activePeer ?: return
-        peer.upsertPluginMount(
-            FfiMountBinding(
-                id = binding.id,
-                mountPath = binding.mountPath,
-                pattern = binding.pattern,
-                pluginId = binding.pluginId,
-                optionsJson = binding.optionsJson,
-            ),
-        )
-        peer.nudgeSync()
+        val peer = checkNotNull(adapter?.activePeer) { "Open the group before creating a mount." }
+        peer.upsertPluginMount(binding.toFfi())
         refreshFromPeer()
     }
+
+    override suspend fun saveMountOptions(
+        expectedGroupId: String,
+        pluginId: String,
+        original: PluginMountBinding?,
+        path: String?,
+        editsJson: String,
+    ): PluginMountBinding {
+        check(activeGroupId == expectedGroupId) { "The active group changed. Reopen the mount editor." }
+        val peer = checkNotNull(adapter?.activePeer) { "Open the group before editing a mount." }
+        return try {
+            mapBinding(peer.savePluginMountOptions(expectedGroupId, pluginId, original?.toFfi(), path, editsJson))
+        } finally {
+            refreshFromPeer()
+        }
+    }
+
+    private fun PluginMountBinding.toFfi(): FfiMountBinding = FfiMountBinding(
+        id = id,
+        mountPath = mountPath,
+        pattern = pattern,
+        pluginId = pluginId,
+        optionsJson = optionsJson,
+        sourceToken = sourceToken,
+    )
 
     override fun removeMount(id: String) {
         val peer = adapter?.activePeer ?: return
@@ -767,6 +789,7 @@ class SpitiPluginHost(
             mountPath = b.mountPath,
             pattern = b.pattern,
             optionsJson = b.optionsJson,
+            sourceToken = b.sourceToken,
         )
 
         private fun mapNode(n: FfiVirtualNode): PluginVirtualNode = PluginVirtualNode(

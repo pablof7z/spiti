@@ -21,7 +21,10 @@ private final class MockMosaicoHostContext: PluginHostContext {
     var selectedLogicalPath: String? = "/projects/spiti"
     var openedPaths: [String] = []
     var invokedActions: [(String, String, String)] = []
-    var upsertedMounts: [PluginMountBinding] = []
+    var saveMountHandler: ((String, String, PluginMountBinding?, String?, String) throws -> PluginMountBinding)?
+    var canonicalMountPaths: [String: String] = [:]
+    var requestedMountScope: String?
+    var activeGroupID: String? = "synthetic-group-a"
     var groupMembers: [PluginGroupMember] = []
     var upsertedMembers: [(String, String, String?)] = []
     var removedMemberIDs: [String] = []
@@ -86,8 +89,16 @@ private final class MockMosaicoHostContext: PluginHostContext {
         existingPaths.contains(logicalPath)
     }
 
-    func upsertMount(_ binding: PluginMountBinding) throws {
-        upsertedMounts.append(binding)
+    func canonicalMountPath(_ path: String, relativeTo: String?) throws -> String {
+        requestedMountScope = relativeTo
+        return try XCTUnwrap(canonicalMountPaths[path])
+    }
+
+    func saveMountOptions(
+        expectedGroupID: String, pluginID: String, original: PluginMountBinding?, path: String?, editsJSON: String
+    ) async throws -> PluginMountBinding {
+        let save = try XCTUnwrap(saveMountHandler)
+        return try save(expectedGroupID, pluginID, original, path, editsJSON)
     }
 
     func presentSheet(_ view: AnyView) {
@@ -278,6 +289,10 @@ final class MosaicoPluginTests: XCTestCase {
 
     func testMountMosaicoViewPromptsWhenNoNewPathAndOpensSheetForNewPath() {
         let ctx = MockMosaicoHostContext()
+        ctx.canonicalMountPaths = [
+            "/projects/spiti/mosaico": "/projects/spiti/mosaico",
+            "agents": "/projects/spiti/agents"
+        ]
         let plugin = MosaicoUIPlugin(processState: .init())
         let mountCmd = plugin.launcherCommands(context: ctx).first { $0.id == "mount-view" }
         XCTAssertNotNil(mountCmd)
@@ -303,22 +318,12 @@ final class MosaicoPluginTests: XCTestCase {
         XCTAssertEqual(ctx.presentedSheetCount, 0)
 
         // Invoked with a non-existent path -> presents native mount editor sheet
-        XCTAssertEqual(mountCmd?.perform("/projects/spiti/agents"), .handled)
+        XCTAssertEqual(mountCmd?.perform("agents"), .handled)
+        XCTAssertEqual(ctx.requestedMountScope, "/projects/spiti")
         XCTAssertEqual(ctx.presentedSheetCount, 1)
     }
 
-    func testMosaicoMountEditorViewMountsNativeFormAndOptionsRoundTrip() {
-        let opts = MosaicoMountOptions(
-            view: .channels,
-            includeWorkspaces: ["household"],
-            excludeWorkspaces: ["tmp"],
-            includeChannels: ["#household"],
-            excludeChannels: ["#household/noise"],
-            includeStoppedSessions: true
-        )
-        let decoded = MosaicoMountOptions.decode(fromJSON: opts.encodeToJSON())
-        XCTAssertEqual(decoded, opts)
-
+    func testMosaicoMountEditorViewMountsNativeForm() {
         let ctx = MockMosaicoHostContext()
         let (window, controller) = hostInWindow(
             NavigationStack {
@@ -415,56 +420,112 @@ final class MosaicoPluginTests: XCTestCase {
             "3 selected"
         )
 
-        let channels = [
-            MosaicoCatalogChannel(path: "#household", workspace: "household"),
-            MosaicoCatalogChannel(path: "#household/android", workspace: "household"),
-            MosaicoCatalogChannel(path: "#mosaico", workspace: "mosaico"),
-            MosaicoCatalogChannel(path: "#tmp", workspace: "tmp"),
-        ]
-        XCTAssertEqual(
-            MosaicoMountEditorView.eligibleChannels(
-                from: channels,
-                includeWorkspaces: ["household"],
-                excludeWorkspaces: []
-            ).map(\.path),
-            ["#household", "#household/android"]
-        )
-        XCTAssertEqual(
-            MosaicoMountEditorView.eligibleChannels(
-                from: channels,
-                includeWorkspaces: [],
-                excludeWorkspaces: ["tmp"]
-            ).map(\.path),
-            ["#household", "#household/android", "#mosaico"]
-        )
-
-        var included = ["household"]
-        var excluded = ["mosaico"]
-        MosaicoMountEditorView.toggleSelection("mosaico", selection: &included, opposingSelection: &excluded)
-        XCTAssertEqual(included, ["household", "mosaico"])
-        XCTAssertTrue(excluded.isEmpty)
-        MosaicoMountEditorView.toggleSelection("household", selection: &included, opposingSelection: &excluded)
-        XCTAssertEqual(included, ["mosaico"])
-
         let (window, controller) = hostInWindow(
             NavigationStack {
                 MosaicoCatalogPickerView(
                     title: "Include Workspaces",
                     emptyHint: "Leave unselected to include all.",
                     items: [
-                        MosaicoPickerItem(value: "household", title: "household"),
-                        MosaicoPickerItem(value: "mosaico", title: "mosaico"),
+                        MosaicoPickerItem(id: "household", value: "household", selected: true),
+                        MosaicoPickerItem(id: "mosaico", value: "#Mosaico", selected: false),
                     ],
-                    selection: .constant(["household"]),
-                    opposingSelection: .constant([]),
                     isLoading: false,
                     loadError: nil,
+                    onEdit: { _ in },
                     onRefresh: {}
                 )
             }
         )
         defer { window.isHidden = true }
         XCTAssertTrue(collectSubviews(in: controller.view).contains { $0 is UICollectionView || $0 is UITableView })
+    }
+
+    @MainActor
+    func testMountFilterClientUsesProviderIdentityAndSendsFilteredChoices() async throws {
+        let context = MockMosaicoHostContext()
+        context.queryHandler = { pluginID, queryID, params in
+            XCTAssertEqual(pluginID, "mosaico")
+            XCTAssertEqual(queryID, "mount_filters")
+            let request = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(params.utf8)) as? [String: Any]
+            )
+            let edit = try XCTUnwrap(request["edit"] as? [String: String])
+            XCTAssertEqual(edit["filter"], "exclude_channels")
+            XCTAssertEqual(edit["value"], "#HOUSEHOLD/android")
+            XCTAssertEqual((request["filters"] as? [String: [String]])?["include_workspaces"], ["Household"])
+            return Data(
+                #"{"selections":{"include_workspaces":["Household"],"exclude_channels":[]},"rows":{"include_workspaces":[{"id":"household","value":"Household","description":"","selected":true,"available":false}]}}"#.utf8
+            )
+        }
+        let response = try await MosaicoMountFilterState.load(
+            context: context,
+            filters: ["include_workspaces": ["Household"]],
+            catalog: MosaicoCatalog(),
+            edit: MosaicoMountFilterEdit(filter: .excludeChannels, value: "#HOUSEHOLD/android")
+        )
+        let row = try XCTUnwrap(response.rows["include_workspaces"]?.first)
+        XCTAssertEqual(row.id, "household")
+        XCTAssertTrue(row.selected)
+        XCTAssertFalse(row.available)
+        XCTAssertEqual(response.selections["exclude_channels"], [])
+    }
+
+    func testExistingMountForwardsOriginalBindingAndTypedDraftToHost() async throws {
+        let context = MockMosaicoHostContext()
+        context.activeGroupID = "synthetic-group-b"
+        let original = PluginMountBinding(
+            id: "agent-list", pluginID: "mosaico", mountPath: nil, pattern: "/projects/*/agents",
+            optionsJSON: #"{"workspace":"Alpha","future":1}"#, sourceToken: "source-a"
+        )
+        let saved = PluginMountBinding(
+            id: original.id, pluginID: original.pluginID, mountPath: nil, pattern: original.pattern,
+            optionsJSON: #"{"view":"sessions","include_stopped_sessions":true,"future":2}"#,
+            sourceToken: original.sourceToken
+        )
+        context.saveMountHandler = { groupID, pluginID, binding, path, edits in
+            XCTAssertEqual(groupID, "synthetic-group-a")
+            XCTAssertEqual(pluginID, "mosaico")
+            XCTAssertEqual(binding, original)
+            XCTAssertNil(path)
+            let draft = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(edits.utf8)) as? [String: Any])
+            XCTAssertEqual(draft["view"] as? String, "sessions")
+            XCTAssertEqual(draft["include_stopped_sessions"] as? Bool, true)
+            XCTAssertEqual(draft["selections"] as? [String: [String]], ["include_workspaces": []])
+            return saved
+        }
+
+        let result = try await saveMosaicoMount(
+            context: context,
+            original: original,
+            newPath: "/ignored",
+            draft: MosaicoMountDraft(
+                view: .sessions, includeStoppedSessions: true, selections: ["include_workspaces": []]
+            ),
+            expectedGroupID: "synthetic-group-a"
+        )
+
+        XCTAssertEqual(result, saved)
+    }
+
+    func testNewMountForwardsRawPathAndReturnsHostAllocatedBinding() async throws {
+        let context = MockMosaicoHostContext()
+        let rawPath = " /projects/agents/ "
+        let saved = PluginMountBinding(id: "allocated-by-host", pluginID: "mosaico", mountPath: "/projects/agents")
+        context.saveMountHandler = { _, _, original, path, _ in
+            XCTAssertNil(original)
+            XCTAssertEqual(path, rawPath)
+            return saved
+        }
+
+        let result = try await saveMosaicoMount(
+            context: context,
+            original: nil,
+            newPath: rawPath,
+            draft: MosaicoMountDraft(view: .all, includeStoppedSessions: false, selections: [:]),
+            expectedGroupID: context.activeGroupID
+        )
+
+        XCTAssertEqual(result, saved)
     }
 
     func testMosaicoQuestionModelsDecodeWithAndWithoutQuestions() throws {

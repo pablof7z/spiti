@@ -2,6 +2,7 @@ package io.f7z.spiti.peer
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.f7z.spiti.domain.views.ViewDocument
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -43,6 +44,8 @@ class MobilePeerExchangeTest {
         AndroidDnsInit.init(context)
 
         val notePath = "Exchange/README.md"
+        val viewPath = "Exchange/Priorities.md"
+        val sortTokens = listOf("-property:priority", "-updatedAt", "title")
         val assetPath = "assets/20261216-c0ffee01.jpg"
         val original = "# iPhone fixture\n\n- [ ] Café and 🍋\n"
         val edited = "# iPhone fixture\n\n- [x] Café and 🍋\n\nAndroid kept the Markdown.\n"
@@ -63,6 +66,15 @@ class MobilePeerExchangeTest {
                             notes.pathSettings()["/"]?.let(Json::parseToJsonElement) == iPhoneSettings &&
                             notes.localAssetPath(assetPath)?.let { File(it).readBytes() }?.contentEquals(iPhoneAsset) == true
                     }
+
+                    awaitExchange("the iPhone's compound-sort View") {
+                        notes.notes().any { it.path == viewPath } && notes.propertyRegistry()["priority"] == "number"
+                    }
+                    val currentViewSource = notes.notes().single { it.path == viewPath }.markdown
+                    val view = checkNotNull(ViewDocument.parse(viewPath, currentViewSource))
+                    assertEquals(sortTokens, view.sort.clauses.map { it.wireToken })
+                    val updatedView = ViewDocument.serialize(view.copy(title = "Android priorities"), currentViewSource)
+                    assertTrue(notes.saveNoteIfUnchanged(viewPath, currentViewSource, updatedView))
 
                     notes.saveNote(notePath, edited)
                     val androidAssetFile = File(workspace, "android-asset.jpg").apply { writeBytes(androidAsset) }

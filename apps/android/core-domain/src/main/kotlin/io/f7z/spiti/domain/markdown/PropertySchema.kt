@@ -143,6 +143,19 @@ object PropertySchema {
         return colon > 0 && colon < trimmed.length - 1
     }
 
+    fun indexKey(rawKey: String): String = when (val key = normalizeKey(rawKey)) {
+        "created at" -> "created_at"
+        "date range" -> "date-range"
+        else -> key
+    }
+
+    fun valueFromFields(key: String, frontmatter: Map<String, String>, computed: () -> Map<String, String>): String? {
+        val values = if (isPluginComputedKey(key)) computed() else frontmatter
+        val canonical = indexKey(key)
+        return values[canonical] ?: values[key.trim().lowercase(Locale.ROOT)]
+            ?: values.entries.firstOrNull { indexKey(it.key) == canonical }?.value
+    }
+
     fun isSystemKey(key: String): Boolean {
         if (isPluginComputedKey(key)) return true
         val norm = normalizeKey(key)

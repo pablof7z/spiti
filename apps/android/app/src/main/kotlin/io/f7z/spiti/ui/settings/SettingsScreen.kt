@@ -85,7 +85,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -99,6 +98,7 @@ import io.f7z.spiti.pluginkit.SpitiLocalStore
 import io.f7z.spiti.state.WorkspaceStore
 import io.f7z.spiti.state.WorkspaceUiState
 import io.f7z.spiti.ui.commands.WorkspaceHotkeySettings
+import io.f7z.spiti.ui.commands.WorkspaceHotkeys
 import io.f7z.spiti.ui.onboarding.CreateGroupScreen
 import io.f7z.spiti.ui.onboarding.JoinGroupScreen
 import io.f7z.spiti.ui.onboarding.QrCodeImage
@@ -128,6 +128,7 @@ private enum class SettingsRoute {
 fun SettingsScreen(
     store: WorkspaceStore,
     state: WorkspaceUiState,
+    hotkeys: WorkspaceHotkeys,
     onClose: () -> Unit,
 ) {
     var route by rememberSaveable { mutableStateOf(SettingsRoute.ROOT) }
@@ -153,6 +154,7 @@ fun SettingsScreen(
         SettingsRoute.ROOT -> SettingsRootPage(
             store = store,
             state = state,
+            hotkeys = hotkeys,
             onClose = onClose,
             onOpenProfile = { route = SettingsRoute.PROFILE },
             onOpenAppearance = { route = SettingsRoute.APPEARANCE },
@@ -269,6 +271,7 @@ fun SettingsScreen(
 private fun SettingsRootPage(
     store: WorkspaceStore,
     state: WorkspaceUiState,
+    hotkeys: WorkspaceHotkeys,
     onClose: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenAppearance: () -> Unit,
@@ -277,14 +280,13 @@ private fun SettingsRootPage(
     onOpenNostr: () -> Unit,
     onOpenPlugin: (String) -> Unit,
 ) {
-    val isWide = LocalConfiguration.current.smallestScreenWidthDp >= 600
     var showHotkeys by remember { mutableStateOf(false) }
     val pluginHostState by store.pluginHost.state.collectAsState()
     val localStoreRevision by store.localStore.revision.collectAsState()
     val pluginEntries = remember(pluginHostState.compiledPluginIds) {
         store.pluginHost.appSettingsEntries()
     }
-    if (showHotkeys && isWide) WorkspaceHotkeySettings(onDismiss = { showHotkeys = false })
+    if (showHotkeys) WorkspaceHotkeySettings(hotkeys, onDismiss = { showHotkeys = false })
 
     Scaffold(
         topBar = {
@@ -341,13 +343,11 @@ private fun SettingsRootPage(
                 }
             }
 
-            if (isWide) {
-                ListItem(
-                    headlineContent = { Text("Keyboard shortcuts") },
-                    trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null) },
-                    modifier = Modifier.clickable { showHotkeys = true }.testTag("settings-hotkeys-row"),
-                )
-            }
+            ListItem(
+                headlineContent = { Text("Keyboard shortcuts") },
+                trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null) },
+                modifier = Modifier.clickable { showHotkeys = true }.testTag("settings-hotkeys-row"),
+            )
 
             Card(
                 onClick = onOpenAppearance,

@@ -9,17 +9,18 @@ public struct MosaicoMountEditorView: View {
     public let onCancel: @MainActor () -> Void
     public let onRemove: (@MainActor () throws -> Void)?
 
+    @State private var editingGroupID: String?
     @State private var mountPath: String
     @State private var viewMode: MosaicoViewMode
-    @State private var includeWorkspaces: [String]
-    @State private var excludeWorkspaces: [String]
-    @State private var includeChannels: [String]
-    @State private var excludeChannels: [String]
     @State private var includeStoppedSessions: Bool
     @State private var errorMessage: String?
 
     @State private var catalog: MosaicoCatalog = MosaicoCatalog()
-    @State private var isLoadingCatalog: Bool = true
+    @State private var isLoadingCatalog = false
+    @State private var isLoadingFilters = false
+    @State private var saving = false
+    @State private var filters: MosaicoMountFilterState?
+    @State private var filterError: String?
     @State private var catalogError: String?
 
     public init(
@@ -39,35 +40,33 @@ public struct MosaicoMountEditorView: View {
         let initialPath = binding?.mountPath ?? binding?.pattern ?? suggestedMountPath ?? "/mosaico"
         let opts = MosaicoMountOptions.decode(fromJSON: binding?.optionsJSON ?? "{}")
 
+        _editingGroupID = State(initialValue: context.activeGroupID)
         _mountPath = State(initialValue: initialPath)
         _viewMode = State(initialValue: opts.view)
-        _includeWorkspaces = State(initialValue: opts.effectiveIncludeWorkspaces)
-        _excludeWorkspaces = State(initialValue: opts.excludeWorkspaces)
-        _includeChannels = State(initialValue: opts.includeChannels)
-        _excludeChannels = State(initialValue: opts.excludeChannels)
         _includeStoppedSessions = State(initialValue: opts.includeStoppedSessions)
     }
 
     private var isCreating: Bool { existingBinding == nil }
 
-    private var workspaceItems: [MosaicoPickerItem] {
-        catalog.workspaces.map { ws in
-            MosaicoPickerItem(value: ws, title: ws, subtitle: nil)
-        }
+    private var originalOptions: [String: Any] {
+        let data = Data((existingBinding?.optionsJSON ?? "{}").utf8)
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
     }
 
-    private var eligibleChannelItems: [MosaicoPickerItem] {
-        Self.eligibleChannels(
-            from: catalog.channels,
-            includeWorkspaces: includeWorkspaces,
-            excludeWorkspaces: excludeWorkspaces
-        ).map { ch in
-            MosaicoPickerItem(
-                value: ch.path,
-                title: ch.path,
-                subtitle: ch.about.isEmpty ? nil : ch.about
-            )
-        }
+    private func selection(_ filter: MosaicoMountFilter) -> [String] {
+        filters?.selections[filter.rawValue] ?? []
+    }
+
+    private func picker(_ filter: MosaicoMountFilter) -> MosaicoCatalogPickerView {
+        MosaicoCatalogPickerView(
+            title: filter.title,
+            emptyHint: filter.emptyHint,
+            items: filters?.rows[filter.rawValue] ?? [],
+            isLoading: isLoadingCatalog || isLoadingFilters,
+            loadError: filterError ?? catalogError,
+            onEdit: { value in await loadFilters(filter, value: value) },
+            onRefresh: loadCatalog
+        )
     }
 
     public var body: some View {
@@ -119,46 +118,20 @@ public struct MosaicoMountEditorView: View {
 
             Section {
                 NavigationLink {
-                    MosaicoCatalogPickerView(
-                        title: "Include Workspaces",
-                        emptyHint: "Leave unselected to include all workspaces on the relay.",
-                        items: workspaceItems,
-                        selection: $includeWorkspaces,
-                        opposingSelection: $excludeWorkspaces,
-                        isLoading: isLoadingCatalog,
-                        loadError: catalogError,
-                        onRefresh: loadCatalog
-                    )
+                    picker(.includeWorkspaces)
                 } label: {
-                    LabeledContent(
-                        "Include",
-                        value: Self.selectionSummary(includeWorkspaces, emptyLabel: "All")
-                    )
+                    LabeledContent("Include", value: Self.selectionSummary(selection(.includeWorkspaces), emptyLabel: "All"))
                 }
-
                 NavigationLink {
-                    MosaicoCatalogPickerView(
-                        title: "Exclude Workspaces",
-                        emptyHint: "Select workspaces to hide from this mount.",
-                        items: workspaceItems,
-                        selection: $excludeWorkspaces,
-                        opposingSelection: $includeWorkspaces,
-                        isLoading: isLoadingCatalog,
-                        loadError: catalogError,
-                        onRefresh: loadCatalog
-                    )
+                    picker(.excludeWorkspaces)
                 } label: {
-                    LabeledContent(
-                        "Exclude",
-                        value: Self.selectionSummary(excludeWorkspaces, emptyLabel: "None")
-                    )
+                    LabeledContent("Exclude", value: Self.selectionSummary(selection(.excludeWorkspaces), emptyLabel: "None"))
                 }
             } header: {
                 HStack(spacing: 6) {
                     Text("Workspaces")
-                    if isLoadingCatalog {
-                        ProgressView()
-                            .controlSize(.mini)
+                    if isLoadingCatalog || isLoadingFilters {
+                        ProgressView().controlSize(.mini)
                     }
                 }
             } footer: {
@@ -167,50 +140,28 @@ public struct MosaicoMountEditorView: View {
 
             Section {
                 NavigationLink {
-                    MosaicoCatalogPickerView(
-                        title: "Include Channels",
-                        emptyHint: "Leave unselected to include all channels.",
-                        items: eligibleChannelItems,
-                        selection: $includeChannels,
-                        opposingSelection: $excludeChannels,
-                        isLoading: isLoadingCatalog,
-                        loadError: catalogError,
-                        onRefresh: loadCatalog
-                    )
+                    picker(.includeChannels)
                 } label: {
-                    LabeledContent(
-                        "Include",
-                        value: Self.selectionSummary(includeChannels, emptyLabel: "All")
-                    )
+                    LabeledContent("Include", value: Self.selectionSummary(selection(.includeChannels), emptyLabel: "All"))
                 }
-
                 NavigationLink {
-                    MosaicoCatalogPickerView(
-                        title: "Exclude Channels",
-                        emptyHint: "Select channels to hide from this mount.",
-                        items: eligibleChannelItems,
-                        selection: $excludeChannels,
-                        opposingSelection: $includeChannels,
-                        isLoading: isLoadingCatalog,
-                        loadError: catalogError,
-                        onRefresh: loadCatalog
-                    )
+                    picker(.excludeChannels)
                 } label: {
-                    LabeledContent(
-                        "Exclude",
-                        value: Self.selectionSummary(excludeChannels, emptyLabel: "None")
-                    )
+                    LabeledContent("Exclude", value: Self.selectionSummary(selection(.excludeChannels), emptyLabel: "None"))
                 }
             } header: {
-                HStack(spacing: 6) {
-                    Text("Channels")
-                    if isLoadingCatalog {
-                        ProgressView()
-                            .controlSize(.mini)
-                    }
-                }
+                Text("Channels")
             } footer: {
                 Text("Choose from channels on the relay. Selecting a parent channel includes its subchannels.")
+            }
+
+            if let filterError {
+                Section {
+                    Text(filterError).foregroundStyle(.secondary)
+                    Button("Retry Filters") {
+                        Task { await loadFilters() }
+                    }
+                }
             }
 
             if let onRemove, !isCreating {
@@ -236,26 +187,63 @@ public struct MosaicoMountEditorView: View {
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button(isCreating ? "Mount" : "Save") {
-                    save()
+                    saving = true
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(SpitiPluginTheme.primaryActionTint)
+                .disabled(filters == nil || isLoadingFilters || saving)
             }
         }
         .task {
+            await loadFilters()
             await loadCatalog()
+        }
+        .task(id: saving) {
+            guard saving else { return }
+            await save()
+        }
+    }
+
+    @MainActor
+    private func loadFilters(_ filter: MosaicoMountFilter? = nil, value: String? = nil) async {
+        guard !isLoadingFilters else { return }
+        isLoadingFilters = true
+        defer { isLoadingFilters = false }
+        do {
+            let input: [String: Any]
+            if let draft = filters?.selections {
+                input = draft
+            } else {
+                let keys = MosaicoMountFilter.allCases.map(\.rawValue)
+                input = originalOptions.filter { key, _ in key == "workspace" || keys.contains(key) }
+            }
+            filters = try await MosaicoMountFilterState.load(
+                context: context,
+                filters: input,
+                catalog: catalog,
+                edit: filter.map { MosaicoMountFilterEdit(filter: $0, value: value) }
+            )
+            filterError = nil
+        } catch {
+            filterError = error.localizedDescription
         }
     }
 
     @MainActor
     private func loadCatalog() async {
+        guard !isLoadingCatalog, !isLoadingFilters else { return }
         isLoadingCatalog = true
         defer { isLoadingCatalog = false }
         do {
             let data = try await context.queryPlugin(
                 pluginID: "mosaico",
                 queryID: "catalog",
-                paramsJSON: "{}"
+                paramsJSON: String(
+                    decoding: try JSONSerialization.data(
+                        withJSONObject: originalOptions["relay"].map { ["relay": $0] } ?? [:]
+                    ),
+                    as: UTF8.self
+                )
             )
             if data.isEmpty {
                 catalog = MosaicoCatalog()
@@ -263,45 +251,32 @@ public struct MosaicoMountEditorView: View {
                 catalog = try JSONDecoder().decode(MosaicoCatalog.self, from: data)
             }
             catalogError = nil
+            await loadFilters()
         } catch {
             catalogError = error.localizedDescription
         }
     }
 
-    private func save() {
-        let normalizedPath = Self.normalizeLogicalPath(mountPath)
-        guard !normalizedPath.isEmpty, normalizedPath != "/" else {
-            errorMessage = "Enter a valid path such as /projects/spiti/mosaico."
-            return
-        }
-        if isCreating && context.pathExists(normalizedPath) {
-            errorMessage = "\(normalizedPath) already exists. Choose a new path."
-            return
-        }
-
-        let options = MosaicoMountOptions(
-            view: viewMode,
-            workspace: nil,
-            includeWorkspaces: includeWorkspaces,
-            excludeWorkspaces: excludeWorkspaces,
-            includeChannels: includeChannels,
-            excludeChannels: excludeChannels,
-            includeStoppedSessions: includeStoppedSessions
-        )
-
-        let id = existingBinding?.id ?? Self.deriveMountID(for: normalizedPath)
-        let isPattern = existingBinding?.pattern != nil
-        let binding = PluginMountBinding(
-            id: id,
-            pluginID: "mosaico",
-            mountPath: isPattern ? nil : normalizedPath,
-            pattern: isPattern ? existingBinding?.pattern : nil,
-            optionsJSON: options.encodeToJSON()
-        )
-
+    @MainActor
+    private func save() async {
+        defer { saving = false }
+        guard let filters else { return }
         do {
-            try onSave(binding)
+            let saved = try await saveMosaicoMount(
+                context: context,
+                original: existingBinding,
+                newPath: mountPath,
+                draft: MosaicoMountDraft(
+                    view: viewMode,
+                    includeStoppedSessions: includeStoppedSessions,
+                    selections: filters.selections
+                ),
+                expectedGroupID: editingGroupID
+            )
+            try onSave(saved)
             errorMessage = nil
+        } catch is CancellationError {
+            return
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -319,76 +294,6 @@ public struct MosaicoMountEditorView: View {
             return "\(items.count) selected"
         }
     }
-
-    public static func eligibleChannels(
-        from channels: [MosaicoCatalogChannel],
-        includeWorkspaces: [String],
-        excludeWorkspaces: [String]
-    ) -> [MosaicoCatalogChannel] {
-        let includeSet = Set(includeWorkspaces.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
-        let excludeSet = Set(excludeWorkspaces.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
-        return channels.filter { ch in
-            let ws = ch.workspace.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if !includeSet.isEmpty && !includeSet.contains(ws) {
-                return false
-            }
-            if !excludeSet.isEmpty && excludeSet.contains(ws) {
-                return false
-            }
-            return true
-        }
-    }
-
-    public static func toggleSelection(
-        _ value: String,
-        selection: inout [String],
-        opposingSelection: inout [String]
-    ) {
-        if let idx = selection.firstIndex(where: { $0.caseInsensitiveCompare(value) == .orderedSame }) {
-            selection.remove(at: idx)
-        } else {
-            selection.append(value)
-            opposingSelection.removeAll { $0.caseInsensitiveCompare(value) == .orderedSame }
-        }
-    }
-
-    public static func normalizeLogicalPath(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
-        let segments = trimmed.split(separator: "/").map(String.init).filter { !$0.isEmpty }
-        guard !segments.isEmpty else { return "/" }
-        return "/" + segments.joined(separator: "/")
-    }
-
-    public static func deriveMountID(for logicalPath: String) -> String {
-        let slug = logicalPath
-            .lowercased()
-            .map { ch -> Character in
-                if ch.isASCII && (ch.isLetter || ch.isNumber) {
-                    return ch
-                }
-                return "-"
-            }
-        let collapsed = String(slug)
-            .split(separator: "-")
-            .filter { !$0.isEmpty }
-            .joined(separator: "-")
-        let base = collapsed.isEmpty ? "mosaico" : collapsed
-        return String(base.prefix(48))
-    }
-}
-
-public struct MosaicoPickerItem: Identifiable, Hashable, Sendable {
-    public var id: String { value.lowercased() }
-    public let value: String
-    public let title: String
-    public let subtitle: String?
-
-    public init(value: String, title: String, subtitle: String? = nil) {
-        self.value = value
-        self.title = title
-        self.subtitle = subtitle
-    }
 }
 
 /// Native searchable multi-select list backed by items discovered from the Mosaico relay.
@@ -396,11 +301,10 @@ public struct MosaicoCatalogPickerView: View {
     public let title: String
     public let emptyHint: String
     public let items: [MosaicoPickerItem]
-    @Binding public var selection: [String]
-    @Binding public var opposingSelection: [String]
     public let isLoading: Bool
     public let loadError: String?
-    public let onRefresh: () async -> Void
+    public let onEdit: @MainActor (String?) async -> Void
+    public let onRefresh: @MainActor () async -> Void
 
     @State private var searchText: String = ""
 
@@ -408,48 +312,35 @@ public struct MosaicoCatalogPickerView: View {
         title: String,
         emptyHint: String,
         items: [MosaicoPickerItem],
-        selection: Binding<[String]>,
-        opposingSelection: Binding<[String]>,
         isLoading: Bool,
         loadError: String?,
-        onRefresh: @escaping () async -> Void
+        onEdit: @escaping @MainActor (String?) async -> Void,
+        onRefresh: @escaping @MainActor () async -> Void
     ) {
         self.title = title
         self.emptyHint = emptyHint
         self.items = items
-        self._selection = selection
-        self._opposingSelection = opposingSelection
         self.isLoading = isLoading
         self.loadError = loadError
+        self.onEdit = onEdit
         self.onRefresh = onRefresh
     }
 
-    private var savedNotOnRelay: [String] {
-        let known = Set(items.map { $0.value.lowercased() })
-        return selection.filter { !known.contains($0.lowercased()) }
-    }
-
     private var filteredItems: [MosaicoPickerItem] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return items }
         return items.filter { item in
-            item.title.lowercased().contains(q)
-                || (item.subtitle?.lowercased().contains(q) ?? false)
+            item.value.localizedCaseInsensitiveContains(q)
+                || item.description.localizedCaseInsensitiveContains(q)
         }
-    }
-
-    private var filteredSavedNotOnRelay: [String] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return savedNotOnRelay }
-        return savedNotOnRelay.filter { $0.lowercased().contains(q) }
     }
 
     public var body: some View {
         Group {
-            if isLoading && items.isEmpty && selection.isEmpty {
+            if isLoading && items.isEmpty {
                 ProgressView("Loading from relay…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let loadError, items.isEmpty && selection.isEmpty {
+            } else if let loadError, items.isEmpty {
                 ContentUnavailableView {
                     Label("Unable to Load from Relay", systemImage: "wifi.exclamationmark")
                 } description: {
@@ -459,7 +350,7 @@ public struct MosaicoCatalogPickerView: View {
                         Task { await onRefresh() }
                     }
                 }
-            } else if items.isEmpty && selection.isEmpty {
+            } else if items.isEmpty {
                 ContentUnavailableView(
                     "Nothing on Relay",
                     systemImage: "tray",
@@ -467,28 +358,20 @@ public struct MosaicoCatalogPickerView: View {
                 )
             } else {
                 List {
-                    if !filteredSavedNotOnRelay.isEmpty {
+                    let saved = filteredItems.filter { !$0.available }
+                    let available = filteredItems.filter(\.available)
+                    if !saved.isEmpty {
                         Section("Saved (Not on Relay)") {
-                            ForEach(filteredSavedNotOnRelay, id: \.self) { value in
-                                row(
-                                    item: MosaicoPickerItem(
-                                        value: value,
-                                        title: value,
-                                        subtitle: "Not currently on relay"
-                                    )
-                                )
-                            }
+                            ForEach(saved) { item in row(item: item) }
                         }
                     }
 
                     Section {
-                        if filteredItems.isEmpty {
-                            Text("No matches for \"\(searchText)\".")
+                        if available.isEmpty {
+                            Text("No matching choices.")
                                 .foregroundStyle(.secondary)
                         } else {
-                            ForEach(filteredItems) { item in
-                                row(item: item)
-                            }
+                            ForEach(available) { item in row(item: item) }
                         }
                     } footer: {
                         Text(emptyHint)
@@ -500,11 +383,12 @@ public struct MosaicoCatalogPickerView: View {
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if !selection.isEmpty {
+            if items.contains(where: \.selected) {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Clear") {
-                        selection.removeAll()
+                        Task { await onEdit(nil) }
                     }
+                    .disabled(isLoading)
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -520,19 +404,15 @@ public struct MosaicoCatalogPickerView: View {
 
     @ViewBuilder
     private func row(item: MosaicoPickerItem) -> some View {
-        let isSelected = selection.contains { $0.caseInsensitiveCompare(item.value) == .orderedSame }
         Button {
-            MosaicoMountEditorView.toggleSelection(
-                item.value,
-                selection: &selection,
-                opposingSelection: &opposingSelection
-            )
+            Task { await onEdit(item.value) }
         } label: {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(item.title)
+                    Text(item.value)
                         .foregroundStyle(.primary)
-                    if let subtitle = item.subtitle, !subtitle.isEmpty {
+                    let subtitle = item.available ? item.description : "Not currently on relay"
+                    if !subtitle.isEmpty {
                         Text(subtitle)
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -540,7 +420,7 @@ public struct MosaicoCatalogPickerView: View {
                     }
                 }
                 Spacer()
-                if isSelected {
+                if item.selected {
                     Image(systemName: "checkmark")
                         .fontWeight(.semibold)
                         .foregroundStyle(.primary)
@@ -549,5 +429,6 @@ public struct MosaicoCatalogPickerView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(isLoading)
     }
 }
