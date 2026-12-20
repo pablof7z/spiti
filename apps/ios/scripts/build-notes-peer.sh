@@ -94,14 +94,22 @@ def is_warm_target(path: pathlib.Path) -> bool:
     return True
 
 
-def dir_size_bytes(path: pathlib.Path, limit: int, skip_dirname: str | None = None) -> int:
+def is_disposable_temp_file(root_path: pathlib.Path, filename: str) -> bool:
+    """Proven compiler temporaries only (never Cargo-managed .a/.rlib/.dylib/.rmeta outputs)."""
+    return root_path.name == "deps" and filename.endswith(".rcgu.o")
+
+
+def dir_size_bytes(path: pathlib.Path, limit: int, skip_disposable: bool = False) -> int:
     total = 0
     if not path.exists():
         return 0
     for root, dirs, files in os.walk(path):
-        if skip_dirname is not None:
-            dirs[:] = [d for d in dirs if d != skip_dirname]
+        if skip_disposable:
+            dirs[:] = [d for d in dirs if d != "incremental"]
+        root_path = pathlib.Path(root)
         for name in files:
+            if skip_disposable and is_disposable_temp_file(root_path, name):
+                continue
             try:
                 total += os.lstat(os.path.join(root, name)).st_size
                 if total > limit:
@@ -116,12 +124,30 @@ def remove_tree(path: pathlib.Path) -> None:
         shutil.rmtree(path, ignore_errors=True)
 
 
+def prune_disposable_temps(path: pathlib.Path) -> None:
+    """Prune only proven compiler temporaries (**/incremental dirs and **/deps/*.rcgu.o).
+    Preserves all Cargo-managed library outputs (.a, .rlib, .dylib, .rmeta) and warm artifacts."""
+    if not path.exists():
+        return
+    for root, dirs, files in os.walk(path, topdown=True):
+        root_path = pathlib.Path(root)
+        if "incremental" in dirs:
+            remove_tree(root_path / "incremental")
+            dirs.remove("incremental")
+        for name in files:
+            if is_disposable_temp_file(root_path, name):
+                try:
+                    (root_path / name).unlink()
+                except OSError:
+                    pass
+
+
 def would_reset_for_budget() -> bool:
     if not target_dir.exists():
         return False
     if dir_size_bytes(target_dir, max_bytes) <= max_bytes:
         return False
-    return dir_size_bytes(target_dir, max_bytes, skip_dirname="incremental") > max_bytes
+    return dir_size_bytes(target_dir, max_bytes, skip_disposable=True) > max_bytes
 
 
 def enforce_budget(phase: str) -> None:
@@ -129,9 +155,9 @@ def enforce_budget(phase: str) -> None:
         return
     if dir_size_bytes(target_dir, max_bytes) <= max_bytes:
         return
-    # First prune incremental caches to try staying within budget without a full cold wipe.
-    for inc in target_dir.glob("**/incremental"):
-        remove_tree(inc)
+    # First prune proven compiler temporaries (incremental caches + unpacked *.rcgu.o)
+    # using the same classification as admission, without touching Cargo library outputs.
+    prune_disposable_temps(target_dir)
     if dir_size_bytes(target_dir, max_bytes) > max_bytes:
         print(
             f"build-notes-peer.sh: shared Cargo target exceeded {max_gb:g} GiB ({phase}); resetting {target_dir}",
@@ -182,6 +208,10 @@ try:
 
     env = os.environ.copy()
     env["CARGO_TARGET_DIR"] = str(target_dir)
+    # UniFFI bindgen reads symbol metadata from debug/libspiti_host.dylib, not DWARF;
+    # disabling dev debuginfo and incremental avoids gigabytes of unpacked *.rcgu.o files.
+    env.setdefault("CARGO_PROFILE_DEV_DEBUG", "0")
+    env.setdefault("CARGO_INCREMENTAL", "0")
     if not env.get("CARGO_BUILD_JOBS"):
         cpus = os.cpu_count() or 4
         env["CARGO_BUILD_JOBS"] = str(min(8, max(2, cpus - 4)))
