@@ -53,17 +53,15 @@ struct TemplateVariable: Equatable, Hashable, Identifiable, Sendable {
 extension NoteDocument {
     static let templateVarsKey = "vars"
 
-    private static func isTemplateTypeKey(_ id: String) -> Bool {
-        id.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ") == "note type"
-    }
+    private static let templateTargetTypeKey = normalizedKey("note_type")
 
     /// The optional type to set on an instantiated note.
     var templateTargetNoteType: String? {
-        userProperties.first(where: { Self.isTemplateTypeKey($0.id) })?.value
+        userProperties.first(where: { $0.id == Self.templateTargetTypeKey })?.value
     }
 
     var templateDefaultProperties: [Property] {
-        userProperties.filter { $0.id != "type" && !Self.isTemplateTypeKey($0.id) }
+        userProperties.filter { $0.id != "type" && $0.id != Self.templateTargetTypeKey }
     }
 
     /// Ordered free-text variables, written as names or mappings with a label and default.
@@ -203,7 +201,11 @@ enum TemplateRenderer {
 
     /// Single-pass substitution of `{{var}}` and built-in `{{date}}`, `{{datetime}}`, `{{parent}}`,
     /// `{{parent_slug}}`, `{{user}}` placeholders so user values are never double-substituted.
-    static func substitutePlaceholders(_ raw: String, context: TemplateRenderContext) -> String {
+    static func substitutePlaceholders(
+        _ raw: String,
+        context: TemplateRenderContext,
+        wholeValueMemberReference: String? = nil
+    ) -> String {
         guard raw.contains("{{") else { return raw }
         let builtIns: [String: String] = [
             "date": NoteDocument.formatISODate(context.now),
@@ -233,6 +235,8 @@ enum TemplateRenderer {
             let name = ns.substring(with: match.range(at: 1)).lowercased()
             if let custom = customLower[name] {
                 result += custom
+            } else if name == "user", fullRange.length == ns.length, let wholeValueMemberReference {
+                result += wholeValueMemberReference
             } else if let builtIn = builtIns[name] {
                 result += builtIn
             } else {
@@ -337,7 +341,14 @@ enum TemplateRenderer {
         to markdown: String
     ) -> String {
         let doc = NoteDocument(markdown)
-        let value = substitutePlaceholders(raw, context: context).trimmingCharacters(in: .whitespacesAndNewlines)
+        let memberReference = context.propertyRegistry.registeredType(forKey: key) == .entityMember
+            ? context.currentMemberReference
+            : nil
+        let value = substitutePlaceholders(
+            raw.trimmingCharacters(in: .whitespacesAndNewlines),
+            context: context,
+            wholeValueMemberReference: memberReference
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
         switch NoteDocument.normalizedKey(key) {
         case "type": return (try? doc.settingType(value)) ?? markdown
         case "icon": return (try? doc.settingRawIconProperty(value)) ?? markdown
@@ -349,14 +360,9 @@ enum TemplateRenderer {
         if value.isEmpty {
             output = nil
         } else if type == .entityMember {
-            if raw.trimmingCharacters(in: .whitespacesAndNewlines) == "{{user}}"
-                && value == context.currentUserDisplayName {
-                output = context.currentMemberReference ?? value
-            } else {
-                output = context.roster.flatMap { roster in
-                    roster.member(for: value)?.reference(in: roster)
-                } ?? value
-            }
+            output = context.roster.flatMap { roster in
+                roster.member(for: value)?.reference(in: roster)
+            } ?? value
         } else {
             output = value
         }

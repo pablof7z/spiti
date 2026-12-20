@@ -535,7 +535,7 @@ final class PathQuickActionsTests: XCTestCase {
             scope: .thisPath,
             properties: [
                 QuickActionPropertySpec(key: "type", defaultValue: nil),
-                QuickActionPropertySpec(key: "assigned to", defaultValue: "{{user}}"),
+                QuickActionPropertySpec(key: "assigned_to", defaultValue: "{{ USER }}"),
             ]
         )
         let resolved = ResolvedPathQuickAction(
@@ -550,7 +550,7 @@ final class PathQuickActionsTests: XCTestCase {
             anchorSlug: "spiti",
             currentUserDisplayName: "Pablo",
             currentMemberReference: roster.members[0].reference(in: roster),
-            propertyRegistry: PropertyRegistry(typesByNormalizedKey: ["assigned to": .entityMember])
+            propertyRegistry: PropertyRegistry(typesByNormalizedKey: ["assigned_to": .entityMember])
         )
         let rendered = TemplateRenderer.render(
             templateMarkdown: nil,
@@ -560,7 +560,7 @@ final class PathQuickActionsTests: XCTestCase {
         )
         let doc = NoteDocument(rendered.markdown)
         XCTAssertNil(doc.noteType)
-        XCTAssertEqual(doc.propertyValue(forKey: "assigned to"), roster.members[0].reference(in: roster))
+        XCTAssertEqual(doc.propertyValue(forKey: "assigned_to"), roster.members[0].reference(in: roster))
         XCTAssertFalse(QuickActionPropertySpec.isSupportedKey("views"))
         XCTAssertTrue(QuickActionPropertySpec.isSupportedKey("severity"))
         XCTAssertTrue(QuickActionPropertySpec.isSupportedKey("type"))

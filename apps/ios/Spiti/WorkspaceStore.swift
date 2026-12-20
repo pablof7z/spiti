@@ -881,12 +881,16 @@ final class WorkspaceStore: ObservableObject {
 
     /// All non-archived `type: template` notes in the workspace, sorted by title then logical path.
     var allTemplates: [TemplateSummary] {
-        index.entries
-            .filter { $0.isTemplate && !$0.isArchived && (showHiddenPaths || !$0.isHidden) }
-            .map { entry in
-                let logical = CanonicalLogicalPath(pathCatalog.logicalPath(forStorage: entry.path))
-                return TemplateSummary(logicalPath: logical, title: entry.title)
-            }
+        let entries = index.entries.filter {
+            $0.isTemplate && !$0.isArchived && (showHiddenPaths || !$0.isHidden)
+        }
+        let titleCounts = Dictionary(grouping: entries) { $0.title.lowercased() }.mapValues(\.count)
+        return entries.map { entry in
+            let path = CanonicalLogicalPath(pathCatalog.logicalPath(forStorage: entry.path))
+            let duplicateTitle = (titleCounts[entry.title.lowercased()] ?? 0) > 1
+            let title = duplicateTitle ? "\(entry.title) (\(path.rawValue))" : entry.title
+            return TemplateSummary(logicalPath: path, title: title)
+        }
             .sorted { lhs, rhs in
                 let cmp = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
                 if cmp != .orderedSame { return cmp == .orderedAscending }

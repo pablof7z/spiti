@@ -24,44 +24,73 @@ pub struct FrontmatterSource<'a> {
     pub prefix: &'a str,
     pub yaml: &'a str,
     pub suffix: &'a str,
+    pub body: &'a str,
     pub newline: &'a str,
     pub document: Document,
 }
 
-impl<'a> FrontmatterSource<'a> {
-    pub fn body(&self) -> &'a str {
-        self.suffix.split_once('\n').map_or("", |(_, body)| body)
-    }
+struct FrontmatterBounds {
+    yaml_start: usize,
+    yaml_end: usize,
+    body_start: usize,
 }
 
-pub fn parse_frontmatter(markdown: &str) -> Result<Option<FrontmatterSource<'_>>> {
+fn frontmatter_bounds(markdown: &str) -> Result<Option<FrontmatterBounds>> {
     let source = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
     let mut lines = source.split_inclusive('\n');
     let opening = lines.next().unwrap_or_default();
     if opening.trim_end_matches(['\r', '\n']) != "---" {
         return Ok(None);
     }
-    let start = markdown.len() - source.len() + opening.len();
-    let mut end = start;
+    let yaml_start = markdown.len() - source.len() + opening.len();
+    let mut yaml_end = yaml_start;
     for line in lines {
         if matches!(line.trim_end_matches(['\r', '\n']), "---" | "...") {
-            let yaml = &markdown[start..end];
-            let document = yaml.parse().context("frontmatter is not valid YAML")?;
-            return Ok(Some(FrontmatterSource {
-                prefix: &markdown[..start],
-                yaml,
-                suffix: &markdown[end..],
-                newline: if opening.ends_with("\r\n") {
-                    "\r\n"
-                } else {
-                    "\n"
-                },
-                document,
+            return Ok(Some(FrontmatterBounds {
+                yaml_start,
+                yaml_end,
+                body_start: yaml_end + line.len(),
             }));
         }
-        end += line.len();
+        yaml_end += line.len();
     }
     bail!("frontmatter has no closing fence")
+}
+
+/// Keep fenced source byte-for-byte, even when its YAML is opaque.
+pub(crate) fn split_verbatim_frontmatter(markdown: &str) -> (&str, &str) {
+    match frontmatter_bounds(markdown) {
+        Ok(Some(bounds)) => markdown.split_at(bounds.body_start),
+        _ => ("", markdown),
+    }
+}
+
+pub fn parse_frontmatter(markdown: &str) -> Result<Option<FrontmatterSource<'_>>> {
+    let Some(bounds) = frontmatter_bounds(markdown)? else {
+        return Ok(None);
+    };
+    let prefix = &markdown[..bounds.yaml_start];
+    let yaml = &markdown[bounds.yaml_start..bounds.yaml_end];
+    let document: Document = yaml.parse().context("frontmatter is not valid YAML")?;
+    ensure!(
+        document.as_mapping().is_some()
+            || yaml
+                .lines()
+                .all(|line| line.trim().is_empty() || line.trim_start().starts_with('#')),
+        "frontmatter must contain a single mapping"
+    );
+    Ok(Some(FrontmatterSource {
+        prefix,
+        yaml,
+        suffix: &markdown[bounds.yaml_end..],
+        body: &markdown[bounds.body_start..],
+        newline: if prefix.ends_with("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        },
+        document,
+    }))
 }
 
 pub struct MarkdownRoot {

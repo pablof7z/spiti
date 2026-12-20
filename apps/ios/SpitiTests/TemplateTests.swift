@@ -115,6 +115,20 @@ final class TemplateTests: XCTestCase {
         XCTAssertEqual(result.markdown, "# Next Week\n\nKeep this text.\n")
     }
 
+    func testOnlyNoteTypeUnderscoreIsReservedForTheOutputType() {
+        let templateMarkdown = "---\ntype: template\nnote-type: tracking\nnote_type: meeting\n---\n# Planning\n"
+        let result = TemplateRenderer.render(
+            templateMarkdown: templateMarkdown,
+            quickAction: nil,
+            fallbackName: "Plan",
+            context: TemplateRenderContext(anchorDisplayName: "Home", anchorSlug: "", currentUserDisplayName: "Alex")
+        )
+        let doc = NoteDocument(result.markdown)
+        XCTAssertEqual(doc.noteType, "meeting")
+        XCTAssertEqual(doc.propertyValue(forKey: "note-type"), "tracking")
+        XCTAssertNil(doc.propertyValue(forKey: "note_type"))
+    }
+
     // MARK: - Unified TemplateRenderer
 
     func testTemplateRendererSubstitutesSinglePassStripsTemplateMetadataAndMapsNoteType() {

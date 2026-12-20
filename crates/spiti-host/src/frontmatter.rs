@@ -21,6 +21,7 @@ pub(crate) struct Frontmatter<'a> {
     prefix: &'a str,
     header: &'a str,
     suffix: &'a str,
+    body: &'a str,
     newline: &'a str,
     document: Document,
 }
@@ -101,6 +102,7 @@ impl<'a> Frontmatter<'a> {
                 prefix: &text[..text.len() - body.len()],
                 header: "",
                 suffix: body,
+                body,
                 newline: if body
                     .split_inclusive('\n')
                     .next()
@@ -113,19 +115,11 @@ impl<'a> Frontmatter<'a> {
                 document: Document::new(),
             });
         };
-        if parsed.document.as_mapping().is_none() {
-            ensure!(
-                parsed
-                    .yaml
-                    .lines()
-                    .all(|line| line.trim().is_empty() || line.trim_start().starts_with('#')),
-                "frontmatter must contain a single mapping"
-            );
-        }
         let frontmatter = Self {
             prefix: parsed.prefix,
             header: parsed.yaml,
             suffix: parsed.suffix,
+            body: parsed.body,
             newline: parsed.newline,
             document: parsed.document,
         };
@@ -134,16 +128,7 @@ impl<'a> Frontmatter<'a> {
     }
 
     pub(crate) fn body(&self) -> &'a str {
-        if self.has_frontmatter() {
-            // Strip closing fence line (`---` or `...`) and optional blank separator.
-            if let Some(pos) = self.suffix.find('\n') {
-                &self.suffix[pos + 1..]
-            } else {
-                ""
-            }
-        } else {
-            self.suffix
-        }
+        self.body
     }
 
     pub(crate) fn has_frontmatter(&self) -> bool {

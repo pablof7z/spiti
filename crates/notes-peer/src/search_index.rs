@@ -406,11 +406,9 @@ fn extract_hashtags(body: &str, out: &mut BTreeSet<String>) {
 
 fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
     let mut meta = ExtractedMetadata::default();
-    let mut body = markdown;
-    if let Ok(Some(frontmatter)) = parse_frontmatter(markdown)
-        && let Some(mapping) = frontmatter.document.as_mapping()
-    {
-        body = frontmatter.body();
+    let frontmatter = parse_frontmatter(markdown).ok().flatten();
+    let body = frontmatter.as_ref().map_or(markdown, |header| header.body);
+    if let Some(mapping) = frontmatter.and_then(|header| header.document.as_mapping()) {
         for (key, value) in mapping.iter() {
             let (Some(key), Some(value)) = (key.as_scalar(), value.as_scalar()) else {
                 continue;
@@ -1902,6 +1900,15 @@ type: template
             assert_eq!(result.notes.len(), 1);
             assert_eq!(result.notes[0].path, expected);
         }
+    }
+
+    #[test]
+    fn comment_only_frontmatter_does_not_contribute_body_tags() {
+        let metadata = extract_metadata(
+            "note.md",
+            "\u{feff}---\r\n# Ignore #metadata\r\n...\r\n# Body\r\nA real #body-tag\r\n",
+        );
+        assert_eq!(metadata.tags.into_iter().collect::<Vec<_>>(), ["body-tag"]);
     }
 
     #[test]
