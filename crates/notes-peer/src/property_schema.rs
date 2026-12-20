@@ -324,46 +324,6 @@ pub fn parse_property_value_str(
     }
 }
 
-/// Parses a single-line YAML scalar (unquoted, double-quoted, or single-quoted with `''` unescaping).
-/// Returns `None` for non-scalar flow collections (`[...]`, `{...}`) or block scalar indicators (`|`, `>`).
-#[uniffi::export]
-pub fn parse_property_yaml_scalar(raw: String) -> Option<String> {
-    parse_property_yaml_scalar_str(&raw)
-}
-
-pub fn parse_property_yaml_scalar_str(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Some(String::new());
-    }
-    if trimmed.contains(['\n', '\r']) {
-        return None;
-    }
-    if trimmed.starts_with('"') {
-        if trimmed.len() >= 2 && trimmed.ends_with('"') {
-            return serde_json::from_str::<String>(trimmed).ok();
-        }
-        return None;
-    }
-    if trimmed.starts_with('\'') {
-        if trimmed.len() >= 2 && trimmed.ends_with('\'') {
-            let inner = &trimmed[1..trimmed.len() - 1];
-            return Some(inner.replace("''", "'"));
-        }
-        return None;
-    }
-    if matches!(
-        trimmed.as_bytes()[0],
-        b'[' | b'{' | b'|' | b'>' | b'&' | b'*'
-    ) {
-        return None;
-    }
-    if trimmed == "~" || trimmed.eq_ignore_ascii_case("null") {
-        return Some(String::new());
-    }
-    Some(trimmed.to_owned())
-}
-
 /// Formats a single-line scalar YAML value for the given `FfiPropertyType`.
 /// Valid booleans, numbers, dates, datetimes, and date ranges emit unquoted YAML scalars;
 /// strings and values with YAML-significant syntax are JSON-quoted.
@@ -856,15 +816,6 @@ mod tests {
             .as_deref(),
             Some("\"[@Pablo](household-member:11111111-2222-3333-4444-555555555555)\"")
         );
-        assert_eq!(
-            parse_property_yaml_scalar_str("'it''s done'").as_deref(),
-            Some("it's done")
-        );
-        assert_eq!(
-            parse_property_yaml_scalar_str("2026-12-20").as_deref(),
-            Some("2026-12-20")
-        );
-        assert_eq!(parse_property_yaml_scalar_str("[a, b]"), None);
     }
 
     #[test]

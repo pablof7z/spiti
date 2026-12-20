@@ -117,10 +117,6 @@ enum PropertySchema {
         PropertyType(ffi: inferPropertyType(rawValue: rawValue))
     }
 
-    static func parseYAMLScalar(_ raw: String) -> String? {
-        parsePropertyYamlScalar(raw: raw)
-    }
-
     static func formattedSummaryValue(
         _ parsed: ParsedPropertyValue,
         raw: String,

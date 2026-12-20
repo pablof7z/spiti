@@ -2050,8 +2050,7 @@ final class WorkspaceStore: ObservableObject {
                 guard entry.updatedAt > .distantPast else { return nil }
                 return .init(label: "Updated", text: PathMetadataValue.date(entry.updatedAt).displayText())
             case .status:
-                guard let raw = entry.frontmatterProperties["status"],
-                      let text = PropertySchema.parseYAMLScalar(raw), !text.isEmpty else { return nil }
+                guard let text = entry.frontmatterProperties["status"], !text.isEmpty else { return nil }
                 return .init(label: "Status", text: text, isStatus: true)
             default:
                 guard let name = key.customName else { return nil }

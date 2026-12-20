@@ -2011,20 +2011,7 @@ struct NotePropertiesInspectorView: View {
         .accessibilityLabel("Template Variables, \(summary)")
         .accessibilityIdentifier("property-template-variables-button")
 
-        if typeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 2) {
-                keyLabel
-                actionButton
-            }
-            .padding(.vertical, 2)
-        } else {
-            HStack(alignment: .center, spacing: 8) {
-                keyLabel
-                    .frame(width: effectiveKeyColumnWidth, alignment: .leading)
-                actionButton
-            }
-            .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
-        }
+        inspectorPropertyRow(keyLabel, value: actionButton)
     }
 
     @ViewBuilder
@@ -2058,17 +2045,21 @@ struct NotePropertiesInspectorView: View {
             }
         }
 
+        inspectorPropertyRow(keyLabel, value: valueView)
+    }
+
+    @ViewBuilder
+    private func inspectorPropertyRow<Key: View, Value: View>(_ key: Key, value: Value) -> some View {
         if typeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: 2) {
-                keyLabel
-                valueView
+                key
+                value
             }
             .padding(.vertical, 2)
         } else {
             HStack(alignment: .center, spacing: 8) {
-                keyLabel
-                    .frame(width: effectiveKeyColumnWidth, alignment: .leading)
-                valueView
+                key.frame(width: effectiveKeyColumnWidth, alignment: .leading)
+                value
             }
             .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
         }

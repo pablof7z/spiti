@@ -1853,6 +1853,7 @@ type: template
         for yaml in [
             "{type: template}",
             "  type: template",
+            "type:\n  template",
             "type: template\n? foo\n: bar",
         ] {
             let markdown = format!("---\n{yaml}\n---\n# Example\n");

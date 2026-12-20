@@ -14,7 +14,7 @@ use rustix::{
 use serde_json::{Number, Value as JsonValue};
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
-use yaml_edit::{Document, ScalarType, YamlValue, anchor_resolution::DocumentResolvedExt};
+use yaml_edit::{AsYaml, Document, ScalarType, YamlValue, anchor_resolution::DocumentResolvedExt};
 
 use crate::{
     ignore_rules::IgnoreStack,
@@ -44,6 +44,7 @@ pub struct FrontmatterProperty {
     pub key: String,
     pub yaml: String,
     pub value: Option<FrontmatterScalar>,
+    text: Option<String>,
     start_line: usize,
     start_column: usize,
     value_line: Option<usize>,
@@ -76,8 +77,6 @@ pub enum EditorFrontmatter {
         document_kind: DocumentKind,
         properties: Vec<EditorFrontmatterProperty>,
         can_edit_properties: bool,
-        description: Option<String>,
-        short_description: Option<String>,
     },
 }
 
@@ -85,6 +84,7 @@ pub enum EditorFrontmatter {
 pub struct EditorFrontmatterProperty {
     pub key: String,
     pub value: Option<String>,
+    pub text: Option<String>,
 }
 
 pub enum FrontmatterScalar {
@@ -209,6 +209,11 @@ impl<'a> FrontmatterSource<'a> {
                 );
                 let yaml = value.to_string().trim().to_owned();
                 let scalar = value.as_scalar();
+                let text = scalar.as_ref().and_then(|scalar| {
+                    let resolved = YamlValue::cast(scalar.as_node()?.clone()).ok()??;
+                    let value = resolved.as_scalar()?;
+                    (value.scalar_type() == ScalarType::String).then(|| value.value().to_owned())
+                });
                 let value_line = scalar
                     .as_ref()
                     .map(|value| value.start_position(self.yaml).line);
@@ -221,6 +226,7 @@ impl<'a> FrontmatterSource<'a> {
                     key,
                     yaml,
                     value,
+                    text,
                     start_line: position.line,
                     start_column: position.column,
                     value_line,
@@ -477,16 +483,21 @@ pub fn excluded_content_document_kinds() -> Vec<DocumentKind> {
     .collect()
 }
 
-fn editable_document_kind(properties: &[FrontmatterProperty]) -> DocumentKind {
+fn semantic_document_kind(properties: &[FrontmatterProperty]) -> DocumentKind {
     let type_property = properties
         .iter()
         .find(|property| normalize_property_key_str(&property.key) == "type");
     match type_property {
-        Some(property) => property
-            .editable_scalar()
-            .map_or(DocumentKind::Uncertain, |value| {
-                DocumentKind::from_type(&value)
-            }),
+        Some(property) => property.text.as_deref().map_or_else(
+            || {
+                if property.value.is_some() {
+                    DocumentKind::Note
+                } else {
+                    DocumentKind::Uncertain
+                }
+            },
+            DocumentKind::from_type,
+        ),
         None => DocumentKind::Note,
     }
 }
@@ -497,8 +508,7 @@ pub(crate) struct FrontmatterMetadata<'a> {
     pub(crate) properties: Vec<(String, String)>,
 }
 
-/// Classify content when the block has unambiguous single-row keys, and preserve
-/// uncertain documents for the query evaluator when this parser cannot project it.
+/// Project document metadata and keep uncertain documents in the query candidate set.
 pub(crate) fn frontmatter_metadata(markdown: &str) -> FrontmatterMetadata<'_> {
     let uncertain = || FrontmatterMetadata {
         kind: DocumentKind::Uncertain,
@@ -519,7 +529,7 @@ pub(crate) fn frontmatter_metadata(markdown: &str) -> FrontmatterMetadata<'_> {
     let Some(properties) = header.semantic_properties() else {
         return uncertain();
     };
-    let kind = editable_document_kind(&properties);
+    let kind = semantic_document_kind(&properties);
     let mut scalars = Vec::new();
     for property in properties {
         let key = normalize_property_key_str(&property.key);
@@ -654,6 +664,7 @@ fn editor_property(property: &FrontmatterProperty) -> EditorFrontmatterProperty 
     EditorFrontmatterProperty {
         key: property.key.clone(),
         value: property.editable_scalar(),
+        text: property.text.clone(),
     }
 }
 
@@ -724,24 +735,6 @@ pub fn editor_frontmatter(markdown: String) -> EditorFrontmatter {
         .map(str::len)
         .sum::<usize>();
     let (_, body) = header.body.split_at(blank_bytes);
-    let text = |key| match header.document.get_resolved(key).ok().flatten() {
-        Some(YamlValue::Scalar(scalar))
-            if scalar.scalar_type() == ScalarType::String && !scalar.value().trim().is_empty() =>
-        {
-            Some(scalar.value().to_owned())
-        }
-        _ => None,
-    };
-    let description = header
-        .yaml
-        .contains("description")
-        .then(|| text("description"))
-        .flatten();
-    let short_description = header
-        .yaml
-        .contains("short-description")
-        .then(|| text("short-description"))
-        .flatten();
     let prefix = &markdown[..markdown.len() - body.len()];
     EditorFrontmatter::Parsed {
         prefix: prefix.to_owned(),
@@ -752,11 +745,9 @@ pub fn editor_frontmatter(markdown: String) -> EditorFrontmatter {
             header.newline
         }
         .to_owned(),
-        document_kind: editable_document_kind(&properties),
+        document_kind: semantic_document_kind(&properties),
         properties: properties.iter().map(editor_property).collect(),
         can_edit_properties: header.has_editable_layout(&properties),
-        description,
-        short_description,
     }
 }
 
@@ -810,6 +801,35 @@ pub fn editor_set_structured_frontmatter(
     header
         .changing_encoded_property(&key, existing, value.as_deref(), false)
         .ok()
+}
+
+#[cfg(test)]
+mod frontmatter_tests {
+    use super::*;
+
+    #[test]
+    fn typed_frontmatter_edits_keep_bom_and_unrelated_yaml() {
+        let source = "\u{feff}---\r\nstatus: old\r\n# Keep with vars\r\nvars: [topic, owner]\r\n...\r\n# Body\r\n";
+        let updated = editor_set_scalar_frontmatter(
+            source.to_owned(),
+            "status".to_owned(),
+            Some("status".to_owned()),
+            Some("[draft]".to_owned()),
+            FfiPropertyType::String,
+        )
+        .expect("update a scalar property");
+        assert_eq!(
+            updated,
+            source.replace("status: old", "status: \"[draft]\"")
+        );
+        let metadata = frontmatter_metadata(&updated);
+        assert!(
+            metadata
+                .properties
+                .contains(&("status".to_owned(), "[draft]".to_owned()))
+        );
+        assert_eq!(metadata.body, "# Body\r\n");
+    }
 }
 
 pub struct MarkdownRoot {

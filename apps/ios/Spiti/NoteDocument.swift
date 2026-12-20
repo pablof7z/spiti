@@ -277,26 +277,37 @@ struct NoteDocument {
 
     let body: String
     let documentKind: DocumentKind
-    let linkedDescriptions: (short: String?, long: String?)
+    private let propertyTexts: [String: String]
     private let header: Header
     private let source: String
 
     init(_ source: String) {
         self.source = source
         let projection = editorFrontmatter(markdown: source)
-        if case let .parsed(prefix, body, bodySeparator, rawKind, properties, editable, description, shortDescription) = projection {
+        if case let .parsed(prefix, body, bodySeparator, rawKind, properties, editable) = projection {
             self.body = body
             documentKind = DocumentKind(rawKind)
-            linkedDescriptions = (shortDescription, description)
+            propertyTexts = Dictionary(uniqueKeysWithValues: properties.compactMap { property in
+                property.text.map { (property.key, $0) }
+            })
             let rows = properties.map { Row(key: $0.key, value: $0.value) }
             header = .parsed(prefix: prefix, bodySeparator: bodySeparator, rows: rows, editable: editable)
         } else {
             body = source
             documentKind = .note
-            linkedDescriptions = (nil, nil)
+            propertyTexts = [:]
             if case .opaque = projection { header = .opaque }
             else { header = .absent }
         }
+    }
+
+    var linkedDescriptions: (short: String?, long: String?) {
+        func text(for key: String) -> String? {
+            let value = propertyTexts[key] ?? (structuredYAMLValue(forKey: key) as? String)
+            guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return value
+        }
+        return (text(for: "short-description"), text(for: "description"))
     }
 
     var propertiesSource: String {
