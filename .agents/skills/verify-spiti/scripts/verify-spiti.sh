@@ -487,12 +487,14 @@ cmd_drive() {
   review_id="$(uuidgen)"
   local destination=""
   local xcode_config="$config"
+  local effective_build_config="$config"
   local -a extra_build_args=()
   if [[ "$config" == "Release" ]]; then
     # SpitiTests uses @testable import Spiti and #if DEBUG test hooks (e.g. setReviewRoster, SPITI_UI_REVIEW_ID),
     # while SPM dependencies like Yams rely on their own SWIFT_ACTIVE_COMPILATION_CONDITIONS (SWIFT_PACKAGE).
     # Build the Debug scheme with SWIFT_OPTIMIZATION_LEVEL=-O to run optimized Release-speed perf probes cleanly.
     xcode_config="Debug"
+    effective_build_config="Debug-O"
     extra_build_args+=("SWIFT_OPTIMIZATION_LEVEL=-O")
   fi
   case "$platform" in
@@ -565,14 +567,18 @@ cmd_drive() {
   fi
 
   set +e
-  SPITI_UI_REVIEW_ID="$review_id" "${cmd[@]}" >"$evidence_dir/xcodebuild.log" 2>&1
+  SPITI_UI_REVIEW_ID="$review_id" \
+    TEST_RUNNER_SPITI_UI_REVIEW_ID="$review_id" \
+    TEST_RUNNER_SPITI_PERF_BUILD_CONFIG="$effective_build_config" \
+    TEST_RUNNER_SPITI_LAUNCHER_BENCH_SNAPSHOT_DB="${SPITI_LAUNCHER_BENCH_SNAPSHOT_DB:-}" \
+    "${cmd[@]}" >"$evidence_dir/xcodebuild.log" 2>&1
   xcode_rc=$?
   set -e
 
   local git_rev
   git_rev="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 
-  python3 - "$evidence_dir" "$feature" "$platform" "$config" "$destination" "$review_id" "$git_rev" "$guardrails_rc" "$xcode_rc" "$nsfont_hits" "$legacy_existing_hits" "$legacy_new_diff_hits" <<'PY'
+  python3 - "$evidence_dir" "$feature" "$platform" "$config" "$effective_build_config" "$destination" "$review_id" "$git_rev" "$guardrails_rc" "$xcode_rc" "$nsfont_hits" "$legacy_existing_hits" "$legacy_new_diff_hits" <<'PY'
 import json, pathlib, re, sys
 
 (
@@ -580,6 +586,7 @@ import json, pathlib, re, sys
     feature,
     platform,
     config,
+    effective_build_config,
     destination,
     review_id,
     git_rev,
@@ -602,6 +609,7 @@ summary = {
     "git_rev": git_rev,
     "platform": platform,
     "configuration": config,
+    "effective_build_config": effective_build_config,
     "destination": destination,
     "spiti_ui_review_id": review_id,
     "guardrails_exit_code": int(guardrails_rc),

@@ -17,12 +17,15 @@ Portable out-of-process Mac Catalyst Typing Macrobenchmark for Spiti+.
 
 import argparse
 import datetime
+import hashlib
 import json
+import math
 import os
 import re
 import select
 import shutil
 import signal
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -146,35 +149,44 @@ class FloatingHUD:
                 self.proc.kill()
 
 
-def build_mac_catalyst_app(derived_data: Path | None, export_app_path: Path | None = None) -> Path:
+def build_mac_catalyst_app(
+    derived_data: Path | None,
+    export_app_path: Path | None = None,
+    build_config: str = "Debug-O",
+) -> Path:
+    is_release = (build_config == "Release")
+    xcode_config = "Release" if is_release else "Debug"
+    products_dir = "Release-maccatalyst" if is_release else "Debug-maccatalyst"
+    extra_flags = [] if is_release else ["SWIFT_OPTIMIZATION_LEVEL=-O"]
+
     if derived_data is not None:
         cmd = [
             "xcodebuild",
             "build",
             "-project", str(REPO_ROOT / "apps/ios/Spiti.xcodeproj"),
             "-scheme", "Spiti",
-            "-configuration", "Debug",
+            "-configuration", xcode_config,
             "-destination", "platform=macOS,variant=Mac Catalyst",
             "-derivedDataPath", str(derived_data),
-            "SWIFT_OPTIMIZATION_LEVEL=-O",
+            *extra_flags,
             "CODE_SIGNING_ALLOWED=NO",
         ]
-        print(f"[bench] Building Mac Catalyst Spiti.app (-O, explicit DD={derived_data})...", flush=True)
-        expected_app = derived_data / "Build/Products/Debug-maccatalyst/Spiti.app"
+        print(f"[bench] Building Mac Catalyst Spiti.app ({build_config}, explicit DD={derived_data})...", flush=True)
+        expected_app = derived_data / f"Build/Products/{products_dir}/Spiti.app"
     else:
         assert export_app_path is not None
         cmd = [
             str(REPO_ROOT / "tools/xcode-verify"),
-            "--export-product", f"Debug-maccatalyst/Spiti.app={export_app_path}",
+            "--export-product", f"{products_dir}/Spiti.app={export_app_path}",
             "build",
             "-project", str(REPO_ROOT / "apps/ios/Spiti.xcodeproj"),
             "-scheme", "Spiti",
-            "-configuration", "Debug",
+            "-configuration", xcode_config,
             "-destination", "platform=macOS,variant=Mac Catalyst",
-            "SWIFT_OPTIMIZATION_LEVEL=-O",
+            *extra_flags,
             "CODE_SIGNING_ALLOWED=NO",
         ]
-        print(f"[bench] Building Mac Catalyst Spiti.app (-O, warm queue via tools/xcode-verify)...", flush=True)
+        print(f"[bench] Building Mac Catalyst Spiti.app ({build_config}, warm queue via tools/xcode-verify)...", flush=True)
         expected_app = export_app_path
     res = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True)
     if res.returncode != 0:
@@ -183,6 +195,162 @@ def build_mac_catalyst_app(derived_data: Path | None, export_app_path: Path | No
     if not expected_app.exists():
         raise RuntimeError(f"Built app not found at {expected_app}")
     return expected_app
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def create_isolated_snapshot(source_dir: Path) -> tuple[Path, dict]:
+    """Create a disposable read-only SQLite snapshot of a Spiti storage directory in /tmp."""
+    if not source_dir.is_dir():
+        raise RuntimeError(f"--snapshot-dir does not exist or is not a directory: {source_dir}")
+    snap_dir = Path(tempfile.mkdtemp(prefix="spiti-omnibar-snapshot.", dir="/tmp"))
+    before_hashes: dict[str, str] = {}
+    sqlite_count = 0
+
+    for meta_name in ("active-workspace", "groups.json", "profile.json", "device-identity.json", "local-settings.json"):
+        src = source_dir / meta_name
+        if src.is_file():
+            shutil.copy2(src, snap_dir / meta_name)
+
+    def backup_sqlite(src_db: Path, dst_db: Path):
+        nonlocal sqlite_count
+        dst_db.parent.mkdir(parents=True, exist_ok=True)
+        before_hashes[str(src_db)] = _sha256_file(src_db)
+        res = subprocess.run(
+            ["sqlite3", "-readonly", str(src_db), f".backup '{dst_db}'"],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(f"sqlite3 .backup failed for {src_db}: {res.stderr.strip()}")
+        sqlite_count += 1
+
+    root_db = source_dir / "workspace.sqlite"
+    if root_db.is_file():
+        backup_sqlite(root_db, snap_dir / "workspace.sqlite")
+
+    ws_root = source_dir / "workspaces"
+    if ws_root.is_dir():
+        for child in sorted(ws_root.iterdir()):
+            if not child.is_dir():
+                continue
+            dst_ws = snap_dir / "workspaces" / child.name
+            dst_ws.mkdir(parents=True, exist_ok=True)
+            for sub in child.iterdir():
+                if sub.is_file() and sub.suffix == ".sqlite":
+                    backup_sqlite(sub, dst_ws / sub.name)
+                elif sub.is_file() and sub.suffix in (".json", ".txt") and not sub.name.endswith(("-wal", "-shm")):
+                    shutil.copy2(sub, dst_ws / sub.name)
+
+    if sqlite_count == 0:
+        shutil.rmtree(snap_dir, ignore_errors=True)
+        raise RuntimeError(f"No workspace.sqlite files found under {source_dir}")
+
+    return snap_dir, {"sqlite_count": sqlite_count, "before_hashes": before_hashes}
+
+
+def verify_snapshot_source_unchanged(before_hashes: dict[str, str]) -> bool:
+    for path_str, old_hash in before_hashes.items():
+        p = Path(path_str)
+        if not p.is_file() or _sha256_file(p) != old_hash:
+            return False
+    return True
+
+
+def _pct(sorted_vals: list[float], p: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    idx = min(len(sorted_vals) - 1, max(0, int(round((len(sorted_vals) - 1) * p))))
+    return round(sorted_vals[idx], 2)
+
+
+def _summarize_series(vals: list[float]) -> dict:
+    if not vals:
+        return {"count": 0, "p50_ms": 0.0, "p95_ms": 0.0, "p99_ms": 0.0, "max_ms": 0.0, "jitter_sd_ms": 0.0}
+    s = sorted(vals)
+    sd = round(statistics.pstdev(s), 2) if len(s) > 1 else 0.0
+    return {
+        "count": len(s),
+        "p50_ms": _pct(s, 0.50),
+        "p95_ms": _pct(s, 0.95),
+        "p99_ms": _pct(s, 0.99),
+        "max_ms": round(s[-1], 2),
+        "jitter_sd_ms": sd,
+    }
+
+
+def join_omnibar_events(driver_events: list[dict], app_events: list[dict]) -> dict:
+    """Join open-loop driver events with in-app LauncherPerfProbe events on the shared CACurrentMediaTime clock."""
+    matched_pairs: list[tuple[dict, dict]] = []
+    app_idx = 0
+    unmatched_driver = 0
+
+    for drv in driver_events:
+        posted_t = drv["posted_t"]
+        exp_len = drv["expected_query_len"]
+        exp_cmd = drv["is_command_mode"]
+        # Advance app_idx to find the first app refresh at or after posted_t matching expected query state.
+        found_idx = None
+        for j in range(app_idx, min(len(app_events), app_idx + 6)):
+            ev = app_events[j]
+            if ev["handler_end_t"] < posted_t - 0.005:
+                continue
+            if ev["query_len"] == exp_len and ev["is_command_mode"] == exp_cmd:
+                found_idx = j
+                break
+        if found_idx is not None:
+            matched_pairs.append((drv, app_events[found_idx]))
+            app_idx = found_idx + 1
+        else:
+            unmatched_driver += 1
+
+    def collect(pairs: list[tuple[dict, dict]]) -> dict:
+        inps, input_delays, procs, preps, ranks, pres_delays = [], [], [], [], [], []
+        presented_count = 0
+        for drv, ev in pairs:
+            sched_t = drv["scheduled_t"]
+            start_t = ev["handler_start_t"]
+            end_t = ev["handler_end_t"]
+            pres_t = ev.get("presented_t")
+            input_delays.append(max(0.0, (start_t - sched_t) * 1000.0))
+            procs.append(ev["total_ms"])
+            preps.append(ev["prep_ms"])
+            ranks.append(ev["rank_ms"])
+            if pres_t is not None:
+                presented_count += 1
+                pres_delays.append(max(0.0, (pres_t - end_t) * 1000.0))
+                inps.append(max(0.0, (pres_t - sched_t) * 1000.0))
+        return {
+            "events_matched": len(pairs),
+            "events_presented": presented_count,
+            "inp": _summarize_series(inps),
+            "input_delay": _summarize_series(input_delays),
+            "processing": _summarize_series(procs),
+            "prep": _summarize_series(preps),
+            "rank": _summarize_series(ranks),
+            "presentation_delay": _summarize_series(pres_delays),
+        }
+
+    measured_pairs = [(d, e) for (d, e) in matched_pairs if d.get("measured")]
+    phases = {}
+    for phase_name in ("short_prefix", "refinement", "backspace_broaden", "command_mode"):
+        phase_pairs = [(d, e) for (d, e) in measured_pairs if d.get("phase") == phase_name]
+        phases[phase_name] = collect(phase_pairs)
+
+    return {
+        "driver_events_total": len(driver_events),
+        "driver_events_measured": sum(1 for d in driver_events if d.get("measured")),
+        "app_events_total": len(app_events),
+        "unmatched_driver_events": unmatched_driver,
+        "overall": collect(measured_pairs),
+        "by_phase": phases,
+    }
 
 
 def analyze_sample(sample_path: Path) -> dict:
@@ -248,6 +416,10 @@ def analyze_sample(sample_path: Path) -> dict:
         "viewgraph_render_pct_active": pct(count_non_nested("ViewGraphRootValueUpdater.render")),
         "ag_propagate_dirty_samples": count_non_nested("AG::Graph::propagate_dirty"),
         "ag_propagate_dirty_pct_active": pct(count_non_nested("AG::Graph::propagate_dirty")),
+        "launcher_ranker_samples": count_non_nested("LauncherRanker"),
+        "launcher_ranker_pct_active": pct(count_non_nested("LauncherRanker")),
+        "fuzzy_matcher_samples": count_non_nested("QuickOpenFuzzyMatcher"),
+        "fuzzy_matcher_pct_active": pct(count_non_nested("QuickOpenFuzzyMatcher")),
         "folder_watcher_scan_samples": folder_watcher_samples,
         "sync_recompute_samples": sync_recompute_samples,
     }
@@ -270,21 +442,55 @@ def compare_reports(before_path: Path, after_path: Path):
             cur = cur[k]
         return cur
 
-    rows = [
-        ("INP P50 (ms)", g(b, "app_metrics", "inp_p50_ms"), g(a, "app_metrics", "inp_p50_ms")),
-        ("INP P95 (ms)", g(b, "app_metrics", "inp_p95_ms"), g(a, "app_metrics", "inp_p95_ms")),
-        ("INP P99 (ms)", g(b, "app_metrics", "inp_p99_ms"), g(a, "app_metrics", "inp_p99_ms")),
-        ("Editor Processing P95 (ms)", g(b, "app_metrics", "processing_p95_ms"), g(a, "app_metrics", "processing_p95_ms")),
-        ("Hitch Time Ratio (ms/s)", g(b, "app_metrics", "hitch_time_ratio_ms_per_s"), g(a, "app_metrics", "hitch_time_ratio_ms_per_s")),
-        ("Hitches >16.67ms", g(b, "app_metrics", "hitch_count_16ms"), g(a, "app_metrics", "hitch_count_16ms")),
-        ("Main Thread Active %", g(b, "sample_summary", "main_thread_active_pct"), g(a, "sample_summary", "main_thread_active_pct")),
-        ("FolderWatcher Scan Samples", g(b, "sample_summary", "folder_watcher_scan_samples"), g(a, "sample_summary", "folder_watcher_scan_samples")),
-        ("SyncHub Recompute Samples", g(b, "sample_summary", "sync_recompute_samples"), g(a, "sample_summary", "sync_recompute_samples")),
-        ("Peak App CPU %", g(b, "cpu", "peak_pct"), g(a, "cpu", "peak_pct")),
-        ("Chars Observed / Sent", f"{g(b, 'app_metrics', 'total_chars_observed')}/{g(b, 'driver', 'chars_sent')}", f"{g(a, 'app_metrics', 'total_chars_observed')}/{g(a, 'driver', 'chars_sent')}"),
-    ]
+    b_mode = g(b, "config", "mode", default="editor")
+    a_mode = g(a, "config", "mode", default="editor")
+    if b_mode != a_mode:
+        print(f"[compare] ERROR: mismatched modes ({b_mode} vs {a_mode})", file=sys.stderr)
+        sys.exit(2)
+    b_cadence = g(b, "config", "cadence_ms")
+    a_cadence = g(a, "config", "cadence_ms")
+    if b_cadence != a_cadence:
+        print(f"[compare] WARNING: cadence differs ({b_cadence}ms vs {a_cadence}ms)", file=sys.stderr)
+    b_corpus = g(b, "config", "corpus_type", default="synthetic")
+    a_corpus = g(a, "config", "corpus_type", default="synthetic")
+    if b_corpus != a_corpus:
+        print(f"[compare] WARNING: corpus_type differs ({b_corpus} vs {a_corpus})", file=sys.stderr)
 
-    print(f"\n### Before ({b.get('git_rev')}) vs After ({a.get('git_rev')})\n")
+    if b_mode == "omnibar":
+        rows = [
+            ("INP P50 (ms)", g(b, "omnibar_joined", "overall", "inp", "p50_ms"), g(a, "omnibar_joined", "overall", "inp", "p50_ms")),
+            ("INP P95 (ms)", g(b, "omnibar_joined", "overall", "inp", "p95_ms"), g(a, "omnibar_joined", "overall", "inp", "p95_ms")),
+            ("INP P99 (ms)", g(b, "omnibar_joined", "overall", "inp", "p99_ms"), g(a, "omnibar_joined", "overall", "inp", "p99_ms")),
+            ("INP Jitter SD (ms)", g(b, "omnibar_joined", "overall", "inp", "jitter_sd_ms"), g(a, "omnibar_joined", "overall", "inp", "jitter_sd_ms")),
+            ("Input Delay P95 (ms)", g(b, "omnibar_joined", "overall", "input_delay", "p95_ms"), g(a, "omnibar_joined", "overall", "input_delay", "p95_ms")),
+            ("Refresh Prep P95 (ms)", g(b, "omnibar_joined", "overall", "prep", "p95_ms"), g(a, "omnibar_joined", "overall", "prep", "p95_ms")),
+            ("LauncherRanker P95 (ms)", g(b, "omnibar_joined", "overall", "rank", "p95_ms"), g(a, "omnibar_joined", "overall", "rank", "p95_ms")),
+            ("Presentation Delay P95 (ms)", g(b, "omnibar_joined", "overall", "presentation_delay", "p95_ms"), g(a, "omnibar_joined", "overall", "presentation_delay", "p95_ms")),
+            ("Phase short_prefix INP P95 (ms)", g(b, "omnibar_joined", "by_phase", "short_prefix", "inp", "p95_ms"), g(a, "omnibar_joined", "by_phase", "short_prefix", "inp", "p95_ms")),
+            ("Phase refinement INP P95 (ms)", g(b, "omnibar_joined", "by_phase", "refinement", "inp", "p95_ms"), g(a, "omnibar_joined", "by_phase", "refinement", "inp", "p95_ms")),
+            ("Phase backspace_broaden INP P95 (ms)", g(b, "omnibar_joined", "by_phase", "backspace_broaden", "inp", "p95_ms"), g(a, "omnibar_joined", "by_phase", "backspace_broaden", "inp", "p95_ms")),
+            ("Phase command_mode INP P95 (ms)", g(b, "omnibar_joined", "by_phase", "command_mode", "inp", "p95_ms"), g(a, "omnibar_joined", "by_phase", "command_mode", "inp", "p95_ms")),
+            ("Hitch Time Ratio (ms/s)", g(b, "app_metrics", "hitch_time_ratio_ms_per_s"), g(a, "app_metrics", "hitch_time_ratio_ms_per_s")),
+            ("Coalesced Frames", g(b, "app_metrics", "coalesced_count"), g(a, "app_metrics", "coalesced_count")),
+            ("Main Thread Active %", g(b, "sample_summary", "main_thread_active_pct"), g(a, "sample_summary", "main_thread_active_pct")),
+            ("Peak App CPU %", g(b, "cpu", "peak_pct"), g(a, "cpu", "peak_pct")),
+        ]
+    else:
+        rows = [
+            ("INP P50 (ms)", g(b, "app_metrics", "inp_p50_ms"), g(a, "app_metrics", "inp_p50_ms")),
+            ("INP P95 (ms)", g(b, "app_metrics", "inp_p95_ms"), g(a, "app_metrics", "inp_p95_ms")),
+            ("INP P99 (ms)", g(b, "app_metrics", "inp_p99_ms"), g(a, "app_metrics", "inp_p99_ms")),
+            ("Editor Processing P95 (ms)", g(b, "app_metrics", "processing_p95_ms"), g(a, "app_metrics", "processing_p95_ms")),
+            ("Hitch Time Ratio (ms/s)", g(b, "app_metrics", "hitch_time_ratio_ms_per_s"), g(a, "app_metrics", "hitch_time_ratio_ms_per_s")),
+            ("Hitches >16.67ms", g(b, "app_metrics", "hitch_count_16ms"), g(a, "app_metrics", "hitch_count_16ms")),
+            ("Main Thread Active %", g(b, "sample_summary", "main_thread_active_pct"), g(a, "sample_summary", "main_thread_active_pct")),
+            ("FolderWatcher Scan Samples", g(b, "sample_summary", "folder_watcher_scan_samples"), g(a, "sample_summary", "folder_watcher_scan_samples")),
+            ("SyncHub Recompute Samples", g(b, "sample_summary", "sync_recompute_samples"), g(a, "sample_summary", "sync_recompute_samples")),
+            ("Peak App CPU %", g(b, "cpu", "peak_pct"), g(a, "cpu", "peak_pct")),
+            ("Chars Observed / Sent", f"{g(b, 'app_metrics', 'total_chars_observed')}/{g(b, 'driver', 'chars_sent')}", f"{g(a, 'app_metrics', 'total_chars_observed')}/{g(a, 'driver', 'chars_sent')}"),
+        ]
+
+    print(f"\n### Before ({b.get('git_rev')}, {g(b, 'config', 'build_config')}) vs After ({a.get('git_rev')}, {g(a, 'config', 'build_config')})\n")
     print("| Metric | Before | After | Delta |")
     print("| --- | ---: | ---: | ---: |")
     for label, bv, av in rows:
@@ -298,14 +504,17 @@ def compare_reports(before_path: Path, after_path: Path):
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Out-of-process Spiti+ Mac Catalyst typing macrobenchmark")
+    parser = argparse.ArgumentParser(description="Out-of-process Spiti+ Mac Catalyst typing & omnibar macrobenchmark")
+    parser.add_argument("--mode", choices=["editor", "omnibar"], default="editor", help="Benchmark surface: editor prose typing or omnibar (LauncherView)")
+    parser.add_argument("--config", choices=["auto", "Release", "Debug-O"], default="auto", help="App build config (auto: Release for omnibar+snapshot, Debug-O for synthetic)")
+    parser.add_argument("--snapshot-dir", type=Path, default=None, help="Read-only source Spiti storage directory to snapshot into /tmp (local host only)")
     parser.add_argument("--host", choices=["auto", "m1", "local"], default="auto")
     parser.add_argument("--countdown", type=int, default=8, help="Pre-run local countdown seconds (0 to skip)")
     parser.add_argument("--no-hud", action="store_true", help="Disable floating HUD (e.g. non-interactive remote host)")
-    parser.add_argument("--chars", type=int, default=120, help="Measured keystrokes to send")
-    parser.add_argument("--warmup", type=int, default=10, help="Warmup keystrokes before measurement")
+    parser.add_argument("--chars", type=int, default=120, help="Measured keystrokes to send (editor mode)")
+    parser.add_argument("--warmup", type=int, default=10, help="Warmup keystrokes before measurement (editor mode)")
     parser.add_argument("--cadence-ms", type=float, default=65.0, help="Open-loop ms between keystrokes (~15 chars/s)")
-    parser.add_argument("--hover-stride", type=int, default=5, help="Send a pointer hover move every N keys (0=off)")
+    parser.add_argument("--hover-stride", type=int, default=5, help="Send a pointer hover move every N keys (0=off, editor mode)")
     parser.add_argument("--notes", type=int, default=200, help="Number of seeded notes in synthetic workspace")
     parser.add_argument("--app", type=Path, default=None, help="Prebuilt Mac Catalyst Spiti.app path")
     parser.add_argument("--derived-data", type=Path, default=None, help="Explicit DerivedData path (omit to reuse tools/xcode-verify warm queue without allocating duplicate DerivedData)")
@@ -318,7 +527,20 @@ def main() -> int:
         compare_reports(Path(args.compare[0]), Path(args.compare[1]))
         return 0
 
-    # 1. Host routing (prefer M1 when auto and ready)
+    if args.snapshot_dir is not None:
+        if args.host == "m1":
+            print("[bench] ERROR: --snapshot-dir cannot be dispatched to M1; real workspace data must stay local.", file=sys.stderr)
+            return 2
+        args.host = "local"
+
+    build_config = args.config
+    if build_config == "auto":
+        build_config = "Release" if (args.mode == "omnibar" and args.snapshot_dir is not None) else "Debug-O"
+    if args.snapshot_dir is None and build_config == "Release":
+        print("[bench] ERROR: synthetic workspaces rely on DEBUG SpitiReviewFixtures; pass --snapshot-dir for true Release or --config Debug-O for synthetic.", file=sys.stderr)
+        return 2
+
+    # 1. Host routing (prefer M1 when auto and ready, never for --snapshot-dir)
     m1_note = None
     if args.host in ("auto", "m1"):
         m1_ok, m1_reason = probe_m1()
@@ -326,6 +548,7 @@ def main() -> int:
             print(f"[bench] M1-laptop.local is ready ({m1_reason}); dispatching to M1...", flush=True)
             remote_cmd = (
                 f"cd ~/Work/household && tools/perf/spiti-typing-bench "
+                f"--mode {args.mode} --config {build_config} "
                 f"--host local --no-hud --countdown 0 --chars {args.chars} "
                 f"--warmup {args.warmup} --cadence-ms {args.cadence_ms} "
                 f"--hover-stride {args.hover_stride} --notes {args.notes} --label {args.label}"
@@ -339,7 +562,7 @@ def main() -> int:
         print(f"[bench] M1-laptop.local unavailable for GUI typing ({m1_reason}); falling back to local Mac with floating HUD.", flush=True)
 
     # 2. Compile out-of-process helpers
-    driver_bin = compile_helper(DRIVER_SRC, BIN_CACHE / "TypingEventDriver", ("AppKit", "ApplicationServices", "CoreGraphics"))
+    driver_bin = compile_helper(DRIVER_SRC, BIN_CACHE / "TypingEventDriver", ("AppKit", "ApplicationServices", "CoreGraphics", "QuartzCore"))
     hud_bin = None if args.no_hud else compile_helper(HUD_SRC, BIN_CACHE / "BenchCountdownHUD", ("AppKit", "ApplicationServices", "CoreGraphics"))
 
     # 3. Local preflight
@@ -355,10 +578,10 @@ def main() -> int:
     else:
         try:
             if args.derived_data is not None:
-                app_path = build_mac_catalyst_app(args.derived_data)
+                app_path = build_mac_catalyst_app(args.derived_data, build_config=build_config)
             else:
                 owned_derived_data = Path(tempfile.mkdtemp(prefix="spiti-typing-bench-app.", dir="/tmp"))
-                app_path = build_mac_catalyst_app(None, owned_derived_data / "Spiti.app")
+                app_path = build_mac_catalyst_app(None, owned_derived_data / "Spiti.app", build_config=build_config)
         except BaseException:
             if owned_derived_data is not None:
                 shutil.rmtree(owned_derived_data, ignore_errors=True)
@@ -374,11 +597,19 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     review_id = str(uuid.uuid4())
-    metrics_path = out_dir / "typing-metrics.json"
+    metrics_path = out_dir / ("omnibar-metrics.json" if args.mode == "omnibar" else "typing-metrics.json")
+    driver_events_path = out_dir / "driver-events.json"
     sample_path = out_dir / "sample.txt"
-    est_run_secs = int((args.chars + args.warmup) * (args.cadence_ms / 1000.0)) + 8
+    est_run_secs = 22 if args.mode == "omnibar" else int((args.chars + args.warmup) * (args.cadence_ms / 1000.0)) + 8
+
+    snapshot_dir: Path | None = None
+    snapshot_meta: dict | None = None
+    if args.snapshot_dir is not None:
+        print(f"[bench] Taking consistent read-only SQLite snapshot from {args.snapshot_dir}...", flush=True)
+        snapshot_dir, snapshot_meta = create_isolated_snapshot(args.snapshot_dir)
 
     # 5. Pre-run floating countdown HUD (idle-gated + F1/Ctrl+Opt+P pause/resume + snooze)
+    hud_title = f"Spiti+ {'Omnibar' if args.mode == 'omnibar' else 'Typing'} Benchmark ({args.label})"
     hud = FloatingHUD(hud_bin) if hud_bin else None
     if hud:
         hud.start()
@@ -389,7 +620,7 @@ def main() -> int:
             if hud.paused:
                 hud.send({
                     "phase": "paused",
-                    "title": f"Spiti+ Typing Benchmark ({args.label})",
+                    "title": hud_title,
                     "detail": "Paused — press F1 or ⌃⌥P to resume",
                 })
                 time.sleep(0.25)
@@ -404,7 +635,7 @@ def main() -> int:
                 rem = args.countdown
                 hud.send({
                     "phase": "idle_wait",
-                    "title": f"Spiti+ Typing Benchmark ({args.label})",
+                    "title": hud_title,
                     "detail": "Waiting for you to pause typing/mouse…",
                     "progress": 0,
                 })
@@ -412,7 +643,7 @@ def main() -> int:
                 continue
             hud.send({
                 "phase": "countdown",
-                "title": f"Spiti+ Typing Benchmark ({args.label})",
+                "title": hud_title,
                 "remaining": rem,
                 "eta": est_run_secs,
                 "progress": (args.countdown - rem) / max(1, args.countdown),
@@ -422,6 +653,10 @@ def main() -> int:
         if hud.action:
             act = hud.action.get("action")
             hud.close()
+            if snapshot_dir is not None:
+                shutil.rmtree(snapshot_dir, ignore_errors=True)
+            if owned_derived_data is not None:
+                shutil.rmtree(owned_derived_data, ignore_errors=True)
             if act == "snooze":
                 secs = hud.action.get("seconds", 300)
                 print(f"[bench] Snoozed by user for {secs}s. Exiting with code 75.", flush=True)
@@ -429,19 +664,28 @@ def main() -> int:
             print("[bench] Cancelled by user. Exiting with code 76.", flush=True)
             return 76
 
-    # 6. Launch isolated Spiti.app with typing-perf-large scenario
+    # 6. Launch isolated Spiti.app
     env = os.environ.copy()
-    env["SPITI_UI_REVIEW_ID"] = review_id
-    env["SPITI_UI_REVIEW_SCENARIO"] = "typing-perf-large"
-    env["SPITI_PERF_SEED_NOTES"] = str(args.notes)
-    env["SPITI_PERF_METRICS_OUT"] = str(metrics_path)
-    env["SPITI_PERF_WARMUP_CHARS"] = str(args.warmup)
+    if snapshot_dir is not None:
+        env["SPITI_BENCHMARK_ISOLATED"] = "1"
+        env["SPITI_BENCHMARK_STORAGE_DIR"] = str(snapshot_dir)
+        env["SPITI_BENCHMARK_SUITE_ID"] = review_id
+    else:
+        env["SPITI_UI_REVIEW_ID"] = review_id
+        env["SPITI_UI_REVIEW_SCENARIO"] = "typing-perf-large"
+        env["SPITI_PERF_SEED_NOTES"] = str(args.notes)
+
+    if args.mode == "omnibar":
+        env["SPITI_OMNIBAR_PERF_METRICS_OUT"] = str(metrics_path)
+    else:
+        env["SPITI_PERF_METRICS_OUT"] = str(metrics_path)
+        env["SPITI_PERF_WARMUP_CHARS"] = str(args.warmup)
 
     if hud:
         hud.send({
             "phase": "running",
-            "title": f"Spiti+ Typing Benchmark ({args.label})",
-            "detail": f"Launching isolated app ({args.notes} notes)…",
+            "title": hud_title,
+            "detail": f"Launching isolated app ({'real snapshot' if snapshot_dir else f'{args.notes} notes'})…",
             "eta": est_run_secs,
             "progress": 0.1,
         })
@@ -462,28 +706,38 @@ def main() -> int:
             time.sleep(0.5)
 
     try:
-        # Wait until the app signals editor readiness (probe writes initial ready marker)
-        ready_deadline = time.time() + 30.0
-        ready_file = out_dir / "typing-metrics.json"
+        # Wait until the app signals readiness
+        ready_deadline = time.time() + 45.0
         last_activate = 0.0
+        last_open_launcher = 0.0
+        if args.mode == "omnibar":
+            # Allow workspace to boot before pressing Cmd+P
+            time.sleep(2.5)
         while time.time() < ready_deadline:
             if app_proc.poll() is not None:
                 raise RuntimeError(f"Spiti.app exited prematurely with code {app_proc.returncode}")
             if hud and hud.action:
                 raise KeyboardInterrupt("Aborted by user via HUD")
-            if time.time() - last_activate >= 1.0:
-                subprocess.run([str(driver_bin), "--activate", str(app_proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                last_activate = time.time()
-            if ready_file.exists():
+            if args.mode == "omnibar":
+                if time.time() - last_open_launcher >= 4.0:
+                    subprocess.run([str(driver_bin), "--activate", str(app_proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    time.sleep(0.2)
+                    subprocess.run([str(driver_bin), "--open-launcher", str(app_proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    last_open_launcher = time.time()
+            else:
+                if time.time() - last_activate >= 1.0:
+                    subprocess.run([str(driver_bin), "--activate", str(app_proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    last_activate = time.time()
+            if metrics_path.exists():
                 try:
-                    data = json.loads(ready_file.read_text())
+                    data = json.loads(metrics_path.read_text())
                     if data.get("ready"):
                         break
                 except Exception:
                     pass
             time.sleep(0.25)
         else:
-            raise RuntimeError("Timed out waiting for Spiti.app editor readiness (typing-metrics.json ready=true)")
+            raise RuntimeError(f"Timed out waiting for Spiti.app readiness ({metrics_path.name} ready=true)")
 
         time.sleep(0.5)  # Let initial render settle
 
@@ -491,7 +745,7 @@ def main() -> int:
         cpu_thread = threading.Thread(target=poll_cpu, daemon=True)
         cpu_thread.start()
 
-        burst_secs = max(5, int((args.chars + args.warmup) * (args.cadence_ms / 1000.0)) + 1)
+        burst_secs = 20 if args.mode == "omnibar" else max(5, int((args.chars + args.warmup) * (args.cadence_ms / 1000.0)) + 1)
         sample_proc = subprocess.Popen(
             ["sample", str(app_proc.pid), str(burst_secs), "1", "-f", str(sample_path)],
             stdout=subprocess.DEVNULL,
@@ -501,21 +755,30 @@ def main() -> int:
         if hud:
             hud.send({
                 "phase": "running",
-                "title": f"Spiti+ Typing Benchmark ({args.label})",
-                "detail": f"Typing {args.chars} chars (+{args.warmup} warmup)…",
+                "title": hud_title,
+                "detail": "Running omnibar 4-phase query bursts…" if args.mode == "omnibar" else f"Typing {args.chars} chars (+{args.warmup} warmup)…",
                 "eta": burst_secs + 2,
                 "progress": 0.35,
             })
 
-        # Run open-loop CGEvent typing driver
-        drv_cmd = [
-            str(driver_bin),
-            "--pid", str(app_proc.pid),
-            "--chars", str(args.chars),
-            "--warmup", str(args.warmup),
-            "--cadence-ms", str(args.cadence_ms),
-            "--hover-stride", str(args.hover_stride),
-        ]
+        # Run open-loop CGEvent driver
+        if args.mode == "omnibar":
+            drv_cmd = [
+                str(driver_bin),
+                "--pid", str(app_proc.pid),
+                "--mode", "omnibar",
+                "--cadence-ms", str(args.cadence_ms),
+                "--events-out", str(driver_events_path),
+            ]
+        else:
+            drv_cmd = [
+                str(driver_bin),
+                "--pid", str(app_proc.pid),
+                "--chars", str(args.chars),
+                "--warmup", str(args.warmup),
+                "--cadence-ms", str(args.cadence_ms),
+                "--hover-stride", str(args.hover_stride),
+            ]
         drv_res = subprocess.run(drv_cmd, capture_output=True, text=True)
         try:
             driver_data = json.loads(drv_res.stdout.strip().splitlines()[-1])
@@ -525,21 +788,49 @@ def main() -> int:
         if hud:
             hud.send({
                 "phase": "running",
-                "title": f"Spiti+ Typing Benchmark ({args.label})",
+                "title": hud_title,
                 "detail": "Flushing metrics & finishing sample…",
                 "eta": 2,
                 "progress": 0.9,
             })
 
-        # Allow trailing frames to commit, then flush probe via SIGUSR1
-        time.sleep(0.6)
-        try:
-            os.kill(app_proc.pid, signal.SIGUSR1)
-        except ProcessLookupError:
-            pass
-        time.sleep(0.4)
+        # Allow trailing queued events and frames to drain cleanly, flushing via SIGUSR1
+        if args.mode == "omnibar":
+            expected_total = driver_data.get("chars_sent", 0)
+            drain_deadline = time.time() + 12.0
+            last_applied = -1
+            stable_ticks = 0
+            while time.time() < drain_deadline:
+                try:
+                    os.kill(app_proc.pid, signal.SIGUSR1)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.5)
+                if metrics_path.exists():
+                    try:
+                        m = json.loads(metrics_path.read_text())
+                        applied = m.get("queries_applied", 0)
+                        presented = m.get("generations_presented", 0)
+                        if applied >= expected_total and presented >= applied:
+                            break
+                        if applied == last_applied and presented >= applied:
+                            stable_ticks += 1
+                            if stable_ticks >= 3:
+                                break
+                        else:
+                            last_applied = applied
+                            stable_ticks = 0
+                    except Exception:
+                        pass
+        else:
+            time.sleep(0.6)
+            try:
+                os.kill(app_proc.pid, signal.SIGUSR1)
+            except ProcessLookupError:
+                pass
+            time.sleep(0.4)
 
-        sample_proc.wait(timeout=15)
+        sample_proc.wait(timeout=25)
         stop_cpu_poll.set()
         cpu_thread.join(timeout=2)
 
@@ -557,9 +848,11 @@ def main() -> int:
         app_log.close()
         if hud:
             hud.close()
-        # Clean up isolated temporary storage directory
+        # Clean up isolated temporary storage directory and snapshot
         isolated_dir = Path(tempfile.gettempdir()) / "SpitiUIReview" / review_id
         shutil.rmtree(isolated_dir, ignore_errors=True)
+        if snapshot_dir is not None:
+            shutil.rmtree(snapshot_dir, ignore_errors=True)
         if owned_derived_data is not None:
             shutil.rmtree(owned_derived_data, ignore_errors=True)
 
@@ -567,27 +860,58 @@ def main() -> int:
     sample_summary = analyze_sample(sample_path)
     (out_dir / "sample-summary.json").write_text(json.dumps(sample_summary, indent=2))
 
-    # Hard integrity assertion: chars_observed must match chars_sent (measured + warmup)
-    chars_sent = driver_data.get("chars_sent", 0)
-    chars_observed = app_metrics.get("total_chars_observed", 0)
-    integrity_ok = (driver_data.get("aborted_reason") is None) and (chars_observed >= chars_sent) and (chars_sent > 0)
+    snapshot_source_unchanged = None
+    if snapshot_meta is not None:
+        snapshot_source_unchanged = verify_snapshot_source_unchanged(snapshot_meta["before_hashes"])
 
+    omnibar_joined = None
+    if args.mode == "omnibar":
+        driver_events = json.loads(driver_events_path.read_text()) if driver_events_path.exists() else []
+        app_events = app_metrics.get("events", [])
+        omnibar_joined = join_omnibar_events(driver_events, app_events)
+        chars_sent = omnibar_joined["driver_events_measured"]
+        chars_observed = omnibar_joined["overall"]["events_presented"]
+        corpus_loaded = app_metrics.get("corpus_entry_count", 0) > 0
+        integrity_ok = (
+            driver_data.get("aborted_reason") is None
+            and chars_sent > 0
+            and chars_observed >= int(chars_sent * 0.90)
+            and corpus_loaded
+            and (snapshot_source_unchanged is not False)
+        )
+    else:
+        chars_sent = driver_data.get("chars_sent", 0)
+        chars_observed = app_metrics.get("total_chars_observed", 0)
+        integrity_ok = (driver_data.get("aborted_reason") is None) and (chars_observed >= chars_sent) and (chars_sent > 0)
+
+    os_ver = subprocess.run(["sw_vers", "-productVersion"], capture_output=True, text=True).stdout.strip()
     report = {
         "timestamp": ts,
         "label": args.label,
         "git_rev": git_rev(),
         "host": os.uname().nodename,
+        "os_version": os_ver,
         "m1_fallback_reason": m1_note,
         "preflight": pre,
+        "provenance": {
+            "prebuilt_app": args.app is not None,
+            "app_path": str(app_path),
+            "build_config": build_config,
+            "snapshot_source_unchanged": snapshot_source_unchanged,
+        },
         "config": {
+            "mode": args.mode,
+            "build_config": build_config,
+            "corpus_type": "real-snapshot" if args.snapshot_dir is not None else "synthetic",
             "chars": args.chars,
             "warmup": args.warmup,
             "cadence_ms": args.cadence_ms,
             "hover_stride": args.hover_stride,
-            "notes": args.notes,
+            "notes": args.notes if args.snapshot_dir is None else app_metrics.get("corpus_entry_count", 0),
         },
         "driver": driver_data,
-        "app_metrics": app_metrics,
+        "app_metrics": {k: v for k, v in app_metrics.items() if k != "events"},
+        "omnibar_joined": omnibar_joined,
         "sample_summary": sample_summary,
         "cpu": {
             "samples": cpu_samples,
@@ -600,17 +924,32 @@ def main() -> int:
     report_path = out_dir / "report.json"
     report_path.write_text(json.dumps(report, indent=2))
 
-    print("\n=== Spiti+ E2E Typing Macrobenchmark Report ===")
-    print(f"Evidence:     {out_dir}")
-    print(f"Git rev:      {report['git_rev']} ({args.label})")
-    print(f"Host load 1m: {pre.get('load_avg_1m')}")
-    print(f"Integrity:    {'PASS' if integrity_ok else 'FAIL'} (observed={chars_observed}, sent={chars_sent}, abort={driver_data.get('aborted_reason')})")
-    print(f"INP (ms):     P50={app_metrics.get('inp_p50_ms')}  P95={app_metrics.get('inp_p95_ms')}  P99={app_metrics.get('inp_p99_ms')}  max={app_metrics.get('inp_max_ms')}")
-    print(f"Proc (ms):    P50={app_metrics.get('processing_p50_ms')}  P95={app_metrics.get('processing_p95_ms')}")
-    print(f"Hitches:      ratio={app_metrics.get('hitch_time_ratio_ms_per_s')} ms/s  >16.7ms={app_metrics.get('hitch_count_16ms')}  >8.3ms={app_metrics.get('hitch_count_8ms')}")
-    print(f"Main Thread:  active={sample_summary.get('main_thread_active_pct')}%  WritingTools={sample_summary.get('writing_tools_pct_active')}%  Hover={sample_summary.get('hover_dispatcher_pct_active')}%  AGDirty={sample_summary.get('ag_propagate_dirty_pct_active')}%")
-    print(f"Background:   FolderWatcher={sample_summary.get('folder_watcher_scan_samples')} samples  SyncRecompute={sample_summary.get('sync_recompute_samples')} samples")
-    print(f"CPU %:        mean={report['cpu']['mean_pct']}%  peak={report['cpu']['peak_pct']}%")
+    if args.mode == "omnibar" and omnibar_joined is not None:
+        ov = omnibar_joined["overall"]
+        print("\n=== Spiti+ E2E Omnibar Macrobenchmark Report ===")
+        print(f"Evidence:     {out_dir}")
+        print(f"Git rev:      {report['git_rev']} ({args.label}, build={build_config}, corpus={report['config']['corpus_type']}, entries={app_metrics.get('corpus_entry_count')})")
+        print(f"Display:      {app_metrics.get('display_refresh_hz')}Hz (budget={app_metrics.get('frame_budget_ms')}ms)  Host load 1m={pre.get('load_avg_1m')}")
+        print(f"Integrity:    {'PASS' if integrity_ok else 'FAIL'} (presented={chars_observed}/{chars_sent}, coalesced={app_metrics.get('coalesced_count')}, source_unchanged={snapshot_source_unchanged}, abort={driver_data.get('aborted_reason')})")
+        print(f"INP (ms):     P50={ov['inp']['p50_ms']}  P95={ov['inp']['p95_ms']}  P99={ov['inp']['p99_ms']}  max={ov['inp']['max_ms']}  jitter_sd={ov['inp']['jitter_sd_ms']}")
+        print(f"Breakdown P95: input={ov['input_delay']['p95_ms']}ms  prep={ov['prep']['p95_ms']}ms  rank={ov['rank']['p95_ms']}ms  present={ov['presentation_delay']['p95_ms']}ms")
+        for pname, pdata in omnibar_joined["by_phase"].items():
+            print(f"  Phase {pname:18s}: n={pdata['inp']['count']:2d}  INP P50={pdata['inp']['p50_ms']:6.2f}ms  P95={pdata['inp']['p95_ms']:6.2f}ms  rank_P95={pdata['rank']['p95_ms']:6.2f}ms")
+        print(f"Hitches:      ratio={app_metrics.get('hitch_time_ratio_ms_per_s')} ms/s  >budget={app_metrics.get('hitch_count_frame_budget')}  >16.7ms={app_metrics.get('hitch_count_16ms')}")
+        print(f"Main Thread:  active={sample_summary.get('main_thread_active_pct')}%  LauncherRanker={sample_summary.get('launcher_ranker_pct_active')}%  FuzzyMatcher={sample_summary.get('fuzzy_matcher_pct_active')}%  AGDirty={sample_summary.get('ag_propagate_dirty_pct_active')}%")
+        print(f"CPU %:        mean={report['cpu']['mean_pct']}%  peak={report['cpu']['peak_pct']}%")
+    else:
+        print("\n=== Spiti+ E2E Typing Macrobenchmark Report ===")
+        print(f"Evidence:     {out_dir}")
+        print(f"Git rev:      {report['git_rev']} ({args.label})")
+        print(f"Host load 1m: {pre.get('load_avg_1m')}")
+        print(f"Integrity:    {'PASS' if integrity_ok else 'FAIL'} (observed={chars_observed}, sent={chars_sent}, abort={driver_data.get('aborted_reason')})")
+        print(f"INP (ms):     P50={app_metrics.get('inp_p50_ms')}  P95={app_metrics.get('inp_p95_ms')}  P99={app_metrics.get('inp_p99_ms')}  max={app_metrics.get('inp_max_ms')}")
+        print(f"Proc (ms):    P50={app_metrics.get('processing_p50_ms')}  P95={app_metrics.get('processing_p95_ms')}")
+        print(f"Hitches:      ratio={app_metrics.get('hitch_time_ratio_ms_per_s')} ms/s  >16.7ms={app_metrics.get('hitch_count_16ms')}  >8.3ms={app_metrics.get('hitch_count_8ms')}")
+        print(f"Main Thread:  active={sample_summary.get('main_thread_active_pct')}%  WritingTools={sample_summary.get('writing_tools_pct_active')}%  Hover={sample_summary.get('hover_dispatcher_pct_active')}%  AGDirty={sample_summary.get('ag_propagate_dirty_pct_active')}%")
+        print(f"Background:   FolderWatcher={sample_summary.get('folder_watcher_scan_samples')} samples  SyncRecompute={sample_summary.get('sync_recompute_samples')} samples")
+        print(f"CPU %:        mean={report['cpu']['mean_pct']}%  peak={report['cpu']['peak_pct']}%")
     return 0 if integrity_ok else 1
 
 

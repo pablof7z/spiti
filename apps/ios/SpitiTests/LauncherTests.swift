@@ -1,3 +1,4 @@
+import SQLite3
 import SwiftUI
 import UIKit
 import XCTest
@@ -1258,5 +1259,282 @@ final class LauncherTests: XCTestCase {
         )
         XCTAssertEqual(workoutItems.first?.notePath, "projects/workout.md.md")
         XCTAssertFalse(workoutItems.contains(where: { $0.isWebURL }))
+    }
+
+    // MARK: - Layer 1 Primitive Performance Benchmarks
+
+    private static var benchmarkBuildLabel: String {
+        if let explicit = ProcessInfo.processInfo.environment["SPITI_PERF_BUILD_CONFIG"], !explicit.isEmpty {
+            return explicit
+        }
+        #if DEBUG
+        return "Debug"
+        #else
+        return "Release"
+        #endif
+    }
+
+    private func makeSyntheticLauncherCorpus(count: Int) -> [WorkspaceEntrySummary] {
+        let projects = ["spiti", "mosaico", "pod0", "fava", "digdig", "tts29", "workout-md", "infrastructure", "opensidian", "kalymnos"]
+        let categories = ["editor", "performance", "search", "plugins", "sync", "ui", "architecture", "cli", "platforms", "workflow"]
+        let topics = [
+            "typing-latency", "omnibar-ranking", "fuzzy-matcher", "kanban-views", "inline-notes",
+            "split-panes", "device-linking", "search-index", "command-palette", "property-filters",
+            "sidebar-tree", "attachment-sync", "pad-annotations", "quick-actions", "work-board",
+            "deep-links", "hotkeys-keymap", "archive-items", "hidden-paths", "presence-bridge",
+        ]
+        let baseTime: TimeInterval = 1_760_000_000
+        var entries: [WorkspaceEntrySummary] = []
+        entries.reserveCapacity(count)
+
+        for i in 0..<count {
+            let proj = projects[i % projects.count]
+            let cat = categories[(i / projects.count) % categories.count]
+            let topic = topics[(i / (projects.count * categories.count)) % topics.count]
+            let bucket = i % 10
+            let path: String
+            let title: String
+            switch bucket {
+            case 0:
+                path = "projects/\(proj)/work/\(cat)/\(topic)-\(i)/README.md"
+                title = "\(proj.capitalized) \(topic.replacingOccurrences(of: "-", with: " ").capitalized) #\(i)"
+            case 1, 2, 3, 4:
+                path = "projects/\(proj)/work/\(cat)/\(topic)-\(i)/implementation.md"
+                title = "Implementation: \(topic) (\(proj) \(i))"
+            case 5, 6:
+                path = "projects/\(proj)/work/\(cat)/\(topic)-\(i).md"
+                title = "\(topic.replacingOccurrences(of: "-", with: " ").capitalized) \(i)"
+            case 7:
+                let month = String(format: "%02d", (i % 12) + 1)
+                let day = String(format: "%02d", (i % 28) + 1)
+                path = "journal/2026/\(month)/2026-\(month)-\(day)-\(i).md"
+                title = "Daily Notes 2026-\(month)-\(day) (\(i))"
+            case 8:
+                path = "notes/\(cat)/\(topic)-review-\(i).md"
+                title = "\(cat.capitalized) Review — \(topic) \(i)"
+            default:
+                path = "people/member-\(i % 250)-\(i).md"
+                title = "Member \(i % 250) Notes (\(i))"
+            }
+            entries.append(
+                WorkspaceEntrySummary(
+                    path: path,
+                    title: title,
+                    preview: nil,
+                    updatedAt: Date(timeIntervalSince1970: baseTime - Double((i * 137) % 10_000_000)),
+                    tags: [],
+                    isContact: bucket == 9,
+                    directoryLabel: nil,
+                    icon: bucket == 0 ? "📌" : nil,
+                    isPinned: i < 8
+                )
+            )
+        }
+        return entries
+    }
+
+    private func loadOptionalSnapshotLauncherCorpus() throws -> (label: String, entries: [WorkspaceEntrySummary])? {
+        guard let rawPath = ProcessInfo.processInfo.environment["SPITI_LAUNCHER_BENCH_SNAPSHOT_DB"],
+              !rawPath.isEmpty else {
+            return nil
+        }
+        let resolved = URL(fileURLWithPath: rawPath).standardizedFileURL.path
+        let tempRoot = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true).standardizedFileURL.path
+        guard resolved.hasPrefix("/tmp/") || resolved.hasPrefix("/private/tmp/") || resolved.hasPrefix(tempRoot) else {
+            XCTFail("SPITI_LAUNCHER_BENCH_SNAPSHOT_DB must point to a read-only snapshot inside /tmp or NSTemporaryDirectory, got \(resolved)")
+            return nil
+        }
+
+        var db: OpaquePointer?
+        let openRc = sqlite3_open_v2(resolved, &db, SQLITE_OPEN_READONLY, nil)
+        guard openRc == SQLITE_OK, let db else {
+            let err = db.flatMap { String(cString: sqlite3_errmsg($0)) } ?? "code=\(openRc)"
+            if let db { sqlite3_close(db) }
+            XCTFail("Failed to open read-only snapshot DB at \(resolved): \(err)")
+            return nil
+        }
+        defer { sqlite3_close(db) }
+
+        let sql = "SELECT path, is_contact, updated_at_ms FROM search_note WHERE has_document = 1 AND is_archived = 0 ORDER BY path"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            XCTFail("Failed to prepare search_note query on \(resolved)")
+            return nil
+        }
+        defer { sqlite3_finalize(stmt) }
+
+        var entries: [WorkspaceEntrySummary] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let cPath = sqlite3_column_text(stmt, 0) else { continue }
+            let path = String(cString: cPath)
+            let isContact = sqlite3_column_int(stmt, 1) != 0
+            let updatedMs = sqlite3_column_int64(stmt, 2)
+            entries.append(
+                WorkspaceEntrySummary(
+                    path: path,
+                    title: QuickOpenPathFormatting.initialTitle(forNotePath: path),
+                    preview: nil,
+                    updatedAt: Date(timeIntervalSince1970: Double(updatedMs) / 1000.0),
+                    tags: [],
+                    isContact: isContact,
+                    directoryLabel: nil,
+                    icon: nil,
+                    isPinned: false
+                )
+            )
+        }
+        XCTAssertFalse(entries.isEmpty, "Snapshot DB at \(resolved) contained 0 active search_note rows")
+        return ("real-snapshot", entries)
+    }
+
+    private func makeBenchmarkGlobalCommands() -> [LauncherCommandDescriptor] {
+        var cmds = makeSampleGlobalCommands()
+        let categories: [LauncherCommandCategory] = [.navigation, .note, .window, .clipboard, .settings, .quickActions]
+        for i in 0..<35 {
+            cmds.append(
+                LauncherCommandDescriptor(
+                    id: "bench-cmd-\(i)",
+                    title: "Workspace Command Action \(i)",
+                    subtitle: "Synthetic command \(i)",
+                    category: categories[i % categories.count],
+                    systemImage: "command",
+                    keywords: ["action", "workspace", "command", "view", "new", "split", "cmd\(i)"]
+                )
+            )
+        }
+        return cmds
+    }
+
+    private func measurePrimitiveMs(
+        warmup: Int = 2,
+        runs: Int = 11,
+        work: () -> Int
+    ) -> (p50: Double, p95: Double, p99: Double, max: Double, lastCount: Int) {
+        var lastCount = 0
+        for _ in 0..<warmup {
+            lastCount = work()
+        }
+        var samples: [Double] = []
+        samples.reserveCapacity(runs)
+        for _ in 0..<runs {
+            let t0 = CACurrentMediaTime()
+            lastCount = work()
+            let elapsedMs = (CACurrentMediaTime() - t0) * 1000.0
+            samples.append(elapsedMs)
+        }
+        samples.sort()
+        func pct(_ p: Double) -> Double {
+            let idx = min(samples.count - 1, max(0, Int((Double(samples.count - 1) * p).rounded())))
+            return samples[idx]
+        }
+        return (pct(0.50), pct(0.95), pct(0.99), samples.last ?? 0, lastCount)
+    }
+
+    func testLauncherFuzzyMatcherPrimitiveBenchmarks() throws {
+        var corpora: [(String, [WorkspaceEntrySummary])] = [
+            ("synthetic-1k", makeSyntheticLauncherCorpus(count: 1_000)),
+            ("synthetic-5k", makeSyntheticLauncherCorpus(count: 5_000)),
+        ]
+        if let snap = try loadOptionalSnapshotLauncherCorpus() {
+            corpora.append(snap)
+        }
+
+        let scenarios: [(name: String, query: String, expectMatch: Bool)] = [
+            ("short_1c", "p", true),
+            ("short_2c", "sp", true),
+            ("refine_5c", "spiti", true),
+            ("boundary_8c", "workperf", false),
+            ("miss", "zzzzqqqx", false),
+        ]
+
+        let buildLabel = Self.benchmarkBuildLabel
+        for (corpusName, entries) in corpora {
+            let paths = entries.map(\.path)
+            for scenario in scenarios {
+                let stats = measurePrimitiveMs(warmup: 2, runs: 9) {
+                    var matched = 0
+                    for path in paths {
+                        if QuickOpenFuzzyMatcher.match(query: scenario.query, candidate: path) != nil {
+                            matched += 1
+                        }
+                    }
+                    return matched
+                }
+                if scenario.expectMatch {
+                    XCTAssertGreaterThan(stats.lastCount, 0, "Expected matches for \(scenario.name) on \(corpusName)")
+                }
+                print(String(
+                    format: "PERF_BENCHMARK_LAUNCHER_MATCHER: build=%@ corpus=%@ items=%d scenario=%@ matches=%d p50=%.3fms p95=%.3fms p99=%.3fms max=%.3fms",
+                    buildLabel, corpusName, paths.count, scenario.name, stats.lastCount,
+                    stats.p50, stats.p95, stats.p99, stats.max
+                ))
+            }
+        }
+    }
+
+    func testLauncherRankerPrimitiveBenchmarks() throws {
+        var corpora: [(String, [WorkspaceEntrySummary])] = [
+            ("synthetic-1k", makeSyntheticLauncherCorpus(count: 1_000)),
+            ("synthetic-5k", makeSyntheticLauncherCorpus(count: 5_000)),
+        ]
+        if let snap = try loadOptionalSnapshotLauncherCorpus() {
+            corpora.append(snap)
+        }
+
+        let globalCommands = makeBenchmarkGlobalCommands()
+        let buildLabel = Self.benchmarkBuildLabel
+
+        for (corpusName, entries) in corpora {
+            let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
+            let pinnedTargets = entries.prefix(12).map { CommandTarget.path(CanonicalLogicalPath($0.path)) }
+            var history: [CommandTarget: LauncherHistoryEntry] = [:]
+            for (idx, entry) in entries.prefix(60).enumerated() {
+                let target = CommandTarget.path(CanonicalLogicalPath(entry.path))
+                history[target] = LauncherHistoryEntry(
+                    target: target,
+                    useCount: 1 + (idx % 12),
+                    lastUsedAt: entry.updatedAt
+                )
+            }
+            let sampleScopeDir: String? = entries
+                .first(where: { $0.path.contains("/") })
+                .map { String($0.path.split(separator: "/").first ?? "") }
+
+            let cases: [(scenario: String, tab: LauncherTab, query: String, scopeDir: String?, expectPositive: Bool)] = [
+                ("recent_short_1c", .recent, "p", nil, true),
+                ("recent_short_2c", .recent, "sp", nil, true),
+                ("recent_refine_5c", .recent, "spiti", nil, false),
+                ("paths_short_1c", .paths, "p", nil, true),
+                ("paths_refine_5c", .paths, "proje", nil, false),
+                ("scoped_backspace_1c", .paths, "a", sampleScopeDir, false),
+                ("command_mode", .recent, ">cop", nil, true),
+            ]
+
+            for tc in cases {
+                let stats = measurePrimitiveMs(warmup: 2, runs: 9) {
+                    let items = LauncherRanker.rank(
+                        tab: tc.tab,
+                        query: tc.query,
+                        entries: entries,
+                        pinnedTargets: pinnedTargets,
+                        history: history,
+                        globalCommands: globalCommands,
+                        activeFolder: sampleScopeDir,
+                        scopeDirectory: tc.scopeDir,
+                        limit: 50,
+                        pathCatalog: catalog
+                    )
+                    return items.count
+                }
+                if tc.expectPositive {
+                    XCTAssertGreaterThan(stats.lastCount, 0, "Expected results for \(tc.scenario) on \(corpusName)")
+                }
+                print(String(
+                    format: "PERF_BENCHMARK_LAUNCHER_RANKER: build=%@ corpus=%@ items=%d tab=%@ scenario=%@ results=%d p50=%.3fms p95=%.3fms p99=%.3fms max=%.3fms",
+                    buildLabel, corpusName, entries.count, tc.tab.title.lowercased(), tc.scenario,
+                    stats.lastCount, stats.p50, stats.p95, stats.p99, stats.max
+                ))
+            }
+        }
     }
 }

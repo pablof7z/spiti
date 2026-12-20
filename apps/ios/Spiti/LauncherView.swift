@@ -179,13 +179,16 @@ struct LauncherView: View {
         }
         .onAppear {
             isSearchFocused = true
-            refreshTabs(resetSelection: true)
+            refreshTabs(resetSelection: true, recordPerf: false)
+            if LauncherPerfProbe.shared.isEnabled {
+                LauncherPerfProbe.shared.markLauncherReady(entryCount: store.index.entries.filter { !$0.isArchived }.count)
+            }
         }
         .onDisappear {
             stopRecording(restoreFocus: false)
         }
         .onChange(of: presentation.spec) { _, _ in
-            refreshTabs(resetSelection: true)
+            refreshTabs(resetSelection: true, recordPerf: true)
         }
         .onChange(of: presentation.selectionToken) { _, _ in
             isSearchFocused = true
@@ -216,7 +219,13 @@ struct LauncherView: View {
 
     // MARK: - Ranking Refresh
 
-    private func refreshTabs(resetSelection: Bool) {
+    private func refreshTabs(resetSelection: Bool, recordPerf: Bool = false) {
+        let probe = LauncherPerfProbe.shared
+        let trackPerf = recordPerf && probe.isEnabled
+        let handlerStartT = trackPerf ? CACurrentMediaTime() : 0
+        let totalSignpost = trackPerf ? probe.signposter.beginInterval("refreshTabs") : nil
+        let prepSignpost = trackPerf ? probe.signposter.beginInterval("refreshTabs.prep") : nil
+
         let activeEntries = store.index.entries.filter { !$0.isArchived }
         let savePresetCommand = LauncherCommand(
             descriptor: LauncherCommandDescriptor(
@@ -274,6 +283,12 @@ struct LauncherView: View {
             ? LauncherTab.allCases
             : [selectedTab]
 
+        if let prepSignpost {
+            probe.signposter.endInterval("refreshTabs.prep", prepSignpost)
+        }
+        let prepEndT = trackPerf ? CACurrentMediaTime() : 0
+        let rankSignpost = trackPerf ? probe.signposter.beginInterval("LauncherRanker.rank") : nil
+
         var nextByTab: [LauncherTab: [LauncherItem]] = [:]
         for tab in tabsToRank {
             let globalsForTab = (tab == .commands || isCommandPrefix) ? globalDescriptorsWithViews : globalDescriptorsWithoutViews
@@ -296,6 +311,11 @@ struct LauncherView: View {
                 pathCatalog: store.pathCatalog
             )
         }
+        let rankEndT = trackPerf ? CACurrentMediaTime() : 0
+        if let rankSignpost {
+            probe.signposter.endInterval("LauncherRanker.rank", rankSignpost)
+        }
+
         rankedItemsByTab = nextByTab
 
         let currentItems = nextByTab[selectedTab] ?? []
@@ -303,6 +323,23 @@ struct LauncherView: View {
             selectedItemID = currentItems.first?.id
         } else {
             selectedItemID = LauncherSelection.resolve(currentID: selectedItemID, in: currentItems)
+        }
+
+        if trackPerf {
+            let handlerEndT = CACurrentMediaTime()
+            if let totalSignpost {
+                probe.signposter.endInterval("refreshTabs", totalSignpost)
+            }
+            probe.recordRefresh(
+                queryLen: query.count,
+                isCommandMode: isCommandPrefix,
+                resultCount: currentItems.count,
+                entryCount: activeEntries.count,
+                handlerStartT: handlerStartT,
+                handlerEndT: handlerEndT,
+                prepMs: (prepEndT - handlerStartT) * 1000.0,
+                rankMs: (rankEndT - prepEndT) * 1000.0
+            )
         }
     }
 
