@@ -896,6 +896,34 @@ impl LocalNotes {
         }
     }
 
+    /// Replaces only the folder's title selection. None removes the override; an empty list disables it.
+    pub fn set_folder_title_properties(
+        &self,
+        scope_path: String,
+        keys: Option<Vec<String>>,
+    ) -> Result<(), WorkspaceError> {
+        use crate::folder_title_properties::{TITLE_PROPERTIES, normalized_keys};
+
+        let path =
+            SettingsPath::from_exact_scope_path(&scope_path).map_err(|_| WorkspaceError::Save)?;
+        self.update_path_settings(path, |store, entries, _| {
+            let mut node = Self::read_settings_claims(store, entries, true)?;
+            match keys {
+                Some(keys) => {
+                    let keys = normalized_keys(keys.iter().map(String::as_str));
+                    node.insert(TITLE_PROPERTIES.into(), serde_json::json!(keys));
+                }
+                None => {
+                    node.remove(TITLE_PROPERTIES);
+                }
+            }
+            Ok((!node.is_empty()).then_some(node))
+        })?;
+        self.notify_local_data_changed();
+        self.peer.nudge_sync();
+        Ok(())
+    }
+
     /// Update one path in the current member's pin list using the live root settings.
     /// The caller's initial pins are used only when this member has no stored list yet.
     pub fn set_note_pinned(

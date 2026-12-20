@@ -37,6 +37,7 @@ struct SegmentedNoteEditor: View {
     let isContact: Bool
     let pageIcon: String?
     var pageIconImage: UIImage? = nil
+    var titleProperties: [PathMetadataField] = []
     var showsDocumentTitle: Bool = true
     var isArchived: Bool = false
     var isDraft: Bool = false
@@ -412,6 +413,12 @@ struct SegmentedNoteEditor: View {
                                     }
                                 )
                             )
+                        }
+
+                        if showsDocumentTitle && !titleProperties.isEmpty {
+                            DocumentTitleProperties(fields: titleProperties, roster: roster)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 20)
                         }
 
                         // Inline contact properties stay below the title while editing a Contact;

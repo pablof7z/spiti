@@ -359,6 +359,31 @@ extension PathSettingsSectionItem {
             PathSortContentView(store: store, sync: sync, target: target)
         }
     }
+
+    /// Settings contributed by Markdown notes and folders.
+    @MainActor
+    static func noteSections(
+        store: WorkspaceStore,
+        sync: WorkspaceSyncCoordinator,
+        target: SettingsPathTarget
+    ) -> [PathSettingsSectionItem] {
+        let sort = folderSidebarSortSection(store: store, sync: sync, target: target)
+        let hasRule = LayeredSettingsResolver.folderTitleProperties(
+            at: target.scopePath, rules: store.folderTitleRules, inherited: false
+        ) != nil
+        guard target.isDirectory || hasRule || store.pathCatalog.hasDescendant(of: target.scopePath) else {
+            return [sort].compactMap { $0 }
+        }
+        return [sort, PathSettingsSectionItem(
+            id: "title-properties",
+            title: "Show under title",
+            systemImage: "list.bullet",
+            iconColor: .gray,
+            accessibilityIdentifier: "folder-title-properties"
+        ) {
+            FolderTitlePropertiesSettings(store: store, sync: sync, target: target)
+        }].compactMap { $0 }
+    }
 }
 
 struct PathAppearanceContentView: View {

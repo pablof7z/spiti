@@ -49,6 +49,7 @@ final class WorkspaceStore: ObservableObject {
     }
     @Published private(set) var groupName: String?
     @Published private(set) var autoHidePropertyKeys: [String] = WorkspaceStore.defaultAutoHidePropertyKeys
+    private(set) var folderTitleRules: [String: [String]] = [:]
     @Published private(set) var sharedPathSettings: [String: SettingsNode] = [:] {
         didSet {
             cachedResolvedQuickActions.removeAll()
@@ -1105,6 +1106,7 @@ final class WorkspaceStore: ObservableObject {
         let groupName: String?
         let hiddenProperties: [String]
         let decodedPathSettings: [String: SettingsNode]
+        let folderTitleRules: [String: [String]]
         let propertyRegistry: PropertyRegistry
         let peerAssets: [PeerAssetMeta]?
         let folderIcons: [String: String]
@@ -1149,6 +1151,7 @@ final class WorkspaceStore: ObservableObject {
             groupName: name,
             hiddenProperties: hiddenProperties,
             decodedPathSettings: decodedPathSettings,
+            folderTitleRules: folderTitlePropertyRules(settings: rawPathSettings),
             propertyRegistry: decodedPropertyRegistry,
             peerAssets: peerAssets,
             folderIcons: folderIcons,
@@ -1259,7 +1262,9 @@ final class WorkspaceStore: ObservableObject {
                 loroFieldsByPath[note.path] = fields
             }
         }
-        pathMetadata.replaceSource(.loro, byPath: loroFieldsByPath)
+        if pathMetadata.replaceSource(.loro, byPath: loroFieldsByPath) {
+            pathMetadataTick &+= 1
+        }
         let pending = Set(saved.filter(\.pending).map(\.path))
         let remoteRoster = snapshot.remoteRoster
         if groupID != snapshot.remoteGroupID { groupID = snapshot.remoteGroupID }
@@ -1273,6 +1278,7 @@ final class WorkspaceStore: ObservableObject {
         }
         var pathSettingsChanged = false
         if sharedPathSettings != snapshot.decodedPathSettings {
+            folderTitleRules = snapshot.folderTitleRules
             sharedPathSettings = snapshot.decodedPathSettings
             quickActionsRevisionTick += 1
             pathSettingsChanged = true
@@ -1858,14 +1864,55 @@ final class WorkspaceStore: ObservableObject {
         var id: RowPropertyKey { key }
     }
 
-    var notesRowPropertyOptions: [NotesRowPropertyOption] {
-        var labels = pathMetadata.fieldLabelsByKey
-        labels.removeValue(forKey: "updated_at")
-        labels.removeValue(forKey: "unread")
+    func documentTitleProperties(for path: String, document: NoteDocument) -> [PathMetadataField] {
+        guard !folderTitleRules.isEmpty else { return [] }
+        let scope = LayeredSettingsResolver.scopePath(forNotePath: path, in: pathCatalog)
+        guard let keys = LayeredSettingsResolver.folderTitleProperties(at: scope, rules: folderTitleRules),
+              !keys.isEmpty else { return [] }
+
+        let selection = Set(keys)
+        let frontmatter: [PathMetadataField] = document.userProperties.compactMap { property in
+            let key = property.id
+            guard selection.contains(key), !pluginHost.pluginOwnedPropertyKeys.contains(key) else { return nil }
+            let type = propertyRegistry.resolvedType(forKey: key, sampleRawValue: property.value)
+            let value = PropertySchema.formattedSummaryValue(
+                PropertySchema.parseValue(property.value, as: type),
+                raw: property.value,
+                roster: roster,
+                showUnresolvedReference: false
+            ).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty else { return nil }
+            return PathMetadataField(
+                key: key,
+                label: property.key,
+                value: .text(value),
+                isReadOnly: false,
+                source: .frontmatter
+            )
+        }
+        let fields = pathMetadata.fields(for: notePath(path) ?? path, frontmatter: frontmatter)
+        return keys.compactMap { key in
+            fields.first { field in
+                guard PropertySchema.normalizeKey(field.key) == key else { return false }
+                if case .text(let value) = field.value {
+                    return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }
+                return true
+            }
+        }
+    }
+
+    func documentPropertyLabels(excludingMetadata keys: Set<String> = []) -> [String: String] {
+        var labels = pathMetadata.fieldLabelsByKey.filter { !keys.contains($0.key) }
         for key in linkMetadataAllPropertyKeys + propertyRegistry.allRegisteredKeys {
             let normalized = PropertySchema.normalizeKey(key)
             if labels[normalized] == nil { labels[normalized] = key }
         }
+        return labels
+    }
+
+    var notesRowPropertyOptions: [NotesRowPropertyOption] {
+        let labels = documentPropertyLabels(excludingMetadata: ["updated_at", "unread"])
         return [
             NotesRowPropertyOption(key: .status, label: "Status"),
             NotesRowPropertyOption(key: .updatedAt, label: "Updated"),

@@ -108,6 +108,22 @@ struct PathMetadataField: Identifiable, Equatable, Hashable {
     var id: String { "\(source.idPrefix)-\(key)" }
 }
 
+enum HistoryMetadataField: String, CaseIterable {
+    case createdAt = "created_at"
+    case creator = "created_by"
+    case updatedAt = "updated_at"
+    case updatedBy = "updated_by"
+
+    var label: String {
+        switch self {
+        case .createdAt: "Created"
+        case .creator: "Created by"
+        case .updatedAt: "Updated"
+        case .updatedBy: "Updated by"
+        }
+    }
+}
+
 /// Push-based per-path metadata store. Each subsystem (Loro, Presence, Plugins, Frontmatter)
 /// pushes only its own slice for changed paths without triggering re-reads of other sources.
 struct PathMetadataStore: Equatable {
@@ -188,14 +204,17 @@ struct PathMetadataStore: Equatable {
 
     /// Returns merged metadata fields for `path` ordered by source precedence, deduplicated by key
     /// so higher-precedence sources (e.g. Loro) always win over lower-precedence ones.
-    func fields(for path: String) -> [PathMetadataField] {
-        guard let bySource = slicesByPath[path], !bySource.isEmpty else { return [] }
+    func fields(for path: String, frontmatter: [PathMetadataField]? = nil) -> [PathMetadataField] {
+        var bySource = slicesByPath[path] ?? [:]
+        if let frontmatter {
+            bySource[.frontmatter] = frontmatter
+        }
         var seenKeys = Set<String>()
         var result: [PathMetadataField] = []
         for source in bySource.keys.sorted() {
             guard let sourceFields = bySource[source] else { continue }
             for field in sourceFields {
-                let normalizedKey = field.key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let normalizedKey = PropertySchema.normalizeKey(field.key)
                 if seenKeys.insert(normalizedKey).inserted {
                     result.append(field)
                 }
@@ -230,8 +249,8 @@ struct PathMetadataStore: Equatable {
         var fields: [PathMetadataField] = []
         if let createdAt, createdAt > .distantPast {
             fields.append(PathMetadataField(
-                key: "created_at",
-                label: "Created",
+                key: HistoryMetadataField.createdAt.rawValue,
+                label: HistoryMetadataField.createdAt.label,
                 value: .date(createdAt),
                 isReadOnly: true,
                 source: .loro
@@ -240,8 +259,8 @@ struct PathMetadataStore: Equatable {
         if let createdByName = createdByName?.trimmingCharacters(in: .whitespacesAndNewlines),
            !createdByName.isEmpty {
             fields.append(PathMetadataField(
-                key: "created_by",
-                label: "Created by",
+                key: HistoryMetadataField.creator.rawValue,
+                label: HistoryMetadataField.creator.label,
                 value: .person(id: createdByID, name: createdByName),
                 isReadOnly: true,
                 source: .loro
@@ -249,8 +268,8 @@ struct PathMetadataStore: Equatable {
         }
         if let updatedAt, updatedAt > .distantPast {
             fields.append(PathMetadataField(
-                key: "updated_at",
-                label: "Updated",
+                key: HistoryMetadataField.updatedAt.rawValue,
+                label: HistoryMetadataField.updatedAt.label,
                 value: .date(updatedAt),
                 isReadOnly: true,
                 source: .loro
@@ -259,8 +278,8 @@ struct PathMetadataStore: Equatable {
         if let updatedByName = updatedByName?.trimmingCharacters(in: .whitespacesAndNewlines),
            !updatedByName.isEmpty {
             fields.append(PathMetadataField(
-                key: "updated_by",
-                label: "Updated by",
+                key: HistoryMetadataField.updatedBy.rawValue,
+                label: HistoryMetadataField.updatedBy.label,
                 value: .person(id: updatedByID, name: updatedByName),
                 isReadOnly: true,
                 source: .loro
