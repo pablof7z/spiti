@@ -113,6 +113,9 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     private var cachedEditorDecorations: [String: CachedEditorDecorationsEntry] = [:]
+    private(set) var pluginOwnedPropertyKeys: Set<String> = []
+    private var persistedPluginMetadataByPlugin: [String: [String: [PathMetadataField]]] = [:]
+    private var computedPluginMetadataByPlugin: [String: [String: [PathMetadataField]]] = [:]
 
     func refreshFromStore() {
         cachedEditorDecorations.removeAll()
@@ -122,6 +125,12 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             compiledDescriptors = []
             mountPoints = []
             mounts = []
+            pluginOwnedPropertyKeys = []
+            for pluginID in Set(persistedPluginMetadataByPlugin.keys).union(computedPluginMetadataByPlugin.keys) {
+                store?.replacePluginMetadata(pluginID: pluginID, byStoragePath: [:])
+            }
+            persistedPluginMetadataByPlugin.removeAll()
+            computedPluginMetadataByPlugin.removeAll()
             editorDecorationsRevision &+= 1
             syncComputedMetadataLifecycle(forceNotifyActive: false)
             return
@@ -134,6 +143,9 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             }
         }
         compiledDescriptors = peer.compiledPlugins()
+        pluginOwnedPropertyKeys = Set(
+            peer.pluginOwnedPropertyKeys().map { WorkspaceSearchIndex.canonicalPropertyKey($0) }
+        )
         if let cfg = try? peer.pluginGroupConfig() {
             enabledPluginIDs = Set(cfg.enabled)
             mounts = cfg.mounts
@@ -155,6 +167,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         } else {
             mountPoints = []
         }
+        refreshPersistedPluginProperties()
         store?.bumpSidebarRevisionForPluginUpdate()
         // Eagerly warm plugin mention caches so the first `@` keystroke has entities ready.
         if !mountPoints.isEmpty {
@@ -168,6 +181,46 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         noteDataRevision &+= 1
         editorDecorationsRevision &+= 1
         syncComputedMetadataLifecycle(forceNotifyActive: false)
+    }
+
+    private func pushMergedPluginMetadata(for pluginID: String) {
+        guard let store else { return }
+        let persisted = persistedPluginMetadataByPlugin[pluginID] ?? [:]
+        let computed = computedPluginMetadataByPlugin[pluginID] ?? [:]
+        var merged: [String: [PathMetadataField]] = persisted
+        for (path, fields) in computed {
+            var list = merged[path] ?? []
+            let existingKeys = Set(list.map { WorkspaceSearchIndex.canonicalPropertyKey($0.key) })
+            for field in fields where !existingKeys.contains(WorkspaceSearchIndex.canonicalPropertyKey(field.key)) {
+                list.append(field)
+            }
+            merged[path] = list
+        }
+        store.replacePluginMetadata(pluginID: pluginID, byStoragePath: merged)
+    }
+
+    func refreshPersistedPluginProperties() {
+        guard let peer = store?.notes else { return }
+        let rawProps = (try? peer.readAllPluginNoteProperties()) ?? []
+        var nextByPlugin: [String: [String: [PathMetadataField]]] = [:]
+        for item in rawProps {
+            let trimmedKey = item.key.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedValue = item.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedKey.isEmpty, !trimmedValue.isEmpty else { continue }
+            let field = PathMetadataField(
+                key: trimmedKey,
+                label: item.label.isEmpty ? trimmedKey : item.label,
+                value: .text(trimmedValue),
+                isReadOnly: true,
+                source: .plugin(item.pluginId)
+            )
+            nextByPlugin[item.pluginId, default: [:]][item.storagePath, default: []].append(field)
+        }
+        let affectedPlugins = Set(persistedPluginMetadataByPlugin.keys).union(nextByPlugin.keys)
+        persistedPluginMetadataByPlugin = nextByPlugin
+        for pluginID in affectedPlugins {
+            pushMergedPluginMetadata(for: pluginID)
+        }
     }
 
     var enabledUIPlugins: [any SpitiUIPlugin] {
@@ -213,7 +266,8 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                     byStoragePath[storagePath] = mapped
                 }
             }
-            store.replacePluginMetadata(pluginID: pluginID, byStoragePath: byStoragePath)
+            self.computedPluginMetadataByPlugin[pluginID] = byStoragePath
+            self.pushMergedPluginMetadata(for: pluginID)
         }
     }
 
@@ -232,6 +286,8 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             } else if wasActive {
                 activeComputedMetadataPluginIDs.remove(pluginID)
                 provider.onComputedMetadataLifecycleChanged(enabled: false, context: self, sink: sink)
+                computedPluginMetadataByPlugin.removeValue(forKey: pluginID)
+                persistedPluginMetadataByPlugin.removeValue(forKey: pluginID)
                 store?.replacePluginMetadata(pluginID: pluginID, byStoragePath: [:])
             }
         }
@@ -561,11 +617,23 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     func noteProperties(for logicalPath: String) -> [String: String] {
         guard let store else { return [:] }
-        guard let storagePath = store.pathCatalog.resolveStoragePath(forLogical: logicalPath),
-              let summary = store.index.entries.first(where: { $0.path == storagePath }) else {
+        guard let storagePath = store.pathCatalog.resolveStoragePath(forLogical: logicalPath) else {
             return [:]
         }
-        return summary.frontmatterProperties
+        var merged: [String: String] = [:]
+        if let summary = store.index.entries.first(where: { $0.path == storagePath }) {
+            for (k, v) in summary.frontmatterProperties {
+                let canonical = WorkspaceSearchIndex.canonicalPropertyKey(k)
+                if pluginOwnedPropertyKeys.contains(canonical) { continue }
+                merged[k] = v
+            }
+        }
+        if let pluginProps = store.pathMetadata.pluginPropertySnapshot()[storagePath.lowercased()] {
+            for (k, v) in pluginProps {
+                merged[k] = v
+            }
+        }
+        return merged
     }
 
     func noteBindings(propertyKey: String) -> [(logicalPath: String, value: String)] {
@@ -573,13 +641,22 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         let targetCanonical = WorkspaceSearchIndex.canonicalPropertyKey(propertyKey)
         let targetLower = propertyKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !targetCanonical.isEmpty else { return [] }
+        let pluginSnapshot = store.pathMetadata.pluginPropertySnapshot()
+        let isPluginOwned = pluginOwnedPropertyKeys.contains(targetCanonical)
         var bindings: [(logicalPath: String, value: String)] = []
         for entry in store.index.entries {
-            let rawValue = entry.frontmatterProperties[targetLower]
-                ?? entry.frontmatterProperties[targetCanonical]
-                ?? entry.frontmatterProperties.first(where: {
-                    WorkspaceSearchIndex.canonicalPropertyKey($0.key) == targetCanonical
-                })?.value
+            let pluginValue = pluginSnapshot[entry.path.lowercased()]?[targetCanonical]
+            let rawValue: String?
+            if isPluginOwned {
+                rawValue = pluginValue
+            } else {
+                rawValue = pluginValue
+                    ?? entry.frontmatterProperties[targetLower]
+                    ?? entry.frontmatterProperties[targetCanonical]
+                    ?? entry.frontmatterProperties.first(where: {
+                        WorkspaceSearchIndex.canonicalPropertyKey($0.key) == targetCanonical
+                    })?.value
+            }
             guard let trimmed = rawValue?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !trimmed.isEmpty else { continue }
             let logicalPath = store.pathCatalog.logicalPath(forStorage: entry.path)
@@ -802,8 +879,10 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     func bumpNoteDataRevision() {
         cachedEditorDecorations.removeAll()
+        refreshPersistedPluginProperties()
         noteDataRevision &+= 1
         editorDecorationsRevision &+= 1
+        syncComputedMetadataLifecycle(forceNotifyActive: true)
     }
 
     func bumpEditorDecorationsRevision() {

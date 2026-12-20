@@ -10,6 +10,7 @@ public final class MosaicoUIPlugin:
     PluginMountEditorProviding,
     PluginFencedBlockProviding,
     PluginInspectorTabProviding,
+    PluginPathSettingsSectionProviding,
     PluginMentionProviding,
     PluginLauncherCommandProviding,
     PluginComputedPropertyProviding
@@ -323,6 +324,27 @@ public final class MosaicoUIPlugin:
             systemImage: "bubble.left.and.text.bubble.right",
             content: AnyView(MosaicoInspectorView(noteLogicalPath: logicalPath, context: context))
         )
+    }
+
+    public func pathSettingsSections(
+        for resourceKind: String,
+        logicalPath: String,
+        context: any PluginHostContext
+    ) -> [PluginPathSettingsSection] {
+        guard resourceKind == PluginResourceKind.note else { return [] }
+        return [
+            PluginPathSettingsSection(
+                id: "mosaico-note-binding",
+                title: "Mosaico",
+                systemImage: "bubble.left.and.text.bubble.right",
+                content: AnyView(
+                    MosaicoNoteBindingControlsView(
+                        noteLogicalPath: logicalPath,
+                        context: context
+                    )
+                )
+            )
+        ]
     }
 
     public func mentionEntities(query: String, context: any PluginHostContext) -> [MentionEntity] {

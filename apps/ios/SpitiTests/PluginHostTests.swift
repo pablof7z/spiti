@@ -791,18 +791,33 @@ final class PluginHostTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         try store.notes.saveNote(
             path: "projects/spiti/work/alpha.md",
-            markdown: "---\nmosaico-agent: flint-138-agy\n---\n# Alpha\n"
+            markdown: "---\nmosaico-agent: spoofed-in-yaml\n---\n# Alpha\n"
         )
         try store.reload()
         store.pluginHost.attach(store: store, openPathHandler: { _ in })
 
         XCTAssertTrue(store.pluginHost.computedPropertyDescriptors.isEmpty)
+        XCTAssertTrue(store.pluginHost.pluginOwnedPropertyKeys.contains("mosaico"))
+        XCTAssertTrue(store.pluginHost.pluginOwnedPropertyKeys.contains("mosaico-agent"))
+        // Raw YAML cannot shadow plugin-owned `mosaico-agent`.
+        XCTAssertTrue(store.pluginHost.noteBindings(propertyKey: "mosaico-agent").isEmpty)
+
+        try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
+        _ = try store.notes.invokePluginNoteAction(
+            logicalPath: "/projects/spiti/work/alpha",
+            pluginId: "mosaico",
+            actionId: "set_agent",
+            payloadJson: #"{"agent":"flint-138-agy"}"#,
+            author: "pablo",
+            role: "human"
+        )
+        store.pluginHost.bumpNoteDataRevision()
+
         let bindings = store.pluginHost.noteBindings(propertyKey: "mosaico-agent")
         XCTAssertEqual(bindings.count, 1)
         XCTAssertEqual(bindings[0].logicalPath, "/projects/spiti/work/alpha")
         XCTAssertEqual(bindings[0].value, "flint-138-agy")
 
-        try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
         let descriptor = store.pluginHost.computedPropertyDescriptor(forKey: "mosaico:unanswered-questions")
         XCTAssertEqual(descriptor?.key, "mosaico:unanswered-questions")
         XCTAssertEqual(descriptor?.kind, .boolean)

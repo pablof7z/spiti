@@ -414,9 +414,13 @@ pub fn move_note_tree(
     let claims = catalog.claims();
     let mut note_checkpoints = Vec::new();
     let mut deleted_note_rooms = Vec::new();
-    for old_p in note_mapping.keys() {
+    let mut old_doc_by_new_path: HashMap<String, Uuid> = HashMap::new();
+    for (old_p, new_p) in &note_mapping {
         let key = key_fold(old_p);
         if let Some(entries) = claims.get(&key) {
+            if let Some(primary) = entries.first() {
+                old_doc_by_new_path.insert(key_fold(new_p), primary.document);
+            }
             for entry in entries {
                 catalog.delete(&catalog_doc.document, entry.document)?;
                 deleted_note_rooms.push((format!("note/{}", entry.document), entry.path.clone()));
@@ -425,6 +429,7 @@ pub fn move_note_tree(
     }
     let refreshed_catalog = Catalog::load(&catalog_doc.document)?;
     let refreshed_claims = refreshed_catalog.claims();
+    let mut moved_plugin_pairs: Vec<(Uuid, Uuid)> = Vec::new();
     for (path_str, markdown) in &note_writes {
         let wp = WorkspacePath::parse(path_str)?;
         let id = if let Some(existing) = refreshed_claims
@@ -435,6 +440,9 @@ pub fn move_note_tree(
         } else {
             let id = Uuid::new_v4();
             refreshed_catalog.insert(&catalog_doc.document, id, &wp)?;
+            if let Some(old_id) = old_doc_by_new_path.get(&wp.comparison_key()).copied() {
+                moved_plugin_pairs.push((old_id, id));
+            }
             id
         };
         let room = format!("note/{id}");
@@ -450,6 +458,9 @@ pub fn move_note_tree(
         }
         batch.push((CATALOG_ROOM, &catalog_doc));
         store.save_all(&batch)?;
+    }
+    for (old_id, new_id) in moved_plugin_pairs {
+        crate::plugins::note_data::copy_plugin_data_on_move(store, old_id, new_id)?;
     }
 
     // Apply companion-directory asset moves via the shared relocate_assets primitive.

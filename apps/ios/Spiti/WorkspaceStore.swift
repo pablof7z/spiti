@@ -3198,6 +3198,7 @@ final class WorkspaceStore: ObservableObject {
             unseenPaths: unseenPaths,
             presenceByPath: presenceByPath,
             pluginPropertiesByPath: pathMetadata.pluginPropertySnapshot(),
+            pluginOwnedPropertyKeys: pluginHost.pluginOwnedPropertyKeys,
             propertyRegistry: propertyRegistry,
             now: now,
             includeHidden: showHiddenPaths,
@@ -3583,6 +3584,7 @@ final class WorkspaceStore: ObservableObject {
             unseenPaths: key.unseenPaths,
             presenceByPath: presenceByPath,
             pluginPropertiesByPath: pathMetadata.pluginPropertySnapshot(),
+            pluginOwnedPropertyKeys: pluginHost.pluginOwnedPropertyKeys,
             propertyRegistry: propertyRegistry,
             includeHidden: showHiddenPaths,
             isScopeHidden: { self.isHidden(scopePath: $0) }

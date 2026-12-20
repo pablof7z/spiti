@@ -1,12 +1,62 @@
 //! Sole parser, validator, and writer for `plugins.enabled` & `plugins.mounts`
 //! stored inside Loro-synced `.settings.json` (`SettingsCatalog`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde_json::{Map, Value};
 use spiti_plugin_api::PluginError;
 
+use crate::checkpoint::RoomCheckpoint;
 use crate::logical_path::LogicalPath;
+use crate::workspace::{SETTINGS_ROOM, SettingsCatalog, merge_settings_json, read_settings_json};
+
+/// Loads the set of enabled plugin IDs from synced `.settings.json` rooms using any
+/// `contains` + `load` pair (works on both `CheckpointStore` and read-only WAL `CheckpointReadTx`).
+pub fn enabled_plugins_with<C, L>(contains: C, load: L) -> anyhow::Result<HashSet<String>>
+where
+    C: Fn(&str) -> anyhow::Result<bool>,
+    L: Fn(&str) -> anyhow::Result<RoomCheckpoint>,
+{
+    if !contains(SETTINGS_ROOM)? {
+        return Ok(HashSet::new());
+    }
+    let catalog_doc = load(SETTINGS_ROOM)?;
+    let catalog = SettingsCatalog::load(&catalog_doc.document)?;
+    let mut settings_map = HashMap::new();
+    for group in catalog.claims().into_values() {
+        let Some(winner) = group.iter().min_by_key(|entry| entry.document) else {
+            continue;
+        };
+        let mut entries: Vec<_> = group.iter().collect();
+        entries.sort_by_key(|entry| entry.document);
+        let mut primary: Option<RoomCheckpoint> = None;
+        for entry in entries {
+            let room = format!("settings/{}", entry.document);
+            if !contains(&room)? {
+                continue;
+            }
+            let cp = load(&room)?;
+            if let Some(p) = &primary {
+                merge_settings_json(&p.document, &cp.document)?;
+            } else {
+                primary = Some(cp);
+            }
+        }
+        if let Some(p) = primary {
+            let merged = read_settings_json(&p.document)?;
+            if !merged.is_empty() {
+                settings_map.insert(
+                    winner.path.scope_path(),
+                    serde_json::to_string(&Value::Object(merged))?,
+                );
+            }
+        }
+    }
+    Ok(parse_group_config_from_map(&settings_map)
+        .enabled
+        .into_iter()
+        .collect())
+}
 
 /// Matcher describing where a virtual plugin mount attaches in the `LogicalPath` tree.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -121,6 +121,7 @@ enum ViewEvaluator {
         let unseenPaths: Set<String>
         let presenceByPath: [String: NotePresenceInfo]
         let pluginPropertiesByPath: [String: [String: String]]
+        let pluginOwnedPropertyKeys: Set<String>
         let propertyRegistry: PropertyRegistry
         let now: Date
         let calendar: Calendar
@@ -136,6 +137,7 @@ enum ViewEvaluator {
             unseenPaths: Set<String> = [],
             presenceByPath: [String: NotePresenceInfo] = [:],
             pluginPropertiesByPath: [String: [String: String]] = [:],
+            pluginOwnedPropertyKeys: Set<String> = [],
             propertyRegistry: PropertyRegistry = .empty,
             now: Date = Date(),
             calendar: Calendar = .current,
@@ -164,6 +166,7 @@ enum ViewEvaluator {
                 normalizedPluginProps[path.lowercased()] = props
             }
             self.pluginPropertiesByPath = normalizedPluginProps
+            self.pluginOwnedPropertyKeys = Set(pluginOwnedPropertyKeys.map { PropertySchema.normalizeKey($0) })
             self.propertyRegistry = propertyRegistry
             self.now = now
             self.calendar = calendar
@@ -1446,10 +1449,10 @@ enum ViewEvaluator {
     ) -> Bool {
         let normalizedKey = PropertySchema.normalizeKey(key)
         let actual: String?
-        if PropertySchema.isPluginComputedKey(key) {
+        if PropertySchema.isPluginComputedKey(key) || context.pluginOwnedPropertyKeys.contains(normalizedKey) {
             actual = context.pluginPropertiesByPath[path.lowercased()]?[normalizedKey]
         } else {
-            actual = properties[normalizedKey]
+            actual = context.pluginPropertiesByPath[path.lowercased()]?[normalizedKey] ?? properties[normalizedKey]
         }
         let trimmedActual = actual?.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasValue = !(trimmedActual?.isEmpty ?? true)

@@ -96,6 +96,7 @@ fn make_ctx(
         group_id: Uuid::nil(),
         group_name: Some("Personal".to_owned()),
         group_slug: Some("personal".to_owned()),
+        note_id: None,
         path: "projects/spiti/note.md".to_owned(),
         logical_path: Some("/projects/spiti/note".to_owned()),
         file_path: PathBuf::from("/tmp/projects/spiti/note.md"),
@@ -109,6 +110,7 @@ fn make_ctx(
         added_lines: 1,
         removed_lines: 0,
         frontmatter: BTreeMap::new(),
+        plugin_properties: std::collections::HashMap::new(),
         body: Some("# Note\n".to_owned()),
         diff: None,
     }

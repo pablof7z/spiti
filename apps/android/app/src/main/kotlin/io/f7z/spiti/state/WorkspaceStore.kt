@@ -421,7 +421,19 @@ class WorkspaceStore(
                     val storagePath = runCatching {
                         currentPathResolver().resolveLogicalNotePath(logicalPath)
                     }.getOrNull() ?: return emptyMap()
-                    return _uiState.value.index.entry(storagePath)?.frontmatterProperties.orEmpty()
+                    val merged = LinkedHashMap<String, String>()
+                    _uiState.value.index.entry(storagePath)?.frontmatterProperties?.forEach { (k, v) ->
+                        merged[k] = v
+                    }
+                    _uiState.value.pathMetadata.fields(storagePath).forEach { field ->
+                        if (field.source is PathMetadataSource.Plugin) {
+                            val text = field.value.displayText().trim()
+                            if (text.isNotEmpty()) {
+                                merged[field.key] = text
+                            }
+                        }
+                    }
+                    return merged
                 }
 
                 override fun noteBindings(propertyKey: String): List<Pair<String, String>> {
@@ -430,7 +442,16 @@ class WorkspaceStore(
                     val resolver = currentPathResolver()
                     val results = mutableListOf<Pair<String, String>>()
                     for (entry in _uiState.value.index.entries) {
-                        val value = entry.frontmatterProperties.entries
+                        val pluginValue = _uiState.value.pathMetadata.fields(entry.path)
+                            .firstOrNull {
+                                it.source is PathMetadataSource.Plugin &&
+                                    it.key.trim().lowercase(Locale.ROOT) == keyLower
+                            }
+                            ?.value
+                            ?.displayText()
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                        val value = pluginValue ?: entry.frontmatterProperties.entries
                             .firstOrNull { it.key.trim().lowercase(Locale.ROOT) == keyLower }
                             ?.value
                             ?.trim()

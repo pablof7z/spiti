@@ -57,6 +57,10 @@ struct TestDaemon {
 
 impl TestDaemon {
     fn start() -> Self {
+        Self::start_with_plugins(&[])
+    }
+
+    fn start_with_plugins(plugins: &[&str]) -> Self {
         let tmp = TempDir::new().expect("tempdir");
         let state_dir = tmp.path().join("state");
         let socket = tmp.path().join("spiti.sock");
@@ -79,6 +83,18 @@ impl TestDaemon {
             String::from_utf8_lossy(&out.stderr)
         );
         let group_id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if !plugins.is_empty() {
+            let group_db = state_dir
+                .join("groups")
+                .join(&group_id)
+                .join("workspace.sqlite");
+            let peer = notes_peer::LocalNotes::open(group_db.to_string_lossy().into_owned())
+                .expect("open LocalNotes to enable plugins");
+            for plugin_id in plugins {
+                peer.set_plugin_enabled((*plugin_id).to_string(), true)
+                    .expect("enable plugin");
+            }
+        }
         let markdown_dir = state_dir.join("groups").join(&group_id).join("markdown");
         let mut daemon = Self {
             _tmp: tmp,
@@ -1486,7 +1502,7 @@ fn content_rejects_inline_yaml_frontmatter_and_accepts_cli_props() {
             "--prop",
             "status=done",
             "--prop",
-            "mosaico=true",
+            "owner=pablo",
             "--content-file",
             "-",
         ],
@@ -1499,8 +1515,7 @@ fn content_rejects_inline_yaml_frontmatter_and_accepts_cli_props() {
     );
     let saved = d.read_disk("work/arch.md").expect("note should exist");
     assert!(
-        saved.starts_with("---\nmosaico: \"true\"\nstatus: done\n---\n\n# Architecture & review\n\n- **What:** Clean body.\n")
-            || saved.starts_with("---\nmosaico: true\nstatus: done\n---\n\n# Architecture & review\n\n- **What:** Clean body.\n"),
+        saved.starts_with("---\nowner: pablo\nstatus: done\n---\n\n# Architecture & review\n\n- **What:** Clean body.\n"),
         "unexpected rendered note:\n{saved}"
     );
 
@@ -1968,4 +1983,92 @@ fn broken_link_guard_blocks_bad_links_suggests_fix_and_allows_valid_or_forced() 
         code, 0,
         "frontmatter edit on note with pre-existing broken link should succeed: stdout={stdout} stderr={stderr}"
     );
+}
+
+#[test]
+fn plugin_owned_properties_cli_roundtrip_and_move_lifecycle() {
+    let d = TestDaemon::start_with_plugins(&["mosaico"]);
+
+    // Create a note with both ordinary frontmatter (`status`) and Mosaico plugin-owned properties.
+    let (code, stdout, stderr) = d.run_spiti(
+        &[
+            "edit",
+            "/work/alpha",
+            "--prop",
+            "status=in-progress",
+            "--prop",
+            "mosaico=true",
+            "--prop",
+            "mosaico-agent=@Vale-700-Agy",
+            "--content-file",
+            "-",
+        ],
+        Some("# Alpha\n\nBody.\n"),
+        Some("s1"),
+    );
+    assert_eq!(
+        code, 0,
+        "create with plugin-owned props failed: stdout={stdout} stderr={stderr}"
+    );
+
+    // Markdown on disk MUST NOT contain `mosaico` or `mosaico-agent`.
+    let disk_md = d.read_disk("work/alpha.md").expect("note on disk");
+    assert!(
+        !disk_md.contains("mosaico"),
+        "plugin-owned properties must never serialize to Markdown:\n{disk_md}"
+    );
+    assert!(
+        disk_md.contains("status: in-progress"),
+        "ordinary frontmatter property must remain in Markdown:\n{disk_md}"
+    );
+
+    // `spiti read --json` returns unified properties (frontmatter + plugin-owned) AND `note_id`.
+    let (code, stdout, stderr) = d.run_spiti(&["read", "/work/alpha", "--json"], None, Some("s1"));
+    assert_eq!(code, 0, "read failed: stdout={stdout} stderr={stderr}");
+    let read_json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let original_note_id = read_json["note_id"]
+        .as_str()
+        .expect("note_id must be present")
+        .to_string();
+    assert_eq!(read_json["status"], "in-progress");
+    assert_eq!(read_json["mosaico"], "true");
+    assert_eq!(read_json["mosaico-agent"], "vale-700-agy");
+
+    // Mutating ONLY a plugin-owned property leaves Markdown byte-for-byte identical.
+    let (code, stdout, stderr) = d.run_spiti(
+        &[
+            "edit",
+            "/work/alpha",
+            "--prop",
+            "mosaico-agent=flint-138-agy",
+        ],
+        None,
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "rebind failed: stdout={stdout} stderr={stderr}");
+    assert_eq!(d.read_disk("work/alpha.md").unwrap(), disk_md);
+
+    // Move the note: plugin-owned properties follow the note ID to the new path.
+    let (code, stdout, stderr) =
+        d.run_spiti(&["mv", "/work/alpha", "/work/beta"], None, Some("s1"));
+    assert_eq!(code, 0, "mv failed: stdout={stdout} stderr={stderr}");
+    let (code, stdout, _) = d.run_spiti(&["read", "/work/beta", "--json"], None, Some("s1"));
+    assert_eq!(code, 0);
+    let moved_json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(moved_json["mosaico"], "true");
+    assert_eq!(moved_json["mosaico-agent"], "flint-138-agy");
+
+    // A fresh note created at the old path inherits nothing.
+    let (code, _, _) = d.run_spiti(
+        &["edit", "/work/alpha", "--content-file", "-"],
+        Some("# Fresh Alpha\n"),
+        Some("s1"),
+    );
+    assert_eq!(code, 0);
+    let (code, stdout, _) = d.run_spiti(&["read", "/work/alpha", "--json"], None, Some("s1"));
+    assert_eq!(code, 0);
+    let fresh_json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_ne!(fresh_json["note_id"], original_note_id);
+    assert!(fresh_json.get("mosaico").is_none());
+    assert!(fresh_json.get("mosaico-agent").is_none());
 }

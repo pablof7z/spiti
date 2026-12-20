@@ -1,4 +1,5 @@
-use std::collections::{HashMap, HashSet};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{Context, Result, bail};
 use notes_peer::{
@@ -985,6 +986,7 @@ async fn apply_tree_changes(
         let mut blocked: Vec<TreeEditResult> = Vec::new();
         let mut touched_for_baseline_check: Vec<(WorkspacePath, &'static str, bool)> = Vec::new();
         let mut pending_add_to: Vec<(WorkspacePath, Vec<String>)> = Vec::new();
+        let mut pending_plugin_props: Vec<(WorkspacePath, String, String, Value)> = Vec::new();
         let mut allowed_broken_link_notes: HashSet<String> = HashSet::new();
 
         for (raw_path, patch) in &patches.0 {
@@ -1024,11 +1026,15 @@ async fn apply_tree_changes(
                     if allow_broken_links {
                         allowed_broken_link_notes.insert(note_path.comparison_key());
                     }
+                    let (fm_props, plugin_props) = partition_properties(&patch.properties);
+                    for (plugin_id, key, val) in plugin_props {
+                        pending_plugin_props.push((note_path.clone(), plugin_id, key, val));
+                    }
                     let mut existing_keys = overlay.existing_keys();
                     let mut generated = Vec::new();
                     render_note_tree(
                         &note_path,
-                        &patch.properties,
+                        &fm_props,
                         patch.content.as_ref(),
                         &mut existing_keys,
                         &mut generated,
@@ -1110,26 +1116,40 @@ async fn apply_tree_changes(
                     if allow_broken_links {
                         allowed_broken_link_notes.insert(note_path.comparison_key());
                     }
+                    let (fm_props, plugin_props) = partition_properties(&patch.properties);
                     let has_note_edits = patch.content.is_some()
                         || patch.add.is_some()
                         || patch.replace.is_some()
-                        || !patch.properties.is_empty();
+                        || !fm_props.is_empty();
                     let blocked_before = blocked.len();
-                    if has_note_edits || (patch.move_to.is_none() && patch.add_to.is_empty()) {
+                    if has_note_edits
+                        || (patch.move_to.is_none()
+                            && patch.add_to.is_empty()
+                            && plugin_props.is_empty())
+                    {
                         apply_note_patch(
                             &mut overlay,
                             &note_path,
                             current_text,
                             patch,
+                            &fm_props,
                             skip_read_check,
                             &mut touched_for_baseline_check,
                             &mut blocked,
                         )?;
                     }
+                    let mut final_note_path = note_path.clone();
                     if blocked.len() == blocked_before {
                         if let Some(dst_raw) = &patch.move_to {
                             match stage_move(&mut overlay, &note_path, dst_raw, &patch_force)? {
                                 Ok(outcome) => {
+                                    if let Some((_, moved_to)) = outcome
+                                        .moved_pairs
+                                        .iter()
+                                        .find(|(from, _)| from == &note_path)
+                                    {
+                                        final_note_path = moved_to.clone();
+                                    }
                                     if allow_broken_links {
                                         for (_, new_p) in &outcome.moved_pairs {
                                             allowed_broken_link_notes
@@ -1147,6 +1167,16 @@ async fn apply_tree_changes(
                             }
                         } else if !patch.add_to.is_empty() {
                             pending_add_to.push((note_path, patch.add_to.clone()));
+                        }
+                        if blocked.len() == blocked_before {
+                            for (plugin_id, key, val) in plugin_props {
+                                pending_plugin_props.push((
+                                    final_note_path.clone(),
+                                    plugin_id,
+                                    key,
+                                    val,
+                                ));
+                            }
                         }
                     }
                 }
@@ -1306,10 +1336,14 @@ async fn apply_tree_changes(
                             photo.append_to(&mut overlay, child_path)?;
                             continue;
                         }
+                        let (fm_props, plugin_props) = partition_properties(&patch.properties);
+                        for (plugin_id, key, val) in plugin_props {
+                            pending_plugin_props.push((child_path.clone(), plugin_id, key, val));
+                        }
                         let needs_child_edit = patch.content.is_some()
                             || patch.add.is_some()
                             || patch.replace.is_some()
-                            || !patch.properties.is_empty();
+                            || !fm_props.is_empty();
                         if needs_child_edit {
                             let child_text = overlay
                                 .get_text(child_path)
@@ -1320,6 +1354,7 @@ async fn apply_tree_changes(
                                 child_path,
                                 child_text,
                                 patch,
+                                &fm_props,
                                 skip_read_check,
                                 &mut touched_for_baseline_check,
                                 &mut blocked,
@@ -1360,12 +1395,16 @@ async fn apply_tree_changes(
                             child_title,
                             &existing_keys,
                         )?;
+                        let (fm_props, plugin_props) = partition_properties(&patch.properties);
+                        for (plugin_id, key, val) in plugin_props {
+                            pending_plugin_props.push((child_path.clone(), plugin_id, key, val));
+                        }
                         let mut generated = Vec::new();
                         let default_content = ContentInput::Markdown(format!("# {child_title}"));
                         let promoted_content = patch.content.as_ref().unwrap_or(&default_content);
                         render_note_tree(
                             &child_path,
-                            &patch.properties,
+                            &fm_props,
                             Some(promoted_content),
                             &mut existing_keys,
                             &mut generated,
@@ -1534,7 +1573,7 @@ async fn apply_tree_changes(
         }
 
         if dry_run {
-            let results = dirty_notes
+            let mut results: Vec<TreeEditResult> = dirty_notes
                 .iter()
                 .map(|n| {
                     let (status, display) = match (&n.original, &n.current) {
@@ -1564,6 +1603,18 @@ async fn apply_tree_changes(
                     }
                 })
                 .collect();
+            for (path, _, _, _) in &pending_plugin_props {
+                let display = canonical_tree_path_with_resolver(path, &final_resolver);
+                if !results.iter().any(|r| r.path == display) {
+                    results.push(TreeEditResult {
+                        path: display,
+                        status: "would_apply".into(),
+                        change_id: None,
+                        message: None,
+                        candidates: None,
+                    });
+                }
+            }
             return Ok(PlanResult::DryRun(results));
         }
 
@@ -1601,9 +1652,21 @@ async fn apply_tree_changes(
                 }
             })
             .collect();
+        let plugin_mutations: Vec<(String, String, String, Value)> = pending_plugin_props
+            .into_iter()
+            .map(|(path, plugin_id, key, val)| {
+                (
+                    canonical_tree_path_with_resolver(&path, &final_resolver),
+                    plugin_id,
+                    key,
+                    val,
+                )
+            })
+            .collect();
         Ok(PlanResult::Committed {
             results,
             primary_path: dirty_notes.first().map(|n| n.path.as_str().to_owned()),
+            plugin_mutations,
         })
     })?;
 
@@ -1611,9 +1674,37 @@ async fn apply_tree_changes(
         PlanResult::Blocked(results) => Ok(TreeEditResponse { results }),
         PlanResult::DryRun(results) => Ok(TreeEditResponse { results }),
         PlanResult::Committed {
-            results,
+            mut results,
             primary_path,
+            plugin_mutations,
         } => {
+            if !plugin_mutations.is_empty() {
+                let author = session
+                    .map(|s| s.id.clone())
+                    .unwrap_or_else(|| "cli".to_string());
+                let role = if session.is_some() { "agent" } else { "human" }.to_string();
+                for (display_path, plugin_id, key, val) in plugin_mutations {
+                    let payload_json = serde_json::json!({ "key": key, "value": val }).to_string();
+                    peer.invoke_plugin_note_action(
+                        display_path.clone(),
+                        plugin_id,
+                        "set_property".to_string(),
+                        payload_json,
+                        author.clone(),
+                        role.clone(),
+                    )
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    if !results.iter().any(|r| r.path == display_path) {
+                        results.push(TreeEditResult {
+                            path: display_path,
+                            status: "applied".into(),
+                            change_id: None,
+                            message: None,
+                            candidates: None,
+                        });
+                    }
+                }
+            }
             if let Some(p) = primary_path {
                 peer.set_open_note(Some(p), display_name, true, Some(0), Some(0));
                 peer.set_open_note(None, String::new(), false, None, None);
@@ -1625,12 +1716,29 @@ async fn apply_tree_changes(
     }
 }
 
+fn partition_properties(
+    properties: &BTreeMap<String, Value>,
+) -> (BTreeMap<String, Value>, Vec<(String, String, Value)>) {
+    let registry = notes_peer::plugins::PluginRegistry::compiled();
+    let mut fm_props = BTreeMap::new();
+    let mut plugin_props = Vec::new();
+    for (k, v) in properties {
+        if let Some(owner) = registry.property_owner(k) {
+            plugin_props.push((owner.to_string(), k.clone(), v.clone()));
+        } else {
+            fm_props.insert(k.clone(), v.clone());
+        }
+    }
+    (fm_props, plugin_props)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_note_patch(
     overlay: &mut WorkspaceOverlay,
     note_path: &WorkspacePath,
     current_text: String,
     patch: &NodePatch,
+    fm_props: &BTreeMap<String, Value>,
     skip_read_check: bool,
     touched_for_baseline_check: &mut Vec<(WorkspacePath, &'static str, bool)>,
     blocked: &mut Vec<TreeEditResult>,
@@ -1687,7 +1795,7 @@ fn apply_note_patch(
         }
         let existing_fm = Frontmatter::parse(&updated)?;
         let mut merged_props = existing_fm.properties_map()?;
-        for (k, v) in &patch.properties {
+        for (k, v) in fm_props {
             let target_norm = normalized_key(k);
             let existing_key = merged_props
                 .keys()
@@ -1726,9 +1834,9 @@ fn apply_note_patch(
         }
         return Ok(());
     }
-    if !patch.properties.is_empty() {
+    if !fm_props.is_empty() {
         let fm = Frontmatter::parse(&updated)?;
-        updated = fm.apply_patches(&patch.properties)?;
+        updated = fm.apply_patches(fm_props)?;
     }
     if let Some(items_to_add) = &patch.add {
         updated = append_items_to_note(overlay, note_path, &updated, items_to_add)?;
@@ -1779,6 +1887,7 @@ enum PlanResult {
     Committed {
         results: Vec<TreeEditResult>,
         primary_path: Option<String>,
+        plugin_mutations: Vec<(String, String, String, Value)>,
     },
 }
 

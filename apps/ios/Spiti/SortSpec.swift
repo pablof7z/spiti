@@ -599,6 +599,10 @@ struct SortableItem: Sendable {
             if PropertySchema.isPluginComputedKey(rawKey) {
                 return SortValue.parse(raw: pluginProperties[canonical], as: nil, roster: roster)
             }
+            if let pluginVal = pluginProperties[canonical] {
+                let resolvedType = propertyRegistry.resolvedType(forKey: canonical, sampleRawValue: pluginVal)
+                return SortValue.parse(raw: pluginVal, as: resolvedType, roster: roster)
+            }
             if let direct = properties[canonical] ?? properties[rawKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()] {
                 let resolvedType = propertyRegistry.resolvedType(forKey: canonical, sampleRawValue: direct)
                 return SortValue.parse(raw: direct, as: resolvedType, roster: roster)

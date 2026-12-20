@@ -69,6 +69,15 @@ impl From<PluginCapabilities> for FfiPluginCapabilities {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiPluginNoteProperty {
+    pub storage_path: String,
+    pub plugin_id: String,
+    pub key: String,
+    pub label: String,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct FfiTextAnchor {
     pub start_cursor: Vec<u8>,
     pub end_cursor: Vec<u8>,
@@ -751,6 +760,74 @@ impl LocalNotes {
             .plugin_registry()
             .query_plugin(&plugin_id, &query_id, &params_json)?;
         Ok(bytes)
+    }
+
+    /// Returns canonical lowercase keys for all note properties owned by compiled plugins.
+    pub fn plugin_owned_property_keys(&self) -> Vec<String> {
+        self.plugin_registry().owned_property_keys()
+    }
+
+    /// Returns all persisted plugin-owned note properties across active notes in this group
+    /// for currently enabled plugins.
+    pub fn read_all_plugin_note_properties(
+        &self,
+    ) -> Result<Vec<FfiPluginNoteProperty>, FfiPluginError> {
+        let mut store = self
+            .store_lock()
+            .map_err(|e| FfiPluginError::ProviderFailure { detail: e })?;
+        let settings_map =
+            Self::path_settings_locked(&store).map_err(|e| FfiPluginError::ProviderFailure {
+                detail: e.to_string(),
+            })?;
+        let config = parse_group_config_from_map(&settings_map);
+        if config.enabled.is_empty() {
+            return Ok(Vec::new());
+        }
+        let enabled_set: std::collections::HashSet<String> =
+            config.enabled.iter().cloned().collect();
+        let entries =
+            store
+                .search_catalog_winners()
+                .map_err(|e| FfiPluginError::ProviderFailure {
+                    detail: e.to_string(),
+                })?;
+        let registry = self.plugin_registry();
+        let mut out = Vec::new();
+        for (room, storage_path) in entries {
+            let Some(note_id) = room
+                .strip_prefix("note/")
+                .and_then(|raw| uuid::Uuid::parse_str(raw).ok())
+            else {
+                continue;
+            };
+            let plugin_room = crate::plugins::note_data::plugin_data_room(note_id);
+            if !store
+                .contains(&plugin_room)
+                .map_err(|e| FfiPluginError::ProviderFailure {
+                    detail: e.to_string(),
+                })?
+            {
+                continue;
+            }
+            let plugin_cp =
+                store
+                    .load(&plugin_room)
+                    .map_err(|e| FfiPluginError::ProviderFailure {
+                        detail: e.to_string(),
+                    })?;
+            for prop in
+                registry.extract_note_properties_from_doc(&plugin_cp.document, Some(&enabled_set))
+            {
+                out.push(FfiPluginNoteProperty {
+                    storage_path: storage_path.clone(),
+                    plugin_id: prop.plugin_id,
+                    key: prop.key,
+                    label: prop.label,
+                    value: prop.value,
+                });
+            }
+        }
+        Ok(out)
     }
 
     pub fn read_plugin_note_entries(

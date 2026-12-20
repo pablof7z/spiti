@@ -14,7 +14,7 @@ use crate::{
     workspace_path::WorkspacePath,
 };
 
-pub const SEARCH_INDEX_VERSION: &[u8] = b"4";
+pub const SEARCH_INDEX_VERSION: &[u8] = b"5";
 pub const SEARCH_INDEX_VERSION_KEY: &str = "search-index-version";
 
 pub(crate) fn create_tables(db: &Connection) -> Result<()> {
@@ -55,7 +55,8 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
              key_lower TEXT NOT NULL,
              value_lower TEXT NOT NULL,
              room TEXT NOT NULL,
-             PRIMARY KEY (key_lower, value_lower, room)
+             source TEXT NOT NULL DEFAULT 'frontmatter',
+             PRIMARY KEY (key_lower, value_lower, room, source)
          ) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS idx_search_property_room ON search_property (room);
          CREATE TABLE IF NOT EXISTS search_path_prefix (
@@ -78,6 +79,25 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
             [],
         )?;
         db.execute("DELETE FROM search_note", [])?;
+    }
+    let has_property_source: bool = db
+        .prepare("PRAGMA table_info(search_property)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<std::result::Result<Vec<_>, _>>()?
+        .iter()
+        .any(|col| col == "source");
+    if !has_property_source {
+        db.execute_batch(
+            "DROP TABLE IF EXISTS search_property;
+             CREATE TABLE search_property (
+                 key_lower TEXT NOT NULL,
+                 value_lower TEXT NOT NULL,
+                 room TEXT NOT NULL,
+                 source TEXT NOT NULL DEFAULT 'frontmatter',
+                 PRIMARY KEY (key_lower, value_lower, room, source)
+             ) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS idx_search_property_room ON search_property (room);",
+        )?;
     }
     Ok(())
 }
@@ -725,13 +745,17 @@ pub(crate) fn index_note_in_tx(
         }
     }
 
-    tx.prepare_cached("DELETE FROM search_property WHERE room = ?1")?
+    tx.prepare_cached("DELETE FROM search_property WHERE room = ?1 AND source = 'frontmatter'")?
         .execute([room])?;
     if !meta.properties.is_empty() {
+        let registry = crate::plugins::PluginRegistry::compiled();
         let mut ins = tx.prepare_cached(
-            "INSERT OR IGNORE INTO search_property (key_lower, value_lower, room) VALUES (?1, ?2, ?3)",
+            "INSERT OR IGNORE INTO search_property (key_lower, value_lower, room, source) VALUES (?1, ?2, ?3, 'frontmatter')",
         )?;
         for (k, v) in &meta.properties {
+            if registry.property_owner(k).is_some() {
+                continue;
+            }
             ins.execute(params![k, v.to_lowercase(), room])?;
         }
     }
@@ -782,6 +806,35 @@ pub(crate) fn index_note_in_tx(
         }
     }
 
+    Ok(())
+}
+
+/// Refreshes plugin-owned property index rows (`source != 'frontmatter'`) for `note/<note_id>`
+/// from its sibling `plugin/<note_id>` CRDT document.
+pub(crate) fn index_plugin_data_in_tx(
+    tx: &Transaction<'_>,
+    note_id: uuid::Uuid,
+    plugin_doc: &LoroDoc,
+) -> Result<()> {
+    let note_room = format!("note/{note_id}");
+    tx.prepare_cached("DELETE FROM search_property WHERE room = ?1 AND source != 'frontmatter'")?
+        .execute([&note_room])?;
+    let registry = crate::plugins::PluginRegistry::compiled();
+    let extracted = registry.extract_note_properties_from_doc(plugin_doc, None);
+    if !extracted.is_empty() {
+        let mut ins = tx.prepare_cached(
+            "INSERT OR IGNORE INTO search_property (key_lower, value_lower, room, source) VALUES (?1, ?2, ?3, ?4)",
+        )?;
+        for prop in extracted {
+            let source = format!("plugin:{}", prop.plugin_id);
+            ins.execute(params![
+                prop.key,
+                prop.value.to_lowercase(),
+                &note_room,
+                source
+            ])?;
+        }
+    }
     Ok(())
 }
 
@@ -965,9 +1018,18 @@ pub fn query_candidate_rooms(
                 if key.is_empty() || is_plugin_computed_property_key_str(&key) {
                     continue;
                 }
+                let is_plugin_owned = crate::plugins::PluginRegistry::compiled()
+                    .property_owner(&key)
+                    .is_some();
                 match clause.op.as_str() {
                     "exists" | "isEmpty" | "empty" => {
                         let missing = matches!(clause.op.as_str(), "isEmpty" | "empty");
+                        // When a plugin is disabled for a group, its persisted `plugin:<id>`
+                        // index rows are still present; skip SQLite narrowing for `empty` on
+                        // plugin-owned keys so disabled-plugin notes are never falsely excluded.
+                        if missing && is_plugin_owned {
+                            continue;
+                        }
                         constrain_property_key(key, missing, &mut sql_wheres, &mut bind_values);
                         narrowed_by_index = true;
                     }
@@ -1677,10 +1739,18 @@ status: in-progress
         let notes =
             crate::LocalNotes::open(dir.path().join("notes.db").to_string_lossy().into_owned())
                 .unwrap();
+        notes.set_plugin_enabled("mosaico".into(), true).unwrap();
         notes
-            .save_note(
-                "projects/spiti/work/alpha.md".into(),
-                "---\nmosaico-agent: flint-138-agy\n---\n# Alpha\n".into(),
+            .save_note("projects/spiti/work/alpha.md".into(), "# Alpha\n".into())
+            .unwrap();
+        notes
+            .invoke_plugin_note_action(
+                "/projects/spiti/work/alpha".into(),
+                "mosaico".into(),
+                "set_agent".into(),
+                r#"{"agent":"flint-138-agy"}"#.into(),
+                "pablo".into(),
+                "human".into(),
             )
             .unwrap();
         notes
@@ -1727,5 +1797,145 @@ status: in-progress
                 .collect::<Vec<_>>(),
             vec!["projects/spiti/work/alpha.md"]
         );
+    }
+
+    #[test]
+    fn plugin_owned_properties_index_add_clear_and_ignore_yaml_shadows() {
+        let dir = tempfile::tempdir().unwrap();
+        let notes =
+            crate::LocalNotes::open(dir.path().join("notes.db").to_string_lossy().into_owned())
+                .unwrap();
+        notes.set_plugin_enabled("mosaico".into(), true).unwrap();
+
+        // Save a note with conflicting raw YAML case variants; Markdown must stay untouched
+        // and raw YAML must NOT enter the SQLite index for plugin-owned keys.
+        let raw_md = "---\nMOSAICO: \"true\"\nMosaico-Agent: spoofed-agent\nstatus: in-progress\n---\n# Alpha\n";
+        notes
+            .save_note("projects/spiti/work/alpha.md".into(), raw_md.into())
+            .unwrap();
+        notes
+            .save_note("projects/spiti/work/beta.md".into(), "# Beta\n".into())
+            .unwrap();
+
+        let eq_query = json!({
+            "where": { "all": [["property:mosaico", "=", "true"]] }
+        });
+        let empty_query = json!({
+            "where": { "all": [["property:mosaico-agent", "empty"]] }
+        });
+
+        // Warm index: neither note has plugin-owned mosaico enabled yet (YAML shadow ignored).
+        assert!(
+            notes
+                .notes_for_search_view(Some(&eq_query), None)
+                .unwrap()
+                .notes
+                .is_empty()
+        );
+        let initial_empty = notes
+            .notes_for_search_view(Some(&empty_query), None)
+            .unwrap()
+            .notes;
+        assert_eq!(initial_empty.len(), 2);
+
+        // Sidecar-only addition: opt in + bind agent without modifying Markdown bytes.
+        notes
+            .invoke_plugin_note_action(
+                "/projects/spiti/work/alpha".into(),
+                "mosaico".into(),
+                "set_enabled".into(),
+                r#"{"enabled":true}"#.into(),
+                "pablo".into(),
+                "human".into(),
+            )
+            .unwrap();
+        notes
+            .invoke_plugin_note_action(
+                "/projects/spiti/work/alpha".into(),
+                "mosaico".into(),
+                "set_agent".into(),
+                r#"{"agent":"@Vale-700-Agy"}"#.into(),
+                "pablo".into(),
+                "human".into(),
+            )
+            .unwrap();
+
+        // Markdown remained byte-for-byte identical.
+        let after_add = notes
+            .notes_for_search_view(Some(&eq_query), None)
+            .unwrap()
+            .notes;
+        assert_eq!(after_add.len(), 1);
+        assert_eq!(after_add[0].path, "projects/spiti/work/alpha.md");
+        assert_eq!(after_add[0].markdown, raw_md);
+        assert_eq!(
+            after_add[0]
+                .plugin_properties
+                .get("mosaico")
+                .map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            after_add[0]
+                .plugin_properties
+                .get("mosaico-agent")
+                .map(String::as_str),
+            Some("vale-700-agy")
+        );
+
+        let after_add_empty = notes
+            .notes_for_search_view(Some(&empty_query), None)
+            .unwrap()
+            .notes;
+        // `empty` on plugin-owned keys stays a conservative superset so disabled plugins never
+        // falsely exclude notes; exact evaluation filters alpha out via `plugin_properties`.
+        assert!(
+            after_add_empty
+                .iter()
+                .any(|n| n.path == "projects/spiti/work/beta.md"
+                    && !n.plugin_properties.contains_key("mosaico-agent"))
+        );
+        assert!(
+            after_add_empty
+                .iter()
+                .any(|n| n.path == "projects/spiti/work/alpha.md"
+                    && n.plugin_properties.get("mosaico-agent").map(String::as_str)
+                        == Some("vale-700-agy"))
+        );
+
+        // Clear on warmed index: alpha must re-enter `empty` query and leave `mosaico = true`.
+        notes
+            .invoke_plugin_note_action(
+                "/projects/spiti/work/alpha".into(),
+                "mosaico".into(),
+                "set_agent".into(),
+                r#"{"agent":null}"#.into(),
+                "pablo".into(),
+                "human".into(),
+            )
+            .unwrap();
+        notes
+            .invoke_plugin_note_action(
+                "/projects/spiti/work/alpha".into(),
+                "mosaico".into(),
+                "set_enabled".into(),
+                r#"{"enabled":false}"#.into(),
+                "pablo".into(),
+                "human".into(),
+            )
+            .unwrap();
+
+        assert!(
+            notes
+                .notes_for_search_view(Some(&eq_query), None)
+                .unwrap()
+                .notes
+                .is_empty()
+        );
+        let after_clear_empty = notes
+            .notes_for_search_view(Some(&empty_query), None)
+            .unwrap()
+            .notes;
+        assert_eq!(after_clear_empty.len(), 2);
     }
 }
