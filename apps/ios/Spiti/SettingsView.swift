@@ -29,6 +29,7 @@ enum SettingsDestination: Hashable {
     case groups
     case devices
     case storage // Mac Catalyst only
+    case hooks // Mac Catalyst only
     case nostr
     case plugin(String)
     case advanced
@@ -183,6 +184,15 @@ struct SettingsView: View {
                             }
                         }
                         .accessibilityIdentifier("settings-storage-row")
+
+                        NavigationLink(value: SettingsDestination.hooks) {
+                            HStack(spacing: 10) {
+                                SettingsIconBadge(systemImage: "bolt.horizontal.fill", color: .teal, size: 24)
+                                Text("Hooks")
+                                    .foregroundStyle(Color(.label))
+                            }
+                        }
+                        .accessibilityIdentifier("settings-hooks-row")
                     }
 
                     NavigationLink(value: SettingsDestination.nostr) {
@@ -275,6 +285,12 @@ struct SettingsView: View {
             )
         case .storage:
             StorageSettingsView(store: store, changeFolder: changeFolder)
+        case .hooks:
+            #if targetEnvironment(macCatalyst)
+            MacHooksSettingsView(defaultGroup: activeGroupName)
+            #else
+            EmptyView()
+            #endif
         case .nostr:
             NostrSettingsView(localStore: store.pluginHost.localStore)
         case .plugin(let pluginID):

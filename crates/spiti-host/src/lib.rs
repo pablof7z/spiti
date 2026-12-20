@@ -8,6 +8,7 @@ pub mod daemon;
 pub mod force;
 mod frontmatter;
 pub mod guarded_edit;
+pub mod hook_store;
 pub mod hooks;
 pub use notes_peer::link_rewrite;
 pub mod mac_ipc;

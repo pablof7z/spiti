@@ -292,9 +292,43 @@ impl MacControlHostServer {
             let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o660));
 
             let mut manager = crate::daemon::GroupManager::new_embedded();
-            if let Some(cfg) = loaded_cfg {
-                manager = manager.with_hooks(cfg.hooks_enabled, cfg.hooks, cfg.hooks_log_path);
-            }
+            let (cfg_path, hooks_enabled, hooks, hooks_log_path) = if let Some(cfg) = loaded_cfg {
+                (
+                    cfg.config_path,
+                    cfg.hooks_enabled,
+                    cfg.hooks,
+                    cfg.hooks_log_path,
+                )
+            } else {
+                let fallback_cfg = config_path
+                    .as_deref()
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|| {
+                        path.parent()
+                            .filter(|p| !p.as_os_str().is_empty())
+                            .unwrap_or_else(|| Path::new("."))
+                            .join("config.json")
+                    });
+                let fallback_log = fallback_cfg
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."))
+                    .join("hooks.log.jsonl");
+                (fallback_cfg, true, Vec::new(), fallback_log)
+            };
+            let error_store = Arc::new(crate::hooks::HookErrorStore::new(
+                crate::hooks::hook_errors_path_for_log(&hooks_log_path),
+            ));
+            let hook_store = Arc::new(crate::hook_store::HookConfigStore::new(
+                cfg_path,
+                hooks_log_path,
+                error_store,
+                "embedded_mac_app",
+                Some(path.to_path_buf()),
+                hooks_enabled,
+                hooks,
+            ));
+            manager = manager.with_hook_store(hook_store);
             let manager = Arc::new(manager);
 
             let runtime = match tokio::runtime::Builder::new_multi_thread()

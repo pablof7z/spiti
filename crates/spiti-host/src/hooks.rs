@@ -32,6 +32,7 @@ use crate::{
     cli_path::{display_path_without_catalog, resolve_existing_with_hint},
     config::{HookConfig, HookEvent, slugify_group_name},
     frontmatter::{Frontmatter, normalized_key},
+    hook_store::ActiveHookSnapshot,
     search_engine::{
         SearchEngineNote, SearchEngineRequest, SearchRoster, resolve_search_engine_path,
     },
@@ -1937,13 +1938,47 @@ pub fn spawn_group_hook_watcher_with_error_store(
     semaphore: Arc<Semaphore>,
     stop_rx: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
+    let (_tx, rx) = watch::channel(Arc::new(ActiveHookSnapshot {
+        revision: String::new(),
+        hooks_enabled: true,
+        hooks,
+        sources: HashMap::new(),
+    }));
     spawn_group_hook_watcher_with_engine(
         group_id,
         group_name,
         markdown_dir,
         workspace,
         peer,
-        hooks,
+        rx,
+        hooks_log_path,
+        error_store,
+        semaphore,
+        stop_rx,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_group_hook_watcher_live(
+    group_id: Uuid,
+    group_name: Arc<RwLock<Option<String>>>,
+    markdown_dir: PathBuf,
+    workspace: Arc<FolderWorkspace>,
+    peer: Arc<LocalNotes>,
+    active_rx: watch::Receiver<Arc<ActiveHookSnapshot>>,
+    hooks_log_path: PathBuf,
+    error_store: Arc<HookErrorStore>,
+    semaphore: Arc<Semaphore>,
+    stop_rx: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    spawn_group_hook_watcher_with_engine(
+        group_id,
+        group_name,
+        markdown_dir,
+        workspace,
+        peer,
+        active_rx,
         hooks_log_path,
         error_store,
         semaphore,
@@ -1959,7 +1994,7 @@ fn spawn_group_hook_watcher_with_engine(
     markdown_dir: PathBuf,
     workspace: Arc<FolderWorkspace>,
     peer: Arc<LocalNotes>,
-    hooks: Vec<HookConfig>,
+    mut active_rx: watch::Receiver<Arc<ActiveHookSnapshot>>,
     hooks_log_path: PathBuf,
     error_store: Arc<HookErrorStore>,
     semaphore: Arc<Semaphore>,
@@ -1989,6 +2024,9 @@ fn spawn_group_hook_watcher_with_engine(
             }
         };
 
+        let initial_snapshot = active_rx.borrow().clone();
+        let mut hooks_enabled = initial_snapshot.hooks_enabled;
+        let mut hooks = initial_snapshot.hooks.clone();
         let mut hook_known: Vec<HashMap<Uuid, KnownNoteState>> = vec![initial_known; hooks.len()];
         let plugin_subscribers =
             notes_peer::plugins::PluginRegistry::from_compiled().hook_subscribers();
@@ -2003,6 +2041,29 @@ fn spawn_group_hook_watcher_with_engine(
                     if *stop_rx.borrow() {
                         break;
                     }
+                }
+                Ok(()) = active_rx.changed() => {
+                    let next = active_rx.borrow_and_update().clone();
+                    let prev_hooks = std::mem::replace(&mut hooks, next.hooks.clone());
+                    let prev_known = std::mem::take(&mut hook_known);
+                    let mut prev_by_id: HashMap<String, HashMap<Uuid, KnownNoteState>> = prev_hooks
+                        .into_iter()
+                        .zip(prev_known)
+                        .map(|(h, k)| (h.id, k))
+                        .collect();
+                    let fallback_known = workspace
+                        .with_checkpoint(|store, _| Ok(snapshot_known_notes(store)))
+                        .unwrap_or_default();
+                    hook_known = hooks
+                        .iter()
+                        .map(|h| {
+                            prev_by_id
+                                .remove(&h.id)
+                                .unwrap_or_else(|| fallback_known.clone())
+                        })
+                        .collect();
+                    hooks_enabled = next.hooks_enabled;
+                    pending.clear();
                 }
                 res = change_rx.changed() => {
                     if res.is_err() {
@@ -2184,11 +2245,15 @@ fn spawn_group_hook_watcher_with_engine(
                         let Ok(Some((ctx, scope))) = prepared else {
                             continue;
                         };
+                        if !hooks_enabled || !hook.enabled {
+                            continue;
+                        }
                         let payload = HookPayload::from_context(hook, &ctx);
                         let hook_clone = hook.clone();
                         let log_path = hooks_log_path.clone();
                         let err_store = Arc::clone(&error_store);
                         let sem = semaphore.clone();
+                        let gate_rx = active_rx.clone();
                         if let Some(scope) = scope {
                             let roster = SearchRoster::from_peer(&peer);
                             let scope = match scope {
@@ -2223,9 +2288,15 @@ fn spawn_group_hook_watcher_with_engine(
                             };
                             let engine_override_clone = engine_override.clone();
                             tokio::spawn(async move {
+                                if !gate_rx.borrow().is_hook_effectively_enabled(&hook_clone.id) {
+                                    return;
+                                }
                                 let Ok(_permit) = sem.acquire_owned().await else {
                                     return;
                                 };
+                                if !gate_rx.borrow().is_hook_effectively_enabled(&hook_clone.id) {
+                                    return;
+                                }
                                 let started = Instant::now();
                                 let search_result = match engine_override_clone {
                                     Some(ref engine_path) => {
@@ -2250,6 +2321,12 @@ fn spawn_group_hook_watcher_with_engine(
                                 };
                                 match search_result {
                                     Ok(true) => {
+                                        if !gate_rx
+                                            .borrow()
+                                            .is_hook_effectively_enabled(&hook_clone.id)
+                                        {
+                                            return;
+                                        }
                                         let result =
                                             execute_hook(hook_clone, payload, Some(log_path)).await;
                                         record_hook_error_outcome(&err_store, &result.entry);
@@ -2285,9 +2362,15 @@ fn spawn_group_hook_watcher_with_engine(
                             });
                         } else {
                             tokio::spawn(async move {
+                                if !gate_rx.borrow().is_hook_effectively_enabled(&hook_clone.id) {
+                                    return;
+                                }
                                 let Ok(_permit) = sem.acquire_owned().await else {
                                     return;
                                 };
+                                if !gate_rx.borrow().is_hook_effectively_enabled(&hook_clone.id) {
+                                    return;
+                                }
                                 let result =
                                     execute_hook(hook_clone, payload, Some(log_path)).await;
                                 record_hook_error_outcome(&err_store, &result.entry);
@@ -3443,13 +3526,19 @@ esac
         let log_file = dir.path().join("hooks.log.jsonl");
         let error_store = Arc::new(HookErrorStore::new(hook_errors_path_for_log(&log_file)));
         let (stop_tx, stop_rx) = watch::channel(false);
+        let (_active_tx, active_rx) = watch::channel(Arc::new(ActiveHookSnapshot {
+            revision: String::new(),
+            hooks_enabled: true,
+            hooks: vec![hook],
+            sources: HashMap::new(),
+        }));
         let handle = spawn_group_hook_watcher_with_engine(
             group_id,
             Arc::new(RwLock::new(Some("Personal".into()))),
             md_dir.clone(),
             ws.clone(),
             peer.clone(),
-            vec![hook],
+            active_rx,
             log_file.clone(),
             error_store,
             Arc::new(Semaphore::new(MAX_CONCURRENT_HOOKS)),
@@ -4363,5 +4452,113 @@ esac
         assert!(failures[0].1.to_string().contains("panicked"));
         assert_eq!(failures[1].0, "failer");
         assert!(failures[1].1.to_string().contains("transient failure"));
+    }
+
+    #[tokio::test]
+    async fn pause_prevents_queued_execution_waiting_for_permit_from_starting() -> Result<()> {
+        let dir = tempfile::TempDir::new()?;
+        let state_path = dir.path().join("state.loro");
+        let md_dir = dir.path().join("markdown");
+        fs::create_dir_all(&md_dir)?;
+        let ws = Arc::new(FolderWorkspace::open(&state_path, &md_dir)?);
+        let peer = Arc::new(LocalNotes::open(state_path.to_str().unwrap().to_owned())?);
+        let group_id = peer
+            .group_id()?
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .unwrap_or_else(Uuid::new_v4);
+
+        let note_uuid = Uuid::new_v4();
+        let room = format!("note/{note_uuid}");
+        ws.with_checkpoint(|store, _| {
+            let cat = store.load(CATALOG_ROOM)?;
+            cat.document
+                .get_map("paths")
+                .insert("notes/queued.md", note_uuid.to_string())?;
+            cat.document.commit();
+            store.save(CATALOG_ROOM, &cat)?;
+            let cp = store.load(&room)?;
+            cp.document.get_text("content").insert(0, "# Queued\n")?;
+            cp.document.commit();
+            store.save(&room, &cp)?;
+            Ok(())
+        })?;
+
+        let marker = dir.path().join("fired.marker");
+        let script = dir.path().join("touch-marker.sh");
+        fs::write(&script, format!("#!/bin/sh\ntouch {}\n", marker.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+        }
+
+        let mut hook = sample_hook("pause-queued", vec![script.to_string_lossy().into_owned()]);
+        hook.paths.clear();
+        hook.frontmatter.clear();
+        hook.debounce_secs = 0;
+
+        let sem = Arc::new(Semaphore::new(1));
+        // Hold the sole permit so the triggered hook queues waiting for an execution permit.
+        let held_permit = sem.clone().acquire_owned().await?;
+
+        let (active_tx, active_rx) = watch::channel(Arc::new(ActiveHookSnapshot {
+            revision: "rev-1".to_owned(),
+            hooks_enabled: true,
+            hooks: vec![hook.clone()],
+            sources: HashMap::new(),
+        }));
+        let log_file = dir.path().join("hooks.log.jsonl");
+        let error_store = Arc::new(HookErrorStore::new(hook_errors_path_for_log(&log_file)));
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let handle = spawn_group_hook_watcher_live(
+            group_id,
+            Arc::new(RwLock::new(Some("Personal".into()))),
+            md_dir.clone(),
+            ws.clone(),
+            peer.clone(),
+            active_rx,
+            log_file.clone(),
+            error_store,
+            sem.clone(),
+            stop_rx,
+        );
+
+        tokio::task::yield_now().await;
+        let remote_peer = iroh::SecretKey::generate().public();
+        ws.with_checkpoint(|store, _| {
+            let cp = store.load(&room)?;
+            cp.document.set_peer_id(999)?;
+            let len = cp.document.get_text("content").len_unicode();
+            cp.document.get_text("content").insert(len, "change\n")?;
+            cp.document.commit();
+            store.save_from_peer(&room, &cp, remote_peer, true)?;
+            Ok(())
+        })?;
+
+        // Give the watcher time to debounce (0s) and spawn the task waiting on `sem.acquire_owned()`.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        // Pause the rule BEFORE releasing the permit.
+        let mut paused_hook = hook.clone();
+        paused_hook.enabled = false;
+        active_tx.send_replace(Arc::new(ActiveHookSnapshot {
+            revision: "rev-2".to_owned(),
+            hooks_enabled: true,
+            hooks: vec![paused_hook],
+            sources: HashMap::new(),
+        }));
+
+        // Now release the permit; the queued task MUST NOT start the command.
+        drop(held_permit);
+        tokio::time::sleep(Duration::from_millis(250)).await;
+
+        let _ = stop_tx.send(true);
+        let _ = handle.await;
+        assert!(
+            !marker.exists(),
+            "queued execution waiting for a permit must not start after Pause is acknowledged"
+        );
+        Ok(())
     }
 }
