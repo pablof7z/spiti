@@ -1,85 +1,6 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Bounded Todo Slice Helper
-
-/// Pure bounded slicer for inline Todo Views so embedded blocks stay compact inside notes
-/// while keeping newly completed in-session items visible until collapsed or left.
-struct InlineTodoViewSlice {
-    struct SectionSlice: Identifiable {
-        let section: WorkspaceTodoOutline.Section
-        let rows: [WorkspaceTodoOutline.Row]
-        let recentlyCompletedRows: [WorkspaceTodoOutline.Row]
-
-        var id: String { section.id }
-    }
-
-    let sections: [SectionSlice]
-    let totalCount: Int
-    let shownCount: Int
-
-    var remainingCount: Int {
-        max(0, totalCount - shownCount)
-    }
-
-    static func slice(
-        outline: WorkspaceTodoOutline,
-        todoLayout: TodoViewLayout,
-        limit: Int,
-        isExpanded: Bool
-    ) -> InlineTodoViewSlice {
-        let boundedLimit = InlineViewBlockSpec.clampedLimit(limit)
-        if todoLayout == .list {
-            let total = outline.sections.count
-            let visible = isExpanded ? outline.sections : Array(outline.sections.prefix(boundedLimit))
-            return InlineTodoViewSlice(
-                sections: visible.map { SectionSlice(section: $0, rows: $0.rows, recentlyCompletedRows: []) },
-                totalCount: total,
-                shownCount: visible.count
-            )
-        }
-
-        let total = outline.sections.reduce(0) { $0 + $1.rows.count }
-        if isExpanded {
-            let slices = outline.sections.compactMap { section -> SectionSlice? in
-                guard !section.rows.isEmpty || !section.recentlyCompletedRows.isEmpty else { return nil }
-                return SectionSlice(
-                    section: section,
-                    rows: section.rows,
-                    recentlyCompletedRows: section.recentlyCompletedRows
-                )
-            }
-            return InlineTodoViewSlice(sections: slices, totalCount: total, shownCount: total)
-        }
-
-        var remaining = boundedLimit
-        var slices: [SectionSlice] = []
-        var shown = 0
-        for section in outline.sections {
-            let visibleRows: [WorkspaceTodoOutline.Row]
-            if remaining > 0 {
-                visibleRows = Array(section.rows.prefix(remaining))
-                remaining -= visibleRows.count
-                shown += visibleRows.count
-            } else {
-                visibleRows = []
-            }
-            // Keep recently completed items visible when their section is shown (or only has recently completed items).
-            let visibleRecent: [WorkspaceTodoOutline.Row] = (!visibleRows.isEmpty || (section.rows.isEmpty && !section.recentlyCompletedRows.isEmpty))
-                ? section.recentlyCompletedRows
-                : []
-            if !visibleRows.isEmpty || !visibleRecent.isEmpty {
-                slices.append(SectionSlice(
-                    section: section,
-                    rows: visibleRows,
-                    recentlyCompletedRows: visibleRecent
-                ))
-            }
-        }
-        return InlineTodoViewSlice(sections: slices, totalCount: total, shownCount: shown)
-    }
-}
-
 // MARK: - Inline Directory Scope Helpers
 
 enum InlineViewFilterHelpers {
@@ -174,7 +95,6 @@ struct SegmentedInlineViewSection: View {
     let allowsEditing: Bool
 
     let onOpenPage: (String) -> Void
-    let onProjectFullView: () -> Void
     let onOpenSubNote: ((PendingSubNote) -> Void)?
     let onUpdateRawCode: (_ expected: String, _ updated: String) -> Bool
     let onDelete: () -> Bool
@@ -187,7 +107,6 @@ struct SegmentedInlineViewSection: View {
     @Environment(\.workspaceOpenWebLink) private var openWebLink
     #endif
 
-    @State private var isExpanded = false
     @State private var sessionCompletedIDs: Set<String> = []
     @State private var failedSaves: [String: WorkspaceStore.TodoBranchEdit] = [:]
     @State private var staleAction = false
@@ -274,51 +193,19 @@ struct SegmentedInlineViewSection: View {
         VStack(alignment: .leading, spacing: 0) {
             if let resolution = prepared.resolution {
                 switch resolution {
-                case .resolved(let view, let baseViewPath, let limit, let hasInlineOverrides):
+                case .resolved(let view, _, _):
+                    if allowsEditing {
+                        optionsMenuRow(view: view, spec: prepared.spec)
+                    }
                     if view.viewAs == .todos {
                         let evaluation = evaluated(view)
                         let outline = todoOutline(for: view, evaluation: evaluation)
-                        let includesCompleted = evaluation.todoGroups.contains { $0.items.contains(where: \.isChecked) }
-                        let slice = InlineTodoViewSlice.slice(
-                            outline: outline,
-                            todoLayout: view.todoLayout,
-                            limit: limit,
-                            isExpanded: isExpanded
-                        )
-                        headerBar(
-                            view: view,
-                            count: slice.totalCount,
-                            includesCompleted: includesCompleted,
-                            baseViewPath: baseViewPath,
-                            hasInlineOverrides: hasInlineOverrides,
-                            spec: prepared.spec
-                        )
                         failedSaveBannerIfNeeded
-                        todoBody(
-                            view: view,
-                            slice: slice,
-                            limit: limit
-                        )
+                        todoBody(view: view, outline: outline)
                     } else if view.viewAs == .notes {
                         let evaluation = evaluated(view)
-                        headerBar(
-                            view: view,
-                            count: evaluation.matchingCount,
-                            includesCompleted: false,
-                            baseViewPath: baseViewPath,
-                            hasInlineOverrides: hasInlineOverrides,
-                            spec: prepared.spec
-                        )
-                        notesBody(view: view, entries: evaluation.entries, limit: limit)
+                        notesBody(view: view, entries: evaluation.entries)
                     } else {
-                        headerBar(
-                            view: view,
-                            count: nil,
-                            includesCompleted: false,
-                            baseViewPath: baseViewPath,
-                            hasInlineOverrides: hasInlineOverrides,
-                            spec: prepared.spec
-                        )
                         unsupportedPresentationBody(view: view)
                     }
 
@@ -346,12 +233,10 @@ struct SegmentedInlineViewSection: View {
         .accessibilityIdentifier("segmented-inline-view")
         .onChange(of: rawCode) { _, _ in
             sessionCompletedIDs.removeAll()
-            isExpanded = false
             failedSaves.removeAll()
         }
         .onChange(of: parentPath) { _, _ in
             sessionCompletedIDs.removeAll()
-            isExpanded = false
             failedSaves.removeAll()
         }
         .alert("Checklist changed", isPresented: $staleAction) {
@@ -374,163 +259,88 @@ struct SegmentedInlineViewSection: View {
     }
 
     @ViewBuilder
-    private func notesBody(view: WorkspaceView, entries: [WorkspaceEntrySummary], limit: Int) -> some View {
-        let visible = isExpanded ? entries : Array(entries.prefix(limit))
-        if visible.isEmpty {
-            Text("No matching notes.")
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 12)
-                .accessibilityIdentifier("inline-view-no-matching-notes")
+    private func notesBody(view: WorkspaceView, entries: [WorkspaceEntrySummary]) -> some View {
+        if entries.isEmpty {
+            HStack(spacing: 8) {
+                Text("No matching notes.")
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                if allowsEditing {
+                    Button("Edit View…") {
+                        showsEditorSheet = true
+                    }
+                    .font(.subheadline)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("inline-view-empty-edit-button")
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .accessibilityIdentifier("inline-view-no-matching-notes")
         } else if view.notesLayout == .cards {
-            NotesCardGridView(entries: visible, nonMatchingPaths: [], onSelectPath: onOpenPage)
+            NotesCardGridView(entries: entries, nonMatchingPaths: [], onSelectPath: onOpenPage)
         } else {
             NotesResultList(
-                entries: visible, store: store, sync: sync, view: view,
+                entries: entries, store: store, sync: sync, view: view,
                 hostPath: parentPath, rowAccessibilityIDPrefix: "inline-view-note-",
-                showsBottomSeparatorOnLastRow: entries.count > limit,
                 onOpenPage: onOpenPage
             )
         }
-        if entries.count > limit {
-            expansionButton(remainingCount: entries.count - limit, accessibilityID: "inline-view-notes-expand")
-        }
     }
 
-    // MARK: - Header
+    // MARK: - Options Menu
 
-    @ViewBuilder
-    private func headerBar(
+    private func optionsMenuRow(
         view: WorkspaceView,
-        count: Int?,
-        includesCompleted: Bool,
-        baseViewPath: String?,
-        hasInlineOverrides: Bool,
         spec: InlineViewBlockSpec?
     ) -> some View {
-        let countAccessibilityLabel: String? = count.map { value in
-            if view.viewAs == .notes || view.todoLayout == .list {
-                return "\(value) \(value == 1 ? "note" : "notes")"
-            }
-            return includesCompleted ? "\(value) matching" : "\(value) open"
-        }
-
-        let titleContent = HStack(spacing: 6) {
-            if let emoji = view.emojiIcon {
-                Text(emoji)
-                    .font(.subheadline)
-                    .accessibilityHidden(true)
-            } else {
-                Image(systemName: view.systemIcon)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            }
-            Text(view.title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-            if let count, let countAccessibilityLabel {
-                Text("\(count)")
-                    .font(.caption.weight(.medium).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
-                    .accessibilityLabel(countAccessibilityLabel)
-            }
-        }
-
-        let controls = HStack(spacing: 2) {
-            Button {
-                openFullView(baseViewPath: baseViewPath, hasInlineOverrides: hasInlineOverrides)
-            } label: {
-                HStack(spacing: 3) {
-                    Text("Full View")
-                        .font(.caption.weight(.medium))
-                        .lineLimit(1)
-                    Image(systemName: "arrow.up.right")
-                        .font(.caption2.weight(.semibold))
+        HStack(spacing: 0) {
+            Spacer(minLength: 0)
+            Menu {
+                Button {
+                    showsEditorSheet = true
+                } label: {
+                    Label("Edit View…", systemImage: "slider.horizontal.3")
                 }
-                .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 6)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Open Full View")
-            .accessibilityIdentifier("inline-view-open-full-button")
 
-            if allowsEditing {
-                Menu {
-                    Button {
-                        openFullView(baseViewPath: baseViewPath, hasInlineOverrides: hasInlineOverrides)
-                    } label: {
-                        Label("Open Full View", systemImage: "arrow.up.right.square")
-                    }
-
-                    Button {
-                        showsEditorSheet = true
-                    } label: {
-                        Label("Edit View…", systemImage: "slider.horizontal.3")
-                    }
-
-                    if view.viewAs == .todos, let spec {
-                        Menu("Layout") {
-                            ForEach(TodoViewLayout.allCases) { layout in
-                                Button {
-                                    var updated = spec
-                                    updated.todoLayout = layout
-                                    _ = onUpdateRawCode(rawCode, InlineViewBlockParser.serialize(updated))
-                                } label: {
-                                    if view.todoLayout == layout {
-                                        Label(layout.label, systemImage: "checkmark")
-                                    } else {
-                                        Text(layout.label)
-                                    }
+                if view.viewAs == .todos, let spec {
+                    Menu("Layout") {
+                        ForEach(TodoViewLayout.allCases) { layout in
+                            Button {
+                                var updated = spec
+                                updated.todoLayout = layout
+                                _ = onUpdateRawCode(rawCode, InlineViewBlockParser.serialize(updated))
+                            } label: {
+                                if view.todoLayout == layout {
+                                    Label(layout.label, systemImage: "checkmark")
+                                } else {
+                                    Text(layout.label)
                                 }
                             }
                         }
                     }
+                }
 
-                    Divider()
+                Divider()
 
-                    Button(role: .destructive) {
-                        _ = onDelete()
-                    } label: {
-                        Label("Remove View", systemImage: "trash")
-                    }
+                Button(role: .destructive) {
+                    _ = onDelete()
                 } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                    Label("Remove View", systemImage: "trash")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Inline view options")
-                .accessibilityIdentifier("inline-view-menu-button")
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 32, minHeight: 32)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Inline view options")
+            .accessibilityIdentifier("inline-view-menu-button")
         }
-
-        Group {
-            if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 4) {
-                    titleContent
-                    controls
-                }
-            } else {
-                HStack(alignment: .center, spacing: 8) {
-                    titleContent
-                    Spacer(minLength: 8)
-                    controls
-                }
-            }
-        }
-        .padding(.leading, 20)
-        .padding(.trailing, allowsEditing ? 10 : 14)
-        .padding(.vertical, 2)
+        .padding(.horizontal, 20)
     }
 
     // MARK: - Save Failure Banner
@@ -570,10 +380,13 @@ struct SegmentedInlineViewSection: View {
     @ViewBuilder
     private func todoBody(
         view: WorkspaceView,
-        slice: InlineTodoViewSlice,
-        limit: Int
+        outline: WorkspaceTodoOutline
     ) -> some View {
-        if slice.sections.isEmpty {
+        let visibleSections = view.todoLayout == .list
+            ? outline.sections
+            : outline.sections.filter { !$0.rows.isEmpty || !$0.recentlyCompletedRows.isEmpty }
+
+        if visibleSections.isEmpty {
             HStack(spacing: 8) {
                 Image(systemName: "checkmark.circle")
                     .font(.subheadline)
@@ -589,8 +402,7 @@ struct SegmentedInlineViewSection: View {
             .accessibilityIdentifier("inline-view-empty-state")
         } else if view.todoLayout == .list {
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(slice.sections.enumerated()), id: \.element.id) { idx, sectionSlice in
-                    let section = sectionSlice.section
+                ForEach(Array(visibleSections.enumerated()), id: \.element.id) { idx, section in
                     if idx > 0 {
                         Divider()
                             .padding(.leading, 20)
@@ -599,13 +411,12 @@ struct SegmentedInlineViewSection: View {
                     inlineListRow(section: section)
                 }
             }
-            footerBarIfNeeded(view: view, slice: slice, limit: limit)
         } else {
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(slice.sections.enumerated()), id: \.element.id) { idx, sectionSlice in
+                ForEach(Array(visibleSections.enumerated()), id: \.element.id) { idx, section in
                     VStack(alignment: .leading, spacing: 0) {
                         TodoSectionHeaderRow(
-                            section: sectionSlice.section,
+                            section: section,
                             activeScope: .home,
                             index: store.index,
                             onOpenPage: onOpenPage
@@ -614,18 +425,18 @@ struct SegmentedInlineViewSection: View {
                         .padding(.top, idx == 0 ? 10 : 12)
                         .padding(.bottom, 2)
 
-                        ForEach(sectionSlice.rows) { row in
+                        ForEach(section.rows) { row in
                             inlineTodoRow(
                                 row: row,
-                                sectionTitle: sectionSlice.section.page.title,
+                                sectionTitle: section.page.title,
                                 todoLayout: view.todoLayout
                             )
                         }
 
-                        ForEach(sectionSlice.recentlyCompletedRows) { row in
+                        ForEach(section.recentlyCompletedRows) { row in
                             inlineTodoRow(
                                 row: row,
-                                sectionTitle: sectionSlice.section.page.title,
+                                sectionTitle: section.page.title,
                                 todoLayout: view.todoLayout
                             )
                         }
@@ -633,7 +444,6 @@ struct SegmentedInlineViewSection: View {
                     .padding(.bottom, 2)
                 }
             }
-            footerBarIfNeeded(view: view, slice: slice, limit: limit)
         }
     }
 
@@ -782,53 +592,11 @@ struct SegmentedInlineViewSection: View {
         }
     }
 
-    @ViewBuilder
-    private func footerBarIfNeeded(
-        view: WorkspaceView,
-        slice: InlineTodoViewSlice,
-        limit: Int
-    ) -> some View {
-        let canToggleMore = slice.remainingCount > 0 || (isExpanded && slice.totalCount > limit)
-        if canToggleMore {
-            if view.todoLayout == .list {
-                Divider()
-                    .overlay(Color(uiColor: .separator).opacity(0.35))
-            }
-            expansionButton(remainingCount: slice.remainingCount, accessibilityID: "inline-view-show-more-button")
-        }
-    }
-
-    private func expansionButton(remainingCount: Int, accessibilityID: String) -> some View {
-        HStack(spacing: 12) {
-            Button {
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                    isExpanded.toggle()
-                }
-            } label: {
-                HStack(alignment: .center, spacing: 5) {
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                        .font(.caption.weight(.semibold))
-                        .accessibilityHidden(true)
-                    Text(isExpanded ? "Show less" : "Show \(remainingCount) more")
-                        .font(.subheadline.weight(.medium))
-                }
-                .foregroundStyle(.secondary)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier(accessibilityID)
-
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 20)
-    }
-
     // MARK: - Fallback / Error States
 
     private func unsupportedPresentationBody(view: WorkspaceView) -> some View {
         HStack(alignment: .center, spacing: 10) {
-            Text("Inline preview currently supports Todo views. Open full view to browse \(view.viewAs.label.lowercased()).")
+            Text("Inline views currently support Notes and Todos (\(view.viewAs.label.lowercased()) is not supported inline).")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -926,209 +694,6 @@ struct SegmentedInlineViewSection: View {
             onOpenPage(row.item.pagePath)
         }
     }
-
-    private func openFullView(
-        baseViewPath: String?,
-        hasInlineOverrides: Bool
-    ) {
-        if let baseViewPath, !hasInlineOverrides {
-            onOpenPage(baseViewPath)
-        } else {
-            onProjectFullView()
-        }
-    }
-}
-
-// MARK: - Full-Screen Inline View Sheet
-
-@MainActor
-@Observable
-final class InlineViewProjection: Identifiable {
-    let id: UUID
-    var hostPath: String
-    private weak var editor: SegmentedEditorSession?
-
-    init(id: UUID, hostPath: String, editor: SegmentedEditorSession) {
-        self.id = id
-        self.hostPath = hostPath
-        self.editor = editor
-    }
-
-    var source: String? {
-        guard case .inlineView(_, let code, _) = editor?.parsed.blocks.first(where: { $0.id == id }) else {
-            return nil
-        }
-        return code
-    }
-}
-
-struct InlineViewProjectionContent: View {
-    let projection: InlineViewProjection
-    @ObservedObject var store: WorkspaceStore
-    let sync: WorkspaceSyncCoordinator?
-    let onClose: () -> Void
-    let onOpenPage: (String) -> Void
-    let onOpenSubNote: ((PendingSubNote) -> Void)?
-
-    var body: some View {
-        let directory = store.pathCatalog.containingDirectory(forStorage: projection.hostPath)
-        let spec = projection.source.flatMap(InlineViewBlockParser.parse)
-        Group {
-            if let spec, case .resolved(let view, let basePath, _, _) = try? spec.prepare(
-                in: store, hostPath: projection.hostPath, directory: directory
-            ) {
-                InlineViewSheet(
-                    store: store, sync: sync, view: view, baseViewPath: basePath,
-                    onOpenPage: { target in
-                        onClose()
-                        onOpenPage(target)
-                    },
-                    onOpenSubNote: onOpenSubNote.map { open in
-                        { draft in
-                            onClose()
-                            open(draft)
-                        }
-                    }
-                )
-            } else {
-                NavigationStack {
-                    ContentUnavailableView(
-                        "Inline View Unavailable", systemImage: "list.bullet.rectangle",
-                        description: Text("Check the View definition in the note.")
-                    )
-                    .toolbar { Button("Done", action: onClose) }
-                }
-            }
-        }
-        .onChange(of: projection.source != nil) { _, originExists in
-            if !originExists { onClose() }
-        }
-    }
-}
-
-private struct InlineViewSheet: View {
-    @ObservedObject var store: WorkspaceStore
-    let sync: WorkspaceSyncCoordinator?
-    let view: WorkspaceView
-    let baseViewPath: String?
-    let onOpenPage: (String) -> Void
-    let onOpenSubNote: ((PendingSubNote) -> Void)?
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var calendarLayout: CalendarViewLayout
-    @State private var stickyRetention = ViewStickyRetention()
-    @State private var showingSaveViewSheet = false
-    @State private var saveErrorMessage: String?
-
-    init(
-        store: WorkspaceStore,
-        sync: WorkspaceSyncCoordinator?,
-        view: WorkspaceView,
-        baseViewPath: String?,
-        onOpenPage: @escaping (String) -> Void,
-        onOpenSubNote: ((PendingSubNote) -> Void)?
-    ) {
-        self.store = store
-        self.sync = sync
-        self.view = view
-        self.baseViewPath = baseViewPath
-        self.onOpenPage = onOpenPage
-        self.onOpenSubNote = onOpenSubNote
-        _calendarLayout = State(initialValue: view.calendarLayout)
-    }
-
-    private var retentionKey: ViewStickyRetention.ResetKey {
-        ViewStickyRetention.ResetKey(
-            viewID: view.id,
-            filter: view.filter,
-            archived: view.archived,
-            viewAs: view.viewAs,
-            searchQuery: "",
-            kanbanConfig: view.viewAs == .kanban ? view.effectiveKanbanConfig : nil
-        )
-    }
-
-    var body: some View {
-        let dependency = store.viewEvaluationKey(for: view)
-        let evaluation = store.evaluateView(view)
-        let currentKey = retentionKey
-        let resolved = stickyRetention.resolved(
-            against: evaluation,
-            key: currentKey,
-            view: view,
-            index: store.index
-        )
-
-        NavigationStack {
-            ViewResultsView(
-                store: store,
-                sync: sync,
-                activeView: view,
-                evaluation: evaluation,
-                resolved: resolved,
-                hasActiveFilters: !view.filter.isEmpty,
-                calendarLayout: $calendarLayout,
-                onOpenPage: onOpenPage,
-                onOpenSubNote: onOpenSubNote,
-                onJumpToHome: { onOpenPage(WorkspacePath.rootStoragePath) }
-            ) {
-                EmptyView()
-            }
-            .navigationTitle(view.title)
-            .navigationBarTitleDisplayMode(.inline)
-            .onAppear {
-                stickyRetention.sync(with: evaluation, key: currentKey, index: store.index)
-            }
-            .onChange(of: dependency) { _, _ in
-                stickyRetention.sync(with: evaluation, key: currentKey, index: store.index)
-            }
-            .onDisappear {
-                stickyRetention.clear()
-            }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
-                        .accessibilityIdentifier("inline-full-view-done-button")
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if let baseViewPath {
-                        Button("Base View") {
-                            onOpenPage(baseViewPath)
-                        }
-                        .accessibilityIdentifier("inline-full-view-base-button")
-                    }
-                    if sync != nil {
-                        Button("Save View") {
-                            showingSaveViewSheet = true
-                        }
-                        .accessibilityIdentifier("inline-full-view-save-button")
-                    }
-                }
-            }
-            .sheet(isPresented: $showingSaveViewSheet) {
-                SaveViewNameSheet(initialTitle: view.title) { chosenTitle, pinToSidebar in
-                    do {
-                        let standalone = InlineViewFilterHelpers.standaloneViewForSaving(view, title: chosenTitle)
-                        let createdPath = try store.createViewNote(standalone, pinForMe: pinToSidebar)
-                        if sync?.isLinked == true {
-                            try? store.notes.nudgeSync()
-                        }
-                        onOpenPage(createdPath)
-                    } catch {
-                        saveErrorMessage = error.localizedDescription
-                    }
-                }
-            }
-            .alert("Couldn’t Save View", isPresented: Binding(
-                get: { saveErrorMessage != nil },
-                set: { if !$0 { saveErrorMessage = nil } }
-            )) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(saveErrorMessage ?? "")
-            }
-        }
-    }
 }
 
 // MARK: - Structured Inline View Block Editor Sheet
@@ -1209,7 +774,7 @@ struct InlineViewBlockEditorSheet: View {
         let initialBaseTag: String
         let missingOrChainedBase: String?
         switch parsed.resolve(in: store, hostPath: parentPath) {
-        case .resolved(let effective, let basePath, _, _):
+        case .resolved(let effective, let basePath, _):
             resolvedView = effective
             initialBaseTag = basePath ?? Self.customSourceTag
             missingOrChainedBase = nil
@@ -1218,8 +783,12 @@ struct InlineViewBlockEditorSheet: View {
             initialBaseTag = parsed.extendsPath ?? path
             missingOrChainedBase = initialBaseTag
         }
-        let effectiveSort = parsed.sort ?? resolvedView?.sort ?? .defaultRecent
+        let effectiveSort = (parsed.sort ?? resolvedView?.sort ?? .defaultRecent).withLimit(nil)
         let effectiveLayout = parsed.todoLayout ?? resolvedView?.todoLayout ?? .nested
+        let initialLimit = parsed.limit.map(InlineViewBlockSpec.clampedLimit)
+            ?? parsed.sort?.limit
+            ?? resolvedView?.sort.limit
+            ?? InlineViewBlockSpec.defaultLimit
         let initialJSON = initialRawCode ?? InlineViewBlockParser.serialize(parsed)
 
         _originalRawCode = State(initialValue: initialRawCode)
@@ -1233,7 +802,7 @@ struct InlineViewBlockEditorSheet: View {
         _notesLayout = State(initialValue: resolvedView?.notesLayout ?? parsed.notesLayout ?? .list)
         _rowProperties = State(initialValue: resolvedView?.rowProperties ?? parsed.rowProperties)
         _sortSpec = State(initialValue: effectiveSort)
-        _limit = State(initialValue: parsed.effectiveLimit)
+        _limit = State(initialValue: initialLimit)
         _filter = State(initialValue: parsed.filter ?? FilterGroup(id: "where"))
         _archived = State(initialValue: parsed.archived ?? resolvedView?.archived ?? .exclude)
         _rawJSONText = State(initialValue: initialJSON)
@@ -1299,7 +868,7 @@ struct InlineViewBlockEditorSheet: View {
     private var previewView: WorkspaceView? {
         let spec = rawJSONModified ? InlineViewBlockParser.parse(rawJSONText) : buildSpecFromForm()
         let directory = store.pathCatalog.containingDirectory(forStorage: parentPath)
-        guard let spec, case .resolved(let view, _, _, _) = try? spec.prepare(
+        guard let spec, case .resolved(let view, _, _) = try? spec.prepare(
             in: store, hostPath: parentPath, directory: directory
         ) else { return nil }
         return view

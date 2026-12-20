@@ -234,9 +234,16 @@ struct SortClause: Codable, Equatable, Hashable, Sendable, Identifiable {
 }
 
 /// Standalone, serializable ordering primitive orthogonal to `FilterGroup`.
-/// Evaluates `clauses` lexicographically with NULLS LAST and canonical path tie-breaking.
+/// Evaluates `clauses` lexicographically with NULLS LAST and canonical path tie-breaking,
+/// and optionally bounds the sorted output to at most `limit` items.
 struct SortSpec: Codable, Equatable, Hashable, Sendable {
     var clauses: [SortClause]
+    var limit: Int? = nil
+
+    private enum ObjectCodingKeys: String, CodingKey {
+        case by
+        case limit
+    }
 
     static let defaultFolder = SortSpec(key: .title, direction: .ascending)
     static let defaultRecent = SortSpec(key: .updatedAt, direction: .descending)
@@ -255,24 +262,27 @@ struct SortSpec: Codable, Equatable, Hashable, Sendable {
         (.todoMostTodos, "Most Todos", "number"),
     ]
 
-    init(clauses: [SortClause]) {
+    init(clauses: [SortClause], limit: Int? = nil) {
         self.clauses = clauses.isEmpty ? [SortClause(key: .title, direction: .ascending)] : clauses
+        self.limit = limit
     }
 
-    init(key: SortKey, direction: SortDirection) {
+    init(key: SortKey, direction: SortDirection, limit: Int? = nil) {
         self.clauses = [SortClause(key: key, direction: direction)]
+        self.limit = limit
     }
 
     init?(rawValue: String, strict: Bool = false) {
         guard let clause = SortClause(wireToken: rawValue, strict: strict) else { return nil }
         self.clauses = [clause]
+        self.limit = nil
     }
 
-    init?(jsonValue: SettingsJSONValue, strict: Bool = false) {
+    private static func parseClauses(from jsonValue: SettingsJSONValue, strict: Bool) -> [SortClause]? {
         switch jsonValue {
         case .string(let token):
             guard let clause = SortClause(wireToken: token, strict: strict) else { return nil }
-            self.clauses = [clause]
+            return [clause]
         case .array(let items):
             var parsed: [SortClause] = []
             parsed.reserveCapacity(items.count)
@@ -283,11 +293,36 @@ struct SortSpec: Codable, Equatable, Hashable, Sendable {
                 }
                 parsed.append(clause)
             }
-            guard !parsed.isEmpty else { return nil }
-            self.clauses = parsed
+            return parsed.isEmpty ? nil : parsed
         default:
             return nil
         }
+    }
+
+    init?(jsonValue: SettingsJSONValue, strict: Bool = false) {
+        if let parsed = Self.parseClauses(from: jsonValue, strict: strict) {
+            self.clauses = parsed
+            self.limit = nil
+            return
+        }
+        guard case .object(let dict) = jsonValue,
+              let byValue = dict["by"],
+              let parsed = Self.parseClauses(from: byValue, strict: strict) else {
+            return nil
+        }
+        if let limitValue = dict["limit"] {
+            guard case .number(let rawLimit) = limitValue,
+                  rawLimit.isFinite,
+                  rawLimit.rounded() == rawLimit,
+                  rawLimit >= 1,
+                  rawLimit <= Double(Int.max) else {
+                return nil
+            }
+            self.limit = Int(rawLimit)
+        } else {
+            self.limit = nil
+        }
+        self.clauses = parsed
     }
 
     init(from decoder: Decoder) throws {
@@ -299,6 +334,7 @@ struct SortSpec: Codable, Equatable, Hashable, Sendable {
                 )
             }
             self.clauses = [clause]
+            self.limit = nil
             return
         }
         if let single = try? decoder.singleValueContainer(),
@@ -317,12 +353,54 @@ struct SortSpec: Codable, Equatable, Hashable, Sendable {
                 parsed.append(clause)
             }
             self.clauses = parsed
+            self.limit = nil
             return
         }
-        throw ViewQueryError.invalid("Expected a sort string such as -updatedAt or an array of sort clauses.")
+        if let container = try? decoder.container(keyedBy: ObjectCodingKeys.self),
+           container.contains(.by) {
+            let tokens: [String]
+            if let singleToken = try? container.decode(String.self, forKey: .by) {
+                tokens = [singleToken]
+            } else if let arrayTokens = try? container.decode([String].self, forKey: .by) {
+                guard !arrayTokens.isEmpty else {
+                    throw ViewQueryError.invalid("Sort array must contain at least one sort clause.")
+                }
+                tokens = arrayTokens
+            } else {
+                throw ViewQueryError.invalid("Expected 'by' to be a sort string or array of sort clauses.")
+            }
+            var parsed: [SortClause] = []
+            parsed.reserveCapacity(tokens.count)
+            for token in tokens {
+                guard let clause = SortClause(wireToken: token, strict: decoder.requiresCanonicalViewQuery) else {
+                    throw ViewQueryError.invalid(
+                        "Unknown sort '\(token)'. Use updatedAt, createdAt, due, title, lastPresence, matchingCount, or property:<key>."
+                    )
+                }
+                parsed.append(clause)
+            }
+            let decodedLimit = try container.decodeIfPresent(Int.self, forKey: .limit)
+            if let decodedLimit, decodedLimit <= 0 {
+                throw ViewQueryError.invalid("Sort limit must be greater than 0.")
+            }
+            self.clauses = parsed
+            self.limit = decodedLimit
+            return
+        }
+        throw ViewQueryError.invalid("Expected a sort string such as -updatedAt, an array of sort clauses, or {\"by\": ..., \"limit\": ...}.")
     }
 
     func encode(to encoder: Encoder) throws {
+        if let limit {
+            var container = encoder.container(keyedBy: ObjectCodingKeys.self)
+            if clauses.count == 1, let first = clauses.first {
+                try container.encode(first.wireToken, forKey: .by)
+            } else {
+                try container.encode(clauses.map(\.wireToken), forKey: .by)
+            }
+            try container.encode(limit, forKey: .limit)
+            return
+        }
         var single = encoder.singleValueContainer()
         if clauses.count == 1, let first = clauses.first {
             try single.encode(first.wireToken)
@@ -332,10 +410,18 @@ struct SortSpec: Codable, Equatable, Hashable, Sendable {
     }
 
     func toJSONValue() -> SettingsJSONValue {
-        if clauses.count == 1, let first = clauses.first {
-            return .string(first.wireToken)
+        let clausesValue: SettingsJSONValue = if clauses.count == 1, let first = clauses.first {
+            .string(first.wireToken)
+        } else {
+            .array(clauses.map { .string($0.wireToken) })
         }
-        return .array(clauses.map { .string($0.wireToken) })
+        if let limit {
+            return .object([
+                "by": clausesValue,
+                "limit": .number(Double(limit)),
+            ])
+        }
+        return clausesValue
     }
 
     /// Canonical single-clause wire token (for storage keys / single-clause contexts).
@@ -383,14 +469,18 @@ struct SortSpec: Codable, Equatable, Hashable, Sendable {
 
     func withPrimary(_ key: SortKey, direction: SortDirection? = nil) -> SortSpec {
         let dir = direction ?? key.defaultDirection
-        return SortSpec(clauses: [SortClause(key: key, direction: dir)])
+        return SortSpec(clauses: [SortClause(key: key, direction: dir)], limit: limit)
     }
 
     func withSecondary(_ clause: SortClause?) -> SortSpec {
         if let clause, clause.key != primary.key {
-            return SortSpec(clauses: [primary, clause])
+            return SortSpec(clauses: [primary, clause], limit: limit)
         }
-        return SortSpec(clauses: [primary])
+        return SortSpec(clauses: [primary], limit: limit)
+    }
+
+    func withLimit(_ limit: Int?) -> SortSpec {
+        SortSpec(clauses: clauses, limit: limit.map { max(1, $0) })
     }
 
     var shortSummary: String {
@@ -441,7 +531,7 @@ struct SortSpec: Codable, Equatable, Hashable, Sendable {
     }
 
     func encodedForStoredPreference() -> String {
-        if clauses.count == 1 {
+        if clauses.count == 1 && limit == nil {
             return primary.wireToken
         }
         if let data = try? JSONEncoder().encode(self),
@@ -683,7 +773,12 @@ enum ItemSorter {
         by spec: SortSpec,
         project: (T) -> SortableItem
     ) -> [T] {
-        guard items.count > 1 else { return items }
+        if let limit = spec.limit {
+            if limit <= 0 { return [] }
+            if items.count <= 1 { return Array(items.prefix(limit)) }
+        } else if items.count <= 1 {
+            return items
+        }
         let clauses = spec.clauses
         let decorated: [Decorated<T>] = items.map { item in
             let projected = project(item)
@@ -707,6 +802,9 @@ enum ItemSorter {
                 return titleCmp == .orderedAscending
             }
             return lhs.canonicalPath.localizedCaseInsensitiveCompare(rhs.canonicalPath) == .orderedAscending
+        }
+        if let limit = spec.limit {
+            return Array(sorted.prefix(limit).map(\.item))
         }
         return sorted.map(\.item)
     }

@@ -3741,19 +3741,13 @@ extension BlockWorkspaceWorkflowTests {
         XCTAssertTrue(decision.waitForExistence(timeout: 15), app.debugDescription)
         XCTAssertFalse(app.staticTexts["Unlinked Pages"].exists)
         XCTAssertTrue((decision.value as? String)?.contains("in-progress") == true)
-        let expand = app.buttons["inline-view-notes-expand"].firstMatch
-        XCTAssertTrue(expand.waitForExistence(timeout: 5), app.debugDescription)
-        expand.tap()
-        let review = app.cells["inline-view-note-work/review.md"].firstMatch
-        XCTAssertTrue(review.waitForExistence(timeout: 5), app.debugDescription)
+        // Limit of 1 caps results at evaluation time; no expander, no header title, no Full View button.
+        XCTAssertFalse(app.cells["inline-view-note-work/review.md"].exists)
         XCTAssertFalse(app.cells["inline-view-note-workshop.md"].exists)
-        capture("Inline Notes View with relative results and trailing metadata", in: app)
-
-        let full = app.buttons["inline-view-open-full-button"].firstMatch
-        XCTAssertTrue(full.waitForExistence(timeout: 5))
-        full.tap()
-        XCTAssertTrue(app.cells["view-note-work/review.md"].firstMatch.waitForExistence(timeout: 5))
-        app.buttons["inline-full-view-done-button"].tap()
+        XCTAssertFalse(app.buttons["inline-view-notes-expand"].exists)
+        XCTAssertFalse(app.buttons["inline-view-open-full-button"].exists)
+        XCTAssertFalse(app.staticTexts["Project Work"].exists)
+        capture("Inline Notes View chromeless with capped relative results and trailing metadata", in: app)
 
         let blockMenu = app.buttons["inline-view-menu-button"].firstMatch
         XCTAssertTrue(blockMenu.waitForExistence(timeout: 5))
@@ -3765,24 +3759,6 @@ extension BlockWorkspaceWorkflowTests {
         XCTAssertTrue(editBar.waitForExistence(timeout: 5))
         capture("Edit Inline View with the existing Notes fields", in: app)
         editBar.buttons["Cancel"].tap()
-
-        let noteMenu = app.buttons["note-actions"].firstMatch
-        XCTAssertTrue(noteMenu.waitForExistence(timeout: 5))
-        noteMenu.tap()
-        let insert = app.buttons["note-insert-inline-view"].firstMatch
-        XCTAssertTrue(insert.waitForExistence(timeout: 5), app.debugDescription)
-        insert.tap()
-        XCTAssertTrue(app.navigationBars["Insert Inline View"].waitForExistence(timeout: 5))
-        let title = app.textFields["inline-view-editor-title"]
-        XCTAssertTrue(title.waitForExistence(timeout: 5), app.debugDescription)
-        title.tap()
-        title.typeText("New Notes Results")
-        let status = app.switches["inline-view-property-status"].firstMatch
-        XCTAssertTrue(scrollToFind(status, in: app, maxSwipes: 5), app.debugDescription)
-        status.tap()
-        app.buttons["inline-view-editor-save-button"].tap()
-        XCTAssertTrue(app.navigationBars["Insert Inline View"].waitForNonExistence(timeout: 5))
-        XCTAssertTrue(scrollToFind(app.staticTexts["New Notes Results"], in: app, maxSwipes: 6), app.debugDescription)
     }
 
     @MainActor
@@ -3795,14 +3771,9 @@ extension BlockWorkspaceWorkflowTests {
 
         let inlineView = app.descendants(matching: .any)["segmented-inline-view"].firstMatch
         XCTAssertTrue(inlineView.waitForExistence(timeout: 15), app.debugDescription)
-        capture("Inline Todo Views in Note", in: app)
-
-        // Verify bounded result set shows "Show 2 more" button and expands cleanly.
-        let showMore = app.buttons["inline-view-show-more-button"].firstMatch
-        XCTAssertTrue(showMore.waitForExistence(timeout: 8), app.debugDescription)
-        showMore.tap()
-        let showLess = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Show less")).firstMatch
-        XCTAssertTrue(showLess.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.buttons["inline-view-show-more-button"].exists)
+        XCTAssertFalse(app.buttons["inline-view-open-full-button"].exists)
+        capture("Inline Todo Views chromeless in Note", in: app)
 
         // Toggle a todo checkbox live inside the embedded view and confirm it stays visible as completed.
         let checkbox = app.buttons.matching(
@@ -3814,15 +3785,7 @@ extension BlockWorkspaceWorkflowTests {
             NSPredicate(format: "label BEGINSWITH %@", "Reopen ")
         ).firstMatch
         XCTAssertTrue(reopenCheckbox.waitForExistence(timeout: 5), app.debugDescription)
-        capture("Inline Todo View Expanded and Checked", in: app)
-
-        // Open Full View navigates to the real Todos View screen.
-        let openFull = app.buttons["inline-view-open-full-button"].firstMatch
-        XCTAssertTrue(openFull.waitForExistence(timeout: 5), app.debugDescription)
-        openFull.tap()
-        let savedTitle = app.textFields["view-title-field"].firstMatch
-        XCTAssertTrue(savedTitle.waitForExistence(timeout: 8), app.debugDescription)
-        capture("Inline View Opened Full View", in: app)
+        capture("Inline Todo View Checked", in: app)
     }
 
     @MainActor

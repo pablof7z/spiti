@@ -91,7 +91,6 @@ struct SegmentedNoteEditor: View {
 
     @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
     @State private var revealedSwipeRow: UUID?
-    @State private var inlineViewProjection: InlineViewProjection?
     @State private var session = SegmentedEditorSession()
     @State private var initialLoadTracker = InitialLoadTracker()
     @State private var pluginSelectionBox = PluginSelectionBox()
@@ -887,9 +886,6 @@ struct SegmentedNoteEditor: View {
                                     accentColor: accent,
                                     allowsEditing: allowsEditing,
                                     onOpenPage: openInlineViewResult,
-                                    onProjectFullView: {
-                                        inlineViewProjection = InlineViewProjection(id: blockID, hostPath: path, editor: session)
-                                    },
                                     onOpenSubNote: onOpenSubNote,
                                     onUpdateRawCode: { expected, updated in
                                         session.updateInlineViewBlock(blockID: blockID, rawCode: updated, expectedRawCode: expected)
@@ -1374,10 +1370,7 @@ struct SegmentedNoteEditor: View {
                     )
                     let promotedFromDraft = isDraftPromotion(from: oldPath, to: newPath)
                     let isMove = movedFromPath == oldPath
-                    if promotedFromDraft || isMove {
-                        inlineViewProjection?.hostPath = newPath
-                    } else {
-                        inlineViewProjection = nil
+                    if !promotedFromDraft && !isMove {
                         annotationFocus = .none
                         proseBlockFrames.removeAll()
                         proseLocalAnchorRects.removeAll()
@@ -1433,14 +1426,6 @@ struct SegmentedNoteEditor: View {
                     }
                 }
             }
-        }
-        .sheet(item: $inlineViewProjection) { projection in
-            InlineViewProjectionContent(
-                projection: projection, store: store, sync: sync,
-                onClose: { inlineViewProjection = nil },
-                onOpenPage: openInlineViewResult,
-                onOpenSubNote: onOpenSubNote
-            )
         }
         .modifier(SegmentedEditorToolbarModifier(session: session))
         .onAppear {

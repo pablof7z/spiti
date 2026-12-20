@@ -171,4 +171,67 @@ final class SortSpecTests: XCTestCase {
         )
         XCTAssertEqual(cardsEnabled.map(\.title), ["Alpha", "Beta", "Gamma"])
     }
+
+    // MARK: - Limit Serialization & ItemSorter Bounding
+
+    func testSortSpecLimitWireAndJSONValueRoundTrip() throws {
+        // Without limit: preserves legacy string and array encodings
+        let unlimitedSingle = SortSpec(key: .updatedAt, direction: .descending)
+        XCTAssertEqual(unlimitedSingle.toJSONValue(), .string("-updatedAt"))
+        XCTAssertEqual(SortSpec(jsonValue: unlimitedSingle.toJSONValue(), strict: true), unlimitedSingle)
+
+        // Single clause with limit encodes as object {"by": ..., "limit": ...}
+        let limitedSingle = SortSpec(key: .updatedAt, direction: .descending, limit: 5)
+        let singleData = try JSONEncoder().encode(limitedSingle)
+        let singleObj = try XCTUnwrap(JSONSerialization.jsonObject(with: singleData) as? [String: Any])
+        XCTAssertEqual(singleObj["by"] as? String, "-updatedAt")
+        XCTAssertEqual(singleObj["limit"] as? Int, 5)
+        XCTAssertEqual(try JSONDecoder().decode(SortSpec.self, from: singleData), limitedSingle)
+        XCTAssertEqual(SortSpec(jsonValue: limitedSingle.toJSONValue(), strict: true), limitedSingle)
+
+        // Compound clauses with limit
+        let limitedCompound = SortSpec(
+            clauses: [
+                SortClause(key: .property("priority"), direction: .descending),
+                SortClause(key: .title, direction: .ascending),
+            ],
+            limit: 3
+        )
+        let compoundData = try JSONEncoder().encode(limitedCompound)
+        XCTAssertEqual(try JSONDecoder().decode(SortSpec.self, from: compoundData), limitedCompound)
+        XCTAssertEqual(SortSpec(jsonValue: limitedCompound.toJSONValue(), strict: true), limitedCompound)
+
+        // withPrimary / withSecondary preserve limit; withLimit normalizes <= 0 to 1 and nil to nil
+        XCTAssertEqual(limitedSingle.withPrimary(.title).limit, 5)
+        XCTAssertEqual(limitedSingle.withSecondary(SortClause(key: .title, direction: .ascending)).limit, 5)
+        XCTAssertEqual(limitedSingle.withLimit(0).limit, 1)
+        XCTAssertNil(limitedSingle.withLimit(nil).limit)
+
+        // Invalid non-positive limits rejected at decode boundaries
+        XCTAssertThrowsError(try JSONDecoder().decode(SortSpec.self, from: Data(#"{"by":"title","limit":0}"#.utf8)))
+        XCTAssertNil(SortSpec(jsonValue: .object(["by": .string("title"), "limit": .number(0)]), strict: true))
+        XCTAssertNil(SortSpec(jsonValue: .object(["by": .string("title"), "limit": .number(1.5)]), strict: true))
+    }
+
+    func testItemSorterRespectsLimitWithDeterministicTieBreaking() {
+        let t = Date(timeIntervalSince1970: 1_700_000_000)
+        let items = [
+            SortableItem(title: "Same", canonicalPath: "d/same.md", updatedAt: t),
+            SortableItem(title: "Same", canonicalPath: "b/same.md", updatedAt: t),
+            SortableItem(title: "Same", canonicalPath: "a/same.md", updatedAt: t),
+            SortableItem(title: "Same", canonicalPath: "c/same.md", updatedAt: t),
+        ]
+
+        let topTwo = ItemSorter.sort(items, by: SortSpec.defaultRecent.withLimit(2)) { $0 }
+        XCTAssertEqual(topTwo.map(\.canonicalPath), ["a/same.md", "b/same.md"])
+
+        let zero = ItemSorter.sort(items, by: SortSpec(key: .updatedAt, direction: .descending, limit: 0)) { $0 }
+        XCTAssertTrue(zero.isEmpty)
+
+        let singleItemLimitOne = ItemSorter.sort([items[0]], by: SortSpec.defaultRecent.withLimit(1)) { $0 }
+        XCTAssertEqual(singleItemLimitOne.map(\.canonicalPath), ["d/same.md"])
+
+        let unlimited = ItemSorter.sort(items, by: .defaultRecent) { $0 }
+        XCTAssertEqual(unlimited.count, 4)
+    }
 }

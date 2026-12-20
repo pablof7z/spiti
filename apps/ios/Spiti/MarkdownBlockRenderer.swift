@@ -902,12 +902,17 @@ extension InlineViewBlockSpec {
         case .chainedExtensionNotAllowed(let basePath):
             return .chainedExtensionNotAllowed(basePath: basePath)
         case .found(let base):
-            let merged = ViewDocument.merge(
+            let resolvedLimit = self.limit.map(InlineViewBlockSpec.clampedLimit)
+                ?? self.sort?.limit
+                ?? base.sort.limit
+                ?? InlineViewBlockSpec.defaultLimit
+            var merged = ViewDocument.merge(
                 base: base,
                 override: self,
                 id: resolvedID,
                 showUnreadIndicator: false
             )
+            merged.sort = merged.sort.withLimit(resolvedLimit)
             let hasOverrides = !(filter?.children.isEmpty ?? true)
                 || (archived != nil && merged.archived != base.archived)
                 || (sort != nil && merged.sort != base.sort)
@@ -919,12 +924,14 @@ extension InlineViewBlockSpec {
             return .resolved(
                 view: merged,
                 baseViewPath: base.id,
-                limit: effectiveLimit,
                 hasInlineOverrides: hasOverrides
             )
         case .none:
             let resolvedPresentation = viewAs ?? (todoLayout != nil ? .todos : .notes)
             let defaultTitle = resolvedPresentation == .todos ? "Todos" : resolvedPresentation.label
+            let resolvedLimit = self.limit.map(InlineViewBlockSpec.clampedLimit)
+                ?? self.sort?.limit
+                ?? InlineViewBlockSpec.defaultLimit
             let standalone = WorkspaceView(
                 id: resolvedID,
                 title: (title?.isEmpty == false ? title! : defaultTitle),
@@ -932,7 +939,7 @@ extension InlineViewBlockSpec {
                 extendsPath: nil,
                 filter: filter ?? FilterGroup(id: "where"),
                 archived: archived ?? .exclude,
-                sort: sort ?? .defaultRecent,
+                sort: (sort ?? .defaultRecent).withLimit(resolvedLimit),
                 viewAs: resolvedPresentation,
                 notesLayout: notesLayout ?? .list,
                 todoLayout: todoLayout ?? .nested,
@@ -945,7 +952,6 @@ extension InlineViewBlockSpec {
             return .resolved(
                 view: standalone,
                 baseViewPath: nil,
-                limit: effectiveLimit,
                 hasInlineOverrides: true
             )
         }
@@ -964,16 +970,19 @@ extension InlineViewBlockSpec {
     @MainActor
     func prepare(in store: WorkspaceStore, hostPath: String, directory: CanonicalLogicalPath?) throws -> InlineViewResolution {
         let authored = resolve(in: store, hostPath: hostPath)
-        guard case .resolved(let view, let basePath, let limit, let overrides) = authored else { return authored }
+        guard case .resolved(let view, let basePath, let overrides) = authored else { return authored }
         let bound = try ViewEvaluator.prepare(view, directory: directory)
-        return .resolved(view: bound, baseViewPath: basePath, limit: limit,
-                         hasInlineOverrides: overrides || bound.filter != view.filter)
+        return .resolved(
+            view: bound,
+            baseViewPath: basePath,
+            hasInlineOverrides: overrides || bound.filter != view.filter
+        )
     }
 
 }
 
 enum InlineViewResolution: Equatable {
-    case resolved(view: WorkspaceView, baseViewPath: String?, limit: Int, hasInlineOverrides: Bool)
+    case resolved(view: WorkspaceView, baseViewPath: String?, hasInlineOverrides: Bool)
     case unresolvedBase(missingPath: String)
     case chainedExtensionNotAllowed(basePath: String)
 }

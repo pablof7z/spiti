@@ -68,7 +68,7 @@ final class InlineViewBlockTests: XCTestCase {
             let json = InlineViewBlockParser.serialize(payload)
             let decoded = try XCTUnwrap(InlineViewBlockParser.parse(json))
             XCTAssertEqual(decoded.rowProperties, fields)
-            guard case .resolved(let view, _, _, _) = decoded.resolve(
+            guard case .resolved(let view, _, _) = decoded.resolve(
                 hostPath: "projects/spiti/overview.md",
                 lookupView: { _ in nil }
             ) else { return XCTFail("Expected a local Notes View") }
@@ -87,7 +87,7 @@ final class InlineViewBlockTests: XCTestCase {
         let code = #"{ "viewAs": "notes", "where": ["path", "under", "./work"] }"#
         let spec = try XCTUnwrap(InlineViewBlockParser.parse(code))
         func bound(_ host: String) throws -> WorkspaceView {
-            guard case .resolved(let view, _, _, _) = spec.resolve(in: store, hostPath: host) else {
+            guard case .resolved(let view, _, _) = spec.resolve(in: store, hostPath: host) else {
                 throw XCTSkip("Fixture definition did not resolve")
             }
             return try ViewEvaluator.prepare(view, directory: store.pathCatalog.containingDirectory(forStorage: host))
@@ -346,55 +346,47 @@ final class InlineViewBlockTests: XCTestCase {
         XCTAssertNotNil(find(UISwitch.self, in: sheet.view))
     }
 
-    func testMountedFullViewRebindsWhenItsHostMoves() throws {
+    func testInlineViewWithLimitEvaluatesToExactCountAndRendersChromeless() throws {
         let (store, root) = try makeTempStore()
         defer { try? FileManager.default.removeItem(at: root) }
-        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
-        let hostPath = "projects/overview.md"
-        store.edit(hostPath, text: """
-        # Overview
+        store.edit("work/alpha.md", text: "# Alpha")
+        store.edit("work/beta.md", text: "# Beta")
+        store.edit("work/gamma.md", text: "# Gamma")
 
-        ```spiti-view
-        {"title":"Work","viewAs":"notes","where":["path","under","./work"]}
-        ```
-        """)
-        store.edit("projects/work/decision.md", text: "# Old scope")
-        store.edit("other/work/review.md", text: "# New scope")
-        let editor = SegmentedEditorSession()
-        editor.loadFromBody(NoteDocument(store.text(for: hostPath)).body)
-        let block = try XCTUnwrap(editor.parsed.blocks.first { block in
-            if case .inlineView = block { return true }
-            return false
-        })
-        let projection = InlineViewProjection(id: block.id, hostPath: hostPath, editor: editor)
-        let host = UIViewController()
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 650, height: 900))
+        let rawCode = #"{"title":"Hidden Title","viewAs":"notes","where":["path","under","work"],"sort":"title","limit":2}"#
+        let spec = try XCTUnwrap(InlineViewBlockParser.parse(rawCode))
+        guard case .resolved(let view, _, _) = spec.resolve(in: store, hostPath: "README.md") else {
+            return XCTFail("Expected resolved inline view")
+        }
+        XCTAssertEqual(view.sort.limit, 2)
+        let evaluation = store.evaluateView(view)
+        XCTAssertEqual(evaluation.entries.map(\.path), ["work/alpha.md", "work/beta.md"])
+
+        let section = SegmentedInlineViewSection(
+            rawCode: rawCode,
+            store: store,
+            sync: nil,
+            parentPath: "README.md",
+            appearance: .default,
+            accentColor: .primary,
+            allowsEditing: true,
+            onOpenPage: { _ in },
+            onOpenSubNote: nil,
+            onUpdateRawCode: { _, _ in true },
+            onDelete: { true }
+        )
+        let host = UIHostingController(rootView: section)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 520, height: 640))
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
         pump(host)
-        let sheet = UIHostingController(rootView: InlineViewProjectionContent(
-            projection: projection, store: store, sync: sync,
-            onClose: { host.dismiss(animated: false) }, onOpenPage: { _ in }, onOpenSubNote: nil
-        ))
-        sheet.modalPresentationStyle = .pageSheet
-        host.present(sheet, animated: false)
-        pump(host)
-        XCTAssertNotNil(sheet.presentationController)
-        XCTAssertNotNil(find(UINavigationBar.self, in: sheet.view))
-        let list = try XCTUnwrap(find(SelfSizingLinkListCollectionView.self, in: sheet.view))
-        XCTAssertTrue(list.visibleCells.contains { $0.accessibilityIdentifier == "view-note-projects/work/decision.md" })
-        let node = try XCTUnwrap(store.sidebarTree
-            .flatMap { [$0] + ($0.children ?? []) }
-            .first { $0.notePath == hostPath })
-        let move = try XCTUnwrap(store.moveNode(node, toDirectory: "other"))
-        let newPath = try XCTUnwrap(move.pathMapping[hostPath])
-        editor.loadFromBody(NoteDocument(store.text(for: newPath)).body, preserveBlockIDs: true)
-        projection.hostPath = newPath
-        pump(host)
-        XCTAssertTrue(host.presentedViewController === sheet)
-        XCTAssertTrue(list.visibleCells.contains { $0.accessibilityIdentifier == "view-note-other/work/review.md" })
-        XCTAssertFalse(list.visibleCells.contains { $0.accessibilityIdentifier == "view-note-projects/work/decision.md" })
+
+        let collection = try XCTUnwrap(find(SelfSizingLinkListCollectionView.self, in: host.view))
+        XCTAssertEqual(collection.numberOfItems(inSection: 0), 2)
+        XCTAssertNil(find(UIView.self, in: host.view, identifier: "inline-view-open-full-button"))
+        XCTAssertNil(find(UIView.self, in: host.view, identifier: "inline-view-notes-expand"))
+        XCTAssertNil(find(UIView.self, in: host.view, identifier: "inline-view-show-more-button"))
     }
 
     func testRelativePathFilterEditorMountsNativeTextField() throws {
@@ -550,14 +542,14 @@ final class InlineViewBlockTests: XCTestCase {
 
         // Pure extends without overrides -> hasInlineOverrides == false
         let pureSpec = InlineViewBlockSpec(extendsPath: "views/todos", limit: 6)
-        guard case .resolved(let pureView, let basePath, let limit, let hasOverrides) = pureSpec.resolve(
+        guard case .resolved(let pureView, let basePath, let hasOverrides) = pureSpec.resolve(
             hostPath: "README.md",
             lookupView: lookup
         ) else {
             return XCTFail("Expected resolved view")
         }
         XCTAssertEqual(basePath, "views/todos.md")
-        XCTAssertEqual(limit, 6)
+        XCTAssertEqual(pureView.sort.limit, 6)
         XCTAssertFalse(hasOverrides)
         XCTAssertEqual(pureView.viewAs, .todos)
         XCTAssertEqual(pureView.title, "Todos")
@@ -570,14 +562,14 @@ final class InlineViewBlockTests: XCTestCase {
             todoLayout: .list,
             limit: 4
         )
-        guard case .resolved(let mergedView, let mergedBase, let mergedLimit, let mergedHasOverrides) = overrideSpec.resolve(
+        guard case .resolved(let mergedView, let mergedBase, let mergedHasOverrides) = overrideSpec.resolve(
             hostPath: "projects/kitchen/README.md",
             lookupView: lookup
         ) else {
             return XCTFail("Expected resolved merged view")
         }
         XCTAssertEqual(mergedBase, "views/todos.md")
-        XCTAssertEqual(mergedLimit, 4)
+        XCTAssertEqual(mergedView.sort.limit, 4)
         XCTAssertTrue(mergedHasOverrides)
         XCTAssertEqual(mergedView.title, "Kitchen Todos")
         XCTAssertEqual(mergedView.todoLayout, .list)
@@ -596,102 +588,6 @@ final class InlineViewBlockTests: XCTestCase {
             chainedSpec.resolve(hostPath: "README.md", lookupView: lookup),
             .chainedExtensionNotAllowed(basePath: "views/sub-todos.md")
         )
-    }
-
-    // MARK: - Bounded Slicing & Live Store Toggling
-
-    func testInlineTodoViewSliceBoundsNestedAndListLayoutsAndKeepsSessionCompleted() throws {
-        let (store, dir) = try makeTempStore()
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        store.edit("projects/kitchen.md", text: """
-        # Kitchen
-
-        - [ ] Measure cabinets
-        - [ ] Pick paint color
-        - [ ] Order brass handles
-        """)
-        store.edit("projects/errands.md", text: """
-        # Errands
-
-        - [ ] Pick up dry cleaning
-        - [ ] Drop off library books
-        """)
-
-        let fullOutline = store.index.todoOutline(sort: .todoPageName, scope: .home)
-
-        // Nested bounded to 3 items out of 5
-        let nestedSlice = InlineTodoViewSlice.slice(
-            outline: fullOutline,
-            todoLayout: .nested,
-            limit: 3,
-            isExpanded: false
-        )
-        XCTAssertEqual(nestedSlice.totalCount, 5)
-        XCTAssertEqual(nestedSlice.shownCount, 3)
-        XCTAssertEqual(nestedSlice.remainingCount, 2)
-        XCTAssertEqual(nestedSlice.sections.count, 2)
-        XCTAssertEqual(nestedSlice.sections[0].rows.count, 2)
-        XCTAssertEqual(nestedSlice.sections[1].rows.count, 1)
-
-        // Expanded shows all 5
-        let expandedSlice = InlineTodoViewSlice.slice(
-            outline: fullOutline,
-            todoLayout: .nested,
-            limit: 3,
-            isExpanded: true
-        )
-        XCTAssertEqual(expandedSlice.shownCount, 5)
-        XCTAssertEqual(expandedSlice.remainingCount, 0)
-
-        // List layout bounds by section count (1 of 2 pages)
-        let listSlice = InlineTodoViewSlice.slice(
-            outline: fullOutline,
-            todoLayout: .list,
-            limit: 1,
-            isExpanded: false
-        )
-        XCTAssertEqual(listSlice.totalCount, 2)
-        XCTAssertEqual(listSlice.shownCount, 1)
-        XCTAssertEqual(listSlice.remainingCount, 1)
-
-        // Toggling a todo updates source note and keeps item visible via sessionCompletedIDs
-        let firstItem = try XCTUnwrap(fullOutline.sections.first?.rows.first?.item)
-        let source = store.text(for: firstItem.pagePath)
-        let edit = try XCTUnwrap(store.editTodoBranch(firstItem, action: .toggle, expectedSource: source))
-        XCTAssertFalse(store.didFailSave(edit.path))
-        XCTAssertTrue(store.text(for: firstItem.pagePath).contains("- [x] \(firstItem.displayText)"))
-
-        let postToggleOutline = store.index.todoOutline(
-            sort: .todoPageName,
-            scope: .home,
-            sessionCompletedIDs: [firstItem.id]
-        )
-        let postSlice = InlineTodoViewSlice.slice(
-            outline: postToggleOutline,
-            todoLayout: .nested,
-            limit: 3,
-            isExpanded: false
-        )
-        XCTAssertEqual(postSlice.totalCount, 4)
-        let recentIDs = postSlice.sections.flatMap(\.recentlyCompletedRows).map(\.item.id)
-        XCTAssertTrue(recentIDs.contains(firstItem.id))
-
-        // Even when the View excludes done items (status != done), unioning sessionCompletedIDs
-        // into allowedItemIDs keeps the just-completed item visible in the inline section.
-        let defaultTodosView = WorkspaceView.defaultHouseholdViews[0]
-        let evalAfterToggle = store.evaluateView(defaultTodosView)
-        var allowedWithSession = Set(evalAfterToggle.todoGroups.flatMap(\.items).map(\.id))
-        XCTAssertFalse(allowedWithSession.contains(firstItem.id))
-        allowedWithSession.formUnion([firstItem.id])
-        let filteredPostToggle = store.index.todoOutline(
-            sort: .todoPageName,
-            scope: .home,
-            sessionCompletedIDs: [firstItem.id],
-            allowedItemIDs: allowedWithSession
-        )
-        let filteredRecentIDs = filteredPostToggle.sections.flatMap(\.recentlyCompletedRows).map(\.item.id)
-        XCTAssertTrue(filteredRecentIDs.contains(firstItem.id))
     }
 
     // MARK: - SegmentedEditorSession Inline View Mutations
@@ -803,7 +699,7 @@ final class InlineViewBlockTests: XCTestCase {
             filter: FilterGroup(children: [.rule(FilterRule(field: .path, op: .startsWith, value: .string("projects")))])
         )
         let catalog = LogicalPathCatalog(storagePaths: ["views/todos.md"])
-        guard case .resolved(let resolved, _, _, _) = spec.resolve(
+        guard case .resolved(let resolved, _, _) = spec.resolve(
             hostPath: "README.md",
             lookupView: { path in
                 let resolved = WorkspacePath.normalize(path) ?? catalog.resolveStoragePath(forLogical: path) ?? path

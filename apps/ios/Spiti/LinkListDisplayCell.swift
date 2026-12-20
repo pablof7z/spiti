@@ -551,7 +551,6 @@ struct ReadOnlyLinkList: UIViewRepresentable {
     let appearance: AppearanceSettings
     let hasAnyIcon: Bool
     let isAccessibilitySize: Bool
-    var showsBottomSeparatorOnLastRow = false
     let onOpen: (String) -> Void
     let contextActions: (String) -> [UIMenuElement]
 
@@ -563,7 +562,7 @@ struct ReadOnlyLinkList: UIViewRepresentable {
             guard let list = coordinator?.list else { return base }
             return SelfSizingLinkListCollectionView.separatorConfiguration(
                 base: base, isLastRow: indexPath.item == list.rows.count - 1,
-                showsBottomSeparatorOnLastRow: list.showsBottomSeparatorOnLastRow, hasAnyIcon: list.hasAnyIcon,
+                showsBottomSeparatorOnLastRow: false, hasAnyIcon: list.hasAnyIcon,
                 isAccessibilitySize: list.isAccessibilitySize
             )
         })
@@ -611,7 +610,6 @@ struct ReadOnlyLinkList: UIViewRepresentable {
             let presentationChanged = list.appearance != next.appearance
                 || list.isAccessibilitySize != next.isAccessibilitySize
                 || list.hasAnyIcon != next.hasAnyIcon
-                || list.showsBottomSeparatorOnLastRow != next.showsBottomSeparatorOnLastRow
             list = next
             guard let source else { return }
             let rows = next.rows
