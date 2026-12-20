@@ -293,8 +293,6 @@ struct SegmentedInlineViewSection: View {
                             hasInlineOverrides: hasInlineOverrides,
                             spec: prepared.spec
                         )
-                        Divider()
-                            .overlay(Color(uiColor: .separator).opacity(0.35))
                         failedSaveBannerIfNeeded
                         todoBody(
                             view: view,
@@ -311,7 +309,6 @@ struct SegmentedInlineViewSection: View {
                             hasInlineOverrides: hasInlineOverrides,
                             spec: prepared.spec
                         )
-                        Divider()
                         notesBody(view: view, entries: evaluation.entries, limit: limit)
                     } else {
                         headerBar(
@@ -322,8 +319,6 @@ struct SegmentedInlineViewSection: View {
                             hasInlineOverrides: hasInlineOverrides,
                             spec: prepared.spec
                         )
-                        Divider()
-                            .overlay(Color(uiColor: .separator).opacity(0.35))
                         unsupportedPresentationBody(view: view)
                     }
 
@@ -346,15 +341,6 @@ struct SegmentedInlineViewSection: View {
                 )
             }
         }
-        .background(
-            Color(uiColor: .secondarySystemBackground).opacity(0.75),
-            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color(uiColor: .separator).opacity(0.35), lineWidth: 0.5)
-        )
-        .padding(.horizontal, 20)
         .padding(.vertical, 4)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("segmented-inline-view")
@@ -393,14 +379,17 @@ struct SegmentedInlineViewSection: View {
         if visible.isEmpty {
             Text("No matching notes.")
                 .foregroundStyle(.secondary)
-                .padding()
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
                 .accessibilityIdentifier("inline-view-no-matching-notes")
         } else if view.notesLayout == .cards {
             NotesCardGridView(entries: visible, nonMatchingPaths: [], onSelectPath: onOpenPage)
         } else {
             NotesResultList(
                 entries: visible, store: store, sync: sync, view: view,
-                hostPath: parentPath, rowAccessibilityIDPrefix: "inline-view-note-", onOpenPage: onOpenPage
+                hostPath: parentPath, rowAccessibilityIDPrefix: "inline-view-note-",
+                showsBottomSeparatorOnLastRow: entries.count > limit,
+                onOpenPage: onOpenPage
             )
         }
         if entries.count > limit {
@@ -539,8 +528,8 @@ struct SegmentedInlineViewSection: View {
                 }
             }
         }
-        .padding(.leading, 14)
-        .padding(.trailing, allowsEditing ? 4 : 10)
+        .padding(.leading, 20)
+        .padding(.trailing, allowsEditing ? 10 : 14)
         .padding(.vertical, 2)
     }
 
@@ -569,7 +558,7 @@ struct SegmentedInlineViewSection: View {
                 .controlSize(.small)
                 .accessibilityIdentifier("inline-view-retry-save-button")
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 20)
             .padding(.vertical, 8)
             Divider()
                 .overlay(Color(uiColor: .separator).opacity(0.35))
@@ -595,7 +584,7 @@ struct SegmentedInlineViewSection: View {
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 20)
             .padding(.vertical, 14)
             .accessibilityIdentifier("inline-view-empty-state")
         } else if view.todoLayout == .list {
@@ -604,7 +593,7 @@ struct SegmentedInlineViewSection: View {
                     let section = sectionSlice.section
                     if idx > 0 {
                         Divider()
-                            .padding(.leading, 14)
+                            .padding(.leading, 20)
                             .overlay(Color(uiColor: .separator).opacity(0.25))
                     }
                     inlineListRow(section: section)
@@ -621,7 +610,7 @@ struct SegmentedInlineViewSection: View {
                             index: store.index,
                             onOpenPage: onOpenPage
                         )
-                        .padding(.horizontal, 14)
+                        .padding(.horizontal, 20)
                         .padding(.top, idx == 0 ? 10 : 12)
                         .padding(.bottom, 2)
 
@@ -684,7 +673,7 @@ struct SegmentedInlineViewSection: View {
                     .foregroundStyle(.tertiary)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 20)
             .padding(.vertical, 8)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
@@ -832,7 +821,7 @@ struct SegmentedInlineViewSection: View {
 
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 20)
     }
 
     // MARK: - Fallback / Error States
@@ -845,7 +834,7 @@ struct SegmentedInlineViewSection: View {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 20)
         .padding(.vertical, 12)
         .accessibilityIdentifier("inline-view-unsupported-state")
     }
@@ -877,6 +866,15 @@ struct SegmentedInlineViewSection: View {
             }
         }
         .padding(14)
+        .background(
+            Color(uiColor: .secondarySystemBackground).opacity(0.75),
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color(uiColor: .separator).opacity(0.35), lineWidth: 0.5)
+        )
+        .padding(.horizontal, 20)
         .accessibilityIdentifier("inline-view-error-state")
     }
 

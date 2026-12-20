@@ -38,15 +38,46 @@ enum PathMetadataSource: Hashable, Comparable {
     }
 }
 
+enum WorkspaceDateDisplay {
+    static let relativeThreshold: TimeInterval = 7 * 24 * 60 * 60
+
+    static func formatted(
+        _ date: Date,
+        now: Date = Date(),
+        includeTimeWhenAbsolute: Bool = false
+    ) -> String {
+        let interval = now.timeIntervalSince(date)
+        if interval >= 0 && interval < 60 {
+            return "Just now"
+        }
+        if abs(interval) < relativeThreshold {
+            let formatter = RelativeDateTimeFormatter()
+            formatter.unitsStyle = .abbreviated
+            return formatter.localizedString(for: date, relativeTo: now)
+        }
+        return includeTimeWhenAbsolute
+            ? date.formatted(date: .abbreviated, time: .shortened)
+            : date.formatted(date: .abbreviated, time: .omitted)
+    }
+}
+
 enum PathMetadataValue: Equatable, Hashable {
     case date(Date)
     case person(id: UUID?, name: String)
     case text(String)
 
-    func displayText(roster: HouseholdRoster? = nil) -> String {
+    func displayText(
+        roster: HouseholdRoster? = nil,
+        now: Date = Date(),
+        includeTimeWhenAbsolute: Bool = false
+    ) -> String {
         switch self {
         case .date(let date):
-            return date.formatted(date: .abbreviated, time: .shortened)
+            return WorkspaceDateDisplay.formatted(
+                date,
+                now: now,
+                includeTimeWhenAbsolute: includeTimeWhenAbsolute
+            )
         case .person(let id, let fallbackName):
             if let id, let member = roster?.members.first(where: { $0.id == id }) {
                 return member.choiceLabel(in: roster!)

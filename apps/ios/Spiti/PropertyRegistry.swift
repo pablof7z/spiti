@@ -134,10 +134,10 @@ enum PropertySchema {
             return fallback ?? raw
         case .boolean(let b):
             return b ? "Yes" : "No"
-        case .date(let iso, _):
-            return iso
-        case .datetime(let iso, _, _):
-            return iso
+        case .date(_, let date):
+            return WorkspaceDateDisplay.formatted(date)
+        case .datetime(_, let date, _):
+            return WorkspaceDateDisplay.formatted(date)
         case .dateRange(let range):
             return range.formattedYAML()
         case .number(_, let numRaw):

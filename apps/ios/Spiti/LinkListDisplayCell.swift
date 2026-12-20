@@ -291,12 +291,35 @@ final class LinkListDisplayCell: UICollectionViewListCell {
     static let verticalRowPadding: CGFloat = 10
     static let imageToTextPadding: CGFloat = 16
 
+    private let unreadDot = WorkspaceUnreadBadgeView()
     var minimumRowHeight: CGFloat = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        let dotDiameter = WorkspaceUnreadBadgeView.diameter
+        unreadDot.accessibilityIdentifier = "notes-row-unread-badge"
+        unreadDot.translatesAutoresizingMaskIntoConstraints = false
+        unreadDot.isHidden = true
+        addSubview(unreadDot)
+        NSLayoutConstraint.activate([
+            unreadDot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: (20 - dotDiameter) / 2),
+            unreadDot.centerYAnchor.constraint(equalTo: centerYAnchor),
+            unreadDot.widthAnchor.constraint(equalToConstant: dotDiameter),
+            unreadDot.heightAnchor.constraint(equalToConstant: dotDiameter)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is unavailable")
+    }
 
     override func prepareForReuse() {
         super.prepareForReuse()
         minimumRowHeight = 0
         contentView.alpha = 1.0
+        unreadDot.isHidden = true
+        unreadDot.alpha = 1.0
     }
 
     override func preferredLayoutAttributesFitting(
@@ -373,15 +396,13 @@ final class LinkListDisplayCell: UICollectionViewListCell {
 
         let rowAlpha: CGFloat = row.isDimmed ? ViewStickyRetention.nonMatchingOpacity : 1.0
         self.contentView.alpha = rowAlpha
+        unreadDot.isHidden = !row.notesMetadata.showsUnread
+        unreadDot.alpha = rowAlpha
+        if row.notesMetadata.showsUnread {
+            bringSubviewToFront(unreadDot)
+        }
 
         var trailingAccessories: [UICellAccessory] = []
-        if row.notesMetadata.showsUnread {
-            let badge = WorkspaceUnreadBadgeView()
-            badge.accessibilityIdentifier = "notes-row-unread-badge"
-            trailingAccessories.append(.customView(configuration: .init(
-                customView: badge, placement: .leading(displayed: .always), reservedLayoutWidth: .actual
-            )))
-        }
         if !row.notesMetadata.fields.isEmpty {
             let stack = UIStackView()
             stack.axis = .vertical
@@ -530,6 +551,7 @@ struct ReadOnlyLinkList: UIViewRepresentable {
     let appearance: AppearanceSettings
     let hasAnyIcon: Bool
     let isAccessibilitySize: Bool
+    var showsBottomSeparatorOnLastRow = false
     let onOpen: (String) -> Void
     let contextActions: (String) -> [UIMenuElement]
 
@@ -541,7 +563,7 @@ struct ReadOnlyLinkList: UIViewRepresentable {
             guard let list = coordinator?.list else { return base }
             return SelfSizingLinkListCollectionView.separatorConfiguration(
                 base: base, isLastRow: indexPath.item == list.rows.count - 1,
-                showsBottomSeparatorOnLastRow: false, hasAnyIcon: list.hasAnyIcon,
+                showsBottomSeparatorOnLastRow: list.showsBottomSeparatorOnLastRow, hasAnyIcon: list.hasAnyIcon,
                 isAccessibilitySize: list.isAccessibilitySize
             )
         })
@@ -587,7 +609,9 @@ struct ReadOnlyLinkList: UIViewRepresentable {
 
         func update(_ next: ReadOnlyLinkList, collection: SelfSizingLinkListCollectionView) {
             let presentationChanged = list.appearance != next.appearance
-                || list.isAccessibilitySize != next.isAccessibilitySize || list.hasAnyIcon != next.hasAnyIcon
+                || list.isAccessibilitySize != next.isAccessibilitySize
+                || list.hasAnyIcon != next.hasAnyIcon
+                || list.showsBottomSeparatorOnLastRow != next.showsBottomSeparatorOnLastRow
             list = next
             guard let source else { return }
             let rows = next.rows

@@ -1665,6 +1665,7 @@ struct NotesResultList: View {
     var hostPath = WorkspacePath.rootStoragePath
     var dimmedTargets: Set<String> = []
     var rowAccessibilityIDPrefix = "view-note-"
+    var showsBottomSeparatorOnLastRow = false
     let onOpenPage: (String) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -1689,6 +1690,7 @@ struct NotesResultList: View {
         ReadOnlyLinkList(
             rows: rows, appearance: store.resolvedAppearance(forNotePath: hostPath).effective,
             hasAnyIcon: hasAnyIcon, isAccessibilitySize: dynamicTypeSize.isAccessibilitySize,
+            showsBottomSeparatorOnLastRow: showsBottomSeparatorOnLastRow,
             onOpen: onOpenPage, contextActions: contextActions
         )
     }

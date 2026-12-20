@@ -185,8 +185,135 @@ final class InlineViewBlockTests: XCTestCase {
         pump(unreadHost)
         let unreadCollection = try XCTUnwrap(find(UICollectionView.self, in: unreadHost.view))
         let unreadCell = try XCTUnwrap(unreadCollection.visibleCells.first as? LinkListDisplayCell)
-        XCTAssertNotNil(find(WorkspaceUnreadBadgeView.self, in: unreadCell, identifier: "notes-row-unread-badge"))
+        let unreadBadge = try XCTUnwrap(find(WorkspaceUnreadBadgeView.self, in: unreadCell, identifier: "notes-row-unread-badge"))
+        XCTAssertFalse(unreadBadge.isHidden)
         XCTAssertTrue(unreadCell.accessibilityValue?.contains("Unread") == true)
+    }
+
+    func testReadAndUnreadLinkListCellsAlignWithoutHorizontalShift() throws {
+        let (store, root) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        store.edit("read.md", text: "# Read Note")
+        store.edit("unread.md", text: "# Unread Note")
+        let readEntry = try XCTUnwrap(store.index.entries.first(where: { $0.path == "read.md" }))
+        let unreadEntry = try XCTUnwrap(store.index.entries.first(where: { $0.path == "unread.md" }))
+
+        var readRow = LinkListDisplayRow.forEntry(
+            readEntry, title: readEntry.title, iconImage: nil, isExternal: false,
+            listHasAnyIcon: false, accessibilityIdentifier: "align-read-row"
+        )
+        readRow.notesMetadata = store.notesRowMetadata(for: readEntry, selection: [.unread], isUnread: false)
+
+        var unreadRow = LinkListDisplayRow.forEntry(
+            unreadEntry, title: unreadEntry.title, iconImage: nil, isExternal: false,
+            listHasAnyIcon: false, accessibilityIdentifier: "align-unread-row"
+        )
+        unreadRow.notesMetadata = store.notesRowMetadata(for: unreadEntry, selection: [.unread], isUnread: true)
+
+        let list = ReadOnlyLinkList(
+            rows: [
+                .init(path: readEntry.path, display: readRow),
+                .init(path: unreadEntry.path, display: unreadRow)
+            ],
+            appearance: .default,
+            hasAnyIcon: false,
+            isAccessibilitySize: false,
+            onOpen: { _ in },
+            contextActions: { _ in [] }
+        )
+        let host = UIHostingController(rootView: list)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 520, height: 640))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        pump(host)
+
+        let collection = try XCTUnwrap(find(SelfSizingLinkListCollectionView.self, in: host.view))
+        let cells = collection.visibleCells.compactMap { $0 as? LinkListDisplayCell }
+        let readCell = try XCTUnwrap(cells.first(where: { $0.accessibilityIdentifier == "align-read-row" }))
+        let unreadCell = try XCTUnwrap(cells.first(where: { $0.accessibilityIdentifier == "align-unread-row" }))
+
+        XCTAssertEqual(readCell.contentView.frame.minX, unreadCell.contentView.frame.minX, accuracy: 0.5)
+
+        let readDot = try XCTUnwrap(find(WorkspaceUnreadBadgeView.self, in: readCell, identifier: "notes-row-unread-badge"))
+        let unreadDot = try XCTUnwrap(find(WorkspaceUnreadBadgeView.self, in: unreadCell, identifier: "notes-row-unread-badge"))
+        XCTAssertTrue(readDot.isHidden)
+        XCTAssertFalse(unreadDot.isHidden)
+        XCTAssertLessThanOrEqual(unreadDot.frame.maxX, 20)
+    }
+
+    func testWorkspaceDateDisplayFormatsRecentRelativelyAndOlderAbbreviated() {
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+
+        XCTAssertEqual(WorkspaceDateDisplay.formatted(now.addingTimeInterval(-30), now: now), "Just now")
+
+        let twoHoursAgo = WorkspaceDateDisplay.formatted(now.addingTimeInterval(-2 * 60 * 60), now: now)
+        XCTAssertTrue(
+            twoHoursAgo.contains("hr.") || twoHoursAgo.contains("min.") || twoHoursAgo.contains("day") || twoHoursAgo.contains("ago"),
+            "Expected relative timestamp for 2 hours ago, got \(twoHoursAgo)"
+        )
+
+        let twoDaysAgo = WorkspaceDateDisplay.formatted(now.addingTimeInterval(-2 * 24 * 60 * 60), now: now)
+        XCTAssertTrue(
+            twoDaysAgo.contains("day") || twoDaysAgo.contains("ago"),
+            "Expected relative timestamp for 2 days ago, got \(twoDaysAgo)"
+        )
+
+        let tenDaysAgoDate = now.addingTimeInterval(-10 * 24 * 60 * 60)
+        let tenDaysAgo = WorkspaceDateDisplay.formatted(tenDaysAgoDate, now: now)
+        XCTAssertFalse(tenDaysAgo.contains("ago"), "Expected absolute date for >= 7 days old, got \(tenDaysAgo)")
+        XCTAssertEqual(tenDaysAgo, tenDaysAgoDate.formatted(date: .abbreviated, time: .omitted))
+    }
+
+    func testNotesResultListRendersRelativeAndAbsoluteUpdatedDates() throws {
+        let (store, root) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let now = Date()
+        let recentDate = now.addingTimeInterval(-3 * 60 * 60)
+        let oldDate = now.addingTimeInterval(-14 * 24 * 60 * 60)
+
+        store.edit("recent.md", text: "# Recent")
+        store.edit("old.md", text: "# Old")
+        store.setReviewModifiedAt(recentDate, for: "recent.md")
+        store.setReviewModifiedAt(oldDate, for: "old.md")
+
+        let recentText = PathMetadataValue.date(recentDate).displayText(now: now)
+        let oldText = PathMetadataValue.date(oldDate).displayText(now: now)
+        XCTAssertTrue(
+            recentText.contains("hr.") || recentText.contains("ago"),
+            "Expected relative text for recent PathMetadataValue.date, got \(recentText)"
+        )
+        XCTAssertEqual(oldText, oldDate.formatted(date: .abbreviated, time: .omitted))
+        XCTAssertFalse(oldText.contains("ago"))
+
+        let recentEntry = try XCTUnwrap(store.index.entries.first(where: { $0.path == "recent.md" }))
+        let oldEntry = try XCTUnwrap(store.index.entries.first(where: { $0.path == "old.md" }))
+        let view = WorkspaceView(title: "Dates", rowProperties: [.updatedAt])
+        let host = UIHostingController(rootView: NotesResultList(
+            entries: [recentEntry, oldEntry], store: store, view: view
+        ) { _ in })
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 520, height: 640))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        pump(host)
+
+        let collection = try XCTUnwrap(find(SelfSizingLinkListCollectionView.self, in: host.view))
+        let cells = collection.visibleCells.compactMap { $0 as? LinkListDisplayCell }
+        let recentCell = try XCTUnwrap(cells.first(where: { $0.accessibilityIdentifier == "view-note-recent.md" }))
+        let oldCell = try XCTUnwrap(cells.first(where: { $0.accessibilityIdentifier == "view-note-old.md" }))
+
+        let recentStack = try XCTUnwrap(find(UIStackView.self, in: recentCell, identifier: "notes-row-properties"))
+        let oldStack = try XCTUnwrap(find(UIStackView.self, in: oldCell, identifier: "notes-row-properties"))
+        let recentLabel = try XCTUnwrap((recentStack.arrangedSubviews.first as? UILabel)?.text)
+        let oldLabel = try XCTUnwrap((oldStack.arrangedSubviews.first as? UILabel)?.text)
+
+        XCTAssertTrue(
+            recentLabel.contains("hr.") || recentLabel.contains("min.") || recentLabel.contains("ago"),
+            "Expected relative label in NotesResultList for recent updatedAt, got \(recentLabel)"
+        )
+        XCTAssertEqual(oldLabel, oldDate.formatted(date: .abbreviated, time: .omitted))
+        XCTAssertFalse(oldLabel.contains("ago"))
     }
 
     func testDocumentCommandPresentsNativeInlineViewForm() throws {

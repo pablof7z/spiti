@@ -744,16 +744,8 @@ struct WorkspaceEntryRow: View {
         return entry.preview
     }
 
-    private static let abbreviatedRelativeFormatter: RelativeDateTimeFormatter = {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .abbreviated
-        return formatter
-    }()
-
     static func relativeTimestamp(for date: Date, now: Date = Date()) -> String {
-        let interval = now.timeIntervalSince(date)
-        if interval < 60 { return "Just now" }
-        return Self.abbreviatedRelativeFormatter.localizedString(for: date, relativeTo: now)
+        WorkspaceDateDisplay.formatted(date, now: now)
     }
 }
 
