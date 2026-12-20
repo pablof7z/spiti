@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// Open command identifier namespace. Well-known built-in IDs live here as typed constants;
 /// dynamic group-switch commands and plugin commands (`plugin.<pluginID>.<commandID>`) share
@@ -344,5 +345,28 @@ struct LauncherSessionState: Equatable, Sendable {
         guard active != nil else { return }
         active = next
         lastActive = next
+    }
+}
+
+/// Observable controller that decouples `isOpen` (observed by `WorkspaceView`) from
+/// `presentation` (observed only inside `LauncherView`), so typing in the omnibar
+/// never invalidates the root workspace view, toolbar, sidebar, or active editor.
+@Observable
+@MainActor
+final class LauncherSessionController {
+    private(set) var isOpen: Bool = false
+    var presentation: LauncherPresentationState = LauncherSessionState.dismissedFallback
+
+    func open(_ state: LauncherPresentationState = LauncherPresentationState()) {
+        presentation = state
+        if !isOpen {
+            isOpen = true
+        }
+    }
+
+    func dismiss() {
+        if isOpen {
+            isOpen = false
+        }
     }
 }

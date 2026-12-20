@@ -2059,11 +2059,25 @@ final class WorkspaceStore: ObservableObject {
         return image(forNormalizedAssetPath: resolved)
     }
 
+    private var missingAssetImagePaths: Set<String> = []
+    private var missingAssetImageTick: Int = -1
+
     private func image(forNormalizedAssetPath path: String) -> UIImage? {
-        WorkspaceMedia.cachedImage(for: WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: path)) {
+        if missingAssetImageTick != assetRevisionTick {
+            missingAssetImagePaths.removeAll(keepingCapacity: true)
+            missingAssetImageTick = assetRevisionTick
+        }
+        if missingAssetImagePaths.contains(path) {
+            return nil
+        }
+        let image = WorkspaceMedia.cachedImage(for: WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: path)) {
             guard let localPath = try? self.notes.localAssetPath(path: path) else { return nil }
             return try? Data(contentsOf: URL(fileURLWithPath: localPath), options: .mappedIfSafe)
         }
+        if image == nil {
+            missingAssetImagePaths.insert(path)
+        }
+        return image
     }
 
     func folderIconImage(forDirectory directory: String) -> UIImage? {

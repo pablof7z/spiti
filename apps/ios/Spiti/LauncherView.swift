@@ -20,9 +20,16 @@ struct LauncherView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @ObservedObject private var keymap = KeymapStore.shared
     @State private var selectedItemID: String?
+    @State private var keyboardScrollToken: Int = 0
     @State private var pinnedTargetsSnapshot: [CommandTarget]
     @State private var historySnapshot: [CommandTarget: LauncherHistoryEntry]
     @State private var executableCommands: [CommandTarget: LauncherCommand] = [:]
+    @State private var cachedGlobalDescriptorsWithViews: [LauncherCommandDescriptor] = []
+    @State private var cachedGlobalDescriptorsWithoutViews: [LauncherCommandDescriptor] = []
+    @State private var cachedScopedDescriptors: [LauncherCommandDescriptor] = []
+    @State private var cachedTargetDescriptors: [CommandTarget: LauncherCommandDescriptor] = [:]
+    @State private var cachedActiveEntries: [WorkspaceEntrySummary] = []
+    @State private var cachedCommandsVersion: String? = nil
     @State private var rankedItemsByTab: [LauncherTab: [LauncherItem]] = [:]
 
     // Inline hotkey capture & conflict state
@@ -94,9 +101,10 @@ struct LauncherView: View {
     }
 
     private var activeScope: LauncherScope? {
-        LauncherRanker.scope(
-            forLogicalPath: presentation.spec.scopePath,
-            entries: store.index.entries.filter { !$0.isArchived },
+        guard let scopePath = presentation.spec.scopePath else { return nil }
+        return LauncherRanker.scope(
+            forLogicalPath: scopePath,
+            entries: cachedActiveEntries.isEmpty ? store.index.entries.filter { !$0.isArchived } : cachedActiveEntries,
             pathCatalog: store.pathCatalog
         )
     }
@@ -226,57 +234,85 @@ struct LauncherView: View {
         let totalSignpost = trackPerf ? probe.signposter.beginInterval("refreshTabs") : nil
         let prepSignpost = trackPerf ? probe.signposter.beginInterval("refreshTabs.prep") : nil
 
-        let activeEntries = store.index.entries.filter { !$0.isArchived }
-        let savePresetCommand = LauncherCommand(
-            descriptor: LauncherCommandDescriptor(
-                id: CommandID.launcherSavePreset,
-                target: .command(id: CommandID.launcherSavePreset),
-                title: "Save Current Launcher View as Command…",
-                subtitle: "Create a bindable meta-command for this tab, scope, and query",
-                category: .navigation,
-                systemImage: "bookmark.circle",
-                keywords: ["preset", "meta", "save", "launcher", "command", "hotkey"],
-                footerVerb: "save"
-            )
-        ) { _ in
-            beginSavePreset()
-        }
-
-        let globalWithViews = globalCommandsProvider() + [savePresetCommand]
-
         let scope = activeScope
-        let scopedCmds: [LauncherCommand]
-        if let scopeDir = scope?.directoryPath {
-            let notePath = store.pathCatalog.resolveStoragePath(forLogical: "/\(scopeDir)")
-            scopedCmds = scopedCommandsProvider(scopeDir, notePath) + [savePresetCommand]
+        let commandsVersion = "\(store.revisionTick)|\(keymap.presets.count)|\(scope?.directoryPath ?? "")"
+        let activeEntries: [WorkspaceEntrySummary]
+        let targetDescriptors: [CommandTarget: LauncherCommandDescriptor]
+        let globalDescriptorsWithViews: [LauncherCommandDescriptor]
+        let globalDescriptorsWithoutViews: [LauncherCommandDescriptor]
+        let scopedDescriptors: [LauncherCommandDescriptor]
+
+        if cachedCommandsVersion == commandsVersion {
+            activeEntries = cachedActiveEntries
+            targetDescriptors = cachedTargetDescriptors
+            globalDescriptorsWithViews = cachedGlobalDescriptorsWithViews
+            globalDescriptorsWithoutViews = cachedGlobalDescriptorsWithoutViews
+            scopedDescriptors = cachedScopedDescriptors
         } else {
-            scopedCmds = []
-        }
-
-        var commandsByTarget: [CommandTarget: LauncherCommand] = [:]
-        for cmd in globalWithViews {
-            commandsByTarget[cmd.target] = cmd
-        }
-        for cmd in scopedCmds {
-            commandsByTarget[cmd.target] = cmd
-        }
-        let allTrackedTargets = Set(pinnedTargetsSnapshot).union(historySnapshot.keys)
-        for target in allTrackedTargets where commandsByTarget[target] == nil {
-            switch target {
-            case .scopedCommand, .quickAction, .launcherPreset:
-                if let resolved = resolveCommandForTarget(target) {
-                    commandsByTarget[target] = resolved
-                }
-            case .command, .path:
-                break
+            let filtered = store.index.entries.filter { !$0.isArchived }
+            let savePresetCommand = LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: CommandID.launcherSavePreset,
+                    target: .command(id: CommandID.launcherSavePreset),
+                    title: "Save Current Launcher View as Command…",
+                    subtitle: "Create a bindable meta-command for this tab, scope, and query",
+                    category: .navigation,
+                    systemImage: "bookmark.circle",
+                    keywords: ["preset", "meta", "save", "launcher", "command", "hotkey"],
+                    footerVerb: "save"
+                )
+            ) { _ in
+                beginSavePreset()
             }
-        }
-        executableCommands = commandsByTarget
 
-        let targetDescriptors = commandsByTarget.mapValues(\.descriptor)
-        let globalDescriptorsWithViews = globalWithViews.map(\.descriptor)
-        let globalDescriptorsWithoutViews = LauncherRanker.nonViewCommands(from: globalDescriptorsWithViews)
-        let scopedDescriptors = scopedCmds.map(\.descriptor)
+            let globalWithViews = globalCommandsProvider() + [savePresetCommand]
+
+            let scopedCmds: [LauncherCommand]
+            if let scopeDir = scope?.directoryPath {
+                let notePath = store.pathCatalog.resolveStoragePath(forLogical: "/\(scopeDir)")
+                scopedCmds = scopedCommandsProvider(scopeDir, notePath) + [savePresetCommand]
+            } else {
+                scopedCmds = []
+            }
+
+            var commandsByTarget: [CommandTarget: LauncherCommand] = [:]
+            for cmd in globalWithViews {
+                commandsByTarget[cmd.target] = cmd
+            }
+            for cmd in scopedCmds {
+                commandsByTarget[cmd.target] = cmd
+            }
+            let allTrackedTargets = Set(pinnedTargetsSnapshot).union(historySnapshot.keys)
+            for target in allTrackedTargets where commandsByTarget[target] == nil {
+                switch target {
+                case .scopedCommand, .quickAction, .launcherPreset:
+                    if let resolved = resolveCommandForTarget(target) {
+                        commandsByTarget[target] = resolved
+                    }
+                case .command, .path:
+                    break
+                }
+            }
+            executableCommands = commandsByTarget
+
+            let nextTargetDescriptors = commandsByTarget.mapValues(\.descriptor)
+            let nextGlobalWithViews = globalWithViews.map(\.descriptor)
+            let nextGlobalWithoutViews = LauncherRanker.nonViewCommands(from: nextGlobalWithViews)
+            let nextScoped = scopedCmds.map(\.descriptor)
+
+            cachedActiveEntries = filtered
+            cachedTargetDescriptors = nextTargetDescriptors
+            cachedGlobalDescriptorsWithViews = nextGlobalWithViews
+            cachedGlobalDescriptorsWithoutViews = nextGlobalWithoutViews
+            cachedScopedDescriptors = nextScoped
+            cachedCommandsVersion = commandsVersion
+
+            activeEntries = filtered
+            targetDescriptors = nextTargetDescriptors
+            globalDescriptorsWithViews = nextGlobalWithViews
+            globalDescriptorsWithoutViews = nextGlobalWithoutViews
+            scopedDescriptors = nextScoped
+        }
 
         let isCommandPrefix = LauncherRanker.parseCommandPrefix(query).isCommandMode
         let tabsToRank: [LauncherTab] = (horizontalSizeClass == .compact && scope == nil && !isCommandPrefix)
@@ -578,54 +614,62 @@ struct LauncherView: View {
 
     private func resultsList(tab: LauncherTab, items: [LauncherItem], activeItemID: String?) -> some View {
         ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 2) {
-                    if items.isEmpty {
-                        emptyStateView(for: tab)
-                            .padding(.vertical, 32)
-                    } else {
-                        ForEach(items) { item in
-                            let isRecordingItem = (recordingTarget != nil && item.target == recordingTarget)
-                            LauncherRowView(
-                                item: item,
-                                icon: resolvedIcon(for: item),
-                                boundTargetIcon: resolvedTargetIcon(for: item.boundTarget),
-                                breadcrumbs: resolvedBreadcrumbs(for: item),
-                                isScoped: activeScope != nil,
-                                showsKeyboardHints: showsKeyboardHints,
-                                shortcutText: showsKeyboardHints ? item.target.flatMap { keymap.displayString(for: $0) } : nil,
-                                shortcutAccessibilityLabel: showsKeyboardHints ? item.target.flatMap { keymap.binding(for: $0)?.accessibilityLabel } : nil,
-                                isRecordingHotkey: isRecordingItem,
-                                recordingHint: isRecordingItem ? recordingHint : nil,
-                                isSelected: showsKeyboardHints && item.id == activeItemID,
-                                onSelect: {
-                                    selectedItemID = item.id
-                                    activate(item)
-                                },
-                                onTogglePin: {
-                                    togglePin(for: item)
-                                },
-                                onStartRecordHotkey: {
-                                    startRecording(for: item)
-                                },
-                                onClearHotkey: {
-                                    if let target = item.target {
-                                        keymap.setBinding(nil, for: target)
-                                    }
+            if items.isEmpty {
+                ScrollView {
+                    emptyStateView(for: tab)
+                        .padding(.vertical, 32)
+                        .frame(maxWidth: .infinity)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                let currentScope = activeScope
+                let isScoped = currentScope != nil
+                List {
+                    ForEach(items) { item in
+                        let isRecordingItem = (recordingTarget != nil && item.target == recordingTarget)
+                        let relativeCrumbs = LauncherRanker.relativeBreadcrumbs(for: item, in: currentScope)
+                        LauncherRowView(
+                            item: item,
+                            icon: resolvedIcon(for: item),
+                            boundTargetIcon: resolvedTargetIcon(for: item.boundTarget),
+                            breadcrumbs: resolvedBreadcrumbs(from: relativeCrumbs),
+                            isScoped: isScoped,
+                            showsKeyboardHints: showsKeyboardHints,
+                            shortcutText: showsKeyboardHints ? item.target.flatMap { keymap.displayString(for: $0) } : nil,
+                            shortcutAccessibilityLabel: showsKeyboardHints ? item.target.flatMap { keymap.binding(for: $0)?.accessibilityLabel } : nil,
+                            isRecordingHotkey: isRecordingItem,
+                            recordingHint: isRecordingItem ? recordingHint : nil,
+                            isSelected: showsKeyboardHints && item.id == activeItemID,
+                            onSelect: {
+                                selectedItemID = item.id
+                                activate(item)
+                            },
+                            onTogglePin: {
+                                togglePin(for: item)
+                            },
+                            onStartRecordHotkey: {
+                                startRecording(for: item)
+                            },
+                            onClearHotkey: {
+                                if let target = item.target {
+                                    keymap.setBinding(nil, for: target)
                                 }
-                            )
-                            .id(item.id)
-                        }
+                            }
+                        )
+                        .id(item.id)
+                        .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
                     }
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .onChange(of: activeItemID) { _, newID in
-                guard let newID else { return }
-                withAnimation(.easeOut(duration: 0.1)) {
-                    proxy.scrollTo(newID, anchor: .center)
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .environment(\.defaultMinListRowHeight, 1)
+                .contentMargins(.vertical, 6, for: .scrollContent)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onChange(of: keyboardScrollToken) { _, _ in
+                    guard let activeItemID else { return }
+                    proxy.scrollTo(activeItemID, anchor: .center)
                 }
             }
         }
@@ -861,6 +905,7 @@ struct LauncherView: View {
 
     private func moveSelection(by delta: Int) {
         selectedItemID = LauncherSelection.moved(from: selectedItemID, by: delta, in: activeRankedItems)
+        keyboardScrollToken &+= 1
     }
 
     private func completeSelectedItem() {
