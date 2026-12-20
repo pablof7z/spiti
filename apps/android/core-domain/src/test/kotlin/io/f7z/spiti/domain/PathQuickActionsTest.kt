@@ -53,6 +53,26 @@ class PathQuickActionsTest {
     }
 
     @Test
+    fun editingSharedActionsKeepsTemplateReferencesAndRunsOnlyInlineActions() {
+        val node = requireNotNull(SettingsNode.fromJson("""
+            {"quick_actions":{
+                "brief":{"name":"Brief","template_path":"/templates/brief"},
+                "plain":{"name":"Plain","body_template":"Inline body"}
+            }}
+        """.trimIndent()))
+        val actions = requireNotNull(PathQuickActions.fromNode(node))
+        val edited = PathQuickActions.withActions(node, actions.map {
+            if (it.id == "brief") it.copy(name = "Project brief") else it
+        })
+        val saved = requireNotNull(PathQuickActions.fromNode(edited)).first { it.id == "brief" }
+        assertEquals("/templates/brief", saved.templatePath)
+        assertEquals("Project brief", saved.name)
+        assertEquals(listOf("plain"), PathQuickActions.resolve(
+            "/", QuickActionSurface.PAGE, "group", LocalSettingsDocument(), mapOf("/" to edited),
+        ).map { it.action.id })
+    }
+
+    @Test
     fun targetsAreBoundedAndRejectTraversal() {
         assertNull(PathQuickActions.targetDirectory("../escape", "/projects/spiti"))
         assertNull(PathQuickActions.targetDirectory("bad\\directory", "/projects/spiti"))
