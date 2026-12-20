@@ -17,7 +17,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    config::{HookConfig, slugify_group_name, sync_group_symlinks},
+    config::{HookConfig, compute_group_slugs, slugify_group_name, sync_group_symlinks},
     hooks::{
         HookErrorStore, MAX_CONCURRENT_HOOKS, hook_errors_path_for_log,
         spawn_group_hook_watcher_with_error_store,
@@ -118,6 +118,42 @@ impl RunningGroup {
             let _ = handle.await;
         }
         self.peer.pause().await;
+    }
+}
+
+struct GroupDirectoryEntry {
+    entry: Arc<RunningGroup>,
+    name: Option<String>,
+    slug: Option<String>,
+}
+
+impl GroupDirectoryEntry {
+    fn label(self) -> String {
+        self.slug.unwrap_or_else(|| self.entry.group_id.to_string())
+    }
+}
+
+struct GroupNamesSnapshot {
+    entries: Vec<Arc<RunningGroup>>,
+    names: Vec<(Uuid, Option<String>)>,
+}
+
+impl GroupNamesSnapshot {
+    fn with_slugs(self, mut slugs: BTreeMap<Uuid, Option<String>>) -> Vec<GroupDirectoryEntry> {
+        self.entries
+            .into_iter()
+            .zip(self.names)
+            .map(|(entry, (id, name))| GroupDirectoryEntry {
+                entry,
+                name,
+                slug: slugs.remove(&id).flatten(),
+            })
+            .collect()
+    }
+
+    fn resolve(self) -> Vec<GroupDirectoryEntry> {
+        let slugs = compute_group_slugs(&self.names);
+        self.with_slugs(slugs)
     }
 }
 
@@ -234,8 +270,8 @@ impl GroupManager {
 
     pub async fn load_group(self: &Arc<Self>, group_id: Uuid) -> Result<GroupSummary> {
         let _guard = self.lifecycle_lock.lock().await;
-        if let Some(existing) = self.groups.read().await.get(&group_id).cloned() {
-            return Ok(self.summary_for(&existing).await);
+        if self.groups.read().await.contains_key(&group_id) {
+            return self.summary_for(group_id, self.group_directory().await);
         }
         let Some(groups_dir) = &self.groups_dir else {
             bail!("group manager has no groups directory");
@@ -350,9 +386,8 @@ impl GroupManager {
             task: tokio::sync::Mutex::new(Some(handle)),
             hook_task: tokio::sync::Mutex::new(hook_handle),
         });
-        self.groups.write().await.insert(group_id, entry.clone());
-        self.refresh_symlinks().await?;
-        Ok(self.summary_for(&entry).await)
+        self.groups.write().await.insert(group_id, entry);
+        self.summary_for(group_id, self.sync_group_directory().await?)
     }
 
     pub async fn unload_group(&self, group_id: Uuid) -> Result<bool> {
@@ -379,103 +414,100 @@ impl GroupManager {
         }
     }
 
-    pub async fn refresh_symlinks(&self) -> Result<()> {
-        let Some(groups_dir) = &self.groups_dir else {
-            return Ok(());
-        };
-        let entries: Vec<(Uuid, Option<String>)> = {
-            let map = self.groups.read().await;
-            let mut out = Vec::with_capacity(map.len());
-            for (id, entry) in map.iter() {
-                out.push((*id, entry.name.read().await.clone()));
-            }
-            out
-        };
+    async fn running_groups(&self) -> Vec<Arc<RunningGroup>> {
+        self.groups.read().await.values().cloned().collect()
+    }
+
+    async fn capture_group_names(groups: &BTreeMap<Uuid, Arc<RunningGroup>>) -> GroupNamesSnapshot {
+        let entries: Vec<_> = groups.values().cloned().collect();
+        let mut names = Vec::with_capacity(entries.len());
+        for entry in &entries {
+            names.push((entry.group_id, entry.name.read().await.clone()));
+        }
+        GroupNamesSnapshot { entries, names }
+    }
+
+    async fn group_directory(&self) -> Vec<GroupDirectoryEntry> {
+        let active = self.groups.read().await;
+        Self::capture_group_names(&active).await.resolve()
+    }
+
+    async fn sync_group_directory(&self) -> Result<Vec<GroupDirectoryEntry>> {
+        let active = self.groups.read().await;
+        let groups = Self::capture_group_names(&active).await;
         #[cfg(unix)]
-        {
-            sync_group_symlinks(groups_dir, &entries)?;
+        if let Some(groups_dir) = &self.groups_dir {
+            let slugs = sync_group_symlinks(groups_dir, &groups.names)?;
+            return Ok(groups.with_slugs(slugs));
+        }
+        Ok(groups.resolve())
+    }
+
+    pub async fn refresh_symlinks(&self) -> Result<()> {
+        if self.groups_dir.is_some() {
+            self.sync_group_directory().await?;
         }
         Ok(())
     }
 
     pub async fn list_groups(&self) -> Vec<GroupSummary> {
-        let entries: Vec<Arc<RunningGroup>> = self.groups.read().await.values().cloned().collect();
-        let mut pairs = Vec::with_capacity(entries.len());
-        for entry in &entries {
-            pairs.push((entry.group_id, entry.name.read().await.clone()));
-        }
-        let slugs = crate::config::compute_group_slugs(&pairs);
-        let mut out = Vec::with_capacity(entries.len());
-        for entry in entries {
-            let name = entry.name.read().await.clone();
-            let slug = slugs.get(&entry.group_id).cloned().flatten();
-            let markdown_dir = self.display_markdown_dir(&entry, slug.as_deref());
-            out.push(GroupSummary {
-                id: entry.group_id.to_string(),
-                name,
-                slug,
-                markdown_dir,
-                endpoint_id: entry.peer.endpoint_id(),
-            });
-        }
-        out
+        self.group_directory()
+            .await
+            .into_iter()
+            .map(|group| self.group_summary(group))
+            .collect()
     }
 
     pub async fn group_label(&self, target: &RunningGroup) -> String {
-        let entries: Vec<Arc<RunningGroup>> = self.groups.read().await.values().cloned().collect();
-        let mut pairs = Vec::with_capacity(entries.len());
-        for entry in &entries {
-            pairs.push((entry.group_id, entry.name.read().await.clone()));
-        }
-        let slugs = crate::config::compute_group_slugs(&pairs);
-        if let Some(Some(slug)) = slugs.get(&target.group_id) {
-            return slug.clone();
-        }
-        if let Some(name) = target.name.read().await.as_deref() {
-            let slug = slugify_group_name(name);
-            if !slug.is_empty() {
-                return slug;
-            }
+        if let Some(group) = self
+            .group_directory()
+            .await
+            .into_iter()
+            .find(|group| group.entry.group_id == target.group_id)
+        {
+            return group.label();
         }
         target.group_id.to_string()
     }
 
-    fn display_markdown_dir(&self, entry: &RunningGroup, slug: Option<&str>) -> String {
-        if let (Some(groups_dir), Some(slug)) = (self.groups_dir.as_ref(), slug)
-            && !slug.is_empty()
-        {
-            return groups_dir
-                .join(slug)
-                .join("markdown")
-                .to_string_lossy()
-                .into_owned();
+    fn group_summary(&self, group: GroupDirectoryEntry) -> GroupSummary {
+        let markdown_dir = match (self.groups_dir.as_ref(), group.slug.as_deref()) {
+            (Some(groups_dir), Some(slug)) => groups_dir.join(slug).join("markdown"),
+            _ => group.entry.markdown_dir.clone(),
+        };
+        GroupSummary {
+            id: group.entry.group_id.to_string(),
+            name: group.name,
+            slug: group.slug,
+            markdown_dir: markdown_dir.to_string_lossy().into_owned(),
+            endpoint_id: group.entry.peer.endpoint_id(),
         }
-        entry.markdown_dir.to_string_lossy().into_owned()
     }
 
     pub async fn resolve(&self, selector: Option<&str>) -> Result<Arc<RunningGroup>> {
-        let map = self.groups.read().await;
-        if map.is_empty() {
+        let selector = selector.map(str::trim).filter(|s| !s.is_empty());
+        let target_id = selector.and_then(|raw| Uuid::parse_str(raw).ok());
+        if let Some(id) = target_id
+            && let Some(entry) = self.groups.read().await.get(&id).cloned()
+        {
+            return Ok(entry);
+        }
+
+        let groups = self.group_directory().await;
+        if groups.is_empty() {
             bail!("no groups are joined yet; run `spiti group join <invite>` first");
         }
-        let Some(raw) = selector.map(str::trim).filter(|s| !s.is_empty()) else {
-            if map.len() == 1 {
-                return Ok(map.values().next().unwrap().clone());
+        let Some(raw) = selector else {
+            if let [only] = groups.as_slice() {
+                return Ok(only.entry.clone());
             }
-            let mut pairs = Vec::with_capacity(map.len());
-            for (id, entry) in map.iter() {
-                pairs.push((*id, entry.name.read().await.clone()));
-            }
-            let slugs = crate::config::compute_group_slugs(&pairs);
-            let mut available: Vec<String> = pairs
-                .iter()
-                .map(|(id, name)| {
-                    slugs
-                        .get(id)
-                        .cloned()
-                        .flatten()
-                        .or_else(|| name.clone())
-                        .unwrap_or_else(|| id.to_string())
+            let mut available: Vec<String> = groups
+                .into_iter()
+                .map(|group| {
+                    group
+                        .slug
+                        .or(group.name)
+                        .unwrap_or_else(|| group.entry.group_id.to_string())
                 })
                 .collect();
             available.sort();
@@ -485,45 +517,27 @@ impl GroupManager {
             );
         };
 
-        if let Ok(uuid) = Uuid::parse_str(raw)
-            && let Some(entry) = map.get(&uuid)
-        {
-            return Ok(entry.clone());
-        }
-
         let needle = raw.to_ascii_lowercase();
-        let mut pairs = Vec::with_capacity(map.len());
-        for (id, entry) in map.iter() {
-            pairs.push((*id, entry.name.read().await.clone()));
-        }
-        let computed_slugs = crate::config::compute_group_slugs(&pairs);
-
-        // 1. Exact match on disambiguated computed slug (e.g. "home" or "home-00000000").
-        for (id, slug) in &computed_slugs {
-            if slug.as_deref() == Some(needle.as_str())
-                && let Some(entry) = map.get(id)
-            {
-                return Ok(entry.clone());
-            }
+        if let Some(group) = groups
+            .iter()
+            .find(|group| group.slug.as_deref() == Some(needle.as_str()))
+        {
+            return Ok(group.entry.clone());
         }
 
-        // 2. Fallback to case-insensitive exact group name or raw slug.
-        let mut matches = Vec::new();
-        for entry in map.values() {
-            if entry.group_id.to_string().eq_ignore_ascii_case(&needle) {
-                return Ok(entry.clone());
-            }
-            if let Some(name) = entry.name.read().await.as_deref() {
-                if name.eq_ignore_ascii_case(raw) || slugify_group_name(name) == needle {
-                    matches.push(entry.clone());
-                }
-            }
-        }
-        match matches.as_slice() {
-            [single] => Ok(single.clone()),
-            [] => bail!("unknown group '{raw}'"),
-            _ => bail!("ambiguous group '{raw}'; specify the disambiguated slug"),
-        }
+        let mut matches = groups.into_iter().filter(|group| {
+            group.name.as_deref().is_some_and(|name| {
+                name.eq_ignore_ascii_case(raw) || slugify_group_name(name) == needle
+            })
+        });
+        let Some(group) = matches.next() else {
+            bail!("unknown group '{raw}'");
+        };
+        ensure!(
+            matches.next().is_none(),
+            "ambiguous group '{raw}'; specify the disambiguated slug"
+        );
+        Ok(group.entry)
     }
 
     pub async fn verify_peer(
@@ -535,8 +549,7 @@ impl GroupManager {
             let entry = self.resolve(Some(sel)).await?;
             return entry.workspace.verify_enrolled_peer(endpoint_id);
         }
-        let entries: Vec<Arc<RunningGroup>> = self.groups.read().await.values().cloned().collect();
-        for entry in entries {
+        for entry in self.running_groups().await {
             if let Some(found) = entry.workspace.verify_enrolled_peer(endpoint_id)? {
                 return Ok(Some(found));
             }
@@ -544,19 +557,84 @@ impl GroupManager {
         Ok(None)
     }
 
-    async fn summary_for(&self, entry: &RunningGroup) -> GroupSummary {
-        let name = entry.name.read().await.clone();
-        let slug = name
-            .as_deref()
-            .map(slugify_group_name)
-            .filter(|s| !s.is_empty());
-        let markdown_dir = self.display_markdown_dir(entry, slug.as_deref());
-        GroupSummary {
-            id: entry.group_id.to_string(),
-            name,
-            slug,
-            markdown_dir,
-            endpoint_id: entry.peer.endpoint_id(),
+    fn summary_for(
+        &self,
+        group_id: Uuid,
+        groups: Vec<GroupDirectoryEntry>,
+    ) -> Result<GroupSummary> {
+        let group = groups
+            .into_iter()
+            .find(|group| group.entry.group_id == group_id)
+            .with_context(|| format!("group {group_id} is no longer loaded"))?;
+        Ok(self.group_summary(group))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn load_and_reload_report_the_same_disambiguated_group_as_listing() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let groups_dir = temp.path().join("groups");
+        let mut ids = Vec::new();
+        for index in 0..2 {
+            let staging = groups_dir.join(format!("fixture-{index}"));
+            fs::create_dir_all(&staging)?;
+            let id = {
+                let peer = LocalNotes::open(
+                    staging
+                        .join("workspace.sqlite")
+                        .to_string_lossy()
+                        .into_owned(),
+                )?;
+                peer.create_group("Home".into(), "Alex".into(), true)?;
+                Uuid::parse_str(&peer.group_id()?.context("fixture group ID is missing")?)?
+            };
+            fs::rename(staging, groups_dir.join(id.to_string()))?;
+            ids.push(id);
         }
+        ids.sort_unstable();
+
+        let manager = Arc::new(
+            GroupManager::new(groups_dir.clone(), Duration::from_secs(60)).with_hooks(
+                false,
+                Vec::new(),
+                temp.path().join("hooks.log"),
+            ),
+        );
+        manager.load_group(ids[0]).await?;
+        let loaded = manager.load_group(ids[1]).await?;
+        let reloaded = manager.load_group(ids[1]).await?;
+        let available = manager.list_groups().await;
+        let secondary_id = ids[1];
+        let secondary_id_string = secondary_id.to_string();
+        let listed = available
+            .iter()
+            .find(|group| group.id == secondary_id_string)
+            .context("second group missing from list")?;
+        let listed_slug = listed.slug.as_deref().context("missing secondary slug")?;
+        let by_slug = manager
+            .resolve(Some(&listed_slug.to_ascii_uppercase()))
+            .await?;
+        let by_id = manager.resolve(Some(&secondary_id_string)).await?;
+        let response_label = manager.group_label(&by_id).await;
+        manager.shutdown_all().await;
+
+        assert_ne!(listed_slug, "home");
+        assert_eq!(loaded.slug, listed.slug);
+        assert_eq!(reloaded.slug, listed.slug);
+        assert_eq!(loaded.markdown_dir, listed.markdown_dir);
+        assert_eq!(reloaded.markdown_dir, listed.markdown_dir);
+        assert_eq!(by_slug.group_id, secondary_id);
+        assert_eq!(by_id.group_id, secondary_id);
+        assert_eq!(response_label, listed_slug);
+        #[cfg(unix)]
+        assert_eq!(
+            fs::read_link(groups_dir.join(listed_slug))?,
+            Path::new(&secondary_id_string)
+        );
+        Ok(())
     }
 }
