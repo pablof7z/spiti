@@ -176,8 +176,8 @@ struct SegmentedInlineViewSection: View {
     let onOpenPage: (String) -> Void
     let onProjectFullView: () -> Void
     let onOpenSubNote: ((PendingSubNote) -> Void)?
-    let onUpdateRawCode: (String) -> Void
-    let onDelete: () -> Void
+    let onUpdateRawCode: (String) -> Bool
+    let onDelete: () -> Bool
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -490,7 +490,7 @@ struct SegmentedInlineViewSection: View {
                                 Button {
                                     var updated = spec
                                     updated.todoLayout = layout
-                                    onUpdateRawCode(InlineViewBlockParser.serialize(updated))
+                                    _ = onUpdateRawCode(InlineViewBlockParser.serialize(updated))
                                 } label: {
                                     if view.todoLayout == layout {
                                         Label(layout.label, systemImage: "checkmark")
@@ -505,7 +505,7 @@ struct SegmentedInlineViewSection: View {
                     Divider()
 
                     Button(role: .destructive) {
-                        onDelete()
+                        _ = onDelete()
                     } label: {
                         Label("Remove View", systemImage: "trash")
                     }
@@ -1090,7 +1090,7 @@ struct InlineViewBlockEditorSheet: View {
     @ObservedObject var store: WorkspaceStore
     let parentPath: String
     let mode: Mode
-    let onSave: (String) -> Void
+    let onSave: (String) -> Bool
 
     @Environment(\.dismiss) private var dismiss
 
@@ -1114,6 +1114,7 @@ struct InlineViewBlockEditorSheet: View {
     @State private var lastSyncedJSON: String
     @State private var rawJSONModified = false
     @State private var rawJSONError: String?
+    @State private var saveRejected = false
     @State private var cachedPreviewCount: Int?
 
     private static let customSourceTag = "__custom__"
@@ -1123,7 +1124,7 @@ struct InlineViewBlockEditorSheet: View {
         parentPath: String,
         initialRawCode: String?,
         mode: Mode,
-        onSave: @escaping (String) -> Void
+        onSave: @escaping (String) -> Bool
     ) {
         self.store = store
         self.parentPath = parentPath
@@ -1454,12 +1455,20 @@ struct InlineViewBlockEditorSheet: View {
                         } else {
                             output = InlineViewBlockParser.serialize(buildSpecFromForm())
                         }
-                        onSave(output)
-                        dismiss()
+                        if onSave(output) {
+                            dismiss()
+                        } else {
+                            saveRejected = true
+                        }
                     }
                     .disabled(rawJSONModified && rawJSONError != nil)
                     .accessibilityIdentifier("inline-view-editor-save-button")
                 }
+            }
+            .alert("The note changed", isPresented: $saveRejected) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Close this form and reopen the View from the current note.")
             }
             .sheet(isPresented: $showingFiltersSheet) {
                 FilterBuilderPopover(

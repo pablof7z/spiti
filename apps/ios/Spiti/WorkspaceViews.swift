@@ -1188,7 +1188,6 @@ struct WorkspaceRootView: View {
                 onOpenTreeSheet: { showingTreeSheet = true },
                 onOpenSearch: nil
             )
-            .id("compact-note-\(path)")
 
         case .newDraft(let draft):
             WorkspaceDocumentScreen(
@@ -3072,6 +3071,8 @@ struct WorkspaceDocumentScreen: View {
     @State private var editorFlushHandle = EditorFlushHandle()
     @State private var blockInsertion: BlockInsertionPresentation?
     @State private var documentIsVisible = false
+    @State private var moveObserverID: UUID?
+    @State private var movedDocumentFrom: String?
     @Environment(\.documentBlockRequests) private var blockRequests
 
     private struct BlockInsertionPresentation: Identifiable {
@@ -3081,21 +3082,27 @@ struct WorkspaceDocumentScreen: View {
         let commit: SegmentedEditorSession.CapturedBlockInsertion
     }
 
+    private var canInsertDocumentBlock: Bool {
+        let document = NoteDocument(currentSource)
+        return documentIsVisible && isActivePane && !document.isContact && !document.isView
+    }
+
     @discardableResult
     private func beginBlockInsertion(_ kind: DocumentBlockKind) -> Bool {
-        let document = NoteDocument(currentSource)
-        guard documentIsVisible, isActivePane, !document.isContact, !document.isView, blockInsertion == nil,
+        guard canInsertDocumentBlock, blockInsertion == nil,
               let commit = editorFlushHandle.captureBlockInsertion?() else { return false }
         blockInsertion = BlockInsertionPresentation(kind: kind, hostPath: effectivePath, commit: commit)
         return true
     }
 
-    private func commitBlockInsertion(_ request: BlockInsertionPresentation, markdown: String, undoName: String) {
+    @discardableResult
+    private func commitBlockInsertion(_ request: BlockInsertionPresentation, markdown: String, undoName: String) -> Bool {
+        guard canInsertDocumentBlock, request.hostPath == effectivePath, blockInsertion?.id == request.id,
+              request.commit(markdown, undoName) else { return false }
         blockInsertion = nil
-        if !request.commit(markdown, undoName) {
-            noteActionIssue = "The note changed. Move the cursor and try inserting again."
-        }
+        return true
     }
+
     @State private var toolbarActions = DocumentToolbarActionsBox()
     @State private var hasEditedSinceLastExplicitSave = false
     @State private var isEditing: Bool
@@ -3522,6 +3529,15 @@ struct WorkspaceDocumentScreen: View {
         }
         .onAppear {
             documentIsVisible = true
+            if moveObserverID == nil {
+                moveObserverID = store.addChangeObserver { event in
+                    guard case .pathsMoved(let mapping) = event, let oldPath = activePath,
+                          let newPath = mapping[oldPath], newPath != oldPath else { return }
+                    blockInsertion = nil
+                    movedDocumentFrom = oldPath
+                    activePath = newPath
+                }
+            }
             observedEnabledPluginIDs = store.pluginHost.enabledPluginIDs
             publishInspectorTarget()
         }
@@ -3536,6 +3552,10 @@ struct WorkspaceDocumentScreen: View {
         .onDisappear {
             documentIsVisible = false
             blockInsertion = nil
+            if let moveObserverID {
+                store.removeChangeObserver(moveObserverID)
+                self.moveObserverID = nil
+            }
             workspaceInspectorController?.clear(token: inspectorRegistrationToken)
         }
         .onReceive(NotificationCenter.default.publisher(for: .spitiToggleProperties)) { notification in
@@ -3619,11 +3639,14 @@ struct WorkspaceDocumentScreen: View {
                 KanbanColumnPickerSheet(
                     store: store, initialBoardPath: nil, initialColumnID: nil, mode: .insert
                 ) { spec in
-                    commitBlockInsertion(
+                    if !commitBlockInsertion(
                         request,
                         markdown: KanbanColumnBlockParser.formatFencedBlock(spec),
                         undoName: "Insert Kanban Column"
-                    )
+                    ) {
+                        blockInsertion = nil
+                        noteActionIssue = "The note changed. Move the cursor and try inserting again."
+                    }
                 }
             }
         }
@@ -3665,6 +3688,7 @@ struct WorkspaceDocumentScreen: View {
             return
         }
         blockInsertion = nil
+        movedDocumentFrom = nil
         flushAndCommitDraftIfNeeded(notifyRoute: false)
         if let oldPath = activePath {
             finalizeLeavingDocument(path: oldPath, isCompactDraftHandoff: false)
@@ -4194,6 +4218,7 @@ struct WorkspaceDocumentScreen: View {
             store: store,
             sync: sync,
             path: effectivePath,
+            movedFromPath: movedDocumentFrom,
             bodyText: editorBody,
             bodySourceOffsetUTF16: document.bodyOffset,
             allowsEditing: true,

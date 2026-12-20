@@ -1147,10 +1147,6 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
 
             guard let dataSource else { return }
 
-            var snapshot = NSDiffableDataSourceSnapshot<Section, UUID>()
-            snapshot.appendSections([.main])
-            snapshot.appendItems(newIDs, toSection: .main)
-
             // Reload only items whose cell registration type changed (display <-> inline edit),
             // and reconfigure surviving non-editing items whose data or metadata changed —
             // even when items were added, removed, or reordered in the same update —
@@ -1177,25 +1173,11 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                 }
             }
 
-            if !toReload.isEmpty {
-                snapshot.reloadItems(toReload)
-            }
-            if !toReconfigure.isEmpty {
-                snapshot.reconfigureItems(toReconfigure)
-            }
-            let didApplyChanges = (oldIDs != newIDs || !toReload.isEmpty || !toReconfigure.isEmpty)
-            if didApplyChanges {
-                dataSource.apply(snapshot, animatingDifferences: false)
-            }
-
-            if metadataChanged || separatorChanged || editingChanged || didApplyChanges {
-                collectionView.resetMeasuredHeightTracking(clearCached: newIDs.isEmpty)
-                collectionView.collectionViewLayout.invalidateLayout()
-                collectionView.setNeedsLayout()
-                if oldIDs.count != newIDs.count || editingChanged || !toReconfigure.isEmpty {
-                    collectionView.scheduleIntrinsicContentSizeInvalidation()
-                }
-            }
+            collectionView.updateRows(
+                dataSource, section: .main, previous: oldIDs, next: newIDs,
+                reload: toReload, reconfigure: toReconfigure,
+                layoutChanged: metadataChanged || separatorChanged || editingChanged
+            )
         }
 
         // MARK: - Selection (Browse -> Open Link, Actively Editing -> Inline Edit)

@@ -13,6 +13,7 @@ struct SegmentedNoteEditor: View {
     let store: WorkspaceStore
     var sync: WorkspaceSyncCoordinator? = nil
     let path: String
+    var movedFromPath: String? = nil
     let bodyText: String
     var bodySourceOffsetUTF16: Int = 0
     let allowsEditing: Bool
@@ -290,6 +291,7 @@ struct SegmentedNoteEditor: View {
         let isInitialLoad = (previousPath == nil)
         let isPathSwitch = (!isInitialLoad && previousPath != path)
         let promotedFromDraft = isPathSwitch && isDraftPromotion(from: previousPath, to: path)
+        let isMove = isPathSwitch && movedFromPath == previousPath
         if isPathSwitch && !promotedFromDraft {
             // Flush any pending debounced edit on the outgoing note before switching session context.
             session.flushPendingPersist()
@@ -315,8 +317,8 @@ struct SegmentedNoteEditor: View {
         if isInitialLoad || isPathSwitch {
             initialLoadTracker.loadedPath = path
             session.allowsEditing = allowsEditing
-            if isInitialLoad || !promotedFromDraft {
-                session.loadFromBody(bodyText, preserveBlockIDs: !isPathSwitch || promotedFromDraft)
+            if isInitialLoad || (!promotedFromDraft && (!isMove || session.persistedBody != bodyText)) {
+                session.loadFromBody(bodyText, preserveBlockIDs: !isPathSwitch || isMove)
             }
         }
         flushHandle?.flush = { [weak session] in
@@ -1411,7 +1413,9 @@ struct SegmentedNoteEditor: View {
                         proxy: proxy
                     )
                     let promotedFromDraft = isDraftPromotion(from: oldPath, to: newPath)
-                    if !promotedFromDraft {
+                    let isMove = movedFromPath == oldPath
+                    if !promotedFromDraft && !isMove {
+                        inlineViewProjection = nil
                         annotationFocus = .none
                         proseBlockFrames.removeAll()
                         proseLocalAnchorRects.removeAll()
@@ -1421,10 +1425,9 @@ struct SegmentedNoteEditor: View {
                         proxy.scrollTo("segmented-editor-top", anchor: .top)
                     }
                     if session.persistedBody != bodyText {
-                        session.loadFromBody(bodyText, preserveBlockIDs: promotedFromDraft)
-                    } else {
-                        session.path = newPath
+                        session.loadFromBody(bodyText, preserveBlockIDs: promotedFromDraft || isMove)
                     }
+                    session.path = newPath
                 }
                 .onChange(of: focusEditorTrigger) { _, _ in
                     guard allowsEditing else { return }

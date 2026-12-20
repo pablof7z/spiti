@@ -97,6 +97,34 @@ final class SelfSizingLinkListCollectionView: UICollectionView {
         }
     }
 
+    func updateRows<Section: Hashable, ID: Hashable>(
+        _ source: UICollectionViewDiffableDataSource<Section, ID>,
+        section: Section,
+        previous: [ID],
+        next: [ID],
+        reload: [ID] = [],
+        reconfigure: [ID],
+        layoutChanged: Bool
+    ) {
+        let dataChanged = previous != next || !reload.isEmpty || !reconfigure.isEmpty
+        if dataChanged {
+            var snapshot = NSDiffableDataSourceSnapshot<Section, ID>()
+            snapshot.appendSections([section])
+            snapshot.appendItems(next, toSection: section)
+            snapshot.reloadItems(reload)
+            snapshot.reconfigureItems(reconfigure)
+            source.apply(snapshot, animatingDifferences: false)
+        }
+        if layoutChanged || dataChanged {
+            resetMeasuredHeightTracking(clearCached: next.isEmpty)
+            collectionViewLayout.invalidateLayout()
+            setNeedsLayout()
+            if previous.count != next.count || !reload.isEmpty || !reconfigure.isEmpty {
+                scheduleIntrinsicContentSizeInvalidation()
+            }
+        }
+    }
+
     func fittingListSize(width: CGFloat?, rowCount: Int, isAccessibilitySize: Bool) -> CGSize? {
         guard let width, width > 0 else { return nil }
         guard rowCount > 0 else { return CGSize(width: width, height: 0) }
@@ -571,14 +599,10 @@ struct ReadOnlyLinkList: UIViewRepresentable {
             }
             guard ids != current || !changed.isEmpty else { return }
             byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
-            var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
-            snapshot.appendSections([0])
-            snapshot.appendItems(ids)
-            snapshot.reconfigureItems(changed)
-            source.apply(snapshot, animatingDifferences: false)
-            collection.resetMeasuredHeightTracking()
-            collection.collectionViewLayout.invalidateLayout()
-            collection.scheduleIntrinsicContentSizeInvalidation()
+            collection.updateRows(
+                source, section: 0, previous: current, next: ids,
+                reconfigure: changed, layoutChanged: presentationChanged
+            )
         }
 
         func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {

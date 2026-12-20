@@ -2501,38 +2501,41 @@ final class SegmentedEditorSession {
 
     // MARK: - Inline View Widget Mutations
 
-    func updateInlineViewBlock(blockID: UUID, rawCode: String) {
-        guard allowsEditing,
-              let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
-              case .inlineView(let id, _, let fence) = parsed.blocks[blockIndex] else { return }
-        flushPendingPersist()
-        let trimmed = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            parsed.blocks.remove(at: blockIndex)
-            mergeAdjacentProseBlocks()
-        } else if InlineViewBlockParser.parse(rawCode) != nil {
-            parsed.blocks[blockIndex] = .inlineView(id: id, rawCode: rawCode, fence: fence)
-        } else {
-            // Preserve invalid raw JSON as a fenced prose block so the user never loses edits.
-            let fenced = SegmentedDocumentCodec.formatFencedBlock(
-                language: ViewDocument.fenceLanguage,
-                rawCode: rawCode,
-                preferredFence: fence
-            )
-            parsed.blocks[blockIndex] = .prose(id: id, text: fenced)
-            mergeAdjacentProseBlocks()
-        }
-        persist(scope: .document, undoActionName: "Edit View", isStructural: true)
+    @discardableResult
+    func updateInlineViewBlock(blockID: UUID, rawCode: String) -> Bool {
+        editInlineViewBlock(blockID: blockID, rawCode: rawCode, undoName: "Edit View")
     }
 
-    func deleteInlineViewBlock(blockID: UUID) {
-        guard allowsEditing,
-              let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
-              case .inlineView = parsed.blocks[blockIndex] else { return }
+    @discardableResult
+    func deleteInlineViewBlock(blockID: UUID) -> Bool {
+        editInlineViewBlock(blockID: blockID, rawCode: "", undoName: "Delete View")
+    }
+
+    private func editInlineViewBlock(blockID: UUID, rawCode: String, undoName: String) -> Bool {
+        guard allowsEditing else { return false }
         flushPendingPersist()
-        parsed.blocks.remove(at: blockIndex)
-        mergeAdjacentProseBlocks()
-        persist(scope: .document, undoActionName: "Delete View", isStructural: true)
+        var document = parsed
+        guard let blockIndex = document.blocks.firstIndex(where: { $0.id == blockID }),
+              case .inlineView(let id, _, let fence) = document.blocks[blockIndex] else { return false }
+        let trimmed = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            document.blocks.remove(at: blockIndex)
+            Self.mergeAdjacentProseBlocks(&document.blocks)
+        } else if InlineViewBlockParser.parse(rawCode) != nil {
+            document.blocks[blockIndex] = .inlineView(id: id, rawCode: rawCode, fence: fence)
+        } else {
+            // Keep invalid raw JSON in the same fence as an ordinary code block.
+            let fenced = SegmentedDocumentCodec.formatFencedBlock(
+                language: ViewDocument.fenceLanguage, rawCode: rawCode, preferredFence: fence
+            )
+            document.blocks[blockIndex] = .prose(id: id, text: fenced)
+            Self.mergeAdjacentProseBlocks(&document.blocks)
+        }
+        let selection = captureCurrentSelection()
+        return commitParsedDocument(
+            document, undoActionName: undoName, isStructural: true,
+            selectionBefore: selection, selectionAfter: selection
+        )
     }
 
     // MARK: - Kanban Column Widget Mutations

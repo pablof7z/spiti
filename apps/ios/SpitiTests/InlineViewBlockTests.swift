@@ -184,7 +184,7 @@ final class InlineViewBlockTests: XCTestCase {
                 store: store, parentPath: "projects/spiti/overview.md",
                 initialRawCode: mode == .edit ? #"{"viewAs":"notes","title":"Work"}"# : nil,
                 mode: mode
-            ) { _ in })
+            ) { _ in true })
             form.modalPresentationStyle = .pageSheet
             presenter.present(form, animated: false)
             for _ in 0..<6 {
