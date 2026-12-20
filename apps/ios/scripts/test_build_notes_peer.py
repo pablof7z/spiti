@@ -35,6 +35,8 @@ if log_path:
             "args": args,
             "target_dir": str(target_dir),
             "jobs": os.environ.get("CARGO_BUILD_JOBS"),
+            "dev_debug": os.environ.get("CARGO_PROFILE_DEV_DEBUG"),
+            "incremental": os.environ.get("CARGO_INCREMENTAL"),
         }) + "\\n")
 
 sleep_s = float(os.environ.get("FAKE_SLEEP", "0"))
@@ -115,6 +117,8 @@ class BuildNotesPeerTests(unittest.TestCase):
         env["SPITI_NOTES_PEER_TEST_CPU_BRAND"] = "Apple M1 Pro"
         env["SPITI_NOTES_PEER_TEST_FREE_BYTES"] = str(60 * 1024 * 1024 * 1024)
         env.pop("CARGO_BUILD_JOBS", None)
+        env.pop("CARGO_PROFILE_DEV_DEBUG", None)
+        env.pop("CARGO_INCREMENTAL", None)
         env.pop("SPITI_NOTES_PEER_CLEAN", None)
         env.pop("SPITI_NOTES_PEER_MAX_CACHE_GB", None)
         env.pop("SPITI_NOTES_PEER_MIN_COLD_FREE_GB", None)
@@ -386,6 +390,50 @@ class BuildNotesPeerTests(unittest.TestCase):
         self.assertEqual(res_oversize.returncode, 2)
         self.assertIn("refusing to start cold NotesPeer Cargo build", res_oversize.stderr)
         self.assertTrue(marker.is_file(), "Rejected oversize reset must not delete warm target")
+
+    def test_prunes_only_proven_rcgu_and_incremental_temps_preserving_library_outputs_and_exports(self) -> None:
+        wt = make_fake_worktree(self.root, "wt1")
+        self.seed_warm_target()
+        deps = self.shared_target / "debug" / "deps"
+        deps.mkdir(parents=True, exist_ok=True)
+        # Cargo-managed library outputs (must NEVER be pruned by extension).
+        keep_archive = deps / "libspiti_host.a"
+        keep_rlib = deps / "libloro_internal-abc.rlib"
+        keep_archive.write_bytes(b"lib-a")
+        keep_rlib.write_bytes(b"lib-rlib")
+        # Proven compiler temporaries pushing total size over budget (~2 KiB budget).
+        rcgu_temp = deps / "spiti_host-deadbeef.1a2b3c.rcgu.o"
+        rcgu_temp.write_bytes(b"o" * 4096)
+        inc_temp = self.shared_target / "debug" / "incremental" / "scratch.bin"
+        inc_temp.parent.mkdir(parents=True, exist_ok=True)
+        inc_temp.write_bytes(b"i" * 4096)
+
+        log = self.root / "temp-prune.jsonl"
+        res = subprocess.run(
+            [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
+            env=self.base_env(
+                FAKE_LOG=str(log),
+                SPITI_NOTES_PEER_MAX_CACHE_GB="0.000002",  # ~2 KiB: over with temps, under without temps
+                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
+                SPITI_NOTES_PEER_TEST_FREE_BYTES=str(49 * 1024 * 1024 * 1024),  # < 60 GiB cold, >= 10 GiB warm
+            ),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn("resetting", res.stderr)
+        self.assertFalse(rcgu_temp.exists(), "Unpacked *.rcgu.o compiler temp must be pruned")
+        self.assertFalse(inc_temp.exists(), "incremental/ temp must be pruned")
+        self.assertTrue(keep_archive.is_file(), "Cargo-managed debug/deps .a must be preserved")
+        self.assertTrue(keep_rlib.is_file(), "Cargo-managed debug/deps .rlib must be preserved")
+        self.assertTrue((wt / "build/notes-peer/NotesPeer/NotesPeerFFI.xcframework/Info.plist").exists())
+
+        entries = [json.loads(line) for line in log.read_text().splitlines()]
+        cargo_entries = [e for e in entries if e["tool"] == "cargo"]
+        self.assertEqual(len(cargo_entries), 5)
+        for e in cargo_entries:
+            self.assertEqual(e["dev_debug"], "0")
+            self.assertEqual(e["incremental"], "0")
 
 
 if __name__ == "__main__":
