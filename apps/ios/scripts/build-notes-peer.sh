@@ -35,10 +35,27 @@ except ValueError:
     max_gb = 12.0
 max_bytes = max(1, int(max_gb * 1024 * 1024 * 1024))
 
+def is_m3_host() -> bool:
+    if sys.platform != "darwin":
+        return False
+    brand = os.environ.get("SPITI_NOTES_PEER_TEST_CPU_BRAND")
+    if brand is None:
+        try:
+            brand = subprocess.check_output(
+                ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+            ).strip()
+        except Exception:
+            brand = ""
+    return "M3" in brand
+
+
+default_cold_free_gb = 60.0 if is_m3_host() else 25.0
 try:
-    min_cold_free_gb = float(os.environ.get("SPITI_NOTES_PEER_MIN_COLD_FREE_GB", "25"))
+    min_cold_free_gb = float(os.environ.get("SPITI_NOTES_PEER_MIN_COLD_FREE_GB", str(default_cold_free_gb)))
 except ValueError:
-    min_cold_free_gb = 25.0
+    min_cold_free_gb = default_cold_free_gb
 min_cold_free_bytes = max(0, int(min_cold_free_gb * 1024 * 1024 * 1024))
 
 try:
@@ -51,6 +68,7 @@ clean_requested = os.environ.get("SPITI_NOTES_PEER_CLEAN", "").strip() in ("1", 
 skip_disk_check = os.environ.get("SPITI_NOTES_PEER_SKIP_DISK_CHECK", "").strip() in ("1", "true", "yes")
 
 REQUIRED_WARM_ARTIFACTS = (
+    "debug/libspiti_host.dylib",
     "aarch64-apple-ios/release/libspiti_host.a",
     "aarch64-apple-ios-sim/release/libspiti_host.a",
     "aarch64-apple-ios-macabi/release/libspiti_host.a",
@@ -66,14 +84,23 @@ def available_free_bytes(path: pathlib.Path) -> int:
 
 
 def is_warm_target(path: pathlib.Path) -> bool:
-    return all((path / rel).is_file() for rel in REQUIRED_WARM_ARTIFACTS)
+    for rel in REQUIRED_WARM_ARTIFACTS:
+        artifact = path / rel
+        try:
+            if not artifact.is_file() or artifact.stat().st_size <= 0:
+                return False
+        except OSError:
+            return False
+    return True
 
 
-def dir_size_bytes(path: pathlib.Path, limit: int) -> int:
+def dir_size_bytes(path: pathlib.Path, limit: int, skip_dirname: str | None = None) -> int:
     total = 0
     if not path.exists():
         return 0
-    for root, _, files in os.walk(path):
+    for root, dirs, files in os.walk(path):
+        if skip_dirname is not None:
+            dirs[:] = [d for d in dirs if d != skip_dirname]
         for name in files:
             try:
                 total += os.lstat(os.path.join(root, name)).st_size
@@ -87,6 +114,14 @@ def dir_size_bytes(path: pathlib.Path, limit: int) -> int:
 def remove_tree(path: pathlib.Path) -> None:
     if path.exists():
         shutil.rmtree(path, ignore_errors=True)
+
+
+def would_reset_for_budget() -> bool:
+    if not target_dir.exists():
+        return False
+    if dir_size_bytes(target_dir, max_bytes) <= max_bytes:
+        return False
+    return dir_size_bytes(target_dir, max_bytes, skip_dirname="incremental") > max_bytes
 
 
 def enforce_budget(phase: str) -> None:
@@ -119,13 +154,10 @@ try:
         )
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
 
-    if clean_requested:
-        remove_tree(target_dir)
-    else:
-        enforce_budget("pre-build")
+    will_reset = clean_requested or would_reset_for_budget()
 
     if not skip_disk_check:
-        warm = is_warm_target(target_dir)
+        warm = (not will_reset) and is_warm_target(target_dir)
         required_bytes = min_warm_free_bytes if warm else min_cold_free_bytes
         required_gb = min_warm_free_gb if warm else min_cold_free_gb
         avail_bytes = available_free_bytes(target_dir)
@@ -135,11 +167,16 @@ try:
             print(
                 f"build-notes-peer.sh: refusing to start {kind} NotesPeer Cargo build: "
                 f"{avail_gb:.1f} GiB free < {required_gb:g} GiB required on {target_dir.parent} "
-                f"(set SPITI_NOTES_PEER_SKIP_DISK_CHECK=1 to override).",
+                f"(existing shared target left intact; set SPITI_NOTES_PEER_SKIP_DISK_CHECK=1 to override).",
                 file=sys.stderr,
                 flush=True,
             )
             sys.exit(2)
+
+    if clean_requested:
+        remove_tree(target_dir)
+    else:
+        enforce_budget("pre-build")
 
     target_dir.mkdir(parents=True, exist_ok=True)
 

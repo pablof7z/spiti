@@ -112,6 +112,7 @@ class BuildNotesPeerTests(unittest.TestCase):
         env = os.environ.copy()
         env["PATH"] = f"{self.bin_dir}:{env.get('PATH', '')}"
         env["SPITI_NOTES_PEER_CARGO_TARGET_DIR"] = str(self.shared_target)
+        env["SPITI_NOTES_PEER_TEST_CPU_BRAND"] = "Apple M1 Pro"
         env["SPITI_NOTES_PEER_TEST_FREE_BYTES"] = str(60 * 1024 * 1024 * 1024)
         env.pop("CARGO_BUILD_JOBS", None)
         env.pop("SPITI_NOTES_PEER_CLEAN", None)
@@ -121,6 +122,15 @@ class BuildNotesPeerTests(unittest.TestCase):
         env.pop("SPITI_NOTES_PEER_SKIP_DISK_CHECK", None)
         env.update(extra)
         return env
+
+    def seed_warm_target(self) -> None:
+        debug_dir = self.shared_target / "debug"
+        debug_dir.mkdir(parents=True, exist_ok=True)
+        (debug_dir / "libspiti_host.dylib").write_bytes(b"warm-dylib")
+        for triple in ("aarch64-apple-ios", "aarch64-apple-ios-sim", "aarch64-apple-ios-macabi"):
+            d = self.shared_target / triple / "release"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "libspiti_host.a").write_bytes(b"warm")
 
     def test_uses_shared_target_never_creates_worktree_target(self) -> None:
         wt = make_fake_worktree(self.root, "wt1")
@@ -210,11 +220,7 @@ class BuildNotesPeerTests(unittest.TestCase):
 
     def test_admits_warm_build_between_warm_and_cold_thresholds_and_refuses_below_warm(self) -> None:
         wt = make_fake_worktree(self.root, "wt1")
-        # Seed warm artifacts (all 3 release staticlibs present).
-        for triple in ("aarch64-apple-ios", "aarch64-apple-ios-sim", "aarch64-apple-ios-macabi"):
-            d = self.shared_target / triple / "release"
-            d.mkdir(parents=True, exist_ok=True)
-            (d / "libspiti_host.a").write_bytes(b"warm")
+        self.seed_warm_target()
 
         # 15 GiB free: below cold (25 GiB) but above warm (10 GiB) -> admitted.
         res_ok = subprocess.run(
@@ -239,6 +245,147 @@ class BuildNotesPeerTests(unittest.TestCase):
         self.assertEqual(res_low.returncode, 2)
         self.assertIn("refusing to start warm NotesPeer Cargo build", res_low.stderr)
         self.assertFalse(log.exists())
+
+    def test_m3_enforces_60_gib_cold_reserve_while_preserving_warm_and_non_m3(self) -> None:
+        wt = make_fake_worktree(self.root, "wt1")
+
+        # M3 with absent target and 55 GiB free -> refused (< 60 GiB).
+        log_m3_cold = self.root / "m3-cold.jsonl"
+        res_m3 = subprocess.run(
+            [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
+            env=self.base_env(
+                FAKE_LOG=str(log_m3_cold),
+                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
+                SPITI_NOTES_PEER_TEST_FREE_BYTES=str(55 * 1024 * 1024 * 1024),
+            ),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_m3.returncode, 2)
+        self.assertIn("refusing to start cold NotesPeer Cargo build", res_m3.stderr)
+        self.assertIn("60 GiB required", res_m3.stderr)
+        self.assertFalse(log_m3_cold.exists())
+
+        # Non-M3 (M1) with absent target and 30 GiB free -> admitted (>= 25 GiB).
+        res_m1 = subprocess.run(
+            [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
+            env=self.base_env(
+                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M1 Pro",
+                SPITI_NOTES_PEER_TEST_FREE_BYTES=str(30 * 1024 * 1024 * 1024),
+            ),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_m1.returncode, 0, res_m1.stderr)
+
+        # M3 with warm target and 15 GiB free -> admitted (>= 10 GiB warm threshold).
+        res_m3_warm = subprocess.run(
+            [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
+            env=self.base_env(
+                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
+                SPITI_NOTES_PEER_TEST_FREE_BYTES=str(15 * 1024 * 1024 * 1024),
+            ),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_m3_warm.returncode, 0, res_m3_warm.stderr)
+
+    def test_m3_classifies_emptied_or_partial_target_as_cold(self) -> None:
+        wt = make_fake_worktree(self.root, "wt1")
+
+        # 1) Empty directory
+        self.shared_target.mkdir(parents=True, exist_ok=True)
+        res_empty = subprocess.run(
+            [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
+            env=self.base_env(
+                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
+                SPITI_NOTES_PEER_TEST_FREE_BYTES=str(55 * 1024 * 1024 * 1024),
+            ),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_empty.returncode, 2)
+        self.assertIn("refusing to start cold NotesPeer Cargo build", res_empty.stderr)
+
+        # 2) Partial target (missing one triple)
+        self.seed_warm_target()
+        (self.shared_target / "aarch64-apple-ios-macabi/release/libspiti_host.a").unlink()
+        res_partial = subprocess.run(
+            [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
+            env=self.base_env(
+                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
+                SPITI_NOTES_PEER_TEST_FREE_BYTES=str(55 * 1024 * 1024 * 1024),
+            ),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_partial.returncode, 2)
+        self.assertIn("refusing to start cold NotesPeer Cargo build", res_partial.stderr)
+
+        # 3) Zero-byte truncated artifact
+        (self.shared_target / "aarch64-apple-ios-macabi/release/libspiti_host.a").write_bytes(b"")
+        res_zero = subprocess.run(
+            [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
+            env=self.base_env(
+                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
+                SPITI_NOTES_PEER_TEST_FREE_BYTES=str(55 * 1024 * 1024 * 1024),
+            ),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_zero.returncode, 2)
+        self.assertIn("refusing to start cold NotesPeer Cargo build", res_zero.stderr)
+
+        # 4) Missing debug dylib
+        self.seed_warm_target()
+        (self.shared_target / "debug/libspiti_host.dylib").unlink()
+        res_no_dylib = subprocess.run(
+            [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
+            env=self.base_env(
+                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
+                SPITI_NOTES_PEER_TEST_FREE_BYTES=str(55 * 1024 * 1024 * 1024),
+            ),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_no_dylib.returncode, 2)
+        self.assertIn("refusing to start cold NotesPeer Cargo build", res_no_dylib.stderr)
+
+    def test_m3_rejected_clean_and_oversize_resets_preserve_warm_target(self) -> None:
+        wt = make_fake_worktree(self.root, "wt1")
+        self.seed_warm_target()
+        marker = self.shared_target / "aarch64-apple-ios/release/libspiti_host.a"
+
+        # Rejected SPITI_NOTES_PEER_CLEAN=1 below 60 GiB leaves warm target intact.
+        res_clean = subprocess.run(
+            [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
+            env=self.base_env(
+                SPITI_NOTES_PEER_CLEAN="1",
+                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
+                SPITI_NOTES_PEER_TEST_FREE_BYTES=str(55 * 1024 * 1024 * 1024),
+            ),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_clean.returncode, 2)
+        self.assertIn("refusing to start cold NotesPeer Cargo build", res_clean.stderr)
+        self.assertTrue(marker.is_file(), "Rejected clean reset must not delete warm target")
+
+        # Rejected oversize budget reset below 60 GiB leaves warm target intact.
+        (self.shared_target / "large.bin").write_bytes(b"x" * 4096)
+        res_oversize = subprocess.run(
+            [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
+            env=self.base_env(
+                SPITI_NOTES_PEER_MAX_CACHE_GB="0.000001",
+                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
+                SPITI_NOTES_PEER_TEST_FREE_BYTES=str(55 * 1024 * 1024 * 1024),
+            ),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_oversize.returncode, 2)
+        self.assertIn("refusing to start cold NotesPeer Cargo build", res_oversize.stderr)
+        self.assertTrue(marker.is_file(), "Rejected oversize reset must not delete warm target")
 
 
 if __name__ == "__main__":
