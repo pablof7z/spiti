@@ -96,7 +96,7 @@ object ItemSorter {
         project: (T) -> SortableItem,
     ): List<T> {
         if (items.size < 2) return items
-        return items.map { item ->
+        val ordered = items.map { item ->
             val source = project(item)
             Ranked(item, source, spec.clauses.map { value(source, it.key, zone) })
         }.sortedWith { left, right ->
@@ -107,7 +107,10 @@ object ItemSorter {
             DomainCollator.compareStandard(left.source.title, right.source.title).takeIf { it != 0 }
                 ?: DomainCollator.compareCaseInsensitive(left.source.path, right.source.path).takeIf { it != 0 }
                 ?: left.source.path.compareTo(right.source.path)
-        }.map { it.item }
+        }
+        val limit = spec.limit
+        val result = if (limit != null && limit < ordered.size) ordered.take(limit.toInt()) else ordered
+        return result.map { it.item }
     }
 
     private fun value(item: SortableItem, key: SortKey, zone: ZoneId): Value? = when (key) {

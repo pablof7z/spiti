@@ -11,9 +11,12 @@ import io.f7z.spiti.domain.views.KanbanColumn
 import io.f7z.spiti.domain.views.KanbanColumnColor
 import io.f7z.spiti.domain.views.TodoViewLayout
 import io.f7z.spiti.domain.views.ViewDocument
+import io.f7z.spiti.domain.views.ViewEvaluator
 import io.f7z.spiti.domain.views.ViewPresentation
+import io.f7z.spiti.domain.views.ViewQueryWire
 import io.f7z.spiti.domain.views.ViewResolution
 import io.f7z.spiti.domain.views.WorkspaceView
+import io.f7z.spiti.domain.workspace.WorkspaceIndex
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -23,6 +26,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class InlineViewDocumentTests {
+    private val unchangedPath: (String, String?) -> String? = { path, _ -> path }
+
     @Test
     fun `inline version inherits omitted settings and resolves a host relative base`() {
         val basePath = "plans/shared.md"
@@ -43,7 +48,7 @@ class InlineViewDocumentTests {
             {"extends":"./shared","title":"Open work","archived":"exclude","limit":2,
              "where":{"all":[["status","!=","done"]]}}
         """.trimIndent()))
-        val resolution = ViewDocument.resolveInline(inline, hostPath, paths) { target ->
+        val resolution = ViewDocument.resolveInline(inline, hostPath, paths, "/plans", unchangedPath) { target ->
             listOf(base, root).firstOrNull { it.id == target }
         } as ViewResolution.Resolved
         assertEquals(basePath, resolution.basePath)
@@ -51,15 +56,88 @@ class InlineViewDocumentTests {
         assertEquals(ViewPresentation.TODOS, resolution.view.viewAs)
         assertEquals(TodoViewLayout.GROUPED, resolution.view.todoLayout)
         assertEquals(ArchiveFilterMode.EXCLUDE, resolution.view.archived)
-        assertEquals(base.sort, resolution.view.sort)
+        assertEquals(base.sort.copy(limit = 2L), resolution.view.sort)
         assertEquals(3, resolution.view.filter.ruleCount)
-        assertEquals(2, inline.effectiveLimit)
         assertEquals(
             ViewResolution.ChainedExtensionNotAllowed(basePath),
-            ViewDocument.resolveInline(inline, hostPath, paths) { target ->
+            ViewDocument.resolveInline(inline, hostPath, paths, "/plans", unchangedPath) { target ->
                 base.copy(extendsPath = "another").takeIf { it.id == target }
             },
         )
+    }
+
+    @Test
+    fun `inline path filters bind to their host and preserve authored rules`() {
+        val basePath = "shared/views/base.md"
+        val source = """
+            {"extends":"/shared/views/base","where":{"all":[
+              ["path","in",{"paths":["./work"],"maxDepth":1}],
+              ["path","not in",["./work/private","/outside"]],
+              ["path","not in",["bare"]]
+            ]}}
+        """.trimIndent()
+        val base = checkNotNull(ViewDocument.parse(basePath, """
+            ---
+            type: view
+            ---
+            # Base
+            ```spiti-view
+            {"where":{"any":[["path","under","./work"],["path","under","/other"]]}}
+            ```
+        """.trimIndent()))
+        val inline = checkNotNull(ViewDocument.parseBlock(source))
+        val originalBase = ViewQueryWire.encodeFilter(base.filter)
+        val originalInline = ViewQueryWire.encodeFilter(checkNotNull(inline.filter))
+        val notes = mapOf(
+            "projects/spiti/overview.md" to "# Spiti",
+            "projects/other/overview.md" to "# Other",
+            "projects/spiti/work/next.md" to "# Next",
+            "projects/spiti/work/private.md" to "# Private",
+            "projects/spiti/work/next/deep.md" to "# Too deep",
+            "projects/spiti/workshop/next.md" to "# Different scope",
+            "projects/other/work/new.md" to "# New",
+            "shared/views/work/next.md" to "# Base directory must not match",
+        )
+        val index = WorkspaceIndex.build(notes.keys.toList(), notes::getValue)
+        val catalog = WorkspacePath.Catalog(notes.keys + basePath)
+        val context = ViewEvaluator.Context(index, notes::getValue, null)
+        val unbound = checkNotNull(
+            ViewDocument.resolveInline(inline, "projects/spiti/overview.md", catalog, "/projects/spiti", unchangedPath) { base }
+                .resolvedView,
+        )
+        assertTrue(ViewEvaluator.evaluate(unbound, context = context).matchingNotePaths.isEmpty())
+        fun paths(host: String, directory: String): Set<String> {
+            val calls = mutableListOf<String>()
+            val view = checkNotNull(ViewDocument.resolveInline(inline, host, catalog, directory, { operand, scope ->
+                assertEquals(directory, scope)
+                calls += operand
+                when (operand) {
+                    "./work" -> "$directory/work"
+                    "./work/private" -> "$directory/work/private"
+                    else -> operand
+                }
+            }) { base.takeIf { view -> view.id == it } }.resolvedView)
+            assertEquals(listOf("./work", "/other", "./work", "./work/private", "/outside", "bare"), calls)
+            return ViewEvaluator.evaluate(view, context = context).matchingNotePaths
+        }
+
+        assertEquals(setOf("projects/spiti/work/next.md"), paths("projects/spiti/overview.md", "/projects/spiti"))
+        assertEquals(setOf("projects/other/work/new.md"), paths("projects/other/overview.md", "/projects/other"))
+        assertEquals(originalBase, ViewQueryWire.encodeFilter(base.filter))
+        assertEquals(originalInline, ViewQueryWire.encodeFilter(checkNotNull(inline.filter)))
+    }
+
+    @Test
+    fun `an unresolved relative operand rejects the whole filter without changing its source`() {
+        val payload = checkNotNull(ViewDocument.parseBlock("""{"where":{"any":[["path","under","../../../work"],["status","=","done"]]}}"""))
+        val hostPath = "projects/spiti/overview.md"
+        val catalog = WorkspacePath.Catalog(listOf(hostPath))
+        val original = ViewQueryWire.encodeFilter(checkNotNull(payload.filter))
+        assertEquals(
+            ViewResolution.InvalidFilterPath("../../../work"),
+            ViewDocument.resolveInline(payload, hostPath, catalog, "/projects/spiti", { _, _ -> null }) { null },
+        )
+        assertEquals(original, ViewQueryWire.encodeFilter(checkNotNull(payload.filter)))
     }
 
     @Test
@@ -169,11 +247,13 @@ class InlineViewDocumentTests {
             checkNotNull(ViewDocument.resolve(view) { ViewDocument.resolvePath(it, hostPath, catalog, lookup) }.resolvedView)
 
         val inline = checkNotNull(ViewDocument.parseBlock(fields))
-        val resolvedInline = checkNotNull(ViewDocument.resolveInline(inline, hostPath, catalog, lookup).resolvedView)
+        val resolvedInline = checkNotNull(
+            ViewDocument.resolveInline(inline, hostPath, catalog, "/plans", unchangedPath, lookup).resolvedView,
+        )
         val resolved = resolveFile(fileView)
         assertEquals(resolvedInline.viewAs, resolved.viewAs)
         assertEquals(resolvedInline.todoLayout, resolved.todoLayout)
-        assertEquals(resolvedInline.sort, resolved.sort)
+        assertEquals(resolved.sort.copy(limit = 10L), resolvedInline.sort)
         assertEquals(resolvedInline.archived, resolved.archived)
         assertEquals(resolvedInline.filter, resolved.filter)
         assertTrue(!resolved.showMatchingCount)

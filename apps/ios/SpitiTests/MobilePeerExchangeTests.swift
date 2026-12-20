@@ -30,7 +30,7 @@ final class MobilePeerExchangeTests: XCTestCase {
             # iPhone priorities
 
             ```spiti-view
-            {"viewAs":"notes","sort":["-property:priority","-updatedAt","title"],"fixtureExtension":{"kept":true}}
+            {"viewAs":"notes","sort":{"by":["-property:priority","-updatedAt","title"],"limit":3},"fixtureExtension":{"kept":true}}
             ```
 
             """
@@ -82,6 +82,7 @@ final class MobilePeerExchangeTests: XCTestCase {
                       let view = ViewDocument.parse(path: viewPath, markdown: source),
                       view.title == "Android priorities" else { return false }
                 XCTAssertEqual(view.sort.clauses.map(\.wireToken), sortTokens)
+                XCTAssertEqual(view.sort.limit, 3)
                 XCTAssertTrue(source.contains(#""fixtureExtension""#))
                 XCTAssertTrue(source.contains(#""kept""#))
                 return true

@@ -11,14 +11,15 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.util.Locale
 
 /**
  * Standalone, serializable ordering primitive matching iOS `SortSpec`.
- * Supports single-clause strings (`"-updatedAt"`, `"-property:priority"`) and
- * compound lexicographic clause arrays (`["-property:mosaico:unanswered-questions", "-updatedAt"]`).
+ * A string or array defines the ordering. An object with `by` and `limit`
+ * bounds the sorted result.
  */
 enum class SortDirection(val rawValue: String) {
     ASCENDING("asc"),
@@ -121,10 +122,12 @@ data class SortClause(
 
 @Serializable(with = SortSpecSerializer::class)
 data class SortSpec(
-    val clauses: List<SortClause>
+    val clauses: List<SortClause>,
+    val limit: Long? = null,
 ) {
     init {
         require(clauses.isNotEmpty()) { "SortSpec must contain at least one clause." }
+        require(limit == null || limit > 0) { "Sort limit must be greater than zero." }
     }
 
     constructor(key: SortKey, direction: SortDirection) : this(listOf(SortClause(key, direction)))
@@ -133,15 +136,17 @@ data class SortSpec(
 
     fun withPrimary(key: SortKey): SortSpec {
         val direction = if (primary.key == key) primary.direction.toggled else key.defaultDirection
-        return SortSpec(listOf(SortClause(key, direction)) + clauses.drop(1).filterNot { it.key == key })
+        return copy(clauses = listOf(SortClause(key, direction)) + clauses.drop(1).filterNot { it.key == key })
     }
 
-    fun toJsonElement(): JsonElement =
-        if (clauses.size == 1) {
+    fun toJsonElement(): JsonElement {
+        val ordering = if (clauses.size == 1) {
             JsonPrimitive(clauses.first().wireToken)
         } else {
             JsonArray(clauses.map { JsonPrimitive(it.wireToken) })
         }
+        return limit?.let { JsonObject(mapOf("by" to ordering, "limit" to JsonPrimitive(it))) } ?: ordering
+    }
 
     companion object {
         val DEFAULT_TITLE = SortSpec(SortKey.Title, SortDirection.ASCENDING)
@@ -161,28 +166,38 @@ data class SortSpec(
             TODO_MOST_ITEMS to "Most Todos",
         )
 
-        fun decode(wire: JsonElement, strict: Boolean = false): SortSpec? = when (wire) {
-            is JsonPrimitive -> {
-                if (!wire.isString) null
-                else SortClause.parse(wire.content, strict = strict)?.let { SortSpec(listOf(it)) }
-            }
+        private fun decodeClauses(wire: JsonElement?, strict: Boolean): List<SortClause>? = when (wire) {
+            is JsonPrimitive -> wire.takeIf { it.isString }
+                ?.let { SortClause.parse(it.content, strict = strict) }?.let(::listOf)
             is JsonArray -> {
                 val parsed = wire.mapNotNull { elem ->
                     (elem as? JsonPrimitive)?.takeIf { it.isString }?.let { SortClause.parse(it.content, strict = strict) }
                 }
-                if (parsed.size == wire.size && parsed.isNotEmpty()) SortSpec(parsed) else null
-            }
-            is JsonObject -> {
-                val key = (wire["field"] as? JsonPrimitive)?.takeIf { it.isString }
-                    ?.content?.let { SortKey.parseWireKey(it, strict = strict) }
-                val direction = when ((wire["direction"] as? JsonPrimitive)?.content) {
-                    "ascending", "asc" -> SortDirection.ASCENDING
-                    "descending", "desc" -> SortDirection.DESCENDING
-                    else -> null
-                }
-                if (key != null && direction != null) SortSpec(key, direction) else null
+                parsed.takeIf { it.size == wire.size && it.isNotEmpty() }
             }
             else -> null
+        }
+
+        fun decode(wire: JsonElement, strict: Boolean = false): SortSpec? {
+            if (wire !is JsonObject) return decodeClauses(wire, strict)?.let { SortSpec(it) }
+            if ("by" in wire) {
+                val clauses = decodeClauses(wire["by"], strict) ?: return null
+                val encodedLimit = wire["limit"]
+                val limit = if (encodedLimit != null && encodedLimit != JsonNull) {
+                    val number = (encodedLimit as? JsonPrimitive)?.takeUnless { it.isString }
+                        ?.content?.toBigDecimalOrNull() ?: return null
+                    runCatching { number.longValueExact() }.getOrNull()?.takeIf { it > 0 } ?: return null
+                } else null
+                return SortSpec(clauses, limit)
+            }
+            val key = (wire["field"] as? JsonPrimitive)?.takeIf { it.isString }
+                ?.content?.let { SortKey.parseWireKey(it, strict = strict) }
+            val direction = when ((wire["direction"] as? JsonPrimitive)?.content) {
+                "ascending", "asc" -> SortDirection.ASCENDING
+                "descending", "desc" -> SortDirection.DESCENDING
+                else -> null
+            }
+            return if (key != null && direction != null) SortSpec(key, direction) else null
         }
 
         fun decodeStrict(wire: JsonElement): SortSpec =

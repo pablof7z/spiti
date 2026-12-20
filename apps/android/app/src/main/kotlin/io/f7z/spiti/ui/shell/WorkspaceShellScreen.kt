@@ -855,6 +855,7 @@ private fun ShellMainContent(
                                 onOpenPendingSubNote = { pending -> pendingSubNote = pending },
                                 editorIdentity = editorIdentity,
                                 inlineActions = InlineNoteActions(
+                                    logicalPathForStorage = store::logicalPathForStorage,
                                     toggle = { path, expected, line ->
                                         store.toggleWorkspaceChecklist(state.activeGroupId, path, expected, line)
                                     },

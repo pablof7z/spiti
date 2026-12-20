@@ -73,6 +73,7 @@ class MobilePeerExchangeTest {
                     val currentViewSource = notes.notes().single { it.path == viewPath }.markdown
                     val view = checkNotNull(ViewDocument.parse(viewPath, currentViewSource))
                     assertEquals(sortTokens, view.sort.clauses.map { it.wireToken })
+                    assertEquals(3L, view.sort.limit)
                     val updatedView = ViewDocument.serialize(view.copy(title = "Android priorities"), currentViewSource)
                     assertTrue(notes.saveNoteIfUnchanged(viewPath, currentViewSource, updatedView))
 

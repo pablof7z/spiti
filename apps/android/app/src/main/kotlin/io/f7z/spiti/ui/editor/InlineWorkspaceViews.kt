@@ -50,8 +50,12 @@ import io.f7z.spiti.ui.views.ViewScreen
 import io.f7z.spiti.ui.views.applyKanbanCardMove
 import io.f7z.spiti.ui.views.rememberTodoSession
 import kotlinx.coroutines.launch
+import uniffi.notes_peer.bindRelativeLogicalPath
+import uniffi.notes_peer.isExplicitRelativePath
+import uniffi.notes_peer.logicalParentPath
 
 data class InlineNoteActions(
+    val logicalPathForStorage: (String) -> String?,
     val toggle: suspend (path: String, expectedSource: String, lineLocation: Int) -> Int?,
     val toggleEditor: suspend (expectedSource: String, lineLocation: Int) -> Int?,
     val moveNote: suspend (path: String, expectedSource: String, markdown: String) -> Boolean,
@@ -82,12 +86,18 @@ internal fun InlineWorkspaceViewCard(
             pathMetadata = state.pathMetadata,
         )
     }
-    val content = remember(block, hostPath, context, state.fileViews) {
-        block.resolve(hostPath, context, state::viewDefinitionForStorage)
+    val directory = remember(hostPath, index, actions.logicalPathForStorage) {
+        inlineFilterDirectory(hostPath, actions.logicalPathForStorage)
+    }
+    val content = remember(block, hostPath, directory, context, state.fileViews) {
+        block.resolve(
+            hostPath, context, directory,
+            bindPath = ::bindInlineFilterPath,
+            lookupView = state::viewDefinitionForStorage,
+        )
     }
     val scope = rememberCoroutineScope()
-    var expanded by remember(block) { mutableStateOf(false) }
-    var fullView by remember(block) { mutableStateOf<WorkspaceView?>(null) }
+    var showFullView by remember(block) { mutableStateOf(false) }
     var showSource by remember(block) { mutableStateOf(false) }
     var actionMessage by remember(block) { mutableStateOf<String?>(null) }
     val isKanban = block is InlineWorkspaceBlock.Column
@@ -137,12 +147,10 @@ internal fun InlineWorkspaceViewCard(
                             context = context,
                             matchingItemIds = matched.mapTo(mutableSetOf()) { it.id },
                             showMatchedCompleted = matched.any { it.isChecked },
-                            limit = if (expanded) Int.MAX_VALUE else content.limit,
                             readOnly = readOnly,
                             onOpenNote = onOpenNote,
                             toggle = actions.toggle,
                             onActionError = { actionMessage = it },
-                            onShowMore = { expanded = true },
                         )
                     }
                 }
@@ -162,7 +170,7 @@ internal fun InlineWorkspaceViewCard(
                     TextButton(
                         onClick = {
                             if (fullViewPath != null) onOpenNote(fullViewPath)
-                            else if (content is InlineWorkspaceContent.View) fullView = content.view
+                            else if (content is InlineWorkspaceContent.View) showFullView = true
                         },
                         modifier = Modifier.testTag("inline-view-open-full"),
                     ) { Text(if (isKanban) "Open board" else "Full View") }
@@ -170,7 +178,9 @@ internal fun InlineWorkspaceViewCard(
             }
         }
     }
-    fullView?.let { InlineViewDialog(it, state, onOpenNote, onDismiss = { fullView = null }) }
+    if (showFullView && content is InlineWorkspaceContent.View) {
+        InlineViewDialog(content.view, state, onOpenNote, onDismiss = { showFullView = false })
+    }
     if (showSource) {
         AlertDialog(
             onDismissRequest = { showSource = false },
@@ -185,11 +195,22 @@ internal fun InlineWorkspaceViewCard(
     }
 }
 
+internal fun inlineFilterDirectory(hostPath: String, logicalPathForStorage: (String) -> String?): String? =
+    logicalPathForStorage(hostPath)?.let(::logicalParentPath)
+
+internal fun bindInlineFilterPath(operand: String, directory: String?): String? =
+    when {
+        !isExplicitRelativePath(operand) -> operand
+        directory == null -> null
+        else -> bindRelativeLogicalPath(operand, directory)
+    }
+
 private fun InlineWorkspaceIssue.message(): String = when (this) {
     InlineWorkspaceIssue.InvalidView -> "The View settings could not be read."
     InlineWorkspaceIssue.InvalidColumn -> "Specify both path and column to embed a Kanban column."
     InlineWorkspaceIssue.MissingBoard -> "The Kanban board could not be found."
     is InlineWorkspaceIssue.MissingBase -> "The base View “$path” could not be found."
+    is InlineWorkspaceIssue.InvalidFilterPath -> "The relative path “$operand” could not be resolved."
     InlineWorkspaceIssue.ChainedBase -> "A View that extends another View cannot be used as a base."
     InlineWorkspaceIssue.NotKanban -> "The linked View is not a Kanban board."
     InlineWorkspaceIssue.MissingColumn -> "The Kanban column could not be found on this board."
@@ -201,19 +222,19 @@ private fun EmbeddedTodos(
     context: ViewEvaluator.Context,
     matchingItemIds: Set<String>,
     showMatchedCompleted: Boolean,
-    limit: Int,
     readOnly: Boolean,
     onOpenNote: (String) -> Unit,
     toggle: suspend (String, String, Int) -> Int?,
     onActionError: (String) -> Unit,
-    onShowMore: () -> Unit,
 ) {
     val todoSession = rememberTodoSession(view.id, view.filter, view.todoLayout)
     val recentlyCompleted = todoSession.completedIds
     val outline = remember(context, view.sort, matchingItemIds, showMatchedCompleted, recentlyCompleted) {
         context.index.todoOutline(
             filter = WorkspaceFilterState(),
-            sort = view.sort,
+            // Evaluation already bounded the matching pages. Keep recently completed rows
+            // visible while rebuilding the presentation from the selected item IDs.
+            sort = view.sort.copy(limit = null),
             allowedItemIds = todoSession.allowedItems(matchingItemIds),
             sessionCompletedIds = recentlyCompleted,
             includeMatchedCompletedInSections = showMatchedCompleted,
@@ -221,58 +242,43 @@ private fun EmbeddedTodos(
         )
     }
     val sections = outline.sections
-    var remaining = limit
-    var hidden = 0
     if (sections.isEmpty()) Text("No matching todos.", style = MaterialTheme.typography.bodyMedium)
     sections.forEach { section ->
         key(section.id) {
             val rows = section.rows + section.recentlyCompletedRows
             if (view.todoLayout == TodoViewLayout.LIST) {
-                if (remaining > 0) {
-                    ListItem(
-                        headlineContent = { Text(section.page.title) },
-                        trailingContent = { Text(section.openCount.toString()) },
-                        modifier = Modifier.fillMaxWidth().clickable { onOpenNote(section.page.pagePath) },
-                    )
-                    remaining--
-                } else hidden++
-            } else {
-                val displayed = rows.take(remaining.coerceAtLeast(0))
-                if (displayed.isNotEmpty()) {
-                    TextButton(onClick = { onOpenNote(section.page.pagePath) }) { Text(section.page.title) }
-                    displayed.forEach { row ->
-                        val item = row.item
-                        key(item.id) {
-                            TodoItemSwipeRow(
-                                row = row,
-                                indentDepth = if (view.todoLayout == TodoViewLayout.NESTED) row.depth else 0,
-                                isNonMatching = false,
-                                canEdit = !readOnly,
-                                canToggle = !readOnly && todoSession.canToggle(item),
-                                showReorderControls = false,
-                                canMoveUp = false,
-                                canMoveDown = false,
-                                onToggle = {
-                                    todoSession.toggle(item, context.textForPath(item.pagePath), toggle, onActionError)
-                                },
-                                onOpenLinkedOrPromote = { onOpenNote(row.linkedNote?.path ?: item.pagePath) },
-                                onStartEdit = { onOpenNote(item.pagePath) },
-                                onMoveUp = {},
-                                onMoveDown = {},
-                                onDelete = {},
-                                showManagement = false,
-                            )
-                        }
+                ListItem(
+                    headlineContent = { Text(section.page.title) },
+                    trailingContent = { Text(section.openCount.toString()) },
+                    modifier = Modifier.fillMaxWidth().clickable { onOpenNote(section.page.pagePath) },
+                )
+            } else if (rows.isNotEmpty()) {
+                TextButton(onClick = { onOpenNote(section.page.pagePath) }) { Text(section.page.title) }
+                rows.forEach { row ->
+                    val item = row.item
+                    key(item.id) {
+                        TodoItemSwipeRow(
+                            row = row,
+                            indentDepth = if (view.todoLayout == TodoViewLayout.NESTED) row.depth else 0,
+                            isNonMatching = false,
+                            canEdit = !readOnly,
+                            canToggle = !readOnly && todoSession.canToggle(item),
+                            showReorderControls = false,
+                            canMoveUp = false,
+                            canMoveDown = false,
+                            onToggle = {
+                                todoSession.toggle(item, context.textForPath(item.pagePath), toggle, onActionError)
+                            },
+                            onOpenLinkedOrPromote = { onOpenNote(row.linkedNote?.path ?: item.pagePath) },
+                            onStartEdit = { onOpenNote(item.pagePath) },
+                            onMoveUp = {},
+                            onMoveDown = {},
+                            onDelete = {},
+                            showManagement = false,
+                        )
                     }
-                    remaining -= displayed.size
                 }
-                hidden += rows.size - displayed.size
             }
-        }
-    }
-    if (hidden > 0) {
-        TextButton(onClick = onShowMore, modifier = Modifier.testTag("inline-view-show-more")) {
-            Text("Show $hidden more")
         }
     }
 }

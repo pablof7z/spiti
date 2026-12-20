@@ -123,7 +123,7 @@ internal fun SortDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { onApply(SortSpec(clauses)) },
+                onClick = { onApply(sort.copy(clauses = clauses)) },
                 modifier = Modifier.testTag("custom-sort-apply"),
             ) { Text("Apply") }
         },

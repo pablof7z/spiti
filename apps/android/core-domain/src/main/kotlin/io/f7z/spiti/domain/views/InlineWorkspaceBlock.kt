@@ -15,6 +15,8 @@ sealed interface InlineWorkspaceBlock {
     fun resolve(
         hostPath: String,
         context: ViewEvaluator.Context,
+        directory: String?,
+        bindPath: (operand: String, directory: String?) -> String?,
         lookupView: (String) -> WorkspaceView?,
     ): InlineWorkspaceContent {
         val catalog = context.index.notePaths
@@ -22,7 +24,7 @@ sealed interface InlineWorkspaceBlock {
         val resolution = when (this) {
             is View -> {
                 val definition = payload ?: return InlineWorkspaceContent.Unavailable(InlineWorkspaceIssue.InvalidView)
-                ViewDocument.resolveInline(definition, hostPath, catalog, lookupView)
+                ViewDocument.resolveInline(definition, hostPath, catalog, directory, bindPath, lookupView)
             }
             is Column -> {
                 val column = spec ?: return InlineWorkspaceContent.Unavailable(InlineWorkspaceIssue.InvalidColumn)
@@ -42,18 +44,23 @@ sealed interface InlineWorkspaceBlock {
                 InlineWorkspaceIssue.ChainedBase,
                 boardPath,
             )
+            is ViewResolution.InvalidFilterPath -> return InlineWorkspaceContent.Unavailable(
+                InlineWorkspaceIssue.InvalidFilterPath(resolution.operand),
+                boardPath,
+            )
         }
         return when (this) {
             is View -> {
                 val base = (resolution as ViewResolution.Resolved).basePath?.let(lookupView)
                 val fullPath = base?.id?.takeIf {
-                    payload?.filter?.isEmpty != false && view.archived == base.archived && view.sort == base.sort &&
+                    payload?.filter?.isEmpty != false && view.filter == base.filter &&
+                        view.archived == base.archived && (payload?.sort == null || view.sort == base.sort) &&
                         view.viewAs == base.viewAs && view.todoLayout == base.todoLayout &&
                         view.notesLayout == base.notesLayout && view.calendarLayout == base.calendarLayout &&
                         view.kanbanConfig == base.kanbanConfig
                 }
                 val evaluation = if (view.viewAs == ViewPresentation.TODOS) ViewEvaluator.evaluate(view, context = context) else null
-                InlineWorkspaceContent.View(view, evaluation, fullPath, checkNotNull(payload).effectiveLimit)
+                InlineWorkspaceContent.View(view, evaluation, fullPath)
             }
             is Column -> {
                 if (view.viewAs != ViewPresentation.KANBAN) {
@@ -73,7 +80,6 @@ sealed interface InlineWorkspaceContent {
         val view: WorkspaceView,
         val evaluation: ViewEvaluationResult?,
         val fullViewPath: String?,
-        val limit: Int,
     ) : InlineWorkspaceContent
 
     data class Column(val view: WorkspaceView, val bucket: KanbanBucket) : InlineWorkspaceContent
@@ -89,6 +95,7 @@ sealed interface InlineWorkspaceIssue {
     data object InvalidColumn : InlineWorkspaceIssue
     data object MissingBoard : InlineWorkspaceIssue
     data class MissingBase(val path: String) : InlineWorkspaceIssue
+    data class InvalidFilterPath(val operand: String) : InlineWorkspaceIssue
     data object ChainedBase : InlineWorkspaceIssue
     data object NotKanban : InlineWorkspaceIssue
     data object MissingColumn : InlineWorkspaceIssue

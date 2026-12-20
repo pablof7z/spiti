@@ -23,6 +23,7 @@ sealed interface ViewResolution {
     data class Resolved(val view: WorkspaceView, val basePath: String? = null) : ViewResolution
     data class UnresolvedBase(val missingPath: String) : ViewResolution
     data class ChainedExtensionNotAllowed(val basePath: String) : ViewResolution
+    data class InvalidFilterPath(val operand: String) : ViewResolution
 }
 
 object ViewDocument {
@@ -158,8 +159,6 @@ object ViewDocument {
         val showUnreadIndicator: Boolean?,
         val limit: Int?,
     ) {
-        val effectiveLimit: Int get() = (limit ?: 10).coerceIn(1, 100)
-
         internal val authoredOptions: Set<Option> get() = buildSet {
             if (filter != null) add(Option.FILTER)
             if (archived != null) add(Option.ARCHIVED)
@@ -259,6 +258,8 @@ object ViewDocument {
         payload: BlockPayload,
         hostPath: String,
         catalog: WorkspacePath.Catalog,
+        directory: String?,
+        bindPath: (operand: String, directory: String?) -> String?,
         lookupView: (String) -> WorkspaceView?,
     ): ViewResolution {
         val defaultPresentation = payload.viewAs
@@ -271,17 +272,50 @@ object ViewDocument {
             isPinned = false,
             viewAs = defaultPresentation,
         )
-        return resolveUsingBase(payload.extendsPath, { resolvePath(it, hostPath, catalog, lookupView) }) { base ->
-            payload.applyTo(base ?: defaults).copy(
+        val authored = resolveUsingBase(payload.extendsPath, { resolvePath(it, hostPath, catalog, lookupView) }) { base ->
+            val merged = payload.applyTo(base ?: defaults)
+            val limit = payload.limit?.coerceIn(1, 100)?.toLong()
+                ?: payload.sort?.limit ?: base?.sort?.limit ?: 10L
+            merged.copy(
                 id = id,
                 title = payload.title ?: base?.title ?: defaults.title,
                 icon = payload.icon ?: base?.icon,
                 extendsPath = base?.id,
                 isPinned = false,
                 showUnreadIndicator = false,
+                sort = merged.sort.copy(limit = limit),
             )
         }
+        if (authored !is ViewResolution.Resolved) return authored
+        return try {
+            val filter = authored.view.filter.bindPathOperands { operand ->
+                bindPath(operand, directory) ?: throw InvalidPathOperand(operand)
+            }
+            authored.copy(view = authored.view.copy(filter = filter))
+        } catch (error: InvalidPathOperand) {
+            ViewResolution.InvalidFilterPath(error.operand)
+        }
     }
+
+    private class InvalidPathOperand(val operand: String) : Exception()
+
+    private fun FilterGroup.bindPathOperands(bind: (String) -> String): FilterGroup = copy(
+        children = children.map { node ->
+            when (node) {
+                is FilterNode.Group -> FilterNode.Group(node.group.bindPathOperands(bind))
+                is FilterNode.Rule -> {
+                    if (node.rule.field != FilterField.Path) return@map node
+                    val value = when (val operand = node.rule.value) {
+                        is FilterValue.Str -> FilterValue.Str(bind(operand.value))
+                        is FilterValue.StringList -> FilterValue.StringList(operand.values.map(bind))
+                        is FilterValue.BoundedPaths -> operand.copy(paths = operand.paths.map(bind))
+                        is FilterValue.DateVal, FilterValue.None -> operand
+                    }
+                    FilterNode.Rule(node.rule.copy(value = value))
+                }
+            }
+        },
+    )
 
     /** Serialize recognized insertion fields without touching any existing source. */
     fun formatInline(extending: String? = null): String {
@@ -311,7 +345,10 @@ object ViewDocument {
             fields[Option.FILTER.wireKey] = previous ?: ViewQueryWire.encodeFilter(filter)
         }
         payload.archived?.let { fields[Option.ARCHIVED.wireKey] = wireJson.encodeToJsonElement(it) }
-        payload.sort?.let { fields[Option.SORT.wireKey] = ViewQueryWire.encodeSort(it) }
+        payload.sort?.let { sort ->
+            val previous = priorFields[Option.SORT.wireKey].takeIf { sort == priorPayload?.sort }
+            fields[Option.SORT.wireKey] = previous ?: ViewQueryWire.encodeSort(sort)
+        }
         payload.viewAs?.let { fields[Option.PRESENTATION.wireKey] = wireJson.encodeToJsonElement(it) }
         payload.notesLayout?.let { fields[Option.NOTES_LAYOUT.wireKey] = wireJson.encodeToJsonElement(it) }
         payload.todoLayout?.let { fields[Option.TODO_LAYOUT.wireKey] = wireJson.encodeToJsonElement(it) }

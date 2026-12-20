@@ -14,7 +14,10 @@ import io.f7z.spiti.domain.views.ViewEvaluator
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -81,6 +84,54 @@ class SortConformanceTests {
         assertEquals(scalar, oldObject)
         assertEquals(""""-updatedAt"""", Json.encodeToString(oldObject))
         assertEquals("property:due", Json.decodeFromString<SortSpec>("\"due\"").primary.wireToken)
+    }
+
+    @Test
+    fun explicitLimitSurvivesAViewEditAndCapsResultsAfterSorting() {
+        val viewPath = "views/plans.md"
+        val original = """
+            ---
+            type: view
+            ---
+            # Plans
+
+            ```spiti-view
+            {"sort":{"by":["title","-property:priority"],"limit":2,"extension":{"kept":true}},"where":["path","under","plans"],"future":true}
+            ```
+        """.trimIndent()
+
+        val view = checkNotNull(ViewDocument.parse(viewPath, original))
+        val wire = Json.parseToJsonElement("""{"by":["title","-property:priority"],"limit":2}""")
+        val edited = ViewDocument.serialize(view.copy(title = "Current Plans"), original)
+        val reopened = checkNotNull(ViewDocument.parse(viewPath, edited))
+        assertEquals(wire, reopened.sort.toJsonElement())
+        assertEquals(1, reopened.filter.ruleCount)
+        val editedPayload = checkNotNull(ViewDocument.extractViewBlockJSON(edited))
+        val editedFields = Json.parseToJsonElement(editedPayload).jsonObject
+        assertEquals(Json.parseToJsonElement("""{"all":[["path","under","plans"]]}"""), editedFields["where"])
+        assertEquals(JsonPrimitive(true), editedFields["future"])
+        assertEquals(
+            Json.parseToJsonElement("""{"kept":true}"""),
+            editedFields["sort"]?.jsonObject?.get("extension"),
+        )
+        val reversed = Json.parseToJsonElement("""{"by":["-title","-property:priority"],"limit":2}""")
+        assertEquals(reversed, reopened.sort.withPrimary(reopened.sort.primary.key).toJsonElement())
+
+        val rows = listOf(
+            SortableItem("Later", "later.md"),
+            SortableItem("First", "low.md", properties = mapOf("priority" to "2")),
+            SortableItem("First", "high.md", properties = mapOf("priority" to "10")),
+        )
+        assertEquals(listOf("high.md", "low.md"), ItemSorter.sort(rows, reopened.sort) { it }.map { it.path })
+    }
+
+    @Test
+    fun wireLimitUsesAnUnquotedPositiveIntegerWithoutClamping() {
+        val wire = Json.parseToJsonElement("""{"by":"title","limit":9223372036854775807}""")
+        assertEquals(wire, SortSpec.decodeStrict(wire).toJsonElement())
+        for (invalid in listOf("0", "-1", "1.5", "\"3\"", "true", "9223372036854775808")) {
+            assertNull(SortSpec.decode(Json.parseToJsonElement("""{"by":"title","limit":$invalid}""")))
+        }
     }
 
     @Test
