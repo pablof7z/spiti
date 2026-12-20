@@ -268,8 +268,8 @@ struct WorkspaceSplitView: View {
                     sync: sync,
                     target: target,
                     contributedSections: [
-                        PathSettingsSectionItem.noteSortSection(store: store, sync: sync, target: target)
-                    ]
+                        PathSettingsSectionItem.folderSidebarSortSection(store: store, sync: sync, target: target)
+                    ].compactMap { $0 }
                 )
             }
         }
