@@ -255,10 +255,24 @@ def compute_ffi_headers_digest(repo_root: pathlib.Path) -> str:
     return hasher.hexdigest()
 
 
+def _has_explicit_scan_or_pcm(directory: pathlib.Path) -> bool:
+    if not directory.is_dir():
+        return False
+    try:
+        for entry in directory.iterdir():
+            if entry.suffix in (".scan", ".pcm"):
+                return True
+    except OSError:
+        return False
+    return False
+
+
 def maybe_invalidate_explicit_module_caches(slot_dd: pathlib.Path, xcode_args: list[str]) -> bool:
-    """Under build.lock, invalidate only disposable explicit module caches when
-    switching projects or when FFI header contents change. Preserves Build/Products,
-    SDKExplicitPrecompiledModules, target intermediates, and ModuleCache.noindex."""
+    """Under build.lock, invalidate only SwiftDriver-managed explicit module caches
+    when switching projects or when FFI header contents change. Never deletes
+    ExplicitPrecompiledModules (whose .scan files are tracked by XCBuildData/build.db),
+    and preserves Build/Products, SDKExplicitPrecompiledModules, target intermediates,
+    and ModuleCache.noindex."""
     project_real, repo_root = resolve_project_context(xcode_args)
     current = {
         "project": project_real,
@@ -280,15 +294,28 @@ def maybe_invalidate_explicit_module_caches(slot_dd: pathlib.Path, xcode_args: l
 
     swift_explicit = slot_dd / "Build" / "Intermediates.noindex" / "SwiftExplicitPrecompiledModules"
     clang_explicit = slot_dd / "Build" / "Intermediates.noindex" / "ExplicitPrecompiledModules"
+    build_db = slot_dd / "Build" / "Intermediates.noindex" / "XCBuildData" / "build.db"
     session_validation = slot_dd / "ModuleCache.noindex" / "Session.modulevalidation"
 
-    has_existing_caches = (
-        swift_explicit.exists() or clang_explicit.exists() or session_validation.exists()
-    )
+    # Self-heal slots left with dangling build.db references to missing ExplicitPrecompiledModules/*.scan.
+    if build_db.is_file() and not _has_explicit_scan_or_pcm(clang_explicit):
+        try:
+            build_db.unlink()
+            print(
+                "tools/xcode-verify: removed stale XCBuildData/build.db (missing ExplicitPrecompiledModules scans)",
+                file=sys.stderr,
+                flush=True,
+            )
+        except OSError as exc:
+            print(
+                f"tools/xcode-verify: warning: failed to remove {build_db}: {exc}",
+                file=sys.stderr,
+            )
+
+    has_existing_caches = swift_explicit.exists() or session_validation.exists()
     invalidated = False
     if previous != current and (previous is not None or has_existing_caches):
         remove_tree_reliable(swift_explicit)
-        remove_tree_reliable(clang_explicit)
         try:
             if session_validation.exists() or session_validation.is_symlink():
                 session_validation.unlink()
@@ -299,8 +326,8 @@ def maybe_invalidate_explicit_module_caches(slot_dd: pathlib.Path, xcode_args: l
             )
         invalidated = True
         print(
-            "tools/xcode-verify: invalidated explicit module caches for project/FFI-header change "
-            "(preserved warm products and SDK caches)",
+            "tools/xcode-verify: invalidated SwiftExplicitPrecompiledModules for project/FFI-header change "
+            "(preserved warm products, ExplicitPrecompiledModules, and SDK caches)",
             file=sys.stderr,
             flush=True,
         )

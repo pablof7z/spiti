@@ -480,12 +480,13 @@ class XcodeVerifyTests(unittest.TestCase):
             text=True,
             check=True,
         )
-        self.assertNotIn("invalidated explicit module caches", res_same.stderr)
+        self.assertNotIn("invalidated SwiftExplicitPrecompiledModules", res_same.stderr)
         self.assertTrue(caches["swift_pcm"].exists())
         self.assertTrue(caches["clang_pcm"].exists())
         self.assertTrue(caches["session_val"].exists())
 
-        # Change header content AND backdate mtime older than before => must invalidate ONLY disposable caches.
+        # Change header content AND backdate mtime older than before => must invalidate ONLY
+        # SwiftExplicitPrecompiledModules and Session.modulevalidation, preserving ExplicitPrecompiledModules.
         hdr_a.write_text("typedef int v2_older_mtime;\n", encoding="utf-8")
         os.utime(hdr_a, (1600000000, 1600000000))
         res_changed = subprocess.run(
@@ -495,11 +496,12 @@ class XcodeVerifyTests(unittest.TestCase):
             text=True,
             check=True,
         )
-        self.assertIn("invalidated explicit module caches", res_changed.stderr)
+        self.assertIn("invalidated SwiftExplicitPrecompiledModules", res_changed.stderr)
         self.assertFalse(caches["swift_pcm"].exists())
-        self.assertFalse(caches["clang_pcm"].exists())
         self.assertFalse(caches["session_val"].exists())
-        # Products, intermediates, SDK explicit modules, and rest of ModuleCache.noindex preserved.
+        # ExplicitPrecompiledModules (tracked by XCBuildData/build.db), Products, intermediates,
+        # SDK explicit modules, and rest of ModuleCache.noindex preserved.
+        self.assertTrue(caches["clang_pcm"].exists())
         self.assertTrue((slot / "Build" / "Products" / "Debug-maccatalyst" / "Spiti.app" / "marker.txt").exists())
         self.assertTrue(
             (slot / "Build" / "Intermediates.noindex" / "Spiti.build" / "Debug-maccatalyst" / "Spiti.build" / "state.bin").exists()
@@ -526,13 +528,35 @@ class XcodeVerifyTests(unittest.TestCase):
             text=True,
             check=True,
         )
-        self.assertIn("invalidated explicit module caches", res.stderr)
+        self.assertIn("invalidated SwiftExplicitPrecompiledModules", res.stderr)
         self.assertFalse(caches["swift_pcm"].exists())
-        self.assertFalse(caches["clang_pcm"].exists())
         self.assertFalse(caches["session_val"].exists())
+        self.assertTrue(caches["clang_pcm"].exists())
         self.assertTrue(caches["sdk_pcm"].exists())
         self.assertTrue(caches["keep_modcache"].exists())
         self.assertTrue((slot / "Build" / "Products" / "Debug-iphonesimulator" / "Spiti.app" / "marker.txt").exists())
+
+    def test_self_heals_stale_build_db_when_explicit_precompiled_scans_missing(self) -> None:
+        slot = self.seed_warm_slice("Debug-maccatalyst")
+        proj_a, _ = self.seed_worktree_project("wt-heal", "hdr\n")
+        build_db = slot / "Build" / "Intermediates.noindex" / "XCBuildData" / "build.db"
+        build_db.parent.mkdir(parents=True, exist_ok=True)
+        build_db.write_text("stale-db", encoding="utf-8")
+        # Empty ExplicitPrecompiledModules (only modules.timestamp, no .scan/.pcm).
+        exp_dir = slot / "Build" / "Intermediates.noindex" / "ExplicitPrecompiledModules"
+        exp_dir.mkdir(parents=True, exist_ok=True)
+        (exp_dir / "modules.timestamp").write_text("", encoding="utf-8")
+
+        res = subprocess.run(
+            [str(XCODE_VERIFY), "build", "-project", str(proj_a)],
+            env=self.base_env(),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertIn("removed stale XCBuildData/build.db", res.stderr)
+        self.assertFalse(build_db.exists())
+        self.assertTrue((slot / "Build" / "Products" / "Debug-maccatalyst" / "Spiti.app" / "marker.txt").exists())
 
     def test_rejected_admission_does_not_invalidate_module_caches(self) -> None:
         slot = self.seed_warm_slice("Debug-maccatalyst")
