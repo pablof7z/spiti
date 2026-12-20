@@ -148,10 +148,21 @@ impl<'a> FolderProjection<'a> {
     /// Reconciles all Markdown notes between disk and CRDT storage.
     /// Returns `true` if any CRDT room or disk file changed, `false` if already in sync.
     pub fn reconcile_notes(&mut self) -> Result<bool> {
+        let local_unlinked = self.files.uses_ignore_rules() && !self.store.contains(PEOPLE_ROOM)?;
         let (mut changed, paths, mut catalog_vv) = self.prepare_reconcile_notes()?;
         changed |= self.reconcile_note_batch(&paths, &mut catalog_vv)?;
-        changed |= self.reconcile_assets()?;
-        changed |= self.reconcile_settings()?;
+        if !local_unlinked {
+            changed |= self.reconcile_assets()?;
+            changed |= self.reconcile_settings()?;
+        } else {
+            let disk_settings = self.files.list_settings()?;
+            if !disk_settings.is_empty() {
+                let (settings_changed, settings_paths, mut settings_vv) =
+                    self.prepare_reconcile_existing_settings_only(disk_settings)?;
+                changed |= settings_changed;
+                changed |= self.reconcile_settings_batch(&settings_paths, &mut settings_vv)?;
+            }
+        }
         Ok(changed)
     }
 
@@ -164,9 +175,15 @@ impl<'a> FolderProjection<'a> {
     ) -> Result<bool> {
         const RECONCILE_CHUNK_SIZE: usize = 64;
         let lock_err = || anyhow::anyhow!("could not open folder checkpoints");
+        let local_unlinked = if files.uses_ignore_rules() {
+            let guard = store.lock().map_err(|_| lock_err())?;
+            !guard.contains(PEOPLE_ROOM)?
+        } else {
+            false
+        };
         // Walk the filesystem once *outside* `store.lock()` so concurrent CLI reads
         // and P2P sync tasks are never blocked behind directory traversal.
-        let disk = files.list_all()?;
+        let disk = files.list_all_with_options(!local_unlinked)?;
         let (mut changed, paths, mut catalog_vv) = {
             let mut guard = store.lock().map_err(|_| lock_err())?;
             FolderProjection::new(&mut guard, files)
@@ -178,31 +195,47 @@ impl<'a> FolderProjection<'a> {
             changed |= FolderProjection::new(&mut guard, files)
                 .reconcile_note_batch(chunk, &mut catalog_vv)?;
         }
-        let (assets_changed, asset_paths, mut assets_vv) = {
-            std::thread::yield_now();
-            let mut guard = store.lock().map_err(|_| lock_err())?;
-            FolderProjection::new(&mut guard, files)
-                .prepare_reconcile_assets_with_disk_paths(disk.assets)?
-        };
-        changed |= assets_changed;
-        for chunk in asset_paths.chunks(RECONCILE_CHUNK_SIZE) {
-            std::thread::yield_now();
-            let mut guard = store.lock().map_err(|_| lock_err())?;
-            changed |= FolderProjection::new(&mut guard, files)
-                .reconcile_asset_batch(chunk, &mut assets_vv)?;
-        }
-        let (settings_changed, settings_paths, mut settings_vv) = {
-            std::thread::yield_now();
-            let mut guard = store.lock().map_err(|_| lock_err())?;
-            FolderProjection::new(&mut guard, files)
-                .prepare_reconcile_settings_with_disk_paths(disk.settings)?
-        };
-        changed |= settings_changed;
-        for chunk in settings_paths.chunks(RECONCILE_CHUNK_SIZE) {
-            std::thread::yield_now();
-            let mut guard = store.lock().map_err(|_| lock_err())?;
-            changed |= FolderProjection::new(&mut guard, files)
-                .reconcile_settings_batch(chunk, &mut settings_vv)?;
+        if !local_unlinked {
+            let (assets_changed, asset_paths, mut assets_vv) = {
+                std::thread::yield_now();
+                let mut guard = store.lock().map_err(|_| lock_err())?;
+                FolderProjection::new(&mut guard, files)
+                    .prepare_reconcile_assets_with_disk_paths(disk.assets)?
+            };
+            changed |= assets_changed;
+            for chunk in asset_paths.chunks(RECONCILE_CHUNK_SIZE) {
+                std::thread::yield_now();
+                let mut guard = store.lock().map_err(|_| lock_err())?;
+                changed |= FolderProjection::new(&mut guard, files)
+                    .reconcile_asset_batch(chunk, &mut assets_vv)?;
+            }
+            let (settings_changed, settings_paths, mut settings_vv) = {
+                std::thread::yield_now();
+                let mut guard = store.lock().map_err(|_| lock_err())?;
+                FolderProjection::new(&mut guard, files)
+                    .prepare_reconcile_settings_with_disk_paths(disk.settings)?
+            };
+            changed |= settings_changed;
+            for chunk in settings_paths.chunks(RECONCILE_CHUNK_SIZE) {
+                std::thread::yield_now();
+                let mut guard = store.lock().map_err(|_| lock_err())?;
+                changed |= FolderProjection::new(&mut guard, files)
+                    .reconcile_settings_batch(chunk, &mut settings_vv)?;
+            }
+        } else if !disk.settings.is_empty() {
+            let (settings_changed, settings_paths, mut settings_vv) = {
+                std::thread::yield_now();
+                let mut guard = store.lock().map_err(|_| lock_err())?;
+                FolderProjection::new(&mut guard, files)
+                    .prepare_reconcile_existing_settings_only(disk.settings)?
+            };
+            changed |= settings_changed;
+            for chunk in settings_paths.chunks(RECONCILE_CHUNK_SIZE) {
+                std::thread::yield_now();
+                let mut guard = store.lock().map_err(|_| lock_err())?;
+                changed |= FolderProjection::new(&mut guard, files)
+                    .reconcile_settings_batch(chunk, &mut settings_vv)?;
+            }
         }
         Ok(changed)
     }
@@ -870,6 +903,16 @@ impl<'a> FolderProjection<'a> {
     pub(crate) fn prepare_reconcile_settings(&mut self) -> Result<(bool, Vec<String>, Vec<u8>)> {
         let disk_paths = self.files.list_settings()?;
         self.prepare_reconcile_settings_with_disk_paths(disk_paths)
+    }
+
+    pub(crate) fn prepare_reconcile_existing_settings_only(
+        &mut self,
+        disk_paths: BTreeSet<String>,
+    ) -> Result<(bool, Vec<String>, Vec<u8>)> {
+        let changed = self.cleanup_and_dedup_settings()?;
+        let catalog_doc = self.store.load(SETTINGS_ROOM)?;
+        let settings_vv = catalog_doc.document.oplog_vv().encode();
+        Ok((changed, disk_paths.into_iter().collect(), settings_vv))
     }
 
     pub(crate) fn prepare_reconcile_settings_with_disk_paths(

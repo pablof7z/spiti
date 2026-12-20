@@ -93,6 +93,49 @@ struct SpitiNoteDeepLink: Equatable, Hashable, Sendable {
         guard let url else { return false }
         return url.scheme?.lowercased() == "spiti" && url.host?.lowercased() == "note"
     }
+}
+
+struct SpitiFolderDeepLink: Equatable, Hashable, Sendable {
+    let folderPath: String
+    let relativePath: String?
+    let createIfMissing: Bool
+    let disposition: OpenDisposition?
+
+    init?(url: URL) {
+        guard url.scheme?.lowercased() == "spiti",
+              url.host?.lowercased() == "folder",
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let items = components.queryItems
+        else {
+            return nil
+        }
+        guard let rawPath = items.first(where: { $0.name == "path" })?.value?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawPath.isEmpty
+        else {
+            return nil
+        }
+        let rawFile = items.first(where: { $0.name == "file" })?.value?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let create = items.first(where: { $0.name == "create" })?.value == "1"
+        let rawDisposition = items.first(where: { $0.name == "disposition" })?.value?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let parsedDisposition = rawDisposition.flatMap { $0.isEmpty ? nil : SpitiNoteDeepLink.parseDisposition($0) }
+
+        self.folderPath = rawPath
+        self.relativePath = (rawFile?.isEmpty == false) ? rawFile : nil
+        self.createIfMissing = create
+        self.disposition = parsedDisposition
+    }
+
+    static func isSpitiFolderURL(_ url: URL?) -> Bool {
+        guard let url else { return false }
+        return url.scheme?.lowercased() == "spiti" && url.host?.lowercased() == "folder"
+    }
+}
+
+extension SpitiNoteDeepLink {
 
     /// Accepts either canonical opaque logical paths (`"/"`, `"/views/todos"`, `"/projects/spiti"`)
     /// or legacy storage paths (root note, `"views/todos.md"`), rejecting traversal and control chars.

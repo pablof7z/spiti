@@ -47,6 +47,8 @@ struct SettingsView: View {
     let leaveGroup: (JoinedGroupEntry) async throws -> Void
     let pairingCoordinator: DevicePairingCoordinator
     let acceptPairingLink: (DevicePairingLink) async throws -> Int
+    var promoteLocalWorkspace: ((String, String) async throws -> Void)? = nil
+    var openLocalFolder: (() -> Void)? = nil
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -271,7 +273,9 @@ struct SettingsView: View {
                 switchGroup: switchGroup,
                 createGroup: createGroup,
                 joinGroup: joinGroup,
-                leaveGroup: leaveGroup
+                leaveGroup: leaveGroup,
+                promoteLocalWorkspace: promoteLocalWorkspace,
+                openLocalFolder: openLocalFolder
             )
             .id(store.groupID)
         case .devices:
@@ -345,7 +349,9 @@ struct SettingsView: View {
                                 switchGroup: switchGroup,
                                 createGroup: createGroup,
                                 joinGroup: joinGroup,
-                                leaveGroup: leaveGroup
+                                leaveGroup: leaveGroup,
+                                promoteLocalWorkspace: promoteLocalWorkspace,
+                                openLocalFolder: openLocalFolder
                             )
                         } label: {
                             HStack(spacing: 12) {
@@ -504,6 +510,8 @@ struct GroupsListView: View {
     let createGroup: (String, String) async throws -> Void
     let joinGroup: (NotesInvite) async throws -> Void
     let leaveGroup: (JoinedGroupEntry) async throws -> Void
+    var promoteLocalWorkspace: ((String, String) async throws -> Void)? = nil
+    var openLocalFolder: (() -> Void)? = nil
 
     @State private var showingCreateGroup = false
     @State private var showingQRScanner = false
@@ -540,29 +548,38 @@ struct GroupsListView: View {
                         if isActive {
                             let activeName = store.groupName ?? entry.name
                             let activeCount = activeMemberCount > 0 ? activeMemberCount : entry.memberCount
+                            let subtitle = entry.isLocalOnly
+                                ? "Active · Local folder"
+                                : activeGroupSubtitle(count: activeCount)
                             NavigationLink {
                                 GroupSettingsView(
                                     store: store,
-                                    sync: sync
+                                    sync: sync,
+                                    promoteLocalWorkspace: promoteLocalWorkspace
                                 )
                                 .id(store.groupID)
                             } label: {
                                 groupRowContent(
                                     name: activeName,
-                                    subtitle: activeGroupSubtitle(count: activeCount),
+                                    subtitle: subtitle,
                                     isActive: true,
+                                    isLocalOnly: entry.isLocalOnly,
                                     isBusy: leavingLocation == entry.location
                                 )
                             }
                             .accessibilityIdentifier("settings-group-row")
                         } else {
+                            let subtitle: String? = entry.isLocalOnly
+                                ? "Local folder"
+                                : (entry.memberCount > 0 ? memberCountLabel(entry.memberCount) : nil)
                             Button {
                                 Task { await selectInactiveGroup(entry) }
                             } label: {
                                 groupRowContent(
                                     name: entry.name,
-                                    subtitle: entry.memberCount > 0 ? memberCountLabel(entry.memberCount) : nil,
+                                    subtitle: subtitle,
                                     isActive: false,
+                                    isLocalOnly: entry.isLocalOnly,
                                     isBusy: switchingLocation == entry.location || leavingLocation == entry.location
                                 )
                                 .contentShape(Rectangle())
@@ -573,7 +590,7 @@ struct GroupsListView: View {
                         }
                     }
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button("Leave", role: .destructive) {
+                        Button(entry.isLocalOnly ? "Remove" : "Leave", role: .destructive) {
                             pendingLeaveGroup = entry
                         }
                         .accessibilityIdentifier("settings-leave-group-\(entry.location.storageIdentifier)")
@@ -589,7 +606,10 @@ struct GroupsListView: View {
                         Button(role: .destructive) {
                             pendingLeaveGroup = entry
                         } label: {
-                            Label("Leave Group", systemImage: "rectangle.portrait.and.arrow.right")
+                            Label(
+                                entry.isLocalOnly ? "Remove from Spiti+" : "Leave Group",
+                                systemImage: entry.isLocalOnly ? "trash" : "rectangle.portrait.and.arrow.right"
+                            )
                         }
                     }
                 }
@@ -601,6 +621,15 @@ struct GroupsListView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    if DevicePlatform.isMac, let openLocalFolder {
+                        Button {
+                            openLocalFolder()
+                        } label: {
+                            Label("Open Folder…", systemImage: "folder.badge.plus")
+                        }
+                        .accessibilityIdentifier("settings-menu-open-folder")
+                    }
+
                     Button {
                         showingCreateGroup = true
                     } label: {
@@ -675,9 +704,18 @@ struct GroupsListView: View {
         }
     }
 
-    private func groupRowContent(name: String, subtitle: String?, isActive: Bool, isBusy: Bool) -> some View {
+    private func groupRowContent(
+        name: String,
+        subtitle: String?,
+        isActive: Bool,
+        isLocalOnly: Bool = false,
+        isBusy: Bool
+    ) -> some View {
         HStack(spacing: 12) {
-            SettingsIconBadge(systemImage: "house.fill", color: isActive ? Color(.secondaryLabel) : Color(.systemGray))
+            SettingsIconBadge(
+                systemImage: isLocalOnly ? "folder.fill" : "house.fill",
+                color: isActive ? Color(.secondaryLabel) : Color(.systemGray)
+            )
             VStack(alignment: .leading, spacing: 2) {
                 Text(name)
                     .font(.body.weight(isActive ? .semibold : .regular))
@@ -1429,17 +1467,28 @@ struct ProfileSettingsView: View {
 struct GroupSettingsView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
+    var promoteLocalWorkspace: ((String, String) async throws -> Void)? = nil
     @State private var draftGroupName: String
     @State private var groupNameError: String?
+    @State private var showingPromoteSheet = false
+    @State private var promoteName: String = ""
+    @State private var isPromoting = false
+    @State private var promoteError: String?
     @FocusState private var isGroupNameFocused: Bool
 
     init(
         store: WorkspaceStore,
-        sync: WorkspaceSyncCoordinator
+        sync: WorkspaceSyncCoordinator,
+        promoteLocalWorkspace: ((String, String) async throws -> Void)? = nil
     ) {
         self.store = store
         self.sync = sync
-        _draftGroupName = State(initialValue: store.groupName ?? "")
+        self.promoteLocalWorkspace = promoteLocalWorkspace
+        _draftGroupName = State(initialValue: store.groupName ?? store.folder?.url.lastPathComponent ?? "")
+    }
+
+    private var isLocalOnlyFolder: Bool {
+        !sync.isLinked && store.folder != nil
     }
 
     private var activeMembersCount: Int {
@@ -1506,22 +1555,51 @@ struct GroupSettingsView: View {
                 }
             }
 
-            Section {
-                NavigationLink {
-                    GroupMembersView(store: store, sync: sync)
-                } label: {
-                    HStack(spacing: 12) {
-                        SettingsIconBadge(systemImage: "person.2.fill", color: .green, size: 26)
-                        Text("Members")
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                        Spacer(minLength: 8)
-                        Text("\(activeMembersCount)")
+            if isLocalOnlyFolder {
+                Section {
+                    if let folderPath = store.folder?.url.path {
+                        LabeledContent("Folder") {
+                            Text((folderPath as NSString).abbreviatingWithTildeInPath)
+                                .foregroundStyle(HighContrastTint.secondaryText)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                    LabeledContent("Sync") {
+                        Text("Local only")
                             .foregroundStyle(HighContrastTint.secondaryText)
                     }
+                    if promoteLocalWorkspace != nil {
+                        Button {
+                            promoteName = store.folder?.url.lastPathComponent ?? "Workspace"
+                            promoteError = nil
+                            showingPromoteSheet = true
+                        } label: {
+                            Label("Turn on Sync / Share…", systemImage: "icloud.and.arrow.up")
+                        }
+                        .accessibilityIdentifier("workspace-turn-on-sync-button")
+                    }
                 }
-                .accessibilityIdentifier("group-members-row")
+            }
+
+            Section {
+                if !isLocalOnlyFolder {
+                    NavigationLink {
+                        GroupMembersView(store: store, sync: sync)
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(systemImage: "person.2.fill", color: .green, size: 26)
+                            Text("Members")
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                            Spacer(minLength: 8)
+                            Text("\(activeMembersCount)")
+                                .foregroundStyle(HighContrastTint.secondaryText)
+                        }
+                    }
+                    .accessibilityIdentifier("group-members-row")
+                }
 
                 NavigationLink {
                     PathAppearanceContentView(
@@ -1565,6 +1643,66 @@ struct GroupSettingsView: View {
             if !isGroupNameFocused, let updated {
                 draftGroupName = updated
             }
+        }
+        .sheet(isPresented: $showingPromoteSheet) {
+            NavigationStack {
+                Form {
+                    Section("Workspace") {
+                        TextField("Workspace name", text: $promoteName)
+                            .textInputAutocapitalization(.words)
+                            .disabled(isPromoting)
+                            .accessibilityIdentifier("promote-workspace-name-field")
+                    }
+                    Section("What Gets Shared") {
+                        Label("Markdown notes and non-ignored attachments in this folder sync in place.", systemImage: "doc.text")
+                            .font(.footnote)
+                        Label("Files matching ~/.spiti/ignore and .gitignore, plus symlinks, stay excluded.", systemImage: "eye.slash")
+                            .font(.footnote)
+                        Label("Your local folder and existing edits remain untouched.", systemImage: "folder")
+                            .font(.footnote)
+                    }
+                    if let promoteError {
+                        Section {
+                            Text(promoteError)
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                        }
+                    }
+                }
+                .formStyle(.grouped)
+                .navigationTitle("Turn on Sync")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { showingPromoteSheet = false }
+                            .disabled(isPromoting)
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(isPromoting ? "Starting…" : "Turn on Sync") {
+                            Task { await performPromoteToSync() }
+                        }
+                        .disabled(isPromoting || promoteName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityIdentifier("promote-workspace-confirm-button")
+                    }
+                }
+            }
+        }
+    }
+
+    private func performPromoteToSync() async {
+        guard let promoteLocalWorkspace else { return }
+        let trimmed = promoteName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        isPromoting = true
+        promoteError = nil
+        defer { isPromoting = false }
+        do {
+            let displayName = store.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            try await promoteLocalWorkspace(trimmed, displayName)
+            draftGroupName = store.groupName ?? trimmed
+            showingPromoteSheet = false
+        } catch {
+            promoteError = error.localizedDescription
         }
     }
 

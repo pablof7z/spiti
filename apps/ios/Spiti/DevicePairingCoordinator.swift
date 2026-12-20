@@ -132,12 +132,13 @@ final class DevicePairingCoordinator {
         var inactiveQueries: [(groupID: UUID, path: String)] = []
 
         for entry in joinedGroups {
+            guard let groupID = entry.groupID else { continue }
             if let activeSync, entry.location == activeLocation {
                 if let devices = try? activeSync.store.notes.linkedDevices() {
-                    activeInputs.append(.init(groupID: entry.groupID, devices: devices))
+                    activeInputs.append(.init(groupID: groupID, devices: devices))
                 }
             } else {
-                inactiveQueries.append((entry.groupID, statePath(for: entry.location)))
+                inactiveQueries.append((groupID, statePath(for: entry.location)))
             }
         }
 
@@ -187,7 +188,8 @@ final class DevicePairingCoordinator {
         }
 
         var inactivePaths: [String] = []
-        for entry in joinedGroups where summary.groupIDs.contains(entry.groupID) {
+        for entry in joinedGroups {
+            guard let groupID = entry.groupID, summary.groupIDs.contains(groupID) else { continue }
             if let activeSync, entry.location == activeLocation {
                 _ = try activeSync.store.notes.removeDevice(
                     deviceId: targetDeviceID,
@@ -222,10 +224,10 @@ final class DevicePairingCoordinator {
         localFixture: Bool
     ) async throws -> DevicePairingHost {
         let inactivePaths = joinedGroups
-            .filter { $0.location != activeLocation }
+            .filter { $0.location != activeLocation && $0.isSynced }
             .map { statePath(for: $0.location) }
         return try await DevicePairingHost.start(
-            activeGroup: activeSync?.store.notes,
+            activeGroup: activeSync?.isLinked == true ? activeSync?.store.notes : nil,
             inactiveStatePaths: inactivePaths,
             displayName: displayName,
             avatar: avatarData,

@@ -49,6 +49,7 @@ rust_test(
         "cli_autostart_and_restart",
         "cli_batches",
         "cli_parser",
+        "open_local_directory",
         "peer_service",
         "read_concurrency",
         "spiti_groups",
