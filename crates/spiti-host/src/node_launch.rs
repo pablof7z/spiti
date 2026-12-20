@@ -60,6 +60,8 @@ pub struct RestartMarker {
     pub headless: bool,
     #[serde(default)]
     pub socket_path: Option<String>,
+    #[serde(default)]
+    pub control_socket_path: Option<String>,
 }
 
 impl RestartMarker {
@@ -84,11 +86,37 @@ impl RestartMarker {
     }
 
     pub fn matches_socket(&self, socket: &Path) -> bool {
-        match self.socket_path.as_deref() {
-            Some(recorded) if !recorded.is_empty() => Path::new(recorded) == socket,
-            _ => true,
+        let mut any_recorded = false;
+        if let Some(recorded) = self.socket_path.as_deref()
+            && !recorded.is_empty()
+        {
+            any_recorded = true;
+            if Path::new(recorded) == socket {
+                return true;
+            }
         }
+        if let Some(recorded) = self.control_socket_path.as_deref()
+            && !recorded.is_empty()
+        {
+            any_recorded = true;
+            if Path::new(recorded) == socket {
+                return true;
+            }
+        }
+        !any_recorded
     }
+}
+
+/// Returns `true` when a graceful restart targeting `socket` is currently in progress
+/// (fresh marker + live relauncher/app PID).
+pub fn is_restart_in_flight(socket: &Path) -> bool {
+    let Some(marker_path) = restart_marker_path() else {
+        return false;
+    };
+    let Some(marker) = read_restart_marker(&marker_path) else {
+        return false;
+    };
+    marker.matches_socket(socket) && marker.is_fresh(now_epoch_ms()) && marker.is_owner_alive()
 }
 
 #[cfg(unix)]
@@ -195,6 +223,48 @@ fn resolve_mac_app_bundle() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.exists())
 }
 
+#[cfg(any(target_os = "macos", target_abi = "macabi"))]
+fn is_default_mac_control_socket(socket: &Path) -> bool {
+    let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) else {
+        return false;
+    };
+    let home_path = PathBuf::from(home);
+    if env::var("SPITI_DEV_ISOLATION").is_ok_and(|v| v == "1") {
+        return socket == home_path.join(".spiti/dev/spiti.sock");
+    }
+    socket == home_path.join(".spiti/daemon/spiti.sock")
+}
+
+#[cfg(any(target_os = "macos", target_abi = "macabi"))]
+fn launch_mac_app(background: bool) -> Result<()> {
+    let mut cmd = Command::new("/usr/bin/open");
+    if background {
+        cmd.args(["-g", "-j"]);
+    }
+    if let Some(app_path) = resolve_mac_app_bundle() {
+        cmd.arg("-a").arg(app_path);
+    } else {
+        cmd.args(["-b", MAC_APP_BUNDLE_ID]);
+    }
+    if background {
+        cmd.args(["--args", "--headless-launch"]);
+        cmd.env("SPITI_HEADLESS_LAUNCH", "1");
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let status = cmd
+        .status()
+        .context("launch Spiti+.app via /usr/bin/open")?;
+    if !status.success() {
+        bail!(
+            "failed to launch Spiti+.app (exit status {:?})",
+            status.code()
+        );
+    }
+    Ok(())
+}
+
 fn spawn_host(socket: &Path, target: AutoStartTarget) -> Result<()> {
     if let Some(custom_cmd) = env::var_os("SPITI_AUTOSTART_CMD").filter(|v| !v.is_empty()) {
         let cmd_str = custom_cmd.to_string_lossy();
@@ -215,32 +285,7 @@ fn spawn_host(socket: &Path, target: AutoStartTarget) -> Result<()> {
         AutoStartTarget::MacApp { background } => {
             #[cfg(any(target_os = "macos", target_abi = "macabi"))]
             {
-                let mut cmd = Command::new("/usr/bin/open");
-                if background {
-                    cmd.args(["-g", "-j"]);
-                }
-                if let Some(app_path) = resolve_mac_app_bundle() {
-                    cmd.arg("-a").arg(app_path);
-                } else {
-                    cmd.args(["-b", MAC_APP_BUNDLE_ID]);
-                }
-                if background {
-                    cmd.args(["--args", "--headless-launch"]);
-                    cmd.env("SPITI_HEADLESS_LAUNCH", "1");
-                }
-                cmd.stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null());
-                let status = cmd
-                    .status()
-                    .context("launch Spiti+.app via /usr/bin/open")?;
-                if !status.success() {
-                    bail!(
-                        "failed to launch Spiti+.app (exit status {:?})",
-                        status.code()
-                    );
-                }
-                Ok(())
+                launch_mac_app(background)
             }
             #[cfg(not(any(target_os = "macos", target_abi = "macabi")))]
             {
@@ -249,6 +294,12 @@ fn spawn_host(socket: &Path, target: AutoStartTarget) -> Result<()> {
             }
         }
         AutoStartTarget::ControlHost => {
+            #[cfg(any(target_os = "macos", target_abi = "macabi"))]
+            {
+                if is_default_mac_control_socket(socket) {
+                    return launch_mac_app(true);
+                }
+            }
             bail!(
                 "Spiti host is not running at {}; start it with `spiti headless`",
                 socket.display()
@@ -271,10 +322,22 @@ pub async fn ensure_socket_ready_or_autostart(
     let autostart_disabled = env::var("SPITI_NO_AUTOSTART").is_ok_and(|v| v == "1");
     let has_custom_autostart = env::var_os("SPITI_AUTOSTART_CMD").is_some_and(|v| !v.is_empty());
 
-    let can_autostart = !autostart_disabled
-        && (has_custom_autostart
-            || matches!(target, AutoStartTarget::MacApp { .. })
-                && cfg!(any(target_os = "macos", target_abi = "macabi")));
+    let mac_autostart = {
+        #[cfg(any(target_os = "macos", target_abi = "macabi"))]
+        {
+            match target {
+                AutoStartTarget::MacApp { .. } => true,
+                AutoStartTarget::ControlHost => is_default_mac_control_socket(socket),
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_abi = "macabi")))]
+        {
+            let _ = target;
+            false
+        }
+    };
+
+    let can_autostart = !autostart_disabled && (has_custom_autostart || mac_autostart);
 
     let lock_path = launch_lock_path(socket);
     #[cfg(unix)]

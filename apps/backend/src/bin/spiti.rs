@@ -1144,20 +1144,46 @@ async fn rpc_call_inner(
 }
 
 async fn run_watch(socket: &Path, group: Option<String>, args: WatchArgs) -> Result<()> {
-    let read_timeout = args
+    let deadline = args
         .timeout
-        .map(|secs| Duration::from_secs(secs.saturating_add(10)));
-    let resp = rpc_call_with_timeout(
-        socket,
-        &ControlRequest::Watch {
-            group,
-            path: args.path,
-            ignore_agent_edits: args.ignore_agent_edits,
-            timeout_secs: args.timeout,
-        },
-        read_timeout,
-    )
-    .await?;
+        .map(|secs| std::time::Instant::now() + Duration::from_secs(secs));
+    let mut attempts = 0usize;
+    let resp = loop {
+        let remaining_secs = deadline.map(|dl| {
+            dl.saturating_duration_since(std::time::Instant::now())
+                .as_secs()
+                .max(1)
+        });
+        let read_timeout = remaining_secs.map(|secs| Duration::from_secs(secs.saturating_add(10)));
+        match rpc_call_with_timeout(
+            socket,
+            &ControlRequest::Watch {
+                group: group.clone(),
+                path: args.path.clone(),
+                ignore_agent_edits: args.ignore_agent_edits,
+                timeout_secs: remaining_secs,
+            },
+            read_timeout,
+        )
+        .await
+        {
+            Ok(resp) => break resp,
+            Err(err) if attempts < 3 && spiti_host::node_launch::is_restart_in_flight(socket) => {
+                attempts += 1;
+                if let Some(dl) = deadline
+                    && std::time::Instant::now() >= dl
+                {
+                    return Err(err);
+                }
+                spiti_host::node_launch::ensure_socket_ready_or_autostart(
+                    socket,
+                    spiti_host::node_launch::AutoStartTarget::ControlHost,
+                )
+                .await?;
+            }
+            Err(err) => return Err(err),
+        }
+    };
 
     let status = resp
         .get("status")

@@ -348,16 +348,17 @@ final class WorkspacePool: ObservableObject {
     }
 
     #if targetEnvironment(macCatalyst)
-    /// Prewarms joined workspace sessions when Spiti+ launches headlessly in the menu bar
-    /// so P2P sync stays live even before any workspace window is opened.
-    func prewarmHeadlessSessions() async {
+    /// Prewarms all joined workspace sessions on macOS so P2P sync and the embedded
+    /// `ControlRequest` socket host serve every joined group before binding the socket.
+    func prewarmAllJoinedGroupsForControlHost() async {
         _ = try? await openSession(for: lastActiveLocation, priority: .utility)
-        for entry in groupRegistry.sortedGroups.prefix(maxWarmGroups) {
+        for entry in groupRegistry.sortedGroups {
             if entry.location != lastActiveLocation {
                 _ = try? await openSession(for: entry.location, priority: .utility)
             }
         }
         reconcileSyncActivity()
+        await registerAllSessionsWithControlHost()
     }
     #endif
 
@@ -719,8 +720,59 @@ final class WorkspacePool: ObservableObject {
         if activateIfForeground && hasActiveWindow {
             session.coordinator.setActive(true)
         }
+        #if targetEnvironment(macCatalyst)
+        registerSessionWithControlHost(session)
+        #endif
         sessionRevision += 1
     }
+
+    #if targetEnvironment(macCatalyst)
+    func registerAllSessionsWithControlHost() async {
+        guard !ProcessInfo.isBenchmarkIsolated,
+              ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+        else {
+            return
+        }
+        let entries: [(UUID, String, String)] = sessions.values.compactMap { session in
+            guard let groupID = session.store.groupID else { return nil }
+            let statePath = session.location
+                .directory(in: storageDirectory)
+                .appendingPathComponent("workspace.sqlite")
+                .path
+            return (groupID, statePath, session.store.markdownFolderURL.path)
+        }
+        await Task.detached(priority: .utility) {
+            for (groupID, statePath, markdownDir) in entries {
+                MacControlHostBridge.shared.registerGroup(
+                    groupID: groupID,
+                    statePath: statePath,
+                    markdownDir: markdownDir
+                )
+            }
+        }.value
+    }
+
+    private func registerSessionWithControlHost(_ session: WorkspaceSession) {
+        guard !ProcessInfo.isBenchmarkIsolated,
+              ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
+              let groupID = session.store.groupID
+        else {
+            return
+        }
+        let statePath = session.location
+            .directory(in: storageDirectory)
+            .appendingPathComponent("workspace.sqlite")
+            .path
+        let markdownDir = session.store.markdownFolderURL.path
+        Task.detached(priority: .utility) {
+            MacControlHostBridge.shared.registerGroup(
+                groupID: groupID,
+                statePath: statePath,
+                markdownDir: markdownDir
+            )
+        }
+    }
+    #endif
 
     /// Returns a warm `WorkspaceSession` for `location`, opening it off the main thread
     /// if not already cached. Concurrent requests for the same location share one load.
@@ -799,12 +851,17 @@ final class WorkspacePool: ObservableObject {
 
     /// Evicts warm sessions that are not displayed in any open window (e.g. on memory warning).
     func evictUnusedSessions() {
+        #if targetEnvironment(macCatalyst)
+        // On macOS, joined sessions stay warm so the embedded control host keeps serving CLI callers.
+        return
+        #else
         let visibleLocations = Set(windowLocations.values)
         let toEvict = sessions.keys.filter { !visibleLocations.contains($0) }
         for location in toEvict {
             guard let removed = sessions.removeValue(forKey: location) else { continue }
             Task { await removed.coordinator.stopSharing() }
         }
+        #endif
     }
 
     // MARK: - Profile Propagation
@@ -1191,6 +1248,12 @@ final class WorkspacePool: ObservableObject {
         activeLocation: WorkspaceLocation
     ) async throws -> (replacement: WorkspaceSession?, hadFallback: Bool) {
         if let loaded = sessions.removeValue(forKey: entry.location) {
+            #if targetEnvironment(macCatalyst)
+            let removedID = entry.groupID
+            Task.detached(priority: .utility) {
+                MacControlHostBridge.shared.unregisterGroup(groupID: removedID)
+            }
+            #endif
             loaded.calendarMirror.disableAll(removeCalendars: true)
             await loaded.coordinator.stopSharing()
         }

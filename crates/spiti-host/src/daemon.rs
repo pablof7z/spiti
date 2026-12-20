@@ -99,6 +99,7 @@ pub struct RunningGroup {
     pub peer: Arc<LocalNotes>,
     pub edit_lock: Arc<tokio::sync::Mutex<()>>,
     pub name: Arc<RwLock<Option<String>>>,
+    externally_owned: bool,
     stop_tx: watch::Sender<bool>,
     task: tokio::sync::Mutex<Option<JoinHandle<()>>>,
     hook_task: tokio::sync::Mutex<Option<JoinHandle<()>>>,
@@ -117,7 +118,9 @@ impl RunningGroup {
         if let Some(handle) = self.hook_task.lock().await.take() {
             let _ = handle.await;
         }
-        self.peer.pause().await;
+        if !self.externally_owned {
+            self.peer.pause().await;
+        }
     }
 }
 
@@ -184,6 +187,109 @@ impl GroupManager {
         }
     }
 
+    /// Creates a `GroupManager` for an embedded host (such as `Spiti+.app` on Mac Catalyst)
+    /// where the host UI owns group sessions and registers live `LocalNotes` peers dynamically.
+    pub fn new_embedded() -> Self {
+        Self {
+            groups_dir: None,
+            reconcile_interval: Duration::from_secs(2),
+            hooks_enabled: true,
+            hooks: Vec::new(),
+            hooks_log_path: None,
+            hook_error_store: None,
+            hook_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_HOOKS)),
+            groups: RwLock::new(BTreeMap::new()),
+            lifecycle_lock: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    pub fn is_embedded(&self) -> bool {
+        self.groups_dir.is_none()
+    }
+
+    /// Registers an already-open in-process group session (sharing its live `CheckpointStore`,
+    /// `SyncHub`, `Presence`, and `LocalBlobStore`) with this embedded `GroupManager`.
+    pub async fn register_live_group(
+        self: &Arc<Self>,
+        group_id: Uuid,
+        state_path: PathBuf,
+        markdown_dir: PathBuf,
+    ) -> Result<()> {
+        let _guard = self.lifecycle_lock.lock().await;
+        if let Some(previous) = self.groups.write().await.remove(&group_id) {
+            previous.stop().await;
+        }
+        fs::create_dir_all(&markdown_dir)
+            .with_context(|| format!("create markdown dir {}", markdown_dir.display()))?;
+
+        let (shared_store, live_peer) = LocalNotes::attach_live_peer(&state_path, None)
+            .with_context(|| {
+                format!("no live LocalNotes peer found for {}", state_path.display())
+            })?;
+        let workspace = Arc::new(FolderWorkspace::from_shared_store(
+            shared_store,
+            &state_path,
+            &markdown_dir,
+        )?);
+        let peer = Arc::new(live_peer);
+
+        let group_name = peer.group_name().ok().flatten();
+        let name_lock = Arc::new(RwLock::new(group_name));
+        let (stop_tx, _stop_rx) = watch::channel(false);
+
+        let has_plugin_subscribers = !notes_peer::plugins::PluginRegistry::from_compiled()
+            .hook_subscribers()
+            .is_empty();
+        let hook_handle =
+            if self.hooks_enabled && (!self.hooks.is_empty() || has_plugin_subscribers) {
+                let log_path = self.hooks_log_path.clone().unwrap_or_else(|| {
+                    state_path
+                        .parent()
+                        .unwrap_or_else(|| Path::new("."))
+                        .join("hooks.log.jsonl")
+                });
+                let error_store = self.hook_error_store.clone().unwrap_or_else(|| {
+                    Arc::new(HookErrorStore::new(hook_errors_path_for_log(&log_path)))
+                });
+                Some(spawn_group_hook_watcher_with_error_store(
+                    group_id,
+                    name_lock.clone(),
+                    markdown_dir.clone(),
+                    workspace.clone(),
+                    peer.clone(),
+                    self.hooks.clone(),
+                    log_path,
+                    error_store,
+                    self.hook_semaphore.clone(),
+                    stop_tx.subscribe(),
+                ))
+            } else {
+                None
+            };
+
+        let entry = Arc::new(RunningGroup {
+            group_id,
+            markdown_dir,
+            workspace,
+            peer,
+            edit_lock: Arc::new(tokio::sync::Mutex::new(())),
+            name: name_lock,
+            externally_owned: true,
+            stop_tx,
+            task: tokio::sync::Mutex::new(None),
+            hook_task: tokio::sync::Mutex::new(hook_handle),
+        });
+        self.groups.write().await.insert(group_id, entry);
+        Ok(())
+    }
+
+    pub async fn unregister_live_group(&self, group_id: Uuid) {
+        let _guard = self.lifecycle_lock.lock().await;
+        if let Some(entry) = self.groups.write().await.remove(&group_id) {
+            entry.stop().await;
+        }
+    }
+
     pub fn with_hooks(
         mut self,
         enabled: bool,
@@ -219,6 +325,7 @@ impl GroupManager {
             peer,
             edit_lock: Arc::new(tokio::sync::Mutex::new(())),
             name: Arc::new(RwLock::new(group_name)),
+            externally_owned: false,
             stop_tx,
             task: tokio::sync::Mutex::new(None),
             hook_task: tokio::sync::Mutex::new(None),
@@ -382,6 +489,7 @@ impl GroupManager {
             peer,
             edit_lock: Arc::new(tokio::sync::Mutex::new(())),
             name: name_lock,
+            externally_owned: false,
             stop_tx,
             task: tokio::sync::Mutex::new(Some(handle)),
             hook_task: tokio::sync::Mutex::new(hook_handle),

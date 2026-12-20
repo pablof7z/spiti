@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -208,12 +208,59 @@ pub struct PeerInviteInfo {
 pub struct LocalNotes {
     store: Arc<Mutex<CheckpointStore>>,
     reconcile_lock: Mutex<()>,
-    peer: GroupMobile,
+    peer: Arc<GroupMobile>,
     folder: Option<Arc<MarkdownRoot>>,
     plugins: crate::plugins::PluginRegistry,
 }
 
+type LivePeerEntry = (
+    std::sync::Weak<Mutex<CheckpointStore>>,
+    std::sync::Weak<GroupMobile>,
+);
+
+static LIVE_PEERS: std::sync::LazyLock<Mutex<HashMap<PathBuf, LivePeerEntry>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn canonical_state_key(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn register_live_peer(
+    state_path: &Path,
+    store: &Arc<Mutex<CheckpointStore>>,
+    peer: &Arc<GroupMobile>,
+) {
+    if let Ok(mut map) = LIVE_PEERS.lock() {
+        map.retain(|_, (s, p)| s.strong_count() > 0 && p.strong_count() > 0);
+        map.insert(
+            canonical_state_key(state_path),
+            (Arc::downgrade(store), Arc::downgrade(peer)),
+        );
+    }
+}
+
 impl LocalNotes {
+    /// Attaches to an already-open in-process `LocalNotes` for `state_path`, sharing
+    /// the exact `CheckpointStore`, `SyncHub`, `Presence`, and `LocalBlobStore`.
+    pub fn attach_live_peer(
+        state_path: &Path,
+        folder: Option<Arc<MarkdownRoot>>,
+    ) -> Option<(Arc<Mutex<CheckpointStore>>, Self)> {
+        let key = canonical_state_key(state_path);
+        let (store, peer) = {
+            let map = LIVE_PEERS.lock().ok()?;
+            let (weak_store, weak_peer) = map.get(&key)?;
+            (weak_store.upgrade()?, weak_peer.upgrade()?)
+        };
+        let local = Self {
+            store: store.clone(),
+            reconcile_lock: Mutex::new(()),
+            peer,
+            folder,
+            plugins: crate::plugins::PluginRegistry::from_compiled(),
+        };
+        Some((store, local))
+    }
     pub(crate) fn store_lock(
         &self,
     ) -> std::result::Result<std::sync::MutexGuard<'_, CheckpointStore>, String> {
@@ -556,8 +603,12 @@ pub fn resolve_workspace_link(
 impl LocalNotes {
     #[uniffi::constructor]
     pub fn open(path: String) -> Result<Self, WorkspaceError> {
-        let store = CheckpointStore::open(Path::new(&path)).map_err(|_| WorkspaceError::Open)?;
-        Self::from_store(Arc::new(Mutex::new(store))).map_err(|_| WorkspaceError::Open)
+        let state_path = Path::new(&path);
+        let store = CheckpointStore::open(state_path).map_err(|_| WorkspaceError::Open)?;
+        let local =
+            Self::from_store(Arc::new(Mutex::new(store))).map_err(|_| WorkspaceError::Open)?;
+        register_live_peer(state_path, &local.store, &local.peer);
+        Ok(local)
     }
 
     #[uniffi::constructor]
@@ -566,8 +617,8 @@ impl LocalNotes {
         folder_path: String,
     ) -> Result<Self, WorkspaceError> {
         std::fs::create_dir_all(&folder_path).map_err(|_| WorkspaceError::Open)?;
-        let mut store =
-            CheckpointStore::open(Path::new(&state_path)).map_err(|_| WorkspaceError::Open)?;
+        let state_ref = Path::new(&state_path);
+        let mut store = CheckpointStore::open(state_ref).map_err(|_| WorkspaceError::Open)?;
         let folder = Arc::new(
             MarkdownRoot::open(Path::new(&folder_path)).map_err(|_| WorkspaceError::Open)?,
         );
@@ -577,6 +628,7 @@ impl LocalNotes {
         let local = Self::from_store_with_folder(Arc::new(Mutex::new(store)), Some(folder))
             .map_err(|_| WorkspaceError::Open)?;
         local.reconcile_folder().map_err(|_| WorkspaceError::Open)?;
+        register_live_peer(state_ref, &local.store, &local.peer);
         Ok(local)
     }
 
@@ -1509,7 +1561,7 @@ impl LocalNotes {
         Ok(Self {
             store,
             reconcile_lock: Mutex::new(()),
-            peer,
+            peer: Arc::new(peer),
             folder,
             plugins: crate::plugins::PluginRegistry::from_compiled(),
         })
