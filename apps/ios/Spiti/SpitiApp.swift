@@ -917,6 +917,12 @@ private struct WorkspaceWindowHost: View {
                 SpitiBenchmarkDriver.startIfNeeded(seconds: seconds)
             }
         }
+        #if DEBUG
+        if let reviewOpenPath = ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_OPEN_PATH"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !reviewOpenPath.isEmpty {
+            pendingDeepLink = SpitiNoteDeepLink(groupID: session.store.groupID, path: reviewOpenPath)
+        }
+        #endif
         #endif
     }
 

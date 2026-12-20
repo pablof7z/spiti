@@ -4087,4 +4087,69 @@ extension BlockWorkspaceWorkflowTests {
             }
         }
     }
+
+    @MainActor
+    func testPinnedHoistHeaderElidedBreadcrumbsAndTopSettings() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "pinned-hoist-showcase"
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_DEV_ISOLATION"] = "1"
+        app.launch()
+
+        let screenshotDir = ProcessInfo.processInfo.environment["SPITI_SCREENSHOT_DIR"]
+        func saveShot(_ name: String) {
+            let shot = app.screenshot()
+            let attachment = XCTAttachment(screenshot: shot)
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            if let screenshotDir, !screenshotDir.isEmpty {
+                let url = URL(fileURLWithPath: screenshotDir).appendingPathComponent("\(name).png")
+                try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? shot.pngRepresentation.write(to: url)
+            }
+        }
+
+        // Bottom footer search/launcher buttons must be removed; top Settings button must exist.
+        let settingsBtn = app.buttons["sidebar-settings-button"].firstMatch
+        XCTAssertTrue(settingsBtn.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertFalse(app.buttons["sidebar-footer-search-button"].exists)
+        XCTAssertFalse(app.buttons["sidebar-footer-launcher-button"].exists)
+
+        // Click pinned Spiti+ to hoist it.
+        let pinnedSpiti = app.descendants(matching: .any)["sidebar-pinned-projects/spiti.md"].firstMatch
+        XCTAssertTrue(pinnedSpiti.waitForExistence(timeout: 10), app.debugDescription)
+        pinnedSpiti.tap()
+
+        // Hoisted sidebar root header must show Spiti+ (no Home > Projects > crumbs).
+        let hoistHeader = app.buttons["sidebar-hoist-root-projects/spiti.md"].firstMatch
+        XCTAssertTrue(hoistHeader.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.buttons["sidebar-hoist-crumb-home"].exists)
+        XCTAssertFalse(app.buttons["sidebar-hoist-crumb-projects.md"].exists)
+        Thread.sleep(forTimeInterval: 0.4)
+        saveShot("01-hoisted-pin")
+
+        // Expand Work -> Editor -> Mac editor toolbar and verify elided breadcrumb: [Home] > Spiti+ > Work > Editor > Mac editor toolbar.
+        let workRow = app.descendants(matching: .any)["sidebar-note-projects/spiti/work.md"].firstMatch
+        XCTAssertTrue(workRow.waitForExistence(timeout: 10), app.debugDescription)
+        workRow.tap()
+        Thread.sleep(forTimeInterval: 0.3)
+
+        let editorRow = app.descendants(matching: .any)["sidebar-note-projects/spiti/work/editor.md"].firstMatch
+        if editorRow.waitForExistence(timeout: 5) {
+            editorRow.tap()
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        let docRow = app.descendants(matching: .any)["sidebar-note-projects/spiti/work/editor/mac-editor-toolbar.md"].firstMatch
+        if docRow.waitForExistence(timeout: 5) {
+            docRow.tap()
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        saveShot("02-hoisted-descendant")
+
+        // Verify top Settings button opens Settings.
+        settingsBtn.tap()
+        Thread.sleep(forTimeInterval: 0.5)
+        saveShot("03-settings-opened")
+    }
 }

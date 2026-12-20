@@ -10,6 +10,7 @@ enum UIReviewScenario: String {
     case checklistQuickAdd = "checklist-quick-add"
     case checklistInlineLinks = "checklist-inline-links"
     case sidebarShowcase = "sidebar-showcase"
+    case pinnedHoistShowcase = "pinned-hoist-showcase"
     case sidebarTitleLayout = "sidebar-title-layout"
     case onboarding = "onboarding"
     case linkedSettings = "linked-settings"
@@ -125,6 +126,7 @@ enum SpitiReviewFixtures {
             || scenario == .gfmShowcase
             || scenario == .wysiwygMarkdown
             || scenario == .sidebarShowcase
+            || scenario == .pinnedHoistShowcase
             || scenario == .sidebarTitleLayout
             || scenario == .saveFailure
             || scenario == .linkedSettings
@@ -540,6 +542,59 @@ enum SpitiReviewFixtures {
 
             Fixed the kitchen sink quickly. #plumber #home
             """)
+
+        case .pinnedHoistShowcase:
+            store.edit(WorkspacePath.rootStoragePath, text: """
+            ---
+            icon: 🧭
+            ---
+            # Personal
+            Welcome to Personal workspace.
+            """)
+            store.edit("projects.md", text: """
+            ---
+            icon: 🛠️
+            ---
+            # Projects
+            All active projects.
+            """)
+            store.edit("projects/spiti.md", text: """
+            ---
+            icon: 🏠
+            ---
+            # Spiti+
+            Household notes app overview.
+            """)
+            store.edit("projects/spiti/browser-command-missing.md", text: "# Browser command missing\nDetails here.\n")
+            store.edit("projects/spiti/work.md", text: """
+            ---
+            icon: 🛠️
+            ---
+            # Work
+            Spiti+ work items.
+            """)
+            store.edit("projects/spiti/work/editor.md", text: """
+            ---
+            icon: ✍️
+            ---
+            # Editor
+            Editor subsystem work.
+            """)
+            store.edit("projects/spiti/work/editor/mac-editor-toolbar.md", text: """
+            # Mac editor toolbar
+
+            Configurable editor toolbar notes for Mac Catalyst verification.
+            """)
+            store.edit("projects/spiti-archive.md", text: """
+            ---
+            icon: 📦
+            ---
+            # Spiti Archive
+            Archived notes with a similar path prefix.
+            """)
+            store.edit("projects/spiti-archive/old-note.md", text: "# Old archive note\nMust not be elided.\n")
+            try? store.setPinned(true, path: "projects.md")
+            try? store.setPinned(true, path: "projects/spiti.md")
 
         case .sidebarTitleLayout:
             store.edit("a-long-note.md", text: "# A detailed list of supplies and measurements for the upstairs renovation")

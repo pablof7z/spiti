@@ -1607,17 +1607,14 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             uniquingKeysWith: { first, _ in first }
         )
 
-        let homeButton = try XCTUnwrap(buttonByID["sidebar-hoist-crumb-home"])
-        let oneButton = try XCTUnwrap(buttonByID["sidebar-hoist-crumb-1/README.md"])
-        let twoButton = try XCTUnwrap(buttonByID["sidebar-hoist-crumb-1/2/README.md"])
+        XCTAssertNil(buttonByID["sidebar-hoist-crumb-home"], "Hoisted sidebar header must not render ancestor breadcrumbs")
+        XCTAssertNil(buttonByID["sidebar-hoist-crumb-1/README.md"], "Hoisted sidebar header must not render parent breadcrumbs")
+        let hoistedRootButton = try XCTUnwrap(buttonByID["sidebar-hoist-root-1/2/README.md"])
+        XCTAssertEqual(hoistedRootButton.accessibilityLabel, "Two")
 
-        homeButton.sendActions(for: .touchUpInside)
-        oneButton.sendActions(for: .touchUpInside)
-        twoButton.sendActions(for: .touchUpInside)
+        hoistedRootButton.sendActions(for: .touchUpInside)
 
-        XCTAssertEqual(selectedHoistRoots.count, 2)
-        XCTAssertNil(selectedHoistRoots[0])
-        XCTAssertEqual(selectedHoistRoots[1], "1/README.md")
+        XCTAssertTrue(selectedHoistRoots.isEmpty)
         XCTAssertEqual(openedSelections, [.note(path: "1/2/README.md")])
 
         controller.update(

@@ -98,7 +98,6 @@ struct WorkspaceSplitView: View {
     @State private var toolbarActions = WorkspaceSplitToolbarActionsBox()
     #if targetEnvironment(macCatalyst)
     @State private var macTopBarHeight: CGFloat = 0
-    @State private var macBottomBarHeight: CGFloat = 0
     @State private var macSplitContainerSize: CGSize = .zero
     @State private var lastObservedActivePaneID: UUID?
     @StateObject private var hookErrorMonitor = MacHookErrorMonitor()
@@ -413,70 +412,13 @@ struct WorkspaceSplitView: View {
         return "Spiti+"
     }
 
-    #if targetEnvironment(macCatalyst)
-    private var profileDisplayName: String {
-        let local = store.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !local.isEmpty { return local }
-        let rosterName = store.roster?.currentMember?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return rosterName.isEmpty ? "Household Member" : rosterName
-    }
-
-    private var macProfileSettingsFooter: some View {
-        HStack(spacing: 2) {
-            Spacer(minLength: 0)
-
-            Button {
-                onShowSearch(nil, false)
-            } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.subheadline)
-                    .foregroundStyle(Color(.secondaryLabel))
-                    .frame(width: 32, height: 32)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Search")
-            .accessibilityLabel("Search")
-            .accessibilityIdentifier("sidebar-footer-search-button")
-
-            if let onOpenLauncher {
-                Button(action: onOpenLauncher) {
-                    Image(systemName: "command")
-                        .font(.subheadline)
-                        .foregroundStyle(Color(.secondaryLabel))
-                        .frame(width: 32, height: 32)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Launcher (⌘P)")
-                .accessibilityLabel("Launcher")
-                .accessibilityIdentifier("sidebar-footer-launcher-button")
-            }
-
-            Button(action: onShowSettings) {
-                Image(systemName: "gearshape")
-                    .font(.subheadline)
-                    .foregroundStyle(Color(.secondaryLabel))
-                    .frame(width: 32, height: 32)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Settings (⌘,)")
-            .accessibilityLabel("Settings, \(resolvedGroupTitle)")
-            .accessibilityIdentifier("sidebar-settings-button")
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-    }
-    #endif
-
     @ViewBuilder
     private func sidebar(tree: [WorkspaceSidebarNode]) -> some View {
         let rootIcon = store.rootNoteIcon
         let isRootUnseen = store.unseenPaths.contains(WorkspacePath.rootStoragePath.lowercased())
 
         #if targetEnvironment(macCatalyst)
-        let extraInsets = UIEdgeInsets(top: macTopBarHeight, left: 0, bottom: macBottomBarHeight, right: 0)
+        let extraInsets = UIEdgeInsets(top: macTopBarHeight, left: 0, bottom: 0, right: 0)
         #else
         let extraInsets: UIEdgeInsets = .zero
         #endif
@@ -610,6 +552,31 @@ struct WorkspaceSplitView: View {
         outline
             .ignoresSafeArea()
             .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+            .toolbar(removing: .sidebarToggle)
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button(action: onShowSettings) {
+                        Label("Settings", systemImage: "gearshape")
+                    }
+                    .buttonStyle(.plain)
+                    .help("Settings (⌘,)")
+                    .accessibilityLabel("Settings, \(resolvedGroupTitle)")
+                    .accessibilityIdentifier("sidebar-settings-button")
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            columnVisibility = (columnVisibility == .detailOnly) ? .all : .detailOnly
+                        }
+                    } label: {
+                        Label("Toggle Sidebar", systemImage: "sidebar.left")
+                    }
+                    .buttonStyle(.plain)
+                    .help("Toggle Sidebar")
+                    .accessibilityLabel("Toggle Sidebar")
+                    .accessibilityIdentifier("mac-toggle-sidebar-button")
+                }
+                .sharedBackgroundVisibility(.hidden)
+            }
             .safeAreaBar(edge: .top, spacing: 0) {
                 SidebarGroupSwitcherView(
                     groupTitle: resolvedGroupTitle,
@@ -627,10 +594,6 @@ struct WorkspaceSplitView: View {
                 .padding(.top, 2)
                 .padding(.bottom, 4)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { macTopBarHeight = $0 }
-            }
-            .safeAreaBar(edge: .bottom, spacing: 0) {
-                macProfileSettingsFooter
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { macBottomBarHeight = $0 }
             }
         #else
         outline
@@ -689,14 +652,49 @@ struct WorkspaceSplitView: View {
         let title: String
         let icon: String?
         let iconImage: UIImage?
+        let systemImage: String?
+        let hidesTitle: Bool
         let open: (() -> Void)?
 
-        init(title: String, icon: String? = nil, iconImage: UIImage? = nil, open: (() -> Void)? = nil) {
+        init(
+            title: String,
+            icon: String? = nil,
+            iconImage: UIImage? = nil,
+            systemImage: String? = nil,
+            hidesTitle: Bool = false,
+            open: (() -> Void)? = nil
+        ) {
             self.title = title
             self.icon = icon
             self.iconImage = iconImage
+            self.systemImage = systemImage
+            self.hidesTitle = hidesTitle
             self.open = open
         }
+    }
+
+    /// Elides ancestors strictly above `hoistRootPath` when the document belongs to that hoisted
+    /// subtree (matched by exact case-insensitive path identity, never raw string prefix).
+    static func hoistAdjustedParents(
+        parents: [WorkspaceHierarchyItem],
+        currentPath: String?,
+        hoistRootPath: String?
+    ) -> (isHoistedMatch: Bool, parents: [WorkspaceHierarchyItem]) {
+        guard let hoistRootPath, !hoistRootPath.isEmpty else {
+            return (false, parents)
+        }
+        if let currentPath, currentPath.caseInsensitiveCompare(hoistRootPath) == .orderedSame {
+            return (true, [])
+        }
+        if let matchIndex = parents.firstIndex(where: { parent in
+            if case .note(let parentPath) = parent.target {
+                return parentPath.caseInsensitiveCompare(hoistRootPath) == .orderedSame
+            }
+            return false
+        }) {
+            return (true, Array(parents[matchIndex...]))
+        }
+        return (false, parents)
     }
 
     private var macMaxBreadcrumbWidth: CGFloat {
@@ -710,6 +708,7 @@ struct WorkspaceSplitView: View {
 
     private func buildMacBreadcrumbs(
         for destination: WorkspaceDestination,
+        onOpenHome: @escaping () -> Void,
         onOpenParent: @escaping (WorkspaceHierarchyTarget) -> Void,
         onOpenPath: @escaping (String) -> Void
     ) -> [MacBreadcrumb]? {
@@ -749,7 +748,23 @@ struct WorkspaceSplitView: View {
             entriesForFallback: store.linkMetadata.entries,
             sidebarTree: store.sidebarTree
         )
-        crumbs += hierarchy.parents.map { parent in
+        let activeHoistRootPath = showsSidebar
+            ? hoistState.activeContext(in: store.sidebarTree)?.rootNode.notePath
+            : nil
+        let adjusted = Self.hoistAdjustedParents(
+            parents: hierarchy.parents,
+            currentPath: path,
+            hoistRootPath: activeHoistRootPath
+        )
+        if adjusted.isHoistedMatch {
+            crumbs.append(MacBreadcrumb(
+                title: "Home",
+                systemImage: "house",
+                hidesTitle: true,
+                open: onOpenHome
+            ))
+        }
+        crumbs += adjusted.parents.map { parent in
             let parentImage: UIImage? = {
                 if case .note(let parentPath) = parent.target {
                     return store.noteIconImage(forPath: parentPath, frontmatterIcon: parent.icon)
@@ -778,9 +793,10 @@ struct WorkspaceSplitView: View {
     }
 
     private func macBreadcrumbTargetIdentity(for destination: WorkspaceDestination) -> String {
+        let hoistSuffix = showsSidebar ? (hoistState.hoistRootPath ?? "") : ""
         switch destination {
-        case .file(let p, _, _): return p
-        case .newDraft(let d): return d.directory
+        case .file(let p, _, _): return "\(p)|\(hoistSuffix)"
+        case .newDraft(let d): return "\(d.directory)|\(hoistSuffix)"
         case .search, .web: return ""
         }
     }
@@ -789,6 +805,10 @@ struct WorkspaceSplitView: View {
         guard let destination,
               let crumbs = buildMacBreadcrumbs(
                   for: destination,
+                  onOpenHome: {
+                      detailNavPath = []
+                      selection = .home
+                  },
                   onOpenParent: { target in
                       detailNavPath = []
                       handleJumpToHierarchy(target)
@@ -815,13 +835,17 @@ struct WorkspaceSplitView: View {
             }
             let isCurrent = (index == breadcrumbs.count - 1)
             let font = UIFont.systemFont(ofSize: 13, weight: isCurrent ? .semibold : .regular)
-            let textWidth = ceil((crumb.title as NSString).size(withAttributes: [.font: font]).width)
+            let textWidth: CGFloat = crumb.hidesTitle
+                ? 0
+                : ceil((crumb.title as NSString).size(withAttributes: [.font: font]).width)
             let iconWidth: CGFloat
             if crumb.iconImage != nil {
-                iconWidth = 14 + 5
+                iconWidth = 14 + (crumb.hidesTitle ? 0 : 5)
             } else if let icon = crumb.icon, !icon.isEmpty, WorkspacePath.attachmentKind(for: icon) != .image {
                 let measuredIcon = ceil((icon as NSString).size(withAttributes: [.font: emojiFont]).width)
-                iconWidth = max(18, measuredIcon) + 5
+                iconWidth = max(18, measuredIcon) + (crumb.hidesTitle ? 0 : 5)
+            } else if let systemImage = crumb.systemImage, !systemImage.isEmpty {
+                iconWidth = 16 + (crumb.hidesTitle ? 0 : 5)
             } else {
                 iconWidth = 0
             }
@@ -843,12 +867,19 @@ struct WorkspaceSplitView: View {
                 Text(icon)
                     .font(.system(size: 13))
                     .fixedSize()
+            } else if let systemImage = crumb.systemImage, !systemImage.isEmpty {
+                Image(systemName: systemImage)
+                    .font(.system(size: 13, weight: .regular))
+                    .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
+                    .fixedSize()
             }
-            Text(crumb.title)
-                .font(.system(size: 13, weight: isCurrent ? .semibold : .regular))
-                .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
+            if !crumb.hidesTitle {
+                Text(crumb.title)
+                    .font(.system(size: 13, weight: isCurrent ? .semibold : .regular))
+                    .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
         }
     }
 
@@ -869,6 +900,7 @@ struct WorkspaceSplitView: View {
                         .contentShape(Rectangle())
                         .onTapGesture(perform: open)
                         .help(crumb.title)
+                        .accessibilityLabel(crumb.title)
                         .accessibilityAddTraits(.isButton)
                         .accessibilityAction { open() }
                         .layoutPriority(0)
@@ -907,6 +939,12 @@ struct WorkspaceSplitView: View {
             detailRootContent
                 .modifier(
                     MacDetailLeadingToolbarModifier(
+                        showsSidebarToggle: showsSidebar && columnVisibility == .detailOnly,
+                        onToggleSidebar: {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                columnVisibility = .all
+                            }
+                        },
                         canGoBack: canGoBack,
                         canGoForward: canGoForward,
                         showsLeadingSpacer: canGoBack || canGoForward,
@@ -1584,6 +1622,12 @@ struct WorkspaceSplitView: View {
                     }
                     .modifier(
                         MacDetailLeadingToolbarModifier(
+                            showsSidebarToggle: showsSidebar && columnVisibility == .detailOnly,
+                            onToggleSidebar: {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    columnVisibility = .all
+                                }
+                            },
                             canGoBack: canGoBack,
                             canGoForward: canGoForward,
                             showsLeadingSpacer: canGoBack || canGoForward,
@@ -1743,6 +1787,9 @@ struct WorkspaceSplitView: View {
     ) -> [MacBreadcrumb]? {
         buildMacBreadcrumbs(
             for: destination,
+            onOpenHome: {
+                controller.navigatePane(id: paneID, to: .home)
+            },
             onOpenParent: { target in
                 switch target {
                 case .note(let parentPath):
@@ -2255,6 +2302,8 @@ private struct SidebarSettingsToolbarModifier: ViewModifier {
 
 #if targetEnvironment(macCatalyst)
 private struct MacDetailLeadingToolbarModifier: ViewModifier {
+    var showsSidebarToggle: Bool = false
+    var onToggleSidebar: (() -> Void)? = nil
     let canGoBack: Bool
     let canGoForward: Bool
     let showsLeadingSpacer: Bool
@@ -2264,6 +2313,18 @@ private struct MacDetailLeadingToolbarModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .toolbar {
+                if showsSidebarToggle, let onToggleSidebar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(action: onToggleSidebar) {
+                            Label("Toggle Sidebar", systemImage: "sidebar.left")
+                        }
+                        .buttonStyle(.plain)
+                        .help("Toggle Sidebar")
+                        .accessibilityLabel("Toggle Sidebar")
+                        .accessibilityIdentifier("mac-toggle-sidebar-button")
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                }
                 if let actions, canGoBack || canGoForward {
                     ToolbarItemGroup(placement: .topBarLeading) {
                         if canGoBack {

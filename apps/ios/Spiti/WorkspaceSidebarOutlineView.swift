@@ -829,21 +829,41 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
     }
 }
 
+private struct SidebarHoistedRootHeader: Hashable {
+    let title: String
+    let notePath: String
+    let icon: String?
+    let iconImage: UIImage?
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.title == rhs.title
+            && lhs.notePath == rhs.notePath
+            && lhs.icon == rhs.icon
+            && (lhs.iconImage === rhs.iconImage)
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(title)
+        hasher.combine(notePath)
+        hasher.combine(icon)
+        hasher.combine(iconImage.map(ObjectIdentifier.init))
+    }
+}
+
 private struct SidebarBreadcrumbHeaderConfiguration: UIContentConfiguration, Hashable {
     let plainText: String?
     let plainSystemImage: String?
     let isAccentHighlighted: Bool
-    let breadcrumbs: [WorkspaceSidebarTree.HoistBreadcrumbItem]
+    let hoistedRoot: SidebarHoistedRootHeader?
     let leadingInset: CGFloat
     let isAccessibility: Bool
-    let onSelectHoistRoot: (String?) -> Void
     let onOpenHoistRoot: (String) -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.plainText == rhs.plainText
             && lhs.plainSystemImage == rhs.plainSystemImage
             && lhs.isAccentHighlighted == rhs.isAccentHighlighted
-            && lhs.breadcrumbs == rhs.breadcrumbs
+            && lhs.hoistedRoot == rhs.hoistedRoot
             && abs(lhs.leadingInset - rhs.leadingInset) < 0.5
             && lhs.isAccessibility == rhs.isAccessibility
     }
@@ -852,7 +872,7 @@ private struct SidebarBreadcrumbHeaderConfiguration: UIContentConfiguration, Has
         hasher.combine(plainText)
         hasher.combine(plainSystemImage)
         hasher.combine(isAccentHighlighted)
-        hasher.combine(breadcrumbs)
+        hasher.combine(hoistedRoot)
         hasher.combine(Int(leadingInset.rounded()))
         hasher.combine(isAccessibility)
     }
@@ -878,17 +898,18 @@ private final class SidebarBreadcrumbHeaderContentView: UIView, UIContentView {
     private let plainImageView = UIImageView()
     private let plainTitleLabel = UILabel()
 
-    private let breadcrumbRowView = UIView()
-    private let homeButton = UIButton(type: .custom)
-    private let leadingChevronView = UIImageView()
-    private let trailScrollView = UIScrollView()
-    private let trailStackView = UIStackView()
+    private let hoistedRootButton = UIButton(type: .custom)
+    private let hoistedContentStack = UIStackView()
+    private let hoistedIconImageView = UIImageView()
+    private let hoistedEmojiLabel = UILabel()
+    private let hoistedTitleLabel = UILabel()
 
     private var plainLeadingConstraint: NSLayoutConstraint?
-    private var breadcrumbLeadingConstraint: NSLayoutConstraint?
+    private var hoistedLeadingConstraint: NSLayoutConstraint?
+    private var hoistedIconWidthConstraint: NSLayoutConstraint?
+    private var hoistedIconHeightConstraint: NSLayoutConstraint?
     private var lastAppliedConfig: SidebarBreadcrumbHeaderConfiguration?
-    private var needsScrollToTrailing = false
-    private var onSelectHoistRoot: ((String?) -> Void)?
+    private var activeHoistRootPath: String?
     private var onOpenHoistRoot: ((String) -> Void)?
 
     init(configuration: SidebarBreadcrumbHeaderConfiguration) {
@@ -901,18 +922,6 @@ private final class SidebarBreadcrumbHeaderContentView: UIView, UIContentView {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        if needsScrollToTrailing && !breadcrumbRowView.isHidden {
-            trailScrollView.layoutIfNeeded()
-            let maxOffset = max(0, trailScrollView.contentSize.width - trailScrollView.bounds.width)
-            if abs(trailScrollView.contentOffset.x - maxOffset) > 0.5 {
-                trailScrollView.setContentOffset(CGPoint(x: maxOffset, y: 0), animated: false)
-            }
-            needsScrollToTrailing = false
-        }
     }
 
     private func configureViews() {
@@ -928,136 +937,139 @@ private final class SidebarBreadcrumbHeaderContentView: UIView, UIContentView {
         plainStackView.addArrangedSubview(plainTitleLabel)
         addSubview(plainStackView)
 
-        breadcrumbRowView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(breadcrumbRowView)
-
-        homeButton.translatesAutoresizingMaskIntoConstraints = false
-        homeButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        homeButton.setContentHuggingPriority(.required, for: .horizontal)
-        homeButton.setContentCompressionResistancePriority(.required, for: .vertical)
-        homeButton.setContentHuggingPriority(.required, for: .vertical)
-        homeButton.addTarget(self, action: #selector(handleHomeTap), for: .touchUpInside)
+        hoistedRootButton.translatesAutoresizingMaskIntoConstraints = false
+        hoistedRootButton.addTarget(self, action: #selector(handleHoistedRootTap), for: .touchUpInside)
+        hoistedRootButton.addTarget(self, action: #selector(handleHoistedTouchDown), for: [.touchDown, .touchDragEnter])
+        hoistedRootButton.addTarget(self, action: #selector(handleHoistedTouchUp), for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
         #if targetEnvironment(macCatalyst)
-        homeButton.isPointerInteractionEnabled = true
+        hoistedRootButton.isPointerInteractionEnabled = true
         #endif
+        addSubview(hoistedRootButton)
 
-        leadingChevronView.translatesAutoresizingMaskIntoConstraints = false
-        leadingChevronView.contentMode = .scaleAspectFit
-        leadingChevronView.tintColor = .tertiaryLabel
-        leadingChevronView.isAccessibilityElement = false
-        leadingChevronView.setContentCompressionResistancePriority(.required, for: .horizontal)
-        leadingChevronView.setContentHuggingPriority(.required, for: .horizontal)
+        hoistedContentStack.translatesAutoresizingMaskIntoConstraints = false
+        hoistedContentStack.axis = .horizontal
+        hoistedContentStack.alignment = .center
+        hoistedContentStack.spacing = 6
+        hoistedContentStack.isUserInteractionEnabled = false
 
-        trailScrollView.translatesAutoresizingMaskIntoConstraints = false
-        trailScrollView.showsHorizontalScrollIndicator = false
-        trailScrollView.showsVerticalScrollIndicator = false
-        trailScrollView.alwaysBounceHorizontal = false
-        trailScrollView.bounces = true
-        trailScrollView.clipsToBounds = true
+        hoistedIconImageView.translatesAutoresizingMaskIntoConstraints = false
+        hoistedIconImageView.contentMode = .scaleAspectFit
+        hoistedIconImageView.isAccessibilityElement = false
+        hoistedIconImageView.setContentHuggingPriority(.required, for: .horizontal)
+        hoistedIconImageView.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        trailStackView.translatesAutoresizingMaskIntoConstraints = false
-        trailStackView.axis = .horizontal
-        trailStackView.alignment = .center
-        trailStackView.distribution = .fill
-        trailStackView.spacing = 2
+        hoistedEmojiLabel.translatesAutoresizingMaskIntoConstraints = false
+        hoistedEmojiLabel.isAccessibilityElement = false
+        hoistedEmojiLabel.setContentHuggingPriority(.required, for: .horizontal)
+        hoistedEmojiLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        trailScrollView.addSubview(trailStackView)
-        breadcrumbRowView.addSubview(homeButton)
-        breadcrumbRowView.addSubview(leadingChevronView)
-        breadcrumbRowView.addSubview(trailScrollView)
+        hoistedTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        hoistedTitleLabel.textColor = .label
+        hoistedTitleLabel.lineBreakMode = .byTruncatingTail
+        hoistedTitleLabel.adjustsFontForContentSizeCategory = true
+        hoistedTitleLabel.isAccessibilityElement = false
+        hoistedTitleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+
+        hoistedContentStack.addArrangedSubview(hoistedIconImageView)
+        hoistedContentStack.addArrangedSubview(hoistedEmojiLabel)
+        hoistedContentStack.addArrangedSubview(hoistedTitleLabel)
+        hoistedRootButton.addSubview(hoistedContentStack)
 
         #if targetEnvironment(macCatalyst)
-        let topPad: CGFloat = 5
-        let bottomPad: CGFloat = 2
+        let plainTopPad: CGFloat = 5
+        let plainBottomPad: CGFloat = 2
+        let hoistedTopPad: CGFloat = 8
+        let hoistedBottomPad: CGFloat = 4
         #else
-        let topPad: CGFloat = 4
-        let bottomPad: CGFloat = 4
+        let plainTopPad: CGFloat = 4
+        let plainBottomPad: CGFloat = 4
+        let hoistedTopPad: CGFloat = 8
+        let hoistedBottomPad: CGFloat = 6
         #endif
 
         let plainLeading = plainStackView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8)
         plainLeadingConstraint = plainLeading
-        let crumbLeading = breadcrumbRowView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8)
-        breadcrumbLeadingConstraint = crumbLeading
+        let hoistedLeading = hoistedRootButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8)
+        hoistedLeadingConstraint = hoistedLeading
 
-        let plainBottom = plainStackView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -bottomPad)
+        let iconWidth = hoistedIconImageView.widthAnchor.constraint(equalToConstant: 17)
+        let iconHeight = hoistedIconImageView.heightAnchor.constraint(equalToConstant: 17)
+        hoistedIconWidthConstraint = iconWidth
+        hoistedIconHeightConstraint = iconHeight
+
+        let plainBottom = plainStackView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -plainBottomPad)
         plainBottom.priority = .defaultHigh
-        let crumbBottom = breadcrumbRowView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -bottomPad)
-        crumbBottom.priority = .defaultHigh
+        let hoistedBottom = hoistedRootButton.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -hoistedBottomPad)
+        hoistedBottom.priority = .defaultHigh
 
         NSLayoutConstraint.activate([
             plainLeading,
             plainStackView.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
-            plainStackView.topAnchor.constraint(equalTo: topAnchor, constant: topPad),
+            plainStackView.topAnchor.constraint(equalTo: topAnchor, constant: plainTopPad),
             plainBottom,
 
-            crumbLeading,
-            breadcrumbRowView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            breadcrumbRowView.topAnchor.constraint(equalTo: topAnchor, constant: topPad),
-            crumbBottom,
+            hoistedLeading,
+            hoistedRootButton.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+            hoistedRootButton.topAnchor.constraint(equalTo: topAnchor, constant: hoistedTopPad),
+            hoistedBottom,
 
-            homeButton.leadingAnchor.constraint(equalTo: breadcrumbRowView.leadingAnchor),
-            homeButton.centerYAnchor.constraint(equalTo: trailScrollView.centerYAnchor),
-            homeButton.topAnchor.constraint(greaterThanOrEqualTo: breadcrumbRowView.topAnchor),
-            homeButton.bottomAnchor.constraint(lessThanOrEqualTo: breadcrumbRowView.bottomAnchor),
+            hoistedContentStack.leadingAnchor.constraint(equalTo: hoistedRootButton.leadingAnchor),
+            hoistedContentStack.trailingAnchor.constraint(equalTo: hoistedRootButton.trailingAnchor),
+            hoistedContentStack.topAnchor.constraint(equalTo: hoistedRootButton.topAnchor, constant: 2),
+            hoistedContentStack.bottomAnchor.constraint(equalTo: hoistedRootButton.bottomAnchor, constant: -2),
 
-            leadingChevronView.leadingAnchor.constraint(equalTo: homeButton.trailingAnchor, constant: 3),
-            leadingChevronView.centerYAnchor.constraint(equalTo: homeButton.centerYAnchor),
-
-            trailScrollView.leadingAnchor.constraint(equalTo: leadingChevronView.trailingAnchor, constant: 3),
-            trailScrollView.trailingAnchor.constraint(equalTo: breadcrumbRowView.trailingAnchor),
-            trailScrollView.topAnchor.constraint(equalTo: breadcrumbRowView.topAnchor),
-            trailScrollView.bottomAnchor.constraint(equalTo: breadcrumbRowView.bottomAnchor),
-
-            trailStackView.leadingAnchor.constraint(equalTo: trailScrollView.contentLayoutGuide.leadingAnchor),
-            trailStackView.trailingAnchor.constraint(equalTo: trailScrollView.contentLayoutGuide.trailingAnchor),
-            trailStackView.topAnchor.constraint(equalTo: trailScrollView.contentLayoutGuide.topAnchor),
-            trailStackView.bottomAnchor.constraint(equalTo: trailScrollView.contentLayoutGuide.bottomAnchor),
-            trailScrollView.frameLayoutGuide.heightAnchor.constraint(equalTo: trailStackView.heightAnchor),
+            iconWidth,
+            iconHeight,
         ])
     }
 
-    @objc private func handleHomeTap() {
-        onSelectHoistRoot?(nil)
+    @objc private func handleHoistedRootTap() {
+        guard let activeHoistRootPath else { return }
+        onOpenHoistRoot?(activeHoistRootPath)
+    }
+
+    @objc private func handleHoistedTouchDown() {
+        hoistedContentStack.alpha = 0.6
+    }
+
+    @objc private func handleHoistedTouchUp() {
+        hoistedContentStack.alpha = 1.0
     }
 
     private func apply(_ config: SidebarBreadcrumbHeaderConfiguration) {
-        onSelectHoistRoot = config.onSelectHoistRoot
         onOpenHoistRoot = config.onOpenHoistRoot
+        activeHoistRootPath = config.hoistedRoot?.notePath
         plainLeadingConstraint?.constant = config.leadingInset
-        breadcrumbLeadingConstraint?.constant = config.leadingInset
+        hoistedLeadingConstraint?.constant = config.leadingInset
 
         if lastAppliedConfig == config {
             return
         }
         lastAppliedConfig = config
 
-        let font: UIFont
+        let plainFont: UIFont
         let symbolConfig: UIImage.SymbolConfiguration
-        let chevronConfig: UIImage.SymbolConfiguration
         #if targetEnvironment(macCatalyst)
         if !config.isAccessibility {
-            font = .systemFont(ofSize: 11, weight: .semibold)
+            plainFont = .systemFont(ofSize: 11, weight: .semibold)
             symbolConfig = UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
-            chevronConfig = UIImage.SymbolConfiguration(pointSize: 8.5, weight: .semibold)
         } else {
-            font = UIFont.preferredFont(forTextStyle: .footnote)
+            plainFont = UIFont.preferredFont(forTextStyle: .footnote)
             symbolConfig = UIImage.SymbolConfiguration(textStyle: .footnote)
-            chevronConfig = UIImage.SymbolConfiguration(textStyle: .caption2, scale: .small)
         }
         #else
-        font = UIFont.preferredFont(forTextStyle: .footnote)
+        plainFont = UIFont.preferredFont(forTextStyle: .footnote)
         symbolConfig = UIImage.SymbolConfiguration(textStyle: .footnote)
-        chevronConfig = UIImage.SymbolConfiguration(textStyle: .caption2, scale: .small)
         #endif
 
-        let showsBreadcrumbs = !config.breadcrumbs.isEmpty && config.plainText == nil
-        plainStackView.isHidden = showsBreadcrumbs
-        breadcrumbRowView.isHidden = !showsBreadcrumbs
+        let showsHoistedRoot = config.hoistedRoot != nil && config.plainText == nil
+        plainStackView.isHidden = showsHoistedRoot
+        hoistedRootButton.isHidden = !showsHoistedRoot
 
-        if !showsBreadcrumbs {
+        if !showsHoistedRoot {
             let color: UIColor = config.isAccentHighlighted ? .spitiAccent : .secondaryLabel
             plainTitleLabel.text = config.plainText ?? "Notes"
-            plainTitleLabel.font = font
+            plainTitleLabel.font = plainFont
             plainTitleLabel.textColor = color
             if let systemImage = config.plainSystemImage {
                 plainImageView.image = UIImage(systemName: systemImage, withConfiguration: symbolConfig)
@@ -1072,94 +1084,53 @@ private final class SidebarBreadcrumbHeaderContentView: UIView, UIContentView {
             return
         }
 
-        let homeCrumb = config.breadcrumbs.first
-        applyButtonStyle(
-            homeButton,
-            title: homeCrumb?.title ?? "Home",
-            font: font,
-            color: .secondaryLabel,
-            isAccessibility: config.isAccessibility
-        )
-        homeButton.accessibilityIdentifier = "sidebar-hoist-crumb-home"
-        homeButton.accessibilityLabel = homeCrumb?.title ?? "Home"
-        homeButton.accessibilityHint = "Show all notes in sidebar"
+        guard let hoistedRoot = config.hoistedRoot else { return }
+        #if targetEnvironment(macCatalyst)
+        let titleFont: UIFont = config.isAccessibility
+            ? UIFont.preferredFont(forTextStyle: .title3)
+            : .systemFont(ofSize: 16, weight: .semibold)
+        let emojiFont: UIFont = config.isAccessibility
+            ? UIFont.preferredFont(forTextStyle: .title3)
+            : .systemFont(ofSize: 16)
+        let iconDimension: CGFloat = config.isAccessibility ? 20 : 17
+        #else
+        let titleFont = UIFont.preferredFont(forTextStyle: .headline)
+        let emojiFont = UIFont.preferredFont(forTextStyle: .headline)
+        let iconDimension: CGFloat = config.isAccessibility ? 24 : 18
+        #endif
 
-        leadingChevronView.image = UIImage(systemName: "chevron.right", withConfiguration: chevronConfig)
+        hoistedIconWidthConstraint?.constant = iconDimension
+        hoistedIconHeightConstraint?.constant = iconDimension
 
-        for view in trailStackView.arrangedSubviews {
-            trailStackView.removeArrangedSubview(view)
-            view.removeFromSuperview()
+        if let iconImage = hoistedRoot.iconImage {
+            hoistedIconImageView.image = iconImage
+            hoistedIconImageView.isHidden = false
+            hoistedEmojiLabel.text = nil
+            hoistedEmojiLabel.isHidden = true
+        } else if let emoji = hoistedRoot.icon,
+                  !emoji.isEmpty,
+                  WorkspacePath.attachmentKind(for: emoji) != .image {
+            hoistedIconImageView.image = nil
+            hoistedIconImageView.isHidden = true
+            hoistedEmojiLabel.text = emoji
+            hoistedEmojiLabel.font = emojiFont
+            hoistedEmojiLabel.isHidden = false
+        } else {
+            hoistedIconImageView.image = nil
+            hoistedIconImageView.isHidden = true
+            hoistedEmojiLabel.text = nil
+            hoistedEmojiLabel.isHidden = true
         }
 
-        let trailingCrumbs = Array(config.breadcrumbs.dropFirst())
-        for (offset, crumb) in trailingCrumbs.enumerated() {
-            if offset > 0 {
-                let sep = UIImageView(image: UIImage(systemName: "chevron.right", withConfiguration: chevronConfig))
-                sep.contentMode = .scaleAspectFit
-                sep.tintColor = .tertiaryLabel
-                sep.isAccessibilityElement = false
-                sep.setContentCompressionResistancePriority(.required, for: .horizontal)
-                sep.setContentHuggingPriority(.required, for: .horizontal)
-                trailStackView.addArrangedSubview(sep)
-            }
+        hoistedTitleLabel.text = hoistedRoot.title
+        hoistedTitleLabel.font = titleFont
+        hoistedRootButton.accessibilityIdentifier = "sidebar-hoist-root-\(hoistedRoot.notePath)"
+        hoistedRootButton.accessibilityLabel = hoistedRoot.title
+        hoistedRootButton.accessibilityHint = "Open \(hoistedRoot.title)"
+        hoistedRootButton.setTitle(nil, for: .normal)
 
-            let isActiveRoot = (offset == trailingCrumbs.count - 1)
-            let button = UIButton(type: .custom)
-            button.setContentCompressionResistancePriority(.required, for: .horizontal)
-            button.setContentHuggingPriority(.required, for: .horizontal)
-            button.setContentCompressionResistancePriority(.required, for: .vertical)
-            button.setContentHuggingPriority(.required, for: .vertical)
-            #if targetEnvironment(macCatalyst)
-            button.isPointerInteractionEnabled = true
-            #endif
-            applyButtonStyle(
-                button,
-                title: crumb.title,
-                font: font,
-                color: isActiveRoot ? .label : .secondaryLabel,
-                isAccessibility: config.isAccessibility
-            )
-            if let notePath = crumb.notePath {
-                button.accessibilityIdentifier = "sidebar-hoist-crumb-\(notePath)"
-                button.accessibilityLabel = crumb.title
-                button.accessibilityHint = isActiveRoot
-                    ? "Open \(crumb.title)"
-                    : "Show \(crumb.title) in sidebar"
-                button.addAction(UIAction { [weak self] _ in
-                    if isActiveRoot {
-                        self?.onOpenHoistRoot?(notePath)
-                    } else {
-                        self?.onSelectHoistRoot?(notePath)
-                    }
-                }, for: .touchUpInside)
-            }
-            trailStackView.addArrangedSubview(button)
-        }
-
-        needsScrollToTrailing = true
         invalidateIntrinsicContentSize()
         setNeedsLayout()
-    }
-
-    private func applyButtonStyle(
-        _ button: UIButton,
-        title: String,
-        font: UIFont,
-        color: UIColor,
-        isAccessibility: Bool
-    ) {
-        button.configuration = nil
-        button.setTitle(title, for: .normal)
-        button.setTitleColor(color, for: .normal)
-        button.setTitleColor(color.withAlphaComponent(0.55), for: .highlighted)
-        button.titleLabel?.font = font
-        button.titleLabel?.lineBreakMode = .byTruncatingTail
-        button.titleLabel?.adjustsFontForContentSizeCategory = true
-        #if !targetEnvironment(macCatalyst)
-        if !button.constraints.contains(where: { $0.firstAttribute == .height }) {
-            button.heightAnchor.constraint(greaterThanOrEqualToConstant: isAccessibility ? 44 : 32).isActive = true
-        }
-        #endif
     }
 }
 
@@ -2164,17 +2135,21 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 )
 
                 if sectionKind == .notes {
-                    let showBreadcrumbs = !isUnpinTargeted && self.activeHoistContext != nil
+                    let hoistedRoot: SidebarHoistedRootHeader? = (!isUnpinTargeted ? self.activeHoistContext?.rootNode : nil).map { rootNode in
+                        SidebarHoistedRootHeader(
+                            title: rootNode.title,
+                            notePath: rootNode.notePath,
+                            icon: rootNode.icon,
+                            iconImage: self.noteIconImage?(rootNode.notePath, rootNode.icon)
+                        )
+                    }
                     headerCell.contentConfiguration = SidebarBreadcrumbHeaderConfiguration(
-                        plainText: showBreadcrumbs ? nil : (isUnpinTargeted ? "Drop to unpin" : "Notes"),
+                        plainText: hoistedRoot == nil ? (isUnpinTargeted ? "Drop to unpin" : "Notes") : nil,
                         plainSystemImage: isUnpinTargeted ? "pin.slash" : nil,
                         isAccentHighlighted: isUnpinTargeted,
-                        breadcrumbs: showBreadcrumbs ? (self.activeHoistContext?.breadcrumbs ?? []) : [],
+                        hoistedRoot: hoistedRoot,
                         leadingInset: metrics.baseLeading,
                         isAccessibility: isAccessibility,
-                        onSelectHoistRoot: { [weak self] targetRootPath in
-                            self?.onSelectHoistRoot?(targetRootPath)
-                        },
                         onOpenHoistRoot: { [weak self] rootNotePath in
                             self?.onSelect?(.note(path: rootNotePath))
                         }

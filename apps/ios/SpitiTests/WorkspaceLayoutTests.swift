@@ -692,9 +692,9 @@ final class WorkspaceLayoutTests: XCTestCase {
 
     func testMacBreadcrumbMeasuredWidthFitsEmojiTrailWithoutTruncation() {
         let crumbs = [
-            WorkspaceSplitView.MacBreadcrumb(title: "Personal", icon: "🧭") {},
-            WorkspaceSplitView.MacBreadcrumb(title: "Projects", icon: "🛠️") {},
+            WorkspaceSplitView.MacBreadcrumb(title: "Home", systemImage: "house", hidesTitle: true) {},
             WorkspaceSplitView.MacBreadcrumb(title: "Spiti+", icon: "🏠") {},
+            WorkspaceSplitView.MacBreadcrumb(title: "Work", icon: "🛠️") {},
             WorkspaceSplitView.MacBreadcrumb(title: "Plans", icon: "🗺️") {}
         ]
         let measured = WorkspaceSplitView.measuredBreadcrumbWidth(crumbs, maxWidth: 840)
@@ -704,9 +704,76 @@ final class WorkspaceLayoutTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(
             measured,
             ceil(rendered.width),
-            "Measured breadcrumb width (\(measured)) must fit rendered emoji trail (\(rendered.width)) without truncating ancestors"
+            "Measured breadcrumb width (\(measured)) must fit rendered icon+emoji trail (\(rendered.width)) without truncating ancestors"
         )
         XCTAssertLessThan(measured, 840)
+    }
+
+    func testHoistAdjustedParentsElidesAncestorsOnlyForHoistedSubtree() {
+        let projects = WorkspaceHierarchyItem(
+            target: .note(path: "projects/README.md"),
+            title: "Projects",
+            systemImage: "folder",
+            icon: "🛠️",
+            isCurrent: false
+        )
+        let spiti = WorkspaceHierarchyItem(
+            target: .note(path: "projects/spiti/README.md"),
+            title: "Spiti+",
+            systemImage: "folder",
+            icon: "🏠",
+            isCurrent: false
+        )
+        let work = WorkspaceHierarchyItem(
+            target: .note(path: "projects/spiti/work/README.md"),
+            title: "Work",
+            systemImage: "folder",
+            icon: "🛠️",
+            isCurrent: false
+        )
+        let spitiArchive = WorkspaceHierarchyItem(
+            target: .note(path: "projects/spiti-archive/README.md"),
+            title: "Spiti Archive",
+            systemImage: "folder",
+            icon: "📦",
+            isCurrent: false
+        )
+
+        // 1. Descendant inside hoisted pin: elide Projects, keep [Spiti+, Work].
+        let descendant = WorkspaceSplitView.hoistAdjustedParents(
+            parents: [projects, spiti, work],
+            currentPath: "projects/spiti/work/toolbar.md",
+            hoistRootPath: "projects/spiti/README.md"
+        )
+        XCTAssertTrue(descendant.isHoistedMatch)
+        XCTAssertEqual(descendant.parents.map(\.title), ["Spiti+", "Work"])
+
+        // 2. Hoisted pin's own note: elide Projects so pin appears only once as current crumb.
+        let ownNote = WorkspaceSplitView.hoistAdjustedParents(
+            parents: [projects],
+            currentPath: "projects/spiti/README.md",
+            hoistRootPath: "projects/spiti/README.md"
+        )
+        XCTAssertTrue(ownNote.isHoistedMatch)
+        XCTAssertTrue(ownNote.parents.isEmpty)
+
+        // 3. Same-family guard: sibling prefix "projects/spiti-archive" must NOT be elided.
+        let siblingPrefix = WorkspaceSplitView.hoistAdjustedParents(
+            parents: [projects, spitiArchive],
+            currentPath: "projects/spiti-archive/note.md",
+            hoistRootPath: "projects/spiti/README.md"
+        )
+        XCTAssertFalse(siblingPrefix.isHoistedMatch)
+        XCTAssertEqual(siblingPrefix.parents.map(\.title), ["Projects", "Spiti Archive"])
+
+        // 4. Unhoisted: ordinary trail preserved.
+        let unhoisted = WorkspaceSplitView.hoistAdjustedParents(
+            parents: [projects, spiti, work],
+            currentPath: "projects/spiti/work/toolbar.md",
+            hoistRootPath: nil
+        )
+        XCTAssertFalse(unhoisted.isHoistedMatch)
+        XCTAssertEqual(unhoisted.parents.map(\.title), ["Projects", "Spiti+", "Work"])
     }
 
     func testInterrogateMultiTabBreadcrumbTargetsActiveTabAfterTabSwitchToSameNote() throws {
