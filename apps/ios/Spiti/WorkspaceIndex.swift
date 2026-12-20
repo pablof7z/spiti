@@ -322,7 +322,8 @@ struct WorkspaceIndex {
         createdAtForPath: (String) -> Date? = { _ in nil },
         roster: HouseholdRoster? = nil,
         propertyRegistry: PropertyRegistry = .empty,
-        isHiddenScope: ((String) -> Bool)? = nil
+        isHiddenScope: ((String) -> Bool)? = nil,
+        pathCatalog: LogicalPathCatalog? = nil
     ) -> WorkspaceIndex {
         var cache = PageCache()
         return cache.build(
@@ -332,7 +333,8 @@ struct WorkspaceIndex {
             createdAtForPath: createdAtForPath,
             roster: roster,
             propertyRegistry: propertyRegistry,
-            isHiddenScope: isHiddenScope
+            isHiddenScope: isHiddenScope,
+            pathCatalog: pathCatalog
         )
     }
 

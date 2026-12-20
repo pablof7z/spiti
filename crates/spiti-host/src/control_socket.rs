@@ -20,6 +20,7 @@ use crate::{
     force::{ForceFlags, ForceOption},
     guarded_edit::{self, GuardedRequest},
     outline::OrderedPatches,
+    search_engine::{SearchEngineRequest, SearchRoster},
     tree_edit,
     workspace_peer::ReadNoteOutcome,
     write_tx::EditSession,
@@ -460,25 +461,11 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
             })
             .await;
             match result {
-                Ok((Ok(notes), Ok(roster))) => {
-                    let current_member_id =
-                        roster.as_ref().and_then(|r| r.current_member_id.clone());
-                    let members: Vec<serde_json::Value> = roster
-                        .map(|r| {
-                            r.members
-                                .into_iter()
-                                .map(|member| {
-                                    serde_json::json!({
-                                        "id": member.id,
-                                        "name": member.name,
-                                        "detail": member.detail,
-                                        "active": member.active,
-                                        "hidden": member.hidden,
-                                    })
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
+                Ok((Ok(search_notes), Ok(roster))) => {
+                    let roster = SearchRoster::from_parts(
+                        roster,
+                        entry.peer.property_registry().unwrap_or_default(),
+                    );
                     let presence = entry.peer.group_presence().unwrap_or_default();
                     let presence_json: Vec<serde_json::Value> = presence
                         .into_iter()
@@ -500,31 +487,20 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                             })
                         })
                         .collect();
-                    let property_types = entry.peer.property_registry().unwrap_or_default();
-                    let notes_json: Vec<serde_json::Value> = notes
-                        .into_iter()
-                        .map(|note| {
-                            serde_json::json!({
-                                "path": note.path,
-                                "text": note.markdown,
-                                "createdAtMs": note.created_at_ms,
-                                "updatedAtMs": note.updated_at_ms,
-                            })
-                        })
-                        .collect();
                     ControlResponse::Ok {
                         ok: true,
-                        body: crate::hooks::build_search_engine_snapshot_json(
-                            &group_id_str,
-                            current_member_id.as_deref(),
-                            members,
-                            Some(presence_json),
-                            &property_types,
-                            notes_json,
-                            None,
-                            None,
-                            None,
-                        ),
+                        body: serde_json::json!(SearchEngineRequest {
+                            group_id: group_id_str,
+                            member_id: roster.current_member_id,
+                            members: roster.members,
+                            presence: Some(presence_json),
+                            property_types: roster.property_types,
+                            notes: search_notes.notes.into_iter().map(Into::into).collect(),
+                            catalog_paths: &search_notes.catalog_paths,
+                            view: None,
+                            view_path: None,
+                            time_zone: None,
+                        }),
                     }
                 }
                 _ => ControlResponse::Error {

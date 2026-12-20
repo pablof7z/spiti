@@ -26,6 +26,7 @@ private struct Request: Decodable {
     let viewPath: String?
     let extraText: String?
     let notes: [Note]
+    let catalogPaths: [String]
     let memberId: UUID?
     let members: [MemberInput]?
     let presence: [PresenceInput]?
@@ -238,7 +239,8 @@ private func evaluate(_ request: Request) throws -> Response {
             return date(milliseconds: ms)
         } },
         roster: roster,
-        propertyRegistry: propertyRegistry
+        propertyRegistry: propertyRegistry,
+        pathCatalog: LogicalPathCatalog(storagePaths: request.catalogPaths)
     )
     var presenceByPath: [String: NotePresenceInfo] = [:]
     if let presence = request.presence {

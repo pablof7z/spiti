@@ -13,6 +13,7 @@ pub use notes_peer::link_rewrite;
 pub mod mac_ipc;
 pub mod node_launch;
 pub mod outline;
+pub mod search_engine;
 pub mod tree_edit;
 pub mod watch;
 pub mod workspace_peer;

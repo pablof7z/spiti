@@ -35,10 +35,11 @@ use spiti_host::{
     daemon::{DaemonLock, GroupManager},
     force::{ForceFlags, ForceOption},
     hooks::{
-        HookPayload, MatchDecision, SearchRoster, build_note_context_from_store, evaluate_hook,
-        evaluate_search_query, execute_hook, load_view_notes_from_store, read_hook_log,
+        HookPayload, HookSearchCatalog, MatchDecision, build_note_context_from_store,
+        evaluate_hook, evaluate_search_query, execute_hook, read_hook_log,
     },
     outline::{ContentInput, ItemInput, NodePatch, OrderedPatches, ReplaceSpec},
+    search_engine::SearchRoster,
     write_tx::EditSession,
 };
 use tokio::{
@@ -835,15 +836,10 @@ async fn run_hooks_test(cfg: &ResolvedConfig, args: HookTestArgs) -> Result<()> 
     let mut search_error: Option<String> = None;
     if decision.matched && hook.has_search_query() {
         let roster = SearchRoster::from_peer(&peer);
-        let extra_notes_res = if let Some(ref vp) = hook.view_path {
-            load_view_notes_from_store(&store, vp, &ctx.path)
-        } else {
-            Ok(Vec::new())
-        };
-        let search_outcome = match extra_notes_res {
-            Ok(extra_notes) => {
-                evaluate_search_query(&hook, &ctx, roster.as_ref(), extra_notes).await
-            }
+        let scope = HookSearchCatalog::load(&store)
+            .and_then(|catalog| catalog.scope(&store, hook.view_path.as_deref(), &ctx.path));
+        let search_outcome = match scope {
+            Ok(scope) => evaluate_search_query(&hook, &ctx, &roster, scope).await,
             Err(err) => Err(err),
         };
         match search_outcome {

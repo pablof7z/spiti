@@ -23,7 +23,15 @@ def exercise(cli, engine):
         shutil.copy2(engine, root / "spiti-search-engine")
         state = root / "state"
         socket = root / "peer.sock"
-        daemon_flags = ["--state-dir", state, "--socket", socket]
+        config = root / "config.json"
+        hook = {"command": ["/usr/bin/true"], "ignore_local": False, "ignore_agent_edits": False}
+        config.write_text(json.dumps({"hooks": [
+            {**hook, "id": "marked-path", "where": {"all": [
+                ["path", "under", "/nest/README"], ["tags", "in", ["#marked"]],
+            ]}},
+            {**hook, "id": "marked-view", "view_path": "views/marked-readme.md"},
+        ]}), encoding="utf-8")
+        daemon_flags = ["--config", config, "--state-dir", state, "--socket", socket]
         group = run([local_cli, "group", "create", "Search fixture", "--display-name", "CLI fixture", *daemon_flags]).stdout.strip()
         with subprocess.Popen([local_cli, "daemon", *daemon_flags],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as peer:
@@ -33,12 +41,12 @@ def exercise(cli, engine):
                     if peer.poll() is not None or time.monotonic() >= deadline:
                         raise RuntimeError("fixture peer failed to bind")
                     time.sleep(.025)
-                exercise_search(local_cli, socket, group, root)
+                exercise_search(local_cli, socket, group, daemon_flags)
             finally:
                 peer.terminate()
 
 
-def exercise_search(cli, socket, group, root):
+def exercise_search(cli, socket, group, daemon_flags):
     rpc_flags = ["--socket", socket, "--group", group]
     alice = "57b1164d-5747-46aa-9bc5-86aa1f5a751f"
     bob = "d62821f9-0ccd-4a80-9b14-0e61ed0a76b3"
@@ -65,6 +73,7 @@ def exercise_search(cli, socket, group, root):
             ],
         },
     }
+    readme_query = json.dumps({"viewAs": "notes", "where": ["tags", "in", ["#marked"]]})
     patches = {
         f"/{prefix}/movers": note(
             "# Movers\n\n- [ ] Call moving company #option1\n- [x] Already booked #option1\n"
@@ -96,6 +105,13 @@ def exercise_search(cli, socket, group, root):
             '```spiti-view\n{"viewAs":"notes","where":["path","under","/projects/move"]}\n```\n',
             type="view",
         ),
+        "/typed-street": note("# Street\n", type="Straße"),
+        "/nest": note("# Parent\n"),
+        "/nest/README": note("# Index\n\n#marked\n"),
+        "/views/marked-readme": note(
+            "# Marked Readme\n\n```spiti-view\n" + readme_query + "\n```\n",
+            type="view",
+        ),
         "/depth-check": note("# Scope"),
         "/depth-check/child": note("# Child"),
         "/depth-check/child/deep": note("# Deep"),
@@ -117,6 +133,32 @@ def exercise_search(cli, socket, group, root):
 
     def search(args, query=None):
         return json.loads(run([cli, "search", *args, *rpc_flags], data=query).stdout)
+
+    typed = search(["--view", "-"], json.dumps({"viewAs": "notes", "where": ["type", "=", "STRASSE"]}))
+    assert typed["matchingNotePaths"] == ["/typed-street"], typed
+
+    for view_arg in ["/views/marked-readme", "-"]:
+        readme = search(["--view", view_arg], readme_query if view_arg == "-" else None)
+        assert readme["matchingNotePaths"] == ["/nest/README"], (view_arg, readme)
+        assert [entry["path"] for entry in readme["entries"]] == ["/nest/README"], (view_arg, readme)
+
+    readme_board = search(["--view", "-"], json.dumps({
+        **board, "where": ["tags", "in", ["#marked"]],
+    }))
+    readme_card_paths = [
+        card["path"]
+        for column in readme_board["kanbanBoard"]["columns"]
+        for card in column["cards"]
+    ]
+    assert readme_card_paths == ["/nest/README"], readme_board
+
+    for hook in ["marked-path", "marked-view"]:
+        filtered = json.loads(run([
+            cli, "hook", "test", hook, "--path", "/nest/README", "--dry-run", "--json",
+            "--group", group, *daemon_flags,
+        ]).stdout)
+        assert filtered["matched"], filtered
+        assert filtered["payload"]["path"] == "/nest/README", filtered
 
     board_result = search(["--view", "/views/work-board"])
     projection = board_result["kanbanBoard"]
@@ -226,7 +268,7 @@ def exercise_search(cli, socket, group, root):
     wrong_group = run([cli, "search", "--text", "Utilities", "--socket", socket,
                        "--group", "95f1e05a-c2ec-4d4e-9df5-6d3b8f5a25e5"], check=False)
     assert wrong_group.returncode != 0 and not wrong_group.stdout, wrong_group
-    print("Spiti search passed Kanban columns and grouped cards, nested rules, member and time zone overrides, contacts, empty results, and group isolation")
+    print("Spiti search passed pruned path identity, hook queries, Kanban columns and grouped cards, nested rules, member and time zone overrides, contacts, empty results, and group isolation")
 
 
 if __name__ == "__main__":

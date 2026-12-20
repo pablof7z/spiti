@@ -8,7 +8,7 @@ use serde_json::Value as JsonValue;
 use crate::{
     logical_path::LogicalPath,
     property_schema::{
-        FfiPropertyType, is_plugin_computed_property_key_str, normalize_property_key_str,
+        is_plugin_computed_property_key_str, normalize_property_key_str,
         parse_property_yaml_scalar_str,
     },
     workspace_path::WorkspacePath,
@@ -785,6 +785,20 @@ pub(crate) fn index_note_in_tx(
     Ok(())
 }
 
+fn constrain_property_key(
+    key: String,
+    missing: bool,
+    sql_wheres: &mut Vec<String>,
+    bind_values: &mut Vec<String>,
+) {
+    let parameter = bind_values.len() + 1;
+    let predicate = if missing { "NOT EXISTS" } else { "EXISTS" };
+    sql_wheres.push(format!(
+        "{predicate} (SELECT 1 FROM search_property WHERE room = sn.room AND key_lower = ?{parameter})"
+    ));
+    bind_values.push(key);
+}
+
 /// Conservative SQLite candidate planner for structured `spiti-view` / CLI search JSON.
 /// Returns `Ok(Some(rooms))` with a guaranteed superset of matching rooms (plus directly-archived
 /// ancestors so `spiti-search-engine` computes exact `isArchived` / `displayTitle`), or `Ok(None)`
@@ -793,7 +807,6 @@ pub fn query_candidate_rooms(
     db: &Connection,
     view_json: &JsonValue,
     _member_id: Option<&str>,
-    property_registry: &HashMap<String, FfiPropertyType>,
 ) -> Result<Option<Vec<String>>> {
     let view_as = view_json
         .get("viewAs")
@@ -916,15 +929,12 @@ pub fn query_candidate_rooms(
                             if !other.is_empty()
                                 && !matches!(other, "calendar" | "event" | "events") =>
                         {
-                            join_idx += 1;
-                            let alias = format!("spr{join_idx}");
-                            let p1 = bind_values.len() + 1;
-                            let p2 = bind_values.len() + 2;
-                            sql_joins.push(format!(
-                                "JOIN search_property {alias} ON {alias}.room = sn.room AND {alias}.key_lower = ?{p1} AND {alias}.value_lower = ?{p2}"
-                            ));
-                            bind_values.push("type".to_owned());
-                            bind_values.push(other.to_owned());
+                            constrain_property_key(
+                                "type".to_owned(),
+                                false,
+                                &mut sql_wheres,
+                                &mut bind_values,
+                            );
                             narrowed_by_index = true;
                         }
                         _ => {}
@@ -955,89 +965,20 @@ pub fn query_candidate_rooms(
                 if key.is_empty() || is_plugin_computed_property_key_str(&key) {
                     continue;
                 }
-                let registered_type = property_registry.get(&key).copied();
                 match clause.op.as_str() {
-                    "exists" => {
-                        join_idx += 1;
-                        let alias = format!("spr{join_idx}");
-                        let p1 = bind_values.len() + 1;
-                        sql_joins.push(format!(
-                            "JOIN search_property {alias} ON {alias}.room = sn.room AND {alias}.key_lower = ?{p1}"
-                        ));
-                        bind_values.push(key);
-                        narrowed_by_index = true;
-                    }
-                    "isEmpty" | "empty" => {
-                        let p1 = bind_values.len() + 1;
-                        sql_wheres.push(format!(
-                            "NOT EXISTS (SELECT 1 FROM search_property spx WHERE spx.room = sn.room AND spx.key_lower = ?{p1})"
-                        ));
-                        bind_values.push(key);
+                    "exists" | "isEmpty" | "empty" => {
+                        let missing = matches!(clause.op.as_str(), "isEmpty" | "empty");
+                        constrain_property_key(key, missing, &mut sql_wheres, &mut bind_values);
                         narrowed_by_index = true;
                     }
                     "=" | "equals" | "in" | "inList" | "contains" | "startsWith" | "<" | "<="
                     | ">" | ">=" | "lessThan" | "lessThanOrEqual" | "greaterThan"
-                    | "greaterThanOrEqual" => {
-                        let vals: Vec<String> = clause
-                            .values
-                            .iter()
-                            .map(|v| v.trim().to_lowercase())
-                            .filter(|v| !v.is_empty())
-                            .collect();
-                        if vals.is_empty() {
-                            // Empty filter value list is a no-op in ViewEvaluator; do not narrow.
-                            continue;
-                        }
-                        let has_special_token = vals.iter().any(|v| {
-                            v == "$current_user"
-                                || crate::property_schema::infer_property_type_str(v)
-                                    != FfiPropertyType::String
-                        });
-                        let use_exact_value =
-                            matches!(clause.op.as_str(), "=" | "equals" | "in" | "inList")
-                                && registered_type == Some(FfiPropertyType::String)
-                                && !has_special_token;
-                        if use_exact_value {
-                            join_idx += 1;
-                            let alias = format!("spr{join_idx}");
-                            let p_key = bind_values.len() + 1;
-                            let placeholders = make_placeholders(bind_values.len() + 2, vals.len());
-                            sql_joins.push(format!(
-                                "JOIN search_property {alias} ON {alias}.room = sn.room AND {alias}.key_lower = ?{p_key} AND {alias}.value_lower IN ({placeholders})"
-                            ));
-                            bind_values.push(key);
-                            bind_values.extend(vals);
-                            narrowed_by_index = true;
-                        } else {
-                            join_idx += 1;
-                            let alias = format!("spr{join_idx}");
-                            let p1 = bind_values.len() + 1;
-                            sql_joins.push(format!(
-                                "JOIN search_property {alias} ON {alias}.room = sn.room AND {alias}.key_lower = ?{p1}"
-                            ));
-                            bind_values.push(key);
-                            narrowed_by_index = true;
-                        }
-                    }
-                    "!=" | "notEquals" | "not in" | "notInList"
-                        if registered_type == Some(FfiPropertyType::String) =>
+                    | "greaterThanOrEqual"
+                        if clause.values.iter().any(|value| !value.trim().is_empty()) =>
                     {
-                        let vals: Vec<String> = clause
-                            .values
-                            .iter()
-                            .map(|v| v.trim().to_lowercase())
-                            .filter(|v| !v.is_empty())
-                            .collect();
-                        if !vals.is_empty() {
-                            let p_key = bind_values.len() + 1;
-                            let placeholders = make_placeholders(bind_values.len() + 2, vals.len());
-                            sql_wheres.push(format!(
-                                "NOT EXISTS (SELECT 1 FROM search_property spx WHERE spx.room = sn.room AND spx.key_lower = ?{p_key} AND spx.value_lower IN ({placeholders}))"
-                            ));
-                            bind_values.push(key);
-                            bind_values.extend(vals);
-                            narrowed_by_index = true;
-                        }
+                        // The evaluator owns typed value equality and current-member tokens.
+                        constrain_property_key(key, false, &mut sql_wheres, &mut bind_values);
+                        narrowed_by_index = true;
                     }
                     _ => {}
                 }
@@ -1180,6 +1121,13 @@ mod tests {
             .unwrap();
 
         notes
+            .save_note(
+                "projects/app/unmarked.md".into(),
+                "---\ntype: bug\nstatus: Straße\n---\n# Unmarked\n".into(),
+            )
+            .unwrap();
+
+        notes
             .set_property_type("status".into(), Some("string".into()))
             .unwrap();
         let query = json!({
@@ -1194,9 +1142,34 @@ mod tests {
             }
         });
 
-        let narrowed = notes.notes_for_search_view(Some(&query), None).unwrap();
+        let narrowed = notes
+            .notes_for_search_view(Some(&query), None)
+            .unwrap()
+            .notes;
         let paths: Vec<&str> = narrowed.iter().map(|n| n.path.as_str()).collect();
-        assert_eq!(paths, vec!["projects/app/bug-open.md"]);
+        // Path and tag constraints narrow candidates. Swift applies exact custom type
+        // and registered string comparisons after the SQL candidate pass.
+        assert_eq!(
+            paths.into_iter().collect::<std::collections::BTreeSet<_>>(),
+            [
+                "projects/app/bug-done.md",
+                "projects/app/bug-open.md",
+                "projects/app/feature.md",
+            ]
+            .into_iter()
+            .collect()
+        );
+
+        let folded_status = json!({"where": ["property:status", "=", "STRASSE"]});
+        let registered_string_candidates = notes
+            .notes_for_search_view(Some(&folded_status), None)
+            .unwrap()
+            .notes;
+        assert!(
+            registered_string_candidates
+                .iter()
+                .any(|note| note.path == "projects/app/unmarked.md")
+        );
 
         // Typed entity:member property queries narrow by key existence (never dropping member UUID matches)
         notes
@@ -1216,7 +1189,8 @@ mod tests {
         });
         let member_candidates = notes
             .notes_for_search_view(Some(&member_query), None)
-            .unwrap();
+            .unwrap()
+            .notes;
         assert_eq!(
             member_candidates
                 .iter()
@@ -1232,7 +1206,10 @@ mod tests {
                 "---\narchived: true\n---\n# App\n".into(),
             )
             .unwrap();
-        let after_archive = notes.notes_for_search_view(Some(&query), None).unwrap();
+        let after_archive = notes
+            .notes_for_search_view(Some(&query), None)
+            .unwrap()
+            .notes;
         assert!(after_archive.is_empty());
 
         // Unarchiving restores visibility
@@ -1242,9 +1219,98 @@ mod tests {
                 "---\narchived: false\n---\n# App\n".into(),
             )
             .unwrap();
-        let after_unarchive = notes.notes_for_search_view(Some(&query), None).unwrap();
-        assert_eq!(after_unarchive.len(), 1);
-        assert_eq!(after_unarchive[0].path, "projects/app/bug-open.md");
+        let after_unarchive = notes
+            .notes_for_search_view(Some(&query), None)
+            .unwrap()
+            .notes;
+        assert_eq!(after_unarchive.len(), 3);
+        assert!(
+            after_unarchive
+                .iter()
+                .any(|note| note.path == "projects/app/bug-open.md")
+        );
+    }
+
+    #[test]
+    fn search_projects_the_same_catalog_winner_with_and_without_pruning() -> anyhow::Result<()> {
+        use std::sync::{Arc, Mutex};
+
+        use loro::LoroDoc;
+        use uuid::Uuid;
+
+        use crate::{
+            checkpoint::{CheckpointStore, RoomCheckpoint},
+            history::extract_note_metadata,
+            workspace::{CATALOG_ROOM, Catalog},
+            workspace_path::WorkspacePath,
+        };
+
+        let dir = tempdir()?;
+        let mut store = CheckpointStore::open(&dir.path().join("state.sqlite"))?;
+        let catalog = store.load(CATALOG_ROOM)?;
+        let workspace = Catalog::load(&catalog.document)?;
+        let winner = Uuid::from_u128(1);
+        let loser = Uuid::from_u128(2);
+        workspace.insert(
+            &catalog.document,
+            loser,
+            &WorkspacePath::parse("STRASSE.md")?,
+        )?;
+        workspace.insert(
+            &catalog.document,
+            winner,
+            &WorkspacePath::parse("Straße.md")?,
+        )?;
+        let canonical_catalog = Catalog::load(&catalog.document)?.claims();
+        assert_eq!(canonical_catalog.len(), 1);
+        assert_eq!(
+            canonical_catalog.values().next().unwrap()[0].document,
+            winner
+        );
+        store.save(CATALOG_ROOM, &catalog)?;
+
+        let mut winning_metadata = None;
+        for (claim, markdown) in [
+            (loser, "# Loser\n\n#discarded"),
+            (winner, "# Winner\n\n#retained"),
+        ] {
+            let document = LoroDoc::new();
+            document.set_record_timestamp(true);
+            document.get_text("content").insert(0, markdown)?;
+            document.commit();
+            document
+                .get_map("note")
+                .insert("updated_at_ms", 1_800_000_000_000_i64)?;
+            document.commit();
+            if claim == winner {
+                winning_metadata =
+                    Some(extract_note_metadata(&document, store.author(), None, None));
+            }
+            store.save(
+                &format!("note/{claim}"),
+                &RoomCheckpoint {
+                    document,
+                    confirmed_coverage: None,
+                },
+            )?;
+        }
+        let notes = LocalNotes::from_store(Arc::new(Mutex::new(store)))?;
+        let metadata = winning_metadata.unwrap();
+        let retained = json!({"where": ["tags", "in", ["#retained"]]});
+        for query in [None, Some(&retained)] {
+            let snapshot = notes.notes_for_search_view(query, None)?;
+            assert_eq!(snapshot.catalog_paths, ["Straße.md"]);
+            assert_eq!(snapshot.notes.len(), 1);
+            assert_eq!(snapshot.notes[0].path, "Straße.md");
+            assert_eq!(snapshot.notes[0].markdown, "# Winner\n\n#retained");
+            assert_eq!(snapshot.notes[0].created_at_ms, metadata.created_at_ms);
+            assert_eq!(snapshot.notes[0].updated_at_ms, metadata.updated_at_ms);
+        }
+        let discarded = json!({"where": ["tags", "in", ["#discarded"]]});
+        let snapshot = notes.notes_for_search_view(Some(&discarded), None)?;
+        assert_eq!(snapshot.catalog_paths, ["Straße.md"]);
+        assert!(snapshot.notes.is_empty());
+        Ok(())
     }
 
     #[test]
@@ -1405,7 +1471,8 @@ status: in-progress
         });
         let matched = notes
             .notes_for_search_view(Some(&workout_query), None)
-            .unwrap();
+            .unwrap()
+            .notes;
         let mut matched_paths: Vec<&str> = matched.iter().map(|n| n.path.as_str()).collect();
         matched_paths.sort();
         assert_eq!(
@@ -1419,7 +1486,8 @@ status: in-progress
             .unwrap();
         let workout_after = notes
             .notes_for_search_view(Some(&workout_query), None)
-            .unwrap();
+            .unwrap()
+            .notes;
         let mut workout_after_paths: Vec<&str> =
             workout_after.iter().map(|n| n.path.as_str()).collect();
         workout_after_paths.sort();
@@ -1447,11 +1515,18 @@ status: in-progress
             "archived": "include",
             "where": ["path", "under", "/projects/foo/README"]
         });
-        let readme_matched = notes
+        let readme_snapshot = notes
             .notes_for_search_view(Some(&readme_query), None)
             .unwrap();
+        assert!(
+            readme_snapshot
+                .catalog_paths
+                .iter()
+                .any(|path| path == "projects/foo.md")
+        );
         assert_eq!(
-            readme_matched
+            readme_snapshot
+                .notes
                 .iter()
                 .map(|n| n.path.as_str())
                 .collect::<Vec<_>>(),
@@ -1464,6 +1539,7 @@ status: in-progress
         let mut foo_paths: Vec<String> = notes
             .notes_for_search_view(Some(&foo_query), None)
             .unwrap()
+            .notes
             .into_iter()
             .map(|n| n.path)
             .collect();
@@ -1478,6 +1554,7 @@ status: in-progress
         let root_in_paths: std::collections::HashSet<String> = notes
             .notes_for_search_view(Some(&root_in_query), None)
             .unwrap()
+            .notes
             .into_iter()
             .map(|n| n.path)
             .collect();
@@ -1491,7 +1568,8 @@ status: in-progress
         });
         let unicode_matched = notes
             .notes_for_search_view(Some(&unicode_query), None)
-            .unwrap();
+            .unwrap()
+            .notes;
         assert_eq!(
             unicode_matched
                 .iter()
@@ -1511,6 +1589,7 @@ status: in-progress
             notes
                 .notes_for_search_view(Some(&workout_query), None)
                 .unwrap()
+                .notes
                 .is_empty()
         );
         notes
@@ -1521,7 +1600,8 @@ status: in-progress
             .unwrap();
         let restored = notes
             .notes_for_search_view(Some(&workout_query), None)
-            .unwrap();
+            .unwrap()
+            .notes;
         let mut restored_paths: Vec<&str> = restored.iter().map(|n| n.path.as_str()).collect();
         restored_paths.sort();
         assert_eq!(
@@ -1614,7 +1694,10 @@ status: in-progress
                 ]
             }
         });
-        let matched = notes.notes_for_search_view(Some(&query), None).unwrap();
+        let matched = notes
+            .notes_for_search_view(Some(&query), None)
+            .unwrap()
+            .notes;
         let mut paths: Vec<&str> = matched.iter().map(|n| n.path.as_str()).collect();
         paths.sort();
         assert_eq!(
@@ -1635,7 +1718,8 @@ status: in-progress
         });
         let combined_matched = notes
             .notes_for_search_view(Some(&combined_query), None)
-            .unwrap();
+            .unwrap()
+            .notes;
         assert_eq!(
             combined_matched
                 .iter()

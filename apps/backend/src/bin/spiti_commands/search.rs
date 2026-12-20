@@ -37,7 +37,7 @@ pub(crate) async fn search(socket: &Path, selector: Option<&str>, args: SearchAr
         "supply --view FILE_OR_PATH or non-empty --text TEXT"
     );
 
-    let engine = spiti_host::hooks::resolve_search_engine_path()?;
+    let engine = spiti_host::search_engine::resolve_search_engine_path()?;
     let (group_id, group_label) = resolve_group(socket, selector).await?;
     let mut snapshot = rpc(
         socket,
@@ -61,11 +61,11 @@ pub(crate) async fn search(socket: &Path, selector: Option<&str>, args: SearchAr
         "peer response used an unexpected search group"
     );
     let snapshot_paths: Vec<WorkspacePath> = snapshot
-        .get("notes")
+        .get("catalogPaths")
         .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|note| note.get("path").and_then(Value::as_str))
+        .context("peer search snapshot is missing the path catalog")?
+        .iter()
+        .filter_map(Value::as_str)
         .filter_map(|path| WorkspacePath::parse(path).ok())
         .collect();
     let resolver = PathResolver::new(&snapshot_paths);
