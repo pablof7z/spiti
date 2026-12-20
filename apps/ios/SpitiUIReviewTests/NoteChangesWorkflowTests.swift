@@ -30,7 +30,16 @@ final class NoteChangesWorkflowTests: XCTestCase {
         let status = app.switches["title-property-status"].firstMatch
         XCTAssertTrue(status.waitForExistence(timeout: 5), app.debugDescription)
         capture("Folder title property settings", in: app)
-        status.tap()
+        for _ in 0..<4 where !status.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(status.isHittable)
+        XCTAssertEqual(status.value as? String, "1")
+        // SwiftUI exposes the whole row as a switch. Tap the trailing control.
+        status.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        let switchIsOff = NSPredicate(format: "value == %@", "0")
+        expectation(for: switchIsOff, evaluatedWith: status)
+        waitForExpectations(timeout: 5)
 
         let close = app.buttons["path-settings-close"].firstMatch
         if !close.exists {
@@ -39,8 +48,11 @@ final class NoteChangesWorkflowTests: XCTestCase {
         XCTAssertTrue(close.waitForExistence(timeout: 5))
         close.tap()
         XCTAssertTrue(summary.waitForExistence(timeout: 5))
-        XCTAssertFalse(summary.label.contains("status:"))
+        let statusIsHidden = NSPredicate(format: "NOT (label CONTAINS %@)", "status:")
+        expectation(for: statusIsHidden, evaluatedWith: summary)
+        waitForExpectations(timeout: 5)
         XCTAssertTrue(summary.label.contains("Phase: implementation"))
+        capture("Document title after removing status", in: app)
     }
 
     @MainActor
