@@ -135,10 +135,13 @@ enum PropertySchema {
             return fallback ?? (showUnresolvedReference ? raw : "")
         case .boolean(let b):
             return b ? "Yes" : "No"
-        case .date(_, let date):
+#if os(iOS)
+        case .date(_, let date), .datetime(_, let date, _):
             return WorkspaceDateDisplay.formatted(date)
-        case .datetime(_, let date, _):
-            return WorkspaceDateDisplay.formatted(date)
+#else
+        case .date(let iso, _), .datetime(let iso, _, _):
+            return iso
+#endif
         case .dateRange(let range):
             return range.formattedYAML()
         case .number(_, let numRaw):
