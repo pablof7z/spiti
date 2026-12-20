@@ -60,6 +60,43 @@ struct WorkspaceTodoPageGroup: Equatable, Identifiable, Hashable {
         (items + completedItems).sorted { $0.lineLocation < $1.lineLocation }
     }
 
+    struct FilterMetadata {
+        let pageProperties: [String: String]
+        let itemMentionedMemberIDs: Set<UUID>
+        fileprivate let linkedEntry: WorkspaceEntrySummary?
+
+        var propertySourcePath: String? { linkedEntry?.path }
+
+        var properties: [String: String] {
+            guard let linkedEntry else { return pageProperties }
+            return pageProperties.merging(linkedEntry.frontmatterProperties) { _, linkedValue in linkedValue }
+        }
+
+        var mentionedMemberIDs: Set<UUID> {
+            guard let linkedEntry else { return itemMentionedMemberIDs }
+            return itemMentionedMemberIDs.union(linkedEntry.mentionedMemberIDs)
+        }
+    }
+
+    /// The linked note's properties override the page for this checklist row.
+    func filterMetadata(
+        for item: WorkspaceTodoItem,
+        pathCatalog: LogicalPathCatalog,
+        entryForLowerPath: (String) -> WorkspaceEntrySummary?
+    ) -> FilterMetadata {
+        let linkedEntry = WorkspaceIndex.linkedEntry(
+            item.linkTarget,
+            from: pagePath,
+            pathCatalog: pathCatalog,
+            entryForLowerPath: entryForLowerPath
+        )
+        return FilterMetadata(
+            pageProperties: frontmatterProperties,
+            itemMentionedMemberIDs: item.effectiveMentionedMemberIDs,
+            linkedEntry: linkedEntry
+        )
+    }
+
     var id: String { pagePath }
 }
 

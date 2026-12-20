@@ -942,6 +942,47 @@ enum FilterValue: Codable, Equatable, Hashable, Sendable {
         default: return []
         }
     }
+
+    var trimmedListValue: [String] {
+        listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+
+    var propertyTextEqualityOperands: [PropertyTextEqualityOperand]? {
+        if case .date = self { return nil }
+        return trimmedListValue.map(PropertyTextEqualityOperand.init)
+    }
+}
+
+enum PropertyTextEqualityOperand {
+    case currentUser
+    case literal(PropertyEqualityKey)
+
+    init(_ token: String) {
+        self = token.lowercased() == ViewAssigneeToken.currentUser
+            ? .currentUser : .literal(PropertyEqualityKey(token))
+    }
+}
+
+enum ViewTypeOperand: Equatable {
+    static let frontmatterKey = "type"
+
+    case todo
+    case calendar
+    case contact
+    case view
+    case note
+    case custom(PropertyEqualityKey)
+
+    init(_ value: String) {
+        switch value.lowercased() {
+        case "todo", "todos": self = .todo
+        case "calendar", "event", "events": self = .calendar
+        case "contact", "contacts": self = .contact
+        case "view", "views": self = .view
+        case "note", "notes": self = .note
+        default: self = .custom(PropertyEqualityKey(value))
+        }
+    }
 }
 
 struct FilterRule: Codable, Equatable, Hashable, Identifiable, Sendable {
