@@ -101,6 +101,66 @@ pub struct EditorFrontmatterProperty {
     pub value: Option<String>,
 }
 
+impl EditorFrontmatterLayout {
+    fn with_replaced_row(
+        mut self,
+        replacing_key: Option<&str>,
+        row: Option<&str>,
+        body: &str,
+    ) -> String {
+        let index = replacing_key.and_then(|key| {
+            self.rows.iter().position(|row| {
+                row.property
+                    .as_ref()
+                    .is_some_and(|property| normalize_property_key_str(&property.key) == key)
+            })
+        });
+        if let Some(text) = row {
+            let newline = if self.opening.ends_with("\r\n") {
+                "\r\n"
+            } else {
+                "\n"
+            };
+            let row = EditorFrontmatterRow {
+                source: format!("{text}{newline}"),
+                property: None,
+            };
+            if let Some(index) = index {
+                self.rows[index] = row;
+            } else {
+                self.rows.push(row);
+            }
+        } else if let Some(index) = index {
+            self.rows.remove(index);
+        }
+        if self.rows.is_empty() && frontmatter_opening_length(body).is_none() {
+            let bom = if self.opening.starts_with('\u{feff}') {
+                "\u{feff}"
+            } else {
+                ""
+            };
+            return format!("{bom}{body}");
+        }
+        let rows: String = self.rows.into_iter().map(|row| row.source).collect();
+        let separator = if !self.closing.ends_with('\n')
+            && self.trailing_blank_lines.is_empty()
+            && !body.is_empty()
+        {
+            if self.opening.ends_with("\r\n") {
+                "\r\n"
+            } else {
+                "\n"
+            }
+        } else {
+            ""
+        };
+        format!(
+            "{}{rows}{}{separator}{}{body}",
+            self.opening, self.closing, self.trailing_blank_lines
+        )
+    }
+}
+
 pub enum FrontmatterScalar {
     Text(String),
     Boolean(bool),
@@ -603,16 +663,19 @@ struct FrontmatterBounds {
     body_start: usize,
 }
 
-fn frontmatter_bounds(markdown: &str) -> Result<Option<FrontmatterBounds>> {
+fn frontmatter_opening_length(markdown: &str) -> Option<usize> {
     let source = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
-    let mut lines = source.split_inclusive('\n');
-    let opening = lines.next().unwrap_or_default();
-    if opening.trim_end_matches(['\r', '\n']) != "---" {
+    let opening = source.split_inclusive('\n').next()?;
+    (opening.trim_end_matches(['\r', '\n']) == "---")
+        .then_some(markdown.len() - source.len() + opening.len())
+}
+
+fn frontmatter_bounds(markdown: &str) -> Result<Option<FrontmatterBounds>> {
+    let Some(yaml_start) = frontmatter_opening_length(markdown) else {
         return Ok(None);
-    }
-    let yaml_start = markdown.len() - source.len() + opening.len();
+    };
     let mut yaml_end = yaml_start;
-    for line in lines {
+    for line in markdown[yaml_start..].split_inclusive('\n') {
         if matches!(line.trim_end_matches(['\r', '\n']), "---" | "...") {
             return Ok(Some(FrontmatterBounds {
                 yaml_start,
@@ -786,6 +849,59 @@ pub fn editor_frontmatter(markdown: String) -> EditorFrontmatter {
         description,
         short_description,
     }
+}
+
+/// Apply an already formatted scalar row through the same lossless layout projected to editors.
+#[uniffi::export]
+pub fn editor_replace_frontmatter_row(
+    markdown: String,
+    replacing_key: Option<String>,
+    row: Option<String>,
+) -> Option<String> {
+    let (layout, body) = match editor_frontmatter(markdown.clone()) {
+        EditorFrontmatter::Absent if row.is_some() => {
+            let (opening, body) = if let Some(body) = markdown.strip_prefix('\u{feff}') {
+                ("\u{feff}---\n", body.to_owned())
+            } else {
+                ("---\n", markdown)
+            };
+            let layout = EditorFrontmatterLayout {
+                opening: opening.to_owned(),
+                rows: Vec::new(),
+                closing: "---\n".to_owned(),
+                trailing_blank_lines: String::new(),
+            };
+            (layout, body)
+        }
+        EditorFrontmatter::Absent => return Some(markdown),
+        EditorFrontmatter::Parsed {
+            body,
+            layout: Some(layout),
+            ..
+        } => (layout, body),
+        EditorFrontmatter::Parsed { layout: None, .. } | EditorFrontmatter::Opaque => return None,
+    };
+    Some(layout.with_replaced_row(replacing_key.as_deref(), row.as_deref(), &body))
+}
+
+/// Encode a structured property as YAML and edit its complete source span.
+#[uniffi::export]
+pub fn editor_set_structured_frontmatter(
+    markdown: String,
+    key: String,
+    json: Option<String>,
+) -> Option<String> {
+    let replacing_key = normalize_property_key_str(&key);
+    let row = match json {
+        Some(json) => {
+            let key = format_key(&key).ok()?;
+            // JSON flow collections and scalars are YAML values, with strings escaped by the JSON codec.
+            let value: JsonValue = serde_json::from_str(&json).ok()?;
+            Some(format!("{key}: {value}"))
+        }
+        None => None,
+    };
+    editor_replace_frontmatter_row(markdown, Some(replacing_key), row)
 }
 
 pub struct MarkdownRoot {

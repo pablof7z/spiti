@@ -1,6 +1,5 @@
 import Foundation
 import NotesPeer
-import Yams
 
 struct WorkspaceDateRange: Equatable, Hashable {
     let start: Date
@@ -326,7 +325,8 @@ struct NoteDocument {
 
     init(_ source: String) {
         self.source = source
-        if case let .parsed(prefix, body, rawKind, properties, layout, description, shortDescription) = editorFrontmatter(markdown: source) {
+        let projection = editorFrontmatter(markdown: source)
+        if case let .parsed(prefix, body, rawKind, properties, layout, description, shortDescription) = projection {
             self.body = body
             documentKind = DocumentKind(rawKind)
             linkedDescriptions = (shortDescription, description)
@@ -344,7 +344,8 @@ struct NoteDocument {
             body = source
             documentKind = .note
             linkedDescriptions = (nil, nil)
-            header = Self.startsWithFence(source) ? .opaque : .absent
+            if case .opaque = projection { header = .opaque }
+            else { header = .absent }
         }
     }
 
@@ -450,15 +451,14 @@ struct NoteDocument {
         return try? JSONSerialization.jsonObject(with: Data(json.utf8), options: .fragmentsAllowed)
     }
 
-    /// Replaces, inserts, or removes a structured YAML frontmatter block for `key`.
-    /// A nil value removes the row.
     func settingStructuredYAMLValue(_ value: Any?, forKey key: String) throws -> String {
-        try updatingPropertyRow(replacingID: Self.normalizedKey(key)) { _, newline in
-            guard let value else { return nil }
-            let yaml = try Yams.dump(object: [key: value], allowUnicode: true)
-            let content = yaml.hasSuffix("\n") ? yaml.dropLast() : yaml[...]
-            return content.replacingOccurrences(of: "\n", with: newline)
+        let json = try value.map {
+            String(decoding: try JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys, .fragmentsAllowed]), as: UTF8.self)
         }
+        guard let updated = editorSetStructuredFrontmatter(markdown: source, key: key, json: json) else {
+            throw EditError.unavailable
+        }
+        return updated
     }
 
     func settingType(_ type: String?) throws -> String {
@@ -840,12 +840,6 @@ struct NoteDocument {
         return nil
     }
 
-    private static func startsWithFence(_ text: String) -> Bool {
-        var bytes = text.utf8[...]
-        if bytes.starts(with: "\u{FEFF}".utf8) { bytes = bytes.dropFirst(3) }
-        return bytes.elementsEqual("---".utf8) || bytes.starts(with: "---\n".utf8) || bytes.starts(with: "---\r\n".utf8)
-    }
-
     private var rows: [Row] {
         switch header {
         case .editable(let frontmatter): return frontmatter.rows
@@ -856,36 +850,20 @@ struct NoteDocument {
 
     private func updatingPropertyRow(
         replacingID: String?,
-        replacement: (Row?, String) throws -> String?
+        replacement: (Row?) throws -> String?
     ) throws -> String {
-        var frontmatter: Frontmatter
-        switch header {
-        case .readOnly, .opaque: throw EditError.unavailable
-        case .editable(let existing): frontmatter = existing
-        case .absent:
-            let fence = Line(text: "---", ending: "\n")
-            frontmatter = Frontmatter(opening: fence, rows: [], closing: fence, trailingBlankLines: "")
+        guard canEditProperties else { throw EditError.unavailable }
+        let old = replacingID.flatMap { id in rows.first { $0.id == id } }
+        let row = try replacement(old)
+        if row == nil && old == nil { return source }
+        guard let updated = editorReplaceFrontmatterRow(markdown: source, replacingKey: replacingID, row: row) else {
+            throw EditError.unavailable
         }
-
-        let index = replacingID.flatMap { id in frontmatter.rows.firstIndex { $0.id == id } }
-        let old = index.map { frontmatter.rows[$0] }
-        let newline = old?.line.ending ?? frontmatter.opening.ending
-        if let text = try replacement(old, newline) {
-            let row = Row(line: Line(text: text, ending: newline), key: nil, value: nil)
-            if let index { frontmatter.rows[index] = row }
-            else { frontmatter.rows.append(row) }
-        } else {
-            guard let index else { return replacingBody(with: body) }
-            frontmatter.rows.remove(at: index)
-        }
-
-        // An empty outer block keeps a delimiter at the start of the body visible as text.
-        if frontmatter.rows.isEmpty && !Self.startsWithFence(body) { return body }
-        return frontmatter.document(with: body)
+        return updated
     }
 
     private func changingRawScalarProperty(key: String, rawValue: String?, replacingKey: String?) throws -> String {
-        try updatingPropertyRow(replacingID: replacingKey.map(Self.normalizedKey)) { _, _ in
+        try updatingPropertyRow(replacingID: replacingKey.map(Self.normalizedKey)) { _ in
             rawValue.map { "\(key): \($0)" }
         }
     }
@@ -898,7 +876,7 @@ struct NoteDocument {
     ) throws -> String {
         let id = Self.normalizedKey(key)
         let previousID = replacingKey.map(Self.normalizedKey)
-        return try updatingPropertyRow(replacingID: previousID) { old, _ in
+        return try updatingPropertyRow(replacingID: previousID) { old in
             if previousID != nil && old == nil { throw EditError.missingProperty }
             if let old, old.value == nil { throw EditError.unsupportedProperty }
             if id != previousID && rows.contains(where: { $0.id == id }) { throw EditError.duplicateKey }

@@ -304,7 +304,7 @@ enum TemplateRenderer {
 
         var working = assembledBody
 
-        if let templateDoc, templateDoc.canEditProperties {
+        if let templateDoc {
             if let targetType = templateDoc.templateTargetNoteType {
                 working = applyConfiguredProperty(key: "type", raw: targetType, context: context, to: working)
             }
