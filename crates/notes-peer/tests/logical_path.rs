@@ -10,6 +10,27 @@ fn lp(s: &str) -> LogicalPath {
 }
 
 #[test]
+fn relative_scope_joins_logical_components() {
+    let host = lp("/projects/spiti/overview");
+    let base = host.parent().unwrap();
+    assert_eq!(
+        base.resolve_relative("./work"),
+        Some(lp("/projects/spiti/work"))
+    );
+    assert_eq!(
+        base.resolve_relative("../next.md"),
+        Some(lp("/projects/next.md"))
+    );
+    assert_eq!(
+        base.resolve_relative("./folder name"),
+        Some(lp("/projects/spiti/folder name"))
+    );
+    assert_eq!(lp("/").resolve_relative("./"), Some(lp("/")));
+    assert_eq!(lp("/").resolve_relative("../work"), None);
+    assert_eq!(base.resolve_relative("./hidden/../../../../work"), None);
+}
+
+#[test]
 fn logical_path_parsing_and_create_targets() {
     assert_eq!(lp("/").as_str(), "/");
     assert_eq!(lp("///").as_str(), "/");

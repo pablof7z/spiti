@@ -442,6 +442,24 @@ pub fn hash_file_blake3(file_path: String) -> Result<String, WorkspaceError> {
     Ok(blake3::Hash::from_bytes(hash).to_hex().to_string())
 }
 
+#[uniffi::export]
+pub fn logical_parent_path(logical_path: String) -> Option<String> {
+    let logical = LogicalPath::parse(&logical_path).ok()?;
+    Some(
+        logical
+            .parent()
+            .unwrap_or_else(LogicalPath::root)
+            .as_str()
+            .to_owned(),
+    )
+}
+
+#[uniffi::export]
+pub fn bind_relative_logical_path(reference: String, base: String) -> Option<String> {
+    let base = LogicalPath::parse(&base).ok()?;
+    Some(base.resolve_relative(&reference)?.as_str().to_owned())
+}
+
 #[derive(uniffi::Object)]
 pub struct LogicalPathResolver {
     inner: PathResolver,

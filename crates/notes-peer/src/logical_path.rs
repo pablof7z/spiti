@@ -126,6 +126,25 @@ impl LogicalPath {
         }
     }
 
+    /// Binds an explicitly relative query operand without looking up a target.
+    pub fn resolve_relative(&self, reference: &str) -> Option<Self> {
+        let reference = reference.trim();
+        if !(reference == "."
+            || reference == ".."
+            || reference.starts_with("./")
+            || reference.starts_with("../"))
+            || reference.contains(['\\', '\0'])
+        {
+            return None;
+        }
+        let segments = join_path_segments(self.inner(), reference)?;
+        if segments.is_empty() {
+            Some(Self::root())
+        } else {
+            Self::parse(&segments.join("/")).ok()
+        }
+    }
+
     /// True if the last segment ends with `.md` (ASCII case-insensitive).
     pub fn ends_with_md_extension(&self) -> bool {
         self.leaf().is_some_and(|leaf| {
@@ -341,54 +360,14 @@ impl PathResolver {
         from_storage: &WorkspacePath,
         live_assets_by_key: &HashMap<String, AssetPath>,
     ) -> Option<WorkspaceLinkTarget> {
-        let mut target = raw_target.trim();
+        let target = raw_target.trim();
         if target.is_empty() {
             return None;
         }
         if is_external_url(target) {
             return Some(WorkspaceLinkTarget::External(target.to_owned()));
         }
-        if target.starts_with('<') && target.ends_with('>') && target.len() >= 2 {
-            target = &target[1..target.len() - 1];
-        }
-        if let Some((before, _)) = target.split_once('#') {
-            target = before;
-        }
-        if let Some((before, _)) = target.split_once('?') {
-            target = before;
-        }
-        let decoded = percent_decode(target);
-        let target = decoded.as_str();
-        if target.is_empty() || target.contains('\\') || target.contains('\0') {
-            return None;
-        }
-
-        let is_root_relative = target.starts_with('/');
-        let trailing_slash = target.ends_with('/');
-        let mut stack: Vec<String> = if is_root_relative {
-            Vec::new()
-        } else {
-            let parent = from_storage.parent_dir();
-            if parent.is_empty() {
-                Vec::new()
-            } else {
-                parent.split('/').map(ToOwned::to_owned).collect()
-            }
-        };
-
-        for part in target.split('/').filter(|p| !p.is_empty()) {
-            if part == "." {
-                continue;
-            }
-            if part == ".." {
-                stack.pop()?;
-            } else {
-                if part.starts_with('.') || part.contains(':') {
-                    return None;
-                }
-                stack.push(part.to_owned());
-            }
-        }
+        let (stack, trailing_slash) = prepare_markdown_target(target, from_storage)?;
 
         if stack.is_empty() {
             let root = LogicalPath::root();
@@ -465,49 +444,11 @@ impl PathResolver {
         from_storage: &WorkspacePath,
         live_assets_by_key: &HashMap<String, AssetPath>,
     ) -> Option<AssetPath> {
-        let mut target = raw_target.trim();
+        let target = raw_target.trim();
         if target.is_empty() || is_external_url(target) {
             return None;
         }
-        if target.starts_with('<') && target.ends_with('>') && target.len() >= 2 {
-            target = &target[1..target.len() - 1];
-        }
-        if let Some((before, _)) = target.split_once('#') {
-            target = before;
-        }
-        if let Some((before, _)) = target.split_once('?') {
-            target = before;
-        }
-        let decoded = percent_decode(target);
-        let target = decoded.as_str();
-        if target.is_empty() || target.contains('\\') || target.contains('\0') {
-            return None;
-        }
-
-        let is_root_relative = target.starts_with('/');
-        let mut stack: Vec<String> = if is_root_relative {
-            Vec::new()
-        } else {
-            let parent = from_storage.parent_dir();
-            if parent.is_empty() {
-                Vec::new()
-            } else {
-                parent.split('/').map(ToOwned::to_owned).collect()
-            }
-        };
-        for part in target.split('/').filter(|p| !p.is_empty()) {
-            if part == "." {
-                continue;
-            }
-            if part == ".." {
-                stack.pop()?;
-            } else {
-                if part.starts_with('.') || part.contains(':') {
-                    return None;
-                }
-                stack.push(part.to_owned());
-            }
-        }
+        let (stack, _) = prepare_markdown_target(target, from_storage)?;
         if stack.is_empty() {
             return None;
         }
@@ -518,6 +459,44 @@ impl PathResolver {
         }
         AssetPath::parse(&joined).ok()
     }
+}
+
+fn prepare_markdown_target(
+    mut target: &str,
+    from_storage: &WorkspacePath,
+) -> Option<(Vec<String>, bool)> {
+    if target.starts_with('<') && target.ends_with('>') && target.len() >= 2 {
+        target = &target[1..target.len() - 1];
+    }
+    let decoded = percent_decode(target.split(['#', '?']).next()?);
+    if decoded.is_empty() || decoded.contains(['\\', '\0']) {
+        return None;
+    }
+    let base = if decoded.starts_with('/') {
+        ""
+    } else {
+        from_storage.parent_dir()
+    };
+    Some((join_path_segments(base, &decoded)?, decoded.ends_with('/')))
+}
+
+fn join_path_segments(base: &str, target: &str) -> Option<Vec<String>> {
+    let mut segments: Vec<String> = base
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    for part in target.split('/').filter(|part| !part.is_empty()) {
+        match part {
+            "." => continue,
+            ".." => {
+                segments.pop()?;
+            }
+            _ if part.starts_with('.') || part.contains(':') => return None,
+            _ => segments.push(part.to_owned()),
+        }
+    }
+    Some(segments)
 }
 
 fn compute_info(
