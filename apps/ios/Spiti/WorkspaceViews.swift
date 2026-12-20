@@ -104,6 +104,13 @@ private struct CreationDirectoryTarget: Identifiable, Hashable {
     var initialTitle: String = ""
 }
 
+private struct PendingTemplateLaunch: Identifiable {
+    let id = UUID()
+    let request: TemplateLaunchRequest
+    let openMode: QuickActionOpenMode
+    let sourcePaneID: UUID?
+}
+
 private struct WorkspaceCreationSheetsModifier: ViewModifier {
     let store: WorkspaceStore
     let activeNewNoteDirectory: String
@@ -112,8 +119,8 @@ private struct WorkspaceCreationSheetsModifier: ViewModifier {
     @Binding var showingWorkspaceContactPicker: Bool
     @Binding var newViewTarget: CreationDirectoryTarget?
     @Binding var newViewErrorMessage: String?
-    @Binding var pendingTemplateLaunch: TemplateLaunchRequest?
-    let onFinishTemplateLaunch: (TemplateLaunchRequest, [String: String]) -> Void
+    @Binding var pendingTemplateLaunch: PendingTemplateLaunch?
+    let onFinishTemplateLaunch: (PendingTemplateLaunch, [String: String]) -> Void
     let onOpenEntry: (String) -> Void
 
     func body(content: Content) -> some View {
@@ -174,17 +181,18 @@ private struct WorkspaceCreationSheetsModifier: ViewModifier {
             .onChange(of: store.settingsGroupKey) { _, _ in
                 pendingTemplateLaunch = nil
             }
-            .sheet(item: $pendingTemplateLaunch) { request in
+            .sheet(item: $pendingTemplateLaunch) { launch in
                 TemplateVariablesPromptSheet(
-                    request: request,
-                    initialValues: store.defaultVariableValues(for: request),
+                    title: launch.request.displayName,
+                    variables: launch.request.variables,
+                    initialValues: store.defaultVariableValues(for: launch.request),
                     onCancel: {
                         pendingTemplateLaunch = nil
                     },
                     onSubmit: { values in
-                        guard pendingTemplateLaunch?.id == request.id else { return }
+                        guard pendingTemplateLaunch?.id == launch.id else { return }
                         pendingTemplateLaunch = nil
-                        onFinishTemplateLaunch(request, values)
+                        onFinishTemplateLaunch(launch, values)
                     }
                 )
             }
@@ -473,7 +481,7 @@ struct WorkspaceRootView: View {
     @State private var showingWorkspaceContactPicker = false
     @State private var newViewTarget: CreationDirectoryTarget? = nil
     @State private var newViewErrorMessage: String? = nil
-    @State private var pendingTemplateLaunch: TemplateLaunchRequest? = nil
+    @State private var pendingTemplateLaunch: PendingTemplateLaunch? = nil
     @State private var searchQuery = ""
     @State private var searchSelectedTags: Set<String> = []
     @State private var pendingSearchFocus = false
@@ -1876,24 +1884,29 @@ struct WorkspaceRootView: View {
         }
     }
 
-    private func startTemplateLaunch(_ request: TemplateLaunchRequest) {
+    private func startTemplateLaunch(
+        _ request: TemplateLaunchRequest,
+        openMode: QuickActionOpenMode = .currentPane,
+        sourcePaneID: UUID? = nil
+    ) {
+        let launch = PendingTemplateLaunch(request: request, openMode: openMode, sourcePaneID: sourcePaneID)
         if request.variables.isEmpty {
-            finishTemplateLaunch(request, variableValues: [:])
+            finishTemplateLaunch(launch, variableValues: [:])
         } else {
-            pendingTemplateLaunch = request
+            pendingTemplateLaunch = launch
         }
     }
 
-    private func finishTemplateLaunch(_ request: TemplateLaunchRequest, variableValues: [String: String]) {
-        guard let draft = store.prepareDraft(for: request, variableValues: variableValues) else { return }
+    private func finishTemplateLaunch(_ launch: PendingTemplateLaunch, variableValues: [String: String]) {
+        guard let draft = store.prepareDraft(for: launch.request, variableValues: variableValues) else { return }
         let target: WorkspaceSidebarSelection = .newDraft(draft)
         #if targetEnvironment(macCatalyst)
         if usesSidebarNavigation {
             WorkspaceNavigator.execute(
                 selection: target,
                 autoFocus: true,
-                disposition: request.openMode.openDisposition,
-                sourcePaneID: request.sourcePaneID,
+                disposition: launch.openMode.openDisposition,
+                sourcePaneID: launch.sourcePaneID,
                 controller: layoutController,
                 availableSize: macSplitContainerSize,
                 openExternalURL: { openURL($0) },
@@ -1917,13 +1930,12 @@ struct WorkspaceRootView: View {
     ) {
         guard let request = store.resolveQuickActionLaunch(
             resolved,
-            initialTitle: initialTitle,
-            sourcePaneID: sourcePaneID
+            initialTitle: initialTitle
         ) else {
             showCommandPaletteToast("Template unavailable. Choose a template in Quick Action settings.")
             return
         }
-        startTemplateLaunch(request)
+        startTemplateLaunch(request, openMode: resolved.action.openMode, sourcePaneID: sourcePaneID)
     }
 
     private func makeTemplateCommand(
@@ -2638,11 +2650,7 @@ struct WorkspaceRootView: View {
     private func resolveLauncherCommand(for target: CommandTarget) -> LauncherCommand? {
         switch target {
         case .scopedCommand(_, let scopePath):
-            let canonicalDir = LauncherRanker.canonicalDirectoryPath(
-                for: scopePath.relativeDirectoryPath,
-                entries: store.index.entries,
-                pathCatalog: store.pathCatalog
-            )
+            let canonicalDir = store.pathCatalog.storageDirectory(for: scopePath)
             let logical = canonicalDir.isEmpty ? WorkspacePath.rootLogicalPath : "/\(canonicalDir)"
             let notePath = store.pathCatalog.resolveStoragePath(forLogical: logical)
             return buildPathTargetCommands(
@@ -2652,11 +2660,7 @@ struct WorkspaceRootView: View {
                 includeScopedCreation: true
             ).first(where: { $0.target == target })
         case .quickAction(let definedAt, let actionID, let anchor):
-            let canonicalDir = LauncherRanker.canonicalDirectoryPath(
-                for: anchor.relativeDirectoryPath,
-                entries: store.index.entries,
-                pathCatalog: store.pathCatalog
-            )
+            let canonicalDir = store.pathCatalog.storageDirectory(for: anchor)
             let canonicalAnchor = canonicalDir.isEmpty ? WorkspacePath.rootLogicalPath : "/\(canonicalDir)"
             let resolvedList = store.resolvedQuickActions(
                 forScopePath: canonicalAnchor,
@@ -2925,16 +2929,9 @@ struct WorkspaceRootView: View {
             }
 
         case .template(let path, let scope):
-            let directory = scope.map {
-                LauncherRanker.canonicalDirectoryPath(
-                    for: $0.relativeDirectoryPath,
-                    entries: store.index.entries,
-                    pathCatalog: store.pathCatalog
-                )
-            } ?? activeNewNoteDirectory
             guard let request = store.resolveTemplateLaunch(
                 templateLogicalPath: path,
-                targetDirectory: directory,
+                scope: scope ?? CanonicalLogicalPath(activeNewNoteDirectory),
                 titleOverride: input
             ) else {
                 showCommandPaletteToast("Template unavailable.")

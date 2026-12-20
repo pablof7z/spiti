@@ -143,11 +143,7 @@ struct PathQuickAction: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.icon = trimmedIcon.isEmpty ? Self.defaultIcon : trimmedIcon
         self.scope = scope
         self.targetPath = targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let templatePath, !templatePath.isRoot {
-            self.templatePath = templatePath
-        } else {
-            self.templatePath = nil
-        }
+        self.templatePath = templatePath
         let trimmedBody = bodyTemplate?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.bodyTemplate = (trimmedBody?.isEmpty == false) ? bodyTemplate : nil
         let trimmedTitle = defaultTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -209,9 +205,7 @@ struct PathQuickAction: Codable, Equatable, Hashable, Identifiable, Sendable {
         if !targetPath.isEmpty {
             try container.encode(targetPath, forKey: .targetPath)
         }
-        if let templatePath, !templatePath.isRoot {
-            try container.encode(templatePath, forKey: .templatePath)
-        }
+        try container.encodeIfPresent(templatePath, forKey: .templatePath)
         if let bodyTemplate, !bodyTemplate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             try container.encode(bodyTemplate, forKey: .bodyTemplate)
         }

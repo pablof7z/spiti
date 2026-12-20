@@ -75,7 +75,7 @@ final class TemplateTests: XCTestCase {
         XCTAssertEqual(NoteDocument(updated).templateVariables.map(\.name), ["café"])
         let context = TemplateRenderContext(
             anchorDisplayName: "Home", anchorSlug: "", currentUserDisplayName: "Alex",
-            currentMemberReference: nil, variables: ["café": "Planning"]
+            variables: ["café": "Planning"]
         )
         XCTAssertEqual(TemplateRenderer.substitutePlaceholders("{{café}}", context: context), "Planning")
     }
@@ -101,7 +101,6 @@ final class TemplateTests: XCTestCase {
             anchorDisplayName: "Spiti+",
             anchorSlug: "spiti",
             currentUserDisplayName: "Pablo",
-            currentMemberReference: nil,
             now: Date(timeIntervalSince1970: 1_797_379_200), // 2026-12-16
             variables: [
                 "title": "Crash on {{details}}",
@@ -164,7 +163,6 @@ final class TemplateTests: XCTestCase {
             anchorDisplayName: "Spiti+",
             anchorSlug: "spiti",
             currentUserDisplayName: "Pablo",
-            currentMemberReference: nil,
             variables: ["summary": "Fix crash"]
         )
         let rendered = TemplateRenderer.render(
@@ -325,7 +323,7 @@ final class TemplateTests: XCTestCase {
         XCTAssertNil(store.resolveQuickActionLaunch(resolvedAction))
         XCTAssertNil(store.resolveTemplateLaunch(
             templateLogicalPath: CanonicalLogicalPath("/templates/brief"),
-            targetDirectory: "projects/spiti/briefs"
+            scope: CanonicalLogicalPath("/projects/spiti/briefs")
         ))
     }
 
@@ -367,7 +365,8 @@ final class TemplateTests: XCTestCase {
         )
         let (window, host) = mountInWindow(
             TemplateVariablesPromptSheet(
-                request: request,
+                title: request.displayName,
+                variables: request.variables,
                 initialValues: ["topic": "", "owner": "Pablo"],
                 onCancel: {},
                 onSubmit: { _ in }

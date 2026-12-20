@@ -132,7 +132,7 @@ struct TemplateRenderContext: Equatable, Sendable {
     let anchorSlug: String
     let currentUserDisplayName: String
     let currentMemberReference: String?
-    let roster: HouseholdRoster?
+    let propertyRegistry: PropertyRegistry
     let now: Date
     let variables: [String: String]
 
@@ -140,8 +140,8 @@ struct TemplateRenderContext: Equatable, Sendable {
         anchorDisplayName: String,
         anchorSlug: String,
         currentUserDisplayName: String,
-        currentMemberReference: String?,
-        roster: HouseholdRoster? = nil,
+        currentMemberReference: String? = nil,
+        propertyRegistry: PropertyRegistry = .empty,
         now: Date = Date(),
         variables: [String: String] = [:]
     ) {
@@ -149,7 +149,7 @@ struct TemplateRenderContext: Equatable, Sendable {
         self.anchorSlug = anchorSlug
         self.currentUserDisplayName = currentUserDisplayName
         self.currentMemberReference = currentMemberReference
-        self.roster = roster
+        self.propertyRegistry = propertyRegistry
         self.now = now
         self.variables = variables
     }
@@ -164,8 +164,7 @@ struct RenderedTemplateNote: Equatable, Sendable {
 /// Store-resolved template or Quick Action launch payload.
 /// All `pathCatalog` lookups and template file reads happen inside `WorkspaceStore` before this value
 /// crosses into `WorkspaceViews`.
-struct TemplateLaunchRequest: Identifiable, Equatable, Sendable {
-    let id: UUID
+struct TemplateLaunchRequest: Equatable, Sendable {
     let displayName: String
     let templateMarkdown: String?
     let variables: [TemplateVariable]
@@ -173,22 +172,16 @@ struct TemplateLaunchRequest: Identifiable, Equatable, Sendable {
     let anchorScopePath: CanonicalLogicalPath
     let titleOverride: String?
     let quickAction: PathQuickAction?
-    let openMode: QuickActionOpenMode
-    let sourcePaneID: UUID?
 
     init(
-        id: UUID = UUID(),
         displayName: String,
         templateMarkdown: String?,
         variables: [TemplateVariable],
         targetDirectory: String,
         anchorScopePath: CanonicalLogicalPath,
         titleOverride: String? = nil,
-        quickAction: PathQuickAction? = nil,
-        openMode: QuickActionOpenMode = .currentPane,
-        sourcePaneID: UUID? = nil
+        quickAction: PathQuickAction? = nil
     ) {
-        self.id = id
         self.displayName = displayName
         self.templateMarkdown = templateMarkdown
         self.variables = variables
@@ -196,8 +189,6 @@ struct TemplateLaunchRequest: Identifiable, Equatable, Sendable {
         self.anchorScopePath = anchorScopePath
         self.titleOverride = titleOverride
         self.quickAction = quickAction
-        self.openMode = openMode
-        self.sourcePaneID = sourcePaneID
     }
 }
 
@@ -314,11 +305,9 @@ enum TemplateRenderer {
             for prop in templateDoc.templateDefaultProperties {
                 let substituted = substitutePlaceholders(prop.value, context: context)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !substituted.isEmpty else { continue }
                 working = applyConfiguredProperty(
                     key: prop.key,
                     value: substituted,
-                    roster: nil,
                     to: working
                 )
             }
@@ -333,13 +322,15 @@ enum TemplateRenderer {
                 else {
                     continue
                 }
-                let resolvedValue = substitutePlaceholders(rawDefault, context: context)
+                let value = substitutePlaceholders(rawDefault, context: context)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !resolvedValue.isEmpty else { continue }
+                let usesCurrentMember = context.propertyRegistry.registeredType(forKey: trimmedKey) == .entityMember
+                    && rawDefault.trimmingCharacters(in: .whitespacesAndNewlines) == "{{user}}"
+                    && value == context.currentUserDisplayName
+                let resolvedValue = usesCurrentMember ? (context.currentMemberReference ?? value) : value
                 working = applyConfiguredProperty(
                     key: trimmedKey,
                     value: resolvedValue,
-                    roster: context.roster,
                     to: working
                 )
             }
@@ -371,10 +362,8 @@ enum TemplateRenderer {
     private static func applyConfiguredProperty(
         key: String,
         value: String,
-        roster: HouseholdRoster?,
         to markdown: String
     ) -> String {
-        guard !value.isEmpty else { return markdown }
         let normKey = NoteDocument.normalizedKey(key)
         if normKey == "type" {
             return (try? NoteDocument(markdown).settingType(value)) ?? markdown
@@ -383,25 +372,9 @@ enum TemplateRenderer {
             return (try? NoteDocument(markdown).settingRawIconProperty(value)) ?? markdown
         }
         guard !PropertySchema.isSystemKey(key) else { return markdown }
-        let resolvedValue = resolveMemberReference(value, roster: roster)
         let doc = NoteDocument(markdown)
         let existing = doc.propertyKey(matching: key)
-        return (try? doc.settingProperty(key: existing ?? key, value: resolvedValue, renaming: existing)) ?? markdown
-    }
-
-    private static func resolveMemberReference(_ raw: String, roster: HouseholdRoster?) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let roster, !trimmed.isEmpty else { return trimmed }
-        if let member = roster.member(for: trimmed) {
-            return member.reference(in: roster)
-        }
-        if let match = roster.choices.first(where: {
-            $0.name.caseInsensitiveCompare(trimmed) == .orderedSame
-                || $0.choiceLabel(in: roster).caseInsensitiveCompare(trimmed) == .orderedSame
-        }) {
-            return match.reference(in: roster)
-        }
-        return trimmed
+        return (try? doc.settingProperty(key: existing ?? key, value: value, renaming: existing)) ?? markdown
     }
 
     private static func splitLeadingHeading(from body: String) -> (heading: String?, rest: String) {

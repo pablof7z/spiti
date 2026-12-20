@@ -550,7 +550,7 @@ final class PathQuickActionsTests: XCTestCase {
             anchorSlug: "spiti",
             currentUserDisplayName: "Pablo",
             currentMemberReference: roster.members[0].reference(in: roster),
-            roster: roster
+            propertyRegistry: PropertyRegistry(typesByNormalizedKey: ["assigned to": .entityMember])
         )
         let rendered = TemplateRenderer.render(
             templateMarkdown: nil,

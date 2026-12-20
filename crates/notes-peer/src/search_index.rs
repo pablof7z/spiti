@@ -14,10 +14,18 @@ use crate::{
     workspace_path::WorkspacePath,
 };
 
-pub const SEARCH_INDEX_VERSION: &[u8] = b"5";
+pub const SEARCH_INDEX_VERSION: &[u8] = b"6";
 pub const SEARCH_INDEX_VERSION_KEY: &str = "search-index-version";
 
 pub(crate) fn create_tables(db: &Connection) -> Result<()> {
+    let note_columns = db
+        .prepare("PRAGMA table_info(search_note)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    if !note_columns.is_empty() && !note_columns.iter().any(|column| column == "document_kind") {
+        // Derived rows are repopulated from checkpoints by the versioned index rebuild.
+        db.execute("DROP TABLE search_note", [])?;
+    }
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS search_catalog (
              room TEXT PRIMARY KEY NOT NULL,
@@ -33,9 +41,7 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
              has_document INTEGER NOT NULL CHECK (has_document IN (0, 1)),
              is_directly_archived INTEGER NOT NULL CHECK (is_directly_archived IN (0, 1)),
              is_archived INTEGER NOT NULL CHECK (is_archived IN (0, 1)),
-             is_contact INTEGER NOT NULL CHECK (is_contact IN (0, 1)),
-             is_view INTEGER NOT NULL CHECK (is_view IN (0, 1)),
-             is_template INTEGER NOT NULL DEFAULT 0 CHECK (is_template IN (0, 1)),
+             document_kind TEXT NOT NULL,
              has_todo INTEGER NOT NULL CHECK (has_todo IN (0, 1)),
              has_open_todo INTEGER NOT NULL CHECK (has_open_todo IN (0, 1)),
              has_done_todo INTEGER NOT NULL CHECK (has_done_todo IN (0, 1)),
@@ -68,28 +74,6 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
          CREATE INDEX IF NOT EXISTS idx_search_path_prefix_room ON search_path_prefix (room);
          DROP TABLE IF EXISTS search_person;",
     )?;
-    let existing_cols: Vec<String> = db
-        .prepare("PRAGMA table_info(search_note)")?
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    let mut needs_rebuild = false;
-    if !existing_cols.iter().any(|col| col == "created_at_ms") {
-        db.execute(
-            "ALTER TABLE search_note ADD COLUMN created_at_ms INTEGER NOT NULL DEFAULT 0",
-            [],
-        )?;
-        needs_rebuild = true;
-    }
-    if !existing_cols.iter().any(|col| col == "is_template") {
-        db.execute(
-            "ALTER TABLE search_note ADD COLUMN is_template INTEGER NOT NULL DEFAULT 0 CHECK (is_template IN (0, 1))",
-            [],
-        )?;
-        needs_rebuild = true;
-    }
-    if needs_rebuild {
-        db.execute("DELETE FROM search_note", [])?;
-    }
     let has_property_source: bool = db
         .prepare("PRAGMA table_info(search_property)")?
         .query_map([], |row| row.get::<_, String>(1))?
@@ -208,11 +192,25 @@ enum DocumentKind {
 
 impl DocumentKind {
     fn from_type(value: &str) -> Self {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "contact" => Self::Contact,
-            "view" => Self::View,
-            "template" => Self::Template,
-            _ => Self::Note,
+        Self::from_token(&value.trim().to_ascii_lowercase()).unwrap_or_default()
+    }
+
+    fn from_token(token: &str) -> Option<Self> {
+        match token {
+            "note" => Some(Self::Note),
+            "contact" => Some(Self::Contact),
+            "view" => Some(Self::View),
+            "template" => Some(Self::Template),
+            _ => None,
+        }
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Note => "note",
+            Self::Contact => "contact",
+            Self::View => "view",
+            Self::Template => "template",
         }
     }
 }
@@ -735,18 +733,16 @@ pub(crate) fn index_note_in_tx(
     tx.prepare_cached(
         "INSERT INTO search_note (
              room, path, path_lower, has_document, is_directly_archived, is_archived,
-             is_contact, is_view, is_template, has_todo, has_open_todo, has_done_todo,
+             document_kind, has_todo, has_open_todo, has_done_todo,
              created_at_ms, updated_at_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT(room) DO UPDATE SET
              path = excluded.path,
              path_lower = excluded.path_lower,
              has_document = excluded.has_document,
              is_directly_archived = excluded.is_directly_archived,
              is_archived = excluded.is_archived,
-             is_contact = excluded.is_contact,
-             is_view = excluded.is_view,
-             is_template = excluded.is_template,
+             document_kind = excluded.document_kind,
              has_todo = excluded.has_todo,
              has_open_todo = excluded.has_open_todo,
              has_done_todo = excluded.has_done_todo,
@@ -760,9 +756,7 @@ pub(crate) fn index_note_in_tx(
         i64::from(has_document),
         i64::from(meta.is_directly_archived),
         i64::from(inherited_archived),
-        i64::from(meta.document_kind == DocumentKind::Contact),
-        i64::from(meta.document_kind == DocumentKind::View),
-        i64::from(meta.document_kind == DocumentKind::Template),
+        meta.document_kind.as_str(),
         i64::from(meta.has_todo),
         i64::from(meta.has_open_todo),
         i64::from(meta.has_done_todo),
@@ -931,7 +925,8 @@ pub fn query_candidate_rooms(
         _ => {}
     }
     if view_as == "contacts" {
-        sql_wheres.push("sn.is_contact = 1".to_owned());
+        sql_wheres.push(format!("sn.document_kind = ?{}", bind_values.len() + 1));
+        bind_values.push(DocumentKind::Contact.as_str().to_owned());
         narrowed_by_index = true;
     }
 
@@ -996,28 +991,16 @@ pub fn query_candidate_rooms(
             "type" if matches!(clause.op.as_str(), "=" | "equals" | "in" | "inList") => {
                 if clause.values.len() == 1 {
                     let val = clause.values[0].trim().to_lowercase();
+                    let token = val.strip_suffix('s').unwrap_or(&val);
+                    if let Some(kind) = DocumentKind::from_token(token) {
+                        sql_wheres.push(format!("sn.document_kind = ?{}", bind_values.len() + 1));
+                        bind_values.push(kind.as_str().to_owned());
+                        narrowed_by_index = true;
+                        continue;
+                    }
                     match val.as_str() {
-                        "contact" | "contacts" => {
-                            sql_wheres.push("sn.is_contact = 1".to_owned());
-                            narrowed_by_index = true;
-                        }
-                        "view" | "views" => {
-                            sql_wheres.push("sn.is_view = 1".to_owned());
-                            narrowed_by_index = true;
-                        }
-                        "template" | "templates" => {
-                            sql_wheres.push("sn.is_template = 1".to_owned());
-                            narrowed_by_index = true;
-                        }
                         "todo" | "todos" => {
                             sql_wheres.push("sn.has_todo = 1".to_owned());
-                            narrowed_by_index = true;
-                        }
-                        "note" | "notes" => {
-                            sql_wheres.push(
-                                "sn.is_contact = 0 AND sn.is_view = 0 AND sn.is_template = 0"
-                                    .to_owned(),
-                            );
                             narrowed_by_index = true;
                         }
                         other
@@ -1979,6 +1962,47 @@ status: in-progress
             .unwrap()
             .notes;
         assert_eq!(after_clear_empty.len(), 2);
+    }
+
+    #[test]
+    fn upgrading_v5_rebuilds_template_and_plain_note_candidates() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("notes.db");
+        let open = || crate::LocalNotes::open(db_path.to_string_lossy().into_owned()).unwrap();
+        {
+            let notes = open();
+            notes
+                .save_note(
+                    "template.md".into(),
+                    "---\ntype: template\n---\n# Template\n".into(),
+                )
+                .unwrap();
+            notes
+                .save_note("note.md".into(), "# Ordinary note\n".into())
+                .unwrap();
+        }
+        let db = Connection::open(&db_path).unwrap();
+        db.execute_batch(
+            "ALTER TABLE search_note DROP COLUMN document_kind;
+             ALTER TABLE search_note ADD COLUMN is_contact INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE search_note ADD COLUMN is_view INTEGER NOT NULL DEFAULT 0;",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO peer_setting (name, value) VALUES (?1, ?2)
+             ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+            params![SEARCH_INDEX_VERSION_KEY, b"5".as_slice()],
+        )
+        .unwrap();
+        drop(db);
+
+        let notes = open();
+        for (kind, path) in [("template", "template.md"), ("note", "note.md")] {
+            let query = json!({"where": {"all": [["type", "=", kind]]}});
+            let result = notes.notes_for_search_view(Some(&query), None).unwrap();
+            assert_eq!(result.notes.len(), 1);
+            assert_eq!(result.notes[0].path, path);
+        }
     }
 
     #[test]

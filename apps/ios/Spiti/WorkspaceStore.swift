@@ -917,35 +917,27 @@ final class WorkspaceStore: ObservableObject {
     /// Resolves a standalone `type: template` launch inside `targetDirectory`.
     func resolveTemplateLaunch(
         templateLogicalPath: CanonicalLogicalPath,
-        targetDirectory: String,
-        titleOverride: String? = nil,
-        openMode: QuickActionOpenMode = .currentPane,
-        sourcePaneID: UUID? = nil
+        scope: CanonicalLogicalPath,
+        titleOverride: String? = nil
     ) -> TemplateLaunchRequest? {
         guard let template = loadTemplate(at: templateLogicalPath) else { return nil }
         let title = index.entry(forPath: template.path)?.title
             ?? NoteSummary.explicitTitle(from: template.document.body)
             ?? WorkspacePath.displayName(for: template.path)
-        let trimmedDir = targetDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let anchorScope = CanonicalLogicalPath(trimmedDir)
         return TemplateLaunchRequest(
             displayName: title,
             templateMarkdown: template.markdown,
             variables: template.document.templateVariables,
-            targetDirectory: trimmedDir,
-            anchorScopePath: anchorScope,
-            titleOverride: titleOverride,
-            quickAction: nil,
-            openMode: openMode,
-            sourcePaneID: sourcePaneID
+            targetDirectory: pathCatalog.storageDirectory(for: scope),
+            anchorScopePath: scope,
+            titleOverride: titleOverride
         )
     }
 
     /// Resolves a Path Quick Action launch (with optional backing `type: template` note).
     func resolveQuickActionLaunch(
         _ resolved: ResolvedPathQuickAction,
-        initialTitle: String? = nil,
-        sourcePaneID: UUID? = nil
+        initialTitle: String? = nil
     ) -> TemplateLaunchRequest? {
         let templateMarkdown: String?
         let variables: [TemplateVariable]
@@ -964,9 +956,7 @@ final class WorkspaceStore: ObservableObject {
             targetDirectory: resolved.targetDirectory,
             anchorScopePath: CanonicalLogicalPath(resolved.anchorScopePath),
             titleOverride: initialTitle,
-            quickAction: resolved.action,
-            openMode: resolved.action.openMode,
-            sourcePaneID: sourcePaneID
+            quickAction: resolved.action
         )
     }
 
@@ -975,10 +965,9 @@ final class WorkspaceStore: ObservableObject {
         variableValues: [String: String] = [:],
         now: Date = Date()
     ) -> TemplateRenderContext {
-        let anchorDir = anchorScopePath.relativeDirectoryPath
-        let anchorSlug = anchorDir.split(separator: "/").last.map(String.init) ?? ""
+        let anchorSlug = anchorScopePath.lastSegment
         let anchorDisplayName: String = {
-            if anchorDir.isEmpty {
+            if anchorScopePath.isRoot {
                 let trimmed = groupName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 return trimmed.isEmpty ? "Home" : trimmed
             }
@@ -994,7 +983,7 @@ final class WorkspaceStore: ObservableObject {
             anchorSlug: anchorSlug,
             currentUserDisplayName: displayName,
             currentMemberReference: currentMemberReference,
-            roster: roster,
+            propertyRegistry: propertyRegistry,
             now: now,
             variables: variableValues
         )

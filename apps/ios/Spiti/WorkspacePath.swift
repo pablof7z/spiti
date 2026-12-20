@@ -102,6 +102,20 @@ struct LogicalPathCatalog {
         return logicalParentPath(logicalPath: logicalPath(forStorage: path)).map(CanonicalLogicalPath.init)
     }
 
+    func storageDirectory(for scope: CanonicalLogicalPath) -> String {
+        guard !scope.isRoot else { return "" }
+        if let owner = resolveStoragePath(forLogical: scope.rawValue) {
+            let directory = companionDirectory(forStorage: owner)
+            if !directory.isEmpty { return directory }
+        }
+        let relative = scope.relativeDirectoryPath
+        let prefix = relative + "/"
+        if let sample = storagePaths.first(where: { $0.lowercased().hasPrefix(prefix) }) {
+            return String(sample.prefix(relative.count))
+        }
+        return relative
+    }
+
     func companionDirectory(forStorage storagePath: String) -> String {
         if let entry = byLowerStorage[storagePath.lowercased()] {
             return entry.companionDir

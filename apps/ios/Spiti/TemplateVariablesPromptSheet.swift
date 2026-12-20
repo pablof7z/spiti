@@ -3,8 +3,8 @@ import SwiftUI
 /// Native SwiftUI prompt sheet collecting free-text values for a `type: template` note's `vars:`.
 /// Dismissing or pressing Esc aborts atomically before any note draft or file is created.
 struct TemplateVariablesPromptSheet: View {
-    let request: TemplateLaunchRequest
-    let initialValues: [String: String]
+    let title: String
+    let variables: [TemplateVariable]
     let onCancel: () -> Void
     let onSubmit: ([String: String]) -> Void
 
@@ -12,18 +12,19 @@ struct TemplateVariablesPromptSheet: View {
     @FocusState private var focusedVariableID: String?
 
     init(
-        request: TemplateLaunchRequest,
+        title: String,
+        variables: [TemplateVariable],
         initialValues: [String: String] = [:],
         onCancel: @escaping () -> Void,
         onSubmit: @escaping ([String: String]) -> Void
     ) {
-        self.request = request
-        self.initialValues = initialValues
+        self.title = title
+        self.variables = variables
         self.onCancel = onCancel
         self.onSubmit = onSubmit
 
         var seed: [String: String] = [:]
-        for variable in request.variables {
+        for variable in variables {
             seed[variable.name] = initialValues[variable.name] ?? variable.defaultValue ?? ""
         }
         _values = State(initialValue: seed)
@@ -33,8 +34,8 @@ struct TemplateVariablesPromptSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    ForEach(Array(request.variables.enumerated()), id: \.element.id) { index, variable in
-                        let isLast = index == request.variables.count - 1
+                    ForEach(Array(variables.enumerated()), id: \.element.id) { index, variable in
+                        let isLast = index == variables.count - 1
                         VStack(alignment: .leading, spacing: 4) {
                             Text(variable.displayLabel)
                                 .font(.subheadline)
@@ -50,7 +51,7 @@ struct TemplateVariablesPromptSheet: View {
                                 if isLast {
                                     commitSubmit()
                                 } else {
-                                    focusedVariableID = request.variables[index + 1].id
+                                    focusedVariableID = variables[index + 1].id
                                 }
                             }
                             .accessibilityIdentifier("template-var-field-\(variable.id)")
@@ -60,7 +61,7 @@ struct TemplateVariablesPromptSheet: View {
                     Text("Variables")
                 }
             }
-            .navigationTitle(request.displayName)
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -74,7 +75,7 @@ struct TemplateVariablesPromptSheet: View {
                 }
             }
             .onAppear {
-                if focusedVariableID == nil, let first = request.variables.first {
+                if focusedVariableID == nil, let first = variables.first {
                     DispatchQueue.main.async {
                         focusedVariableID = first.id
                     }
@@ -103,20 +104,19 @@ struct TemplateVariablesEditorSheet: View {
         case edit(TemplateVariable)
     }
 
-    let initialVariables: [TemplateVariable]
     let isReadOnly: Bool
-    let onSave: ([TemplateVariable]) -> Void
+    let onSave: ([TemplateVariable]) throws -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var variables: [TemplateVariable]
     @State private var navigationPath: [Destination] = []
+    @State private var saveIssue: String?
 
     init(
         variables: [TemplateVariable],
         isReadOnly: Bool = false,
-        onSave: @escaping ([TemplateVariable]) -> Void
+        onSave: @escaping ([TemplateVariable]) throws -> Void
     ) {
-        self.initialVariables = variables
         self.isReadOnly = isReadOnly
         self.onSave = onSave
         _variables = State(initialValue: variables)
@@ -155,18 +155,24 @@ struct TemplateVariablesEditorSheet: View {
                         }
                         .onMove { source, destination in
                             guard !isReadOnly else { return }
-                            variables.move(fromOffsets: source, toOffset: destination)
-                            onSave(variables)
+                            updateList { $0.move(fromOffsets: source, toOffset: destination) }
                         }
                         .onDelete { offsets in
                             guard !isReadOnly else { return }
-                            variables.remove(atOffsets: offsets)
-                            onSave(variables)
+                            updateList { $0.remove(atOffsets: offsets) }
                         }
                     } header: {
                         Text("Prompt Variables")
                     }
                 }
+            }
+            .alert("Couldn’t Save Variables", isPresented: Binding(
+                get: { saveIssue != nil },
+                set: { if !$0 { saveIssue = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(saveIssue ?? "")
             }
             .listStyle(.insetGrouped)
             .navigationTitle("Template Variables")
@@ -198,8 +204,7 @@ struct TemplateVariablesEditorSheet: View {
                         existingNames: Set(variables.map(\.id)),
                         isReadOnly: isReadOnly,
                         onSave: { newVar in
-                            variables.append(newVar)
-                            onSave(variables)
+                            try save(variables + [newVar])
                         },
                         onDelete: nil
                     )
@@ -209,14 +214,10 @@ struct TemplateVariablesEditorSheet: View {
                         existingNames: Set(variables.map(\.id)).subtracting([variable.id]),
                         isReadOnly: isReadOnly,
                         onSave: { updated in
-                            if let idx = variables.firstIndex(where: { $0.id == variable.id }) {
-                                variables[idx] = updated
-                                onSave(variables)
-                            }
+                            try save(variables.map { $0.id == variable.id ? updated : $0 })
                         },
                         onDelete: {
-                            variables.removeAll { $0.id == variable.id }
-                            onSave(variables)
+                            try save(variables.filter { $0.id != variable.id })
                         }
                     )
                 }
@@ -224,6 +225,21 @@ struct TemplateVariablesEditorSheet: View {
         }
         .accessibilityIdentifier("template-vars-editor-sheet")
     }
+    private func save(_ updated: [TemplateVariable]) throws {
+        try onSave(updated)
+        variables = updated
+    }
+
+    private func updateList(_ update: (inout [TemplateVariable]) -> Void) {
+        var updated = variables
+        update(&updated)
+        do {
+            try save(updated)
+        } catch {
+            saveIssue = error.localizedDescription
+        }
+    }
+
 }
 
 /// Pushed native `Form` editor for a single `TemplateVariable` inside `TemplateVariablesEditorSheet`.
@@ -231,20 +247,21 @@ struct TemplateVariableDetailForm: View {
     let existing: TemplateVariable?
     let existingNames: Set<String>
     let isReadOnly: Bool
-    let onSave: (TemplateVariable) -> Void
-    let onDelete: (() -> Void)?
+    let onSave: (TemplateVariable) throws -> Void
+    let onDelete: (() throws -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
     @State private var label: String
     @State private var defaultValue: String
+    @State private var saveIssue: String?
 
     init(
         existing: TemplateVariable?,
         existingNames: Set<String>,
         isReadOnly: Bool = false,
-        onSave: @escaping (TemplateVariable) -> Void,
-        onDelete: (() -> Void)? = nil
+        onSave: @escaping (TemplateVariable) throws -> Void,
+        onDelete: (() throws -> Void)? = nil
     ) {
         self.existing = existing
         self.existingNames = existingNames
@@ -303,12 +320,19 @@ struct TemplateVariableDetailForm: View {
             if !isReadOnly, let onDelete {
                 Section {
                     Button("Delete Variable", role: .destructive) {
-                        onDelete()
-                        dismiss()
+                        saveAndDismiss(onDelete)
                     }
                     .accessibilityIdentifier("template-var-detail-delete")
                 }
             }
+        }
+        .alert("Couldn’t Save Variable", isPresented: Binding(
+            get: { saveIssue != nil },
+            set: { if !$0 { saveIssue = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(saveIssue ?? "")
         }
         .navigationTitle(existing == nil ? "New Variable" : "Edit Variable")
         .navigationBarTitleDisplayMode(.inline)
@@ -321,8 +345,7 @@ struct TemplateVariableDetailForm: View {
                             label: label,
                             defaultValue: defaultValue
                         )
-                        onSave(built)
-                        dismiss()
+                        saveAndDismiss { try onSave(built) }
                     }
                     .disabled(!isNameValid)
                     .accessibilityIdentifier("template-var-detail-save")
@@ -330,4 +353,13 @@ struct TemplateVariableDetailForm: View {
             }
         }
     }
+    private func saveAndDismiss(_ save: () throws -> Void) {
+        do {
+            try save()
+            dismiss()
+        } catch {
+            saveIssue = error.localizedDescription
+        }
+    }
+
 }

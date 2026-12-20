@@ -1798,7 +1798,7 @@ struct NotePropertiesInspectorView: View {
                 variables: parsedDocument.templateVariables,
                 isReadOnly: isReadOnly,
                 onSave: { updated in
-                    try? onChange(.setTemplateVariables(updated))
+                    try onChange(.setTemplateVariables(updated))
                 }
             )
         }

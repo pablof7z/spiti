@@ -34,6 +34,10 @@ struct CanonicalLogicalPath: Codable, Hashable, Sendable, CustomStringConvertibl
         isRoot ? "" : String(rawValue.dropFirst())
     }
 
+    var lastSegment: String {
+        rawValue.split(separator: "/").last.map(String.init) ?? ""
+    }
+
     /// Joins an optional scope path with a user-typed relative query for locked command prompts.
     /// Returns `nil` only when both scope (root/nil) and trimmed input are empty.
     static func resolvedPromptPath(

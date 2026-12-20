@@ -224,7 +224,7 @@ enum CommandTarget: Codable, Hashable, Sendable {
         case .quickAction(let definedAt, let actionID, let anchor):
             return "qa:\(definedAt.rawValue)::\(actionID)@\(anchor.rawValue)"
         case .template(let path, let scope):
-            return "template:\(path.rawValue)@\(scope?.rawValue ?? "")"
+            return "template:\(path.rawValue.utf8.count):\(path.rawValue)\(scope?.rawValue ?? "")"
         case .launcherPreset(let id):
             return "preset:\(id.uuidString.lowercased())"
         }

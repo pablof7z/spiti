@@ -696,19 +696,19 @@ final class LauncherTests: XCTestCase {
         let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
 
         XCTAssertEqual(
-            LauncherRanker.canonicalDirectoryPath(for: "projects/pod0", entries: entries, pathCatalog: catalog),
+            catalog.storageDirectory(for: CanonicalLogicalPath("projects/pod0")),
             "Projects/Pod0"
         )
         XCTAssertEqual(
-            LauncherRanker.canonicalDirectoryPath(for: "/projects/pod0/ideas/agent", entries: entries, pathCatalog: catalog),
+            catalog.storageDirectory(for: CanonicalLogicalPath("/projects/pod0/ideas/agent")),
             "Projects/Pod0/Ideas/Agent"
         )
         XCTAssertEqual(
-            LauncherRanker.canonicalDirectoryPath(for: "archive/former contacts", entries: entries, pathCatalog: catalog),
+            catalog.storageDirectory(for: CanonicalLogicalPath("archive/former contacts")),
             "Archive/Former Contacts"
         )
         XCTAssertEqual(
-            LauncherRanker.canonicalDirectoryPath(for: "/", entries: entries, pathCatalog: catalog),
+            catalog.storageDirectory(for: CanonicalLogicalPath("/")),
             ""
         )
     }

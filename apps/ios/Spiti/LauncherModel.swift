@@ -820,31 +820,6 @@ enum LauncherRanker {
         return Array(item.breadcrumbs.dropFirst(prefixCount))
     }
 
-    /// Recovers canonical mixed-case directory path from workspace entries / path catalog
-    /// when resolving lowercased persistent keys (pinned / MRU bound commands and quick actions).
-    static func canonicalDirectoryPath(
-        for rawDirectory: String,
-        entries: [WorkspaceEntrySummary],
-        pathCatalog existingCatalog: LogicalPathCatalog? = nil
-    ) -> String {
-        let trimmed = rawDirectory
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !trimmed.isEmpty else { return "" }
-        let catalog = existingCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
-        if let ownerPath = catalog.resolveStoragePath(forLogical: "/\(trimmed)") {
-            let companionDir = catalog.companionDirectory(forStorage: ownerPath)
-            if !companionDir.isEmpty {
-                return companionDir
-            }
-        }
-        let lowerPrefix = trimmed.lowercased() + "/"
-        if let sample = entries.first(where: { $0.path.lowercased().hasPrefix(lowerPrefix) }) {
-            return String(sample.path.prefix(trimmed.count))
-        }
-        return trimmed
-    }
-
     /// Canonical `CommandTarget` for a storage path via `LogicalPathCatalog`.
     static func pathTarget(
         forStoragePath path: String,
@@ -868,11 +843,7 @@ enum LauncherRanker {
     ) -> LauncherScope? {
         guard let scopePath, !scopePath.isRoot else { return nil }
         let catalog = existingPathCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
-        let canonicalDir = canonicalDirectoryPath(
-            for: scopePath.relativeDirectoryPath,
-            entries: entries,
-            pathCatalog: catalog
-        )
+        let canonicalDir = catalog.storageDirectory(for: scopePath)
         guard !canonicalDir.isEmpty else { return nil }
         let readmeByDir = makeReadmeDirectoryMap(from: entries, catalog: catalog)
         return LauncherScope(
