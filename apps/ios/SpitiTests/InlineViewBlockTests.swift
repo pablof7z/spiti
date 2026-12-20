@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import XCTest
 import SwiftUI
@@ -168,43 +169,149 @@ final class InlineViewBlockTests: XCTestCase {
         let stack = try XCTUnwrap(find(UIStackView.self, in: cell, identifier: "notes-row-properties"))
         XCTAssertEqual(stack.axis, .vertical)
         XCTAssertEqual(stack.arrangedSubviews.count, 3)
+        XCTAssertEqual((stack.arrangedSubviews[2] as? UILabel)?.text, "High")
+
+        var unreadRow = LinkListDisplayRow.forEntry(
+            entry, title: entry.title, iconImage: nil, isExternal: false,
+            listHasAnyIcon: false, accessibilityIdentifier: "unread-test-row"
+        )
+        unreadRow.notesMetadata = store.notesRowMetadata(for: entry, selection: [.unread], isUnread: true)
+        let unreadList = ReadOnlyLinkList(
+            rows: [.init(path: entry.path, display: unreadRow)], appearance: .default,
+            hasAnyIcon: false, isAccessibilitySize: false, onOpen: { _ in }, contextActions: { _ in [] }
+        )
+        let unreadHost = UIHostingController(rootView: unreadList)
+        window.rootViewController = unreadHost
+        pump(unreadHost)
+        let unreadCollection = try XCTUnwrap(find(UICollectionView.self, in: unreadHost.view))
+        let unreadCell = try XCTUnwrap(unreadCollection.visibleCells.first as? LinkListDisplayCell)
+        XCTAssertNotNil(find(WorkspaceUnreadBadgeView.self, in: unreadCell, identifier: "notes-row-unread-badge"))
+        XCTAssertTrue(unreadCell.accessibilityValue?.contains("Unread") == true)
     }
 
-    func testInlineViewFormsMountNativeNavigationAndInput() throws {
+    func testDocumentCommandPresentsNativeInlineViewForm() throws {
         let (store, root) = try makeTempStore()
         defer { try? FileManager.default.removeItem(at: root) }
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+        store.edit("projects/overview.md", text: "# Overview\n\nBody text.")
+        let requests = PassthroughSubject<DocumentBlockRequest, Never>()
+        let host = UIHostingController(rootView: NavigationStack {
+            WorkspaceDocumentScreen(
+                path: "projects/overview.md", isRoot: false, autoFocus: false, store: store, sync: sync,
+                onNavigate: { _ in }, onNavigateBack: {}, onJumpToHierarchy: { _ in }, onOpenTagSearch: { _ in }
+            )
+            .environment(\.documentBlockRequests, requests)
+        })
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 650, height: 900))
-        let presenter = UIViewController()
-        window.rootViewController = presenter
+        window.rootViewController = host
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
+        pump(host)
 
-        for mode in [InlineViewBlockEditorSheet.Mode.insert, .edit] {
-            let form = UIHostingController(rootView: InlineViewBlockEditorSheet(
-                store: store, parentPath: "projects/spiti/overview.md",
-                initialRawCode: mode == .edit ? #"{"viewAs":"notes","title":"Work"}"# : nil,
-                mode: mode
-            ) { _, _ in true })
-            form.modalPresentationStyle = .pageSheet
-            presenter.present(form, animated: false)
-            for _ in 0..<6 {
-                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-                form.view.layoutIfNeeded()
-            }
-            XCTAssertTrue(presenter.presentedViewController === form)
-            XCTAssertNotNil(form.presentationController)
-            XCTAssertNotNil(find(UINavigationBar.self, in: form.view))
-            XCTAssertNotNil(find(UIScrollView.self, in: form.view))
-            XCTAssertNotNil(find(UITextField.self, in: form.view))
-            XCTAssertNotNil(find(UISegmentedControl.self, in: form.view))
-            presenter.dismiss(animated: false)
-            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        let request = DocumentBlockRequest(.inlineView)
+        requests.send(request)
+        XCTAssertTrue(request.accepted)
+        pump(host)
+        let sheet = try XCTUnwrap(host.presentedViewController)
+        XCTAssertNotNil(sheet.presentationController)
+        XCTAssertNotNil(find(UINavigationBar.self, in: sheet.view))
+        XCTAssertNotNil(find(UIScrollView.self, in: sheet.view))
+        XCTAssertNotNil(find(UITextField.self, in: sheet.view))
+        let layout = try XCTUnwrap(find(UISegmentedControl.self, in: sheet.view))
+        XCTAssertEqual(layout.titleForSegment(at: 0), NotesViewLayout.list.label)
+        XCTAssertEqual(layout.titleForSegment(at: 1), NotesViewLayout.cards.label)
+        XCTAssertNotNil(find(UISwitch.self, in: sheet.view))
+    }
+
+    func testMountedFullViewRebindsWhenItsHostMoves() throws {
+        let (store, root) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+        let hostPath = "projects/overview.md"
+        store.edit(hostPath, text: """
+        # Overview
+
+        ```spiti-view
+        {"title":"Work","viewAs":"notes","where":["path","under","./work"]}
+        ```
+        """)
+        store.edit("projects/work/decision.md", text: "# Old scope")
+        store.edit("other/work/review.md", text: "# New scope")
+        let editor = SegmentedEditorSession()
+        editor.loadFromBody(NoteDocument(store.text(for: hostPath)).body)
+        let block = try XCTUnwrap(editor.parsed.blocks.first { block in
+            if case .inlineView = block { return true }
+            return false
+        })
+        let projection = InlineViewProjection(id: block.id, hostPath: hostPath, editor: editor)
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 650, height: 900))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        pump(host)
+        let sheet = UIHostingController(rootView: InlineViewProjectionContent(
+            projection: projection, store: store, sync: sync,
+            onClose: { host.dismiss(animated: false) }, onOpenPage: { _ in }, onOpenSubNote: nil
+        ))
+        sheet.modalPresentationStyle = .pageSheet
+        host.present(sheet, animated: false)
+        pump(host)
+        XCTAssertNotNil(sheet.presentationController)
+        XCTAssertNotNil(find(UINavigationBar.self, in: sheet.view))
+        let list = try XCTUnwrap(find(SelfSizingLinkListCollectionView.self, in: sheet.view))
+        XCTAssertTrue(list.visibleCells.contains { $0.accessibilityIdentifier == "view-note-projects/work/decision.md" })
+        let node = try XCTUnwrap(store.sidebarTree
+            .flatMap { [$0] + ($0.children ?? []) }
+            .first { $0.notePath == hostPath })
+        let move = try XCTUnwrap(store.moveNode(node, toDirectory: "other"))
+        let newPath = try XCTUnwrap(move.pathMapping[hostPath])
+        editor.loadFromBody(NoteDocument(store.text(for: newPath)).body, preserveBlockIDs: true)
+        projection.hostPath = newPath
+        pump(host)
+        XCTAssertTrue(host.presentedViewController === sheet)
+        XCTAssertTrue(list.visibleCells.contains { $0.accessibilityIdentifier == "view-note-other/work/review.md" })
+        XCTAssertFalse(list.visibleCells.contains { $0.accessibilityIdentifier == "view-note-projects/work/decision.md" })
+    }
+
+    func testRelativePathFilterEditorMountsNativeTextField() throws {
+        let (store, root) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let host = UIHostingController(rootView: FilterCriterionEditorView(
+            store: store, filter: .constant(.init(id: "where", match: .all, children: [])),
+            existingRuleID: nil, field: .path, initialRule: nil
+        )
+        .environment(\.permitsRelativeViewPaths, true))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 650, height: 900))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        pump(host)
+        let textField = try XCTUnwrap(firstView(UITextField.self, in: host.view) { field in
+            field.placeholder?.contains("Relative path") == true
+                || field.attributedPlaceholder?.string.contains("Relative path") == true
+        })
+        XCTAssertNotNil(textField.window)
+    }
+
+    private func pump(_ controller: UIViewController) {
+        for _ in 0..<8 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            controller.view.layoutIfNeeded()
+            controller.presentedViewController?.view.layoutIfNeeded()
         }
     }
 
     private func find<T: UIView>(_ type: T.Type, in root: UIView, identifier: String? = nil) -> T? {
-        if let match = root as? T, identifier == nil || root.accessibilityIdentifier == identifier { return match }
-        return root.subviews.lazy.compactMap { self.find(type, in: $0, identifier: identifier) }.first
+        firstView(type, in: root) { identifier == nil || $0.accessibilityIdentifier == identifier }
+    }
+
+    private func firstView<T: UIView>(_ type: T.Type, in root: UIView, where matches: (T) -> Bool) -> T? {
+        if let match = root as? T, matches(match) { return match }
+        for child in root.subviews {
+            if let match = firstView(type, in: child, where: matches) { return match }
+        }
+        return nil
     }
 
     func testInlineViewParserRejectsInvalidAndEmptyJSON() {

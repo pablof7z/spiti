@@ -144,6 +144,11 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
 
         let controller = WorkspaceSidebarOutlineController()
         controller.loadViewIfNeeded()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 440, height: 900))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
         controller.view.frame = CGRect(x: 0, y: 0, width: 320, height: 600)
         controller.update(
             mode: .fullSidebar,
@@ -170,6 +175,10 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
         let homeCell = cells.first { $0.accessibilityIdentifier == "sidebar-home" }
         XCTAssertEqual(homeCell?.accessories.count, 0)
         XCTAssertEqual(homeCell?.accessibilityValue, "Unread changes")
+        func hasUnreadBadge(_ view: UIView) -> Bool {
+            view is WorkspaceUnreadBadgeView || view.subviews.contains(where: hasUnreadBadge)
+        }
+        XCTAssertTrue(hasUnreadBadge(try XCTUnwrap(homeCell)))
         let homeDot = try XCTUnwrap(homeCell?.unreadDotFrameForTesting)
         XCTAssertLessThan(homeDot.midX, try XCTUnwrap(homeCell).bounds.midX)
 

@@ -284,13 +284,13 @@ struct PullDownQuickOpenModifier: ViewModifier {
     }
 }
 
-private enum DocumentBlockKind {
+enum DocumentBlockKind {
     case inlineView
     case kanbanColumn
 }
 
 @MainActor
-private final class DocumentBlockRequest {
+final class DocumentBlockRequest {
     let kind: DocumentBlockKind
     var accepted = false
 
@@ -307,7 +307,7 @@ private struct CanInsertDocumentBlock: PreferenceKey {
     }
 }
 
-private extension EnvironmentValues {
+extension EnvironmentValues {
     @Entry var documentBlockRequests: PassthroughSubject<DocumentBlockRequest, Never>? = nil
 }
 

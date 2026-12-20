@@ -3755,6 +3755,17 @@ extension BlockWorkspaceWorkflowTests {
         XCTAssertTrue(app.cells["view-note-work/review.md"].firstMatch.waitForExistence(timeout: 5))
         app.buttons["inline-full-view-done-button"].tap()
 
+        let blockMenu = app.buttons["inline-view-menu-button"].firstMatch
+        XCTAssertTrue(blockMenu.waitForExistence(timeout: 5))
+        blockMenu.tap()
+        let edit = app.buttons["Edit View…"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 5), app.debugDescription)
+        edit.tap()
+        let editBar = app.navigationBars["Edit Inline View"]
+        XCTAssertTrue(editBar.waitForExistence(timeout: 5))
+        capture("Edit Inline View with the existing Notes fields", in: app)
+        editBar.buttons["Cancel"].tap()
+
         let noteMenu = app.buttons["note-actions"].firstMatch
         XCTAssertTrue(noteMenu.waitForExistence(timeout: 5))
         noteMenu.tap()
@@ -3762,11 +3773,16 @@ extension BlockWorkspaceWorkflowTests {
         XCTAssertTrue(insert.waitForExistence(timeout: 5), app.debugDescription)
         insert.tap()
         XCTAssertTrue(app.navigationBars["Insert Inline View"].waitForExistence(timeout: 5))
+        let title = app.textFields["inline-view-editor-title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5), app.debugDescription)
+        title.tap()
+        title.typeText("New Notes Results")
         let status = app.switches["inline-view-property-status"].firstMatch
         XCTAssertTrue(scrollToFind(status, in: app, maxSwipes: 5), app.debugDescription)
         status.tap()
         app.buttons["inline-view-editor-save-button"].tap()
-        XCTAssertTrue(decision.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Insert Inline View"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(scrollToFind(app.staticTexts["New Notes Results"], in: app, maxSwipes: 6), app.debugDescription)
     }
 
     @MainActor

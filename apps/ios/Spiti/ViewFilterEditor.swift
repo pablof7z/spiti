@@ -1074,7 +1074,7 @@ private struct StandaloneFilterCriterionEditor: View {
 /// Unified live-updating Filter popover (iPad / Mac) & medium-detent sheet (iPhone).
 /// Lets users browse active filters, drill into any category, and toggle multiple criteria
 /// in one continuous NavigationStack without stacking modal sheets.
-private extension EnvironmentValues {
+extension EnvironmentValues {
     @Entry var permitsRelativeViewPaths = false
 }
 

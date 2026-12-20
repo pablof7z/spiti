@@ -943,7 +943,72 @@ struct SegmentedInlineViewSection: View {
 
 // MARK: - Full-Screen Inline View Sheet
 
-struct InlineViewSheet: View {
+@MainActor
+@Observable
+final class InlineViewProjection: Identifiable {
+    let id: UUID
+    var hostPath: String
+    private weak var editor: SegmentedEditorSession?
+
+    init(id: UUID, hostPath: String, editor: SegmentedEditorSession) {
+        self.id = id
+        self.hostPath = hostPath
+        self.editor = editor
+    }
+
+    var source: String? {
+        guard case .inlineView(_, let code, _) = editor?.parsed.blocks.first(where: { $0.id == id }) else {
+            return nil
+        }
+        return code
+    }
+}
+
+struct InlineViewProjectionContent: View {
+    let projection: InlineViewProjection
+    @ObservedObject var store: WorkspaceStore
+    let sync: WorkspaceSyncCoordinator?
+    let onClose: () -> Void
+    let onOpenPage: (String) -> Void
+    let onOpenSubNote: ((PendingSubNote) -> Void)?
+
+    var body: some View {
+        let directory = store.pathCatalog.containingDirectory(forStorage: projection.hostPath)
+        let spec = projection.source.flatMap(InlineViewBlockParser.parse)
+        Group {
+            if let spec, case .resolved(let view, let basePath, _, _) = try? spec.prepare(
+                in: store, hostPath: projection.hostPath, directory: directory
+            ) {
+                InlineViewSheet(
+                    store: store, sync: sync, view: view, baseViewPath: basePath,
+                    onOpenPage: { target in
+                        onClose()
+                        onOpenPage(target)
+                    },
+                    onOpenSubNote: onOpenSubNote.map { open in
+                        { draft in
+                            onClose()
+                            open(draft)
+                        }
+                    }
+                )
+            } else {
+                NavigationStack {
+                    ContentUnavailableView(
+                        "Inline View Unavailable", systemImage: "list.bullet.rectangle",
+                        description: Text("Check the View definition in the note.")
+                    )
+                    .toolbar { Button("Done", action: onClose) }
+                }
+            }
+        }
+        .onChange(of: projection.source != nil) { _, originExists in
+            if !originExists { onClose() }
+        }
+    }
+}
+
+private struct InlineViewSheet: View {
     @ObservedObject var store: WorkspaceStore
     let sync: WorkspaceSyncCoordinator?
     let view: WorkspaceView
@@ -1296,6 +1361,7 @@ struct InlineViewBlockEditorSheet: View {
                             : "Title override (optional)",
                         text: $customTitle
                     )
+                    .accessibilityIdentifier("inline-view-editor-title")
                     .onChange(of: customTitle) { _, _ in syncRawJSONFromForm() }
                 }
 
