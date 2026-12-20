@@ -4,14 +4,14 @@ Tree and view switching lets a household member navigate nested folders and note
 
 ## Sub-features
 
-- `sidebar-tree-navigation` builds nested folder/note hierarchies across `.top` (`Home`, `Agent`, `Search`), `.pinned`, and `.notes`, renders continuous vertical guides and icons, handles compact drawer mode, and persists note moves and pins.
+- `sidebar-tree-navigation` builds nested folder/note hierarchies across `.top` (`Home`, `Search`), `.pinned`, and `.notes`, renders continuous vertical guides and icons, handles compact drawer mode, and persists note moves and pins.
 - `views-switching` evaluates personal and household file-backed Views (`Todos`, `Calendar`, `Contacts`, `Kanban`) with nested predicates, `@me` / mention filters, sticky todo retention, and sort options.
 - `kanban-nested-notes` configures Kanban boards with `Separate`, `Grouped`, or `Hidden` nested-child modes via an Apple-style schematic + segmented picker, renders direct depth-1 children as native `UICollectionViewListCell` rows (capped at 5 with `Show N more`), resolves per-column `childPropertyKey` badges (including `assigned_to` roster names), and moves grouped parent cards without modifying children.
 - `large-workspace-snapshot-isolation` benchmarks navigation against a read-only `sqlite3 .backup` snapshot of a large workspace without ever touching `~/Library/Containers/app.pfer.spiti/`.
 
 ## How to get to it (user POV)
 
-- On Mac Catalyst or iPad, click any folder, pinned note, or file-backed View (`Todos`, `Calendar`, `Contacts`) in the left sidebar (`.top`: `Home`, `Agent`, `Search`; `.pinned`; `.notes`), or press `⌘O` / `⇧⌘F` for Quick Open / Search.
+- On Mac Catalyst or iPad, click any folder, pinned note, or file-backed View (`Todos`, `Calendar`, `Contacts`) in the left sidebar (`.top`: `Home`, `Search`; `.pinned`; `.notes`), or press `⌘O` / `⇧⌘F` for Quick Open / Search.
 - On compact iPhone, tap the leading `sidebar.left` button (or swipe from the leading edge at root) to open the slide-over drawer and choose a note or View.
 - Switch between a long prose note (opens directly editable in always-live `SegmentedNoteEditor`) and file-backed Views (`Todos`, `Calendar`, `Contacts`, `Kanban`) in `Pinned` or `Notes`.
 
@@ -35,4 +35,4 @@ Preconditions:
 
 - Never open `~/Library/Containers/app.pfer.spiti/` directly with `sqlite3` in read-write mode or launch a test app against it; WAL files can corrupt or lock the user's live household workspace. Always use `verify-spiti.sh snapshot-db`.
 - Notes open directly editable in always-live mode; tapping a prose paragraph places the caret immediately.
-- Synchronous `reconcileFolder()` / `refreshFolder()` calls from live UI paths are forbidden by `check-ios-guardrails.py` (`no-sync-reconcile-on-main`); if view switching regresses, check `guardrails.log` first.
+- Folder reconciliation runs through the workspace store’s async coalescer. The `no-sync-reconcile-on-main` guardrail checks for direct synchronous calls.

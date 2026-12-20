@@ -522,9 +522,7 @@ cmd_drive() {
   echo "Evidence:    $evidence_dir"
 
   local guardrails_rc=0
-  if ! python3 "$GUARDRAILS_SCRIPT" "$REPO_ROOT" >"$evidence_dir/guardrails.log" 2>&1; then
-    guardrails_rc=$?
-  fi
+  python3 "$GUARDRAILS_SCRIPT" "$REPO_ROOT" >"$evidence_dir/guardrails.log" 2>&1 || guardrails_rc=$?
 
   # Static check: ensure no NSFontManager calls crept into apps/ios/Spiti
   local nsfont_hits=0
@@ -636,12 +634,13 @@ print(json.dumps({
     "perf_benchmarks": summary["perf_benchmarks"],
     "summary_json": str(summary_path),
 }, indent=2))
+
+if (summary["guardrails_exit_code"] or summary["xcodebuild_exit_code"]
+        or summary["legacy_compat_new_diff_hits"] or not passed or failed):
+    print(f"Drive failed. Inspect the checks and test cases in {summary_path}", file=sys.stderr)
+    sys.exit(1)
 PY
 
-  if [[ "$guardrails_rc" -ne 0 ]] || [[ "$xcode_rc" -ne 0 ]] || [[ "$legacy_new_diff_hits" -gt 0 ]]; then
-    echo "Drive failed (guardrails=$guardrails_rc, xcodebuild=$xcode_rc, legacy_new_diff_hits=$legacy_new_diff_hits). Full logs preserved in $evidence_dir" >&2
-    return 1
-  fi
   echo "Drive succeeded. Evidence preserved at: $evidence_dir"
 }
 
