@@ -137,6 +137,19 @@ impl LogicalPath {
         self.0.as_str().case_fold().nfc().collect()
     }
 
+    /// Whether this path is equal to or a descendant of `ancestor` in the logical namespace.
+    pub fn is_at_or_below(&self, ancestor: &Self) -> bool {
+        if ancestor.is_root() {
+            return true;
+        }
+        let key = self.comparison_key();
+        let ancestor_key = ancestor.comparison_key();
+        key == ancestor_key
+            || key
+                .strip_prefix(&ancestor_key)
+                .is_some_and(|rest| rest.starts_with('/'))
+    }
+
     /// Canonical storage path used when creating a brand new note at this logical address.
     ///
     /// - `"/"` -> `"README.md"`
@@ -318,22 +331,6 @@ impl PathResolver {
             return Some(self.logical_for_storage(&found));
         }
         None
-    }
-
-    /// True if `storage` is at or beneath `prefix` in the logical namespace.
-    pub fn matches_prefix(&self, storage: &WorkspacePath, prefix: &LogicalPath) -> bool {
-        if prefix.is_root() {
-            return true;
-        }
-        let logical = self.logical_for_storage(storage);
-        let logical_key = logical.comparison_key();
-        let prefix_key = prefix.comparison_key();
-        if logical_key == prefix_key {
-            return true;
-        }
-        logical_key
-            .strip_prefix(&prefix_key)
-            .is_some_and(|rest| rest.starts_with('/'))
     }
 
     /// Single unified Markdown link resolver across notes, live attachments, and external URLs.

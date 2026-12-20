@@ -181,7 +181,7 @@ impl FolderWorkspace {
                     continue;
                 };
                 if let Some(ref pfx) = parsed_prefix
-                    && !resolver.matches_prefix(&path, pfx)
+                    && !resolver.logical_for_storage(&path).is_at_or_below(pfx)
                 {
                     continue;
                 }
