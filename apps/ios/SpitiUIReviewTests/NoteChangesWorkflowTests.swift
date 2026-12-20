@@ -27,23 +27,24 @@ final class NoteChangesWorkflowTests: XCTestCase {
         let titleSettings = app.buttons["folder-title-properties"].firstMatch
         XCTAssertTrue(titleSettings.waitForExistence(timeout: 5))
         titleSettings.tap()
-        let status = app.switches["title-property-status"].firstMatch
-        XCTAssertTrue(status.waitForExistence(timeout: 5), app.debugDescription)
-        capture("Folder title property settings", in: app)
+        let page = app.navigationBars["Show under title"]
+        XCTAssertTrue(page.waitForExistence(timeout: 5))
+        let statusRow = app.switches["title-property-status"].firstMatch
+        let status = statusRow.switches.firstMatch
         for _ in 0..<4 where !status.isHittable {
             app.swipeUp()
         }
-        XCTAssertTrue(status.isHittable)
+        XCTAssertTrue(status.isHittable, app.debugDescription)
+        capture("Folder title property settings", in: app)
         XCTAssertEqual(status.value as? String, "1")
-        // SwiftUI exposes the whole row as a switch. Tap the trailing control.
-        status.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        status.tap()
         let switchIsOff = NSPredicate(format: "value == %@", "0")
         expectation(for: switchIsOff, evaluatedWith: status)
         waitForExpectations(timeout: 5)
 
         let close = app.buttons["path-settings-close"].firstMatch
         if !close.exists {
-            app.navigationBars["Show under title"].buttons.firstMatch.tap()
+            page.buttons.firstMatch.tap()
         }
         XCTAssertTrue(close.waitForExistence(timeout: 5))
         close.tap()
