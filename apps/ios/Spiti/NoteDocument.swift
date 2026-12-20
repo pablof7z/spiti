@@ -272,7 +272,7 @@ struct NoteDocument {
     private enum Header {
         case absent
         case opaque
-        case parsed(prefix: String, rows: [Row], editable: Bool)
+        case parsed(prefix: String, bodySeparator: String, rows: [Row], editable: Bool)
     }
 
     let body: String
@@ -284,12 +284,12 @@ struct NoteDocument {
     init(_ source: String) {
         self.source = source
         let projection = editorFrontmatter(markdown: source)
-        if case let .parsed(prefix, body, rawKind, properties, editable, description, shortDescription) = projection {
+        if case let .parsed(prefix, body, bodySeparator, rawKind, properties, editable, description, shortDescription) = projection {
             self.body = body
             documentKind = DocumentKind(rawKind)
             linkedDescriptions = (shortDescription, description)
             let rows = properties.map { Row(key: $0.key, value: $0.value) }
-            header = .parsed(prefix: prefix, rows: rows, editable: editable)
+            header = .parsed(prefix: prefix, bodySeparator: bodySeparator, rows: rows, editable: editable)
         } else {
             body = source
             documentKind = .note
@@ -302,20 +302,20 @@ struct NoteDocument {
     var propertiesSource: String {
         switch header {
         case .absent: return ""
-        case .parsed(let prefix, _, _): return prefix
+        case .parsed(let prefix, _, _, _): return prefix
         case .opaque: return body
         }
     }
 
     var bodyOffset: Int {
-        if case .parsed(let prefix, _, _) = header { return prefix.utf16.count }
+        if case .parsed(let prefix, _, _, _) = header { return prefix.utf16.count }
         return 0
     }
 
     var canEditProperties: Bool {
         switch header {
         case .absent: return true
-        case .parsed(_, _, let editable): return editable
+        case .parsed(_, _, _, let editable): return editable
         case .opaque: return false
         }
     }
@@ -543,8 +543,8 @@ struct NoteDocument {
     }
 
     func replacingBody(with body: String) -> String {
-        guard case .parsed(let prefix, _, _) = header else { return body }
-        return editorReplaceMarkdownBody(markdown: source, prefix: prefix, body: body)
+        guard case .parsed(let prefix, let separator, _, _) = header else { return body }
+        return body.isEmpty ? prefix : prefix + separator + body
     }
 
     func settingProperty(
@@ -783,7 +783,7 @@ struct NoteDocument {
     }
 
     private var rows: [Row] {
-        if case .parsed(_, let rows, _) = header { return rows }
+        if case .parsed(_, _, let rows, _) = header { return rows }
         return []
     }
 

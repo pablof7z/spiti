@@ -72,6 +72,7 @@ pub enum EditorFrontmatter {
     Parsed {
         prefix: String,
         body: String,
+        body_separator: String,
         document_kind: DocumentKind,
         properties: Vec<EditorFrontmatterProperty>,
         can_edit_properties: bool,
@@ -314,15 +315,6 @@ impl<'a> FrontmatterSource<'a> {
             self.newline
         };
         format!("{}{}{yaml}{ending}{}", self.bom, self.prefix, self.suffix)
-    }
-
-    fn replacing_body(&self, prefix: &str, body: &str) -> String {
-        let separator = if !prefix.ends_with('\n') && !body.is_empty() {
-            self.newline
-        } else {
-            ""
-        };
-        format!("{prefix}{separator}{body}")
     }
 }
 
@@ -750,9 +742,16 @@ pub fn editor_frontmatter(markdown: String) -> EditorFrontmatter {
         .contains("short-description")
         .then(|| text("short-description"))
         .flatten();
+    let prefix = &markdown[..markdown.len() - body.len()];
     EditorFrontmatter::Parsed {
-        prefix: markdown[..markdown.len() - body.len()].to_owned(),
+        prefix: prefix.to_owned(),
         body: body.to_owned(),
+        body_separator: if prefix.ends_with('\n') {
+            ""
+        } else {
+            header.newline
+        }
+        .to_owned(),
         document_kind: editable_document_kind(&properties),
         properties: properties.iter().map(editor_property).collect(),
         can_edit_properties: header.has_editable_layout(&properties),
@@ -811,17 +810,6 @@ pub fn editor_set_structured_frontmatter(
     header
         .changing_encoded_property(&key, existing, value.as_deref(), false)
         .ok()
-}
-
-#[uniffi::export]
-pub fn editor_replace_markdown_body(markdown: String, prefix: String, body: String) -> String {
-    if prefix.is_empty() || !markdown.starts_with(&prefix) {
-        return body;
-    }
-    parse_frontmatter(&markdown).map_or_else(
-        |_| body.clone(),
-        |header| header.replacing_body(&prefix, &body),
-    )
 }
 
 pub struct MarkdownRoot {
