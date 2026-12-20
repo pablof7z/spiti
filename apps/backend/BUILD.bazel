@@ -39,6 +39,7 @@ rust_test(
         rustc_env = {
             "CARGO_BIN_EXE_spiti": "$(rootpath :spiti)",
         },
+        target_compatible_with = ["@platforms//os:macos"] if name == "open_local_directory" else [],
         timeout = "long",
         deps = [
             "//crates/notes-peer:lib",
