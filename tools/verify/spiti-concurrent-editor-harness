@@ -557,7 +557,7 @@ def main() -> int:
             ),
             "/clear-during-burst": (
                 "# Clear During Burst Test\n\n"
-                "PRE_CLEAR_ALPHA_SENTINEL [cli anchor] trailing paragraph one.\n\n"
+                "PRE_CLEAR_ALPHA_SENTINEL [prior 01] [prior 02] [cli anchor] trailing paragraph one.\n\n"
                 "PRE_CLEAR_BETA_SENTINEL second paragraph content."
             ),
         }
@@ -901,44 +901,46 @@ def main() -> int:
 
             key_log = sdir / "keys.jsonl"
             clear_holder: dict = {}
-            clear_triggered = threading.Event()
             clear_markers = [f"[burst {i:02d}]" for i in range(1, 7)]
-
-            # Start Cmd+A as burst 03 approaches. Wait for the Delete event
-            # before sending burst 03 so its insertion was outside the selection.
+            pre_clear_sentinels = [
+                "PRE_CLEAR_ALPHA_SENTINEL",
+                "PRE_CLEAR_BETA_SENTINEL",
+                "[prior 01]",
+                "[prior 02]",
+                "trailing paragraph one.",
+                "second paragraph content.",
+                "[cli anchor]",
+            ]
             clear_interval = 1.5
             app_file = app_notes_dir / "clear-during-burst.md"
 
-            def on_applied_clear(idx, rec):
-                if idx == 2 and not clear_triggered.is_set():
-                    clear_triggered.set()
-                    def delayed_clear():
-                        if not wait_for_file_containing(app_file, "[burst 02]", timeout=10.0):
-                            clear_holder["error"] = "burst 02 did not reach the editor peer before the clear"
-                            return
-                        c, res = run_driver(driver_bin, [
-                            "--select-all-delete",
-                            "--pid", str(app_proc.pid),
-                            "--log", str(key_log),
-                        ], timeout=15.0)
-                        clear_holder["exit"] = c
-                        clear_holder["result"] = res
-                        print(f"  [clear] {json.dumps(res)}", flush=True)
-                        time.sleep(0.25)
-                        screenshot(driver_bin, app_proc.pid, sdir / "during.png")
-                    threading.Thread(target=delayed_clear, daemon=True).start()
+            def clear_editor():
+                c, res = run_driver(driver_bin, [
+                    "--select-all-delete",
+                    "--pid", str(app_proc.pid),
+                    "--log", str(key_log),
+                ], timeout=15.0)
+                clear_holder["exit"] = c
+                clear_holder["result"] = res
+                print(f"  [clear] {json.dumps(res)}", flush=True)
+                screenshot(driver_bin, app_proc.pid, sdir / "during.png")
+
+            clear_thread = threading.Thread(target=clear_editor)
 
             def wait_for_delete_before_burst(idx):
-                if idx != 3:
-                    return
-                wait_for_file_containing(key_log, '"event":"delete"', timeout=10.5)
+                if idx == 1:
+                    # The prior markers already reached both peers with the seed.
+                    # Start the first new edit as soon as the real Delete is posted.
+                    clear_thread.start()
+                    if not wait_for_file_containing(key_log, '"event":"delete"', timeout=10.0):
+                        clear_holder["error"] = "the editor driver did not post Delete"
 
             cli_receipts = run_cli_burst(
                 args.spiti_bin, daemon_sock, group_slug, "/clear-during-burst",
                 clear_markers, clear_interval, base_cli_env,
-                on_marker_applied=on_applied_clear,
                 before_edit=wait_for_delete_before_burst,
             )
+            clear_thread.join(timeout=30.0)
             time.sleep(2.0)
 
             final_cli, final_app, converged = wait_for_sync_convergence(
@@ -951,16 +953,9 @@ def main() -> int:
             selected = action.get("selected", {}).get("value", "") if isinstance(action, dict) else ""
             after_delete = action.get("after", {}) if isinstance(action, dict) else {}
             clear_attempted = clear_holder.get("exit") == 0 and all(
-                sentinel in selected
-                for sentinel in ("PRE_CLEAR_ALPHA_SENTINEL", "PRE_CLEAR_BETA_SENTINEL", "[burst 01]", "[burst 02]")
+                sentinel in selected for sentinel in pre_clear_sentinels
             )
-            pre_clear_sentinels = [
-                "PRE_CLEAR_ALPHA_SENTINEL",
-                "PRE_CLEAR_BETA_SENTINEL",
-                "trailing paragraph one.",
-                "second paragraph content.",
-                "[cli anchor]",
-            ] + [marker for marker in clear_markers if marker in selected]
+            pre_clear_sentinels += [marker for marker in clear_markers if marker in selected]
             unselected_applied = [
                 receipt for receipt in cli_receipts
                 if receipt.get("status") == "applied" and receipt["marker"] not in selected
@@ -979,7 +974,7 @@ def main() -> int:
             final_ax_val = final_ax.get("value", "") if isinstance(final_ax, dict) else ""
             resurrected_ax = [s for s in pre_clear_sentinels if s in final_ax_val]
 
-            # Track genuinely concurrent insertions (burst 03..06) separately!
+            # Track insertions made outside the selection separately.
             concurrent_insertions_cli = [m for m in clear_markers if m not in selected and m in final_cli]
             concurrent_insertions_app = [m for m in clear_markers if m not in selected and m in final_app]
             alerts = final_ax.get("alert_texts", []) if isinstance(final_ax, dict) else []
