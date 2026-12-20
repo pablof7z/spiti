@@ -1205,9 +1205,11 @@ fn normalize_field_name(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use rusqlite::{Connection, params};
     use serde_json::json;
     use tempfile::tempdir;
 
+    use super::{DocumentKind, SEARCH_INDEX_VERSION_KEY, extract_metadata};
     use crate::LocalNotes;
 
     #[test]
