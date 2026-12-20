@@ -76,10 +76,35 @@ class XcodeVerifyTests(unittest.TestCase):
         env = os.environ.copy()
         env["SPITI_XCODEBUILD_BIN"] = str(self.fake_bin)
         env["SPITI_XCODE_VERIFY_CACHE_DIR"] = str(self.cache_dir)
+        env["SPITI_XCODE_VERIFY_ADMISSION_FORCE"] = "0"
         env.pop("SPITI_XCODE_VERIFY_CLEAN", None)
         env.pop("SPITI_XCODE_VERIFY_JOBS", None)
+        env.pop("SPITI_XCODE_VERIFY_MAX_CACHE_GB", None)
+        env.pop("SPITI_XCODE_VERIFY_MIN_COLD_FREE_GB", None)
+        env.pop("SPITI_XCODE_VERIFY_SKIP_DISK_CHECK", None)
+        env.pop("SPITI_XCODE_VERIFY_TEST_CPU_BRAND", None)
+        env.pop("SPITI_XCODE_VERIFY_TEST_FREE_BYTES", None)
         env.update(extra)
         return env
+
+    def m3_env(self, free_gb: float, cpu_brand: str = "Apple M3 Max", **extra: str) -> dict[str, str]:
+        env = self.base_env(
+            SPITI_XCODE_VERIFY_TEST_CPU_BRAND=cpu_brand,
+            SPITI_XCODE_VERIFY_TEST_FREE_BYTES=str(int(free_gb * 1024 * 1024 * 1024)),
+            **extra,
+        )
+        env.pop("SPITI_XCODE_VERIFY_ADMISSION_FORCE", None)
+        return env
+
+    def seed_warm_slice(self, slice_name: str) -> pathlib.Path:
+        slot = self.cache_dir / "slot-0"
+        app = slot / "Build" / "Products" / slice_name / "Spiti.app"
+        inter = slot / "Build" / "Intermediates.noindex" / "Spiti.build" / slice_name / "Spiti.build"
+        app.mkdir(parents=True, exist_ok=True)
+        inter.mkdir(parents=True, exist_ok=True)
+        (app / "marker.txt").write_text(f"warm-{slice_name}")
+        (inter / "state.bin").write_text("inter")
+        return slot
 
     def test_injects_warm_slot_spm_jobs_and_no_index_store(self) -> None:
         rec = self.tmp_path / "rec.json"
@@ -235,6 +260,151 @@ class XcodeVerifyTests(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0)
         self.assertTrue(rec.exists())
+
+    def test_m3_rejects_cold_slice_below_60_gib(self) -> None:
+        rec = self.tmp_path / "cold-rejected.json"
+        res = subprocess.run(
+            [
+                str(XCODE_VERIFY),
+                "test",
+                "-scheme",
+                "Spiti",
+                "-destination",
+                "platform=iOS Simulator,id=TEST-UDID",
+            ],
+            env=self.m3_env(45.0, FAKE_RECORD=str(rec)),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("refusing cold Xcode build on M3", res.stderr)
+        self.assertIn("Debug-iphonesimulator", res.stderr)
+        self.assertFalse(rec.exists())
+
+    def test_m3_allows_warm_catalyst_and_simulator_below_60_gib(self) -> None:
+        self.seed_warm_slice("Debug-maccatalyst")
+        self.seed_warm_slice("Release-maccatalyst")
+        self.seed_warm_slice("Debug-iphonesimulator")
+
+        cases = [
+            (
+                "cat-debug",
+                ["test", "-scheme", "Spiti", "-destination", "platform=macOS,variant=Mac Catalyst,arch=arm64"],
+            ),
+            (
+                "cat-release",
+                [
+                    "build",
+                    "-scheme",
+                    "Spiti",
+                    "-configuration",
+                    "Release",
+                    "-destination",
+                    "platform=macOS,arch=arm64,variant=Mac Catalyst",
+                ],
+            ),
+            (
+                "sim-debug",
+                ["test", "-scheme", "Spiti", "-destination", "platform=iOS Simulator,id=TEST-UDID"],
+            ),
+        ]
+        for label, args in cases:
+            rec = self.tmp_path / f"{label}.json"
+            res = subprocess.run(
+                [str(XCODE_VERIFY), *args],
+                env=self.m3_env(42.0, FAKE_RECORD=str(rec)),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"{label}: {res.stderr}")
+            self.assertTrue(rec.exists(), label)
+
+    def test_m3_rejected_clean_reset_preserves_existing_slot(self) -> None:
+        slot = self.seed_warm_slice("Debug-maccatalyst")
+        keep = slot / "Build" / "Products" / "Debug-maccatalyst" / "Spiti.app" / "marker.txt"
+        rec = self.tmp_path / "clean-rejected.json"
+        res = subprocess.run(
+            [
+                str(XCODE_VERIFY),
+                "--clean",
+                "test",
+                "-scheme",
+                "Spiti",
+                "-destination",
+                "platform=macOS,variant=Mac Catalyst,arch=arm64",
+            ],
+            env=self.m3_env(45.0, FAKE_RECORD=str(rec)),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("--clean reset would discard warm slot", res.stderr)
+        self.assertTrue(keep.exists())
+        self.assertEqual(keep.read_text(), "warm-Debug-maccatalyst")
+        self.assertFalse(rec.exists())
+
+    def test_m3_rejected_oversize_reset_preserves_existing_slot(self) -> None:
+        slot = self.seed_warm_slice("Debug-maccatalyst")
+        keep = slot / "Build" / "Products" / "Debug-maccatalyst" / "Spiti.app" / "marker.txt"
+        # Seed a file > 1 MiB and set max cache to 0.0005 GiB (~512 KiB) so oversize_reset triggers.
+        (slot / "payload.bin").write_bytes(b"x" * (2 * 1024 * 1024))
+        rec = self.tmp_path / "oversize-rejected.json"
+        res = subprocess.run(
+            [
+                str(XCODE_VERIFY),
+                "test",
+                "-scheme",
+                "Spiti",
+                "-destination",
+                "platform=macOS,variant=Mac Catalyst,arch=arm64",
+            ],
+            env=self.m3_env(
+                45.0,
+                SPITI_XCODE_VERIFY_MAX_CACHE_GB="0.0005",
+                FAKE_RECORD=str(rec),
+            ),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("reset would rebuild cold", res.stderr)
+        self.assertTrue(keep.exists())
+        self.assertFalse(rec.exists())
+
+    def test_m3_opaque_destination_falls_back_to_cold(self) -> None:
+        self.seed_warm_slice("Debug-iphonesimulator")
+        rec = self.tmp_path / "opaque.json"
+        res = subprocess.run(
+            [str(XCODE_VERIFY), "test", "-scheme", "Spiti", "-destination", "id=89C35297-31B1"],
+            env=self.m3_env(45.0, FAKE_RECORD=str(rec)),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("unclassified destination", res.stderr)
+        self.assertFalse(rec.exists())
+
+    def test_non_m3_and_inspection_pass_through_below_60_gib(self) -> None:
+        rec_m1 = self.tmp_path / "m1.json"
+        env_m1 = self.m3_env(10.0, cpu_brand="Apple M1 Pro", FAKE_RECORD=str(rec_m1))
+        res_m1 = subprocess.run(
+            [str(XCODE_VERIFY), "test", "-scheme", "Spiti", "-destination", "platform=iOS Simulator,id=TEST"],
+            env=env_m1,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_m1.returncode, 0, res_m1.stderr)
+        self.assertTrue(rec_m1.exists())
+
+        rec_list = self.tmp_path / "list.json"
+        res_list = subprocess.run(
+            [str(XCODE_VERIFY), "-list", "-project", "apps/ios/Spiti.xcodeproj"],
+            env=self.m3_env(10.0, FAKE_RECORD=str(rec_list)),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_list.returncode, 0, res_list.stderr)
+        self.assertTrue(rec_list.exists())
 
 
 if __name__ == "__main__":
