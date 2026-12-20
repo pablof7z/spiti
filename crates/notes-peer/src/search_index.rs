@@ -228,7 +228,10 @@ struct ExtractedMetadata {
 
 impl ExtractedMetadata {
     fn is_non_content_doc(&self) -> bool {
-        matches!(self.document_kind, DocumentKind::View | DocumentKind::Template)
+        matches!(
+            self.document_kind,
+            DocumentKind::View | DocumentKind::Template
+        )
     }
 }
 
