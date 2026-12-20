@@ -7,7 +7,7 @@ struct TemplateVariable: Equatable, Hashable, Identifiable, Sendable {
     var label: String?
     var defaultValue: String?
 
-    var id: String { Self.identifier(for: name) }
+    var id: String { Self.identifier(for: name) ?? name }
 
     init(name: String, label: String? = nil, defaultValue: String? = nil) {
         self.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -29,14 +29,12 @@ struct TemplateVariable: Equatable, Hashable, Identifiable, Sendable {
             .joined(separator: " ")
     }
 
-    static let namePattern = #"[\p{L}\p{M}\p{N}_-]+"#
-
-    static func identifier(for name: String) -> String {
-        name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    static func identifier(for name: String) -> String? {
+        templateVariableIdentifier(name: name)
     }
 
     static func isValidName(_ raw: String) -> Bool {
-        isValidTemplateVariableName(name: raw)
+        identifier(for: raw) != nil
     }
 }
 
@@ -150,7 +148,7 @@ struct TemplateSnapshot: Equatable, Sendable {
 /// Single rendering engine shared by standalone `type: template` notes and Path Quick Actions.
 enum TemplateRenderer {
     private static let placeholderRegex = try! NSRegularExpression(
-        pattern: #"\{\{[ \t]*("# + TemplateVariable.namePattern + #")[ \t]*\}\}"#
+        pattern: #"\{\{[ \t]*([^{} \t\r\n]+)[ \t]*\}\}"#
     )
 
     /// Single-pass substitution of `{{var}}` and built-in `{{date}}`, `{{datetime}}`, `{{parent}}`,
@@ -168,10 +166,12 @@ enum TemplateRenderer {
             "parent_slug": context.anchorSlug,
             "user": context.currentUserDisplayName,
         ]
-        var customLower: [String: String] = [:]
-        customLower.reserveCapacity(context.variables.count)
+        var customByID: [String: String] = [:]
+        customByID.reserveCapacity(context.variables.count)
         for (key, value) in context.variables {
-            customLower[TemplateVariable.identifier(for: key)] = value
+            if let id = TemplateVariable.identifier(for: key) {
+                customByID[id] = value
+            }
         }
 
         let ns = raw as NSString
@@ -186,12 +186,12 @@ enum TemplateRenderer {
             if fullRange.location > cursor {
                 result += ns.substring(with: NSRange(location: cursor, length: fullRange.location - cursor))
             }
-            let name = TemplateVariable.identifier(for: ns.substring(with: match.range(at: 1)))
-            if let custom = customLower[name] {
+            let id = TemplateVariable.identifier(for: ns.substring(with: match.range(at: 1)))
+            if let id, let custom = customByID[id] {
                 result += custom
-            } else if name == "user", fullRange.length == ns.length, let wholeValueMemberReference {
+            } else if id == "user", fullRange.length == ns.length, let wholeValueMemberReference {
                 result += wholeValueMemberReference
-            } else if let builtIn = builtIns[name] {
+            } else if let id, let builtIn = builtIns[id] {
                 result += builtIn
             } else {
                 result += ns.substring(with: fullRange)

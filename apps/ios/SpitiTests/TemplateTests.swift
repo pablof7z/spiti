@@ -124,13 +124,14 @@ final class TemplateTests: XCTestCase {
 
     func testUnicodeVariableRoundTripsAndRendersAsFreeText() throws {
         let template = NoteDocument("---\ntype: template\n---\n# {{café}}\n")
-        let updated = try template.settingTemplateVariables([TemplateVariable(name: "café")], replacing: [])
-        XCTAssertEqual(NoteDocument(updated).templateVariables.map(\.name), ["café"])
+        let variables = [TemplateVariable(name: "café"), TemplateVariable(name: "Ⓐ")]
+        let updated = try template.settingTemplateVariables(variables, replacing: [])
+        XCTAssertEqual(NoteDocument(updated).templateVariables, variables)
         let context = TemplateRenderContext(
             anchorDisplayName: "Home", anchorSlug: "", currentUserDisplayName: "Alex",
-            variables: ["café": "Planning"]
+            variables: ["café": "Planning", "Ⓐ": "Alex"]
         )
-        XCTAssertEqual(TemplateRenderer.substitutePlaceholders("{{café}}", context: context), "Planning")
+        XCTAssertEqual(TemplateRenderer.substitutePlaceholders("{{cafe\u{301}}} with {{ⓐ}}", context: context), "Planning with Alex")
     }
 
     func testOrdinaryNoteVarsRemainEditable() throws {

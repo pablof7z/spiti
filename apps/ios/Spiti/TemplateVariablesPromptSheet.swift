@@ -302,7 +302,7 @@ struct TemplateVariableDetailForm: View {
     }
 
     private var isDuplicate: Bool {
-        !trimmedName.isEmpty && existingNames.contains(TemplateVariable.identifier(for: trimmedName))
+        TemplateVariable.identifier(for: trimmedName).map(existingNames.contains) ?? false
     }
 
     private var isNameValid: Bool {

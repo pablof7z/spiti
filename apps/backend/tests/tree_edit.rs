@@ -1567,6 +1567,18 @@ fn cli_writes_free_text_template_variable_lists() {
     let variables = read_template_variables(d.read_disk("template.md").unwrap());
     assert_eq!(variables[0].label.as_deref(), Some("Meeting topic"));
     assert_eq!(variables[0].default_value.as_deref(), Some("Planning"));
+
+    let (code, _, stderr) = d.run_spiti(&["read", "/template"], None, Some("s1"));
+    assert_eq!(code, 0, "{stderr}");
+    let (code, _, stderr) = d.run_spiti(
+        &["edit", "/template", "--content-file", "-"],
+        Some("# {{topic}}\n\nPlanning notes."),
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let saved = d.read_disk("template.md").unwrap();
+    assert!(saved.ends_with("Planning notes.\n"));
+    assert_eq!(read_template_variables(saved), variables);
 }
 
 #[test]

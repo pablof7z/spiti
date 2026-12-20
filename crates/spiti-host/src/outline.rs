@@ -2,13 +2,13 @@ use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Result, bail, ensure};
 use notes_peer::logical_path::PathResolver;
-use notes_peer::markdown::leading_h1;
+use notes_peer::markdown::{atx_heading, leading_h1, render_frontmatter};
 use notes_peer::workspace_path::{WorkspacePath, slugify_label};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::force::ForceOption;
-use crate::frontmatter::{Frontmatter, render_frontmatter};
+use crate::frontmatter::Frontmatter;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ReplaceSpec {
@@ -396,21 +396,6 @@ fn parse_list_line(line: &str) -> Option<(usize, char, Option<bool>, &str)> {
     Some((indent, marker, None, after_marker))
 }
 
-fn parse_heading_line(line: &str) -> Option<(usize, &str)> {
-    let trimmed = line.trim();
-    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
-    if !(1..=6).contains(&hashes) {
-        return None;
-    }
-    let rest = trimmed[hashes..].strip_prefix(' ')?;
-    let title = rest.trim();
-    if title.is_empty() {
-        None
-    } else {
-        Some((hashes, title))
-    }
-}
-
 impl DocumentOutline {
     pub fn parse(path: &WorkspacePath, markdown: &str) -> Result<Self> {
         Self::parse_with_resolver(path, markdown, None)
@@ -459,7 +444,7 @@ impl DocumentOutline {
         let mut i = body_start_line;
         while i < lines.len() {
             let line = &lines[i];
-            if let Some((level, h_title)) = parse_heading_line(line) {
+            if let Some((level, h_title)) = atx_heading(line) {
                 if level == 1
                     && title.is_none()
                     && sections.is_empty()
@@ -910,8 +895,19 @@ pub fn render_note_tree(
 ) -> Result<()> {
     existing_keys.insert(path.comparison_key());
     let fm = render_frontmatter(properties)?;
+    let body = render_note_body(path, content, !fm.is_empty(), existing_keys, out_notes)?;
+    out_notes.push((path.clone(), format!("{fm}{body}")));
+    Ok(())
+}
+
+pub(crate) fn render_note_body(
+    path: &WorkspacePath,
+    content: Option<&ContentInput>,
+    allow_thematic_break: bool,
+    existing_keys: &mut std::collections::HashSet<String>,
+    out_notes: &mut Vec<(WorkspacePath, String)>,
+) -> Result<String> {
     let mut parts: Vec<String> = Vec::new();
-    let allow_thematic_break = !fm.is_empty();
     if let Some(content) = content {
         match content {
             ContentInput::Markdown(md) => {
@@ -961,13 +957,11 @@ pub fn render_note_tree(
             }
         }
     }
-    let body = parts.join("\n\n");
-    let mut full = format!("{fm}{body}");
-    if !full.is_empty() && !full.ends_with('\n') {
-        full.push('\n');
+    let mut body = parts.join("\n\n");
+    if !body.is_empty() && !body.ends_with('\n') {
+        body.push('\n');
     }
-    out_notes.push((path.clone(), full));
-    Ok(())
+    Ok(body)
 }
 
 /// Materializes a single `ItemInput` into a parent list line (and optional Option A child file).

@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -30,13 +30,15 @@ pub(crate) const MAX_MARKDOWN_BYTES: usize = 8 * 1024 * 1024;
 
 pub const SETTING_APPLY_IGNORE_RULES: &str = "apply-ignore-rules";
 
-/// Text authored on an ATX level-one heading line, with its optional closing markers removed.
-fn atx_h1_text(line: &str) -> Option<&str> {
+/// ATX heading level and text, with optional closing markers removed.
+pub fn atx_heading(line: &str) -> Option<(usize, &str)> {
     let indent = line.bytes().take_while(|byte| *byte == b' ').count();
-    if indent >= 4 {
+    let authored = &line[indent..];
+    let level = authored.bytes().take_while(|byte| *byte == b'#').count();
+    if indent >= 4 || !(1..=6).contains(&level) {
         return None;
     }
-    let rest = line[indent..].strip_prefix('#')?;
+    let rest = &authored[level..];
     if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
         return None;
     }
@@ -45,9 +47,9 @@ fn atx_h1_text(line: &str) -> Option<&str> {
     if without_closing.len() < text.len()
         && (without_closing.is_empty() || without_closing.ends_with([' ', '\t']))
     {
-        return Some(without_closing.trim_end_matches([' ', '\t']));
+        return Some((level, without_closing.trim_end_matches([' ', '\t'])));
     }
-    Some(text)
+    Some((level, text))
 }
 
 pub struct LeadingH1<'a> {
@@ -79,8 +81,9 @@ pub fn leading_h1(markdown: &str) -> Option<LeadingH1<'_>> {
         } else {
             end
         };
-        return Some(LeadingH1 {
-            text: atx_h1_text(authored)?,
+        let (level, text) = atx_heading(authored)?;
+        return (level == 1).then_some(LeadingH1 {
+            text,
             start,
             end: start + authored.len(),
             body_start,
@@ -295,16 +298,43 @@ fn is_valid_frontmatter_key_str(key: &str) -> bool {
 }
 
 impl<'a> FrontmatterSource<'a> {
-    pub fn original(&self) -> &'a str {
-        self.original
-    }
-
     pub fn body(&self) -> &'a str {
         self.body
     }
 
     pub fn has_frontmatter(&self) -> bool {
         !self.prefix.is_empty()
+    }
+
+    /// Replace the body while preserving the original BOM, YAML, and header spacing.
+    pub fn replacing_body(&self, body: &str) -> String {
+        if !self.has_frontmatter() {
+            return format!("{}{body}", self.bom);
+        }
+        let (_, prior_body) = self.body_after_header_spacing();
+        let prefix = &self.original[..self.original.len() - prior_body.len()];
+        let separator = if body.is_empty() || prefix.ends_with('\n') {
+            ""
+        } else {
+            self.newline
+        };
+        format!("{prefix}{separator}{body}")
+    }
+
+    fn body_after_header_spacing(&self) -> (&'a str, &'a str) {
+        let blank_bytes = self
+            .body
+            .split_inclusive('\n')
+            .take_while(|line| {
+                line.ends_with('\n')
+                    && line
+                        .trim_end_matches(['\r', '\n'])
+                        .trim_matches([' ', '\t'])
+                        .is_empty()
+            })
+            .map(str::len)
+            .sum();
+        self.body.split_at(blank_bytes)
     }
 
     fn semantic_properties(&self) -> Option<Vec<FrontmatterProperty>> {
@@ -387,6 +417,28 @@ impl<'a> FrontmatterSource<'a> {
                 })
             })
             .collect()
+    }
+
+    /// Project editable values for property reads, with authored YAML for opaque values.
+    pub fn argument_properties(&self) -> Result<Vec<(FrontmatterProperty, JsonValue)>> {
+        let properties = self.properties()?;
+        let mut variables = self.authored_template_variables(&properties);
+        Ok(properties
+            .into_iter()
+            .map(|property| {
+                let value = match &property.value {
+                    Some(FrontmatterScalar::Text(value)) => JsonValue::String(value.clone()),
+                    Some(FrontmatterScalar::Boolean(value)) => JsonValue::Bool(*value),
+                    Some(FrontmatterScalar::Number(value)) => JsonValue::Number(value.clone()),
+                    Some(FrontmatterScalar::Null) => JsonValue::Null,
+                    None if is_template_variables_key_str(&property.key) => variables
+                        .take()
+                        .unwrap_or_else(|| JsonValue::String(property.yaml.clone())),
+                    None => JsonValue::String(property.yaml.clone()),
+                };
+                (property, value)
+            })
+            .collect())
     }
 
     /// Replace or remove an existing property, or append a new scalar row.
@@ -634,36 +686,16 @@ pub(crate) fn frontmatter_metadata(markdown: &str) -> FrontmatterMetadata<'_> {
 }
 
 /// Render the typed properties of a new note with the standard initial separator.
-pub fn render_frontmatter(
-    properties: &std::collections::BTreeMap<String, JsonValue>,
-) -> Result<String> {
+pub fn render_frontmatter(properties: &BTreeMap<String, JsonValue>) -> Result<String> {
     let mut keys = BTreeSet::new();
-    let mut yaml = String::new();
-    let mut template_variables = None;
-    for (key, value) in properties.iter().filter(|(_, value)| !value.is_null()) {
+    for (key, _) in properties.iter().filter(|(_, value)| !value.is_null()) {
         let key = plain_property_argument_key(key)?;
         ensure!(
             keys.insert(normalize_property_key_str(key)),
             "duplicate frontmatter property key {key:?} (keys are case-insensitive)"
         );
-        if value.is_array() && is_template_variables_key_str(key) {
-            template_variables = Some(parse_template_variables(value, true)?);
-        } else {
-            let encoded_key = encode_key(key)?;
-            let scalar = FrontmatterScalar::from_json_argument(value)?;
-            yaml.push_str(&format!("{encoded_key}: {}\n", scalar.encoded()?));
-        }
     }
-    if yaml.is_empty() && template_variables.is_none() {
-        return Ok(yaml);
-    }
-    let rendered = parse_frontmatter("")?.replacing_yaml(&yaml, true);
-    let parsed = parse_frontmatter(&rendered)?;
-    if let Some(variables) = template_variables {
-        return parsed.changing_template_variables(&variables);
-    }
-    parsed.properties()?;
-    Ok(rendered)
+    parse_frontmatter("")?.changing_argument_properties(properties)
 }
 
 struct FrontmatterBounds {
@@ -795,7 +827,7 @@ fn yaml_json(value: YamlValue) -> Option<JsonValue> {
 
 const TEMPLATE_VARIABLES_KEY: &str = "vars";
 
-pub fn is_template_variables_key_str(key: &str) -> bool {
+fn is_template_variables_key_str(key: &str) -> bool {
     normalize_property_key_str(key) == TEMPLATE_VARIABLES_KEY
 }
 
@@ -804,19 +836,20 @@ pub fn is_template_variables_key(key: String) -> bool {
     is_template_variables_key_str(&key)
 }
 
-fn valid_variable_name(name: &str) -> bool {
+fn variable_identifier(name: &str) -> Option<String> {
     let name = name.trim();
-    !name.is_empty()
+    let valid = !name.is_empty()
         && name.chars().all(|character| {
             character.is_alphanumeric()
                 || unicode_normalization::char::is_combining_mark(character)
                 || matches!(character, '_' | '-')
-        })
+        });
+    valid.then(|| name.to_lowercase().nfc().collect())
 }
 
 #[uniffi::export]
-pub fn is_valid_template_variable_name(name: String) -> bool {
-    valid_variable_name(&name)
+pub fn template_variable_identifier(name: String) -> Option<String> {
+    variable_identifier(&name)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -883,9 +916,7 @@ fn clean_template_variables(
         .into_iter()
         .filter_map(|variable| {
             let name = variable.name.trim();
-            if !valid_variable_name(name)
-                || !seen.insert(name.to_lowercase().nfc().collect::<String>())
-            {
+            if !seen.insert(variable_identifier(name)?) {
                 return None;
             }
             Some(TemplateVariableDefinition {
@@ -933,12 +964,7 @@ pub fn read_template_variables(markdown: String) -> Vec<TemplateVariableDefiniti
     let read = || -> Option<Vec<TemplateVariableDefinition>> {
         let header = parse_frontmatter(&markdown).ok()?;
         let properties = header.semantic_properties()?;
-        if semantic_document_kind(&properties) != Some(DocumentKind::Template) {
-            return None;
-        }
-        let property = property_matching(&properties, TEMPLATE_VARIABLES_KEY)?;
-        let value = header.document.get_resolved(property.key.as_str()).ok()??;
-        parse_template_variables(&yaml_json(value)?, false).ok()
+        parse_template_variables(&header.authored_template_variables(&properties)?, false).ok()
     };
     read().unwrap_or_default()
 }
@@ -955,19 +981,7 @@ pub fn editor_frontmatter(markdown: String) -> EditorFrontmatter {
     let Some(properties) = header.semantic_properties() else {
         return EditorFrontmatter::Opaque;
     };
-    let blank_bytes = header
-        .body
-        .split_inclusive('\n')
-        .take_while(|line| {
-            line.ends_with('\n')
-                && line
-                    .trim_end_matches(['\r', '\n'])
-                    .trim_matches([' ', '\t'])
-                    .is_empty()
-        })
-        .map(str::len)
-        .sum::<usize>();
-    let (_, body) = header.body.split_at(blank_bytes);
+    let (_, body) = header.body_after_header_spacing();
     let prefix = &markdown[..markdown.len() - body.len()];
     EditorFrontmatter::Parsed {
         header: std::sync::Arc::new(EditorFrontmatterHeader {
@@ -1052,6 +1066,16 @@ pub fn editor_set_scalar_frontmatter(
 }
 
 impl FrontmatterSource<'_> {
+    fn authored_template_variables(&self, properties: &[FrontmatterProperty]) -> Option<JsonValue> {
+        if semantic_document_kind(properties) != Some(DocumentKind::Template) {
+            return None;
+        }
+        let property = property_matching(properties, TEMPLATE_VARIABLES_KEY)?;
+        let resolved = self.document.get_resolved(property.key.as_str()).ok()??;
+        let value = yaml_json(resolved)?;
+        value.is_array().then_some(value)
+    }
+
     fn changing_template_variables(
         self,
         variables: &[TemplateVariableDefinition],
@@ -1091,15 +1115,37 @@ impl FrontmatterSource<'_> {
         key: &str,
         value: Option<&JsonValue>,
     ) -> Result<String> {
-        if let Some(value) =
-            value.filter(|value| value.is_array() && is_template_variables_key_str(key))
+        if is_template_variables_key_str(key)
+            && self.semantic_properties().is_some_and(|properties| {
+                semantic_document_kind(&properties) == Some(DocumentKind::Template)
+            })
         {
-            return self.changing_template_variables(&parse_template_variables(value, true)?);
+            let variables = value
+                .map(|value| parse_template_variables(value, true))
+                .transpose()?
+                .unwrap_or_default();
+            return self.changing_template_variables(&variables);
         }
         let scalar = value
             .map(FrontmatterScalar::from_json_argument)
             .transpose()?;
         self.changing_property(key, scalar.as_ref())
+    }
+
+    pub fn changing_argument_properties(
+        self,
+        properties: &BTreeMap<String, JsonValue>,
+    ) -> Result<String> {
+        let mut current = self.original.to_owned();
+        // Variable lists depend on the document kind after scalar changes.
+        let (variables, scalars): (Vec<_>, Vec<_>) = properties
+            .iter()
+            .partition(|(key, _)| is_template_variables_key_str(key));
+        for (key, value) in scalars.into_iter().chain(variables) {
+            current = parse_frontmatter(&current)?
+                .changing_argument_property(key, (!value.is_null()).then_some(value))?;
+        }
+        Ok(current)
     }
 }
 
@@ -1123,11 +1169,11 @@ mod frontmatter_tests {
 
     #[test]
     fn h1_text_preserves_indented_code_and_unseparated_hashes() {
-        assert_eq!(atx_h1_text("   #\tTitle ###"), Some("Title"));
-        assert_eq!(atx_h1_text("# Title#"), Some("Title#"));
-        assert_eq!(atx_h1_text("# ###"), Some(""));
-        assert_eq!(atx_h1_text("    # Example"), None);
-        assert_eq!(atx_h1_text("\t# Example"), None);
+        assert_eq!(atx_heading("   #\tTitle ###"), Some((1, "Title")));
+        assert_eq!(atx_heading("# Title#"), Some((1, "Title#")));
+        assert_eq!(atx_heading("# ###"), Some((1, "")));
+        assert_eq!(atx_heading("    # Example"), None);
+        assert_eq!(atx_heading("\t# Example"), None);
     }
 
     #[test]

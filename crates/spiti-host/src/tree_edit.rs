@@ -17,13 +17,13 @@ use serde::{Deserialize, Serialize};
 use crate::{
     cli_path::{missing_note_error, resolve_existing_with_hint, resolve_for_write_checked},
     force::{ForceFlags, ForceOption},
-    frontmatter::{Frontmatter, normalized_key},
+    frontmatter::Frontmatter,
     link_rewrite::{extract_internal_links, image_insertion_offset, rewrite_links_for_move},
     outline::{
         ContentInput, DocumentOutline, ItemInput, ListKind, NodePatch, OrderedPatches, ParsedItem,
         canonical_tree_path, canonical_tree_path_with_resolver, ensure_no_leading_frontmatter,
         format_list_item_line, materialize_item_input, relative_link_path, relative_posix_path,
-        render_note_tree,
+        render_note_body, render_note_tree,
     },
     workspace_peer::FolderWorkspace,
     write_tx::{
@@ -1822,36 +1822,21 @@ fn apply_note_patch(
                 touched_for_baseline_check.push((note_path.clone(), "overwrite", skip_read_check));
             }
         }
-        let existing_fm = Frontmatter::parse(&updated)?;
-        let mut merged_props = existing_fm.properties_map()?;
-        for (k, v) in fm_props {
-            let target_norm = normalized_key(k);
-            let existing_key = merged_props
-                .keys()
-                .find(|existing| normalized_key(existing) == target_norm)
-                .cloned();
-            if v.is_null() {
-                if let Some(ek) = existing_key {
-                    merged_props.remove(&ek);
-                }
-            } else if let Some(ek) = existing_key {
-                merged_props.insert(ek, v.clone());
-            } else {
-                merged_props.insert(k.clone(), v.clone());
-            }
-        }
+        let updated = Frontmatter::parse(&updated)?.apply_patches(fm_props)?;
+        let frontmatter = Frontmatter::parse(&updated)?;
         let mut existing_keys = overlay.existing_keys();
         let mut generated = Vec::new();
-        render_note_tree(
+        let body = render_note_body(
             note_path,
-            &merged_props,
             Some(new_content),
+            frontmatter.has_frontmatter(),
             &mut existing_keys,
             &mut generated,
         )?;
         for (p, text) in generated {
             overlay.set_text(p, text);
         }
+        overlay.set_text(note_path.clone(), frontmatter.replacing_body(&body));
         if let Some(items_to_add) = &patch.add {
             let rendered = overlay
                 .get_text(note_path)

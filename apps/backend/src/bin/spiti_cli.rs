@@ -654,13 +654,10 @@ fn parse_key_value_string(raw: &str) -> Result<KeyValue, String> {
 fn parse_json_property_value(raw: &str) -> Result<Value, String> {
     let value: Value =
         serde_json::from_str(raw).map_err(|err| format!("invalid JSON property value: {err}"))?;
-    match value {
-        Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => Ok(value),
-        Value::Null | Value::Object(_) => Err(
-            "frontmatter values are scalars, except a free-text variable list for template vars"
-                .to_owned(),
-        ),
+    if value.is_null() {
+        return Err("use the property removal option to unset a value".to_owned());
     }
+    Ok(value)
 }
 
 fn parse_key_value_json(raw: &str) -> Result<KeyJsonValue, String> {
@@ -669,9 +666,6 @@ fn parse_key_value_json(raw: &str) -> Result<KeyJsonValue, String> {
     };
     let key = parse_non_empty_key(k)?;
     let value = parse_json_property_value(v)?;
-    if value.is_array() && !notes_peer::markdown::is_template_variables_key_str(&key) {
-        return Err("frontmatter value must be a JSON scalar except for template vars".to_owned());
-    }
     Ok(KeyJsonValue { key, value })
 }
 

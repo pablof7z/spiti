@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
-use notes_peer::markdown::{
-    FrontmatterScalar, FrontmatterSource, is_template_variables_key_str, parse_frontmatter,
-};
+use notes_peer::markdown::{FrontmatterSource, parse_frontmatter};
 use notes_peer::property_schema::normalize_property_key_str;
 use serde::Serialize;
 use serde_json::Value;
@@ -40,24 +38,19 @@ impl<'a> Frontmatter<'a> {
         self.source.has_frontmatter()
     }
 
+    pub(crate) fn replacing_body(&self, body: &str) -> String {
+        self.source.replacing_body(body)
+    }
+
     pub(crate) fn properties(&self) -> Result<Vec<Property>> {
         Ok(self
             .source
-            .properties()?
+            .argument_properties()?
             .into_iter()
-            .map(|property| {
-                let value = match property.value {
-                    Some(FrontmatterScalar::Text(value)) => Value::String(value),
-                    Some(FrontmatterScalar::Boolean(value)) => Value::Bool(value),
-                    Some(FrontmatterScalar::Number(value)) => Value::Number(value),
-                    Some(FrontmatterScalar::Null) => Value::Null,
-                    None => Value::String(property.yaml.clone()),
-                };
-                Property {
-                    key: property.key,
-                    yaml: property.yaml,
-                    value,
-                }
+            .map(|(property, value)| Property {
+                key: property.key,
+                yaml: property.yaml,
+                value,
             })
             .collect())
     }
@@ -71,23 +64,10 @@ impl<'a> Frontmatter<'a> {
     }
 
     pub(crate) fn apply_patches(&self, patches: &BTreeMap<String, Value>) -> Result<String> {
-        let mut current = self.source.original().to_owned();
-        let (structured, scalars): (Vec<_>, Vec<_>) = patches
-            .iter()
-            .partition(|(key, value)| is_template_variables_key_str(key) && value.is_array());
-        for (key, value) in scalars.into_iter().chain(structured) {
-            let parsed = Frontmatter::parse(&current)?;
-            current = parsed.change(key, (!value.is_null()).then_some(value))?;
-        }
-        Ok(current)
+        self.source.changing_argument_properties(patches)
     }
 
     pub(crate) fn change(self, key: &str, value: Option<&Value>) -> Result<String> {
         self.source.changing_argument_property(key, value)
     }
-}
-
-/// Renders the authored frontmatter of a new note.
-pub(crate) fn render_frontmatter(properties: &BTreeMap<String, Value>) -> Result<String> {
-    notes_peer::markdown::render_frontmatter(properties)
 }
