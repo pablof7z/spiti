@@ -1142,7 +1142,6 @@ pub fn substitute_template_text(
 #[derive(uniffi::Record)]
 pub struct RenderedTemplateDraft {
     pub title: String,
-    pub display_title: String,
     pub markdown: String,
     pub slug: String,
 }
@@ -1154,7 +1153,6 @@ pub struct TemplateDraftRequest {
     pub title_override: Option<String>,
     pub action_title: Option<String>,
     pub fallback_name: String,
-    pub display_name: String,
     pub properties: Vec<TemplateDraftProperty>,
 }
 
@@ -1211,14 +1209,8 @@ pub fn render_template_draft(
         template_backed,
     );
     let slug = crate::workspace_path::preferred_note_slug(&title, &request.fallback_name);
-    let display_title = [title.as_str(), request.display_name.trim(), "New Note"]
-        .into_iter()
-        .find(|value| !value.is_empty())
-        .unwrap_or_default()
-        .to_owned();
     RenderedTemplateDraft {
         title,
-        display_title,
         markdown,
         slug,
     }
@@ -2054,7 +2046,6 @@ mod frontmatter_tests {
                 title_override: None,
                 action_title: Some("{{parent}}: {{ DATE }}".to_owned()),
                 fallback_name: "Report".to_owned(),
-                display_name: "New Report".to_owned(),
                 properties: Vec::new(),
             },
             TemplateBindings {

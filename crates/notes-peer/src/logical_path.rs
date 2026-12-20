@@ -203,13 +203,31 @@ pub struct LogicalPathIdentity {
     pub comparison_key: String,
 }
 
+impl From<&LogicalPath> for LogicalPathIdentity {
+    fn from(identity: &LogicalPath) -> Self {
+        Self {
+            authored_path: identity.as_str().to_owned(),
+            comparison_key: identity.comparison_key(),
+        }
+    }
+}
+
 #[uniffi::export]
 pub fn parse_logical_path_identity(path: String) -> Option<LogicalPathIdentity> {
-    let identity = LogicalPath::parse_identity(&path).ok()?;
-    Some(LogicalPathIdentity {
-        authored_path: identity.as_str().to_owned(),
-        comparison_key: identity.comparison_key(),
-    })
+    LogicalPath::parse_identity(&path)
+        .ok()
+        .as_ref()
+        .map(LogicalPathIdentity::from)
+}
+
+#[uniffi::export]
+pub fn logical_path_ancestors(path: String) -> Vec<LogicalPathIdentity> {
+    let mut ancestors: Vec<_> =
+        std::iter::successors(LogicalPath::parse_identity(&path).ok(), LogicalPath::parent)
+            .map(|path| LogicalPathIdentity::from(&path))
+            .collect();
+    ancestors.reverse();
+    ancestors
 }
 
 #[uniffi::export]
@@ -257,6 +275,51 @@ impl ResolvedWrite {
 
     pub fn is_create(&self) -> bool {
         matches!(self, Self::Create(_))
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct WorkspaceScopePrefix {
+    key: String,
+    depth: usize,
+}
+
+#[uniffi::export]
+impl WorkspaceScopePrefix {
+    #[uniffi::constructor]
+    pub fn new(directory: String) -> Self {
+        Self::from_path(&directory)
+    }
+
+    pub fn relative_path(&self, path: String) -> Option<String> {
+        self.strip(&path).map(str::to_owned)
+    }
+}
+
+impl WorkspaceScopePrefix {
+    fn from_path(directory: &str) -> Self {
+        let directory = directory.trim_matches('/');
+        let key = if directory.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", path_comparison_key(directory))
+        };
+        Self {
+            key,
+            depth: directory.split('/').filter(|part| !part.is_empty()).count(),
+        }
+    }
+
+    fn strip<'a>(&self, path: &'a str) -> Option<&'a str> {
+        let relative = path.strip_prefix('/').unwrap_or(path);
+        if !path_comparison_key(relative).starts_with(&self.key) {
+            return None;
+        }
+        let mut suffix = relative;
+        for _ in 0..self.depth {
+            suffix = suffix.split_once('/')?.1;
+        }
+        Some(suffix)
     }
 }
 
@@ -343,21 +406,16 @@ impl PathResolver {
         if logical.is_root() {
             return None;
         }
-        let relative = logical.as_str().trim_start_matches('/');
-        let depth = relative.split('/').count();
-        let prefix = format!("{}/", path_comparison_key(relative));
-        let descendant = self
-            .storage_order
-            .iter()
-            .find(|storage| storage.comparison_key().starts_with(&prefix) && eligible(storage))?;
-        Some(
-            descendant
-                .as_str()
-                .split('/')
-                .take(depth)
-                .collect::<Vec<_>>()
-                .join("/"),
-        )
+        let prefix = WorkspaceScopePrefix::from_path(logical.inner());
+        self.storage_order.iter().find_map(|storage| {
+            let suffix = prefix.strip(storage.as_str())?;
+            if !eligible(storage) {
+                return None;
+            }
+            storage.as_str()[..storage.as_str().len() - suffix.len()]
+                .strip_suffix('/')
+                .map(str::to_owned)
+        })
     }
 
     pub fn resolve_scope(&self, logical: &LogicalPath) -> ResolvedScope {

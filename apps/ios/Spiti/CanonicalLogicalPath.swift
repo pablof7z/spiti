@@ -14,16 +14,26 @@ struct CanonicalLogicalPath: Codable, Hashable, Sendable, CustomStringConvertibl
         rawValue = logicalPathComparisonKey(path: authoredPath)
     }
 
-    init?(catalogIdentity logicalPath: String) {
-        guard let identity = parseLogicalPathIdentity(path: logicalPath) else { return nil }
+    private init(_ identity: LogicalPathIdentity) {
         authoredPath = identity.authoredPath
         rawValue = identity.comparisonKey
     }
 
+    init?(catalogIdentity logicalPath: String) {
+        guard let identity = parseLogicalPathIdentity(path: logicalPath) else { return nil }
+        self.init(identity)
+    }
+
     init(storageDirectory directory: String) {
-        let identity = storageDirectoryScopeIdentity(directory: directory)
-        authoredPath = identity?.authoredPath ?? LayeredSettingsResolver.normalizePath(directory)
-        rawValue = identity?.comparisonKey ?? logicalPathComparisonKey(path: authoredPath)
+        if let identity = storageDirectoryScopeIdentity(directory: directory) {
+            self.init(identity)
+        } else {
+            self.init(directory)
+        }
+    }
+
+    var ancestors: [Self] {
+        logicalPathAncestors(path: authoredPath).map(Self.init)
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {

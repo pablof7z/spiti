@@ -88,7 +88,6 @@ struct TemplateRenderContext: Equatable, Sendable {
 struct RenderedTemplateNote: Equatable, Sendable {
     let markdown: String
     let title: String
-    let displayTitle: String
     let suggestedSlug: String
 }
 
@@ -142,7 +141,7 @@ enum TemplateRenderer {
             request: TemplateDraftRequest(
                 template: template, inlineBody: overrides?.body,
                 titleOverride: titleOverride, actionTitle: overrides?.title,
-                fallbackName: overrides?.fallbackName ?? fallbackName, displayName: fallbackName,
+                fallbackName: overrides?.fallbackName ?? fallbackName,
                 properties: overrides?.properties ?? []
             ),
             bindings: bindings(for: context),
@@ -152,7 +151,7 @@ enum TemplateRenderer {
             )
         )
         return RenderedTemplateNote(
-            markdown: rendered.markdown, title: rendered.title, displayTitle: rendered.displayTitle, suggestedSlug: rendered.slug
+            markdown: rendered.markdown, title: rendered.title, suggestedSlug: rendered.slug
         )
     }
 

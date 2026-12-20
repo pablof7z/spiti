@@ -837,12 +837,12 @@ final class WorkspaceStore: ObservableObject {
         forNotePath notePath: String?,
         surface: QuickActionSurface
     ) -> [ResolvedPathQuickAction] {
-        let scope = notePath.map { LayeredSettingsResolver.scopePath(forNotePath: $0, in: pathCatalog) } ?? "/"
-        return resolvedQuickActions(forScopePath: scope, surface: surface)
+        let scope = notePath.map { pathCatalog.canonicalLogicalPath(forStorage: $0) } ?? .root
+        return resolvedQuickActions(in: scope, surface: surface)
     }
 
     private struct QuickActionsCacheKey: Hashable {
-        let scopePath: String
+        let scope: CanonicalLogicalPath
         let surface: QuickActionSurface
     }
     private var cachedQuickActionTopology = -1
@@ -852,23 +852,16 @@ final class WorkspaceStore: ObservableObject {
         in scope: CanonicalLogicalPath,
         surface: QuickActionSurface
     ) -> [ResolvedPathQuickAction] {
-        resolvedQuickActions(forScopePath: pathCatalog.displayLogicalPath(for: scope), surface: surface)
-    }
-
-    private func resolvedQuickActions(
-        forScopePath scopePath: String,
-        surface: QuickActionSurface
-    ) -> [ResolvedPathQuickAction] {
         if cachedQuickActionTopology != directoryTopologyRevision {
             cachedResolvedQuickActions.removeAll()
             cachedQuickActionTopology = directoryTopologyRevision
         }
-        let key = QuickActionsCacheKey(scopePath: scopePath, surface: surface)
+        let key = QuickActionsCacheKey(scope: scope, surface: surface)
         if let cached = cachedResolvedQuickActions[key] {
             return cached
         }
         let resolved = PathQuickActionResolver.resolveActions(
-            forScopePath: scopePath,
+            in: scope,
             surface: surface,
             groupKey: settingsGroupKey,
             local: localSettings,
@@ -900,7 +893,7 @@ final class WorkspaceStore: ObservableObject {
 
     func combinedDefinedQuickActionsCount(forScopePath scopePath: String) -> Int {
         PathQuickActionResolver.combinedActionsDefined(
-            atScopePath: scopePath,
+            at: CanonicalLogicalPath(scopePath),
             groupKey: settingsGroupKey,
             local: localSettings,
             shared: sharedPathSettings
@@ -909,7 +902,7 @@ final class WorkspaceStore: ObservableObject {
 
     func inheritedQuickActions(forScopePath scopePath: String) -> [ResolvedPathQuickAction] {
         PathQuickActionResolver.resolveInheritedActions(
-            forScopePath: scopePath,
+            in: CanonicalLogicalPath(scopePath),
             groupKey: settingsGroupKey,
             local: localSettings,
             shared: sharedPathSettings,
@@ -1089,12 +1082,14 @@ final class WorkspaceStore: ObservableObject {
             context: context,
             titleOverride: request.titleOverride
         )
+        let displayName = request.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayTitle = rendered.title.isEmpty ? (displayName.isEmpty ? "New Note" : displayName) : rendered.title
         return NewNoteDraft(
             directory: request.targetDirectory,
             explicitPath: nil,
             fallbackSlug: rendered.suggestedSlug,
             initialMarkdown: rendered.markdown,
-            displayTitle: rendered.displayTitle
+            displayTitle: displayTitle
         )
     }
 

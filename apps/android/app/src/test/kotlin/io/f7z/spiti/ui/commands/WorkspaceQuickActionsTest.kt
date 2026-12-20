@@ -26,7 +26,7 @@ class WorkspaceQuickActionsTest {
         )
         val resolved = PathQuickActions.resolve("/", QuickActionSurface.PAGE, "group", local, mapOf("/" to shared)) { _, _ -> "" }
         val template = resolved.single { it.action.id == "brief" }
-        assertEquals("/templates/brief", template.action.templatePath)
+        assertEquals("/templates/brief", template.action.templatePath?.path)
         assertNull(prepareQuickActionDraft(WorkspaceUiState(), template) { error("Unavailable actions must not resolve a path") })
         assertEquals(listOf("plain"), resolved.launchableInWorkspace().map { it.action.id })
     }

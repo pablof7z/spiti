@@ -45,7 +45,6 @@ internal fun prepareQuickActionDraft(
             template = null, inlineBody = resolved.action.bodyTemplate,
             titleOverride = null, actionTitle = resolved.action.defaultTitle,
             fallbackName = quickActionFallbackName(resolved.action.name),
-            displayName = resolved.action.name,
             properties = resolved.action.properties.mapNotNull { property ->
                 property.defaultValue?.let { TemplateDraftProperty(property.key, it, null) }
             },
@@ -69,6 +68,6 @@ internal fun prepareQuickActionDraft(
         directory = resolved.targetDirectory,
         fallbackSlug = rendered.slug,
         initialMarkdown = rendered.markdown,
-        displayTitle = rendered.displayTitle,
+        displayTitle = rendered.title.ifBlank { resolved.action.name.trim().ifEmpty { "New Note" } },
     )
 }

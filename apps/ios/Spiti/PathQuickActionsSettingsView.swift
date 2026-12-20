@@ -303,7 +303,7 @@ struct PathQuickActionEditorView: View {
     }
 
     private var targetPathIsValid: Bool {
-        store.pathCatalog.quickActionDirectory(target: targetPath, anchor: scopePath) != nil
+        store.pathCatalog.quickActionDirectory(target: targetPath, anchor: CanonicalLogicalPath(scopePath)) != nil
     }
 
     private var draftPropertySource: QuickActionPropertySpec.Source {
@@ -336,7 +336,7 @@ struct PathQuickActionEditorView: View {
     private var destinationLabel: String? {
         let target = targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard actionScope == .thisPath || target.hasPrefix("/"),
-              let directory = store.pathCatalog.quickActionDirectory(target: target, anchor: scopePath) else {
+              let directory = store.pathCatalog.quickActionDirectory(target: target, anchor: CanonicalLogicalPath(scopePath)) else {
             return nil
         }
         let scope = store.pathCatalog.scope(forStorageDirectory: directory)

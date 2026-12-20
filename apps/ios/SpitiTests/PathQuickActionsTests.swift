@@ -31,7 +31,7 @@ final class PathQuickActionsTests: XCTestCase {
         // Does NOT appear on /projects itself.
         XCTAssertTrue(
             PathQuickActionResolver.resolveActions(
-                forScopePath: "/projects",
+                in: CanonicalLogicalPath("/projects"),
                 surface: .sidebarRow,
                 groupKey: groupKey,
                 local: local,
@@ -40,7 +40,7 @@ final class PathQuickActionsTests: XCTestCase {
         )
         XCTAssertTrue(
             PathQuickActionResolver.resolveActions(
-                forScopePath: "/projects",
+                in: CanonicalLogicalPath("/projects"),
                 surface: .pageHeader,
                 groupKey: groupKey,
                 local: local,
@@ -53,7 +53,7 @@ final class PathQuickActionsTests: XCTestCase {
             let expectedDir = String(projectScope.dropFirst()) + "/work-items"
             for surface in [QuickActionSurface.sidebarRow, .pageHeader, .commandPalette] {
                 let resolved = PathQuickActionResolver.resolveActions(
-                    forScopePath: projectScope,
+                    in: CanonicalLogicalPath(projectScope),
                     surface: surface,
                     groupKey: groupKey,
                     local: local,
@@ -72,7 +72,7 @@ final class PathQuickActionsTests: XCTestCase {
         let deepPath = "/projects/spiti/ideas/quick-actions"
         XCTAssertTrue(
             PathQuickActionResolver.resolveActions(
-                forScopePath: deepPath,
+                in: CanonicalLogicalPath(deepPath),
                 surface: .sidebarRow,
                 groupKey: groupKey,
                 local: local,
@@ -81,7 +81,7 @@ final class PathQuickActionsTests: XCTestCase {
         )
         XCTAssertTrue(
             PathQuickActionResolver.resolveActions(
-                forScopePath: deepPath,
+                in: CanonicalLogicalPath(deepPath),
                 surface: .pageHeader,
                 groupKey: groupKey,
                 local: local,
@@ -89,7 +89,7 @@ final class PathQuickActionsTests: XCTestCase {
             ).isEmpty
         )
         let paletteActions = PathQuickActionResolver.resolveActions(
-            forScopePath: deepPath,
+            in: CanonicalLogicalPath(deepPath),
             surface: .commandPalette,
             groupKey: groupKey,
             local: local,
@@ -126,7 +126,7 @@ final class PathQuickActionsTests: XCTestCase {
         let local = LocalSettingsDocument()
 
         let spitiHeader = PathQuickActionResolver.resolveActions(
-            forScopePath: "/projects/spiti",
+            in: CanonicalLogicalPath("/projects/spiti"),
             surface: .pageHeader,
             groupKey: groupKey,
             local: local,
@@ -137,7 +137,7 @@ final class PathQuickActionsTests: XCTestCase {
         XCTAssertEqual(spitiHeader[1].targetDirectory, "inbox")
 
         let inherited = PathQuickActionResolver.resolveInheritedActions(
-            forScopePath: "/projects/spiti",
+            in: CanonicalLogicalPath("/projects/spiti"),
             groupKey: groupKey,
             local: local,
             shared: shared
@@ -147,7 +147,7 @@ final class PathQuickActionsTests: XCTestCase {
 
         // On a child of /projects/spiti, `release-note` (.thisPath) does NOT appear, while `quick-note` (.descendants) does.
         let childHeader = PathQuickActionResolver.resolveActions(
-            forScopePath: "/projects/spiti/ideas",
+            in: CanonicalLogicalPath("/projects/spiti/ideas"),
             surface: .pageHeader,
             groupKey: groupKey,
             local: local,
@@ -232,28 +232,28 @@ final class PathQuickActionsTests: XCTestCase {
     }
 
     func testTargetPathValidationAndResolution() {
-        XCTAssertNotNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "", anchorScopePath: "/"))
-        XCTAssertNotNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "work-items", anchorScopePath: "/"))
-        XCTAssertNotNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "work/bugs", anchorScopePath: "/"))
-        XCTAssertNotNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "/inbox", anchorScopePath: "/"))
-        XCTAssertNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "../escape", anchorScopePath: "/"))
-        XCTAssertNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "work/../../escape", anchorScopePath: "/"))
-        XCTAssertNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "bad\\path", anchorScopePath: "/"))
+        XCTAssertNotNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "", anchor: CanonicalLogicalPath("/")))
+        XCTAssertNotNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "work-items", anchor: CanonicalLogicalPath("/")))
+        XCTAssertNotNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "work/bugs", anchor: CanonicalLogicalPath("/")))
+        XCTAssertNotNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "/inbox", anchor: CanonicalLogicalPath("/")))
+        XCTAssertNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "../escape", anchor: CanonicalLogicalPath("/")))
+        XCTAssertNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "work/../../escape", anchor: CanonicalLogicalPath("/")))
+        XCTAssertNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "bad\\path", anchor: CanonicalLogicalPath("/")))
 
         XCTAssertEqual(
-            PathQuickActionResolver.resolveTargetDirectory(targetPath: "work-items", anchorScopePath: "/projects/spiti"),
+            PathQuickActionResolver.resolveTargetDirectory(targetPath: "work-items", anchor: CanonicalLogicalPath("/projects/spiti")),
             "projects/spiti/work-items"
         )
         XCTAssertEqual(
-            PathQuickActionResolver.resolveTargetDirectory(targetPath: ".", anchorScopePath: "/projects/spiti"),
+            PathQuickActionResolver.resolveTargetDirectory(targetPath: ".", anchor: CanonicalLogicalPath("/projects/spiti")),
             "projects/spiti"
         )
         XCTAssertEqual(
-            PathQuickActionResolver.resolveTargetDirectory(targetPath: "/inbox/triage", anchorScopePath: "/projects/spiti"),
+            PathQuickActionResolver.resolveTargetDirectory(targetPath: "/inbox/triage", anchor: CanonicalLogicalPath("/projects/spiti")),
             "inbox/triage"
         )
         XCTAssertNil(
-            PathQuickActionResolver.resolveTargetDirectory(targetPath: "../secret", anchorScopePath: "/projects/spiti")
+            PathQuickActionResolver.resolveTargetDirectory(targetPath: "../secret", anchor: CanonicalLogicalPath("/projects/spiti"))
         )
     }
 
@@ -388,7 +388,7 @@ final class PathQuickActionsTests: XCTestCase {
         controller.quickActionsForPath = { notePath in
             let scope = LayeredSettingsResolver.scopePath(forNotePath: notePath, in: .empty)
             return PathQuickActionResolver.resolveActions(
-                forScopePath: scope,
+                in: CanonicalLogicalPath(scope),
                 surface: .sidebarRow,
                 groupKey: self.groupKey,
                 local: local,
@@ -509,12 +509,12 @@ final class PathQuickActionsTests: XCTestCase {
     }
 
     func testTargetPathValidationMatchesRustRules() {
-        XCTAssertNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: ".hidden", anchorScopePath: "/"))
-        XCTAssertNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "bugs:p0", anchorScopePath: "/"))
-        XCTAssertNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "v1.", anchorScopePath: "/"))
-        XCTAssertNotNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "work-items / bugs", anchorScopePath: "/"))
+        XCTAssertNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: ".hidden", anchor: CanonicalLogicalPath("/")))
+        XCTAssertNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "bugs:p0", anchor: CanonicalLogicalPath("/")))
+        XCTAssertNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "v1.", anchor: CanonicalLogicalPath("/")))
+        XCTAssertNotNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "work-items / bugs", anchor: CanonicalLogicalPath("/")))
         XCTAssertEqual(
-            PathQuickActionResolver.resolveTargetDirectory(targetPath: "work-items / bugs", anchorScopePath: "/projects/spiti"),
+            PathQuickActionResolver.resolveTargetDirectory(targetPath: "work-items / bugs", anchor: CanonicalLogicalPath("/projects/spiti")),
             "projects/spiti/work-items/bugs"
         )
     }

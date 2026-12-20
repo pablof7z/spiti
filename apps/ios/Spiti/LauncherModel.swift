@@ -1711,7 +1711,7 @@ enum LauncherRanker {
             if foldedQuery.hasSuffix("/") && folder.lowercased() == foldedQuery {
                 continue
             }
-            let relativeFolder = scope?.relativeStoragePath(folder).map(String.init) ?? folder
+            let relativeFolder = scope?.relativeStoragePath(folder) ?? folder
             let matchFolder = QuickOpenPathFormatting.normalizedMatchPath(relativeFolder)
             guard let match = QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: matchFolder) else { continue }
             let leafName = folderDir.split(separator: "/").last.map(String.init) ?? folderDir

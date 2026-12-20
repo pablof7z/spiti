@@ -406,6 +406,13 @@ extension LayeredSettingsResolver {
         explicitSharedValue(keyPath: \.quickActions, at: normalizedPath, in: shared) ?? []
     }
 
+    static func explicitSharedQuickActions(
+        at scope: CanonicalLogicalPath,
+        in shared: [String: SettingsNode]
+    ) -> [PathQuickAction] {
+        explicitSharedQuickActions(at: scope.authoredPath, in: shared)
+    }
+
     static func explicitPersonalQuickActions(
         groupKey: String,
         at normalizedPath: String,
@@ -505,22 +512,21 @@ extension LayeredSettingsResolver {
 enum PathQuickActionResolver {
     static func resolveTargetDirectory(
         targetPath: String,
-        anchorScopePath: String,
+        anchor: CanonicalLogicalPath,
         catalog: LogicalPathCatalog = .empty
     ) -> String? {
-        catalog.quickActionDirectory(target: targetPath, anchor: anchorScopePath)
+        catalog.quickActionDirectory(target: targetPath, anchor: anchor)
     }
 
     /// Collects actions explicitly defined at `scopePath`, merging personal over shared for matching IDs.
     static func combinedActionsDefined(
-        atScopePath scopePath: String,
+        at scope: CanonicalLogicalPath,
         groupKey: String,
         local: LocalSettingsDocument,
         shared: [String: SettingsNode]
     ) -> [(action: PathQuickAction, isPersonal: Bool)] {
-        let normalized = LayeredSettingsResolver.normalizePath(scopePath)
         let sharedList = LayeredSettingsResolver.explicitSharedQuickActions(
-            at: normalized,
+            at: scope,
             in: shared
         )
         var seenIDs: Set<String> = []
@@ -543,15 +549,15 @@ enum PathQuickActionResolver {
 
     /// Resolves all Quick Actions applicable to `scopePath` for the requested UI surface.
     static func resolveActions(
-        forScopePath scopePath: String,
+        in scope: CanonicalLogicalPath,
         surface: QuickActionSurface,
         groupKey: String,
         local: LocalSettingsDocument,
         shared: [String: SettingsNode],
         catalog: LogicalPathCatalog = .empty
     ) -> [ResolvedPathQuickAction] {
-        let normalized = LayeredSettingsResolver.normalizePath(scopePath)
-        let chain = LayeredSettingsResolver.ancestors(of: normalized)
+        let chain = scope.ancestors
+        guard !chain.isEmpty else { return [] }
         var results: [ResolvedPathQuickAction] = []
         struct ActionAnchor: Hashable {
             let actionID: String
@@ -564,22 +570,21 @@ enum PathQuickActionResolver {
             let ancestor = chain[ancestorIndex]
             let depthBelowAncestor = (chain.count - 1) - ancestorIndex
             let defined = combinedActionsDefined(
-                atScopePath: ancestor,
+                at: ancestor,
                 groupKey: groupKey,
                 local: local,
                 shared: shared
             )
 
-            let definedScope = CanonicalLogicalPath(ancestor)
             for (action, isPersonal) in defined {
-                let anchor: String?
+                let anchor: CanonicalLogicalPath?
                 switch action.scope {
                 case .thisPath:
                     anchor = (depthBelowAncestor == 0) ? ancestor : nil
                 case .directChildren:
                     if depthBelowAncestor == 1 {
                         // Direct child of `ancestor` (e.g. `/projects/spiti` under `/projects`).
-                        anchor = normalized
+                        anchor = scope
                     } else if depthBelowAncestor > 1 && surface == .commandPalette {
                         // Inside a direct child (e.g. `/projects/spiti/ideas/quick-actions`):
                         // still expose in Command Palette anchored to `/projects/spiti`!
@@ -588,18 +593,17 @@ enum PathQuickActionResolver {
                         anchor = nil
                     }
                 case .descendants:
-                    anchor = normalized
+                    anchor = scope
                 }
 
-                guard let anchor else { continue }
-                let anchorScope = CanonicalLogicalPath(anchor)
+                guard let anchorScope = anchor else { continue }
                 let dedupeKey = ActionAnchor(actionID: action.id.lowercased(), scope: anchorScope)
                 guard seenActionIDs.insert(dedupeKey).inserted else { continue }
 
-                guard let targetDir = resolveTargetDirectory(targetPath: action.targetPath, anchorScopePath: anchor, catalog: catalog) else { continue }
+                guard let targetDir = resolveTargetDirectory(targetPath: action.targetPath, anchor: anchorScope, catalog: catalog) else { continue }
                 results.append(ResolvedPathQuickAction(
                     action: action,
-                    definedAtScopePath: definedScope,
+                    definedAtScopePath: ancestor,
                     anchorScopePath: anchorScope,
                     targetDirectory: targetDir,
                     isPersonal: isPersonal
@@ -611,23 +615,21 @@ enum PathQuickActionResolver {
 
     /// Returns Quick Actions inherited from ancestor paths (not defined directly at `scopePath`) that apply to `scopePath`.
     static func resolveInheritedActions(
-        forScopePath scopePath: String,
+        in scope: CanonicalLogicalPath,
         groupKey: String,
         local: LocalSettingsDocument,
         shared: [String: SettingsNode],
         catalog: LogicalPathCatalog = .empty
     ) -> [ResolvedPathQuickAction] {
-        let normalized = LayeredSettingsResolver.normalizePath(scopePath)
-        let canonicalScope = CanonicalLogicalPath(normalized)
-        return resolveActions(
-            forScopePath: normalized,
+        resolveActions(
+            in: scope,
             surface: .pageHeader,
             groupKey: groupKey,
             local: local,
             shared: shared,
             catalog: catalog
         ).filter {
-            $0.definedAtScopePath != canonicalScope
+            $0.definedAtScopePath != scope
         }
     }
 }

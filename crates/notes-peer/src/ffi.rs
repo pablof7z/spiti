@@ -586,6 +586,13 @@ impl LogicalPathResolver {
             .map(|p| p.as_str().to_owned())
     }
 
+    pub fn resolve_catalog_identity(&self, authored_path: String) -> Option<String> {
+        let identity = LogicalPath::parse_identity(&authored_path).ok()?;
+        self.inner
+            .resolve_existing(&identity)
+            .map(|path| path.as_str().to_owned())
+    }
+
     pub fn resolve_scope(&self, logical_path: String) -> Option<WorkspaceScopeLocation> {
         let logical = LogicalPath::parse_identity(&logical_path).ok()?;
         let location = self.inner.resolve_scope(&logical);
