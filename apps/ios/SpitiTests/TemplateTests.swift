@@ -48,7 +48,7 @@ final class TemplateTests: XCTestCase {
         XCTAssertFalse(flowDoc.hasUnsupportedProperties)
         XCTAssertEqual(flowDoc.templateVariables.map(\.name), ["topic", "project"])
 
-        let multilineFlow = "---\ntype: template\nvars: [\n  topic,\n  project\n]\n---\n# {{topic}}\n"
+        let multilineFlow = "---\nvars: [\n# Prompt fields\n  topic,\n  project\n]\ntype: template\n---\n# {{topic}}\n"
         let multiDoc = NoteDocument(multilineFlow)
         XCTAssertTrue(multiDoc.canEditProperties)
         XCTAssertEqual(multiDoc.templateVariables.map(\.name), ["topic", "project"])

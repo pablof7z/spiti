@@ -116,6 +116,10 @@ struct LogicalPathCatalog {
         return relative
     }
 
+    func directoryLeaf(for scope: CanonicalLogicalPath) -> String {
+        storageDirectory(for: scope).split(separator: "/").last.map(String.init) ?? ""
+    }
+
     func casedScope(for scope: CanonicalLogicalPath) -> String {
         "/" + storageDirectory(for: scope)
     }

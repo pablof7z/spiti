@@ -23,7 +23,7 @@ Spiti+ formalizes templates as first-class Markdown notes declaring frontmatter 
 
 ### US2 — Default Exclusion from Views, Todos, and Calendar
 - `type: template` notes are excluded by default from Notes/Contacts/Kanban Views, Todos, Calendar, and tag/property suggestions (mirroring `type: view`) so placeholder checkboxes (`- [ ]`), dates, and default properties inside template notes never pollute active work views.
-- A View or query that explicitly asks for `type = template` (including a `Templates` switch in `ViewFilterEditor`) returns matching `type: template` notes.
+- A Notes or Kanban View or a notes query that explicitly asks for `type = template` returns matching templates. The Type criterion offers **Templates** in those presentations; Contacts, Todos, and Calendar retain their specialized item types.
 - `type = note` queries exclude contacts, views, and templates consistently across iOS/Mac (`ViewEvaluator`, `WorkspaceSearchIndex`) and Rust (`crates/notes-peer/src/search_index.rs`).
 
 ### US3 — Instantiate a Template & Atomic Cancel

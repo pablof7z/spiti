@@ -1077,11 +1077,11 @@ struct NoteDocument {
         var source = line.source
         var lookahead = bytes
         while let next = Line.take(from: &lookahead) {
-            let trimmed = next.text.trimmingCharacters(in: horizontalWhitespace)
-            guard trimmed.isEmpty || trimmed != next.text
-                    || trimmed.hasPrefix("]") || trimmed.hasPrefix("}") else { break }
+            guard next.text != "---" else { break }
             source += next.source
-            if (try? Yams.load(yaml: source)) is [String: Any] {
+            if (next.text.contains("]") || next.text.contains("}")),
+               let fields = try? Yams.load(yaml: source) as? [String: Any],
+               fields.count == 1 {
                 bytes = lookahead
                 return Row(line: Line(text: source, ending: ""), key: key, value: nil)
             }

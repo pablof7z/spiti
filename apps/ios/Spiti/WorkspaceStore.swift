@@ -882,7 +882,7 @@ final class WorkspaceStore: ObservableObject {
     /// All non-archived `type: template` notes in the workspace, sorted by title then logical path.
     var allTemplates: [TemplateSummary] {
         index.entries
-            .filter { $0.isTemplate && !$0.isArchived }
+            .filter { $0.isTemplate && !$0.isArchived && (showHiddenPaths || !$0.isHidden) }
             .map { entry in
                 let logical = CanonicalLogicalPath(pathCatalog.logicalPath(forStorage: entry.path))
                 return TemplateSummary(logicalPath: logical, title: entry.title)
@@ -907,7 +907,8 @@ final class WorkspaceStore: ObservableObject {
 
     private func loadTemplate(at path: CanonicalLogicalPath) -> (path: String, markdown: String, document: NoteDocument)? {
         guard let storagePath = pathCatalog.resolveStoragePath(forLogical: path.rawValue),
-              exists(storagePath), !isArchived(path: storagePath) else { return nil }
+              exists(storagePath), !isArchived(path: storagePath),
+              showHiddenPaths || !isHidden(notePath: storagePath) else { return nil }
         let markdown = text(for: storagePath)
         let document = NoteDocument(markdown)
         guard document.isTemplate, !document.isArchived else { return nil }
@@ -965,7 +966,7 @@ final class WorkspaceStore: ObservableObject {
         variableValues: [String: String] = [:],
         now: Date = Date()
     ) -> TemplateRenderContext {
-        let anchorSlug = anchorScopePath.lastSegment
+        let anchorSlug = pathCatalog.directoryLeaf(for: anchorScopePath)
         let anchorDisplayName: String = {
             if anchorScopePath.isRoot {
                 let trimmed = groupName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

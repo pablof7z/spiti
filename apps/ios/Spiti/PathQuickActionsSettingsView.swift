@@ -327,7 +327,7 @@ struct PathQuickActionEditorView: View {
         return [icon] + PathQuickAction.curatedIcons
     }
 
-    private var resolvedExamplePath: String {
+    private var exampleDestination: String {
         let normalizedScope = LayeredSettingsResolver.normalizePath(scopePath)
         let sampleAnchor: String = {
             switch actionScope {
@@ -343,11 +343,14 @@ struct PathQuickActionEditorView: View {
             targetPath: targetPath,
             anchorScopePath: sampleAnchor
         )
+        if templatePath != nil {
+            return "Creates in /\(dir)"
+        }
         let slug = TemplateRenderer.suggestedSlug(
             fallbackName: trimmedName.isEmpty ? "note" : trimmedName,
             renderedTitle: defaultTitle
         )
-        return dir.isEmpty ? "\(slug).md" : "\(dir)/\(slug).md"
+        return "Creates " + (dir.isEmpty ? "\(slug).md" : "\(dir)/\(slug).md")
     }
 
     var body: some View {
@@ -389,7 +392,7 @@ struct PathQuickActionEditorView: View {
                             .font(.caption)
                             .foregroundStyle(.red)
                     } else {
-                        Text("Creates \(resolvedExamplePath)")
+                        Text(exampleDestination)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

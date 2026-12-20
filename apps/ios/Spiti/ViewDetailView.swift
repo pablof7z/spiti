@@ -247,6 +247,7 @@ struct ViewDetailView: View {
                     archived: $draftView.archived,
                     onFilterChanged: showFilterPillsIfNeeded
                 )
+                .environment(\.filterPresentation, activeView.viewAs)
                 .onAppear {
                     let wasLoaded = (lastSyncedView?.id == original.id)
                     syncDraftFromStoreIfNeeded(original)
@@ -522,6 +523,7 @@ struct ViewDetailView: View {
                         archived: $draftView.archived,
                         onFilterChanged: showFilterPillsIfNeeded
                     )
+                    .environment(\.filterPresentation, activeView.viewAs)
                 }
 
                 pathOverflowMenu(
