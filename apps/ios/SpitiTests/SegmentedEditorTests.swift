@@ -855,6 +855,11 @@ final class SegmentedEditorTests: XCTestCase {
         session.loadFromBody(draft)
         XCTAssertTrue(session.snapshotForEdit()?.base === original.base)
         XCTAssertTrue(store.didFailSave(path))
+        let reopened = SegmentedEditorSession()
+        reopened.store = store
+        reopened.path = path
+        reopened.loadFromBody(store.text(for: path))
+        XCTAssertTrue(reopened.snapshotForEdit()?.base === original.base)
 
         failsSave = false
         store.retrySave(path)

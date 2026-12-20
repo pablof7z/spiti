@@ -408,17 +408,14 @@ final class SegmentedEditorSession {
     }
 
     func snapshotForEdit() -> PeerNoteEditSnapshot? {
-        // Draft promotion and Retry can install a new revision without
-        // changing the body already on screen.
-        if editSnapshot.map({ NoteDocument($0.markdown).body }) != persistedBody {
+        if pendingPersistScope == nil || editSnapshot == nil {
             refreshEditSnapshot()
         }
         return editSnapshot
     }
 
     private func refreshEditSnapshot() {
-        if let snapshot = store?.editorSnapshot(for: path),
-           NoteDocument(snapshot.markdown).body.utf16.elementsEqual(persistedBody.utf16) {
+        if let snapshot = store?.editorSnapshot(for: path, displaying: persistedBody) {
             editSnapshot = snapshot
         }
     }
@@ -753,13 +750,10 @@ final class SegmentedEditorSession {
         selectionBefore: UndoSelection? = nil,
         selectionAfter: UndoSelection? = nil
     ) -> Bool {
-        if pendingPersistScope == nil {
-            refreshEditSnapshot()
-        }
         pendingPersistTask?.cancel()
         pendingPersistTask = nil
         let effectiveScope: PersistenceScope = (pendingPersistScope == .document || scope == .document) ? .document : .checklist
-        pendingPersistScope = nil
+        defer { pendingPersistScope = nil }
         _ = effectiveScope
 
         return commitParsedDocument(
