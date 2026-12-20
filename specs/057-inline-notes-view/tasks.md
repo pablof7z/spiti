@@ -42,8 +42,19 @@
 ## Phase 7 — Verification and delivery
 
 - [ ] T014 Update `apps/ios/DESIGN.md` and `.agents/skills/verify-spiti/features/inlined-views.md` and exercise the scenarios in `specs/057-inline-notes-view/quickstart.md`.
-- [ ] T015 Run host Bazel checks, the notes-peer Android binding rebuild on M1, Apple smoke and native checks, and repository guardrails from `specs/057-inline-notes-view/quickstart.md`.
+- [X] T015 Run host Bazel checks, the notes-peer Android binding rebuild on M1, Apple smoke and native checks, and repository guardrails from `specs/057-inline-notes-view/quickstart.md`.
 - [ ] T016 Run the mandatory review, verification maintenance, and delivery hooks in `.specify/extensions.yml`.
+
+### Native UI verification
+
+| Surface | Runtime evidence |
+| --- | --- |
+| Notes List and properties | The mounted collection view realizes `LinkListDisplayCell`, a vertical `UIStackView` with a status pill and a property `UILabel`, and the leading `WorkspaceUnreadBadgeView`. |
+| Insert Inline View | The mounted document receives the production command and presents a sheet with a navigation bar, form scroll view, title text field, List/Cards segmented control, and property switch. |
+| Relative path | The mounted criterion editor exposes a native `UITextField` for the relative directory. |
+| Full View and Edit View | The projection test preserves its presented sheet and list while binding to the moved host. The iPhone UI workflow opens Full View and Edit View from the block and inserts a named View from the note menu. |
+
+The iPhone 17 Pro simulator ran iOS 26.5 in light appearance at Large Dynamic Type. The broader Catalyst suite had three hierarchy assertions fail. The newline-deletion probe measured 1.64 ms against a 1.0 ms threshold. The baseline comparisons stopped before testing because the shared compiler cache rejected mismatched generated headers.
 
 ## Dependencies and execution
 
