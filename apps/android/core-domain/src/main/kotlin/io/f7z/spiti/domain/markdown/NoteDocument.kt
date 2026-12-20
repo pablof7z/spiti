@@ -1,6 +1,5 @@
 package io.f7z.spiti.domain.markdown
 
-import io.f7z.spiti.domain.workspace.DomainPlainSummary
 import java.text.DateFormat
 import java.text.Normalizer
 import java.time.DateTimeException
@@ -1423,8 +1422,6 @@ class NoteDocument(val source: String) {
             if (INLINE_PROPERTY_LINE_PATTERN.matcher(line).matches()) return false
             return true
         }
-
-        fun cleanDisplayTitle(heading: String): String = DomainPlainSummary.plainLine(heading)
 
         fun defaultPreferDayFirst(): Boolean {
             val pattern = (DateFormat.getDateInstance(DateFormat.SHORT, Locale.getDefault()) as? java.text.SimpleDateFormat)

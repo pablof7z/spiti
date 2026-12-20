@@ -156,7 +156,5 @@ enum TemplateRenderer {
         )
     }
 
-    static func suggestedSlug(fallbackName: String, renderedTitle: String) -> String {
-        suggestedNoteSlug(title: renderedTitle, fallbackName: fallbackName)
-    }
+
 }

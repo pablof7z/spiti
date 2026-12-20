@@ -89,8 +89,7 @@ import io.f7z.spiti.ui.commands.LauncherMode
 import io.f7z.spiti.ui.commands.LauncherShortcutRequest
 import io.f7z.spiti.ui.commands.LauncherTarget
 import io.f7z.spiti.ui.commands.WorkspaceHotkeys
-import io.f7z.spiti.ui.commands.launchableInWorkspace
-import io.f7z.spiti.ui.commands.prepareQuickActionDraft
+import io.f7z.spiti.state.launchableInWorkspace
 import io.f7z.spiti.ui.editor.InlineNoteActions
 import io.f7z.spiti.ui.editor.NoteChangesScreen
 import io.f7z.spiti.ui.editor.NotePropertiesSheet
@@ -129,9 +128,7 @@ fun WorkspaceShellScreen(
     val runAction: (ResolvedQuickAction) -> Unit = { action ->
         val current = store.uiState.value
         if (current.activeGroupId == state.activeGroupId && current.canMutateGroupSettings) {
-            store.quickActionScope(action.anchor)?.let { anchor ->
-                prepareQuickActionDraft(current, action, anchor)?.let(store::openNoteDraft)
-            }
+            store.draftForQuickAction(action)?.let(store::openNoteDraft)
         }
     }
 

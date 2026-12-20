@@ -218,10 +218,9 @@ object PathQuickActions {
                         }
                         QuickActionScope.DESCENDANTS -> current
                     } ?: continue
+                    if (!seen.add(action.id.lowercase(Locale.ROOT) to anchor.lowercase(Locale.ROOT))) continue
                     val targetDirectory = resolveTarget(action.targetPath, anchor) ?: continue
-                    if (seen.add(action.id.lowercase(Locale.ROOT) to anchor.lowercase(Locale.ROOT))) {
-                        add(ResolvedQuickAction(action, definedAt, anchor, targetDirectory, personal))
-                    }
+                    add(ResolvedQuickAction(action, definedAt, anchor, targetDirectory, personal))
                 }
             }
         }

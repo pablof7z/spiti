@@ -606,7 +606,7 @@ impl LogicalPathResolver {
         logical_path: String,
         eligible_storage_paths: Option<Vec<String>>,
     ) -> Option<String> {
-        let logical = LogicalPath::parse(&logical_path).ok()?;
+        let logical = LogicalPath::parse_identity(&logical_path).ok()?;
         let eligible: Option<HashSet<_>> = eligible_storage_paths.map(|paths| {
             paths
                 .into_iter()

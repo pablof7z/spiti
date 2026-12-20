@@ -547,7 +547,7 @@ impl SettingsPath {
     }
 }
 
-fn validate_portable_path(path: &str) -> Result<()> {
+pub(crate) fn validate_portable_path(path: &str) -> Result<()> {
     ensure!(
         path.len() <= MAX_PATH_BYTES && is_nfc(path),
         "workspace path is not a portable Unicode path"
@@ -593,8 +593,9 @@ mod tests {
         let first = WorkspacePath::parse("Planning.md").unwrap();
         let second = WorkspacePath::parse("Planning .md").unwrap();
         let paths = crate::logical_path::PathResolver::new([&first, &second]);
-        let key = crate::logical_path::parse_logical_path_key("/Planning ".into()).unwrap();
-        let identity = crate::logical_path::LogicalPath::parse_identity(&key).unwrap();
+        let path = crate::logical_path::parse_logical_path_identity("/Planning ".into()).unwrap();
+        let identity =
+            crate::logical_path::LogicalPath::parse_identity(&path.authored_path).unwrap();
         assert_eq!(paths.resolve_existing(&identity), Some(second));
     }
 

@@ -1018,8 +1018,7 @@ enum LauncherRanker {
     ) -> LauncherScope? {
         guard let scopePath, !scopePath.isRoot else { return nil }
         let catalog = existingPathCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
-        let canonicalDir = catalog.storageDirectory(for: scopePath)
-        guard !canonicalDir.isEmpty else { return nil }
+        guard let canonicalDir = catalog.storageDirectory(for: scopePath), !canonicalDir.isEmpty else { return nil }
         let readmeByDir = makeReadmeDirectoryMap(from: entries, catalog: catalog)
         return LauncherScope(
             logicalPath: scopePath,
@@ -1032,9 +1031,9 @@ enum LauncherRanker {
         forScope scope: CanonicalLogicalPath,
         entries: [WorkspaceEntrySummary],
         pathCatalog existingCatalog: LogicalPathCatalog? = nil
-    ) -> LauncherBoundTarget {
+    ) -> LauncherBoundTarget? {
         let pathCatalog = existingCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
-        let target = pathCatalog.resolveScope(scope)
+        guard let target = pathCatalog.resolveScope(scope) else { return nil }
         let dir = target.directory
         if let ownerPath = target.ownerPath,
            let entry = entries.first(where: { $0.path.caseInsensitiveCompare(ownerPath) == .orderedSame }) {
@@ -1486,7 +1485,7 @@ enum LauncherRanker {
         scope: CanonicalLogicalPath,
         context: RankContext
     ) -> [LauncherItem] {
-        let resolvedScope = context.pathCatalog.resolveScope(scope)
+        guard let resolvedScope = context.pathCatalog.resolveScope(scope) else { return [] }
         let scopeDirectory = resolvedScope.directory
         let scopedEntries = context.visibleEntries.filter { resolvedScope.contains(storagePath: $0.path) }
 

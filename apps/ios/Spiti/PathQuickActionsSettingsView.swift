@@ -333,31 +333,14 @@ struct PathQuickActionEditorView: View {
         return [icon] + PathQuickAction.curatedIcons
     }
 
-    private var exampleDestination: String {
-        let normalizedScope = LayeredSettingsResolver.normalizePath(scopePath)
-        let sampleAnchor: String = {
-            switch actionScope {
-            case .thisPath:
-                return normalizedScope
-            case .directChildren:
-                return normalizedScope == "/" ? "/child" : "\(normalizedScope)/child"
-            case .descendants:
-                return normalizedScope == "/" ? "/path" : "\(normalizedScope)/subpath"
-            }
-        }()
-        guard let dir = store.pathCatalog.quickActionDirectory(target: targetPath, anchor: sampleAnchor) else {
-            return "Choose a workspace folder"
+    private var destinationLabel: String? {
+        let target = targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard actionScope == .thisPath || target.hasPrefix("/"),
+              let directory = store.pathCatalog.quickActionDirectory(target: target, anchor: scopePath) else {
+            return nil
         }
-        if templatePath != nil {
-            let scope = store.pathCatalog.scope(forStorageDirectory: dir)
-            return "Creates in \(store.pathCatalog.displayLogicalPath(for: scope))"
-        }
-        let slug = TemplateRenderer.suggestedSlug(
-            fallbackName: quickActionFallbackName(name: trimmedName),
-            renderedTitle: defaultTitle
-        )
-        let storagePath = WorkspacePath.availableNotePath(inDirectory: dir, slug: slug, existingPaths: [String]())
-        return "Creates \(store.pathCatalog.logicalPath(forStorage: storagePath))"
+        let scope = store.pathCatalog.scope(forStorageDirectory: directory)
+        return "Creates in \(store.pathCatalog.displayLogicalPath(for: scope))"
     }
 
     var body: some View {
@@ -399,9 +382,11 @@ struct PathQuickActionEditorView: View {
                             .font(.caption)
                             .foregroundStyle(.red)
                     } else {
-                        Text(exampleDestination)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        if let destinationLabel {
+                            Text(destinationLabel)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
 

@@ -2826,7 +2826,8 @@ class WorkspaceStore(
     fun isQuickActionDestinationValid(anchor: String, target: String): Boolean =
         currentPathResolver().resolveActionDirectory(anchor, target) != null
 
-    internal fun quickActionScope(anchor: String) = currentPathResolver().resolveScope(anchor)
+    fun draftForQuickAction(action: ResolvedQuickAction): NewNoteDraft? =
+        prepareQuickActionDraft(_uiState.value, action) { anchor -> currentPathResolver().resolveScope(anchor) }
 
     private fun currentPathResolver(): LogicalPathResolver {
         val state = _uiState.value

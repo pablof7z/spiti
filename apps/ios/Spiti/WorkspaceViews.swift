@@ -2005,7 +2005,7 @@ struct WorkspaceRootView: View {
                 subtitle: nil,
                 category: .quickActions,
                 systemImage: resolved.action.icon,
-                keywords: ["quick action", "new", "create", target.title] + propKeywords,
+                keywords: ["quick action", "new", "create"] + [target?.title].compactMap { $0 } + propKeywords,
                 acceptsTypedTitle: true,
                 boundTarget: target,
                 footerVerb: "run"
@@ -2023,11 +2023,11 @@ struct WorkspaceRootView: View {
         includeScopedCreation: Bool
     ) -> [LauncherCommand] {
         var commands: [LauncherCommand] = []
-        let target = LauncherRanker.resolveTarget(
+        guard let target = LauncherRanker.resolveTarget(
             forScope: canonicalScope,
             entries: store.index.entries,
             pathCatalog: store.pathCatalog
-        )
+        ) else { return [] }
         let isActiveNote = activeNotePath != nil
 
         func commandTarget(for id: String) -> CommandTarget {
@@ -2689,7 +2689,7 @@ struct WorkspaceRootView: View {
             return makeQuickActionCommand(resolved)
         case .template(let path, let scope):
             guard let template = TemplateChoice.options(from: store.allTemplates).first(where: { $0.logicalPath == path }) else { return nil }
-            let destination = scope.map {
+            let destination = scope.flatMap {
                 LauncherRanker.resolveTarget(
                     forScope: $0,
                     entries: store.index.entries,
@@ -2716,7 +2716,7 @@ struct WorkspaceRootView: View {
     }
 
     private func resolveWorkspacePath(_ canonicalPath: CanonicalLogicalPath) -> ResolvedWorkspacePath {
-        if let storagePath = store.pathCatalog.resolveStoragePath(forLogical: canonicalPath.rawValue) {
+        if let storagePath = store.pathCatalog.resolveStoragePath(for: canonicalPath) {
             let entry = store.index.entries.first(where: {
                 !$0.isArchived && $0.path.caseInsensitiveCompare(storagePath) == .orderedSame
             })

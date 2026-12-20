@@ -503,10 +503,6 @@ extension LayeredSettingsResolver {
 // MARK: - Path Quick Actions Resolver
 
 enum PathQuickActionResolver {
-    static func isValidTargetPath(_ raw: String) -> Bool {
-        resolveTargetDirectory(targetPath: raw, anchorScopePath: "/") != nil
-    }
-
     static func resolveTargetDirectory(
         targetPath: String,
         anchorScopePath: String,

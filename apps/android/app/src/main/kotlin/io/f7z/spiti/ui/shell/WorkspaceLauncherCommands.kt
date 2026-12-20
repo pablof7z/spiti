@@ -14,7 +14,7 @@ import io.f7z.spiti.ui.commands.LauncherMode
 import io.f7z.spiti.ui.commands.LauncherTarget
 import io.f7z.spiti.ui.commands.WorkspaceCommand
 import io.f7z.spiti.ui.commands.WorkspaceCommandID
-import io.f7z.spiti.ui.commands.launchableInWorkspace
+import io.f7z.spiti.state.launchableInWorkspace
 
 internal enum class LauncherPageAction { DELETE, SETTINGS, CHANGES }
 

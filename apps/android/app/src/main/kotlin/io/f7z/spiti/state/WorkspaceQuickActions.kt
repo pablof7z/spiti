@@ -1,9 +1,7 @@
-package io.f7z.spiti.ui.commands
+package io.f7z.spiti.state
 
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.views.ResolvedQuickAction
-import io.f7z.spiti.state.NewNoteDraft
-import io.f7z.spiti.state.WorkspaceUiState
 import uniffi.notes_peer.WorkspaceScopeLocation
 import java.time.Instant
 import java.time.ZoneId
@@ -13,7 +11,6 @@ import uniffi.notes_peer.MemberPropertyChoice
 import uniffi.notes_peer.PropertyInputContext
 import uniffi.notes_peer.TemplatePropertyContext
 import uniffi.notes_peer.TemplateDraftRequest
-import uniffi.notes_peer.leadingMarkdownH1
 import uniffi.notes_peer.quickActionFallbackName
 import uniffi.notes_peer.renderTemplateDraft
 import uniffi.notes_peer.templateAnchorTitle
@@ -24,16 +21,15 @@ private fun ResolvedQuickAction.canLaunchInWorkspace(): Boolean = action.templat
 internal fun List<ResolvedQuickAction>.launchableInWorkspace(): List<ResolvedQuickAction> =
     filter { it.canLaunchInWorkspace() }
 
-fun prepareQuickActionDraft(
+internal fun prepareQuickActionDraft(
     state: WorkspaceUiState,
     resolved: ResolvedQuickAction,
-    anchor: WorkspaceScopeLocation,
+    resolveScope: (String) -> WorkspaceScopeLocation?,
 ): NewNoteDraft? {
-    if (resolved.action.templatePath != null) return null
-    val ownerTitle = anchor.ownerStoragePath?.let(state.notesMap::get)
-        ?.let { leadingMarkdownH1(NoteDocument(it).body)?.text }
-        ?.let { NoteDocument.cleanDisplayTitle(it) }
-    val anchorTitle = templateAnchorTitle(anchor.leaf, ownerTitle, state.activeGroupName)
+    if (!resolved.canLaunchInWorkspace()) return null
+    val anchor = resolveScope(resolved.anchor) ?: return null
+    val ownerMarkdown = anchor.ownerStoragePath?.let(state.notesMap::get)
+    val anchorTitle = templateAnchorTitle(anchor.leaf, ownerMarkdown, state.activeGroupName)
     val now = Instant.now()
     val bindings = TemplateBindings(
         anchorTitle = anchorTitle,

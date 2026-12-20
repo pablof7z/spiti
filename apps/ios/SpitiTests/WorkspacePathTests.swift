@@ -2,6 +2,16 @@ import XCTest
 @testable import Spiti
 
 final class WorkspacePathTests: XCTestCase {
+    func testCatalogIdentityRoundTripsWhenCaseFoldingExpandsAPath() throws {
+        let path = String(repeating: "İ", count: 100) + ".md"
+        let catalog = LogicalPathCatalog(storagePaths: [path])
+        let identity = catalog.canonicalLogicalPath(forStorage: path)
+        let encoded = try JSONEncoder().encode(identity)
+        let decoded = try JSONDecoder().decode(CanonicalLogicalPath.self, from: encoded)
+        XCTAssertEqual(decoded, identity)
+        XCTAssertEqual(catalog.resolveStoragePath(for: decoded), path)
+    }
+
     func testNormalizesAndRejectsUnsafePaths() {
         XCTAssertEqual(WorkspacePath.normalize("README.md"), "README.md")
         XCTAssertEqual(WorkspacePath.normalize("/project1/budget.md"), "project1/budget.md")

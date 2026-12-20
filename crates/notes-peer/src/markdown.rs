@@ -1227,15 +1227,16 @@ pub fn render_template_draft(
 #[uniffi::export]
 pub fn template_anchor_title(
     leaf: String,
-    owner_title: Option<String>,
+    owner_markdown: Option<String>,
     workspace_name: Option<String>,
 ) -> String {
     let title = if leaf.is_empty() {
         workspace_name.as_deref().map(str::trim).unwrap_or("")
     } else {
-        owner_title
+        owner_markdown
             .as_deref()
-            .map(str::trim)
+            .and_then(|markdown| leading_h1(split_verbatim_frontmatter(markdown).1))
+            .map(|heading| heading.text)
             .filter(|title| !title.is_empty())
             .unwrap_or(&leaf)
     };

@@ -86,8 +86,8 @@ final class LauncherTests: XCTestCase {
         ]
 
         let pod0Target = LauncherRanker.resolveTarget(forScope: CanonicalLogicalPath("/projects/pod0"), entries: entries)
-        XCTAssertEqual(pod0Target.title, "Pod0")
-        XCTAssertEqual(pod0Target.icon, "🎙️")
+        XCTAssertEqual(pod0Target?.title, "Pod0")
+        XCTAssertEqual(pod0Target?.icon, "🎙️")
 
         let qaKey = CommandTarget.quickAction(
             definedAtScopePath: CanonicalLogicalPath("/projects"),

@@ -232,13 +232,13 @@ final class PathQuickActionsTests: XCTestCase {
     }
 
     func testTargetPathValidationAndResolution() {
-        XCTAssertTrue(PathQuickActionResolver.isValidTargetPath(""))
-        XCTAssertTrue(PathQuickActionResolver.isValidTargetPath("work-items"))
-        XCTAssertTrue(PathQuickActionResolver.isValidTargetPath("work/bugs"))
-        XCTAssertTrue(PathQuickActionResolver.isValidTargetPath("/inbox"))
-        XCTAssertFalse(PathQuickActionResolver.isValidTargetPath("../escape"))
-        XCTAssertFalse(PathQuickActionResolver.isValidTargetPath("work/../../escape"))
-        XCTAssertFalse(PathQuickActionResolver.isValidTargetPath("bad\\path"))
+        XCTAssertNotNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "", anchorScopePath: "/"))
+        XCTAssertNotNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "work-items", anchorScopePath: "/"))
+        XCTAssertNotNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "work/bugs", anchorScopePath: "/"))
+        XCTAssertNotNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "/inbox", anchorScopePath: "/"))
+        XCTAssertNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "../escape", anchorScopePath: "/"))
+        XCTAssertNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "work/../../escape", anchorScopePath: "/"))
+        XCTAssertNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "bad\\path", anchorScopePath: "/"))
 
         XCTAssertEqual(
             PathQuickActionResolver.resolveTargetDirectory(targetPath: "work-items", anchorScopePath: "/projects/spiti"),
@@ -509,10 +509,10 @@ final class PathQuickActionsTests: XCTestCase {
     }
 
     func testTargetPathValidationMatchesRustRules() {
-        XCTAssertFalse(PathQuickActionResolver.isValidTargetPath(".hidden"))
-        XCTAssertFalse(PathQuickActionResolver.isValidTargetPath("bugs:p0"))
-        XCTAssertFalse(PathQuickActionResolver.isValidTargetPath("v1."))
-        XCTAssertTrue(PathQuickActionResolver.isValidTargetPath("work-items / bugs"))
+        XCTAssertNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: ".hidden", anchorScopePath: "/"))
+        XCTAssertNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "bugs:p0", anchorScopePath: "/"))
+        XCTAssertNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "v1.", anchorScopePath: "/"))
+        XCTAssertNotNil(PathQuickActionResolver.resolveTargetDirectory(targetPath: "work-items / bugs", anchorScopePath: "/"))
         XCTAssertEqual(
             PathQuickActionResolver.resolveTargetDirectory(targetPath: "work-items / bugs", anchorScopePath: "/projects/spiti"),
             "projects/spiti/work-items/bugs"

@@ -5,17 +5,33 @@ import NotesPeer
 /// Persisted paths are validated at the wire boundary. Display casing and storage paths are resolved via `LogicalPathCatalog`.
 struct CanonicalLogicalPath: Codable, Hashable, Sendable, CustomStringConvertible {
     let rawValue: String
+    let authoredPath: String
 
     static let root = CanonicalLogicalPath("/")
 
     init(_ logicalPath: String) {
-        let normalized = logicalPathComparisonKey(path: LayeredSettingsResolver.normalizePath(logicalPath))
-        self.rawValue = normalized.isEmpty ? "/" : normalized
+        authoredPath = LayeredSettingsResolver.normalizePath(logicalPath).precomposedStringWithCanonicalMapping
+        rawValue = logicalPathComparisonKey(path: authoredPath)
     }
 
     init?(catalogIdentity logicalPath: String) {
-        guard let key = parseLogicalPathKey(path: logicalPath) else { return nil }
-        rawValue = key
+        guard let identity = parseLogicalPathIdentity(path: logicalPath) else { return nil }
+        authoredPath = identity.authoredPath
+        rawValue = identity.comparisonKey
+    }
+
+    init(storageDirectory directory: String) {
+        let identity = storageDirectoryScopeIdentity(directory: directory)
+        authoredPath = identity?.authoredPath ?? LayeredSettingsResolver.normalizePath(directory)
+        rawValue = identity?.comparisonKey ?? logicalPathComparisonKey(path: authoredPath)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.rawValue == rhs.rawValue
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(rawValue)
     }
 
     init(from decoder: Decoder) throws {
@@ -29,7 +45,7 @@ struct CanonicalLogicalPath: Codable, Hashable, Sendable, CustomStringConvertibl
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
+        try container.encode(authoredPath)
     }
 
     var isRoot: Bool {

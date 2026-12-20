@@ -108,7 +108,7 @@ struct LogicalPathCatalog {
     }
 
     func scope(forStorageDirectory directory: String) -> CanonicalLogicalPath {
-        CanonicalLogicalPath(directory)
+        CanonicalLogicalPath(storageDirectory: directory)
     }
 
     struct ResolvedScope {
@@ -166,18 +166,14 @@ struct LogicalPathCatalog {
         ResolvedScope(scope: canonicalLogicalPath(forStorage: ownerPath), directory: companionDirectory(forStorage: ownerPath), ownerPath: ownerPath)
     }
 
-    func resolveScope(_ scope: CanonicalLogicalPath) -> ResolvedScope {
-        let location = scopeLocation(scope)
-        return ResolvedScope(
-            scope: scope,
-            directory: location?.directory ?? scope.relativeDirectoryPath,
-            ownerPath: location?.ownerStoragePath
-        )
+    func resolveScope(_ scope: CanonicalLogicalPath) -> ResolvedScope? {
+        guard let location = scopeLocation(scope) else { return nil }
+        return ResolvedScope(scope: scope, directory: location.directory, ownerPath: location.ownerStoragePath)
     }
 
     func scopeLocation(_ scope: CanonicalLogicalPath) -> WorkspaceScopeLocation? {
-        if let resolver { return resolver.resolveScope(logicalPath: scope.rawValue) }
-        return resolveWorkspaceScope(logicalPath: scope.rawValue, existingStoragePaths: [])
+        if let resolver { return resolver.resolveScope(logicalPath: scope.authoredPath) }
+        return resolveWorkspaceScope(logicalPath: scope.authoredPath, existingStoragePaths: [])
     }
 
     func quickActionDirectory(target: String, anchor: String) -> String? {
@@ -200,7 +196,7 @@ struct LogicalPathCatalog {
         including acceptsPath: ((String) -> Bool)? = nil
     ) -> String? {
         resolver?.existingScopeFolder(
-            logicalPath: scope.rawValue,
+            logicalPath: scope.authoredPath,
             eligibleStoragePaths: acceptsPath.map { storagePaths.filter($0) }
         )
     }
@@ -212,8 +208,8 @@ struct LogicalPathCatalog {
         return scope?.relativeLogicalDisplayPath(display).map(String.init) ?? display
     }
 
-    func storageDirectory(for scope: CanonicalLogicalPath) -> String {
-        resolveScope(scope).directory
+    func storageDirectory(for scope: CanonicalLogicalPath) -> String? {
+        resolveScope(scope)?.directory
     }
 
     func displayLogicalPath(for scope: CanonicalLogicalPath) -> String {
@@ -222,7 +218,7 @@ struct LogicalPathCatalog {
     }
 
     func casedScope(for scope: CanonicalLogicalPath) -> String {
-        "/" + storageDirectory(for: scope)
+        storageDirectory(for: scope).map { "/" + $0 } ?? scope.authoredPath
     }
 
     func hasDescendant(of scopePath: String) -> Bool {

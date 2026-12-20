@@ -959,10 +959,13 @@ final class WorkspaceStore: ObservableObject {
         scope: CanonicalLogicalPath? = nil,
         inDirectory directory: String
     ) throws -> NewNoteDraft {
+        guard let destination = scope.map({ pathCatalog.storageDirectory(for: $0) }) ?? directory else {
+            throw WorkspaceError.Save
+        }
         let body = setLeadingMarkdownH1(markdown: "", title: "", replaceExisting: true)
         let initial = try NoteDocument(body).settingType(NoteDocument.DocumentKind.template.rawValue)
         return NewNoteDraft(
-            directory: scope.map { pathCatalog.storageDirectory(for: $0) } ?? directory,
+            directory: destination,
             explicitPath: nil,
             fallbackSlug: "template",
             initialMarkdown: initial,
@@ -992,12 +995,13 @@ final class WorkspaceStore: ObservableObject {
         targetDirectory: String,
         titleOverride: String? = nil
     ) -> TemplateLaunchRequest? {
-        guard let template = loadTemplate(at: templateLogicalPath) else { return nil }
+        guard let template = loadTemplate(at: templateLogicalPath),
+              let destination = scope.map({ pathCatalog.storageDirectory(for: $0) }) ?? targetDirectory else { return nil }
         return TemplateLaunchRequest(
             displayName: template.entry.title,
             workspaceSession: templateWorkspaceSession,
             template: template.snapshot,
-            targetDirectory: scope.map { pathCatalog.storageDirectory(for: $0) } ?? targetDirectory,
+            targetDirectory: destination,
             anchorScopePath: scope ?? pathCatalog.scope(forStorageDirectory: targetDirectory),
             titleOverride: titleOverride
         )
@@ -1033,10 +1037,8 @@ final class WorkspaceStore: ObservableObject {
     ) -> TemplateRenderContext {
         let anchor = pathCatalog.scopeLocation(anchorScopePath)
         let anchorSlug = anchor?.leaf ?? ""
-        let ownerTitle = anchor?.ownerStoragePath.flatMap { path in
-            NoteSummary.explicitTitle(from: NoteDocument(text(for: path)).body)
-        }
-        let anchorDisplayName = templateAnchorTitle(leaf: anchorSlug, ownerTitle: ownerTitle, workspaceName: groupName)
+        let ownerMarkdown = anchor?.ownerStoragePath.map { text(for: $0) }
+        let anchorDisplayName = templateAnchorTitle(leaf: anchorSlug, ownerMarkdown: ownerMarkdown, workspaceName: groupName)
 
         return TemplateRenderContext(
             anchorDisplayName: anchorDisplayName,
@@ -1550,7 +1552,7 @@ final class WorkspaceStore: ObservableObject {
         var result: [String: Date] = [:]
         for (target, entry) in launcherHistory.allEntries() {
             if case .path(let logicalPath) = target,
-               let storagePath = pathCatalog.resolveStoragePath(forLogical: logicalPath.rawValue) {
+               let storagePath = pathCatalog.resolveStoragePath(for: logicalPath) {
                 let lower = storagePath.lowercased()
                 if let existing = result[lower] {
                     if entry.lastUsedAt > existing { result[lower] = entry.lastUsedAt }

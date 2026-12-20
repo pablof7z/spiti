@@ -97,7 +97,9 @@ impl LogicalPath {
             "invalid logical path: {raw:?}"
         );
         let inner: String = inner.nfc().collect();
-        WorkspacePath::parse(&format!("{inner}.md"))?;
+        if crate::workspace_path::validate_portable_path(&inner).is_err() {
+            WorkspacePath::parse(&format!("{inner}.md"))?;
+        }
         Ok(Self(format!("/{inner}")))
     }
 
@@ -195,11 +197,24 @@ pub(crate) fn path_comparison_key(path: &str) -> String {
     path.case_fold().nfc().collect()
 }
 
+#[derive(uniffi::Record)]
+pub struct LogicalPathIdentity {
+    pub authored_path: String,
+    pub comparison_key: String,
+}
+
 #[uniffi::export]
-pub fn parse_logical_path_key(path: String) -> Option<String> {
-    LogicalPath::parse_identity(&path)
-        .ok()
-        .map(|logical| logical.comparison_key())
+pub fn parse_logical_path_identity(path: String) -> Option<LogicalPathIdentity> {
+    let identity = LogicalPath::parse_identity(&path).ok()?;
+    Some(LogicalPathIdentity {
+        authored_path: identity.as_str().to_owned(),
+        comparison_key: identity.comparison_key(),
+    })
+}
+
+#[uniffi::export]
+pub fn storage_directory_scope_identity(directory: String) -> Option<LogicalPathIdentity> {
+    parse_logical_path_identity(format!("/{}", directory.trim_matches('/')))
 }
 
 #[uniffi::export]
@@ -367,7 +382,7 @@ impl PathResolver {
         let anchor_directory = self.resolve_scope(anchor).directory;
         let directory =
             crate::workspace_path::quick_action_storage_directory(target, &anchor_directory)?;
-        let mut logical = LogicalPath::parse(&format!("/{directory}")).ok()?;
+        let mut logical = LogicalPath::parse_identity(&format!("/{directory}")).ok()?;
         let mut suffix = Vec::new();
         while !logical.is_root() {
             if let Some(cased) = self.existing_scope_folder(&logical, |_| true).or_else(|| {
