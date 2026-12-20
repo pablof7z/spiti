@@ -35,6 +35,8 @@ Enforces architectural and UX invariants learned from repeated corrections:
   31. no-uniffi-error-message-field: do not name a variant field `message` in any Rust `#[derive(...uniffi::Error...)]` enum under `crates/`; Kotlin UniFFI collides with `java.lang.Throwable.message` (use `detail: String` instead).
   32. no-scrollview-scaleeffect-zoom: do not build zoomable diagram/media viewers with SwiftUI `.scaleEffect(zoomScale/magnification/pinchScale)` or `.scaleEffect(..., anchor: .topLeading)`; use a viewport camera (`MermaidViewportCamera` in `MermaidFlowchart.swift`) or native `UIScrollView` (`PhotoViews.swift`) inside `.fullScreenCover`.
   33. no-parallel-sort-types: sorting is owned by the standalone `SortSpec` + `ItemSorter` primitive in `apps/ios/Spiti/SortSpec.swift`; do not re-introduce parallel sort enums/structs (`ViewSort`, `ViewSortField`, `ViewSortDirection`, `FolderSortSetting`, `FolderSortField`, `FolderSortDirection`, `FolderSortKey`, `TodoSortOption`) or bridge converters (`todoSortOption(for:)`, `viewSort(for:)`).
+  34. no-hardcoded-frontmatter-property-kinds: do not hardcode frontmatter property wrappers (`BuiltInField`, `PersonField`, `WorkspaceCalendarItemKind`, `FilterField.due`/`.assigned`); use `PropertyType` and `PropertyRegistry` (`apps/ios/Spiti/PropertyRegistry.swift`).
+  35. no-insert-actions-in-note-overflow: do not add block or embed insertion actions (`Insert Todo View…`, `Insert Kanban Column…`, `Insert Inline View…`, `showsInsert*`, `"note-insert-*"`) to `PathOverflowMenu` / note actions `[...]`; register them as `CommandID` commands in `CommandTarget.swift`, `KeymapStore.swift`, `SpitiCommands.swift`, and the Command Palette.
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -1201,7 +1203,7 @@ def check_no_scrollview_scaleeffect_zoom(root: pathlib.Path) -> list[str]:
 
 
 def check_no_hardcoded_frontmatter_property_kinds(root: pathlib.Path) -> list[str]:
-    """Rule 33: forbid hardcoded frontmatter property wrappers (BuiltInField, PersonField, FilterField.due/assigned/dateRange)."""
+    """Rule 34: forbid hardcoded frontmatter property wrappers (BuiltInField, PersonField, FilterField.due/assigned/dateRange)."""
     forbidden_re = re.compile(
         r"\b(?:enum\s+BuiltInField|enum\s+PersonField|enum\s+WorkspaceCalendarItemKind|case\s+assigned\b|case\s+due\b|ViewAssigneeToken\.unassigned)\b"
     )
@@ -1225,6 +1227,108 @@ def check_no_hardcoded_frontmatter_property_kinds(root: pathlib.Path) -> list[st
     return errors
 
 
+def check_no_insert_actions_in_note_overflow(root: pathlib.Path) -> list[str]:
+    """Rule 35: forbid block/embed insertion actions in PathOverflowMenu / note actions [...]."""
+    direct_re = re.compile(
+        r"\bshowsInsert[A-Z]\w*\b"
+        r"|\bonInsert(?:InlineView|KanbanColumn|TodoView|Block|View|Embed)\w*\b"
+        r"|\"note-insert-[a-z0-9-]+\""
+    )
+    overflow_label_re = re.compile(r"Label\(\s*\"Insert\b")
+    guidance = (
+        "Do not add block or embed insertion actions to PathOverflowMenu / note actions [...]; "
+        "register them as CommandID commands in apps/ios/Spiti/CommandTarget.swift, KeymapStore.swift, "
+        "SpitiCommands.swift, and the Command Palette in WorkspaceViews.swift instead."
+    )
+    today = datetime.date.today()
+    errors: list[str] = []
+
+    for path in iter_ios_swift_files(root):
+        rel = path.relative_to(root)
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        in_overflow_args = False
+        awaiting_overflow_body = False
+        in_overflow_body = False
+        paren_depth = 0
+        brace_depth = 0
+
+        for lineno, line in enumerate(lines, start=1):
+            code = strip_line_comment(line)
+            masked = strip_comments_and_strings(line)
+            matched = False
+
+            if direct_re.search(code):
+                check_line_rule(
+                    rel, lineno, line, "no-insert-actions-in-note-overflow", guidance, today, errors
+                )
+                matched = True
+
+            if not in_overflow_args and not awaiting_overflow_body and not in_overflow_body:
+                idx = masked.find("PathOverflowMenu(")
+                if idx != -1:
+                    tail = masked[idx + len("PathOverflowMenu") :]
+                    in_overflow_args = True
+                    paren_depth = 0
+                    for pos, ch in enumerate(tail):
+                        if ch == "(":
+                            paren_depth += 1
+                        elif ch == ")":
+                            paren_depth -= 1
+                            if paren_depth == 0:
+                                in_overflow_args = False
+                                rest = tail[pos + 1 :]
+                                if "{" in rest:
+                                    in_overflow_body = True
+                                    brace_depth = rest.count("{") - rest.count("}")
+                                    if brace_depth <= 0:
+                                        in_overflow_body = False
+                                else:
+                                    awaiting_overflow_body = True
+                                break
+            elif in_overflow_args:
+                for pos, ch in enumerate(masked):
+                    if ch == "(":
+                        paren_depth += 1
+                    elif ch == ")":
+                        paren_depth -= 1
+                        if paren_depth == 0:
+                            in_overflow_args = False
+                            rest = masked[pos + 1 :]
+                            if "{" in rest:
+                                in_overflow_body = True
+                                brace_depth = rest.count("{") - rest.count("}")
+                                if brace_depth <= 0:
+                                    in_overflow_body = False
+                            else:
+                                awaiting_overflow_body = True
+                            break
+            elif awaiting_overflow_body:
+                stripped = masked.strip()
+                if stripped.startswith("{"):
+                    awaiting_overflow_body = False
+                    in_overflow_body = True
+                    brace_depth = masked.count("{") - masked.count("}")
+                    if brace_depth <= 0:
+                        in_overflow_body = False
+                elif stripped:
+                    awaiting_overflow_body = False
+            elif in_overflow_body:
+                if not matched and overflow_label_re.search(code):
+                    check_line_rule(
+                        rel, lineno, line, "no-insert-actions-in-note-overflow", guidance, today, errors
+                    )
+                brace_depth += masked.count("{") - masked.count("}")
+                if brace_depth <= 0:
+                    in_overflow_body = False
+
+            if path.name == "PathShell.swift" and not matched and overflow_label_re.search(code):
+                check_line_rule(
+                    rel, lineno, line, "no-insert-actions-in-note-overflow", guidance, today, errors
+                )
+
+    return errors
+
+
 def main(argv: list[str]) -> int:
     root = pathlib.Path(argv[1]).resolve() if len(argv) > 1 else ROOT
     errors = (
@@ -1239,6 +1343,7 @@ def main(argv: list[str]) -> int:
         + check_no_uniffi_error_message_field(root)
         + check_no_scrollview_scaleeffect_zoom(root)
         + check_no_hardcoded_frontmatter_property_kinds(root)
+        + check_no_insert_actions_in_note_overflow(root)
     )
     if errors:
         print("Spiti iOS guardrails failed:", file=sys.stderr)
