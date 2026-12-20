@@ -276,6 +276,32 @@ def run_cli_burst(
     return receipts
 
 
+def missing_receipted_insertions(receipts: list[dict]) -> list[dict]:
+    acknowledged = []
+    missing = []
+    for receipt in receipts:
+        if receipt.get("phase") != "edit":
+            continue
+        if receipt.get("status") == "applied":
+            acknowledged.append(receipt["marker"])
+        readback = receipt["readback"]
+        if readback["exit"] != 0:
+            missing.append({"after": receipt["marker"], "read_failed": True})
+            continue
+        absent = [marker for marker in acknowledged if marker not in readback["text"]]
+        if absent:
+            missing.append({"after": receipt["marker"], "absent": absent})
+    return missing
+
+
+def contains_only_markers(body: str, expected: list[str]) -> bool:
+    for marker in expected:
+        if body.count(marker) != 1:
+            return False
+        body = body.replace(marker, "", 1)
+    return not body.strip()
+
+
 def compute_overlaps(cli_receipts: list[dict], key_log_path: Path) -> dict:
     keys = []
     if key_log_path.exists():
@@ -575,8 +601,11 @@ def main() -> int:
                         print("[harness] Mac Catalyst command socket ready.", flush=True)
                 except Exception:
                     pass
-            if (app_notes_dir / "disjoint-paragraphs.md").exists() and (app_notes_dir / "clear-during-burst.md").exists():
-                notes_synced = True
+            notes_synced = all(
+                (note_file := app_notes_dir / f"{logical.removeprefix('/')}.md").is_file()
+                and note_file.read_text(encoding="utf-8").rstrip() == initial.rstrip()
+                for logical, initial in seed_notes.items()
+            )
             if app_sock_ready and notes_synced:
                 break
             time.sleep(0.25)
@@ -674,6 +703,7 @@ def main() -> int:
             missing_tokens_app = [tok for tok in local_tokens if tok not in final_app]
             alerts = final_ax.get("alert_texts", []) if isinstance(final_ax, dict) else []
             overlaps = compute_overlaps(cli_receipts, key_log)
+            transient_loss = missing_receipted_insertions(cli_receipts)
 
             # Check caret stayed in paragraph 2 (after the first blank line / Paragraph two baseline)
             final_ax_val = final_ax.get("value", "") if isinstance(final_ax, dict) else ""
@@ -685,6 +715,7 @@ def main() -> int:
 
             passed = (
                 len(applied_markers) == 10
+                and not transient_loss
                 and not missing_cli
                 and not missing_app
                 and not missing_tokens_cli
@@ -705,6 +736,7 @@ def main() -> int:
             report["scenarios"]["disjoint-paragraphs"] = {
                 "passed": passed,
                 "applied_markers_count": len(applied_markers),
+                "transient_loss": transient_loss,
                 "missing_markers_cli": missing_cli,
                 "missing_markers_app": missing_app,
                 "missing_local_tokens_cli": missing_tokens_cli,
@@ -797,9 +829,11 @@ def main() -> int:
             typing_complete = type_holder.get("exit") == 0 and type_holder["result"].get("chars_sent") == len(typing_payload)
             alerts = final_ax.get("alert_texts", []) if isinstance(final_ax, dict) else []
             overlaps = compute_overlaps(cli_receipts, key_log)
+            transient_loss = missing_receipted_insertions(cli_receipts)
 
             passed = (
                 len(applied_markers) == 10
+                and not transient_loss
                 and not missing_cli
                 and not missing_app
                 and not missing_tokens_cli
@@ -820,6 +854,7 @@ def main() -> int:
             report["scenarios"]["same-paragraph"] = {
                 "passed": passed,
                 "applied_markers_count": len(applied_markers),
+                "transient_loss": transient_loss,
                 "missing_markers_cli": missing_cli,
                 "missing_markers_app": missing_app,
                 "missing_local_tokens_cli": missing_tokens_cli,
@@ -864,11 +899,15 @@ def main() -> int:
             # Start Cmd+A as burst 03 approaches. Wait for the Delete event
             # before sending burst 03 so its insertion was outside the selection.
             clear_interval = 1.5
+            app_file = app_notes_dir / "clear-during-burst.md"
+
             def on_applied_clear(idx, rec):
                 if idx == 2 and not clear_triggered.is_set():
                     clear_triggered.set()
                     def delayed_clear():
-                        time.sleep(max(0.1, clear_interval - 0.15))
+                        if not wait_for_file_containing(app_file, "[burst 02]", timeout=10.0):
+                            clear_holder["error"] = "burst 02 did not reach the editor peer before the clear"
+                            return
                         c, res = run_driver(driver_bin, [
                             "--select-all-delete",
                             "--pid", str(app_proc.pid),
@@ -884,7 +923,7 @@ def main() -> int:
             def wait_for_delete_before_burst(idx):
                 if idx != 3:
                     return
-                wait_for_file_containing(key_log, '"event":"delete"', timeout=1.5)
+                wait_for_file_containing(key_log, '"event":"delete"', timeout=10.5)
 
             cli_receipts = run_cli_burst(
                 args.spiti_bin, daemon_sock, group_slug, "/clear-during-burst",
@@ -894,7 +933,6 @@ def main() -> int:
             )
             time.sleep(2.0)
 
-            app_file = app_notes_dir / "clear-during-burst.md"
             final_cli, final_app, converged = wait_for_sync_convergence(
                 args.spiti_bin, daemon_sock, group_slug, "/clear-during-burst", app_file, base_cli_env, timeout=10.0
             )
@@ -905,9 +943,9 @@ def main() -> int:
             selected = action.get("selected", {}).get("value", "") if isinstance(action, dict) else ""
             after_delete = action.get("after", {}) if isinstance(action, dict) else {}
             clear_attempted = clear_holder.get("exit") == 0 and all(
-                sentinel in selected for sentinel in ("PRE_CLEAR_ALPHA_SENTINEL", "PRE_CLEAR_BETA_SENTINEL")
+                sentinel in selected
+                for sentinel in ("PRE_CLEAR_ALPHA_SENTINEL", "PRE_CLEAR_BETA_SENTINEL", "[burst 01]", "[burst 02]")
             )
-            visibly_cleared = clear_attempted and after_delete.get("value") == ""
             pre_clear_sentinels = [
                 "PRE_CLEAR_ALPHA_SENTINEL",
                 "PRE_CLEAR_BETA_SENTINEL",
@@ -915,11 +953,19 @@ def main() -> int:
                 "second paragraph content.",
                 "[cli anchor]",
             ] + [marker for marker in clear_markers if marker in selected]
-            concurrent_applied = [
-                receipt["marker"] for receipt in cli_receipts
+            unselected_applied = [
+                receipt for receipt in cli_receipts
                 if receipt.get("status") == "applied" and receipt["marker"] not in selected
-                and isinstance(action, dict) and abs(receipt["start_mono_ms"] - action["delete_mono_ms"]) < 500
             ]
+            concurrent_applied = [
+                receipt["marker"] for receipt in unselected_applied if clear_attempted
+                and 0 <= receipt["start_mono_ms"] - action["delete_mono_ms"] < 500
+            ]
+            expected_markers = [receipt["marker"] for receipt in unselected_applied]
+            immediate_body = after_delete.get("value")
+            visibly_cleared = clear_attempted and isinstance(immediate_body, str) and contains_only_markers(
+                immediate_body, [marker for marker in expected_markers if marker in immediate_body]
+            )
             resurrected_cli = [s for s in pre_clear_sentinels if s in final_cli]
             resurrected_app = [s for s in pre_clear_sentinels if s in final_app]
             final_ax_val = final_ax.get("value", "") if isinstance(final_ax, dict) else ""
@@ -930,14 +976,18 @@ def main() -> int:
             concurrent_insertions_app = [m for m in clear_markers if m not in selected and m in final_app]
             alerts = final_ax.get("alert_texts", []) if isinstance(final_ax, dict) else []
 
+            title = "# Clear During Burst Test"
             passed = (
                 visibly_cleared
                 and bool(concurrent_applied)
-                and all(marker in final_cli and marker in final_app and marker in final_ax_val for marker in concurrent_applied)
-                and not resurrected_cli
-                and not resurrected_app
-                and not resurrected_ax
+                and final_cli.startswith(title + "\n")
+                and final_app.startswith(title + "\n")
+                and all(contains_only_markers(body, expected_markers) for body in (
+                    final_cli.removeprefix(title), final_app.removeprefix(title), final_ax_val,
+                ))
                 and converged
+                and final_ax.get("focused", False)
+                and final_ax.get("selected_length") == 0
                 and not alerts
             )
             if not passed:
@@ -958,6 +1008,7 @@ def main() -> int:
                 "clear_action": clear_holder,
                 "visibly_cleared": visibly_cleared,
                 "concurrent_applied": concurrent_applied,
+                "expected_unselected_markers": expected_markers,
                 "final_cli_text": final_cli,
                 "final_app_text": final_app,
                 "final_ax_value": final_ax_val,

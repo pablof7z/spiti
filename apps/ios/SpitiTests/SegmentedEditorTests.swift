@@ -809,7 +809,7 @@ final class SegmentedEditorTests: XCTestCase {
         session.store = store
         session.path = path
         session.onEdit = { [weak session] _, updated in
-            guard let base = session?.editSnapshot else { return false }
+            guard let base = session?.snapshotForEdit() else { return false }
             store.applyEditorEdit(path, from: base, markdown: updated)
             return true
         }
@@ -826,6 +826,42 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(store.text(for: path), expected)
         XCTAssertEqual(session.persistedBody, expected)
         XCTAssertEqual(session.parsed.blocks.first?.id, block.id)
+    }
+
+    func testRebindsDisplayedSourceAfterDraftPromotionAndRetry() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var failsSave = false
+        let store = try WorkspaceStore(rootDirectory: directory, beforeSave: { _ in
+            if failsSave { throw CocoaError(.fileWriteUnknown) }
+        })
+        let initial = "# Test\n\nFirst paragraph."
+        let draft = initial + " Unsaved text."
+        let path = "promoted.md"
+
+        let session = SegmentedEditorSession()
+        session.store = store
+        session.path = "__draft__.md"
+        session.loadFromBody(initial)
+        XCTAssertNil(session.snapshotForEdit())
+
+        store.edit(path, text: initial)
+        session.path = path
+        let original = try XCTUnwrap(session.snapshotForEdit())
+        XCTAssertEqual(original.markdown, initial)
+
+        failsSave = true
+        store.applyEditorEdit(path, from: original, markdown: draft)
+        session.loadFromBody(draft)
+        XCTAssertEqual(session.snapshotForEdit(), original)
+        XCTAssertTrue(store.didFailSave(path))
+
+        failsSave = false
+        store.retrySave(path)
+        let saved = try XCTUnwrap(session.snapshotForEdit())
+        XCTAssertEqual(saved.markdown, draft)
+        XCTAssertEqual(saved.noteId, original.noteId)
+        XCTAssertNotEqual(saved.version, original.version)
     }
 
     func testFlushPendingPersistPreservesFastDebouncedEditsBeforeLeavingEditMode() {

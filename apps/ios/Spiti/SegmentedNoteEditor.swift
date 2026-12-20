@@ -272,7 +272,7 @@ struct SegmentedNoteEditor: View {
         session.onAttachmentRejected = onAttachmentRejected
         session.liveHighlights = liveHighlights
         session.onEdit = { [weak session] original, updated in
-            onEdit(original, updated, session?.editSnapshot)
+            onEdit(original, updated, session?.snapshotForEdit())
         }
         session.onHideProperties = onHideProperties
         session.onOpenLinkedTarget = onOpenLinkedTarget

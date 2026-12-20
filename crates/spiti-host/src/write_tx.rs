@@ -53,8 +53,40 @@ pub(crate) struct NoteSplice {
 }
 
 impl NoteSplice {
-    pub(crate) fn for_replacement(start: usize, old: &str, new: &str) -> Self {
-        // Preserve the matched suffix first. With `--replace anchor 'new anchor'`,
+    pub(crate) fn for_replacement(start: usize, old: &str, new: &str) -> Vec<Self> {
+        if let Some(after) = new.strip_prefix(old) {
+            return vec![Self {
+                start: start + old.len(),
+                remove: 0,
+                insert: after.into(),
+            }];
+        }
+        if let Some(before) = new.strip_suffix(old) {
+            return vec![Self {
+                start,
+                remove: 0,
+                insert: before.into(),
+            }];
+        }
+        let mut matches = new.match_indices(old);
+        if let Some((offset, _)) = matches.next()
+            && matches.next().is_none()
+        {
+            return vec![
+                Self {
+                    start: start + old.len(),
+                    remove: 0,
+                    insert: new[offset + old.len()..].into(),
+                },
+                Self {
+                    start,
+                    remove: 0,
+                    insert: new[..offset].into(),
+                },
+            ];
+        }
+
+        // Preserve the matched suffix first for a replacement with no intact anchor. With `--replace anchor 'new anchor'`,
         // all of the original anchor remains old text even if it shares a prefix
         // with the insertion. A concurrent delete can then remove the anchor
         // without deleting part of the insertion.
@@ -73,11 +105,11 @@ impl NoteSplice {
             .take_while(|(a, b)| a == b)
             .map(|(ch, _)| ch.len_utf8())
             .sum();
-        Self {
+        vec![Self {
             start: start + prefix,
             remove: old.len() - prefix,
             insert: new[prefix..].into(),
-        }
+        }]
     }
 
     fn apply(&self, text: &loro::LoroText) -> Result<()> {
@@ -91,11 +123,17 @@ impl NoteSplice {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) enum NoteEdit {
+    Markdown(String),
+    Splice(NoteSplice),
+}
+
 pub(crate) struct StagedWrite<'a> {
     pub path: &'a WorkspacePath,
     pub original: Option<&'a str>,
     pub current: Option<&'a str>,
-    pub splice: Option<&'a NoteSplice>,
+    pub edits: &'a [NoteEdit],
 }
 
 pub(crate) struct WriteViolation {
@@ -412,18 +450,25 @@ pub(crate) fn commit_staged_writes(
         let text_container = note_cp.document.get_text("content");
         let existing_text = text_container.to_string();
         if existing_text != new_text {
-            if let Some(splice) = write.splice {
+            if write.edits.is_empty() {
+                text_container.update(new_text, Default::default())?;
+            } else {
                 ensure!(
                     write.original == Some(existing_text.as_str()),
                     "replacement source changed before commit"
                 );
-                splice.apply(&text_container)?;
+                for edit in write.edits {
+                    match edit {
+                        NoteEdit::Markdown(markdown) => {
+                            text_container.update(markdown, Default::default())?
+                        }
+                        NoteEdit::Splice(splice) => splice.apply(&text_container)?,
+                    }
+                }
                 ensure!(
                     text_container.to_string() == new_text,
                     "replacement does not match staged Markdown"
                 );
-            } else {
-                text_container.update(new_text, Default::default())?;
             }
         }
         let meta = note_cp.document.get_map("note");
@@ -623,23 +668,29 @@ mod tests {
 
     #[test]
     fn exact_replacement_keeps_inserted_punctuation_when_a_peer_deletes_the_anchor() -> Result<()> {
-        let doc = LoroDoc::new();
-        let original = "🌱 [cli anchor] tail";
-        let text = doc.get_text("content");
-        text.insert(0, original)?;
-        doc.commit();
-        let base = doc.oplog_vv();
-        let clear = doc.fork();
-        let splice =
-            NoteSplice::for_replacement("🌱 ".len(), "[cli anchor]", "[burst 03] [cli anchor]");
-        splice.apply(&text)?;
-        doc.commit();
-        assert_eq!(text.to_string(), "🌱 [burst 03] [cli anchor] tail");
+        for (replacement, surviving) in [
+            ("[burst 03] [cli anchor]", "[burst 03] "),
+            ("[cli anchor] [burst 03]", " [burst 03]"),
+            ("[before] [cli anchor] [after]", "[before]  [after]"),
+        ] {
+            let doc = LoroDoc::new();
+            let original = "🌱 [cli anchor] tail";
+            let text = doc.get_text("content");
+            text.insert(0, original)?;
+            doc.commit();
+            let base = doc.oplog_vv();
+            let clear = doc.fork();
+            for splice in NoteSplice::for_replacement("🌱 ".len(), "[cli anchor]", replacement) {
+                splice.apply(&text)?;
+            }
+            doc.commit();
+            assert_eq!(text.to_string(), format!("🌱 {replacement} tail"));
 
-        clear.get_text("content").delete_utf8(0, original.len())?;
-        clear.commit();
-        doc.import(&clear.export(ExportMode::updates(&base))?)?;
-        assert_eq!(text.to_string(), "[burst 03] ");
+            clear.get_text("content").delete_utf8(0, original.len())?;
+            clear.commit();
+            doc.import(&clear.export(ExportMode::updates(&base))?)?;
+            assert_eq!(text.to_string(), surviving);
+        }
         Ok(())
     }
 }

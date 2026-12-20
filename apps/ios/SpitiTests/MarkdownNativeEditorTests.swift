@@ -32,6 +32,18 @@ final class MarkdownNativeEditorTests: XCTestCase {
         }
     }
 
+    func testCaretStaysInsideUnchangedProseWhenRemoteTextArrivesOnBothSides() throws {
+        let local = "Alpha typed middle Omega."
+        try withEditor(markdown: local) { editor, document in
+            editor.selectedRange = NSRange(location: 11, length: 0)
+            document.markdown = "[one] " + local + " [two]"
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+            XCTAssertEqual(editor.text, "[one] Alpha typed middle Omega. [two]")
+            XCTAssertEqual(editor.selectedRange, NSRange(location: 17, length: 0))
+        }
+    }
+
     func testNativeMarkedTextRemainsVisibleUntilItCanMergeWithRemoteSource() throws {
         try withEditor(markdown: "[Pantelis](contacts/pantelis.md) ") { editor, document in
             XCTAssertEqual(editor.text, "Pantelis ")

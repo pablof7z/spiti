@@ -414,9 +414,10 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
 struct SourceDifference {
     let range: NSRange
     let replacement: String
+    private let previous: NSString
 
     init(from old: String, to new: String) {
-        let previous = old as NSString
+        previous = old as NSString
         let current = new as NSString
         var start = 0
         let sharedLength = min(previous.length, current.length)
@@ -457,7 +458,19 @@ struct SourceDifference {
         if selection.location >= NSMaxRange(range) {
             return NSRange(location: selection.location + delta, length: selection.length)
         }
-        return nil
+        // A remote update can insert on both sides of the caret so the
+        // smallest enclosing difference looks like a replacement. Preserve an
+        // interior selection if that old span survives intact at one offset.
+        guard selection.location >= range.location, NSMaxRange(selection) <= NSMaxRange(range),
+              range.length > 0 else { return nil }
+        let original = previous.substring(with: range)
+        let target = replacement as NSString
+        let match = target.range(of: original, options: .literal)
+        guard match.location != NSNotFound,
+              target.range(of: original, options: [.literal, .backwards]).location == match.location else {
+            return nil
+        }
+        return NSRange(location: selection.location + match.location, length: selection.length)
     }
 
     func relocate(_ selection: NSRange) -> NSRange {

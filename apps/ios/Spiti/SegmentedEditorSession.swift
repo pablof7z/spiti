@@ -312,8 +312,16 @@ final class SegmentedEditorSession {
     var duePickerDate: Date = Date()
 
     // Bound context updated by the hosting view
-    @ObservationIgnored var store: WorkspaceStore?
-    @ObservationIgnored var path: String = ""
+    @ObservationIgnored var store: WorkspaceStore? {
+        didSet {
+            if oldValue !== store { editSnapshot = nil }
+        }
+    }
+    @ObservationIgnored var path: String = "" {
+        didSet {
+            if oldValue != path { editSnapshot = nil }
+        }
+    }""
     @ObservationIgnored var allowsEditing: Bool = true {
         didSet {
             if allowsEditing != oldValue {
@@ -336,7 +344,7 @@ final class SegmentedEditorSession {
     }
 
     @ObservationIgnored var onEdit: ((_ original: String, _ updated: String) -> Bool)?
-    @ObservationIgnored private(set) var editSnapshot: PeerNoteEditSnapshot?
+    @ObservationIgnored private var editSnapshot: PeerNoteEditSnapshot?
     @ObservationIgnored var onHideProperties: (() -> Void)?
     @ObservationIgnored var onOpenLinkedTarget: ((String) -> Void)?
     @ObservationIgnored var onOpenPendingSubNote: ((MarkdownBlock) -> Void)?
@@ -397,6 +405,15 @@ final class SegmentedEditorSession {
         persistedDocument = parsed
         refreshEditSnapshot()
         reconcileSelection()
+    }
+
+    func snapshotForEdit() -> PeerNoteEditSnapshot? {
+        // Draft promotion and Retry can install a new revision without
+        // changing the body already on screen.
+        if editSnapshot.map({ NoteDocument($0.markdown).body }) != persistedBody {
+            refreshEditSnapshot()
+        }
+        return editSnapshot
     }
 
     private func refreshEditSnapshot() {
