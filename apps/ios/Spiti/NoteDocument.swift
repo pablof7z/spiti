@@ -338,6 +338,12 @@ struct NoteDocument {
         }
     }
 
+    static let templateVarsKey = "vars"
+
+    static func isTemplateVariableKey(_ key: String) -> Bool {
+        normalizedKey(key) == templateVarsKey
+    }
+
     func isReservedUserPropertyKey(_ key: String) -> Bool {
         PropertySchema.isSystemKey(key) || (isTemplate && Self.isTemplateVariableKey(key))
     }

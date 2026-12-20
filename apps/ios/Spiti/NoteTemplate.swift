@@ -55,12 +55,6 @@ struct TemplateVariable: Equatable, Hashable, Identifiable, Sendable {
 }
 
 extension NoteDocument {
-    private static let templateVarsKey = "vars"
-
-    static func isTemplateVariableKey(_ key: String) -> Bool {
-        normalizedKey(key) == templateVarsKey
-    }
-
     private static let templateTargetTypeKey = normalizedKey("note_type")
 
     /// The optional type to set on an instantiated note.
