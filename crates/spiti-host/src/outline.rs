@@ -2,13 +2,14 @@ use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Result, bail, ensure};
 use notes_peer::logical_path::PathResolver;
-use notes_peer::markdown::{atx_heading, leading_h1, render_frontmatter, write_leading_h1};
+use notes_peer::markdown::{
+    atx_heading, leading_h1, parse_validated_frontmatter, render_frontmatter, write_leading_h1,
+};
 use notes_peer::workspace_path::{WorkspacePath, slugify_label};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::force::ForceOption;
-use crate::frontmatter::Frontmatter;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ReplaceSpec {
@@ -332,7 +333,7 @@ pub fn format_list_item_line(
 
 /// Extracts the H1 title (`# Title`) from a Markdown document body (ignoring frontmatter).
 pub fn extract_h1_title(markdown: &str) -> Option<String> {
-    let body = Frontmatter::parse(markdown).map_or(markdown, |fm| fm.body());
+    let body = parse_validated_frontmatter(markdown).map_or(markdown, |fm| fm.body());
     let title = leading_h1(body)?.text;
     (!title.is_empty()).then(|| title.to_owned())
 }
@@ -406,8 +407,8 @@ impl DocumentOutline {
         markdown: &str,
         resolver: Option<&PathResolver>,
     ) -> Result<Self> {
-        let fm = Frontmatter::parse(markdown)?;
-        let properties = fm.properties_map()?;
+        let fm = parse_validated_frontmatter(markdown)?;
+        let properties = fm.argument_properties_map()?;
         let lines: Vec<String> = markdown.lines().map(str::to_owned).collect();
 
         // Compute line index where body begins (after frontmatter closing fence).

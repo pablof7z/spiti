@@ -591,13 +591,6 @@ enum WorkspacePath {
     }
 
     static func availableNotePath(inDirectory directory: String, slug: String, existingPaths: some Sequence<String>) -> String {
-        let lowerExisting = Set(existingPaths.map { $0.lowercased() })
-        var path = storageNotePath(inDirectory: directory, slug: slug)
-        var suffix = 2
-        while lowerExisting.contains(path.lowercased()) {
-            path = storageNotePath(inDirectory: directory, slug: "\(slug)-\(suffix)")
-            suffix += 1
-        }
-        return path
+        availableNoteStoragePath(directory: directory, slug: slug, existingPaths: Array(existingPaths))
     }
 }

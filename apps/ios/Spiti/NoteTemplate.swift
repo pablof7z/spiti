@@ -176,16 +176,11 @@ enum TemplateRenderer {
             }
         }
         properties += overrides?.properties ?? []
-        let members = context.roster.map { roster in
-            roster.choices.map {
-                TemplateMemberChoice(name: $0.name, label: $0.choiceLabel(in: roster), reference: $0.reference(in: roster))
-            }
-        } ?? []
         let working = applyTemplateDraftProperties(
             markdown: rendered.markdown, properties: properties, bindings: bindings(for: context),
             context: TemplatePropertyContext(
-                registry: context.propertyRegistry.wireMap, members: members,
-                currentMemberReference: context.currentMemberReference
+                registry: context.propertyRegistry.wireMap, members: context.roster?.memberPropertyChoices ?? [],
+                currentMemberReference: context.currentMemberReference, monthFirst: NoteDocument.monthFirstInLocalDates
             ),
             templateBacked: template != nil
         )

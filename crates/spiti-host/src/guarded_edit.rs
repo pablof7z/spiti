@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use notes_peer::{
     LocalNotes,
     checkpoint::CheckpointStore,
-    markdown::MarkdownRoot,
+    markdown::{MarkdownRoot, parse_validated_frontmatter},
     workspace::{CATALOG_ROOM, Catalog},
     workspace_path::WorkspacePath,
 };
@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::{
     cli_path::{missing_note_error, resolve_existing_with_hint},
-    frontmatter::{Frontmatter, Property, normalized_key},
+    frontmatter::{Property, normalized_key, project_properties},
     workspace_peer::FolderWorkspace,
     write_tx::{EditSession, MAX_NOTE_BYTES, ProjectionChanged, save_live_note, sha256_hex},
 };
@@ -245,8 +245,8 @@ fn apply_property(
     let Some(note) = current.as_ref() else {
         return Ok(Receipt::new(display_path, "not_found"));
     };
-    let frontmatter = Frontmatter::parse(&note.text)?;
-    let mut properties = frontmatter.properties()?;
+    let frontmatter = parse_validated_frontmatter(&note.text)?;
+    let mut properties = project_properties(&frontmatter)?;
     let (key, value, base, is_delete) = match &operation {
         PropertyAction::List | PropertyAction::Get { .. } => {
             if let PropertyAction::Get { key } = &operation {
@@ -294,7 +294,7 @@ fn apply_property(
     };
 
     let text = frontmatter
-        .change(key, value)
+        .changing_argument_property(key, value)
         .context("could not update frontmatter")?;
     if text == note.text {
         return Ok(Receipt::new(display_path, "already_current").observed(current.as_ref()));

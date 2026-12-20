@@ -183,7 +183,7 @@ impl LogicalPath {
     }
 }
 
-fn path_comparison_key(path: &str) -> String {
+pub(crate) fn path_comparison_key(path: &str) -> String {
     path.case_fold().nfc().collect()
 }
 

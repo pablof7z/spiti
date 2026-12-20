@@ -17,6 +17,7 @@ use notes_peer::{
     group::{PEOPLE_ROOM, People},
     history::{extract_note_changes_with_limit, note_last_saved_ms, parse_agent_session_message},
     logical_path::{LogicalPath, PathResolver},
+    markdown::parse_validated_frontmatter,
     workspace::{CATALOG_ROOM, Catalog, CatalogEntry},
     workspace_path::WorkspacePath,
 };
@@ -31,7 +32,7 @@ use uuid::Uuid;
 use crate::{
     cli_path::{display_path_without_catalog, resolve_existing_with_hint},
     config::{HookConfig, HookEvent, slugify_group_name},
-    frontmatter::{Frontmatter, normalized_key},
+    frontmatter::normalized_key,
     hook_store::ActiveHookSnapshot,
     search_engine::{
         SearchEngineNote, SearchEngineRequest, SearchRoster, resolve_search_engine_path,
@@ -1600,8 +1601,8 @@ fn build_note_context(
     let text = document.get_text("content").to_string();
     let content_sha256 = Some(sha256_hex(&text));
     let registry = notes_peer::plugins::PluginRegistry::compiled();
-    let mut frontmatter = Frontmatter::parse(&text)
-        .and_then(|fm| fm.properties_map())
+    let mut frontmatter = parse_validated_frontmatter(&text)
+        .and_then(|fm| fm.argument_properties_map())
         .unwrap_or_default();
     frontmatter.retain(|k, _| registry.property_owner(k).is_none());
     let plugin_properties = note_uuid
@@ -1771,8 +1772,8 @@ fn snapshot_known_notes(store: &CheckpointStore) -> HashMap<Uuid, KnownNoteState
             (String::new(), None, loro::VersionVector::new())
         };
         let sha = sha256_hex(&text);
-        let frontmatter = Frontmatter::parse(&text)
-            .and_then(|fm| fm.properties_map())
+        let frontmatter = parse_validated_frontmatter(&text)
+            .and_then(|fm| fm.argument_properties_map())
             .unwrap_or_default();
         map.insert(
             entry.document,

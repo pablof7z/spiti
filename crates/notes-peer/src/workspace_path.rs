@@ -41,6 +41,34 @@ pub fn slugify_label(label: &str) -> String {
 }
 
 const MAX_PATH_BYTES: usize = 1024;
+
+fn select_note_storage_path(directory: &str, slug: &str, existing: &HashSet<String>) -> String {
+    let prefix = if directory.is_empty() {
+        String::new()
+    } else {
+        format!("{directory}/")
+    };
+    let mut candidate = format!("{prefix}{slug}.md");
+    let mut index = 2;
+    while existing.contains(&crate::logical_path::path_comparison_key(&candidate)) {
+        candidate = format!("{prefix}{slug}-{index}.md");
+        index += 1;
+    }
+    candidate
+}
+
+#[uniffi::export]
+pub fn available_note_storage_path(
+    directory: String,
+    slug: String,
+    existing_paths: Vec<String>,
+) -> String {
+    let existing = existing_paths
+        .iter()
+        .map(|path| crate::logical_path::path_comparison_key(path))
+        .collect();
+    select_note_storage_path(directory.trim_matches('/'), &slug, &existing)
+}
 const MAX_COMPONENT_BYTES: usize = 240;
 
 pub const SETTINGS_FILE_NAME: &str = ".settings.json";
@@ -95,7 +123,7 @@ impl WorkspacePath {
     }
 
     pub fn comparison_key(&self) -> String {
-        self.0.as_str().case_fold().nfc().collect()
+        crate::logical_path::path_comparison_key(self.as_str())
     }
 
     pub fn parse_normalized(path: &str) -> Result<Self> {
@@ -163,23 +191,11 @@ impl WorkspacePath {
         label: &str,
         existing_comparison_keys: &HashSet<String>,
     ) -> Result<Self> {
-        let slug = slugify_label(label);
-        let base_dir = if companion_dir.is_empty() {
-            String::new()
-        } else {
-            format!("{companion_dir}/")
-        };
-        let first = Self::parse(&format!("{base_dir}{slug}.md"))?;
-        if !existing_comparison_keys.contains(&first.comparison_key()) {
-            return Ok(first);
-        }
-        for n in 2..=10_000 {
-            let candidate = Self::parse(&format!("{base_dir}{slug}-{n}.md"))?;
-            if !existing_comparison_keys.contains(&candidate.comparison_key()) {
-                return Ok(candidate);
-            }
-        }
-        anyhow::bail!("could not allocate unique child path for {label:?}")
+        Self::parse(&select_note_storage_path(
+            companion_dir,
+            &slugify_label(label),
+            existing_comparison_keys,
+        ))
     }
 
     pub fn child(&self, label: &str, id: Uuid) -> Result<Self> {

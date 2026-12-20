@@ -611,7 +611,7 @@ struct NoteDocument {
         let type = registry.resolvedType(forKey: key, sampleRawValue: value)
         let normalized = value.map { raw in
             switch type {
-            case .date: return Self.parseFlexibleISODate(from: raw) ?? raw
+            case .date: return normalizePropertyDate(raw: raw, monthFirst: Self.monthFirstInLocalDates) ?? raw
             case .entityMember:
                 let candidate = renderingMemberValue() ?? raw
                 return Self.resolvePersonReference(candidate, roster: roster) ?? candidate
@@ -715,38 +715,9 @@ struct NoteDocument {
         return true
     }
 
-    private static func parseFlexibleISODate(from raw: String) -> String? {
-        if let iso = extractCalendarISODate(from: raw) {
-            return iso
-        }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parts = trimmed.split(whereSeparator: { $0 == "/" || $0 == "." })
-        if parts.count == 3,
-           let first = Int(parts[0]),
-           let second = Int(parts[1]),
-           let third = Int(parts[2]),
-           (1900...2200).contains(third) {
-            let day: Int
-            let month: Int
-            if first > 12 {
-                day = first
-                month = second
-            } else if second > 12 {
-                month = first
-                day = second
-            } else {
-                // Match current locale order when ambiguous, falling back to DD/MM/YYYY.
-                let format = DateFormatter.dateFormat(fromTemplate: "yMd", options: 0, locale: .current) ?? "dd/MM/yyyy"
-                let monthFirst = (format.firstIndex(of: "M") ?? format.endIndex) < (format.firstIndex(of: "d") ?? format.endIndex)
-                month = monthFirst ? first : second
-                day = monthFirst ? second : first
-            }
-            let candidate = String(format: "%04d-%02d-%02d", third, month, day)
-            if isValidISODate(candidate) {
-                return candidate
-            }
-        }
-        return nil
+    static var monthFirstInLocalDates: Bool {
+        let format = DateFormatter.dateFormat(fromTemplate: "yMd", options: 0, locale: .current) ?? "dd/MM/yyyy"
+        return (format.firstIndex(of: "M") ?? format.endIndex) < (format.firstIndex(of: "d") ?? format.endIndex)
     }
 
     private static func parseInlinePropertyCandidate(
@@ -776,13 +747,7 @@ struct NoteDocument {
         if let exact = roster.member(for: trimmed) {
             return exact.reference(in: roster)
         }
-        let lower = trimmed.lowercased()
-        if let matched = roster.choices.first(where: {
-            $0.name.lowercased() == lower || $0.choiceLabel(in: roster).lowercased() == lower
-        }) {
-            return matched.reference(in: roster)
-        }
-        return nil
+        return resolveMemberPropertyReference(candidate: trimmed, choices: roster.memberPropertyChoices)
     }
 
     private var rows: [Row] {

@@ -9,7 +9,7 @@ use notes_peer::{
     logical_path::{
         LogicalPath, PathResolver, ResolvedWrite, WorkspaceLinkTarget, format_markdown_destination,
     },
-    markdown::write_leading_h1,
+    markdown::{parse_validated_frontmatter, write_leading_h1},
     workspace::{CATALOG_ROOM, Catalog},
     workspace_path::{AssetPath, WorkspacePath, slugify_label},
 };
@@ -18,7 +18,6 @@ use serde::{Deserialize, Serialize};
 use crate::{
     cli_path::{missing_note_error, resolve_existing_with_hint, resolve_for_write_checked},
     force::{ForceFlags, ForceOption},
-    frontmatter::Frontmatter,
     link_rewrite::{extract_internal_links, image_insertion_offset, rewrite_links_for_move},
     outline::{
         ContentInput, DocumentOutline, ItemInput, ListKind, NodePatch, OrderedPatches, ParsedItem,
@@ -1772,7 +1771,7 @@ fn apply_note_patch(
 ) -> Result<()> {
     let mut updated = current_text;
     if let Some(replace) = &patch.replace {
-        let fm = Frontmatter::parse(&updated)?;
+        let fm = parse_validated_frontmatter(&updated)?;
         let body = fm.body();
         let body_offset = updated.len() - body.len();
         let body_prefix = &updated[..body_offset];
@@ -1823,8 +1822,9 @@ fn apply_note_patch(
                 touched_for_baseline_check.push((note_path.clone(), "overwrite", skip_read_check));
             }
         }
-        let updated = Frontmatter::parse(&updated)?.apply_patches(fm_props)?;
-        let frontmatter = Frontmatter::parse(&updated)?;
+        let updated =
+            parse_validated_frontmatter(&updated)?.changing_argument_properties(fm_props)?;
+        let frontmatter = parse_validated_frontmatter(&updated)?;
         let mut existing_keys = overlay.existing_keys();
         let mut generated = Vec::new();
         let body = render_note_body(
@@ -1850,8 +1850,8 @@ fn apply_note_patch(
         return Ok(());
     }
     if !fm_props.is_empty() {
-        let fm = Frontmatter::parse(&updated)?;
-        updated = fm.apply_patches(fm_props)?;
+        let fm = parse_validated_frontmatter(&updated)?;
+        updated = fm.changing_argument_properties(fm_props)?;
     }
     if let Some(items_to_add) = &patch.add {
         updated = append_items_to_note(overlay, note_path, &updated, items_to_add)?;

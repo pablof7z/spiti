@@ -21,9 +21,9 @@ use yaml_edit::{
 use crate::{
     ignore_rules::IgnoreStack,
     property_schema::{
-        FfiParsedPropertyValue, FfiPropertyType, format_property_yaml_scalar_str,
-        infer_property_type_str, is_system_property_key_str, normalize_property_key_str,
-        parse_member_reference, parse_property_value_str,
+        FfiPropertyType, MemberPropertyChoice, format_property_yaml_scalar_str,
+        infer_property_type_str, is_system_property_key_str, normalize_property_date_str,
+        normalize_property_key_str, parse_member_reference, resolve_member_property_choice,
     },
     workspace_path::{AssetPath, AttachmentKind, SETTINGS_FILE_NAME, SettingsPath, WorkspacePath},
 };
@@ -533,6 +533,14 @@ impl<'a> FrontmatterSource<'a> {
             .collect())
     }
 
+    pub fn argument_properties_map(&self) -> Result<BTreeMap<String, JsonValue>> {
+        Ok(self
+            .argument_properties()?
+            .into_iter()
+            .map(|(property, value)| (property.key, value))
+            .collect())
+    }
+
     /// Replace or remove an existing property, or append a new scalar row.
     pub fn changing_property(self, key: &str, value: Option<&FrontmatterScalar>) -> Result<String> {
         let properties = self.properties()?;
@@ -879,6 +887,13 @@ pub fn parse_frontmatter(markdown: &str) -> Result<FrontmatterSource<'_>> {
     })
 }
 
+/// Parse a header and reject malformed or duplicate property keys before returning it.
+pub fn parse_validated_frontmatter(markdown: &str) -> Result<FrontmatterSource<'_>> {
+    let frontmatter = parse_frontmatter(markdown)?;
+    frontmatter.properties()?;
+    Ok(frontmatter)
+}
+
 fn editor_property(property: &FrontmatterProperty) -> EditorFrontmatterProperty {
     EditorFrontmatterProperty {
         key: property.key.clone(),
@@ -1143,17 +1158,11 @@ pub struct TemplateDraftProperty {
 }
 
 #[derive(uniffi::Record)]
-pub struct TemplateMemberChoice {
-    pub name: String,
-    pub label: String,
-    pub reference: String,
-}
-
-#[derive(uniffi::Record)]
 pub struct TemplatePropertyContext {
     pub registry: HashMap<String, String>,
-    pub members: Vec<TemplateMemberChoice>,
+    pub members: Vec<MemberPropertyChoice>,
     pub current_member_reference: Option<String>,
+    pub month_first: bool,
 }
 
 #[uniffi::export]
@@ -1175,14 +1184,7 @@ impl TemplatePropertyContext {
         if parse_member_reference(&candidate).is_some() {
             return candidate;
         }
-        let folded = candidate.trim().to_lowercase();
-        let mut matches = self.members.iter().filter(|member| {
-            member.name.to_lowercase() == folded || member.label.to_lowercase() == folded
-        });
-        match (matches.next(), matches.next()) {
-            (Some(member), None) => member.reference.clone(),
-            _ => candidate,
-        }
+        resolve_member_property_choice(&candidate, &self.members).map_or(candidate, str::to_owned)
     }
 }
 
@@ -1231,10 +1233,8 @@ pub fn apply_template_draft_properties(
                     property.value.trim(),
                     context.current_member_reference.as_deref(),
                 )),
-                FfiPropertyType::Date => match parse_property_value_str(value, property_type) {
-                    FfiParsedPropertyValue::Date { iso_date } => iso_date,
-                    _ => value.to_owned(),
-                },
+                FfiPropertyType::Date => normalize_property_date_str(value, context.month_first)
+                    .unwrap_or_else(|| value.to_owned()),
                 _ => value.to_owned(),
             };
             encode_editor_scalar(&normalized, property_type).map(Some)
@@ -1706,6 +1706,7 @@ mod frontmatter_tests {
                 ]),
                 members: Vec::new(),
                 current_member_reference: Some(current.to_owned()),
+                month_first: true,
             },
             false,
         );

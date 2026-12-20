@@ -1072,7 +1072,7 @@ enum LauncherRanker {
         let allEntries: [WorkspaceEntrySummary]
         let visibleEntries: [WorkspaceEntrySummary]
         let pathCatalog: LogicalPathCatalog
-        let readmeByDir: [String: WorkspaceEntrySummary]
+        let readmeByDir: [CanonicalLogicalPath: WorkspaceEntrySummary]
         let history: [CommandTarget: LauncherHistoryEntry]
         let pinnedSet: Set<CommandTarget>
         let globalCommands: [LauncherCommandDescriptor]
@@ -2025,23 +2025,21 @@ enum LauncherRanker {
     private static func makeReadmeDirectoryMap(
         from entries: [WorkspaceEntrySummary],
         catalog: LogicalPathCatalog
-    ) -> [String: WorkspaceEntrySummary] {
-        var map: [String: WorkspaceEntrySummary] = [:]
+    ) -> [CanonicalLogicalPath: WorkspaceEntrySummary] {
+        var map: [CanonicalLogicalPath: WorkspaceEntrySummary] = [:]
         for entry in entries {
-            let logical = catalog.logicalPath(forStorage: entry.path)
-            let dirKey = logical.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
-            map[dirKey] = entry
+            map[catalog.canonicalLogicalPath(forStorage: entry.path)] = entry
         }
         return map
     }
 
     private static func makeBreadcrumbs(
         forDirectory directory: String,
-        readmeByDir: [String: WorkspaceEntrySummary],
+        readmeByDir: [CanonicalLogicalPath: WorkspaceEntrySummary],
         pathCatalog: LogicalPathCatalog
     ) -> [QuickOpenBreadcrumb] {
         pathCatalog.scopeAncestors(forStorageDirectory: directory).map { ancestor in
-            let readme = readmeByDir[ancestor.directory.lowercased()]
+            let readme = readmeByDir[ancestor.scope]
             let rawTitle = readme?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let title = rawTitle.isEmpty
                 ? WorkspacePath.displayName(forDirectory: ancestor.directory)

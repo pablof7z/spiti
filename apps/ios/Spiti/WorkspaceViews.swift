@@ -1129,8 +1129,7 @@ struct WorkspaceRootView: View {
             scopedCommandsProvider: { scope in
                 buildPathTargetCommands(
                     scope: scope,
-                    scopeNotePath: store.pathCatalog.resolveScope(scope).ownerPath,
-                    isActiveNote: false,
+                    activeNotePath: nil,
                     includeScopedCreation: true
                 )
             },
@@ -2028,8 +2027,7 @@ struct WorkspaceRootView: View {
     /// for active-note context at root and for drilled-in path scopes via Tab).
     private func buildPathTargetCommands(
         scope canonicalScope: CanonicalLogicalPath,
-        scopeNotePath: String?,
-        isActiveNote: Bool,
+        activeNotePath: String?,
         includeScopedCreation: Bool
     ) -> [LauncherCommand] {
         var commands: [LauncherCommand] = []
@@ -2038,6 +2036,7 @@ struct WorkspaceRootView: View {
             entries: store.index.entries,
             pathCatalog: store.pathCatalog
         )
+        let isActiveNote = activeNotePath != nil
 
         func commandTarget(for id: String) -> CommandTarget {
             isActiveNote ? .globalCommand(id) : .boundCommand(id: id, scope: canonicalScope)
@@ -2140,7 +2139,7 @@ struct WorkspaceRootView: View {
         }
 
         // 3. Note-only commands (only when an owning note/README exists at this path)
-        if let notePath = scopeNotePath {
+        if let notePath = activeNotePath ?? target.ownerNotePath {
             let relativePath = CommandPalettePathFormatter.relativePath(for: notePath)
             let fullPath = CommandPalettePathFormatter.fullFilePath(
                 for: notePath,
@@ -2296,8 +2295,7 @@ struct WorkspaceRootView: View {
             let activeDir = store.pathCatalog.companionDirectory(forStorage: activePath)
             commands.append(contentsOf: buildPathTargetCommands(
                 scope: store.pathCatalog.scope(forStorageDirectory: activeDir),
-                scopeNotePath: activePath,
-                isActiveNote: true,
+                activeNotePath: activePath,
                 includeScopedCreation: false
             ))
         } else {
@@ -2683,11 +2681,9 @@ struct WorkspaceRootView: View {
     private func resolveLauncherCommand(for target: CommandTarget) -> LauncherCommand? {
         switch target {
         case .scopedCommand(_, let scopePath):
-            let notePath = store.pathCatalog.resolveStoragePath(for: scopePath)
             return buildPathTargetCommands(
                 scope: scopePath,
-                scopeNotePath: notePath,
-                isActiveNote: false,
+                activeNotePath: nil,
                 includeScopedCreation: true
             ).first(where: { $0.target == target })
         case .quickAction(_, _, let anchor):

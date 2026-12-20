@@ -323,6 +323,33 @@ pub fn parse_property_value_str(
     }
 }
 
+#[uniffi::export]
+pub fn normalize_property_date(raw: String, month_first: bool) -> Option<String> {
+    normalize_property_date_str(&raw, month_first)
+}
+
+pub(crate) fn normalize_property_date_str(raw: &str, month_first: bool) -> Option<String> {
+    if let FfiParsedPropertyValue::Date { iso_date } =
+        parse_property_value_str(raw.trim_matches(['"', '\'']), FfiPropertyType::Date)
+    {
+        return Some(iso_date);
+    }
+    let mut parts = raw.trim().split(['/', '.']).filter(|part| !part.is_empty());
+    let first = parts.next()?.parse::<u32>().ok()?;
+    let second = parts.next()?.parse::<u32>().ok()?;
+    let year = parts.next()?.parse::<u32>().ok()?;
+    if parts.next().is_some() || !(1900..=2200).contains(&year) {
+        return None;
+    }
+    let (month, day) = if first > 12 || (second <= 12 && !month_first) {
+        (second, first)
+    } else {
+        (first, second)
+    };
+    let candidate = format!("{year:04}-{month:02}-{day:02}");
+    is_valid_iso_date(&candidate).then_some(candidate)
+}
+
 /// Formats a single-line scalar YAML value for the given `FfiPropertyType`.
 /// Valid booleans, numbers, dates, datetimes, and date ranges emit unquoted YAML scalars;
 /// strings and values with YAML-significant syntax are JSON-quoted.
@@ -672,6 +699,36 @@ pub fn parse_member_reference(s: &str) -> Option<(String, Option<String>)> {
         return Some((uuid.to_string(), fallback));
     }
     None
+}
+
+#[derive(uniffi::Record)]
+pub struct MemberPropertyChoice {
+    pub name: String,
+    pub label: String,
+    pub reference: String,
+}
+
+pub(crate) fn resolve_member_property_choice<'a>(
+    candidate: &str,
+    choices: &'a [MemberPropertyChoice],
+) -> Option<&'a str> {
+    let folded = candidate.trim().to_lowercase();
+    let mut matching = choices.iter().filter(|choice| {
+        choice.name.to_lowercase() == folded || choice.label.to_lowercase() == folded
+    });
+    let first = matching.next()?;
+    matching
+        .next()
+        .is_none()
+        .then_some(first.reference.as_str())
+}
+
+#[uniffi::export]
+pub fn resolve_member_property_reference(
+    candidate: String,
+    choices: Vec<MemberPropertyChoice>,
+) -> Option<String> {
+    resolve_member_property_choice(&candidate, &choices).map(str::to_owned)
 }
 
 #[cfg(test)]
