@@ -339,14 +339,14 @@ private struct PathGeneralChangesContentView: View {
 }
 
 extension PathSettingsSectionItem {
-    /// Standard note/folder Sort section contributed by notes and folder targets.
+    /// Settings contributed by Markdown notes and folders.
     @MainActor
-    static func noteSortSection(
+    static func noteSections(
         store: WorkspaceStore,
         sync: WorkspaceSyncCoordinator,
         target: SettingsPathTarget
-    ) -> PathSettingsSectionItem {
-        PathSettingsSectionItem(
+    ) -> [PathSettingsSectionItem] {
+        let sort = PathSettingsSectionItem(
             id: "sort",
             title: "Sort",
             systemImage: "arrow.up.arrow.down",
@@ -356,6 +356,21 @@ extension PathSettingsSectionItem {
         ) {
             PathSortContentView(store: store, sync: sync, target: target)
         }
+        let hasRule = LayeredSettingsResolver.folderTitleProperties(
+            at: target.scopePath, rules: store.folderTitleRules, inherited: false
+        ) != nil
+        guard target.isDirectory || hasRule || store.pathCatalog.hasDescendant(of: target.scopePath) else {
+            return [sort]
+        }
+        return [sort, PathSettingsSectionItem(
+            id: "title-properties",
+            title: "Show under title",
+            systemImage: "list.bullet",
+            iconColor: .gray,
+            accessibilityIdentifier: "folder-title-properties"
+        ) {
+            FolderTitlePropertiesSettings(store: store, sync: sync, target: target)
+        }]
     }
 }
 

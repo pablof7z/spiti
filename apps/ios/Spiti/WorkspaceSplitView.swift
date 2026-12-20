@@ -267,9 +267,7 @@ struct WorkspaceSplitView: View {
                     store: store,
                     sync: sync,
                     target: target,
-                    contributedSections: [
-                        PathSettingsSectionItem.noteSortSection(store: store, sync: sync, target: target)
-                    ]
+                    contributedSections: PathSettingsSectionItem.noteSections(store: store, sync: sync, target: target)
                 )
             }
         }

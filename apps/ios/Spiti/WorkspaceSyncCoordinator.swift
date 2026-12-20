@@ -247,6 +247,14 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         try commitSharedPathSettingsUpdate(update)
     }
 
+    func setFolderTitleProperties(_ keys: [String]?, at target: SettingsPathTarget) throws {
+        if isLinked && !canRenameGroup {
+            throw WorkspaceError.ApprovalRequired
+        }
+        try store.notes.setFolderTitleProperties(scopePath: target.scopePath, keys: keys)
+        try store.reload()
+    }
+
     func setSharedPathFolderSort(_ sort: SortSpec, for target: SettingsPathTarget) throws {
         if isLinked && !canRenameGroup {
             throw WorkspaceError.ApprovalRequired

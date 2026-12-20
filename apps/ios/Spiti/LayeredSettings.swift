@@ -1,4 +1,5 @@
 import Foundation
+import NotesPeer
 
 enum FontSetting: Equatable, Hashable, Sendable {
     case `default`
@@ -735,6 +736,14 @@ enum LayeredSettingsResolver {
         let parentParts = parts.dropLast()
         let parentDir = parentParts.isEmpty ? "/" : "/" + parentParts.joined(separator: "/")
         return (parentDir, stem)
+    }
+
+    static func folderTitleProperties(
+        at scope: String, rules: [String: [String]], inherited: Bool = true
+    ) -> [String]? {
+        guard !rules.isEmpty, let key = folderSettingsScopeKey(scopePath: scope) else { return nil }
+        if !inherited { return rules[key] }
+        return ancestors(of: key).reversed().lazy.compactMap { rules[$0] }.first
     }
 
     // MARK: - Lookup Helpers

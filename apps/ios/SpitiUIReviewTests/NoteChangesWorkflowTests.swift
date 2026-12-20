@@ -3,6 +3,22 @@ import XCTest
 
 final class NoteChangesWorkflowTests: XCTestCase {
     @MainActor
+    func testConfiguredTitlePropertiesAreVisible() {
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "title-properties"
+        app.launch()
+
+        let summary = app.staticTexts["document-title-properties"]
+        XCTAssertTrue(summary.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(summary.label.contains("Phase: implementation"))
+        XCTAssertTrue(summary.label.contains("status: open"))
+        XCTAssertTrue(summary.label.contains("Updated by: Alex"))
+        XCTAssertFalse(summary.label.contains("internal-note"))
+        capture("Document title properties", in: app)
+    }
+
+    @MainActor
     func testChangesTimelineDiffFullNoteAndRestoreFlow() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
