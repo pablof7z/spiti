@@ -569,6 +569,9 @@ def main() -> int:
 
         # 6. Launch real Mac Catalyst Spiti.app in isolated review storage with live loopback sync
         app_env = os.environ.copy()
+        # A Debug export can still list the shared Xcode build slot before its
+        # embedded packages in LC_RPATH. Another build can reuse that slot.
+        app_env["DYLD_FRAMEWORK_PATH"] = str(app_path.resolve() / "Contents" / "Frameworks")
         app_env["SPITI_UI_REVIEW_ID"] = review_id
         app_env["SPITI_PEER_REVIEW"] = "1"
         app_env["SPITI_APP_SOCKET"] = str(app_sock)

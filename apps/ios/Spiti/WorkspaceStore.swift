@@ -2313,6 +2313,16 @@ final class WorkspaceStore: ObservableObject {
         return snapshot
     }
 
+    func editorSource(for rawPath: String, snapshot: PeerNoteEditSnapshot, displaying body: String) -> String? {
+        if NoteDocument(snapshot.markdown).body.utf16.elementsEqual(body.utf16) {
+            return snapshot.markdown
+        }
+        guard let path = notePath(rawPath), let failed = failedDrafts[path],
+              failed.editorBase?.base === snapshot.base,
+              NoteDocument(failed.markdown).body.utf16.elementsEqual(body.utf16) else { return nil }
+        return failed.markdown
+    }
+
     func applyEditorEdit(_ rawPath: String, from snapshot: PeerNoteEditSnapshot, markdown newText: String) {
         guard let path = notePath(rawPath) else { return }
         do {

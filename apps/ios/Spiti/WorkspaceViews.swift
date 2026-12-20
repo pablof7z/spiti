@@ -4388,11 +4388,12 @@ struct WorkspaceDocumentScreen: View {
             onEdit: { original, body, snapshot in
                 let baseSource: String
                 if hasSavedDocument || (activePath != nil && store.exists(effectivePath)) {
-                    guard store.exists(effectivePath), let snapshot else {
+                    guard store.exists(effectivePath), let snapshot,
+                          let source = store.editorSource(for: effectivePath, snapshot: snapshot, displaying: original) else {
                         noteActionIssue = "This note changed during editing. Please try that edit again."
                         return false
                     }
-                    baseSource = store.didFailSave(effectivePath) ? currentSource : snapshot.markdown
+                    baseSource = source
                 } else {
                     baseSource = currentSource
                 }

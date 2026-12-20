@@ -753,13 +753,14 @@ final class SegmentedEditorSession {
         pendingPersistTask?.cancel()
         pendingPersistTask = nil
         let effectiveScope: PersistenceScope = (pendingPersistScope == .document || scope == .document) ? .document : .checklist
-        defer { pendingPersistScope = nil }
         _ = effectiveScope
 
-        return commitParsedDocument(
+        let saved = commitParsedDocument(
             parsed, undoActionName: undoActionName, isStructural: isStructural,
             selectionBefore: selectionBefore, selectionAfter: selectionAfter
         )
+        pendingPersistScope = saved ? nil : effectiveScope
+        return saved
     }
 
     @discardableResult
