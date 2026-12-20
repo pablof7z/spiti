@@ -130,8 +130,15 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Open(args) => {
             let socket_path = args.socket.resolve_socket_path()?;
-            let group = args.group.resolved();
-            spiti_commands::open(&socket_path, group.as_deref(), args).await
+            let explicit_flag = args.group.explicit_flag();
+            let env_selector = args.group.env_selector();
+            spiti_commands::open(
+                &socket_path,
+                explicit_flag.as_deref(),
+                env_selector.as_deref(),
+                args,
+            )
+            .await
         }
         Command::Run(args) => {
             let socket_path = args.socket.resolve_socket_path()?;
@@ -287,12 +294,21 @@ async fn run_daemon(cfg: &ResolvedConfig) -> Result<()> {
             "WARNING: spiti daemon started with throttled macOS QoS (0x{qos:x}); set ProcessType=Interactive in LaunchAgent plist to avoid multi-second CLI stalls under load"
         );
     }
+    let error_store = Arc::new(spiti_host::hooks::HookErrorStore::new(
+        spiti_host::hooks::hook_errors_path_for_log(&cfg.hooks_log_path),
+    ));
+    let hook_store = Arc::new(spiti_host::hook_store::HookConfigStore::new(
+        cfg.config_path.clone(),
+        cfg.hooks_log_path.clone(),
+        error_store,
+        "standalone_daemon",
+        Some(cfg.socket_path.clone()),
+        cfg.hooks_enabled,
+        cfg.hooks.clone(),
+    ));
     let manager = Arc::new(
-        GroupManager::new(cfg.groups_dir.clone(), cfg.reconcile_interval).with_hooks(
-            cfg.hooks_enabled,
-            cfg.hooks.clone(),
-            cfg.hooks_log_path.clone(),
-        ),
+        GroupManager::new(cfg.groups_dir.clone(), cfg.reconcile_interval)
+            .with_hook_store(hook_store),
     );
     manager.load_all().await?;
 

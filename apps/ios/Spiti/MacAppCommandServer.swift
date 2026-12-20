@@ -22,6 +22,28 @@ struct MacAppNavigateCommand: Equatable, Sendable {
     }
 }
 
+struct MacAppOpenFolderCommand: Equatable, Sendable {
+    let folder: String
+    let path: String?
+    let createIfMissing: Bool
+    let disposition: OpenDisposition?
+    let activate: Bool
+
+    init(
+        folder: String,
+        path: String? = nil,
+        createIfMissing: Bool = false,
+        disposition: OpenDisposition? = nil,
+        activate: Bool = true
+    ) {
+        self.folder = folder
+        self.path = path
+        self.createIfMissing = createIfMissing
+        self.disposition = disposition
+        self.activate = activate
+    }
+}
+
 struct MacAppRunCommand: Equatable, Sendable {
     let id: String
     let activate: Bool
@@ -59,6 +81,7 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
     case ping
     case listCommands
     case navigate(MacAppNavigateCommand)
+    case openFolder(MacAppOpenFolderCommand)
     case run(MacAppRunCommand)
 
     private enum CodingKeys: String, CodingKey {
@@ -69,6 +92,14 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
     private struct RawNavigateParams: Decodable {
         let path: String?
         let group: String?
+        let disposition: String?
+        let activate: Bool?
+    }
+
+    private struct RawOpenFolderParams: Decodable {
+        let folder: String?
+        let path: String?
+        let createIfMissing: Bool?
         let disposition: String?
         let activate: Bool?
     }
@@ -131,6 +162,37 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
             self = .navigate(MacAppNavigateCommand(
                 path: normalizedPath,
                 groupID: groupID,
+                disposition: disposition,
+                activate: rawParams?.activate ?? true
+            ))
+        case "open-folder":
+            let rawParams = try container.decodeIfPresent(RawOpenFolderParams.self, forKey: .params)
+            guard let rawFolder = rawParams?.folder?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawFolder.isEmpty
+            else {
+                throw MacAppCommandError.invalidParameter("Missing or invalid 'folder' parameter.")
+            }
+            let disposition: OpenDisposition?
+            if let rawDisposition = rawParams?.disposition {
+                let trimmed = rawDisposition
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased()
+                if trimmed.isEmpty {
+                    disposition = nil
+                } else {
+                    guard let parsed = SpitiNoteDeepLink.parseDisposition(trimmed) else {
+                        throw MacAppCommandError.invalidParameter("Invalid disposition: \(trimmed)")
+                    }
+                    disposition = parsed
+                }
+            } else {
+                disposition = nil
+            }
+            let trimmedPath = rawParams?.path?.trimmingCharacters(in: .whitespacesAndNewlines)
+            self = .openFolder(MacAppOpenFolderCommand(
+                folder: rawFolder,
+                path: (trimmedPath?.isEmpty == false) ? trimmedPath : nil,
+                createIfMissing: rawParams?.createIfMissing ?? false,
                 disposition: disposition,
                 activate: rawParams?.activate ?? true
             ))

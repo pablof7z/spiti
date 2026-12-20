@@ -2382,6 +2382,11 @@ struct WorkspaceRootView: View {
             systemImage: "macwindow.badge.plus",
             keywords: ["window", "detach", "detached", "pop out", "independent", "open", "new"])
 
+        addDispatched(CommandID.openFolder, title: "Open Folder…",
+            subtitle: "Open a local directory as a workspace", category: .window,
+            systemImage: "folder.badge.plus",
+            keywords: ["folder", "directory", "open", "local", "workspace"])
+
         addDispatched(CommandID.newWindow, title: "New Window", category: .window, systemImage: "macwindow.badge.plus",
             keywords: ["window", "new", "open"])
 
@@ -2732,6 +2737,15 @@ struct WorkspaceRootView: View {
                 return .executed
                 #else
                 return .unavailable(reason: "Detached windows unavailable")
+                #endif
+            case CommandID.openFolder:
+                #if targetEnvironment(macCatalyst)
+                guard WorkspaceCommandRouter.shared.openFolderPickerIfAvailable() else {
+                    return .unavailable(reason: "Folder picker unavailable")
+                }
+                return .executed
+                #else
+                return .unavailable(reason: "Open Folder is available on Mac")
                 #endif
             case CommandID.newWindow:
                 #if targetEnvironment(macCatalyst)

@@ -531,6 +531,12 @@ enum CommandRegistry {
             iPadDefault: nil
         ),
         BuiltInCommandDefinition(
+            id: CommandID.openFolder, title: "Open Folder…", subtitle: "Open any local directory as a workspace",
+            category: .general, scope: .global, host: .menuBar, isMacOnly: true,
+            macDefault: HotkeyBinding(key: .character("o"), modifiers: [.command, .shift]),
+            iPadDefault: nil
+        ),
+        BuiltInCommandDefinition(
             id: CommandID.saveNote, title: "Save Note", subtitle: nil,
             category: .general, scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("s"), modifiers: .command),

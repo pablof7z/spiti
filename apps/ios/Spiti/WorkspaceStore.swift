@@ -83,6 +83,7 @@ final class WorkspaceStore: ObservableObject {
 
     let notes: LocalNotes
     let folder: NotesFolder?
+    let isLocalDirectory: Bool
     let markdownFolderURL: URL
     let cacheNamespace: String
     let profileStore: UserProfileStore
@@ -308,6 +309,7 @@ final class WorkspaceStore: ObservableObject {
     init(
         rootDirectory: URL,
         folder: NotesFolder? = nil,
+        localDirectoryMode: Bool = false,
         cacheNamespace: String? = nil,
         profileStore: UserProfileStore? = nil,
         beforeSave: ((String) throws -> Void)? = nil,
@@ -334,6 +336,7 @@ final class WorkspaceStore: ObservableObject {
         self.recentSearches = resolvedRecentSearches.entries
         self.layoutStore = WorkspaceLayoutStore(rootDirectory: directory)
         self.folder = folder
+        self.isLocalDirectory = localDirectoryMode
         self.markdownFolderURL = markdownFolderURL
         self.cacheNamespace = cacheNamespace
             ?? folder?.url.standardizedFileURL.path
@@ -342,6 +345,11 @@ final class WorkspaceStore: ObservableObject {
         self.launcherPins = LauncherPinStore(namespace: self.cacheNamespace)
         if let preopenedNotes {
             self.notes = preopenedNotes
+        } else if localDirectoryMode {
+            self.notes = try LocalNotes.openWithLocalDirectory(
+                statePath: directory.appendingPathComponent("workspace.sqlite").path,
+                folderPath: markdownFolderURL.path
+            )
         } else {
             self.notes = try LocalNotes.openWithFolder(
                 statePath: directory.appendingPathComponent("workspace.sqlite").path,
@@ -372,6 +380,7 @@ final class WorkspaceStore: ObservableObject {
     static func openAsync(
         rootDirectory: URL,
         folder: NotesFolder? = nil,
+        localDirectoryMode: Bool = false,
         cacheNamespace: String? = nil,
         profileStore: UserProfileStore? = nil,
         beforeSave: ((String) throws -> Void)? = nil,
@@ -394,12 +403,16 @@ final class WorkspaceStore: ObservableObject {
         let folderPath = markdownFolderURL.path
 
         let preopened = try await Task.detached(priority: priority) {
-            try LocalNotes.openWithFolder(statePath: statePath, folderPath: folderPath)
+            if localDirectoryMode {
+                return try LocalNotes.openWithLocalDirectory(statePath: statePath, folderPath: folderPath)
+            }
+            return try LocalNotes.openWithFolder(statePath: statePath, folderPath: folderPath)
         }.value
 
         return try WorkspaceStore(
             rootDirectory: rootDirectory,
             folder: folder,
+            localDirectoryMode: localDirectoryMode,
             cacheNamespace: cacheNamespace,
             profileStore: profileStore,
             beforeSave: beforeSave,
