@@ -601,7 +601,11 @@ struct WorkspaceSplitView: View {
             }
         #else
         outline
-            .ignoresSafeArea(edges: .bottom)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                WorkspaceDownloadIndicator(download: sync.download)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+            }
             .navigationTitle(resolvedGroupTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarTitleMenu {
@@ -647,7 +651,7 @@ struct WorkspaceSplitView: View {
                     Label("Manage Groups…", systemImage: "gearshape")
                 }
             }
-            .modifier(SidebarSettingsToolbarModifier(actions: toolbarActions, download: sync.download))
+            .modifier(SidebarSettingsToolbarModifier(actions: toolbarActions))
         #endif
     }
 
@@ -2295,14 +2299,9 @@ private final class WorkspaceSplitToolbarActionsBox {
 
 private struct SidebarSettingsToolbarModifier: ViewModifier {
     let actions: WorkspaceSplitToolbarActionsBox
-    let download: WorkspaceDownload
 
     func body(content: Content) -> some View {
         content.toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                WorkspaceDownloadIndicator(download: download)
-            }
-            .sharedBackgroundVisibility(.hidden)
             ToolbarItem(placement: .topBarTrailing) {
                 Button(action: { actions.onShowSettings() }) {
                     Label("Settings", systemImage: "gearshape")

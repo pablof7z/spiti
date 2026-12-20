@@ -1283,6 +1283,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
     @MainActor
     func testGroupDownloadKeepsHomeAndSidebarControlsInPlace() throws {
+        continueAfterFailure = false
         let app = XCUIApplication()
         let layouts = ["settled", "receiving", "waiting"].map { state in
             app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
@@ -1290,7 +1291,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
             app.launchEnvironment["SPITI_UI_REVIEW_DOWNLOAD"] = state
             app.launch()
 
-            let editor = app.textViews["Note text"].firstMatch
+            let editor = app.textViews.matching(
+                NSPredicate(format: "value CONTAINS %@", "Household Home")
+            ).firstMatch
             XCTAssertTrue(editor.waitForExistence(timeout: 10), app.debugDescription)
             let documentFrame = editor.frame
             capture("Home while download is \(state)", in: app)
@@ -1301,8 +1304,13 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
                 sidebarButton.tap()
             }
 
-            let settings = app.buttons[usesDrawer ? "tree-sheet-settings-button" : "sidebar-settings-button"].firstMatch
-            XCTAssertTrue(settings.waitForExistence(timeout: 5), app.debugDescription)
+            let sidebarAnchor = usesDrawer
+                ? app.buttons["tree-sheet-settings-button"].firstMatch
+                : app.cells["sidebar-home"].firstMatch
+            let visible = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "hittable == true"), object: sidebarAnchor
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 5), .completed, app.debugDescription)
             let indicator = app.descendants(matching: .any)["sync-download-status"].firstMatch
             if state == "settled" {
                 XCTAssertFalse(indicator.exists)
@@ -1312,15 +1320,15 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
                 XCTAssertEqual(indicator.value as? String, "3 of 8 notes downloaded")
             }
             capture("Sidebar while download is \(state)", in: app)
-            let settingsFrame = settings.frame
+            let sidebarFrame = sidebarAnchor.frame
             app.terminate()
-            return (document: documentFrame, settings: settingsFrame)
+            return (document: documentFrame, sidebar: sidebarFrame)
         }
 
         let settled = try XCTUnwrap(layouts.first)
         for layout in layouts.dropFirst() {
             XCTAssertEqual(layout.document, settled.document)
-            XCTAssertEqual(layout.settings, settled.settings)
+            XCTAssertEqual(layout.sidebar, settled.sidebar)
         }
     }
 
