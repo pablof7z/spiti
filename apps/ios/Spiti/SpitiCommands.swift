@@ -95,6 +95,8 @@ struct AppCommandHandler {
     var canOpenSettings: () -> Bool
     var openSettings: () -> Void
     var openNewWindow: () -> Void
+    var openWorkspaceWindow: ((WorkspaceLocation) -> Void)? = nil
+    var openFolder: (() -> Void)? = nil
 }
 
 /// Platform-agnostic command router (Mac Catalyst and iPadOS) that keeps active workspace
@@ -128,6 +130,7 @@ final class WorkspaceCommandRouter: ObservableObject {
     static func isAppScopedCommand(_ id: String) -> Bool {
         let normalized = CommandID.normalize(id)
         return normalized == CommandID.newWindow
+            || normalized == CommandID.openFolder
             || normalized == CommandID.settings
             || normalized == CommandID.addDevice
     }
@@ -136,6 +139,20 @@ final class WorkspaceCommandRouter: ObservableObject {
     func openNewWindowIfAvailable() -> Bool {
         guard let appHandler else { return false }
         appHandler.openNewWindow()
+        return true
+    }
+
+    @discardableResult
+    func openWorkspaceWindowIfAvailable(_ location: WorkspaceLocation) -> Bool {
+        guard let openWorkspace = appHandler?.openWorkspaceWindow else { return false }
+        openWorkspace(location)
+        return true
+    }
+
+    @discardableResult
+    func openFolderPickerIfAvailable() -> Bool {
+        guard let openFolder = appHandler?.openFolder else { return false }
+        openFolder()
         return true
     }
 
@@ -231,6 +248,11 @@ final class WorkspaceCommandRouter: ObservableObject {
                     appHandler.openNewWindow()
                     return .executed
                 }
+            case CommandID.openFolder:
+                if let openFolder = appHandler?.openFolder {
+                    openFolder()
+                    return .executed
+                }
             case CommandID.settings:
                 if let appHandler, appHandler.canOpenSettings() {
                     appHandler.openSettings()
@@ -289,6 +311,16 @@ final class WorkspaceCommandRouter: ObservableObject {
                 producesOutput: false,
                 available: hasWindow || appHandler != nil,
                 reason: (hasWindow || appHandler != nil) ? nil : "App window handler unavailable"
+            ),
+            Spec(
+                id: CommandID.openFolder,
+                title: "Open Folder…",
+                description: "Open any local directory as a Spiti+ workspace",
+                scope: "app",
+                mode: "ui",
+                producesOutput: false,
+                available: appHandler?.openFolder != nil,
+                reason: appHandler?.openFolder != nil ? nil : "Folder picker unavailable"
             ),
             Spec(
                 id: CommandID.settings,
@@ -777,6 +809,11 @@ struct SpitiCommands: Commands {
             .disabled(!capabilities.hasNewBrowserTab)
 
             #if targetEnvironment(macCatalyst)
+            Button("Open Folder…") {
+                router.dispatch(.command(id: CommandID.openFolder))
+            }
+            .hotkeyShortcut(shortcut(for: CommandID.openFolder))
+
             Button("New Window") {
                 router.dispatch(.command(id: CommandID.newWindow))
             }

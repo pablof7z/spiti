@@ -1,6 +1,9 @@
 import Combine
 import Foundation
 import NotesPeer
+#if targetEnvironment(macCatalyst)
+import SpitiHost
+#endif
 import UIKit
 
 @MainActor
@@ -204,6 +207,13 @@ final class WorkspacePool: ObservableObject {
     }
 
     func resolveFolder(for location: WorkspaceLocation) throws -> NotesFolder? {
+        if let localPath = groupRegistry.entry(forLocation: location)?.localFolderPath,
+           !localPath.isEmpty {
+            let folderURL = URL(fileURLWithPath: localPath, isDirectory: true)
+            let folder = try NotesFolder(url: folderURL, requiresSecurityAccess: false)
+            try folder.validateAccessible()
+            return folder
+        }
         guard let data = bookmarkData(for: location) else { return nil }
         do {
             var stale = false
@@ -213,7 +223,11 @@ final class WorkspacePool: ObservableObject {
                 relativeTo: nil,
                 bookmarkDataIsStale: &stale
             )
+            #if targetEnvironment(macCatalyst)
+            let folder = try NotesFolder(url: url, requiresSecurityAccess: false)
+            #else
             let folder = try NotesFolder(url: url)
+            #endif
             try folder.validateAccessible()
             if stale, let updated = try? folder.bookmark() {
                 setBookmark(updated, for: location)
@@ -226,22 +240,38 @@ final class WorkspacePool: ObservableObject {
 
     // MARK: - Selection & Registry Persistence
 
+    private static let localSelectionPrefix = "local:"
+
+    private static func parseLocationSelection(_ raw: String) -> WorkspaceLocation? {
+        if raw.hasPrefix(localSelectionPrefix) {
+            let shortID = String(raw.dropFirst(localSelectionPrefix.count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return shortID.isEmpty ? nil : .localFolder(shortID)
+        }
+        if let id = UUID(uuidString: raw) {
+            return .workspace(id)
+        }
+        return nil
+    }
+
     private static func loadSelectedLocation(in storageDirectory: URL) -> WorkspaceLocation {
         let file = storageDirectory.appendingPathComponent("active-workspace")
         guard let raw = try? String(contentsOf: file, encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines),
-              let id = UUID(uuidString: raw) else {
+              let location = parseLocationSelection(raw) else {
             return .legacyRoot
         }
-        return .workspace(id)
+        return location
     }
 
     func selectedLocation() throws -> WorkspaceLocation {
         do {
             let selection = try String(contentsOf: selectionFile, encoding: .utf8)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let id = UUID(uuidString: selection) else { throw CocoaError(.fileReadCorruptFile) }
-            return .workspace(id)
+            guard let location = Self.parseLocationSelection(selection) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            return location
         } catch CocoaError.fileReadNoSuchFile {
             return .legacyRoot
         }
@@ -256,6 +286,9 @@ final class WorkspacePool: ObservableObject {
         switch location {
         case .workspace(let id):
             try Data(id.uuidString.utf8).write(to: selectionFile, options: [.atomic, .completeFileProtection])
+        case .localFolder(let shortID):
+            let encoded = "\(Self.localSelectionPrefix)\(shortID)"
+            try Data(encoded.utf8).write(to: selectionFile, options: [.atomic, .completeFileProtection])
         case .legacyRoot:
             if FileManager.default.fileExists(atPath: selectionFile.path) {
                 try FileManager.default.removeItem(at: selectionFile)
@@ -271,9 +304,10 @@ final class WorkspacePool: ObservableObject {
 
     func syncRegistryMetadata(
         location: WorkspaceLocation,
-        groupID: UUID,
+        groupID: UUID?,
         name: String,
         memberCount: Int,
+        localFolderPath: String? = nil,
         activatedAt: Date? = nil
     ) {
         var next = groupRegistry
@@ -282,6 +316,7 @@ final class WorkspacePool: ObservableObject {
             groupID: groupID,
             name: name,
             memberCount: memberCount,
+            localFolderPath: localFolderPath,
             activatedAt: activatedAt
         ) {
             try? persistRegistry(next)
@@ -348,11 +383,13 @@ final class WorkspacePool: ObservableObject {
     }
 
     #if targetEnvironment(macCatalyst)
-    /// Prewarms all joined workspace sessions on macOS so P2P sync and the embedded
+    /// Prewarms all synced workspace sessions on macOS so P2P sync and the embedded
     /// `ControlRequest` socket host serve every joined group before binding the socket.
     func prewarmAllJoinedGroupsForControlHost() async {
-        _ = try? await openSession(for: lastActiveLocation, priority: .utility)
-        for entry in groupRegistry.sortedGroups {
+        if groupRegistry.entry(forLocation: lastActiveLocation)?.isSynced ?? !lastActiveLocation.isLocalFolder {
+            _ = try? await openSession(for: lastActiveLocation, priority: .utility)
+        }
+        for entry in groupRegistry.sortedGroups.filter(\.isSynced) {
             if entry.location != lastActiveLocation {
                 _ = try? await openSession(for: entry.location, priority: .utility)
             }
@@ -437,9 +474,111 @@ final class WorkspacePool: ObservableObject {
             return .success(commands: WorkspaceCommandRouter.shared.listCommandDescriptors())
         case .navigate(let navigate):
             return await handleNavigateCommand(navigate)
+        case .openFolder(let openFolder):
+            return await handleOpenFolderCommand(openFolder)
         case .run(let run):
             return await handleRunCommand(run)
         }
+    }
+
+    private func handleOpenFolderCommand(_ command: MacAppOpenFolderCommand) async -> MacAppCommandResponse {
+        let folderURL = URL(fileURLWithPath: command.folder, isDirectory: true)
+        let opened: (location: WorkspaceLocation, session: WorkspaceSession, resolvedRelativePath: String?)
+        do {
+            opened = try await openLocalFolder(
+                at: folderURL,
+                relativePath: command.path
+            )
+        } catch {
+            return .failure(error.localizedDescription)
+        }
+
+        let targetLocation = opened.location
+        let normalizedLogicalPath: String? = {
+            guard let rel = opened.resolvedRelativePath?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rel.isEmpty
+            else {
+                return nil
+            }
+            return SpitiNoteDeepLink.normalizePath("/\(rel)")
+        }()
+
+        // If a primary window for this workspace is already open, reuse/focus it unless `--new-window`
+        // specifically asked for a detached window on a specific path.
+        let existingWindowID = windowLocations.first(where: { $0.value == targetLocation && !detachedWindowIDs.contains($0.key) })?.key
+
+        if command.disposition == .newWindow, let normalizedLogicalPath, let hostWindowID = existingWindowID ?? primaryFallbackWindowID() {
+            guard let selection = opened.session.store.resolveSelection(forDeepLinkPath: normalizedLogicalPath) else {
+                return .failure("Could not resolve path: \(normalizedLogicalPath)")
+            }
+            let isDraft: Bool
+            if case .newDraft = selection { isDraft = true } else { isDraft = false }
+            let target = DetachedWindowTarget(
+                location: targetLocation,
+                sidebarSelection: selection,
+                autoFocus: isDraft || command.createIfMissing
+            )
+            pendingDetachedOpen = PendingDetachedOpen(
+                windowID: hostWindowID,
+                target: target,
+                activate: command.activate
+            )
+            if command.activate {
+                MacAppCommandServer.activateApplication()
+            }
+            return .success
+        }
+
+        let targetWindowID: UUID
+        if let existingWindowID {
+            targetWindowID = existingWindowID
+        } else {
+            // Open a new workspace window specifically for this local folder workspace!
+            if !WorkspaceCommandRouter.shared.openWorkspaceWindowIfAvailable(targetLocation) {
+                if !WorkspaceCommandRouter.shared.openNewWindowIfAvailable() {
+                    UIApplication.shared.requestSceneSessionActivation(
+                        nil,
+                        userActivity: nil,
+                        options: nil,
+                        errorHandler: nil
+                    )
+                }
+            }
+            var resolvedID: UUID? = nil
+            let deadline = Date().addingTimeInterval(4.0)
+            while Date() < deadline {
+                if let match = windowLocations.first(where: { $0.value == targetLocation && !detachedWindowIDs.contains($0.key) })?.key {
+                    resolvedID = match
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            if let resolvedID {
+                targetWindowID = resolvedID
+            } else if let fallback = primaryFallbackWindowID() {
+                if let entry = groupRegistry.entry(forLocation: targetLocation) {
+                    _ = try? await switchGroup(to: entry, in: fallback)
+                    pendingWindowSwitch = PendingWindowSwitch(windowID: fallback, location: targetLocation)
+                }
+                targetWindowID = fallback
+            } else {
+                return .failure("Timed out opening a Spiti+ window for \(folderURL.lastPathComponent).")
+            }
+        }
+
+        if let normalizedLogicalPath,
+           let deepLink = SpitiNoteDeepLink(
+               groupID: opened.session.store.groupID,
+               path: normalizedLogicalPath,
+               disposition: command.disposition == .newWindow ? nil : command.disposition
+           ) {
+            routeDeepLink(deepLink, toWindowID: targetWindowID, activate: command.activate)
+        }
+
+        if command.activate {
+            MacAppCommandServer.activateApplication()
+        }
+        return .success
     }
 
     private func handleRunCommand(_ command: MacAppRunCommand) async -> MacAppCommandResponse {
@@ -708,13 +847,24 @@ final class WorkspacePool: ObservableObject {
     func installSession(_ session: WorkspaceSession, activateIfForeground: Bool = true) {
         sessions[session.location] = session
         if let groupID = session.store.groupID, let groupName = session.store.groupName {
-            let existingDate = groupRegistry.entry(forLocation: session.location)?.lastActiveAt ?? Date()
+            let existingEntry = groupRegistry.entry(forLocation: session.location)
             syncRegistryMetadata(
                 location: session.location,
                 groupID: groupID,
                 name: groupName,
                 memberCount: session.store.roster?.choices.count ?? 0,
-                activatedAt: existingDate
+                localFolderPath: existingEntry?.localFolderPath,
+                activatedAt: existingEntry?.lastActiveAt ?? Date()
+            )
+        } else if session.location.isLocalFolder, let folder = session.store.folder {
+            let existingEntry = groupRegistry.entry(forLocation: session.location)
+            syncRegistryMetadata(
+                location: session.location,
+                groupID: nil,
+                name: existingEntry?.name ?? folder.url.lastPathComponent,
+                memberCount: 0,
+                localFolderPath: existingEntry?.localFolderPath ?? folder.url.standardizedFileURL.path,
+                activatedAt: existingEntry?.lastActiveAt ?? Date()
             )
         }
         if activateIfForeground && hasActiveWindow {
@@ -790,6 +940,7 @@ final class WorkspacePool: ObservableObject {
 
         let directory = location.directory(in: storageDirectory)
         let folder = try resolveFolder(for: location)
+        let isLocalDir = location.isLocalFolder
         let namespace = folder == nil ? location.storageIdentifier : nil
         let profile = profileStore
 
@@ -801,6 +952,7 @@ final class WorkspacePool: ObservableObject {
                 store = try await WorkspaceStore.openAsync(
                     rootDirectory: directory,
                     folder: folder,
+                    localDirectoryMode: isLocalDir,
                     cacheNamespace: namespace,
                     profileStore: profile,
                     priority: priority
@@ -819,12 +971,12 @@ final class WorkspacePool: ObservableObject {
         return try await task.value
     }
 
-    /// Lazily prewarms joined groups in the background after startup so switching groups
+    /// Lazily prewarms joined synced groups in the background after startup so switching groups
     /// is immediate and background groups stay synced while the app is active.
     func prewarmJoinedGroups(excluding primaryLocation: WorkspaceLocation) {
         prewarmTask?.cancel()
         let candidates = groupRegistry.groups
-            .filter { $0.location != primaryLocation }
+            .filter { $0.location != primaryLocation && $0.isSynced }
             .sorted { $0.lastActiveAt > $1.lastActiveAt }
             .prefix(max(0, maxWarmGroups - 1))
             .map(\.location)
@@ -939,6 +1091,7 @@ final class WorkspacePool: ObservableObject {
             groupID: session.store.groupID ?? entry.groupID,
             name: session.store.groupName ?? entry.name,
             memberCount: session.store.roster?.choices.count ?? entry.memberCount,
+            localFolderPath: entry.localFolderPath,
             activatedAt: Date()
         )
         try persistRegistry(next)
@@ -951,6 +1104,177 @@ final class WorkspacePool: ObservableObject {
         if hasActiveWindow {
             session.coordinator.setActive(true)
         }
+        return session
+    }
+
+    /// Canonicalizes `url` via `realpath`, resolving symlinks so symlink aliases share one workspace identity.
+    private static func canonicalizeDirectoryPath(_ url: URL) -> String {
+        if let resolved = realpath(url.path, nil) {
+            defer { free(resolved) }
+            return String(cString: resolved)
+        }
+        return url.standardizedFileURL.path
+    }
+
+    private var localWorkspaceRegistryBaseDirOverride: String? {
+        let env = ProcessInfo.processInfo.environment
+        if env["XCTestConfigurationFilePath"] != nil || env["SPITI_BENCHMARK_ISOLATED"] == "1" {
+            return storageDirectory.path
+        }
+        return nil
+    }
+
+    /// Opens an arbitrary local directory as a local-only Spiti+ workspace (no sync endpoint,
+    /// no `.household.json`, no blob copying). Reuses an existing registered workspace when
+    /// `folderURL` matches or falls inside a known workspace root (via canonical component matching).
+    func openLocalFolder(
+        at folderURL: URL,
+        relativePath: String? = nil
+    ) async throws -> (location: WorkspaceLocation, session: WorkspaceSession, resolvedRelativePath: String?) {
+        let canonicalPath = Self.canonicalizeDirectoryPath(folderURL)
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: canonicalPath, isDirectory: &isDir),
+              isDir.boolValue,
+              FileManager.default.isReadableFile(atPath: canonicalPath)
+        else {
+            throw NotesFolderError.unavailable
+        }
+
+        // Check if an existing registered workspace already encloses this canonical path.
+        if let (existingEntry, prefixRelative) = groupRegistry.matchEnclosingLocalFolder(for: canonicalPath) {
+            let combinedRelative: String? = {
+                switch (prefixRelative, relativePath) {
+                case (let pre?, let rel?) where !rel.isEmpty:
+                    return "\(pre)/\(rel)"
+                case (let pre?, _):
+                    return pre
+                case (nil, let rel?) where !rel.isEmpty:
+                    return rel
+                default:
+                    return nil
+                }
+            }()
+            let session = try await openSession(for: existingEntry.location, priority: .userInitiated)
+            var next = groupRegistry
+            next.upsert(
+                location: existingEntry.location,
+                groupID: session.store.groupID ?? existingEntry.groupID,
+                name: session.store.groupName ?? existingEntry.name,
+                memberCount: session.store.roster?.choices.count ?? existingEntry.memberCount,
+                localFolderPath: existingEntry.localFolderPath,
+                activatedAt: Date()
+            )
+            try persistRegistry(next)
+            try writeSelectedLocation(existingEntry.location)
+            return (existingEntry.location, session, combinedRelative)
+        }
+
+        // Register or resolve in the shared ~/.spiti/workspaces.json registry.
+        let shortID: String
+        let rootPath: String
+        let workspaceName: String
+        let prefixRelative: String?
+        #if targetEnvironment(macCatalyst)
+        let matched = try localWorkspaceRegisterOrResolve(
+            folderPath: canonicalPath,
+            baseDirOverride: localWorkspaceRegistryBaseDirOverride
+        )
+        shortID = matched.record.id
+        rootPath = matched.record.rootPath
+        workspaceName = matched.record.name
+        prefixRelative = matched.relativePath
+        #else
+        shortID = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8)).lowercased()
+        rootPath = canonicalPath
+        workspaceName = URL(fileURLWithPath: canonicalPath).lastPathComponent
+        prefixRelative = nil
+        #endif
+
+        let location = WorkspaceLocation.localFolder(shortID)
+        var next = groupRegistry
+        next.upsert(
+            location: location,
+            groupID: nil,
+            name: workspaceName,
+            memberCount: 0,
+            localFolderPath: rootPath,
+            activatedAt: Date()
+        )
+        try persistRegistry(next)
+
+        let session = try await openSession(for: location, priority: .userInitiated)
+        try writeSelectedLocation(location)
+
+        let combinedRelative: String? = {
+            switch (prefixRelative, relativePath) {
+            case (let pre?, let rel?) where !rel.isEmpty:
+                return "\(pre)/\(rel)"
+            case (let pre?, _):
+                return pre
+            case (nil, let rel?) where !rel.isEmpty:
+                return rel
+            default:
+                return nil
+            }
+        }()
+        return (location, session, combinedRelative)
+    }
+
+    /// Promotes an unlinked local folder workspace in place to a synced workspace.
+    /// Idempotent: retrying after an interrupted promotion preserves existing edits and group
+    /// identity without creating duplicate workspace registrations.
+    func promoteLocalWorkspaceToSync(
+        location: WorkspaceLocation,
+        name: String,
+        displayName: String
+    ) async throws -> WorkspaceSession {
+        let session = try await openSession(for: location, priority: .userInitiated)
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName = trimmedName.isEmpty
+            ? (groupRegistry.entry(forLocation: location)?.name ?? session.store.folder?.url.lastPathComponent ?? "Workspace")
+            : trimmedName
+        let resolvedDisplayName = displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? profileStore.load().displayName
+            : displayName
+
+        if session.store.groupID == nil {
+            try session.coordinator.createGroup(name: resolvedName, displayName: resolvedDisplayName)
+        }
+        // Reconcile now that PEOPLE_ROOM exists so non-ignored local assets are ingested while
+        // ~/.spiti/ignore, .gitignore, and out-of-root symlinks remain excluded.
+        await session.store.reconcileFolderAsync(forceReload: true, notifyExternalEdit: false)
+
+        guard let groupID = session.store.groupID else {
+            throw GroupSwitchError.workspaceUnavailable
+        }
+        let finalName = session.store.groupName ?? resolvedName
+        let existingPath = groupRegistry.entry(forLocation: location)?.localFolderPath
+            ?? session.store.folder?.url.standardizedFileURL.path
+
+        var next = groupRegistry
+        next.upsert(
+            location: location,
+            groupID: groupID,
+            name: finalName,
+            memberCount: session.store.roster?.choices.count ?? 1,
+            localFolderPath: existingPath,
+            activatedAt: Date()
+        )
+        try persistRegistry(next)
+
+        #if targetEnvironment(macCatalyst)
+        if let shortID = location.localFolderShortID {
+            _ = try? localWorkspaceUpdateGroup(
+                id: shortID,
+                groupId: groupID.uuidString.lowercased(),
+                name: finalName,
+                baseDirOverride: localWorkspaceRegistryBaseDirOverride
+            )
+        }
+        #endif
+
+        session.coordinator.setActive(true)
+        sessionRevision += 1
         return session
     }
 
@@ -1088,7 +1412,7 @@ final class WorkspacePool: ObservableObject {
             return false
             #endif
         }()
-        let existingIDs = groupRegistry.groups.map(\.groupID)
+        let existingIDs = groupRegistry.groups.compactMap(\.groupID)
         let transfer = try await pairingCoordinator.pairWithHost(
             link: link,
             existingGroupIDs: existingIDs,
@@ -1230,13 +1554,27 @@ final class WorkspacePool: ObservableObject {
         return session
     }
 
-    private func cleanupRemovedGroup(groupID: UUID, location: WorkspaceLocation, store: WorkspaceStore) {
-        store.prunePersonalSettings(forGroupID: groupID)
+    private func cleanupRemovedGroup(groupID: UUID?, location: WorkspaceLocation, store: WorkspaceStore) {
+        if let groupID {
+            store.prunePersonalSettings(forGroupID: groupID)
+        }
         if case .workspace = location {
             let dir = location.directory(in: storageDirectory)
             let mirror = AppleCalendarMirrorCoordinator(rootDirectory: dir)
             mirror.disableAll(removeCalendars: true)
             try? FileManager.default.removeItem(at: dir)
+        } else if case .localFolder(let shortID) = location {
+            // Remove only Spiti+ metadata under ~/.spiti/workspaces/<short-id>/ — never touch user files!
+            let dir = location.directory(in: storageDirectory)
+            let mirror = AppleCalendarMirrorCoordinator(rootDirectory: dir)
+            mirror.disableAll(removeCalendars: true)
+            try? FileManager.default.removeItem(at: dir)
+            #if targetEnvironment(macCatalyst)
+            _ = try? localWorkspaceRemove(
+                id: shortID,
+                baseDirOverride: localWorkspaceRegistryBaseDirOverride
+            )
+            #endif
         }
     }
 
@@ -1262,8 +1600,9 @@ final class WorkspacePool: ObservableObject {
             let hadFallback = groupRegistry.fallbackEntry(excluding: activeLocation) != nil
             var nextRegistry = groupRegistry
             nextRegistry.remove(location: activeLocation)
-            let unlinkingGroupID = current.store.groupID ?? entry.groupID
-            current.store.prunePersonalSettings(forGroupID: unlinkingGroupID)
+            if let unlinkingGroupID = current.store.groupID ?? entry.groupID {
+                current.store.prunePersonalSettings(forGroupID: unlinkingGroupID)
+            }
 
             let replacement: WorkspaceSession
             if let fallback = nextRegistry.fallbackEntry(excluding: activeLocation) {
@@ -1273,6 +1612,7 @@ final class WorkspacePool: ObservableObject {
                     groupID: replacement.store.groupID ?? fallback.groupID,
                     name: replacement.store.groupName ?? fallback.name,
                     memberCount: replacement.store.roster?.choices.count ?? fallback.memberCount,
+                    localFolderPath: fallback.localFolderPath,
                     activatedAt: Date()
                 )
                 try persistRegistry(nextRegistry)
@@ -1286,7 +1626,9 @@ final class WorkspacePool: ObservableObject {
                     profileStore: profileStore,
                     priority: .userInitiated
                 )
-                try current.store.copyNotesForOfflineUse(to: backupStore)
+                if !entry.location.isLocalFolder {
+                    try current.store.copyNotesForOfflineUse(to: backupStore)
+                }
                 try persistRegistry(nextRegistry)
                 try writeSelectedLocation(backupLocation)
                 replacement = makeSession(from: backupStore, location: backupLocation)

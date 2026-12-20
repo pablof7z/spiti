@@ -8,12 +8,18 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use notes_peer::{
-    logical_path::LogicalPath,
-    plugins::spiti_plugin_api::{CommandDescriptor, CommandExecutionMode, CommandScope},
+use notes_peer::plugins::spiti_plugin_api::{
+    CommandDescriptor, CommandExecutionMode, CommandScope,
 };
 use serde::{Deserialize, Serialize};
-use spiti_host::control_socket::ControlRequest;
+use spiti_host::{
+    config::ResolvedConfig,
+    control_socket::ControlRequest,
+    local_workspaces,
+    open_resolver::{
+        KnownWorkspaceRoot, OpenResolveInput, ResolvedOpenTarget, resolve_open_target,
+    },
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
@@ -38,8 +44,21 @@ struct AppCommandRequest<P> {
 
 #[derive(Debug, Serialize)]
 struct NavigateParams<'a> {
-    group: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group: Option<String>,
     path: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    disposition: Option<&'static str>,
+    activate: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenFolderParams<'a> {
+    folder: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<&'a str>,
+    create_if_missing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     disposition: Option<&'static str>,
     activate: bool,
@@ -83,29 +102,215 @@ struct DiscoveryReport {
     collisions: Vec<String>,
 }
 
-pub(crate) async fn open(socket: &Path, selector: Option<&str>, args: OpenArgs) -> Result<()> {
-    let logical_path = LogicalPath::parse(&args.path)
-        .with_context(|| format!("invalid Spiti+ path {:?}", args.path))?;
-    let (group_id, _) = resolve_group(socket, selector).await?;
+pub(crate) async fn open(
+    socket: &Path,
+    explicit_flag: Option<&str>,
+    env_selector: Option<&str>,
+    args: OpenArgs,
+) -> Result<()> {
+    let cwd = env::current_dir().context("could not determine current working directory")?;
+    let home_dir = env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let known_roots = collect_known_workspace_roots();
+
+    // Only touch the daemon for default-workspace prefix probing when no explicit CLI selector
+    // was given and the path does not already exist on disk.
+    let raw_trimmed = args.path.trim();
+    let needs_default_probe = explicit_flag.is_none()
+        && raw_trimmed != "/"
+        && !raw_trimmed.starts_with("./")
+        && !raw_trimmed.starts_with("../")
+        && !raw_trimmed.starts_with("~/")
+        && raw_trimmed != "."
+        && raw_trimmed != ".."
+        && raw_trimmed != "~";
+
+    let (default_group_id, default_logical_paths) = if needs_default_probe {
+        probe_default_workspace_paths(socket, env_selector).await
+    } else {
+        (None, BTreeSet::new())
+    };
+
+    let resolved = resolve_open_target(
+        &OpenResolveInput {
+            raw_target: &args.path,
+            cwd: &cwd,
+            home_dir: home_dir.as_deref(),
+            explicit_workspace_flag: explicit_flag,
+            env_workspace: env_selector,
+            known_roots: &known_roots,
+            has_default_workspace: default_group_id.is_some(),
+        },
+        |candidate| default_logical_paths.contains(candidate.as_str()),
+    )?;
+
     let disposition = disposition_query_value(&args);
 
-    if args.print_url {
-        let url = build_open_url(group_id, logical_path.as_str(), disposition);
-        writeln!(stdout().lock(), "{url}")?;
-        return Ok(());
-    }
+    match resolved {
+        ResolvedOpenTarget::WorkspacePath {
+            group_id,
+            selector,
+            logical_path,
+        } => {
+            let resolved_group_id = match group_id.or(default_group_id) {
+                Some(id) if selector.is_none() => Some(id),
+                _ => match resolve_group(socket, selector.as_deref()).await {
+                    Ok((id, _)) => Some(id),
+                    // Allow `spiti open /` without -w when daemon is stopped (Mac app navigates active workspace).
+                    Err(_)
+                        if explicit_flag.is_none()
+                            && logical_path.as_str() == "/"
+                            && !args.print_url =>
+                    {
+                        None
+                    }
+                    Err(err) => return Err(err),
+                },
+            };
 
-    let request = AppCommandRequest {
-        command: "navigate",
-        params: Some(NavigateParams {
-            group: group_id.hyphenated().to_string(),
-            path: logical_path.as_str(),
-            disposition,
-            activate: !args.background,
-        }),
+            if args.print_url {
+                let id = resolved_group_id.context(
+                    "could not resolve workspace ID for --print-url; pass -w <workspace> or start `spiti headless`",
+                )?;
+                let url = build_open_url(id, logical_path.as_str(), disposition);
+                writeln!(stdout().lock(), "{url}")?;
+                return Ok(());
+            }
+
+            let request = AppCommandRequest {
+                command: "navigate",
+                params: Some(NavigateParams {
+                    group: resolved_group_id.map(|id| id.hyphenated().to_string()),
+                    path: logical_path.as_str(),
+                    disposition,
+                    activate: !args.background,
+                }),
+            };
+            let _ = send_app_command(&request, args.background, "open").await?;
+            Ok(())
+        }
+        ResolvedOpenTarget::LocalDirectory {
+            canonical_dir,
+            relative_path,
+            create_if_missing,
+        } => {
+            let folder_str = canonical_dir.to_string_lossy().into_owned();
+            if args.print_url {
+                let url = build_open_folder_url(
+                    &folder_str,
+                    relative_path.as_deref(),
+                    create_if_missing,
+                    disposition,
+                );
+                writeln!(stdout().lock(), "{url}")?;
+                return Ok(());
+            }
+
+            let request = AppCommandRequest {
+                command: "open-folder",
+                params: Some(OpenFolderParams {
+                    folder: &folder_str,
+                    path: relative_path.as_deref(),
+                    create_if_missing,
+                    disposition,
+                    activate: !args.background,
+                }),
+            };
+            let _ = send_app_command(&request, args.background, "open").await?;
+            Ok(())
+        }
+    }
+}
+
+fn collect_known_workspace_roots() -> Vec<KnownWorkspaceRoot> {
+    let mut roots = Vec::new();
+    // 1. Daemon-managed synced group markdown roots (~/spiti/groups/<uuid>/markdown).
+    if let Ok(cfg) = ResolvedConfig::load(None, None, None)
+        && let Ok(entries) = std::fs::read_dir(&cfg.groups_dir)
+    {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            let Ok(group_id) = Uuid::parse_str(name_str) else {
+                continue;
+            };
+            let md_dir = entry.path().join("markdown");
+            if let Ok(canonical) = std::fs::canonicalize(&md_dir)
+                && canonical.is_dir()
+            {
+                roots.push(KnownWorkspaceRoot {
+                    canonical_root: canonical,
+                    synced_group_id: Some(group_id),
+                });
+            }
+        }
+    }
+    // 2. Registered local directory workspaces (~/.spiti/workspaces.json).
+    if let Ok(base_dir) = local_workspaces::default_workspaces_base_dir()
+        && let Ok(records) = local_workspaces::load_registry(&base_dir)
+    {
+        for record in records {
+            let canonical = std::fs::canonicalize(&record.root_path)
+                .unwrap_or_else(|_| PathBuf::from(&record.root_path));
+            let synced_group_id = record
+                .group_id
+                .as_deref()
+                .and_then(|raw| Uuid::parse_str(raw).ok());
+            roots.push(KnownWorkspaceRoot {
+                canonical_root: canonical,
+                synced_group_id,
+            });
+        }
+    }
+    roots
+}
+
+async fn probe_default_workspace_paths(
+    socket: &Path,
+    env_selector: Option<&str>,
+) -> (Option<Uuid>, BTreeSet<String>) {
+    let Ok((group_id, _)) = resolve_group(socket, env_selector).await else {
+        return (None, BTreeSet::new());
     };
-    let _ = send_app_command(&request, args.background, "open").await?;
-    Ok(())
+    let mut prefixes = BTreeSet::new();
+    let req = ControlRequest::List {
+        group: Some(group_id.hyphenated().to_string()),
+        prefix: None,
+    };
+    if let Ok(value) = rpc(socket, &req).await
+        && let Some(notes) = value.get("notes").and_then(|v| v.as_array())
+    {
+        for note in notes {
+            let Some(raw) = note
+                .get("path")
+                .or_else(|| note.get("logical_path"))
+                .and_then(|v| v.as_str())
+            else {
+                continue;
+            };
+            let normalized = raw
+                .strip_suffix(".md")
+                .or_else(|| raw.strip_suffix(".MD"))
+                .unwrap_or(raw);
+            let clean = if normalized.starts_with('/') {
+                normalized.to_owned()
+            } else {
+                format!("/{normalized}")
+            };
+            let segments: Vec<&str> = clean
+                .trim_start_matches('/')
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .collect();
+            for len in 1..=segments.len() {
+                prefixes.insert(format!("/{}", segments[..len].join("/")));
+            }
+        }
+    }
+    (Some(group_id), prefixes)
 }
 
 pub(crate) async fn run_app_command(
@@ -594,6 +799,28 @@ pub(crate) fn build_open_url(
         group_id.hyphenated(),
         percent_encode_query_value(logical_path)
     );
+    if let Some(disposition) = disposition {
+        let _ = write!(url, "&disposition={disposition}");
+    }
+    url
+}
+
+pub(crate) fn build_open_folder_url(
+    folder_path: &str,
+    relative_path: Option<&str>,
+    create_if_missing: bool,
+    disposition: Option<&str>,
+) -> String {
+    let mut url = format!(
+        "spiti://folder?path={}",
+        percent_encode_query_value(folder_path)
+    );
+    if let Some(file) = relative_path {
+        let _ = write!(url, "&file={}", percent_encode_query_value(file));
+    }
+    if create_if_missing {
+        url.push_str("&create=1");
+    }
     if let Some(disposition) = disposition {
         let _ = write!(url, "&disposition={disposition}");
     }

@@ -219,8 +219,9 @@ enum MacUnsandboxedMigration {
         var supersededAnyStaleDestination = false
 
         for entry in sourceRegistry.groups {
+            guard let groupID = entry.groupID else { continue }
             let srcDir = entry.location.directory(in: sourceRoot)
-            if let existing = destRegistry.entry(forGroupID: entry.groupID) {
+            if let existing = destRegistry.entry(forGroupID: groupID) {
                 let existingDir = existing.location.directory(in: destRoot)
                 let srcFreshness = workspaceFreshnessDate(
                     directory: srcDir,
@@ -235,9 +236,9 @@ enum MacUnsandboxedMigration {
                 // If the destination already holds an equal-or-newer copy of this group,
                 // keep the destination and record the conflict.
                 if dstFreshness >= srcFreshness {
-                    if !report.migratedContainerGroups.contains(entry.groupID) &&
-                       !report.destinationConflicts.contains(entry.groupID) {
-                        report.destinationConflicts.append(entry.groupID)
+                    if !report.migratedContainerGroups.contains(groupID) &&
+                       !report.destinationConflicts.contains(groupID) {
+                        report.destinationConflicts.append(groupID)
                     }
                     continue
                 }
@@ -270,13 +271,13 @@ enum MacUnsandboxedMigration {
 
             destRegistry.upsert(
                 location: entry.location,
-                groupID: entry.groupID,
+                groupID: groupID,
                 name: entry.name,
                 memberCount: entry.memberCount,
                 activatedAt: entry.lastActiveAt
             )
-            if !report.migratedContainerGroups.contains(entry.groupID) {
-                report.migratedContainerGroups.append(entry.groupID)
+            if !report.migratedContainerGroups.contains(groupID) {
+                report.migratedContainerGroups.append(groupID)
             }
         }
 
