@@ -141,6 +141,26 @@ class InlineViewDocumentTests {
     }
 
     @Test
+    fun `renaming a view preserves a fence with unsupported query options`() {
+        val source = """
+            ---
+            type: view
+            ---
+            # Before
+
+            ```spiti-view
+            {"sort":{"by":["title"],"limit":3},"where":["path","under","plans"],"viewAs":"future-layout"}
+            ```
+        """.trimIndent()
+        val view = checkNotNull(ViewDocument.parse("view.md", source))
+        assertNull(ViewDocument.parseBlock(checkNotNull(ViewDocument.extractViewBlockJSON(source))))
+
+        val renamed = ViewDocument.serialize(view.copy(title = "After"), source)
+
+        assertEquals(source.replace("# Before", "# After"), renamed)
+    }
+
+    @Test
     fun `closed fences retain canonical ranges and unrelated source`() {
         val source = "Before\r\n\r\n~~~~spiti-view\r\n" +
             "{\"viewAs\":\"todos\",\"unknown\":{\"preserve\":true}}\r\n~~~~\r\n\r\nAfter"

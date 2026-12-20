@@ -330,14 +330,28 @@ object ViewDocument {
     fun serialize(view: WorkspaceView, existingMarkdown: String? = null): String {
         var doc = NoteDocument(existingMarkdown.orEmpty())
         val priorJSON = extractViewBlockJSON(doc.body)
-        val priorFields = priorJSON?.let { json ->
-            runCatching { wireJson.parseToJsonElement(json) as? JsonObject }.getOrNull()
-        }.orEmpty()
         val priorPayload = priorJSON?.let(::parseBlock)
         if (!doc.isView) doc = NoteDocument(doc.settingType("view"))
         val icon = view.icon?.trim()?.ifEmpty { null }
         if (icon != doc.propertyValue("icon")) doc = NoteDocument(doc.settingRawIconProperty(icon))
         val payload = view.blockPayload()
+        val title = view.title.trim().ifEmpty { WorkspacePath.displayName(view.id) }
+        val eol = newlineOf(doc.body, newlineOf(doc.source))
+        val body = when {
+            doc.title == title -> doc.body
+            doc.title != null -> SegmentedDocumentCodec.updatingLeadingTitleInBody(doc.body, title)
+            doc.body.isEmpty() -> "# $title$eol"
+            else -> "# $title$eol$eol${doc.body}"
+        }
+        // A metadata-only edit can retain a query that this client cannot decode.
+        if (priorJSON != null && priorPayload == null &&
+            payload.authoredOptions.isEmpty() && payload.extendsPath == null
+        ) {
+            return doc.replacingBody(body)
+        }
+        val priorFields = priorJSON?.let { json ->
+            runCatching { wireJson.parseToJsonElement(json) as? JsonObject }.getOrNull()
+        }.orEmpty()
         val fields = priorFields.filterKeys { it !in wireKeys }.toMutableMap()
         payload.extendsPath?.takeUnless { it.isBlank() }?.let { fields["extends"] = JsonPrimitive(it) }
         payload.filter?.let { filter ->
@@ -358,14 +372,6 @@ object ViewDocument {
         }
         payload.showMatchingCount?.let { fields[Option.SHOW_COUNT.wireKey] = JsonPrimitive(it) }
         payload.showUnreadIndicator?.let { fields[Option.SHOW_UNREAD.wireKey] = JsonPrimitive(it) }
-        val title = view.title.trim().ifEmpty { WorkspacePath.displayName(view.id) }
-        val eol = newlineOf(doc.body, newlineOf(doc.source))
-        val body = when {
-            doc.title == title -> doc.body
-            doc.title != null -> SegmentedDocumentCodec.updatingLeadingTitleInBody(doc.body, title)
-            doc.body.isEmpty() -> "# $title$eol"
-            else -> "# $title$eol$eol${doc.body}"
-        }
         return doc.replacingBody(writingFence(body, JsonObject(fields), eol))
     }
 
