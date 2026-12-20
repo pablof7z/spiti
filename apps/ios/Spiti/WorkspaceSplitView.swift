@@ -88,6 +88,8 @@ struct WorkspaceSplitView: View {
     @AppStorage("spiti.notePropertiesInspectorOpen") private var persistedInspectorOpen = false
     @State private var propertiesInspector = WorkspacePropertiesInspectorController()
     @State private var expandedNodeIDs: Set<String> = []
+    @State private var hoistState = WorkspaceSidebarHoistState()
+    @State private var pendingSidebarNavigationTarget: WorkspaceSidebarSelection?
     @State private var pendingDeletePaths: [String] = []
     @State private var appearanceTarget: SettingsPathTarget?
     @State private var deleteErrorMessage: String?
@@ -98,8 +100,13 @@ struct WorkspaceSplitView: View {
     @State private var macTopBarHeight: CGFloat = 0
     @State private var macBottomBarHeight: CGFloat = 0
     @State private var macSplitContainerSize: CGSize = .zero
+    @State private var lastObservedActivePaneID: UUID?
     @StateObject private var hookErrorMonitor = MacHookErrorMonitor()
     #endif
+
+    private var pinnedPathsLower: Set<String> {
+        Set(store.pinnedEntries.map { $0.path.lowercased() })
+    }
 
     var body: some View {
         let _ = store.revisionTick
@@ -134,11 +141,43 @@ struct WorkspaceSplitView: View {
         .onChange(of: selection) { _, newValue in
             detailNavPath = []
             if showsSidebar {
+                let origin: SidebarNavigationOrigin
+                if let pending = pendingSidebarNavigationTarget, pending == newValue {
+                    pendingSidebarNavigationTarget = nil
+                    origin = .sidebar
+                } else {
+                    #if targetEnvironment(macCatalyst)
+                    if let currentPaneID = layoutController?.activePaneID,
+                       let previousPaneID = lastObservedActivePaneID,
+                       currentPaneID != previousPaneID {
+                        lastObservedActivePaneID = currentPaneID
+                        origin = .paneFocusSwitch
+                    } else {
+                        lastObservedActivePaneID = layoutController?.activePaneID
+                        origin = .detailNavigation
+                    }
+                    #else
+                    origin = .detailNavigation
+                    #endif
+                }
+                if origin != .sidebar {
+                    hoistState.applyNavigation(
+                        selection: newValue,
+                        origin: origin,
+                        tree: tree,
+                        pinnedPathsLower: pinnedPathsLower
+                    )
+                }
                 expandAncestorsIfNeeded(for: newValue, in: tree)
             }
         }
         .onChange(of: store.revisionTick) { _, _ in
             if showsSidebar {
+                hoistState.reconcile(
+                    tree: tree,
+                    pinnedPathsLower: pinnedPathsLower,
+                    currentSelectionNotePath: selection?.activeNotePath
+                )
                 expandAncestorsIfNeeded(for: selection, in: tree)
             }
         }
@@ -148,10 +187,25 @@ struct WorkspaceSplitView: View {
                 onPersist: showsSidebar ? { persistedInspectorOpen = $0 } : nil
             )
             if showsSidebar {
+                #if targetEnvironment(macCatalyst)
+                lastObservedActivePaneID = layoutController?.activePaneID
+                #endif
+                hoistState.applyNavigation(
+                    selection: selection,
+                    origin: .sidebar,
+                    tree: tree,
+                    pinnedPathsLower: pinnedPathsLower
+                )
                 expandAncestorsIfNeeded(for: selection, in: tree)
             }
         }
         #if targetEnvironment(macCatalyst)
+        .onChange(of: layoutController?.activePaneID) { _, newPaneID in
+            guard showsSidebar else { return }
+            if layoutController?.activeSelection == selection {
+                lastObservedActivePaneID = newPaneID
+            }
+        }
         .safeAreaInset(edge: .top, spacing: 0) {
             if showsSidebar, !hookErrorMonitor.visibleErrors.isEmpty {
                 MacHookFailureBanner(errors: hookErrorMonitor.visibleErrors) {
@@ -241,6 +295,15 @@ struct WorkspaceSplitView: View {
         }
         .onChange(of: store.groupID) { _, _ in
             attachPluginHost()
+            hoistState.reset()
+            if showsSidebar {
+                hoistState.applyNavigation(
+                    selection: selection,
+                    origin: .sidebar,
+                    tree: store.sidebarTree,
+                    pinnedPathsLower: pinnedPathsLower
+                )
+            }
         }
         .onChange(of: expandedNodeIDs) { _, updated in
             for id in updated {
@@ -438,16 +501,43 @@ struct WorkspaceSplitView: View {
             },
             selection: $selection,
             expandedNodeIDs: $expandedNodeIDs,
+            hoistRootPath: hoistState.hoistRootPath,
+            onSelectHoistRoot: { targetRootPath in
+                hoistState.applyNavigation(
+                    selection: selection,
+                    origin: .breadcrumbOverride(targetRootPath),
+                    tree: tree,
+                    pinnedPathsLower: pinnedPathsLower
+                )
+                expandAncestorsIfNeeded(for: selection, in: tree)
+            },
             onSelect: { target in
                 #if targetEnvironment(macCatalyst)
                 if handleMacModifiedOpen(target: target, sourcePaneID: nil) { return }
                 #endif
+                pendingSidebarNavigationTarget = target
+                hoistState.applyNavigation(
+                    selection: target,
+                    origin: .sidebar,
+                    tree: tree,
+                    pinnedPathsLower: pinnedPathsLower
+                )
                 onSelectHistoryTarget(target)
             },
             onOpenPinned: { entry in
+                let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(entry.path)
+                    ? .home
+                    : .note(path: entry.path)
                 #if targetEnvironment(macCatalyst)
-                if handleMacModifiedOpen(target: .note(path: entry.path), sourcePaneID: nil) { return }
+                if handleMacModifiedOpen(target: target, sourcePaneID: nil) { return }
                 #endif
+                pendingSidebarNavigationTarget = target
+                hoistState.applyNavigation(
+                    selection: target,
+                    origin: .sidebar,
+                    tree: tree,
+                    pinnedPathsLower: pinnedPathsLower
+                )
                 onOpenEntry(entry.path)
             },
             onSetPinned: { path, isPinned in
@@ -1163,6 +1253,12 @@ struct WorkspaceSplitView: View {
             updatedExpanded.insert(expandTargetID)
         }
         expandedNodeIDs = updatedExpanded
+        hoistState.remapMovedPaths(result.pathMapping)
+        hoistState.reconcile(
+            tree: store.sidebarTree,
+            pinnedPathsLower: pinnedPathsLower,
+            currentSelectionNotePath: selection?.activeNotePath
+        )
 
         layoutController?.remapMovedPaths(result.pathMapping)
         if case .note(let activePath) = selection,

@@ -780,6 +780,113 @@ enum WorkspaceSidebarTree {
         let childDirectory: String
     }
 
+    struct HoistBreadcrumbItem: Equatable, Hashable {
+        let title: String
+        /// `nil` represents the workspace root (`Home` / `/`).
+        let notePath: String?
+        let logicalPath: String
+    }
+
+    struct HoistContext: Equatable {
+        let rootNode: WorkspaceSidebarNode
+        /// Full ancestor trail from `[Home, ..., rootNode]`.
+        let breadcrumbs: [HoistBreadcrumbItem]
+        let children: [WorkspaceSidebarNode]
+        let childDirectory: String
+    }
+
+    /// Returns the ancestor-to-target node chain `[topLevel, ..., targetNode]` for `targetPath`,
+    /// or `nil` if `targetPath` is not present in `nodes`.
+    static func nodeChain(
+        forNotePath targetPath: String,
+        in nodes: [WorkspaceSidebarNode]
+    ) -> [WorkspaceSidebarNode]? {
+        for node in nodes {
+            if node.notePath.caseInsensitiveCompare(targetPath) == .orderedSame {
+                return [node]
+            }
+            if let children = node.children,
+               let tail = nodeChain(forNotePath: targetPath, in: children) {
+                return [node] + tail
+            }
+        }
+        return nil
+    }
+
+    /// Resolves the deepest pinned container (longest-prefix match) along the ancestor chain
+    /// of `targetPath` (including `targetPath` itself). Leaf pins, pinned Views without children,
+    /// and the workspace root are excluded so hoisting never empties the sidebar tree.
+    static func longestPrefixPinnedContainer(
+        forNotePath targetPath: String,
+        in tree: [WorkspaceSidebarNode],
+        pinnedPathsLower: Set<String>
+    ) -> WorkspaceSidebarNode? {
+        guard !targetPath.isEmpty,
+              !WorkspacePath.isRoot(targetPath),
+              !pinnedPathsLower.isEmpty,
+              let chain = nodeChain(forNotePath: targetPath, in: tree) else {
+            return nil
+        }
+        for node in chain.reversed() {
+            if !WorkspacePath.isRoot(node.notePath),
+               pinnedPathsLower.contains(node.notePath.lowercased()),
+               !(node.children?.isEmpty ?? true) {
+                return node
+            }
+        }
+        return nil
+    }
+
+    /// Builds the hoisted sidebar tree context and location breadcrumb trail for `rootNotePath`.
+    /// Returns `nil` if the node does not exist in `tree` or has no children.
+    static func hoistContext(
+        forRootNotePath rootNotePath: String,
+        in tree: [WorkspaceSidebarNode]
+    ) -> HoistContext? {
+        guard !rootNotePath.isEmpty,
+              !WorkspacePath.isRoot(rootNotePath),
+              let chain = nodeChain(forNotePath: rootNotePath, in: tree),
+              let rootNode = chain.last,
+              let children = rootNode.children,
+              !children.isEmpty else {
+            return nil
+        }
+        var breadcrumbs: [HoistBreadcrumbItem] = [
+            HoistBreadcrumbItem(
+                title: "Home",
+                notePath: nil,
+                logicalPath: WorkspacePath.rootLogicalPath
+            ),
+        ]
+        breadcrumbs.append(contentsOf: chain.map {
+            HoistBreadcrumbItem(
+                title: $0.title,
+                notePath: $0.notePath,
+                logicalPath: $0.logicalPath
+            )
+        })
+        return HoistContext(
+            rootNode: rootNode,
+            breadcrumbs: breadcrumbs,
+            children: children,
+            childDirectory: rootNode.childDirectory
+        )
+    }
+
+    /// Returns true if `notePath` sits strictly below `rootNotePath` inside `tree`.
+    static func isDescendant(
+        notePath: String,
+        ofRootNotePath rootNotePath: String,
+        in tree: [WorkspaceSidebarNode]
+    ) -> Bool {
+        guard let chain = nodeChain(forNotePath: notePath, in: tree), chain.count > 1 else {
+            return false
+        }
+        return chain.dropLast().contains {
+            $0.notePath.caseInsensitiveCompare(rootNotePath) == .orderedSame
+        }
+    }
+
     static func node(forNotePath targetPath: String, in nodes: [WorkspaceSidebarNode]) -> WorkspaceSidebarNode? {
         for node in nodes {
             if node.notePath.caseInsensitiveCompare(targetPath) == .orderedSame {
@@ -1311,5 +1418,221 @@ enum WorkspaceSidebarTree {
             }
         }
         return false
+    }
+}
+
+enum SidebarNavigationOrigin: Equatable {
+    /// Explicit click on a sidebar row (`.home`, `.pinned`, `.note`) or initial restore.
+    case sidebar
+    /// Navigation triggered inside detail content (wikilinks, `⌘P`, Back/Forward, cards, new note).
+    case detailNavigation
+    /// Switching focus between existing Mac Catalyst split panes or tabs.
+    case paneFocusSwitch
+    /// Explicit tap on the hoist breadcrumb header (`nil` = Home/de-hoist, non-nil = ancestor container).
+    case breadcrumbOverride(String?)
+}
+
+/// Pure, deterministic state machine for Option 1 automatic pinned-container sidebar hoisting
+/// with clickable breadcrumb de-hoisting and scope hysteresis.
+struct WorkspaceSidebarHoistState: Equatable {
+    /// Active hoisted container `notePath` (`nil` = global `/` tree).
+    private(set) var hoistRootPath: String?
+    /// True when `hoistRootPath` was explicitly selected via an unpinned breadcrumb ancestor.
+    private(set) var isExplicitBreadcrumbScope: Bool = false
+    /// Suppresses passive auto-hoisting for a specific container after manual breadcrumb de-hoist.
+    private(set) var suppressedAutoHoistRootLower: String?
+
+    init(hoistRootPath: String? = nil) {
+        self.hoistRootPath = hoistRootPath
+    }
+
+    mutating func reset() {
+        hoistRootPath = nil
+        isExplicitBreadcrumbScope = false
+        suppressedAutoHoistRootLower = nil
+    }
+
+    func activeContext(in tree: [WorkspaceSidebarNode]) -> WorkspaceSidebarTree.HoistContext? {
+        guard let hoistRootPath else { return nil }
+        return WorkspaceSidebarTree.hoistContext(forRootNotePath: hoistRootPath, in: tree)
+    }
+
+    mutating func reconcile(
+        tree: [WorkspaceSidebarNode],
+        pinnedPathsLower: Set<String>,
+        currentSelectionNotePath: String?
+    ) {
+        guard let currentRoot = hoistRootPath else {
+            if let suppressed = suppressedAutoHoistRootLower,
+               !pinnedPathsLower.contains(suppressed) {
+                suppressedAutoHoistRootLower = nil
+            }
+            return
+        }
+
+        guard let context = WorkspaceSidebarTree.hoistContext(forRootNotePath: currentRoot, in: tree) else {
+            isExplicitBreadcrumbScope = false
+            if let currentSelectionNotePath,
+               let fallback = WorkspaceSidebarTree.longestPrefixPinnedContainer(
+                   forNotePath: currentSelectionNotePath,
+                   in: tree,
+                   pinnedPathsLower: pinnedPathsLower
+               ) {
+                hoistRootPath = fallback.notePath
+            } else {
+                hoistRootPath = nil
+            }
+            return
+        }
+
+        hoistRootPath = context.rootNode.notePath
+
+        if !isExplicitBreadcrumbScope && !pinnedPathsLower.contains(context.rootNode.notePath.lowercased()) {
+            let fallbackTarget = currentSelectionNotePath ?? context.rootNode.notePath
+            if let fallback = WorkspaceSidebarTree.longestPrefixPinnedContainer(
+                forNotePath: fallbackTarget,
+                in: tree,
+                pinnedPathsLower: pinnedPathsLower
+            ) {
+                hoistRootPath = fallback.notePath
+            } else {
+                hoistRootPath = nil
+            }
+        }
+    }
+
+    mutating func applyNavigation(
+        selection: WorkspaceSidebarSelection?,
+        origin: SidebarNavigationOrigin,
+        tree: [WorkspaceSidebarNode],
+        pinnedPathsLower: Set<String>
+    ) {
+        switch origin {
+        case .paneFocusSwitch:
+            return
+
+        case .breadcrumbOverride(let targetRootPath):
+            guard let targetRootPath else {
+                if let activePath = selection?.activeNotePath,
+                   let match = WorkspaceSidebarTree.longestPrefixPinnedContainer(
+                       forNotePath: activePath,
+                       in: tree,
+                       pinnedPathsLower: pinnedPathsLower
+                   ) {
+                    suppressedAutoHoistRootLower = match.notePath.lowercased()
+                } else {
+                    suppressedAutoHoistRootLower = nil
+                }
+                hoistRootPath = nil
+                isExplicitBreadcrumbScope = false
+                return
+            }
+            if let context = WorkspaceSidebarTree.hoistContext(forRootNotePath: targetRootPath, in: tree) {
+                hoistRootPath = context.rootNode.notePath
+                isExplicitBreadcrumbScope = !pinnedPathsLower.contains(context.rootNode.notePath.lowercased())
+                suppressedAutoHoistRootLower = nil
+            } else {
+                hoistRootPath = nil
+                isExplicitBreadcrumbScope = false
+                suppressedAutoHoistRootLower = nil
+            }
+
+        case .sidebar:
+            suppressedAutoHoistRootLower = nil
+            switch selection {
+            case .home:
+                hoistRootPath = nil
+                isExplicitBreadcrumbScope = false
+            case .search, .newDraft, .web, .whatsNew, .pendingUpdates, .none:
+                return
+            case .note(let path):
+                if WorkspacePath.isRoot(path) {
+                    hoistRootPath = nil
+                    isExplicitBreadcrumbScope = false
+                    return
+                }
+                if let match = WorkspaceSidebarTree.longestPrefixPinnedContainer(
+                    forNotePath: path,
+                    in: tree,
+                    pinnedPathsLower: pinnedPathsLower
+                ) {
+                    hoistRootPath = match.notePath
+                    isExplicitBreadcrumbScope = false
+                } else if pinnedPathsLower.contains(path.lowercased()) {
+                    // Pinned leaf / View with no pinned container ancestor preserves current hoist scope.
+                    return
+                } else if isExplicitBreadcrumbScope,
+                          let currentRoot = hoistRootPath,
+                          WorkspaceSidebarTree.isDescendant(notePath: path, ofRootNotePath: currentRoot, in: tree) {
+                    return
+                } else {
+                    hoistRootPath = nil
+                    isExplicitBreadcrumbScope = false
+                }
+            }
+
+        case .detailNavigation:
+            switch selection {
+            case .home:
+                hoistRootPath = nil
+                isExplicitBreadcrumbScope = false
+                suppressedAutoHoistRootLower = nil
+            case .search, .newDraft, .web, .whatsNew, .pendingUpdates, .none:
+                return
+            case .note(let path):
+                if WorkspacePath.isRoot(path) {
+                    hoistRootPath = nil
+                    isExplicitBreadcrumbScope = false
+                    suppressedAutoHoistRootLower = nil
+                    return
+                }
+                let match = WorkspaceSidebarTree.longestPrefixPinnedContainer(
+                    forNotePath: path,
+                    in: tree,
+                    pinnedPathsLower: pinnedPathsLower
+                )
+                guard let currentRoot = hoistRootPath else {
+                    guard let match else {
+                        suppressedAutoHoistRootLower = nil
+                        return
+                    }
+                    let matchLower = match.notePath.lowercased()
+                    if suppressedAutoHoistRootLower == matchLower {
+                        return
+                    }
+                    suppressedAutoHoistRootLower = nil
+                    hoistRootPath = match.notePath
+                    isExplicitBreadcrumbScope = false
+                    return
+                }
+
+                if let match,
+                   match.notePath.caseInsensitiveCompare(currentRoot) != .orderedSame,
+                   WorkspaceSidebarTree.isDescendant(
+                       notePath: match.notePath,
+                       ofRootNotePath: currentRoot,
+                       in: tree
+                   ) {
+                    hoistRootPath = match.notePath
+                    isExplicitBreadcrumbScope = false
+                    suppressedAutoHoistRootLower = nil
+                }
+            }
+        }
+    }
+
+    mutating func remapMovedPaths(_ pathMapping: [String: String]) {
+        let mappedByLower = Dictionary(
+            pathMapping.map { ($0.key.lowercased(), $0.value) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        if let currentRoot = hoistRootPath,
+           let remapped = mappedByLower[currentRoot.lowercased()] {
+            hoistRootPath = remapped
+        }
+        if let suppressed = suppressedAutoHoistRootLower,
+           let remapped = mappedByLower[suppressed] {
+            suppressedAutoHoistRootLower = remapped.lowercased()
+        }
     }
 }
