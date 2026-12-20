@@ -466,7 +466,7 @@ struct WorkspaceRootView: View {
     @State private var sidebarHistoryIndex = 0
     @State private var isNavigatingSidebarHistory = false
     @State private var pendingAutoFocusPath: String?
-    @State private var launcherSession = LauncherSessionState()
+    @State private var launcherSession = LauncherSessionController()
     private var isLauncherOpen: Bool { launcherSession.isOpen }
     @State private var pendingLauncherAction: (@MainActor () -> Void)? = nil
     @State private var commandPaletteToast: String? = nil
@@ -826,6 +826,13 @@ struct WorkspaceRootView: View {
         .onReceive(EditorPreferencesStore.shared.$toolbarPlacement.dropFirst()) { _ in
             editorCapabilitiesRevision &+= 1
         }
+        .task {
+            guard ProcessInfo.isBenchmarkIsolated && LauncherPerfProbe.shared.isEnabled else { return }
+            try? await Task.sleep(for: .milliseconds(800))
+            if !launcherSession.isOpen {
+                launcherSession.open()
+            }
+        }
         #endif
         .onChange(of: usesSidebarNavigation) { _, isSidebar in
             if isSidebar {
@@ -1070,11 +1077,13 @@ struct WorkspaceRootView: View {
         )
     }
 
-    private var activeLauncherPresentationBinding: Binding<LauncherPresentationState> {
-        Binding(
-            get: { launcherSession.presentedValue },
-            set: { launcherSession.updateIfOpen($0) }
-        )
+    private struct LauncherPresentationHost<Content: View>: View {
+        @Bindable var session: LauncherSessionController
+        let content: (Binding<LauncherPresentationState>) -> Content
+
+        var body: some View {
+            content($session.presentation)
+        }
     }
 
     @ViewBuilder
@@ -1092,12 +1101,13 @@ struct WorkspaceRootView: View {
 
     @ViewBuilder
     private func launcherContent() -> some View {
+        LauncherPresentationHost(session: launcherSession) { presentationBinding in
         LauncherView(
             store: store,
             pinStore: store.launcherPins,
             historyStore: store.launcherHistory,
             activeFolder: activeQuickOpenFolder,
-            presentation: activeLauncherPresentationBinding,
+            presentation: presentationBinding,
             onOpenNote: { path in
                 launcherSession.dismiss()
                 openEntry(path)
@@ -1170,6 +1180,7 @@ struct WorkspaceRootView: View {
             },
             onDismiss: { launcherSession.dismiss() }
         )
+        }
     }
 
     @ViewBuilder

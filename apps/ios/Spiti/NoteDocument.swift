@@ -813,10 +813,6 @@ struct NoteDocument {
         return try writingScalarProperty(key: key, value: value, propertyType: effectiveType, replacingKey: replacingKey)
     }
 
-    private static let horizontalWhitespace = CharacterSet(charactersIn: " \t")
-    private static let keyWhitespace = CharacterSet.whitespacesAndNewlines
-        .subtracting(CharacterSet(charactersIn: "\u{0085}\u{200B}"))
-        .union(CharacterSet(charactersIn: "\u{FEFF}"))
     static func normalizedKey(_ key: String) -> String {
         PropertySchema.normalizeKey(key)
     }
@@ -832,6 +828,4 @@ struct NoteDocument {
     static func isValidKey(_ key: String) -> Bool {
         isValidFrontmatterKey(key: key)
     }
-
-
 }

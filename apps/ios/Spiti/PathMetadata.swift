@@ -50,7 +50,6 @@ enum WorkspaceDateDisplay {
         if interval >= 0 && interval < 60 {
             return "Just now"
         }
-        #if canImport(Darwin)
         if interval >= 60 && interval < relativeThreshold {
             let formatter = DateComponentsFormatter()
             formatter.unitsStyle = .abbreviated
@@ -65,7 +64,6 @@ enum WorkspaceDateDisplay {
             formatter.unitsStyle = .abbreviated
             return formatter.localizedString(for: date, relativeTo: now)
         }
-        #endif
         return includeTimeWhenAbsolute
             ? date.formatted(date: .abbreviated, time: .shortened)
             : date.formatted(date: .abbreviated, time: .omitted)
