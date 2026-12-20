@@ -1444,10 +1444,6 @@ final class WorkspaceStore: ObservableObject {
         try local.reload()
     }
 
-    func refreshFolder() {
-        reconcileFolder(forceReload: false, notifyExternalEdit: true)
-    }
-
     func scheduleReconcileFolder(forceReload: Bool = false, notifyExternalEdit: Bool = true) {
         if reconcileTask != nil {
             hasPendingReconcile = true
@@ -1510,26 +1506,6 @@ final class WorkspaceStore: ObservableObject {
             nextNotifyExternalEdit = pendingReconcileNotifyExternalEdit
             pendingReconcileForceReload = false
             pendingReconcileNotifyExternalEdit = false
-        }
-    }
-
-    func reconcileFolder(forceReload: Bool = false, notifyExternalEdit: Bool = true) {
-        do {
-            if let folder {
-                try folder.validateAccessible()
-            }
-            let changed = try notes.reconcileFolder()
-            folderUnavailable = false
-            if changed || forceReload {
-                try reload()
-            }
-            if changed && notifyExternalEdit {
-                didReconcileExternalEdit?()
-            }
-        } catch {
-            if folder != nil {
-                folderUnavailable = true
-            }
         }
     }
 

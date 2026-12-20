@@ -149,7 +149,7 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(afterRemoval.summaryPropertyKeys, ["date", "date-range", "Status"])
     }
 
-    func testExistingFolderReadsAndWritesMarkdownInPlaceWithSyncSupport() throws {
+    func testExistingFolderReadsAndWritesMarkdownInPlaceWithSyncSupport() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let appStorage = root.appendingPathComponent("private")
@@ -195,7 +195,7 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertFalse(packingOnDisk.contains("created_at"))
 
         try Data("Updated elsewhere".utf8).write(to: trip, options: .atomic)
-        store.refreshFolder()
+        await store.reconcileFolderAsync()
         XCTAssertEqual(store.index.search(query: "Updated elsewhere", textForPath: { store.text(for: $0) }).map(\.path), ["Trips/Athens.md"])
         let reopened = try WorkspaceStore(
             rootDirectory: customState,
