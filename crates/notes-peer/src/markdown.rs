@@ -5,7 +5,7 @@ use std::{
     path::Path,
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use blake3::Hash;
 use rustix::{
     fs::{self, Mode, OFlags, RenameFlags},
@@ -13,10 +13,56 @@ use rustix::{
 };
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
+use yaml_edit::Document;
 
 use crate::workspace_path::{AssetPath, SETTINGS_FILE_NAME, SettingsPath, WorkspacePath};
 
 pub(crate) const MAX_MARKDOWN_BYTES: usize = 8 * 1024 * 1024;
+
+/// The source boundaries and parsed YAML of a Markdown frontmatter block.
+pub struct FrontmatterSource<'a> {
+    pub prefix: &'a str,
+    pub yaml: &'a str,
+    pub suffix: &'a str,
+    pub newline: &'a str,
+    pub document: Document,
+}
+
+impl FrontmatterSource<'_> {
+    pub fn body(&self) -> &str {
+        self.suffix.split_once('\n').map_or("", |(_, body)| body)
+    }
+}
+
+pub fn parse_frontmatter(markdown: &str) -> Result<Option<FrontmatterSource<'_>>> {
+    let source = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
+    let mut lines = source.split_inclusive('\n');
+    let opening = lines.next().unwrap_or_default();
+    if opening.trim_end_matches(['\r', '\n']) != "---" {
+        return Ok(None);
+    }
+    let start = markdown.len() - source.len() + opening.len();
+    let mut end = start;
+    for line in lines {
+        if matches!(line.trim_end_matches(['\r', '\n']), "---" | "...") {
+            let yaml = &markdown[start..end];
+            let document = yaml.parse().context("frontmatter is not valid YAML")?;
+            return Ok(Some(FrontmatterSource {
+                prefix: &markdown[..start],
+                yaml,
+                suffix: &markdown[end..],
+                newline: if opening.ends_with("\r\n") {
+                    "\r\n"
+                } else {
+                    "\n"
+                },
+                document,
+            }));
+        }
+        end += line.len();
+    }
+    bail!("frontmatter has no closing fence")
+}
 
 pub struct MarkdownRoot {
     directory: File,

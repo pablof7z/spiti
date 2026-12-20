@@ -103,6 +103,18 @@ final class TemplateTests: XCTestCase {
         XCTAssertEqual(result.markdown, "# Planning\n\nList next steps.\n")
     }
 
+    func testCRLFTemplatePreservesBodyWhenTheTitleIsOverridden() {
+        let result = TemplateRenderer.render(
+            templateMarkdown: "---\r\ntype: template\r\n---\r\n# Planning\r\n\r\nKeep this text.\r\n",
+            quickAction: nil,
+            fallbackName: "Plan",
+            context: TemplateRenderContext(anchorDisplayName: "Home", anchorSlug: "", currentUserDisplayName: "Alex"),
+            titleOverride: "Next Week"
+        )
+        XCTAssertEqual(result.title, "Next Week")
+        XCTAssertEqual(result.markdown, "# Next Week\n\nKeep this text.\n")
+    }
+
     // MARK: - Unified TemplateRenderer
 
     func testTemplateRendererSubstitutesSinglePassStripsTemplateMetadataAndMapsNoteType() {

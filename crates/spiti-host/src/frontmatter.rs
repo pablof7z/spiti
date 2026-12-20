@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{Context, Result, bail, ensure};
+use notes_peer::markdown::parse_frontmatter;
 use notes_peer::property_schema::{
     FfiPropertyType, format_property_yaml_scalar_str, normalize_property_key_str,
     parse_property_yaml_scalar_str,
@@ -22,10 +23,6 @@ pub(crate) struct Frontmatter<'a> {
     suffix: &'a str,
     newline: &'a str,
     document: Document,
-}
-
-fn line_text(line: &str) -> &str {
-    line.trim_end_matches(['\r', '\n'])
 }
 
 pub(crate) fn normalized_key(key: &str) -> String {
@@ -98,52 +95,42 @@ pub(crate) fn decode_yaml_scalar(raw: &str) -> Value {
 
 impl<'a> Frontmatter<'a> {
     pub(crate) fn parse(text: &'a str) -> Result<Self> {
-        let bom = text
-            .strip_prefix('\u{feff}')
-            .map_or(0, |_| '\u{feff}'.len_utf8());
-        let mut lines = text[bom..].split_inclusive('\n');
-        let opening = lines.next().unwrap_or_default();
-        let newline = if opening.ends_with("\r\n") {
-            "\r\n"
-        } else {
-            "\n"
-        };
-        if line_text(opening) != "---" {
+        let Some(parsed) = parse_frontmatter(text)? else {
+            let body = text.strip_prefix('\u{feff}').unwrap_or(text);
             return Ok(Self {
-                prefix: &text[..bom],
+                prefix: &text[..text.len() - body.len()],
                 header: "",
-                suffix: &text[bom..],
-                newline,
+                suffix: body,
+                newline: if body
+                    .split_inclusive('\n')
+                    .next()
+                    .is_some_and(|line| line.ends_with("\r\n"))
+                {
+                    "\r\n"
+                } else {
+                    "\n"
+                },
                 document: Document::new(),
             });
+        };
+        if parsed.document.as_mapping().is_none() {
+            ensure!(
+                parsed
+                    .yaml
+                    .lines()
+                    .all(|line| line.trim().is_empty() || line.trim_start().starts_with('#')),
+                "frontmatter must contain a single mapping"
+            );
         }
-        let start = bom + opening.len();
-        let mut end = start;
-        for line in lines {
-            if matches!(line_text(line), "---" | "...") {
-                let header = &text[start..end];
-                let document: Document = header.parse().context("frontmatter is not valid YAML")?;
-                if document.as_mapping().is_none() {
-                    ensure!(
-                        header.lines().all(
-                            |line| line.trim().is_empty() || line.trim_start().starts_with('#')
-                        ),
-                        "frontmatter must contain a single mapping"
-                    );
-                }
-                let frontmatter = Self {
-                    prefix: &text[..start],
-                    header,
-                    suffix: &text[end..],
-                    newline,
-                    document,
-                };
-                frontmatter.properties()?;
-                return Ok(frontmatter);
-            }
-            end += line.len();
-        }
-        anyhow::bail!("frontmatter has no closing fence")
+        let frontmatter = Self {
+            prefix: parsed.prefix,
+            header: parsed.yaml,
+            suffix: parsed.suffix,
+            newline: parsed.newline,
+            document: parsed.document,
+        };
+        frontmatter.properties()?;
+        Ok(frontmatter)
     }
 
     pub(crate) fn body(&self) -> &'a str {

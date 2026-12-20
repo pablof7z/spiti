@@ -7,6 +7,10 @@ import io.f7z.spiti.domain.workspace.WorkspacePath
 import io.f7z.spiti.state.NewNoteDraft
 import io.f7z.spiti.state.WorkspaceUiState
 
+// Filter after scope resolution so an unsupported override still shadows its inherited action.
+internal fun List<ResolvedQuickAction>.launchableInWorkspace(): List<ResolvedQuickAction> =
+    filter { it.action.templatePath == null }
+
 fun prepareQuickActionDraft(
     state: WorkspaceUiState,
     resolved: ResolvedQuickAction,

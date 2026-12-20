@@ -88,6 +88,7 @@ import io.f7z.spiti.ui.commands.QuickActionsSettings
 import io.f7z.spiti.ui.commands.WorkspaceCommand
 import io.f7z.spiti.ui.commands.WorkspaceCommandPalette
 import io.f7z.spiti.ui.commands.WorkspaceHotkeys
+import io.f7z.spiti.ui.commands.launchableInWorkspace
 import io.f7z.spiti.ui.commands.prepareQuickActionDraft
 import io.f7z.spiti.ui.editor.NoteChangesScreen
 import io.f7z.spiti.ui.editor.NotePropertiesSheet
@@ -374,7 +375,7 @@ private fun ShellMainContent(
     val pageActions = remember(scopePath, groupId, state.localSettings, state.sharedPathSettings, state.canMutateGroupSettings) {
         if (groupId == null || !state.canMutateGroupSettings) emptyList() else PathQuickActions.resolve(
             scopePath, QuickActionSurface.PAGE, groupId, state.localSettings, state.sharedPathSettings,
-        )
+        ).launchableInWorkspace()
     }
     var actionsExpanded by remember(groupId, activeNotePath) { mutableStateOf(false) }
     var showCommandPalette by remember(groupId) { mutableStateOf(false) }
@@ -899,7 +900,10 @@ private fun ShellMainContent(
                 add(WorkspaceCommand(CommandSearchItem(id, title, category, subtitle), perform))
             }
             if (state.canMutateGroupSettings) {
-                for (action in PathQuickActions.resolve(scopePath, QuickActionSurface.PALETTE, groupId, state.localSettings, state.sharedPathSettings)) {
+                val actions = PathQuickActions.resolve(
+                    scopePath, QuickActionSurface.PALETTE, groupId, state.localSettings, state.sharedPathSettings,
+                ).launchableInWorkspace()
+                for (action in actions) {
                     addCommand("quick:${action.id}", action.action.name, "Quick Actions", action.targetDirectory.ifEmpty { "/" }) {
                         onRunQuickAction(action)
                     }

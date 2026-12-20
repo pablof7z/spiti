@@ -93,6 +93,7 @@ import io.f7z.spiti.domain.workspace.WorkspacePath
 import io.f7z.spiti.domain.workspace.WorkspaceSidebarIconKind
 import io.f7z.spiti.domain.workspace.WorkspaceSidebarNode
 import io.f7z.spiti.domain.workspace.WorkspaceSidebarTree
+import io.f7z.spiti.ui.commands.launchableInWorkspace
 import io.f7z.spiti.state.SyncStatus
 import io.f7z.spiti.state.WorkspaceDestination
 import io.f7z.spiti.state.WorkspaceStore
@@ -480,7 +481,7 @@ fun SidebarTreeContent(
                                     for (action in PathQuickActions.resolve(
                                         actionTarget.scopePath, QuickActionSurface.SIDEBAR, groupId,
                                         state.localSettings, state.sharedPathSettings,
-                                    )) {
+                                    ).launchableInWorkspace()) {
                                         DropdownMenuItem(text = { Text(action.action.name) }, onClick = {
                                             contextNode = null
                                             onRunQuickAction(action)

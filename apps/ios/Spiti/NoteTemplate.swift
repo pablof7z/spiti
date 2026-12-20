@@ -290,55 +290,21 @@ enum TemplateRenderer {
 
         var working = assembledBody
 
-        // 3. Copy default properties from the template note (stripping `type: template`, `vars`, and `note_type`).
         if let templateDoc, templateDoc.canEditProperties {
             if let targetType = templateDoc.templateTargetNoteType {
-                let substituted = substitutePlaceholders(targetType, context: context)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if !substituted.isEmpty {
-                    working = (try? NoteDocument(working).settingType(substituted)) ?? working
-                }
+                working = applyConfiguredProperty(key: "type", raw: targetType, context: context, to: working)
             }
-            if let iconVal = templateDoc.rawIconProperty, !iconVal.isEmpty {
-                working = (try? NoteDocument(working).settingRawIconProperty(substitutePlaceholders(iconVal, context: context))) ?? working
+            if let icon = templateDoc.rawIconProperty {
+                working = applyConfiguredProperty(key: "icon", raw: icon, context: context, to: working)
             }
-            for prop in templateDoc.templateDefaultProperties {
-                let substituted = substitutePlaceholders(prop.value, context: context)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                working = applyConfiguredProperty(
-                    key: prop.key,
-                    value: substituted,
-                    to: working
-                )
+            for property in templateDoc.templateDefaultProperties {
+                working = applyConfiguredProperty(key: property.key, raw: property.value, context: context, to: working)
             }
         }
 
-        // 4. Overlay Quick Action configured properties (overriding template defaults on matching keys).
-        if let quickAction {
-            for spec in quickAction.properties {
-                let trimmedKey = spec.key.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard QuickActionPropertySpec.isSupportedKey(trimmedKey),
-                      let rawDefault = spec.defaultValue
-                else {
-                    continue
-                }
-                let value = substitutePlaceholders(rawDefault, context: context)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                let usesCurrentMember = context.propertyRegistry.registeredType(forKey: trimmedKey) == .entityMember
-                    && rawDefault.trimmingCharacters(in: .whitespacesAndNewlines) == "{{user}}"
-                    && value == context.currentUserDisplayName
-                let explicitMember = context.roster.flatMap { roster in
-                    roster.member(for: value)?.reference(in: roster)
-                }
-                let resolvedValue = usesCurrentMember
-                    ? (context.currentMemberReference ?? value)
-                    : (explicitMember ?? value)
-                working = applyConfiguredProperty(
-                    key: trimmedKey,
-                    value: resolvedValue,
-                    to: working
-                )
-            }
+        for property in quickAction?.properties ?? [] {
+            guard QuickActionPropertySpec.isSupportedKey(property.key), let raw = property.defaultValue else { continue }
+            working = applyConfiguredProperty(key: property.key, raw: raw, context: context, to: working)
         }
 
         let slug = suggestedSlug(fallbackName: fallbackName, renderedTitle: finalTitle)
@@ -366,24 +332,41 @@ enum TemplateRenderer {
 
     private static func applyConfiguredProperty(
         key: String,
-        value: String,
+        raw: String,
+        context: TemplateRenderContext,
         to markdown: String
     ) -> String {
-        let normKey = NoteDocument.normalizedKey(key)
-        if normKey == "type" {
-            return (try? NoteDocument(markdown).settingType(value)) ?? markdown
-        }
-        if normKey == "icon" {
-            return (try? NoteDocument(markdown).settingRawIconProperty(value)) ?? markdown
+        let doc = NoteDocument(markdown)
+        let value = substitutePlaceholders(raw, context: context).trimmingCharacters(in: .whitespacesAndNewlines)
+        switch NoteDocument.normalizedKey(key) {
+        case "type": return (try? doc.settingType(value)) ?? markdown
+        case "icon": return (try? doc.settingRawIconProperty(value)) ?? markdown
+        default: break
         }
         guard !PropertySchema.isSystemKey(key) else { return markdown }
-        let doc = NoteDocument(markdown)
+        let type = context.propertyRegistry.resolvedType(forKey: key, sampleRawValue: value)
+        let output: String?
+        if value.isEmpty {
+            output = nil
+        } else if type == .entityMember {
+            if raw.trimmingCharacters(in: .whitespacesAndNewlines) == "{{user}}"
+                && value == context.currentUserDisplayName {
+                output = context.currentMemberReference ?? value
+            } else {
+                output = context.roster.flatMap { roster in
+                    roster.member(for: value)?.reference(in: roster)
+                } ?? value
+            }
+        } else {
+            output = value
+        }
         let existing = doc.propertyKey(matching: key)
-        return (try? doc.settingProperty(key: existing ?? key, value: value, renaming: existing)) ?? markdown
+        return (try? doc.settingProperty(key: existing ?? key, value: output, propertyType: type, renaming: existing))
+            ?? markdown
     }
 
     private static func splitLeadingHeading(from body: String) -> (heading: String?, rest: String) {
-        let lines = body.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let lines = body.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
         var firstNonEmptyIndex: Int?
         for (idx, line) in lines.enumerated() {
             if !line.trimmingCharacters(in: .whitespaces).isEmpty {

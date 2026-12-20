@@ -212,8 +212,6 @@ object PathQuickActions {
                 val definedAt = chain[index]
                 val depth = chain.lastIndex - index
                 for ((action, personal) in actionsAt(definedAt, groupId, local, shared)) {
-                    // Preserve shared references while the Android launcher lacks template prompts.
-                    if (action.templatePath != null) continue
                     val anchor = when (action.scope) {
                         QuickActionScope.THIS_PATH -> definedAt.takeIf { depth == 0 }
                         QuickActionScope.CHILDREN -> when {

@@ -4,10 +4,10 @@ use anyhow::Result;
 use loro::{LoroDoc, LoroValue};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::Value as JsonValue;
-use yaml_edit::{Document, Mapping};
 
 use crate::{
     logical_path::LogicalPath,
+    markdown::parse_frontmatter,
     property_schema::{is_plugin_computed_property_key_str, normalize_property_key_str},
     workspace_path::WorkspacePath,
 };
@@ -401,27 +401,14 @@ fn extract_hashtags(body: &str, out: &mut BTreeSet<String>) {
     }
 }
 
-fn parse_frontmatter(markdown: &str) -> Option<(Mapping, &str)> {
-    let source = markdown
-        .strip_prefix("---\n")
-        .or_else(|| markdown.strip_prefix("---\r\n"))?;
-    let mut offset = 0;
-    for line in source.split_inclusive('\n') {
-        if line.trim_end_matches(['\r', '\n']) == "---" {
-            let document: Document = source[..offset].parse().ok()?;
-            return Some((document.as_mapping()?, &source[offset + line.len()..]));
-        }
-        offset += line.len();
-    }
-    None
-}
-
 fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
     let mut meta = ExtractedMetadata::default();
     let mut body = markdown;
-    if let Some((frontmatter, note_body)) = parse_frontmatter(markdown) {
-        body = note_body;
-        for (key, value) in frontmatter.iter() {
+    if let Ok(Some(frontmatter)) = parse_frontmatter(markdown)
+        && let Some(mapping) = frontmatter.document.as_mapping()
+    {
+        body = frontmatter.body();
+        for (key, value) in mapping.iter() {
             let (Some(key), Some(value)) = (key.as_scalar(), value.as_scalar()) else {
                 continue;
             };

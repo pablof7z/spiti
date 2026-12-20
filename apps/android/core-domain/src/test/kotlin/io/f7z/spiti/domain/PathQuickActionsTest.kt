@@ -53,7 +53,7 @@ class PathQuickActionsTest {
     }
 
     @Test
-    fun editingSharedActionsKeepsTemplateReferencesAndRunsOnlyInlineActions() {
+    fun editingSharedActionsKeepsTemplateReferences() {
         val node = requireNotNull(SettingsNode.fromJson("""
             {"quick_actions":{
                 "brief":{"name":"Brief","template_path":"/templates/brief"},
@@ -67,9 +67,9 @@ class PathQuickActionsTest {
         val saved = requireNotNull(PathQuickActions.fromNode(edited)).first { it.id == "brief" }
         assertEquals("/templates/brief", saved.templatePath)
         assertEquals("Project brief", saved.name)
-        assertEquals(listOf("plain"), PathQuickActions.resolve(
+        assertTrue(PathQuickActions.resolve(
             "/", QuickActionSurface.PAGE, "group", LocalSettingsDocument(), mapOf("/" to edited),
-        ).map { it.action.id })
+        ).any { it.action.templatePath == "/templates/brief" })
     }
 
     @Test
