@@ -197,7 +197,7 @@ pub fn is_valid_frontmatter_key(key: String) -> bool {
     is_valid_frontmatter_key_str(&key)
 }
 
-fn is_valid_frontmatter_key_str(key: &str) -> bool {
+pub fn is_valid_frontmatter_key_str(key: &str) -> bool {
     !normalize_property_key_str(key).is_empty()
         && !key.contains([
             '\0', '\n', '\r', '\u{000b}', '\u{000c}', '\u{0085}', '\u{2028}', '\u{2029}',
