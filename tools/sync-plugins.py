@@ -89,15 +89,38 @@ def render_swift_registry(plugins: list[dict]) -> str:
         "",
         "@MainActor",
         "enum GeneratedPluginRegistry {",
+    ])
+    for index, p in enumerate(swift_plugins):
+        process_state_class = p.get("swift_process_state_class")
+        if process_state_class:
+            platforms = p.get("platforms", [])
+            mac_only = "macos" in platforms and "ios" not in platforms
+            if mac_only:
+                lines.append("    #if targetEnvironment(macCatalyst) || os(macOS)")
+            lines.append(
+                f"    private static let processState{index} = "
+                f"{p['swift_class']}.{process_state_class}()"
+            )
+            if mac_only:
+                lines.append("    #endif")
+    if any(p.get("swift_process_state_class") for p in swift_plugins):
+        lines.append("")
+    lines.extend([
         "    static func compiledUIPlugins() -> [any SpitiUIPlugin] {",
         "        var plugins: [any SpitiUIPlugin] = []",
     ])
-    for p in swift_plugins:
+    for index, p in enumerate(swift_plugins):
         platforms = p.get("platforms", [])
         mac_only = "macos" in platforms and "ios" not in platforms
         if mac_only:
             lines.append("        #if targetEnvironment(macCatalyst) || os(macOS)")
-        lines.append(f"        plugins.append({p['swift_class']}())")
+        process_state_class = p.get("swift_process_state_class")
+        if process_state_class:
+            lines.append(
+                f"        plugins.append({p['swift_class']}(processState: processState{index}))"
+            )
+        else:
+            lines.append(f"        plugins.append({p['swift_class']}())")
         if mac_only:
             lines.append("        #endif")
     lines.extend([

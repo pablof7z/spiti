@@ -267,7 +267,7 @@ final class MosaicoPluginTests: XCTestCase {
 
     func testMosaicoUIPluginLauncherCommandsNavigateToChannels() {
         let ctx = MockMosaicoHostContext()
-        let plugin = MosaicoUIPlugin()
+        let plugin = MosaicoUIPlugin(processState: .init())
         let commands = plugin.launcherCommands(context: ctx)
         let openChannels = commands.first { $0.id == "open-channels" }
         XCTAssertNotNil(openChannels)
@@ -278,7 +278,7 @@ final class MosaicoPluginTests: XCTestCase {
 
     func testMountMosaicoViewPromptsWhenNoNewPathAndOpensSheetForNewPath() {
         let ctx = MockMosaicoHostContext()
-        let plugin = MosaicoUIPlugin()
+        let plugin = MosaicoUIPlugin(processState: .init())
         let mountCmd = plugin.launcherCommands(context: ctx).first { $0.id == "mount-view" }
         XCTAssertNotNil(mountCmd)
         XCTAssertEqual(mountCmd?.acceptsPathInput, true)
@@ -366,7 +366,7 @@ final class MosaicoPluginTests: XCTestCase {
         XCTAssertEqual(ctx.groupMembers.count, 2)
 
         // Agent Identities lives inside Settings → Mosaico (not as a separate launcher command).
-        let plugin = MosaicoUIPlugin()
+        let plugin = MosaicoUIPlugin(processState: .init())
         XCTAssertNil(plugin.launcherCommands(context: ctx).first { $0.id == "mosaico.manage-agent-identities" })
 
         // Pushed Settings view mounts native List.
@@ -383,7 +383,7 @@ final class MosaicoPluginTests: XCTestCase {
 
     func testAppSettingsEntryMountsNativeMosaicoFormAndSyncsLocalConfig() throws {
         let ctx = MockMosaicoHostContext()
-        let plugin = MosaicoUIPlugin()
+        let plugin = MosaicoUIPlugin(processState: .init())
         let entry = try XCTUnwrap(plugin.appSettingsEntry(context: ctx))
         XCTAssertEqual(entry.id, "mosaico")
         XCTAssertEqual(entry.title, "Mosaico")
@@ -794,7 +794,7 @@ final class MosaicoPluginTests: XCTestCase {
 
     @MainActor
     func testComputedPropertyDescriptorsAndSessionPropertiesDecoding() throws {
-        let plugin = MosaicoUIPlugin()
+        let plugin = MosaicoUIPlugin(processState: .init())
         XCTAssertEqual(plugin.computedPropertyDescriptors.count, 1)
         XCTAssertEqual(plugin.computedPropertyDescriptors[0].key, "mosaico:unanswered-questions")
         XCTAssertEqual(plugin.computedPropertyDescriptors[0].label, "Unanswered Questions")
@@ -911,10 +911,10 @@ final class MosaicoPluginTests: XCTestCase {
     }
 
     @MainActor
-    func testMultiplePluginInstancesShareOneBlockingMetadataWait() async throws {
-        let feed = MosaicoSessionPropertiesFeed(querySource: MosaicoSessionPropertiesQuerySource())
-        let firstPlugin = MosaicoUIPlugin(sessionPropertiesFeed: feed)
-        let secondPlugin = MosaicoUIPlugin(sessionPropertiesFeed: feed)
+    func testProcessStateSharesOneBlockingMetadataWaitAcrossPluginInstances() async throws {
+        let processState = MosaicoUIPlugin.ProcessState()
+        let firstPlugin = MosaicoUIPlugin(processState: processState)
+        let secondPlugin = MosaicoUIPlugin(processState: processState)
         let firstContext = MockMosaicoHostContext()
         let secondContext = MockMosaicoHostContext()
         firstContext.bindingsByPropertyKey["mosaico-agent"] = [

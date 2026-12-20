@@ -13,6 +13,7 @@ plugins:
     swift_package: plugins/mosaico/ios
     swift_module: SpitiMosaicoPlugin
     swift_class: MosaicoUIPlugin
+    swift_process_state_class: ProcessState
     swift_tests: plugins/mosaico/ios/Tests/SpitiMosaicoPluginTests
     android_project: ":plugin-mosaico"
     android_gradle_dir: plugins/mosaico/android

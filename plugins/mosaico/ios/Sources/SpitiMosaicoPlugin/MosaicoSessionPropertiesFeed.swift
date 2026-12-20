@@ -11,8 +11,6 @@ fileprivate final class WeakMosaicoPluginHostContext {
 
 @MainActor
 final class MosaicoSessionPropertiesQuerySource {
-    static let shared = MosaicoSessionPropertiesQuerySource()
-
     private var contexts: [UUID: WeakMosaicoPluginHostContext] = [:]
     private var selectedID: UUID?
 
@@ -86,10 +84,6 @@ struct MosaicoSessionNoteBinding: Equatable {
 
 @MainActor
 final class MosaicoSessionPropertiesFeed {
-    static let shared = MosaicoSessionPropertiesFeed(
-        querySource: .shared
-    )
-
     private struct Registration {
         let bindings: [MosaicoSessionNoteBinding]
         let settingsRevision: Int

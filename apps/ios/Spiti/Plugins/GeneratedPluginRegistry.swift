@@ -7,9 +7,11 @@ import SpitiPadPlugin
 
 @MainActor
 enum GeneratedPluginRegistry {
+    private static let processState0 = MosaicoUIPlugin.ProcessState()
+
     static func compiledUIPlugins() -> [any SpitiUIPlugin] {
         var plugins: [any SpitiUIPlugin] = []
-        plugins.append(MosaicoUIPlugin())
+        plugins.append(MosaicoUIPlugin(processState: processState0))
         plugins.append(PadUIPlugin())
         return plugins
     }
