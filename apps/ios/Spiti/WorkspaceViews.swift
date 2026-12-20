@@ -853,8 +853,8 @@ struct WorkspaceRootView: View {
                     sync: sync,
                     target: target,
                     contributedSections: [
-                        PathSettingsSectionItem.noteSortSection(store: store, sync: sync, target: target)
-                    ]
+                        PathSettingsSectionItem.folderSidebarSortSection(store: store, sync: sync, target: target)
+                    ].compactMap { $0 }
                 )
             }
         }
@@ -917,8 +917,8 @@ struct WorkspaceRootView: View {
                         noteTitle: title,
                         capabilities: capabilities,
                         contributedSections: [
-                            PathSettingsSectionItem.noteSortSection(store: store, sync: sync, target: target)
-                        ],
+                            PathSettingsSectionItem.folderSidebarSortSection(store: store, sync: sync, target: target)
+                        ].compactMap { $0 },
                         onRestoredVersion: {
                             commandPalettePageSettingsPath = nil
                         }
@@ -4540,8 +4540,8 @@ struct WorkspaceDocumentScreen: View {
             noteTitle: title,
             capabilities: capabilities,
             contributedSections: [
-                PathSettingsSectionItem.noteSortSection(store: store, sync: sync, target: target)
-            ],
+                PathSettingsSectionItem.folderSidebarSortSection(store: store, sync: sync, target: target)
+            ].compactMap { $0 },
             onRestoredVersion: {
                 showsPageSettings = false
             }

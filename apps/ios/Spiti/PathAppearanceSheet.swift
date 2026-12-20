@@ -339,14 +339,16 @@ private struct PathGeneralChangesContentView: View {
 }
 
 extension PathSettingsSectionItem {
-    /// Standard note/folder Sort section contributed by notes and folder targets.
+    /// Sidebar Sort / Collapse / Show Archived section contributed only for folder targets.
+    /// Returns `nil` for leaf notes so per-folder sidebar sort controls never appear on leaf note settings.
     @MainActor
-    static func noteSortSection(
+    static func folderSidebarSortSection(
         store: WorkspaceStore,
         sync: WorkspaceSyncCoordinator,
         target: SettingsPathTarget
-    ) -> PathSettingsSectionItem {
-        PathSettingsSectionItem(
+    ) -> PathSettingsSectionItem? {
+        guard target.isDirectory else { return nil }
+        return PathSettingsSectionItem(
             id: "sort",
             title: "Sort",
             systemImage: "arrow.up.arrow.down",
@@ -768,7 +770,7 @@ struct PathSortContentView: View {
             } header: {
                 Text("Sort By")
             } footer: {
-                Text("Keeps this folder's sidebar items and link list in the same order.")
+                Text("Sets the order of this folder's items in the sidebar.")
             }
 
             Section("Order") {
@@ -817,7 +819,7 @@ struct PathSortContentView: View {
             } header: {
                 Text("Collapse Inactive")
             } footer: {
-                Text("When a folder has more than 5 items, hides inactive items in the sidebar and link list behind a subtle expand row.")
+                Text("When a folder has more than 5 items, hides inactive items in the sidebar behind a subtle expand row.")
             }
 
             Section {
@@ -836,7 +838,7 @@ struct PathSortContentView: View {
                 .toggleStyle(.switch)
                 .accessibilityIdentifier("path-sort-show-archived-toggle")
             } footer: {
-                Text("Temporarily reveals archived items in this folder's sidebar and link list.")
+                Text("Temporarily reveals archived items in this folder's sidebar.")
             }
 
             if let errorMessage {
