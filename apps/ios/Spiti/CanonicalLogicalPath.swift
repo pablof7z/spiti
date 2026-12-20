@@ -9,7 +9,9 @@ struct CanonicalLogicalPath: Codable, Hashable, Sendable, CustomStringConvertibl
     static let root = CanonicalLogicalPath("/")
 
     init(_ logicalPath: String) {
-        let normalized = LayeredSettingsResolver.normalizePath(logicalPath).lowercased()
+        let normalized = LayeredSettingsResolver.normalizePath(logicalPath)
+            .lowercased()
+            .precomposedStringWithCanonicalMapping
         self.rawValue = normalized.isEmpty ? "/" : normalized
     }
 

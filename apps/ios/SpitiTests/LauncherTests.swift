@@ -1010,6 +1010,13 @@ final class LauncherTests: XCTestCase {
         XCTAssertTrue(hiddenOn.contains(where: { $0.notePath == "secret/plan.md" }))
     }
 
+    func testCanonicallyEquivalentTemplatePathsHaveOneLauncherIdentity() {
+        let composed = CommandTarget.template(path: CanonicalLogicalPath("/caf\u{e9}"), scope: nil)
+        let decomposed = CommandTarget.template(path: CanonicalLogicalPath("/cafe\u{301}"), scope: nil)
+        XCTAssertEqual(composed, decomposed)
+        XCTAssertEqual(composed.storageID, decomposed.storageID)
+    }
+
     @MainActor
     func testInlineCaptureMountsCaptureResponderViewAndRestoresUITextFieldFocus() throws {
         let tempDir = FileManager.default.temporaryDirectory

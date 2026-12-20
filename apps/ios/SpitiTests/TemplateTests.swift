@@ -227,6 +227,8 @@ final class TemplateTests: XCTestCase {
         type: template
         note_type: bug
         status: open
+        icon: |-
+          {{badge}}
         description: >-
           Owner: {{details}}
         vars:
@@ -246,6 +248,7 @@ final class TemplateTests: XCTestCase {
             variables: [
                 "title": "Crash on {{details}}",
                 "details": "Clicking cancel",
+                "badge": "🐛",
             ]
         )
 
@@ -263,6 +266,7 @@ final class TemplateTests: XCTestCase {
         XCTAssertNil(doc.templateTargetNoteType)
         XCTAssertEqual(doc.propertyValue(forKey: "status"), "open")
         XCTAssertEqual(doc.propertyValue(forKey: "description"), "Owner: Clicking cancel")
+        XCTAssertEqual(doc.icon, "🐛")
         // Single-pass guarantee: `{{details}}` inside the value of `title` is NOT double-substituted.
         XCTAssertEqual(rendered.title, "Crash on {{details}} (Spiti+)")
         XCTAssertTrue(doc.body.contains("Reported by Pablo on 2026-12-16."))

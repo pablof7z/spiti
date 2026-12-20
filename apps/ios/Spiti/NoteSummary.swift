@@ -1,4 +1,5 @@
 import Foundation
+import NotesPeer
 
 #if canImport(UIKit)
 import SwiftUI
@@ -84,9 +85,6 @@ struct NoteSummary: Equatable {
     )
     private static let leadingHeadingPattern = try! NSRegularExpression(
         pattern: #"^[ \t]*#{1,6}(?:[ \t]+|$)"#
-    )
-    private static let leadingH1Pattern = try! NSRegularExpression(
-        pattern: #"^[ \t]{0,3}#(?:[ \t]+|$)"#
     )
     private static let trailingHeadingHashesPattern = try! NSRegularExpression(
         pattern: #"[ \t]+#+[ \t]*$"#
@@ -349,15 +347,7 @@ struct NoteSummary: Equatable {
         var result: (String, Substring, Substring)?
         forEachLine(in: markdown) { rawLine in
             if rawLine.allSatisfy(\.isWhitespace) { return true }
-            let indent = rawLine.prefix { $0 == " " || $0 == "\t" }
-            guard indent.count < 4, !indent.contains("\t") else { return false }
-            let line = String(rawLine.dropFirst(indent.count))
-            let range = NSRange(line.startIndex..., in: line)
-            guard let match = leadingH1Pattern.firstMatch(in: line, range: range),
-                  let prefix = Range(match.range, in: line) else { return false }
-            let source = String(line[prefix.upperBound...])
-                .replacingOccurrences(of: trailingHeadingHashesPattern.pattern, with: "", options: .regularExpression)
-                .trimmingCharacters(in: .whitespaces)
+            guard let source = markdownH1Text(line: String(rawLine)) else { return false }
             let end = rawLine.endIndex
             let bodyStart = end < markdown.endIndex ? markdown.index(after: end) : end
             result = (source, markdown[bodyStart...], rawLine)

@@ -386,12 +386,12 @@ struct NoteDocument {
     }
 
     var icon: String? {
-        guard let value = propertyValue(forKey: "icon"), Self.isEmoji(value) else { return nil }
+        guard let value = rawIconProperty, Self.isEmoji(value) else { return nil }
         return value
     }
 
     var rawIconProperty: String? {
-        guard let value = propertyValue(forKey: "icon") else { return nil }
+        guard let value = rows.first(where: { $0.id == "icon" })?.searchableValue else { return nil }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }

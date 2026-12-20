@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Result, bail, ensure};
 use notes_peer::logical_path::PathResolver;
+use notes_peer::markdown::atx_h1_text;
 use notes_peer::workspace_path::{WorkspacePath, slugify_label};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -331,24 +332,11 @@ pub fn format_list_item_line(
 
 /// Extracts the H1 title (`# Title`) from a Markdown document body (ignoring frontmatter).
 pub fn extract_h1_title(markdown: &str) -> Option<String> {
-    let body = Frontmatter::parse(markdown)
-        .ok()
-        .map(|fm| fm.body().to_owned())
-        .unwrap_or_else(|| markdown.to_owned());
-    for line in body.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("# ") {
-            let t = rest.trim();
-            if !t.is_empty() {
-                return Some(t.to_owned());
-            }
-        }
-        break;
-    }
-    None
+    let body = Frontmatter::parse(markdown).map_or(markdown, |fm| fm.body());
+    let first = body.lines().find(|line| !line.trim().is_empty())?;
+    atx_h1_text(first)
+        .filter(|title| !title.is_empty())
+        .map(str::to_owned)
 }
 
 /// Maps a storage `WorkspacePath` to its canonical `/`-prefixed logical tree path using `resolver`.

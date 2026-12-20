@@ -30,6 +30,31 @@ pub(crate) const MAX_MARKDOWN_BYTES: usize = 8 * 1024 * 1024;
 
 pub const SETTING_APPLY_IGNORE_RULES: &str = "apply-ignore-rules";
 
+/// Text authored on an ATX level-one heading line, with its optional closing markers removed.
+pub fn atx_h1_text(line: &str) -> Option<&str> {
+    let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+    if indent >= 4 {
+        return None;
+    }
+    let rest = line[indent..].strip_prefix('#')?;
+    if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
+        return None;
+    }
+    let text = rest.trim_matches([' ', '\t']);
+    let without_closing = text.trim_end_matches('#');
+    if without_closing.len() < text.len()
+        && (without_closing.is_empty() || without_closing.ends_with([' ', '\t']))
+    {
+        return Some(without_closing.trim_end_matches([' ', '\t']));
+    }
+    Some(text)
+}
+
+#[uniffi::export]
+pub fn markdown_h1_text(line: String) -> Option<String> {
+    atx_h1_text(&line).map(str::to_owned)
+}
+
 /// A Markdown header with its original source retained for lossless edits.
 pub struct FrontmatterSource<'a> {
     original: &'a str,
@@ -840,6 +865,15 @@ pub fn editor_set_structured_frontmatter(
 #[cfg(test)]
 mod frontmatter_tests {
     use super::*;
+
+    #[test]
+    fn h1_text_preserves_indented_code_and_unseparated_hashes() {
+        assert_eq!(atx_h1_text("   #\tTitle ###"), Some("Title"));
+        assert_eq!(atx_h1_text("# Title#"), Some("Title#"));
+        assert_eq!(atx_h1_text("# ###"), Some(""));
+        assert_eq!(atx_h1_text("    # Example"), None);
+        assert_eq!(atx_h1_text("\t# Example"), None);
+    }
 
     #[test]
     fn alias_uses_the_same_scalar_for_type_classification_and_property_reads() {
