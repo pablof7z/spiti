@@ -1,3 +1,4 @@
+import NotesPeer
 import SwiftUI
 import UIKit
 
@@ -238,7 +239,7 @@ struct PathQuickActionEditorView: View {
             key.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        func isReservedSystemKey(source: NoteDocument.DraftProperty.Source) -> Bool {
+        func isReservedSystemKey(source: QuickActionPropertySpec.Source) -> Bool {
             !trimmedKey.isEmpty && !QuickActionPropertySpec.isSupportedKey(trimmedKey, source: source)
                 && NoteDocument.isValidKey(trimmedKey)
         }
@@ -247,7 +248,7 @@ struct PathQuickActionEditorView: View {
             !trimmedKey.isEmpty && !NoteDocument.isValidKey(trimmedKey)
         }
 
-        func spec(source: NoteDocument.DraftProperty.Source) -> QuickActionPropertySpec? {
+        func spec(source: QuickActionPropertySpec.Source) -> QuickActionPropertySpec? {
             guard !trimmedKey.isEmpty, QuickActionPropertySpec.isSupportedKey(trimmedKey, source: source) else { return nil }
             let trimmedDefault = defaultValue.trimmingCharacters(in: .whitespacesAndNewlines)
             return QuickActionPropertySpec(
@@ -305,7 +306,7 @@ struct PathQuickActionEditorView: View {
         PathQuickActionResolver.isValidTargetPath(targetPath)
     }
 
-    private var draftPropertySource: NoteDocument.DraftProperty.Source {
+    private var draftPropertySource: QuickActionPropertySpec.Source {
         .init(templatePath: templatePath)
     }
 
@@ -353,7 +354,7 @@ struct PathQuickActionEditorView: View {
             return "Creates in \(store.pathCatalog.displayLogicalPath(for: scope))"
         }
         let slug = TemplateRenderer.suggestedSlug(
-            fallbackName: PathQuickAction.fallbackNoteName(from: trimmedName),
+            fallbackName: quickActionFallbackName(name: trimmedName),
             renderedTitle: defaultTitle
         )
         let storagePath = WorkspacePath.storageNotePath(inDirectory: dir, slug: slug)

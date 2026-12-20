@@ -72,7 +72,7 @@ struct LogicalPathCatalog {
                 isFolderReadme: m.isFolderReadme
             )
             byStorage[m.storagePath.lowercased()] = entry
-            byLogical[m.logicalPath.lowercased()] = m.storagePath
+            byLogical[logicalPathComparisonKey(path: m.logicalPath)] = m.storagePath
         }
         self.byLowerStorage = byStorage
         self.storageByLowerLogical = byLogical
@@ -111,42 +111,69 @@ struct LogicalPathCatalog {
     }
 
     struct ResolvedScope {
+        private struct DirectoryPrefix {
+            let key: String
+            let depth: Int
+
+            init(_ path: String) {
+                key = path.isEmpty ? "" : logicalPathComparisonKey(path: path) + "/"
+                depth = path.split(separator: "/").count
+            }
+
+            func relativePath(_ path: String) -> Substring? {
+                if key.isEmpty { return path[...] }
+                guard logicalPathComparisonKey(path: path).hasPrefix(key) else { return nil }
+                var suffix = path[...]
+                for _ in 0..<depth {
+                    guard let separator = suffix.firstIndex(of: "/") else { return nil }
+                    suffix = suffix[suffix.index(after: separator)...]
+                }
+                return suffix
+            }
+        }
+
         let directory: String
         let ownerPath: String?
-        private let descendantPrefix: String
+        private let storagePrefix: DirectoryPrefix
+        private let logicalPrefix: DirectoryPrefix
 
-        init(directory: String, ownerPath: String?) {
+        init(scope: CanonicalLogicalPath, directory: String, ownerPath: String?) {
             self.directory = directory
             self.ownerPath = ownerPath
-            descendantPrefix = directory.isEmpty ? "" : directory.lowercased() + "/"
+            storagePrefix = DirectoryPrefix(directory)
+            logicalPrefix = DirectoryPrefix(scope.relativeDirectoryPath)
         }
 
         func contains(storagePath: String, includingOwner: Bool = false) -> Bool {
-            if includingOwner, let ownerPath, storagePath.caseInsensitiveCompare(ownerPath) == .orderedSame {
+            if includingOwner, let ownerPath,
+               logicalPathComparisonKey(path: storagePath) == logicalPathComparisonKey(path: ownerPath) {
                 return true
             }
             return relativeStoragePath(storagePath) != nil
         }
 
         func relativeStoragePath(_ path: String) -> Substring? {
-            guard path.lowercased().hasPrefix(descendantPrefix) else { return nil }
-            return path.dropFirst(directory.isEmpty ? 0 : directory.count + 1)
+            storagePrefix.relativePath(path)
+        }
+
+        fileprivate func relativeLogicalDisplayPath(_ path: String) -> Substring? {
+            logicalPrefix.relativePath(path)
         }
     }
 
     func resolveScope(forStorageOwner ownerPath: String) -> ResolvedScope {
-        ResolvedScope(directory: companionDirectory(forStorage: ownerPath), ownerPath: ownerPath)
+        ResolvedScope(scope: canonicalLogicalPath(forStorage: ownerPath), directory: companionDirectory(forStorage: ownerPath), ownerPath: ownerPath)
     }
 
     func resolveScope(_ scope: CanonicalLogicalPath) -> ResolvedScope {
         let ownerPath = resolveStoragePath(for: scope)
-        guard !scope.isRoot else { return ResolvedScope(directory: "", ownerPath: ownerPath) }
+        guard !scope.isRoot else { return ResolvedScope(scope: scope, directory: "", ownerPath: ownerPath) }
         if let ownerPath {
             let directory = companionDirectory(forStorage: ownerPath)
-            if !directory.isEmpty { return ResolvedScope(directory: directory, ownerPath: ownerPath) }
+            if !directory.isEmpty { return ResolvedScope(scope: scope, directory: directory, ownerPath: ownerPath) }
         }
         let directory = existingFolderDirectory(for: scope) ?? scope.relativeDirectoryPath
-        return ResolvedScope(directory: directory, ownerPath: ownerPath)
+        return ResolvedScope(scope: scope, directory: directory, ownerPath: ownerPath)
     }
 
     func scopeAncestors(forStorageDirectory directory: String) -> [(directory: String, scope: CanonicalLogicalPath)] {
@@ -164,10 +191,20 @@ struct LogicalPathCatalog {
         including acceptsPath: (String) -> Bool = { _ in true }
     ) -> String? {
         guard !scope.isRoot else { return nil }
-        let relative = scope.relativeDirectoryPath
-        let prefix = relative + "/"
-        return storagePaths.first(where: { $0.lowercased().hasPrefix(prefix) && acceptsPath($0) })
-            .map { String($0.prefix(relative.count)) }
+        let expected = ResolvedScope(scope: scope, directory: scope.relativeDirectoryPath, ownerPath: nil)
+        for path in storagePaths {
+            if let suffix = expected.relativeStoragePath(path), acceptsPath(path) {
+                return String(path[..<suffix.startIndex].dropLast())
+            }
+        }
+        return nil
+    }
+
+    func displayPath(forStorage storagePath: String, relativeTo scope: ResolvedScope?) -> String {
+        let logical = logicalPath(forStorage: storagePath)
+        if logical == "/" { return logical }
+        let display = String(logical.dropFirst())
+        return scope?.relativeLogicalDisplayPath(display).map(String.init) ?? display
     }
 
     func storageDirectory(for scope: CanonicalLogicalPath) -> String {
@@ -224,7 +261,7 @@ struct LogicalPathCatalog {
         guard !trimmed.isEmpty else { return nil }
         let inner = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let normalized = inner.isEmpty ? "/" : "/\(inner)"
-        if let hit = storageByLowerLogical[normalized.lowercased()] {
+        if let hit = storageByLowerLogical[logicalPathComparisonKey(path: normalized)] {
             return hit
         }
         if let resolver {

@@ -21,7 +21,9 @@ use yaml_edit::{
 use crate::{
     ignore_rules::IgnoreStack,
     property_schema::{
-        FfiPropertyType, format_property_yaml_scalar_str, normalize_property_key_str,
+        FfiParsedPropertyValue, FfiPropertyType, format_property_yaml_scalar_str,
+        infer_property_type_str, is_system_property_key_str, normalize_property_key_str,
+        parse_member_reference, parse_property_value_str,
     },
     workspace_path::{AssetPath, AttachmentKind, SETTINGS_FILE_NAME, SettingsPath, WorkspacePath},
 };
@@ -316,6 +318,15 @@ pub enum FrontmatterScalar {
 }
 
 impl FrontmatterScalar {
+    fn as_json(&self) -> JsonValue {
+        match self {
+            Self::Text(value) => JsonValue::String(value.clone()),
+            Self::Number(value) => JsonValue::Number(value.clone()),
+            Self::Boolean(value) => JsonValue::Bool(*value),
+            Self::Null => JsonValue::Null,
+        }
+    }
+
     fn from_json_argument(value: &JsonValue) -> Result<Self> {
         match value {
             JsonValue::Bool(value) => Ok(Self::Boolean(*value)),
@@ -504,8 +515,6 @@ impl<'a> FrontmatterSource<'a> {
             .into_iter()
             .map(|property| {
                 let value = match &property.value {
-                    Some(FrontmatterScalar::Text(value)) => JsonValue::String(value.clone()),
-                    Some(FrontmatterScalar::Boolean(value)) => JsonValue::Bool(*value),
                     Some(FrontmatterScalar::Number(_))
                         if property.yaml.len() > 1
                             && property.yaml.starts_with('0')
@@ -513,8 +522,7 @@ impl<'a> FrontmatterSource<'a> {
                     {
                         JsonValue::String(property.yaml.clone())
                     }
-                    Some(FrontmatterScalar::Number(value)) => JsonValue::Number(value.clone()),
-                    Some(FrontmatterScalar::Null) => JsonValue::Null,
+                    Some(scalar) => scalar.as_json(),
                     None if is_template_variables_key_str(&property.key) => variables
                         .take()
                         .unwrap_or_else(|| JsonValue::String(property.yaml.clone())),
@@ -883,17 +891,9 @@ fn editor_property(property: &FrontmatterProperty) -> EditorFrontmatterProperty 
 
 fn yaml_json(value: YamlValue) -> Option<JsonValue> {
     match value {
-        YamlValue::Scalar(scalar) => match scalar.scalar_type() {
-            ScalarType::String => Some(JsonValue::String(scalar.value().to_owned())),
-            ScalarType::Boolean => scalar.to_bool().map(JsonValue::Bool),
-            ScalarType::Integer => scalar.to_i64().map(|value| JsonValue::Number(value.into())),
-            ScalarType::Float => scalar
-                .to_f64()
-                .and_then(Number::from_f64)
-                .map(JsonValue::Number),
-            ScalarType::Null => Some(JsonValue::Null),
-            _ => None,
-        },
+        YamlValue::Scalar(scalar) => {
+            Some(FrontmatterScalar::from_resolved_scalar(&scalar).as_json())
+        }
         YamlValue::Sequence(items) => Some(JsonValue::Array(
             items
                 .into_iter()
@@ -960,19 +960,62 @@ pub fn template_variable_identifier(name: String) -> Option<String> {
 
 #[derive(uniffi::Record)]
 pub struct TemplateBindings {
-    pub built_ins: HashMap<String, String>,
+    pub anchor_title: String,
+    pub anchor_slug: String,
+    pub user_name: String,
+    pub unix_seconds: i64,
+    pub utc_offset_seconds: i32,
     pub variables: HashMap<String, String>,
 }
 
-impl TemplateBindings {
-    fn normalize(&mut self) {
-        self.variables = self
+struct TemplateValues {
+    built_ins: HashMap<&'static str, String>,
+    variables: HashMap<String, String>,
+}
+
+impl From<TemplateBindings> for TemplateValues {
+    fn from(bindings: TemplateBindings) -> Self {
+        use time::{OffsetDateTime, UtcOffset};
+
+        let utc = OffsetDateTime::from_unix_timestamp(bindings.unix_seconds)
+            .unwrap_or(OffsetDateTime::UNIX_EPOCH);
+        let offset =
+            UtcOffset::from_whole_seconds(bindings.utc_offset_seconds).unwrap_or(UtcOffset::UTC);
+        let local = utc.checked_to_offset(offset).unwrap_or(utc);
+        let date = |instant: OffsetDateTime| {
+            format!(
+                "{:04}-{:02}-{:02}",
+                instant.year(),
+                u8::from(instant.month()),
+                instant.day()
+            )
+        };
+        let datetime = format!(
+            "{}T{:02}:{:02}:{:02}Z",
+            date(utc),
+            utc.hour(),
+            utc.minute(),
+            utc.second()
+        );
+        let variables = bindings
             .variables
-            .drain()
+            .into_iter()
             .filter_map(|(name, value)| Some((variable_identifier(&name)?, value)))
             .collect();
+        Self {
+            built_ins: HashMap::from([
+                ("date", date(local)),
+                ("datetime", datetime),
+                ("parent", bindings.anchor_title),
+                ("parent_slug", bindings.anchor_slug),
+                ("user", bindings.user_name),
+            ]),
+            variables,
+        }
     }
+}
 
+impl TemplateValues {
     fn substitute(&self, source: &str, user_reference: Option<&str>) -> String {
         let mut remaining = source;
         let mut rendered = String::new();
@@ -998,7 +1041,7 @@ impl TemplateBindings {
                 {
                     return Some(reference);
                 }
-                self.built_ins.get(&id).map(String::as_str)
+                self.built_ins.get(id.as_str()).map(String::as_str)
             });
             rendered.push_str(replacement.unwrap_or(&remaining[open..end]));
             remaining = &remaining[end..];
@@ -1019,11 +1062,10 @@ impl TemplateBindings {
 #[uniffi::export]
 pub fn substitute_template_text(
     source: String,
-    mut bindings: TemplateBindings,
+    bindings: TemplateBindings,
     user_reference: Option<String>,
 ) -> String {
-    bindings.normalize();
-    bindings.substitute(&source, user_reference.as_deref())
+    TemplateValues::from(bindings).substitute(&source, user_reference.as_deref())
 }
 
 #[derive(uniffi::Record)]
@@ -1038,9 +1080,9 @@ pub fn render_template_draft(
     inline_body: Option<String>,
     title_override: Option<String>,
     action_title: Option<String>,
-    mut bindings: TemplateBindings,
+    bindings: TemplateBindings,
 ) -> RenderedTemplateDraft {
-    bindings.normalize();
+    let bindings = TemplateValues::from(bindings);
     let (mut heading, mut body) = bindings.render_body(template_body.as_deref().unwrap_or(""));
     if body.trim().is_empty()
         && let Some(inline) = inline_body
@@ -1068,6 +1110,155 @@ pub fn render_template_draft(
     .join(" ");
     let markdown = write_leading_h1(&body, &title, false);
     RenderedTemplateDraft { title, markdown }
+}
+
+#[uniffi::export]
+pub fn quick_action_fallback_name(name: String) -> String {
+    let name = name.trim();
+    if let Some((verb, rest)) = name.split_once(char::is_whitespace)
+        && ["new", "add", "create"]
+            .iter()
+            .any(|prefix| verb.eq_ignore_ascii_case(prefix))
+    {
+        return rest.trim().to_owned();
+    }
+    name.to_owned()
+}
+
+#[uniffi::export]
+pub fn template_draft_name(rendered_title: String, fallback_name: String) -> String {
+    let title = rendered_title.trim();
+    if title.chars().any(char::is_alphanumeric) {
+        title.to_owned()
+    } else {
+        fallback_name
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct TemplateDraftProperty {
+    pub key: String,
+    pub value: String,
+    pub authored_type: Option<FfiPropertyType>,
+}
+
+#[derive(uniffi::Record)]
+pub struct TemplateMemberChoice {
+    pub name: String,
+    pub label: String,
+    pub reference: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct TemplatePropertyContext {
+    pub registry: HashMap<String, String>,
+    pub members: Vec<TemplateMemberChoice>,
+    pub current_member_reference: Option<String>,
+}
+
+#[uniffi::export]
+pub fn accepts_template_draft_property(key: String, template_backed: bool) -> bool {
+    accepts_draft_property(&key, template_backed)
+}
+
+fn accepts_draft_property(key: &str, template_backed: bool) -> bool {
+    if !is_valid_frontmatter_key_str(key) {
+        return false;
+    }
+    let key = normalize_property_key_str(key);
+    !(template_backed && is_template_variables_key_str(&key))
+        && (key == "icon" || !is_system_property_key_str(&key))
+}
+
+impl TemplatePropertyContext {
+    fn resolve_member_value(&self, candidate: String) -> String {
+        if parse_member_reference(&candidate).is_some() {
+            return candidate;
+        }
+        let folded = candidate.trim().to_lowercase();
+        let mut matches = self.members.iter().filter(|member| {
+            member.name.to_lowercase() == folded || member.label.to_lowercase() == folded
+        });
+        match (matches.next(), matches.next()) {
+            (Some(member), None) => member.reference.clone(),
+            _ => candidate,
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn apply_template_draft_properties(
+    mut markdown: String,
+    properties: Vec<TemplateDraftProperty>,
+    bindings: TemplateBindings,
+    context: TemplatePropertyContext,
+    template_backed: bool,
+) -> String {
+    let bindings = TemplateValues::from(bindings);
+    for property in properties {
+        let key = property.key.trim();
+        if !accepts_draft_property(key, template_backed) {
+            continue;
+        }
+        let key_id = normalize_property_key_str(key);
+        let rendered = bindings.substitute(&property.value, None);
+        let value = if property.authored_type.is_some() {
+            rendered.as_str()
+        } else {
+            rendered.trim()
+        };
+        let registered = context
+            .registry
+            .get(&key_id)
+            .and_then(|wire| FfiPropertyType::from_wire(wire));
+        let authored_type = property.authored_type.filter(|kind| {
+            !(*kind == FfiPropertyType::String && registered == Some(FfiPropertyType::EntityMember))
+        });
+        let property_type = if matches!(key_id.as_str(), "type" | "icon") {
+            FfiPropertyType::String
+        } else {
+            authored_type
+                .or(registered)
+                .unwrap_or_else(|| infer_property_type_str(value))
+        };
+        let encoded = if value.is_empty() && property.authored_type.is_none() {
+            Ok(None)
+        } else if let Some(authored_type) = authored_type {
+            encode_authored_scalar(value, authored_type).map(Some)
+        } else {
+            let normalized = match property_type {
+                FfiPropertyType::EntityMember => context.resolve_member_value(bindings.substitute(
+                    property.value.trim(),
+                    context.current_member_reference.as_deref(),
+                )),
+                FfiPropertyType::Date => match parse_property_value_str(value, property_type) {
+                    FfiParsedPropertyValue::Date { iso_date } => iso_date,
+                    _ => value.to_owned(),
+                },
+                _ => value.to_owned(),
+            };
+            encode_editor_scalar(&normalized, property_type).map(Some)
+        };
+        let Ok(encoded) = encoded else {
+            continue;
+        };
+        let Ok(header) = parse_frontmatter(&markdown) else {
+            continue;
+        };
+        let Some(existing_properties) = header.semantic_properties() else {
+            continue;
+        };
+        if template_variables_property(&existing_properties, key) {
+            continue;
+        }
+        let existing = property_matching(&existing_properties, key);
+        if let Ok(updated) =
+            header.changing_encoded_property(key, existing, None, encoded.as_deref(), false)
+        {
+            markdown = updated;
+        }
+    }
+    markdown
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -1263,16 +1454,11 @@ pub fn editor_set_scalar_frontmatter(
     )
 }
 
-/// Copy a scalar using its parsed YAML kind without inferring a new kind from its text.
-#[uniffi::export]
-pub fn editor_set_authored_scalar(
-    markdown: String,
-    key: String,
-    replacing_key: Option<String>,
-    authored: EditorAuthoredScalar,
+fn encode_authored_scalar(
+    value: &str,
+    property_type: FfiPropertyType,
 ) -> std::result::Result<String, EditorPropertyError> {
-    let value = &authored.value;
-    let encoded = match authored.property_type {
+    match property_type {
         FfiPropertyType::Number | FfiPropertyType::Boolean => {
             if value.contains(['\n', '\r']) {
                 return Err(EditorPropertyError::UnsupportedProperty);
@@ -1287,7 +1473,7 @@ pub fn editor_set_authored_scalar(
                 return Err(EditorPropertyError::UnsupportedProperty);
             };
             if !matches!(
-                (authored.property_type, scalar.scalar_type()),
+                (property_type, scalar.scalar_type()),
                 (FfiPropertyType::Boolean, ScalarType::Boolean)
                     | (
                         FfiPropertyType::Number,
@@ -1296,17 +1482,10 @@ pub fn editor_set_authored_scalar(
             ) {
                 return Err(EditorPropertyError::UnsupportedProperty);
             }
-            scalar.value().to_owned()
+            Ok(scalar.value().to_owned())
         }
-        other => encode_editor_scalar(value, other)?,
-    };
-    replace_editor_scalar(
-        &markdown,
-        &key,
-        replacing_key.as_deref(),
-        Some(&encoded),
-        false,
-    )
+        other => encode_editor_scalar(value, other),
+    }
 }
 
 fn encode_editor_scalar(
@@ -1477,11 +1656,11 @@ mod frontmatter_tests {
             None,
             Some("{{parent}}: {{ DATE }}".to_owned()),
             TemplateBindings {
-                built_ins: HashMap::from([
-                    ("parent".to_owned(), "Spiti".to_owned()),
-                    ("date".to_owned(), "2026-12-15".to_owned()),
-                    ("user".to_owned(), "Ada {{date}}".to_owned()),
-                ]),
+                anchor_title: "Spiti".to_owned(),
+                anchor_slug: "spiti".to_owned(),
+                user_name: "Ada {{date}}".to_owned(),
+                unix_seconds: 1_797_379_260,
+                utc_offset_seconds: -18_000,
                 variables: HashMap::new(),
             },
         );
@@ -1490,6 +1669,69 @@ mod frontmatter_tests {
             draft.markdown,
             "# Spiti: 2026-12-15\n\nReport by Ada {{date}}.\n"
         );
+    }
+
+    #[test]
+    fn shared_draft_properties_use_registered_types_and_the_exact_current_member() {
+        let current = "[@Ada](household-member:00000000-0000-0000-0000-000000000001)";
+        let properties = [
+            ("type", "meeting"),
+            ("archived", "true"),
+            ("date", "{{datetime}}"),
+            ("owner", "{{user}}"),
+            ("empty", ""),
+        ]
+        .into_iter()
+        .map(|(key, value)| TemplateDraftProperty {
+            key: key.to_owned(),
+            value: value.to_owned(),
+            authored_type: None,
+        })
+        .collect();
+        let rendered = apply_template_draft_properties(
+            "# Planning\n\nAgenda.\n".to_owned(),
+            properties,
+            TemplateBindings {
+                anchor_title: "Home".to_owned(),
+                anchor_slug: String::new(),
+                user_name: "Ada".to_owned(),
+                unix_seconds: 1_797_379_260,
+                utc_offset_seconds: 0,
+                variables: HashMap::new(),
+            },
+            TemplatePropertyContext {
+                registry: HashMap::from([
+                    ("date".to_owned(), "date".to_owned()),
+                    ("owner".to_owned(), "entity:member".to_owned()),
+                ]),
+                members: Vec::new(),
+                current_member_reference: Some(current.to_owned()),
+            },
+            false,
+        );
+        let header = parse_frontmatter(&rendered).unwrap();
+        let properties = header.properties().unwrap();
+        assert_eq!(header.body(), "# Planning\n\nAgenda.\n");
+        assert_eq!(
+            property_matching(&properties, "type")
+                .unwrap()
+                .semantic_text(),
+            Some("meeting")
+        );
+        assert_eq!(
+            property_matching(&properties, "date")
+                .unwrap()
+                .semantic_text(),
+            Some("2026-12-16")
+        );
+        assert_eq!(
+            property_matching(&properties, "owner")
+                .unwrap()
+                .semantic_text(),
+            Some(current)
+        );
+        assert!(property_matching(&properties, "archived").is_none());
+        assert!(property_matching(&properties, "empty").is_none());
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import Foundation
+import NotesPeer
 
 enum QuickActionScope: String, Codable, CaseIterable, Equatable, Hashable, Sendable, Identifiable {
     case thisPath = "self"
@@ -49,39 +50,33 @@ enum QuickActionOpenMode: String, Codable, CaseIterable, Equatable, Hashable, Se
     }
 }
 
-extension NoteDocument.DraftProperty.Source {
-    init(templatePath: CanonicalLogicalPath?) {
-        self = templatePath == nil ? .inline : .template
-    }
-}
-
 extension PathQuickAction {
     var templateOverrides: TemplateOverrides {
-        let source = NoteDocument.DraftProperty.Source(templatePath: templatePath)
+        let source = QuickActionPropertySpec.Source(templatePath: templatePath)
         return TemplateOverrides(
             title: defaultTitle,
             body: bodyTemplate,
-            fallbackName: Self.fallbackNoteName(from: name),
+            fallbackName: quickActionFallbackName(name: name),
             properties: properties.compactMap { property in
-                guard let kind = NoteDocument.DraftProperty(key: property.key, source: source),
+                guard QuickActionPropertySpec.isSupportedKey(property.key, source: source),
                       let value = property.defaultValue else { return nil }
-                return TemplateOverrides.Property(kind: kind, value: value)
+                return TemplateDraftProperty(key: property.key, value: value, authoredType: nil)
             }
         )
     }
 
-    static func fallbackNoteName(from name: String) -> String {
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = trimmedName.lowercased()
-        for prefix in ["new ", "add ", "create "] where lower.hasPrefix(prefix) {
-            let stripped = trimmedName.dropFirst(prefix.count).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !stripped.isEmpty { return stripped }
-        }
-        return trimmedName
-    }
 }
 
 struct QuickActionPropertySpec: Codable, Equatable, Hashable, Identifiable, Sendable {
+    enum Source {
+        case inline
+        case template
+
+        init(templatePath: CanonicalLogicalPath?) {
+            self = templatePath == nil ? .inline : .template
+        }
+    }
+
     var key: String
     var defaultValue: String?
 
@@ -115,8 +110,8 @@ struct QuickActionPropertySpec: Codable, Equatable, Hashable, Identifiable, Send
         }
     }
 
-    static func isSupportedKey(_ key: String, source: NoteDocument.DraftProperty.Source = .inline) -> Bool {
-        NoteDocument.DraftProperty(key: key, source: source) != nil
+    static func isSupportedKey(_ key: String, source: Source = .inline) -> Bool {
+        acceptsTemplateDraftProperty(key: key, templateBacked: source == .template)
     }
 }
 

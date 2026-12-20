@@ -600,57 +600,6 @@ struct NoteDocument {
         return try changingProperty(key: key, value: value, propertyType: effectiveType, replacingKey: oldKey)
     }
 
-    enum DraftProperty: Equatable, Sendable {
-        enum Source {
-            case inline
-            case template
-        }
-
-        case documentType
-        case icon
-        case user(String)
-
-        init?(key rawKey: String, source: Source = .inline) {
-            let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            let kind: DocumentKind = source == .template ? .template : .note
-            guard NoteDocument.isValidKey(key), !reservesTemplateVariablesKey(kind: kind, key: key) else { return nil }
-            switch NoteDocument.normalizedKey(key) {
-            case "type": self = .documentType
-            case "icon": self = .icon
-            default:
-                guard !PropertySchema.isSystemKey(key) else { return nil }
-                self = .user(key)
-            }
-        }
-    }
-
-    func settingDraftProperty(
-        _ property: DraftProperty,
-        value: String,
-        authoredType: PropertyType? = nil,
-        registry: PropertyRegistry,
-        roster: HouseholdRoster?,
-        renderingMemberValue: () -> String
-    ) throws -> String {
-        switch property {
-        case .documentType: return try settingType(value)
-        case .icon: return try settingRawIconProperty(value)
-        case .user(let key):
-            let existing = propertyKey(matching: key)
-            if let authoredType, !(authoredType == .string && registry.registeredType(forKey: key) == .entityMember) {
-                return try editorSetAuthoredScalar(
-                    markdown: source, key: existing ?? key, replacingKey: existing,
-                    authored: EditorAuthoredScalar(value: value, propertyType: authoredType.ffi)
-                )
-            }
-            return try settingTypedProperty(
-                key: existing ?? key, value: authoredType == nil && value.isEmpty ? nil : value,
-                renaming: existing, registry: registry, roster: roster,
-                renderingMemberValue: { renderingMemberValue() }
-            )
-        }
-    }
-
     func settingTypedProperty(
         key: String,
         value: String?,

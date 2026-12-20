@@ -1,6 +1,5 @@
 package io.f7z.spiti.domain
 
-import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.views.CommandPalette
 import io.f7z.spiti.domain.views.CommandSearchItem
 import io.f7z.spiti.domain.views.LayeredSettingsResolver
@@ -76,46 +75,6 @@ class PathQuickActionsTest {
         assertNull(PathQuickActions.targetDirectory("bad\\directory", "/projects/spiti"))
         assertNull(PathQuickActions.targetDirectory("private/NUL", "/projects/spiti"))
         assertEquals("shared/bugs", PathQuickActions.targetDirectory("/shared//./bugs", "/projects/spiti"))
-    }
-
-    @Test
-    fun applyPropertiesKeepsDraftBodyAndRejectsPrivilegedFields() {
-        val action = PathQuickAction(
-            name = "New Bug",
-            properties = listOf(
-                QuickActionProperty("type", "bug"),
-                QuickActionProperty("status", "Open"),
-                QuickActionProperty("archived", "true"),
-                QuickActionProperty("empty-key", null),
-            ),
-        )
-        val result = PathQuickActions.applyProperties(action, "# Spiti: 2026-12-15\n\nReport by Ada.\n", null) { it }
-        val doc = NoteDocument(result)
-        assertEquals("Spiti: 2026-12-15", doc.title)
-        assertEquals("bug", doc.noteType)
-        assertEquals("Open", doc.propertyValue("status"))
-        assertNull(doc.propertyValue("empty-key"))
-        assertNull(doc.propertyValue("created_at"))
-        assertNull(doc.propertyValue("Created by"))
-        assertFalse(doc.isArchived)
-        assertTrue(doc.body.contains("Report by Ada."))
-    }
-
-    @Test
-    fun appliesTypedDatePropertyAfterSubstitution() {
-        val action = PathQuickAction(
-            name = "New Meeting",
-            properties = listOf(
-                QuickActionProperty("type", "meeting"),
-                QuickActionProperty("date", "{{datetime}}"),
-            ),
-        )
-        val result = PathQuickActions.applyProperties(action, "# Meeting\n", null) {
-            if (it == "{{datetime}}") "2026-12-16T12:00:00Z" else it
-        }
-        val doc = NoteDocument(result)
-        assertEquals("meeting", doc.noteType)
-        assertEquals("2026-12-16", doc.calendarDateString)
     }
 
     @Test

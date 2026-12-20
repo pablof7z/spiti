@@ -8,10 +8,14 @@ import io.f7z.spiti.state.NewNoteDraft
 import io.f7z.spiti.state.WorkspaceUiState
 import java.time.Instant
 import java.time.ZoneId
-import java.time.temporal.ChronoUnit
 import uniffi.notes_peer.TemplateBindings
+import uniffi.notes_peer.TemplateDraftProperty
+import uniffi.notes_peer.TemplateMemberChoice
+import uniffi.notes_peer.TemplatePropertyContext
+import uniffi.notes_peer.applyTemplateDraftProperties
+import uniffi.notes_peer.quickActionFallbackName
 import uniffi.notes_peer.renderTemplateDraft
-import uniffi.notes_peer.substituteTemplateText
+import uniffi.notes_peer.templateDraftName
 
 private fun ResolvedQuickAction.canLaunchInWorkspace(): Boolean = action.templatePath == null
 
@@ -39,24 +43,35 @@ fun prepareQuickActionDraft(
     }
     val now = Instant.now()
     val bindings = TemplateBindings(
-        builtIns = mapOf(
-            "date" to now.atZone(ZoneId.systemDefault()).toLocalDate().toString(),
-            "datetime" to now.truncatedTo(ChronoUnit.SECONDS).toString(),
-            "parent" to anchorTitle,
-            "parent_slug" to anchorSlug,
-            "user" to state.resolvedDisplayName,
-        ),
+        anchorTitle = anchorTitle,
+        anchorSlug = anchorSlug,
+        userName = state.resolvedDisplayName,
+        unixSeconds = now.epochSecond,
+        utcOffsetSeconds = ZoneId.systemDefault().rules.getOffset(now).totalSeconds,
         variables = emptyMap(),
     )
     val rendered = renderTemplateDraft(
         templateBody = null, inlineBody = resolved.action.bodyTemplate,
         titleOverride = null, actionTitle = resolved.action.defaultTitle, bindings = bindings,
     )
-    val markdown = PathQuickActions.applyProperties(resolved.action, rendered.markdown, state.roster) {
-        substituteTemplateText(it, bindings, null)
-    }
-    val fallbackName = resolved.action.name.replace(Regex("""^(?i:new|add|create)\s+"""), "")
-    val slug = WorkspacePath.slugify(rendered.title).ifEmpty { WorkspacePath.slugify(fallbackName) }
+    val roster = state.roster
+    val markdown = applyTemplateDraftProperties(
+        markdown = rendered.markdown,
+        properties = resolved.action.properties.mapNotNull { property ->
+            property.defaultValue?.let { TemplateDraftProperty(property.key, it, null) }
+        },
+        bindings = bindings,
+        context = TemplatePropertyContext(
+            registry = state.index.propertyRegistry.typesByNormalizedKey.mapValues { it.value.wireName },
+            members = roster?.let { household ->
+                household.choices.map { TemplateMemberChoice(it.name, it.choiceLabel(household), it.reference(household)) }
+            }.orEmpty(),
+            currentMemberReference = roster?.let { it.currentMember?.reference(it) },
+        ),
+        templateBacked = false,
+    )
+    val fallbackName = quickActionFallbackName(resolved.action.name)
+    val slug = WorkspacePath.slugify(templateDraftName(rendered.title, fallbackName))
     val title = rendered.title.ifBlank { resolved.action.name.trim().ifEmpty { "New Note" } }
     return NewNoteDraft(
         directory = resolved.targetDirectory,

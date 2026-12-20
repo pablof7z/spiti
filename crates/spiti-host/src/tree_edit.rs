@@ -9,6 +9,7 @@ use notes_peer::{
     logical_path::{
         LogicalPath, PathResolver, ResolvedWrite, WorkspaceLinkTarget, format_markdown_destination,
     },
+    markdown::write_leading_h1,
     workspace::{CATALOG_ROOM, Catalog},
     workspace_path::{AssetPath, WorkspacePath, slugify_label},
 };
@@ -1374,7 +1375,7 @@ async fn apply_tree_changes(
                             let child_text = overlay
                                 .get_text(child_path)
                                 .map(str::to_owned)
-                                .unwrap_or_else(|| format!("# {}\n", item.title));
+                                .unwrap_or_else(|| write_leading_h1("", &item.title, false));
                             apply_note_patch(
                                 &mut overlay,
                                 child_path,
@@ -1426,7 +1427,7 @@ async fn apply_tree_changes(
                             pending_plugin_props.push((child_path.clone(), plugin_id, key, val));
                         }
                         let mut generated = Vec::new();
-                        let default_content = ContentInput::Markdown(format!("# {child_title}"));
+                        let default_content = ContentInput::Markdown(write_leading_h1("", child_title, false));
                         let promoted_content = patch.content.as_ref().unwrap_or(&default_content);
                         render_note_tree(
                             &child_path,
@@ -1445,7 +1446,7 @@ async fn apply_tree_changes(
                             let child_text = overlay
                                 .get_text(&child_path)
                                 .map(str::to_owned)
-                                .unwrap_or_else(|| format!("# {child_title}\n"));
+                                .unwrap_or_else(|| write_leading_h1("", child_title, false));
                             let updated = append_items_to_note(
                                 &mut overlay,
                                 &child_path,

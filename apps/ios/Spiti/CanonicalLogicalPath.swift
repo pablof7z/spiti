@@ -1,6 +1,7 @@
 import Foundation
+import NotesPeer
 
-/// Canonical case-folded logical path (trimmed, leading `/`, lowercased; never strips `.md`).
+/// Canonical case-folded logical path (trimmed, with a leading `/`; never strips `.md`).
 /// Custom single-value `Codable` routes `init(from:)` through `init(_:)` so unnormalized strings
 /// can never enter `rawValue`. Display casing and storage paths are resolved via `LogicalPathCatalog`.
 struct CanonicalLogicalPath: Codable, Hashable, Sendable, CustomStringConvertible {
@@ -9,9 +10,7 @@ struct CanonicalLogicalPath: Codable, Hashable, Sendable, CustomStringConvertibl
     static let root = CanonicalLogicalPath("/")
 
     init(_ logicalPath: String) {
-        let normalized = LayeredSettingsResolver.normalizePath(logicalPath)
-            .lowercased()
-            .precomposedStringWithCanonicalMapping
+        let normalized = logicalPathComparisonKey(path: LayeredSettingsResolver.normalizePath(logicalPath))
         self.rawValue = normalized.isEmpty ? "/" : normalized
     }
 

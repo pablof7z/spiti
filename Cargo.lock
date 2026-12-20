@@ -3140,6 +3140,7 @@ dependencies = [
  "spiti-plugin-pad",
  "tempfile",
  "thiserror 2.0.21",
+ "time",
  "tokio",
  "tokio-util",
  "unicode-casefold",

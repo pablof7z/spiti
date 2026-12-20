@@ -106,15 +106,10 @@ struct RenderedTemplateNote: Equatable, Sendable {
 }
 
 struct TemplateOverrides: Equatable, Sendable {
-    struct Property: Equatable, Sendable {
-        let kind: NoteDocument.DraftProperty
-        let value: String
-    }
-
     var title: String? = nil
     var body: String? = nil
     var fallbackName: String? = nil
-    var properties: [Property] = []
+    var properties: [TemplateDraftProperty] = []
 }
 
 /// The authored content and prompt metadata captured together when a template is selected.
@@ -138,13 +133,14 @@ struct TemplateSnapshot: Equatable, Sendable {
 /// Single rendering engine shared by standalone `type: template` notes and Path Quick Actions.
 enum TemplateRenderer {
     private static func bindings(for context: TemplateRenderContext) -> TemplateBindings {
-        TemplateBindings(builtIns: [
-            "date": NoteDocument.formatISODate(context.now),
-            "datetime": ISO8601DateFormatter().string(from: context.now),
-            "parent": context.anchorDisplayName,
-            "parent_slug": context.anchorSlug,
-            "user": context.currentUserDisplayName,
-        ], variables: context.variables)
+        TemplateBindings(
+            anchorTitle: context.anchorDisplayName,
+            anchorSlug: context.anchorSlug,
+            userName: context.currentUserDisplayName,
+            unixSeconds: Int64(context.now.timeIntervalSince1970.rounded(.down)),
+            utcOffsetSeconds: Int32(TimeZone.current.secondsFromGMT(for: context.now)),
+            variables: context.variables
+        )
     }
 
     static func substitutePlaceholders(
@@ -167,57 +163,38 @@ enum TemplateRenderer {
             templateBody: template?.body, inlineBody: overrides?.body,
             titleOverride: titleOverride, actionTitle: overrides?.title, bindings: bindings(for: context)
         )
-        var working = rendered.markdown
-
+        var properties: [TemplateDraftProperty] = []
         if let template {
-            if let targetType = template.targetType {
-                working = applyConfiguredProperty(.documentType, raw: targetType, context: context, to: working)
+            if let type = template.targetType {
+                properties.append(TemplateDraftProperty(key: "type", value: type, authoredType: nil))
             }
             if let icon = template.icon {
-                working = applyConfiguredProperty(.icon, raw: icon, context: context, to: working)
+                properties.append(TemplateDraftProperty(key: "icon", value: icon, authoredType: nil))
             }
-            for property in template.defaultProperties {
-                working = applyConfiguredProperty(
-                    .user(property.key), raw: property.value, authoredType: property.type, context: context, to: working
-                )
+            properties += template.defaultProperties.map {
+                TemplateDraftProperty(key: $0.key, value: $0.value, authoredType: $0.scalar.propertyType)
             }
         }
-
-        for property in overrides?.properties ?? [] {
-            working = applyConfiguredProperty(property.kind, raw: property.value, context: context, to: working)
-        }
+        properties += overrides?.properties ?? []
+        let members = context.roster.map { roster in
+            roster.choices.map {
+                TemplateMemberChoice(name: $0.name, label: $0.choiceLabel(in: roster), reference: $0.reference(in: roster))
+            }
+        } ?? []
+        let working = applyTemplateDraftProperties(
+            markdown: rendered.markdown, properties: properties, bindings: bindings(for: context),
+            context: TemplatePropertyContext(
+                registry: context.propertyRegistry.wireMap, members: members,
+                currentMemberReference: context.currentMemberReference
+            ),
+            templateBacked: template != nil
+        )
 
         let slug = suggestedSlug(fallbackName: overrides?.fallbackName ?? fallbackName, renderedTitle: rendered.title)
         return RenderedTemplateNote(markdown: working, title: rendered.title, suggestedSlug: slug)
     }
 
     static func suggestedSlug(fallbackName: String, renderedTitle: String) -> String {
-        let trimmedTitle = renderedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedTitle.isEmpty {
-            let slug = WorkspacePath.slugify(trimmedTitle)
-            if !slug.isEmpty { return slug }
-        }
-        let slug = WorkspacePath.slugify(fallbackName)
-        return slug.isEmpty ? "note" : slug
-    }
-
-    private static func applyConfiguredProperty(
-        _ property: NoteDocument.DraftProperty,
-        raw: String,
-        authoredType: PropertyType? = nil,
-        context: TemplateRenderContext,
-        to markdown: String
-    ) -> String {
-        let doc = NoteDocument(markdown)
-        let source = authoredType == nil ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : raw
-        let rendered = substitutePlaceholders(source, context: context)
-        let value = authoredType == nil ? rendered.trimmingCharacters(in: .whitespacesAndNewlines) : rendered
-        return (try? doc.settingDraftProperty(
-            property, value: value, authoredType: authoredType, registry: context.propertyRegistry, roster: context.roster
-        ) {
-            guard let reference = context.currentMemberReference else { return value }
-            return substitutePlaceholders(source, context: context, wholeValueMemberReference: reference)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }) ?? markdown
+        WorkspacePath.slugify(templateDraftName(renderedTitle: renderedTitle, fallbackName: fallbackName))
     }
 }

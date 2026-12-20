@@ -1,8 +1,6 @@
 package io.f7z.spiti.domain.views
 
 import io.f7z.spiti.domain.markdown.NoteDocument
-import io.f7z.spiti.domain.markdown.WorkspaceDateRange
-import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -252,54 +250,4 @@ object PathQuickActions {
         val combined = listOf(base, relative, "__probe__.md").filter(String::isNotEmpty).joinToString("/")
         return WorkspacePath.normalize(combined)?.let(WorkspacePath::parentDirectory)
     }
-
-    fun applyProperties(
-        action: PathQuickAction,
-        initialMarkdown: String,
-        roster: HouseholdRoster?,
-        substitute: (String) -> String,
-    ): String {
-        var markdown = initialMarkdown
-        for (property in action.properties) {
-            if (!supportsProperty(property.key)) continue
-            val value = property.defaultValue?.let(substitute).orEmpty()
-            if (value.isEmpty()) continue
-            markdown = setProperty(NoteDocument(markdown), property, value, roster)
-        }
-        return markdown
-    }
-
-    private fun setProperty(
-        doc: NoteDocument,
-        property: QuickActionProperty,
-        value: String,
-        roster: HouseholdRoster?,
-    ): String = runCatching {
-        when (property.normalizedKey) {
-            "type" -> if (value.isEmpty()) doc.source else doc.settingType(value)
-            "icon" -> if (value.isEmpty()) doc.source else doc.settingRawIconProperty(value)
-            "assigned to" -> {
-                val member = roster?.let { available ->
-                    available.memberForReference(value) ?: available.choices.firstOrNull {
-                        it.name.equals(value, ignoreCase = true) || it.choiceLabel(available).equals(value, ignoreCase = true)
-                    }
-                }
-                if (value.isEmpty()) doc.source else doc.settingPerson(
-                    NoteDocument.PersonField.ASSIGNED_TO,
-                    if (member == null) value else member.reference(roster),
-                )
-            }
-            else -> when {
-                NoteDocument.BuiltInField.isDueKey(property.key) -> doc.settingDueDate(value)
-                NoteDocument.BuiltInField.isDateKey(property.key) ->
-                    NoteDocument.extractCalendarISODate(value)?.let(doc::settingCalendarDate) ?: doc.source
-                NoteDocument.BuiltInField.isDateRangeKey(property.key) -> {
-                    WorkspaceDateRange.parse(value)?.let(doc::settingDateRange) ?: doc.source
-                }
-                else -> doc.settingProperty(property.key, value, doc.customProperties.firstOrNull {
-                    NoteDocument.normalizedKey(it.key) == property.normalizedKey
-                }?.key)
-            }
-        }
-    }.getOrDefault(doc.source)
 }

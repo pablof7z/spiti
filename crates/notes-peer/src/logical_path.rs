@@ -152,7 +152,7 @@ impl LogicalPath {
     }
 
     pub fn comparison_key(&self) -> String {
-        self.0.as_str().case_fold().nfc().collect()
+        path_comparison_key(self.0.as_str())
     }
 
     /// Whether this path is equal to or a descendant of `ancestor` in the logical namespace.
@@ -181,6 +181,15 @@ impl LogicalPath {
             WorkspacePath::parse(&format!("{}.md", self.inner()))
         }
     }
+}
+
+fn path_comparison_key(path: &str) -> String {
+    path.case_fold().nfc().collect()
+}
+
+#[uniffi::export]
+pub fn logical_path_comparison_key(path: String) -> String {
+    path_comparison_key(&path)
 }
 
 impl fmt::Display for LogicalPath {

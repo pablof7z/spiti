@@ -1585,9 +1585,7 @@ enum LauncherRanker {
         for entry in visibleEntries {
             let isFolderIndex = context.pathCatalog.isFolderReadme(forStorage: entry.path)
             let parentDir = WorkspacePath.parentDirectory(of: entry.path)
-            let entryLogical = context.pathCatalog.logicalPath(forStorage: entry.path)
-            let fullDisplayPath = entryLogical == "/" ? "/" : String(entryLogical.dropFirst())
-            let displayPath = scope?.relativeStoragePath(fullDisplayPath).map(String.init) ?? fullDisplayPath
+            let displayPath = context.pathCatalog.displayPath(forStorage: entry.path, relativeTo: scope)
 
             let pathMatch = QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: displayPath)
             let titleMatch = entry.title.isEmpty ? nil : QuickOpenFuzzyMatcher.match(query: query, candidate: entry.title)
