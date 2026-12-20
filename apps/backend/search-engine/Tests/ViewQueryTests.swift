@@ -3,6 +3,18 @@ import XCTest
 @testable import spiti_search_engine
 
 final class ViewQueryTests: XCTestCase {
+    func testPropertyDateSummariesUseISOValuesInTheSearchPackage() {
+        let date = Date(timeIntervalSince1970: 1_750_000_000)
+        let summaries: [ParsedPropertyValue] = [
+            .date(isoDate: "2025-06-15", date: date),
+            .datetime(isoDate: "2025-06-15T15:06:40Z", date: date, raw: "June 15"),
+        ]
+        XCTAssertEqual(
+            summaries.map { PropertySchema.formattedSummaryValue($0, raw: "", roster: nil) },
+            ["2025-06-15", "2025-06-15T15:06:40Z"]
+        )
+    }
+
     func testRelativePathBindingPrecedesCandidateSelection() throws {
         let texts = [
             "projects/spiti/work.md": "# Work",
