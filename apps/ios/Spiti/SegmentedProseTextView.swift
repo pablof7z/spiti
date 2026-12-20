@@ -480,16 +480,36 @@ struct SourceDifference {
         let newUnits = Array(replacement.utf16)
         guard newUnits.count > oldUnits.count else { return nil }
         var matched = 0
-        var caret = 0
+        var forward = 0
         for (index, unit) in newUnits.enumerated() {
             if unit != oldUnits[matched] { continue }
             matched += 1
-            if matched == offset { caret = index + 1 }
-            if matched == oldUnits.count {
-                return NSRange(location: range.location + caret, length: 0)
-            }
+            if matched == offset { forward = index + 1 }
+            if matched == oldUnits.count { break }
         }
-        return nil
+        guard matched == oldUnits.count else { return nil }
+
+        // Match from both directions. Repeated words inside an insertion can
+        // lure one alignment away from the unchanged text beside the caret.
+        var oldIndex = oldUnits.count - 1
+        var backward = forward
+        for index in newUnits.indices.reversed() where newUnits[index] == oldUnits[oldIndex] {
+            if oldIndex + 1 == offset {
+                backward = index + 1
+                break
+            }
+            oldIndex -= 1
+        }
+        func sharedContext(at caret: Int) -> Int {
+            let before = zip(oldUnits[..<offset].reversed(), newUnits[..<caret].reversed())
+                .prefix(while: { $0 == $1 }).count
+            let after = zip(oldUnits[offset...], newUnits[caret...])
+                .prefix(while: { $0 == $1 }).count
+            return before + after
+        }
+        let caret = backward != forward && sharedContext(at: backward) > sharedContext(at: forward)
+            ? backward : forward
+        return NSRange(location: range.location + caret, length: 0)
     }
 
     func relocate(_ selection: NSRange) -> NSRange {
