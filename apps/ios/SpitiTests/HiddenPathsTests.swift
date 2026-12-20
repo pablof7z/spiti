@@ -197,7 +197,6 @@ final class HiddenPathsTests: XCTestCase {
 
         // WorkspaceIndex default collections exclude hidden notes
         XCTAssertEqual(index.recentItems().map(\.path).contains("views/work-board/item.md"), false)
-        XCTAssertEqual(Set(index.calendar.items.map(\.pagePath)), Set(["projects/alpha.md"]))
         XCTAssertTrue(index.contacts.isEmpty)
         XCTAssertEqual(index.contacts(in: .home, includeHidden: true).map(\.path), ["views/contact.md"])
         XCTAssertFalse(index.allTags.contains(where: { $0.tag == "views-only" }))
@@ -227,6 +226,9 @@ final class HiddenPathsTests: XCTestCase {
         XCTAssertEqual(defaultTodosResult.todoGroups.map(\.pagePath), ["projects/alpha.md"])
 
         let allCalendarView = WorkspaceView(title: "Calendar", filter: FilterGroup(), viewAs: .calendar)
+        // The Calendar index retains candidates for both hidden-path settings.
+        let calendarPaths: Set<String> = ["projects/alpha.md", "views/work-board/item.md"]
+        XCTAssertEqual(Set(index.calendar.items.map(\.pagePath)), calendarPaths)
         let defaultCalendarResult = ViewEvaluator.evaluate(view: allCalendarView, context: defaultContext)
         XCTAssertEqual(Set(defaultCalendarResult.calendarItems.map(\.pagePath)), ["projects/alpha.md"])
 
@@ -249,6 +251,8 @@ final class HiddenPathsTests: XCTestCase {
         )
         let revealedNotesResult = ViewEvaluator.evaluate(view: allNotesView, context: revealedContext)
         XCTAssertTrue(revealedNotesResult.entries.contains(where: { $0.path == "views/work-board/item.md" }))
+        let revealedCalendarResult = ViewEvaluator.evaluate(view: allCalendarView, context: revealedContext)
+        XCTAssertEqual(Set(revealedCalendarResult.calendarItems.map(\.pagePath)), calendarPaths)
     }
 
     // MARK: - Live WorkspaceStore & Pinned Views Preservation

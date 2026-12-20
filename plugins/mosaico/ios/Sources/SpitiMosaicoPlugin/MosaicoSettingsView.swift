@@ -120,8 +120,7 @@ public struct MosaicoSettingsView: View {
                     binding: nil,
                     suggestedMountPath: "/mosaico",
                     context: context,
-                    onSave: { binding in
-                        try context.upsertMount(binding)
+                    onSave: { _ in
                         showingCreateMount = false
                         groupError = nil
                     },
@@ -137,8 +136,7 @@ public struct MosaicoSettingsView: View {
                     binding: binding,
                     suggestedMountPath: binding.mountPath,
                     context: context,
-                    onSave: { updated in
-                        try context.upsertMount(updated)
+                    onSave: { _ in
                         editingMount = nil
                         groupError = nil
                     },

@@ -1,9 +1,14 @@
 package io.f7z.spiti.domain.workspace
 
+import io.f7z.spiti.domain.markdown.PropertyRegistry
+import io.f7z.spiti.domain.markdown.PropertySchema
 import io.f7z.spiti.domain.markdown.MarkdownBlockKind
 import io.f7z.spiti.domain.markdown.MarkdownBlocks
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.markdown.WorkspaceHashtags
+import io.f7z.spiti.domain.views.ItemSortContext
+import io.f7z.spiti.domain.views.ItemSorter
+import io.f7z.spiti.domain.views.SortSpec
 import io.f7z.spiti.domain.views.WorkspaceCalendarExtractor
 import io.f7z.spiti.domain.views.WorkspaceCalendarSnapshot
 import io.f7z.spiti.domain.views.WorkspacePageFilterMetadata
@@ -98,7 +103,8 @@ class WorkspaceIndex(
     val todos: WorkspaceTodoSnapshot = WorkspaceTodoSnapshot.EMPTY,
     val calendar: WorkspaceCalendarSnapshot = WorkspaceCalendarSnapshot.EMPTY,
     val allPropertyKeys: List<String> = emptyList(),
-    val summaryPropertyKeys: List<String> = emptyList()
+    val summaryPropertyKeys: List<String> = emptyList(),
+    val propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
 ) {
     val iconsByPath: Map<String, String> = buildMap {
         for (summary in this@WorkspaceIndex.entries) {
@@ -213,39 +219,27 @@ class WorkspaceIndex(
 
     fun directoryCards(
         documentPath: String,
-        excludingLinkedInBody: String? = null
+        excludingLinkedInBody: String? = null,
+        sort: SortSpec = SortSpec.DEFAULT_RECENT,
+        sortContext: ItemSortContext = ItemSortContext(propertyRegistry = propertyRegistry),
     ): List<WorkspaceEntrySummary> {
         if (isContact(documentPath)) return emptyList()
         val dir = WorkspacePath.companionDirectory(documentPath)
-        val lowerPaths = entries.mapTo(mutableSetOf()) { it.path.lowercase(Locale.ROOT) }
         val linkedLowerPaths = if (excludingLinkedInBody != null) {
             MarkdownBlocks.extractLinkedWorkspacePaths(excludingLinkedInBody, documentPath)
                 .mapTo(mutableSetOf()) { it.lowercase(Locale.ROOT) }
         } else {
             emptySet()
         }
-        return entries
-            .filter { entry ->
-                if (entry.path.equals(documentPath, ignoreCase = true)) return@filter false
-                if (entry.isContact) return@filter false
-                if (entry.path.lowercase(Locale.ROOT) in linkedLowerPaths) return@filter false
-                val parent = WorkspacePath.parentDirectory(entry.path)
-                if (parent.equals(dir, ignoreCase = true)) return@filter true
-                if (WorkspacePath.isReadme(entry.path)) {
-                    val grandParent = WorkspacePath.parentDirectory(parent)
-                    if (grandParent.equals(dir, ignoreCase = true)) {
-                        return@filter "${parent.lowercase(Locale.ROOT)}.md" !in lowerPaths
-                    }
-                }
-                false
-            }
-            .sortedWith { lhs, rhs ->
-                if (lhs.updatedAtMs != rhs.updatedAtMs) {
-                    rhs.updatedAtMs.compareTo(lhs.updatedAtMs)
-                } else {
-                    DomainCollator.compareCaseInsensitive(lhs.title, rhs.title)
-                }
-            }
+        val children = entries.filter { entry ->
+            if (entry.path.equals(documentPath, ignoreCase = true)) return@filter false
+            if (entry.isContact) return@filter false
+            if (entry.path.lowercase(Locale.ROOT) in linkedLowerPaths) return@filter false
+            val parent = WorkspacePath.parentDirectory(entry.path)
+            if (parent.equals(dir, ignoreCase = true)) return@filter true
+            notePaths.isFolderReadme(entry.path) && WorkspacePath.parentDirectory(parent).equals(dir, ignoreCase = true)
+        }
+        return ItemSorter.sort(children, sort, sortContext.zone, sortContext::forEntry)
     }
 
     fun directoryCardsForReadme(readmePath: String): List<WorkspaceEntrySummary> {
@@ -352,7 +346,8 @@ class WorkspaceIndex(
             textForPath: (String) -> String,
             modifiedAtMsForPath: (String) -> Long,
             createdAtMsForPath: (String) -> Long = { 0L },
-            zoneId: ZoneId = ZoneId.systemDefault()
+            zoneId: ZoneId = ZoneId.systemDefault(),
+            propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
         ): WorkspaceIndex {
             if (cachedZone != zoneId) {
                 pages.clear()
@@ -380,7 +375,7 @@ class WorkspaceIndex(
             }
             pages.clear()
             pages.putAll(livePages)
-            return assemble(ordered)
+            return assemble(ordered, propertyRegistry)
         }
     }
 
@@ -390,8 +385,9 @@ class WorkspaceIndex(
             textForPath: (String) -> String,
             modifiedAtMsForPath: (String) -> Long = { 0L },
             createdAtMsForPath: (String) -> Long = { 0L },
-            zoneId: ZoneId = ZoneId.systemDefault()
-        ): WorkspaceIndex = PageCache().build(paths, textForPath, modifiedAtMsForPath, createdAtMsForPath, zoneId)
+            zoneId: ZoneId = ZoneId.systemDefault(),
+            propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
+        ): WorkspaceIndex = PageCache().build(paths, textForPath, modifiedAtMsForPath, createdAtMsForPath, zoneId, propertyRegistry)
 
         private fun buildPage(
             path: String,
@@ -472,7 +468,7 @@ class WorkspaceIndex(
             )
         }
 
-        private fun assemble(pages: List<Page>): WorkspaceIndex {
+        private fun assemble(pages: List<Page>, propertyRegistry: PropertyRegistry): WorkspaceIndex {
             val globalTagCounts = mutableMapOf<String, Int>()
             val contactTagCounts = mutableMapOf<String, Int>()
             val todoGroups = mutableListOf<WorkspaceTodoPageGroup>()
@@ -533,7 +529,8 @@ class WorkspaceIndex(
             val contactTags = sortedTagSummaries(contactTagCounts)
             val todos = WorkspaceTodoExtractor.buildSnapshot(todoGroups, todoFallbackNames)
             val calendar = WorkspaceCalendarExtractor.buildSnapshot(calendarItems, calendarFallbackNames)
-            val allPropertyKeys = propertyKeysById.values.sortedWith(DomainCollator::compareCaseInsensitive)
+            val allPropertyKeys = (propertyKeysById.values + propertyRegistry.allRegisteredKeys)
+                .distinctBy(PropertySchema::normalizeKey).sortedWith(DomainCollator::compareCaseInsensitive)
             val summaryPropertyKeys = (allPropertyKeys + builtInKeysById.values)
                 .sortedWith(DomainCollator::compareCaseInsensitive)
 
@@ -544,7 +541,8 @@ class WorkspaceIndex(
                 todos = todos,
                 calendar = calendar,
                 allPropertyKeys = allPropertyKeys,
-                summaryPropertyKeys = summaryPropertyKeys
+                summaryPropertyKeys = summaryPropertyKeys,
+                propertyRegistry = propertyRegistry,
             )
         }
 

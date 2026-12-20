@@ -930,13 +930,17 @@ final class WorkspaceStore: ObservableObject {
         )
     }
 
-    private func isTemplateVisible(_ entry: WorkspaceEntrySummary) -> Bool {
-        !entry.isArchived && (showHiddenPaths || !entry.isHidden)
+    private func isTemplateVisible(_ entry: WorkspaceEntrySummary, explicitReference: Bool = false) -> Bool {
+        !entry.isArchived && (explicitReference || showHiddenPaths || !entry.isHidden)
     }
 
-    private func loadTemplate(at path: CanonicalLogicalPath) -> (path: String, markdown: String, document: NoteDocument)? {
+    private func loadTemplate(
+        at path: CanonicalLogicalPath,
+        explicitReference: Bool = false
+    ) -> (path: String, markdown: String, document: NoteDocument)? {
         guard let storagePath = pathCatalog.resolveStoragePath(for: path),
-              let entry = index.entry(forPath: storagePath), !entry.isArchived else { return nil }
+              let entry = index.entry(forPath: storagePath),
+              isTemplateVisible(entry, explicitReference: explicitReference) else { return nil }
         let markdown = text(for: storagePath)
         let document = NoteDocument(markdown)
         guard document.isTemplate else { return nil }
@@ -946,6 +950,7 @@ final class WorkspaceStore: ObservableObject {
     /// Resolves a standalone `type: template` launch inside `targetDirectory`.
     func resolveTemplateLaunch(
         templateLogicalPath: CanonicalLogicalPath,
+        scope: CanonicalLogicalPath? = nil,
         targetDirectory: String,
         titleOverride: String? = nil
     ) -> TemplateLaunchRequest? {
@@ -957,8 +962,8 @@ final class WorkspaceStore: ObservableObject {
             displayName: title,
             templateMarkdown: template.markdown,
             variables: template.document.templateVariables,
-            targetDirectory: targetDirectory,
-            anchorScopePath: pathCatalog.scope(forStorageDirectory: targetDirectory),
+            targetDirectory: scope.map { pathCatalog.storageDirectory(for: $0) } ?? targetDirectory,
+            anchorScopePath: scope ?? pathCatalog.scope(forStorageDirectory: targetDirectory),
             titleOverride: titleOverride
         )
     }
@@ -971,7 +976,7 @@ final class WorkspaceStore: ObservableObject {
         let templateMarkdown: String?
         let variables: [TemplateVariable]
         if let path = resolved.action.templatePath {
-            guard let template = loadTemplate(at: path) else { return nil }
+            guard let template = loadTemplate(at: path, explicitReference: true) else { return nil }
             templateMarkdown = template.markdown
             variables = template.document.templateVariables
         } else {

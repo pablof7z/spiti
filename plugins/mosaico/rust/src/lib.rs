@@ -5,6 +5,7 @@
 //! requiring a local Mosaico daemon on the device.
 
 pub mod client;
+mod mount_filters;
 pub mod provider;
 pub mod signer;
 
@@ -12,10 +13,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use spiti_plugin_api::{
-    CommandExecutionMode, CommandScope, PathProvider, PluginActionDescriptor, PluginCapabilities,
-    PluginDescriptor, PluginError, PluginNoteActionContext, PluginNoteActionResult,
-    PluginNoteEntry, PluginNoteStore, PluginPropertyDescriptor, PluginPropertyKind,
-    SpitiRustPlugin,
+    CommandExecutionMode, CommandScope, PATCH_MOUNT_OPTIONS_QUERY, PathProvider,
+    PluginActionDescriptor, PluginCapabilities, PluginDescriptor, PluginError,
+    PluginNoteActionContext, PluginNoteActionResult, PluginNoteEntry, PluginNoteStore,
+    PluginPropertyDescriptor, PluginPropertyKind, SpitiRustPlugin,
 };
 
 /// Canonical plugin-owned property keys for Mosaico.
@@ -138,6 +139,8 @@ impl SpitiRustPlugin for MosaicoPlugin {
 
     fn query_plugin(&self, query_id: &str, params_json: &str) -> Result<Vec<u8>, PluginError> {
         match query_id {
+            "mount_filters" => crate::mount_filters::edit_mount_filters(params_json),
+            PATCH_MOUNT_OPTIONS_QUERY => crate::mount_filters::patch_mount_options(params_json),
             "catalog" => {
                 let relay_override = if params_json.trim().is_empty() {
                     None

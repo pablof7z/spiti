@@ -564,6 +564,8 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     // MARK: - PluginHostContext
 
+    var activeGroupID: String? { store?.groupID?.uuidString }
+
     var selectedLogicalPath: String? {
         selectedLogicalPathProvider?()
     }
@@ -596,14 +598,37 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     func upsertMount(_ binding: PluginMountBinding) throws {
-        try upsertMount(
-            FfiMountBinding(
-                id: binding.id,
-                mountPath: binding.mountPath,
-                pattern: binding.pattern,
-                pluginId: binding.pluginID,
-                optionsJson: binding.optionsJSON
-            )
+        try upsertMount(Self.ffiBinding(binding))
+    }
+
+    func canonicalMountPath(_ path: String, relativeTo: String?) throws -> String {
+        try canonicalPluginMountPath(path: path, relativeTo: relativeTo)
+    }
+
+    func saveMountOptions(
+        expectedGroupID: String, pluginID: String, original: PluginMountBinding?, path: String?, editsJSON: String
+    ) async throws -> PluginMountBinding {
+        guard activeGroupID == expectedGroupID else {
+            throw FfiPluginError.Conflict(detail: "The active group changed. Reopen the mount editor.")
+        }
+        guard let peer = store?.notes else {
+            throw FfiPluginError.NotFound(detail: "Open the group before editing a mount.")
+        }
+        defer { refreshFromStore() }
+        return Self.mapBinding(try peer.savePluginMountOptions(
+            expectedGroupId: expectedGroupID, pluginId: pluginID, original: original.map(Self.ffiBinding),
+            path: path, editsJson: editsJSON
+        ))
+    }
+
+    private static func ffiBinding(_ binding: PluginMountBinding) -> FfiMountBinding {
+        FfiMountBinding(
+            id: binding.id,
+            mountPath: binding.mountPath,
+            pattern: binding.pattern,
+            pluginId: binding.pluginID,
+            optionsJson: binding.optionsJSON,
+            sourceToken: binding.sourceToken
         )
     }
 
@@ -898,7 +923,8 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             pluginID: b.pluginId,
             mountPath: b.mountPath,
             pattern: b.pattern,
-            optionsJSON: b.optionsJson
+            optionsJSON: b.optionsJson,
+            sourceToken: b.sourceToken
         )
     }
 

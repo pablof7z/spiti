@@ -69,7 +69,7 @@ class QuickActionsUiTest {
         compose.onNodeWithText("Only for me").assertDoesNotExist()
         compose.onNodeWithText(shared.name).performClick()
         compose.onNodeWithText("Open for editing").assertDoesNotExist()
-        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithTag("quick-action-editor-cancel").performClick()
         compose.onNodeWithText("Done").performClick()
 
         compose.onNodeWithContentDescription("Quick Actions").performClick()

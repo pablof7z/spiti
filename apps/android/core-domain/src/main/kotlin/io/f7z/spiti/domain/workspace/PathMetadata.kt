@@ -166,6 +166,15 @@ data class PathMetadataStore(
         return result
     }
 
+    fun pluginProperties(path: String): Map<String, String> =
+        pluginFields(slicesByPath[path].orEmpty()).asReversed().mapNotNull { field ->
+            val text = (field.value as? PathMetadataValue.Text)?.value ?: return@mapNotNull null
+            field.key.trim().lowercase(Locale.ROOT) to text
+        }.toMap()
+
+    private fun pluginFields(slices: Map<PathMetadataSource, List<PathMetadataField>>): List<PathMetadataField> =
+        slices.keys.filterIsInstance<PathMetadataSource.Plugin>().sorted().flatMap { slices[it].orEmpty() }
+
     fun readOnlyFields(path: String): List<PathMetadataField> =
         fields(path).filter { it.isReadOnly }
 

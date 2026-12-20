@@ -1524,11 +1524,31 @@ struct WorkspaceRootView: View {
         newViewTarget = CreationDirectoryTarget(directory: directory)
     }
 
-    private func openNewDraft(_ draft: NewNoteDraft) {
+    private func openNewDraft(
+        _ draft: NewNoteDraft,
+        disposition: OpenDisposition? = nil,
+        sourcePaneID: UUID? = nil
+    ) {
+        let target = WorkspaceSidebarSelection.newDraft(draft)
         if usesSidebarNavigation {
             splitDetailNavPath = []
             compactNavPath = []
-            navigateSidebar(to: .newDraft(draft))
+            #if targetEnvironment(macCatalyst)
+            if let disposition {
+                WorkspaceNavigator.execute(
+                    selection: target,
+                    autoFocus: true,
+                    disposition: disposition,
+                    sourcePaneID: sourcePaneID,
+                    controller: layoutController,
+                    availableSize: macSplitContainerSize,
+                    openExternalURL: { openURL($0) },
+                    openInNewWindow: { selection, focus in openTargetInDetachedWindow(selection, autoFocus: focus) }
+                )
+                return
+            }
+            #endif
+            navigateSidebar(to: target)
         } else {
             compactNavPath.append(.newDraft(draft))
         }
@@ -1944,28 +1964,7 @@ struct WorkspaceRootView: View {
 
     private func finishTemplateLaunch(_ launch: PendingTemplateLaunch, variableValues: [String: String]) {
         guard let draft = store.prepareDraft(for: launch.request, variableValues: variableValues) else { return }
-        let target: WorkspaceSidebarSelection = .newDraft(draft)
-        #if targetEnvironment(macCatalyst)
-        if usesSidebarNavigation {
-            WorkspaceNavigator.execute(
-                selection: target,
-                autoFocus: true,
-                disposition: launch.openMode.openDisposition,
-                sourcePaneID: launch.sourcePaneID,
-                controller: layoutController,
-                availableSize: macSplitContainerSize,
-                openExternalURL: { openURL($0) },
-                openInNewWindow: { sel, focus in openTargetInDetachedWindow(sel, autoFocus: focus) }
-            )
-            return
-        }
-        #endif
-        if usesSidebarNavigation {
-            splitDetailNavPath = []
-            navigateSidebar(to: target)
-        } else {
-            compactNavPath.append(.newDraft(draft))
-        }
+        openNewDraft(draft, disposition: launch.openMode.openDisposition, sourcePaneID: launch.sourcePaneID)
     }
 
     private func executeAndOpenQuickAction(
@@ -2989,7 +2988,8 @@ struct WorkspaceRootView: View {
         case .template(let path, let scope):
             guard let request = store.resolveTemplateLaunch(
                 templateLogicalPath: path,
-                targetDirectory: scope.map { store.pathCatalog.storageDirectory(for: $0) } ?? activeNewNoteDirectory,
+                scope: scope,
+                targetDirectory: activeNewNoteDirectory,
                 titleOverride: input
             ) else {
                 showCommandPaletteToast("Template unavailable.")

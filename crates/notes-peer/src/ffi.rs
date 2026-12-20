@@ -346,40 +346,57 @@ impl LocalNotes {
     where
         F: FnOnce(Option<&str>) -> Result<String, E>,
     {
-        let root_path =
-            SettingsPath::from_scope_path("/").map_err(|_| map_store_err(WorkspaceError::Save))?;
+        self.mutate_settings_json(map_store_err, |_| Ok("/".to_string()), mutate)
+    }
+
+    pub(crate) fn mutate_settings_json<E, F>(
+        &self,
+        map_store_err: impl Fn(WorkspaceError) -> E,
+        resolve_scope: impl FnOnce(&CheckpointStore) -> Result<String, E>,
+        mutate: F,
+    ) -> Result<(), E>
+    where
+        F: FnOnce(Option<&str>) -> Result<String, E>,
+    {
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| map_store_err(WorkspaceError::Save))?;
+        let scope = resolve_scope(&store)?;
+        let settings_path = SettingsPath::from_scope_path(&scope)
+            .map_err(|_| map_store_err(WorkspaceError::Save))?;
         let mut mutation_err: Option<E> = None;
-        let mut mutate = Some(mutate);
-        let result = self.update_path_settings(root_path, |store, entries, _| {
-            let existing_map = Self::read_settings_claims(store, entries, true)?;
-            let existing_json = if existing_map.is_empty() {
-                None
-            } else {
-                Some(
-                    serde_json::to_string(&serde_json::Value::Object(existing_map))
-                        .map_err(|_| WorkspaceError::Save)?,
-                )
-            };
-            let f = mutate.take().expect("update_path_settings runs once");
-            match f(existing_json.as_deref()) {
-                Ok(updated) => {
-                    let value: serde_json::Value =
-                        serde_json::from_str(&updated).map_err(|_| WorkspaceError::Save)?;
-                    let serde_json::Value::Object(map) = value else {
-                        return Err(WorkspaceError::Save);
-                    };
-                    Ok(if map.is_empty() { None } else { Some(map) })
+        let result =
+            self.update_path_settings_locked(&mut store, settings_path, |store, entries, _| {
+                let existing_map = Self::read_settings_claims(store, entries, true)?;
+                let existing_json = if existing_map.is_empty() {
+                    None
+                } else {
+                    Some(
+                        serde_json::to_string(&serde_json::Value::Object(existing_map))
+                            .map_err(|_| WorkspaceError::Save)?,
+                    )
+                };
+                match mutate(existing_json.as_deref()) {
+                    Ok(updated) => {
+                        let value: serde_json::Value =
+                            serde_json::from_str(&updated).map_err(|_| WorkspaceError::Save)?;
+                        let serde_json::Value::Object(map) = value else {
+                            return Err(WorkspaceError::Save);
+                        };
+                        Ok(if map.is_empty() { None } else { Some(map) })
+                    }
+                    Err(err) => {
+                        mutation_err = Some(err);
+                        Err(WorkspaceError::Save)
+                    }
                 }
-                Err(err) => {
-                    mutation_err = Some(err);
-                    Err(WorkspaceError::Save)
-                }
-            }
-        });
+            });
         if let Some(err) = mutation_err {
             return Err(err);
         }
         result.map_err(map_store_err)?;
+        drop(store);
         self.peer.nudge_sync();
         Ok(())
     }
@@ -847,6 +864,36 @@ impl LocalNotes {
         };
 
         self.update_path_settings(requested_path, |_, _, _| Ok(parsed_map))
+    }
+
+    pub fn set_path_settings_if_unchanged(
+        &self,
+        path: String,
+        expected_json: Option<String>,
+        settings_json: Option<String>,
+    ) -> Result<bool, WorkspaceError> {
+        let expected: serde_json::Value =
+            serde_json::from_str(expected_json.as_deref().unwrap_or("{}"))
+                .map_err(|_| WorkspaceError::Save)?;
+        if !expected.is_object() {
+            return Err(WorkspaceError::Save);
+        }
+        match self.mutate_settings_json(
+            Some,
+            |_| Ok(path),
+            |current| {
+                let current: serde_json::Value = serde_json::from_str(current.unwrap_or("{}"))
+                    .map_err(|_| Some(WorkspaceError::Save))?;
+                if current != expected {
+                    return Err(None);
+                }
+                Ok(settings_json.unwrap_or_else(|| "{}".to_owned()))
+            },
+        ) {
+            Ok(()) => Ok(true),
+            Err(None) => Ok(false),
+            Err(Some(error)) => Err(error),
+        }
     }
 
     /// Replaces only the folder's title selection. None removes the override; an empty list disables it.
@@ -1533,7 +1580,23 @@ impl LocalNotes {
         >,
     ) -> Result<(), WorkspaceError> {
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
-        let people = GroupMobile::people(&store).map_err(|_| WorkspaceError::Save)?;
+        self.update_path_settings_locked(&mut store, requested_path, update)
+    }
+
+    fn update_path_settings_locked(
+        &self,
+        store: &mut CheckpointStore,
+        requested_path: SettingsPath,
+        update: impl FnOnce(
+            &CheckpointStore,
+            &[SettingsEntry],
+            Option<&People>,
+        ) -> Result<
+            Option<serde_json::Map<String, serde_json::Value>>,
+            WorkspaceError,
+        >,
+    ) -> Result<(), WorkspaceError> {
+        let people = GroupMobile::people(store).map_err(|_| WorkspaceError::Save)?;
         if let Some(people) = &people
             && !people.is_active_peer(&self.peer.endpoint_id())
         {
@@ -1551,7 +1614,7 @@ impl LocalNotes {
             .filter(|entry| entry.path.comparison_key() == key)
             .collect();
 
-        let Some(map) = update(&store, &matching, people.as_ref())? else {
+        let Some(map) = update(store, &matching, people.as_ref())? else {
             if matching.is_empty() {
                 return Ok(());
             }
@@ -1564,7 +1627,7 @@ impl LocalNotes {
                 .save(SETTINGS_ROOM, &catalog_doc)
                 .map_err(|_| WorkspaceError::Save)?;
             if let Some(folder) = &self.folder {
-                let mut projection = FolderProjection::new(&mut store, folder);
+                let mut projection = FolderProjection::new(store, folder);
                 for entry in &matching {
                     let room = format!("settings/{}", entry.document);
                     let _ = projection.remove_projected_settings_room(&room, &entry.path);
@@ -1611,7 +1674,7 @@ impl LocalNotes {
             if !skip_disk_projection {
                 let formatted = serde_json::to_string_pretty(&serde_json::Value::Object(map))
                     .map_err(|_| WorkspaceError::Save)?;
-                let mut projection = FolderProjection::new(&mut store, folder);
+                let mut projection = FolderProjection::new(store, folder);
                 let _ = projection.project_settings_room(&room, &effective_path, &formatted);
             }
         }

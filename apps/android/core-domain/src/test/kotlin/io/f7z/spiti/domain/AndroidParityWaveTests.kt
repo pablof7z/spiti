@@ -1,5 +1,8 @@
 package io.f7z.spiti.domain
 
+import io.f7z.spiti.domain.views.SortSpec
+import io.f7z.spiti.domain.views.SortKey
+import io.f7z.spiti.domain.views.SortDirection
 import io.f7z.spiti.domain.views.FilterDateValue
 import io.f7z.spiti.domain.views.FilterField
 import io.f7z.spiti.domain.views.FilterGroup
@@ -8,11 +11,8 @@ import io.f7z.spiti.domain.views.FilterOperator
 import io.f7z.spiti.domain.views.FilterRule
 import io.f7z.spiti.domain.views.FilterValue
 import io.f7z.spiti.domain.views.FolderCollapseWindow
-import io.f7z.spiti.domain.views.FolderSortDirection
-import io.f7z.spiti.domain.views.FolderSortField
-import io.f7z.spiti.domain.views.FolderSortSetting
 import io.f7z.spiti.domain.views.LayeredSettingsResolver
-import io.f7z.spiti.domain.views.NotePresenceSummary
+import io.f7z.spiti.domain.workspace.NotePresenceSummary
 import io.f7z.spiti.domain.views.SettingsNode
 import io.f7z.spiti.domain.views.ViewEvaluator
 import io.f7z.spiti.domain.views.ViewPresentation
@@ -29,16 +29,16 @@ class AndroidParityWaveTests {
     @Test
     fun `folder sort and collapse window settings round-trip and inherit matching iOS`() {
         val node = SettingsNode()
-            .withFolderSort(FolderSortSetting(FolderSortField.UPDATED_AT, FolderSortDirection.DESCENDING))
+            .withFolderSort(SortSpec(SortKey.UpdatedAt, SortDirection.DESCENDING))
             .withFolderCollapseWindow(FolderCollapseWindow.ONE_DAY)
         val json = checkNotNull(node.toJsonString())
         val decoded = checkNotNull(SettingsNode.fromJson(json))
-        assertEquals(FolderSortSetting(FolderSortField.UPDATED_AT, FolderSortDirection.DESCENDING), decoded.folderSort)
+        assertEquals(SortSpec(SortKey.UpdatedAt, SortDirection.DESCENDING), decoded.folderSort)
         assertEquals(FolderCollapseWindow.ONE_DAY, decoded.folderCollapseWindow)
 
         val shared = mapOf("/projects" to decoded)
         assertEquals(
-            FolderSortSetting(FolderSortField.UPDATED_AT, FolderSortDirection.DESCENDING),
+            SortSpec(SortKey.UpdatedAt, SortDirection.DESCENDING),
             LayeredSettingsResolver.resolveFolderSort("/projects/spiti", "personal", shared),
         )
         assertEquals(

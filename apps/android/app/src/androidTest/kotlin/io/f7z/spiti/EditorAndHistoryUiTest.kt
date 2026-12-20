@@ -41,6 +41,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.f7z.spiti.domain.markdown.ChecklistSegment
+import io.f7z.spiti.domain.markdown.MarkdownBlocks
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.markdown.SegmentedDocumentCodec
 import io.f7z.spiti.domain.workspace.HouseholdMember
@@ -49,12 +50,15 @@ import io.f7z.spiti.domain.workspace.NoteChangeEntry
 import io.f7z.spiti.domain.workspace.NoteChangeInput
 import io.f7z.spiti.domain.workspace.PresenceInput
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
+import io.f7z.spiti.ui.editor.InlineNoteActions
 import io.f7z.spiti.ui.editor.MarkdownReadContent
 import io.f7z.spiti.ui.editor.NoteChangesScreen
 import io.f7z.spiti.ui.editor.PendingSubNote
 import io.f7z.spiti.ui.editor.PendingSubNoteEditorScreen
 import io.f7z.spiti.ui.editor.PromotedSubNoteResult
 import io.f7z.spiti.ui.editor.SegmentedNoteEditorScreen
+import io.f7z.spiti.ui.editor.bindInlineFilterPath
+import io.f7z.spiti.ui.editor.inlineFilterDirectory
 import io.f7z.spiti.ui.theme.SpitiTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -66,12 +70,28 @@ import org.junit.runner.RunWith
 import java.io.ByteArrayOutputStream
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import uniffi.notes_peer.LogicalPathResolver
 
 @RunWith(AndroidJUnit4::class)
 class EditorAndHistoryUiTest {
 
     @get:Rule
     val composeRule = createComposeRule()
+
+    @Test
+    fun inlineFilterDirectoryUsesSharedUnicodeReadmeIdentity() {
+        val host = "STRASSE/README.md"
+        val paths = listOf("README.md", host)
+        val folder = LogicalPathResolver(paths, emptyList())
+        val collision = LogicalPathResolver(paths + "Straße.md", emptyList())
+
+        assertEquals("/", inlineFilterDirectory("README.md", collision::logicalPathForStorage))
+        assertEquals("/", inlineFilterDirectory(host, folder::logicalPathForStorage))
+        val directory = inlineFilterDirectory(host, collision::logicalPathForStorage)
+        assertEquals("/STRASSE", directory)
+        assertEquals("/STRASSE/work", bindInlineFilterPath("./work", directory))
+        assertEquals(null, bindInlineFilterPath("../../work", directory))
+    }
 
     private val aliceId = "11111111-1111-1111-1111-111111111111"
     private val bobId = "22222222-2222-2222-2222-222222222222"
@@ -457,6 +477,23 @@ class EditorAndHistoryUiTest {
                     SegmentedNoteEditorScreen(
                         notePath = "errands.md",
                         markdown = notesMap["errands.md"].orEmpty(),
+                        inlineActions = InlineNoteActions(
+                            logicalPathForStorage = { null },
+                            toggle = { _, _, _ -> error("This note has no embedded Todos") },
+                            toggleEditor = { expectedSource, line ->
+                                val current = NoteDocument(notesMap.getValue("errands.md"))
+                                MarkdownBlocks.checkedChecklistToggle(
+                                    expectedBody = NoteDocument(expectedSource).body,
+                                    currentBody = current.body,
+                                    lineLocation = line,
+                                )?.let { mutation ->
+                                    latestParent = current.replacingBody(mutation.body)
+                                    notesMap = notesMap + ("errands.md" to latestParent)
+                                    mutation.movedToLine
+                                }
+                            },
+                            moveNote = { _, _, _ -> error("This note has no embedded Kanban") },
+                        ),
                         isEditing = false,
                         isPendingSync = false,
                         roster = testRoster(),

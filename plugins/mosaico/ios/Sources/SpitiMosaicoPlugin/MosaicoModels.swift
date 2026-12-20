@@ -1,4 +1,5 @@
 import Foundation
+import SpitiPluginKit
 
 public enum MosaicoQuestionKind: String, Hashable, Codable, Sendable {
     case singleChoice = "single_choice"
@@ -361,8 +362,7 @@ public struct MosaicoRosterPayload: Hashable, Codable, Sendable {
     }
 }
 
-public struct MosaicoCatalogChannel: Identifiable, Hashable, Codable, Sendable {
-    public var id: String { path.lowercased() }
+public struct MosaicoCatalogChannel: Hashable, Codable, Sendable {
     public let path: String
     public let workspace: String
     public let about: String
@@ -407,7 +407,7 @@ public enum MosaicoViewMode: String, CaseIterable, Identifiable, Hashable, Codab
     }
 }
 
-public struct MosaicoMountOptions: Hashable, Codable, Sendable {
+public struct MosaicoMountOptions: Hashable, Decodable, Sendable {
     public var view: MosaicoViewMode
     public var workspace: String?
     public var includeWorkspaces: [String]
@@ -455,45 +455,6 @@ public struct MosaicoMountOptions: Hashable, Codable, Sendable {
         self.includeStoppedSessions = try c.decodeIfPresent(Bool.self, forKey: .includeStoppedSessions) ?? false
     }
 
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        if view != .all {
-            try c.encode(view, forKey: .view)
-        }
-        if let workspace, !workspace.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            try c.encode(workspace, forKey: .workspace)
-        }
-        if !includeWorkspaces.isEmpty {
-            try c.encode(includeWorkspaces, forKey: .includeWorkspaces)
-        }
-        if !excludeWorkspaces.isEmpty {
-            try c.encode(excludeWorkspaces, forKey: .excludeWorkspaces)
-        }
-        if !includeChannels.isEmpty {
-            try c.encode(includeChannels, forKey: .includeChannels)
-        }
-        if !excludeChannels.isEmpty {
-            try c.encode(excludeChannels, forKey: .excludeChannels)
-        }
-        if includeStoppedSessions {
-            try c.encode(true, forKey: .includeStoppedSessions)
-        }
-    }
-
-    public var effectiveIncludeWorkspaces: [String] {
-        var out: [String] = []
-        if let ws = workspace?.trimmingCharacters(in: .whitespacesAndNewlines), !ws.isEmpty {
-            out.append(ws)
-        }
-        for ws in includeWorkspaces {
-            let trimmed = ws.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty && !out.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
-                out.append(trimmed)
-            }
-        }
-        return out
-    }
-
     public static func decode(fromJSON raw: String) -> MosaicoMountOptions {
         guard let data = raw.data(using: .utf8),
               let decoded = try? JSONDecoder().decode(MosaicoMountOptions.self, from: data) else {
@@ -501,32 +462,115 @@ public struct MosaicoMountOptions: Hashable, Codable, Sendable {
         }
         return decoded
     }
+}
 
-    public func encodeToJSON() -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        guard let data = try? encoder.encode(self),
-              let str = String(data: data, encoding: .utf8) else {
-            return "{}"
+enum MosaicoMountFilter: String, CaseIterable {
+    case includeWorkspaces = "include_workspaces"
+    case excludeWorkspaces = "exclude_workspaces"
+    case includeChannels = "include_channels"
+    case excludeChannels = "exclude_channels"
+
+    var title: String {
+        switch self {
+        case .includeWorkspaces: "Include Workspaces"
+        case .excludeWorkspaces: "Exclude Workspaces"
+        case .includeChannels: "Include Channels"
+        case .excludeChannels: "Exclude Channels"
         }
-        return str
     }
 
-    public var summaryDescription: String {
-        var parts: [String] = [view.title]
-        let includes = effectiveIncludeWorkspaces
-        if !includes.isEmpty {
-            parts.append("Workspaces: \(includes.joined(separator: ", "))")
+    var emptyHint: String {
+        switch self {
+        case .includeWorkspaces: "Leave unselected to include all workspaces on the relay."
+        case .excludeWorkspaces: "Select workspaces to hide from this mount."
+        case .includeChannels: "Leave unselected to include all channels."
+        case .excludeChannels: "Select channels to hide from this mount."
         }
-        if !excludeWorkspaces.isEmpty {
-            parts.append("Exclude WS: \(excludeWorkspaces.joined(separator: ", "))")
-        }
-        if !includeChannels.isEmpty {
-            parts.append("Channels: \(includeChannels.joined(separator: ", "))")
-        }
-        if !excludeChannels.isEmpty {
-            parts.append("Exclude Ch: \(excludeChannels.joined(separator: ", "))")
-        }
-        return parts.joined(separator: " · ")
     }
+}
+
+struct MosaicoMountFilterEdit {
+    let filter: MosaicoMountFilter
+    let value: String?
+}
+
+public struct MosaicoPickerItem: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public let value: String
+    public let description: String
+    public let selected: Bool
+    public let available: Bool
+
+    public init(id: String, value: String, description: String = "", selected: Bool, available: Bool = true) {
+        self.id = id
+        self.value = value
+        self.description = description
+        self.selected = selected
+        self.available = available
+    }
+}
+
+struct MosaicoMountFilterState: Decodable {
+    let selections: [String: [String]]
+    let rows: [String: [MosaicoPickerItem]]
+
+    @MainActor
+    static func load(
+        context: any PluginHostContext,
+        filters: [String: Any],
+        catalog: MosaicoCatalog,
+        edit: MosaicoMountFilterEdit?
+    ) async throws -> Self {
+        var request: [String: Any] = [
+            "filters": filters,
+            "catalog": try JSONSerialization.jsonObject(with: JSONEncoder().encode(catalog))
+        ]
+        if let edit {
+            var operation: [String: Any] = ["filter": edit.filter.rawValue]
+            operation["value"] = edit.value
+            request["edit"] = operation
+        }
+        let params = String(decoding: try JSONSerialization.data(withJSONObject: request), as: UTF8.self)
+        let data = try await context.queryPlugin(pluginID: "mosaico", queryID: "mount_filters", paramsJSON: params)
+        return try JSONDecoder().decode(Self.self, from: data)
+    }
+}
+
+
+struct MosaicoMountDraft: Encodable {
+    let view: MosaicoViewMode
+    let includeStoppedSessions: Bool
+    let selections: [String: [String]]
+
+    enum CodingKeys: String, CodingKey {
+        case view, selections
+        case includeStoppedSessions = "include_stopped_sessions"
+    }
+}
+
+private enum MosaicoMountSaveError: LocalizedError {
+    case groupUnavailable
+
+    var errorDescription: String? {
+        "Open a group before editing a mount."
+    }
+}
+
+@MainActor
+func saveMosaicoMount(
+    context: any PluginHostContext,
+    original: PluginMountBinding?,
+    newPath: String,
+    draft: MosaicoMountDraft,
+    expectedGroupID: String?
+) async throws -> PluginMountBinding {
+    guard let expectedGroupID else { throw MosaicoMountSaveError.groupUnavailable }
+    let edits = String(decoding: try JSONEncoder().encode(draft), as: UTF8.self)
+    return try await context.saveMountOptions(
+        expectedGroupID: expectedGroupID,
+        pluginID: "mosaico",
+        original: original,
+        path: original == nil ? newPath : nil,
+        editsJSON: edits
+    )
 }

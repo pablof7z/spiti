@@ -12,7 +12,9 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
@@ -20,6 +22,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.espresso.Espresso.pressBack
 import androidx.test.platform.app.InstrumentationRegistry
 import io.f7z.spiti.domain.invites.NotesInviteLinkParser
+import io.f7z.spiti.domain.views.WorkspaceTodoItem
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
@@ -347,6 +350,85 @@ class OnboardingAndShellUiTest {
         composeRule.waitUntil(10_000) {
             composeRule.onAllNodesWithText("This device", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
+    }
+
+    @Test
+    fun inlineTodoChecksSourceWithoutRewritingItsFence() {
+        createGroupFromOnboarding("Workshop", "Alex")
+        val store = (composeRule.activity.application as SpitiApplication).workspaceStore
+        val path = "morning.md"
+        val payload = """{"title":"Today’s preparation","viewAs":"todos","limit":1,"where":{"all":[["status","!=","done"]]},"extension":{"keep":true}}"""
+        val note = "# Morning\n\n```spiti-view\n$payload\n```\n\n- [ ] Pack lunch\n"
+        composeRule.runOnIdle { store.createNoteAtPath(path, note) }
+        composeRule.waitUntil(10_000) { store.uiState.value.notesMap[path]?.contains(payload) == true }
+        composeRule.runOnIdle { store.openNote(path) }
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithTag("inline-workspace-view").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Today’s preparation").assertIsDisplayed()
+        val line = io.f7z.spiti.domain.markdown.NoteDocument(note).body.indexOf("- [ ]")
+        composeRule.onNodeWithTag("todos-checkbox-${WorkspaceTodoItem.idAt(path, line)}").performClick()
+        composeRule.waitUntil(10_000) {
+            store.uiState.value.notesMap[path]?.contains("- [x] Pack lunch") == true
+        }
+        assertTrue(store.uiState.value.notesMap[path].orEmpty().contains(payload))
+    }
+
+    @Test
+    fun inlineKanbanMovesCardWithoutRewritingItsSourceNote() {
+        createGroupFromOnboarding("Workshop", "Alex")
+        val store = (composeRule.activity.application as SpitiApplication).workspaceStore
+        val hostPath = "plans/weekend.md"
+        val boardPath = "plans/board.md"
+        val cardPath = "plans/porch.md"
+        val host = """
+            # Weekend
+            ```kanban-column
+            path: board
+            column: CURRENT
+            future-key: keep this
+            ```
+        """.trimIndent()
+        val board = """
+            ---
+            type: view
+            ---
+            # Projects
+            ```spiti-view
+            {
+              "viewAs":"kanban",
+              "where":{"all":[["property:stage","not in",["archived"]]]},
+              "kanbanConfig":{"columns":[
+                {"id":"current","title":"In progress","color":"blue","filter":{"all":[["property:stage","=","current"]]}},
+                {"id":"done","title":"Done","color":"green","filter":{"all":[["property:stage","=","done"]]}}
+              ]}
+            }
+            ```
+        """.trimIndent()
+        val card = "---\nstage: current\nextra: keep\n---\n# Paint the porch"
+        composeRule.runOnIdle {
+            store.createNoteAtPath(boardPath, board)
+            store.createNoteAtPath(cardPath, card)
+            store.createNoteAtPath(hostPath, host)
+        }
+        composeRule.waitUntil(10_000) {
+            store.uiState.value.notesMap.keys.containsAll(listOf(hostPath, boardPath, cardPath))
+        }
+        val originalHost = store.uiState.value.notesMap[hostPath]
+        composeRule.runOnIdle { store.openNote(hostPath) }
+        val cardTag = "kanban-card-$cardPath"
+        composeRule.waitUntil(10_000) { composeRule.onAllNodesWithTag(cardTag).fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithTag("inline-kanban-column").assertIsDisplayed()
+        composeRule.onNodeWithTag(cardTag).performTouchInput { longClick() }
+        composeRule.onNodeWithTag("kanban-move-to-done").performClick()
+        composeRule.waitUntil(10_000) {
+            store.uiState.value.notesMap[cardPath]?.let { markdown ->
+                val updated = io.f7z.spiti.domain.markdown.NoteDocument(markdown)
+                updated.propertyValue("stage") == "done" && updated.propertyValue("extra") == "keep"
+            } == true
+        }
+        composeRule.onNodeWithText("No cards in this column.").assertIsDisplayed()
+        assertEquals(originalHost, store.uiState.value.notesMap[hostPath])
     }
 
     private fun createGroupFromOnboarding(groupName: String, displayName: String) {

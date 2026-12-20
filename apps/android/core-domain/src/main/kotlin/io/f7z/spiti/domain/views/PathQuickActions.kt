@@ -56,6 +56,9 @@ data class PathQuickAction(
 
 enum class QuickActionSurface { PAGE, SIDEBAR, PALETTE }
 
+@Serializable
+data class QuickActionReference(val id: String, val anchor: String)
+
 data class ResolvedQuickAction(
     val action: PathQuickAction,
     val definedAt: String,
@@ -64,6 +67,7 @@ data class ResolvedQuickAction(
     val personal: Boolean,
 ) {
     val id: String get() = "${definedAt.lowercase(Locale.ROOT)}::${action.id.lowercase(Locale.ROOT)}::${anchor.lowercase(Locale.ROOT)}"
+    val reference: QuickActionReference get() = QuickActionReference(id, anchor)
 }
 
 object PathQuickActions {
@@ -229,6 +233,14 @@ object PathQuickActions {
             }
         }
     }
+
+    fun resolvePaletteReference(
+        reference: QuickActionReference,
+        groupId: String,
+        local: LocalSettingsDocument,
+        shared: Map<String, SettingsNode>,
+    ): ResolvedQuickAction? = resolve(reference.anchor, QuickActionSurface.PALETTE, groupId, local, shared)
+        .firstOrNull { it.id == reference.id }
 
     private fun cleanPath(raw: String): String? {
         if (raw.any { it == '\\' || it.isISOControl() }) return null

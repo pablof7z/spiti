@@ -197,6 +197,51 @@ fn ffi_path_settings_project_prune_and_stay_invisible_to_notes_and_assets() {
 }
 
 #[test]
+fn checked_path_settings_preserve_a_field_received_after_the_draft_read() {
+    let storage = tempdir().unwrap();
+    let path = storage.path().join("workspace.sqlite");
+    let local = LocalNotes::open(path.to_str().unwrap().to_owned()).unwrap();
+    let scope = "/Trips".to_owned();
+    let original = r#"{"sort":"title"}"#;
+    local
+        .set_path_settings(scope.clone(), Some(original.to_owned()))
+        .unwrap();
+    let snapshot = local.path_settings().unwrap().remove(&scope);
+    let received = r#"{"sort":"title","appearance":{"font":"mono"}}"#;
+    local
+        .set_path_settings(scope.clone(), Some(received.to_owned()))
+        .unwrap();
+    assert!(
+        !local
+            .set_path_settings_if_unchanged(
+                scope.clone(),
+                snapshot,
+                Some(r#"{"sort":["-updatedAt","title"]}"#.to_owned()),
+            )
+            .unwrap()
+    );
+    let current = local.path_settings().unwrap().remove(&scope);
+    assert_eq!(
+        parse_json(current.as_deref().unwrap()),
+        parse_json(received)
+    );
+    let updated = r#"{"sort":["-updatedAt","title"],"appearance":{"font":"mono"}}"#;
+    assert!(
+        local
+            .set_path_settings_if_unchanged(scope.clone(), current, Some(updated.to_owned()))
+            .unwrap()
+    );
+    assert_eq!(
+        parse_json(&local.path_settings().unwrap()[&scope]),
+        parse_json(updated)
+    );
+}
+
+fn parse_json(raw: &str) -> serde_json::Value {
+    serde_json::from_str(raw).unwrap()
+}
+
+#[test]
 fn pin_uses_live_settings_and_preserves_other_members_after_a_stale_read() {
     let dir = tempdir().unwrap();
     let peer = LocalNotes::open(

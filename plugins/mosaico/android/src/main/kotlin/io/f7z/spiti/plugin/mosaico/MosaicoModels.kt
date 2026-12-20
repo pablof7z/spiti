@@ -1,7 +1,10 @@
 package io.f7z.spiti.plugin.mosaico
 
+import io.f7z.spiti.pluginkit.PluginActionResult
+import io.f7z.spiti.pluginkit.PluginHostContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 @Serializable
@@ -59,43 +62,95 @@ data class MosaicoMessage(
 @Serializable
 data class MosaicoChannelPayload(
     val channel: String = "",
-    @SerialName("group_id") val groupId: String = "",
+    val about: String = "",
+    @SerialName("online_agents") val onlineAgents: List<MosaicoSessionSummary> = emptyList(),
     val messages: List<MosaicoMessage> = emptyList(),
-    val cursor: String? = null,
 )
 
 @Serializable
 data class MosaicoSessionPayload(
-    @SerialName("session_id") val sessionId: String = "",
     val handle: String = "",
-    val name: String = "",
+    val agent: String = "",
     val state: String = "",
-    val status: String? = null,
-    val branch: String? = null,
-    val workspace: String? = null,
-    val host: String? = null,
+    val title: String = "",
+    val activity: String = "",
+    val host: String = "",
     val messages: List<MosaicoMessage> = emptyList(),
-    val cursor: String? = null,
 )
 
 @Serializable
+data class MosaicoSessionSummary(
+    val handle: String,
+    val agent: String = "",
+    val state: String = "",
+    val title: String = "",
+    val activity: String = "",
+) {
+    val displayName: String get() = title.ifBlank { "@${handle.trimStart('@')}" }
+}
+
+@Serializable
+data class MosaicoPermanentAgent(
+    val slug: String,
+    val harness: String = "",
+    @SerialName("use_criteria") val useCriteria: String = "",
+    val description: String = "",
+)
+
 data class MosaicoRosterMember(
-    val id: String = "",
-    val handle: String = "",
-    @SerialName("display_name") val displayName: String = "",
-    val kind: String = "agent",
-    val state: String? = null,
-    val status: String? = null,
+    val id: String,
+    val handle: String,
+    val displayName: String,
+    val isPermanent: Boolean = false,
+    val state: String = "",
+    val status: String = "",
 )
 
 @Serializable
 data class MosaicoRosterPayload(
-    val members: List<MosaicoRosterMember> = emptyList(),
-    val agents: List<MosaicoRosterMember> = emptyList(),
+    val sessions: List<MosaicoSessionSummary> = emptyList(),
+    @SerialName("permanent_agents") val permanentAgents: List<MosaicoPermanentAgent> = emptyList(),
 ) {
-    fun allEntries(): List<MosaicoRosterMember> =
-        if (members.isNotEmpty()) members else agents
+    fun allEntries(): List<MosaicoRosterMember> = sessions.map {
+        MosaicoRosterMember(
+            id = it.handle,
+            handle = it.handle,
+            displayName = it.displayName,
+            state = it.state,
+            status = it.activity,
+        )
+    } + permanentAgents.map {
+        MosaicoRosterMember(
+            id = "${it.slug}:${it.harness}",
+            handle = it.slug,
+            displayName = "@${it.slug.trimStart('@')}",
+            isPermanent = true,
+            status = it.description.ifBlank { it.useCriteria },
+        )
+    }
 }
+
+@Serializable
+private data class MosaicoSendMessage(val target: String, val message: String)
+
+@Serializable
+private data class MosaicoSubmitAnswers(
+    @SerialName("question_event_id") val questionEventId: String,
+    val answers: List<MosaicoQuestionAnswer>,
+)
+
+internal suspend fun PluginHostContext.sendMosaicoMessage(path: String, target: String, message: String): PluginActionResult =
+    invokeVirtualAction(
+        path, "send_to_session", MosaicoWireJson.codec.encodeToString(MosaicoSendMessage(target, message)),
+    )
+
+internal suspend fun PluginHostContext.answerMosaicoQuestion(
+    path: String,
+    questionEventId: String,
+    answers: List<MosaicoQuestionAnswer>,
+): PluginActionResult = invokeVirtualAction(
+    path, "answer_question", MosaicoWireJson.codec.encodeToString(MosaicoSubmitAnswers(questionEventId, answers)),
+)
 
 @Serializable
 data class MosaicoSessionPropertyState(

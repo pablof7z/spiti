@@ -24,6 +24,18 @@ data class KanbanIdentity(
         val name = HouseholdMember.fallbackName(raw).trim()
         return names.any { it.equals(raw, ignoreCase = true) || it.equals(name, ignoreCase = true) }
     }
+
+    companion object {
+        fun fromRoster(roster: HouseholdRoster?): KanbanIdentity {
+            if (roster == null) return KanbanIdentity()
+            val member = roster.currentMember
+            return KanbanIdentity(
+                memberId = roster.currentMemberId,
+                names = setOfNotNull(member?.name, member?.choiceLabel(roster)),
+                reference = member?.reference(roster),
+            )
+        }
+    }
 }
 
 data class KanbanChildCard(val entry: WorkspaceEntrySummary, val propertyValue: String?)
@@ -40,8 +52,8 @@ sealed interface KanbanMove {
     data class Edited(
         val markdown: String,
         val earlierColumnTitle: String? = null,
-        val targetDirectory: String? = null,
     ) : KanbanMove
+    data class Relocate(val path: String, val markdown: String, val earlierColumnTitle: String?) : KanbanMove
     data class Rejected(val reason: String) : KanbanMove
 }
 
@@ -201,6 +213,12 @@ object KanbanBoard {
         if (actions.isEmpty()) {
             return KanbanMove.Rejected("This column uses read-only filters and cannot accept moved cards.")
         }
+        val targetDirectory = actions.filterIsInstance<KanbanColumnWriteAction.MoveToDirectory>().lastOrNull()?.directory
+        val destination = targetDirectory?.let { folder ->
+            val relocated = WorkspacePath.relocateNotePath(notePath, folder)
+                ?: return KanbanMove.Rejected("This column uses an invalid folder path.")
+            relocated.takeUnless { it.equals(notePath, ignoreCase = true) }
+        }
         val needsCurrentUser = actions.any {
             it is KanbanColumnWriteAction.SetPropertyToCurrentUser ||
                 (it is KanbanColumnWriteAction.SetAssignee &&
@@ -212,23 +230,16 @@ object KanbanBoard {
         }
         return try {
             var edited: String = sourceMarkdown
-            var targetDir: String? = null
             for (action in actions) {
-                if (action is KanbanColumnWriteAction.MoveToDirectory) {
-                    targetDir = action.directory
-                } else {
+                if (action !is KanbanColumnWriteAction.MoveToDirectory) {
                     edited = applyWriteAction(edited, action, identity, roster)
                 }
             }
-            val effectivePath = if (targetDir != null) {
-                val filename = notePath.substringAfterLast('/')
-                WorkspacePath.normalize("$targetDir/$filename") ?: notePath
-            } else notePath
             val probeIndex = WorkspaceIndex.build(
-                paths = listOf(effectivePath),
+                paths = listOf(destination ?: notePath),
                 textForPath = { edited },
             )
-            val entry = probeIndex.entry(effectivePath)
+            val entry = probeIndex.entry(destination ?: notePath)
             val earlier = if (entry != null) {
                 val ctx = ViewEvaluator.Context(
                     index = probeIndex,
@@ -239,7 +250,8 @@ object KanbanBoard {
                 )
                 firstMatchingColumn(entry, config, ctx)?.takeIf { it.id != target.id }
             } else null
-            KanbanMove.Edited(edited, earlier?.title, targetDir)
+            if (destination == null) KanbanMove.Edited(edited, earlier?.title)
+            else KanbanMove.Relocate(destination, edited, earlier?.title)
         } catch (error: NoteDocument.EditException) {
             KanbanMove.Rejected(error.message ?: "Couldn't update this note's properties.")
         }

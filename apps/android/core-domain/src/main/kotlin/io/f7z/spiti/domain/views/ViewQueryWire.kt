@@ -6,7 +6,6 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlin.math.abs
@@ -26,28 +25,9 @@ object ViewQueryWire {
         ">=" to FilterOperator.GREATER_THAN_OR_EQUAL,
     )
 
-    fun encodeSort(sort: ViewSort): JsonPrimitive =
-        JsonPrimitive((if (sort.direction == ViewSortDirection.DESCENDING) "-" else "") + sort.field.rawValue)
+    fun encodeSort(sort: SortSpec): JsonElement = sort.toJsonElement()
 
-    fun decodeSort(wire: JsonElement): ViewSort {
-        if (wire is JsonObject) return SettingsNode.settingsJson.decodeFromJsonElement(wire)
-        val spec = SortSpec.decodeStrict(wire)
-        val primary = spec.primary
-        val field = when (primary.key) {
-            SortKey.UpdatedAt -> ViewSortField.UPDATED_AT
-            SortKey.CreatedAt -> ViewSortField.CREATED_AT
-            SortKey.Due -> ViewSortField.DUE
-            SortKey.Title -> ViewSortField.TITLE
-            SortKey.MatchingCount -> ViewSortField.MATCHING_COUNT
-            SortKey.LastPresence, is SortKey.Property -> ViewSortField.UPDATED_AT
-        }
-        val direction = if (primary.direction == SortDirection.DESCENDING) {
-            ViewSortDirection.DESCENDING
-        } else {
-            ViewSortDirection.ASCENDING
-        }
-        return ViewSort(field, direction)
-    }
+    fun decodeSort(wire: JsonElement): SortSpec = SortSpec.decodeStrict(wire)
 
     fun decodeFilter(wire: JsonElement?): FilterGroup {
         if (wire == null || wire == JsonNull) return FilterGroup(id = "where")

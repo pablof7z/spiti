@@ -72,18 +72,6 @@ internal object Utf16Lines {
 }
 
 internal object MarkdownPathUtil {
-    private val EXTERNAL_SCHEMES = setOf(
-        "http", "https", "mailto", "tel", "sms", "household-member", "spiti",
-    )
-
-    fun isExternalUrl(target: String): Boolean {
-        val trimmed = target.trim()
-        val colon = trimmed.indexOf(':')
-        if (colon <= 0) return false
-        val scheme = trimmed.substring(0, colon).lowercase(Locale.ROOT)
-        return scheme in EXTERNAL_SCHEMES
-    }
-
     fun displayName(path: String): String = WorkspacePath.displayName(path)
 
     private fun normalizeNotePath(raw: String): String? {
@@ -207,9 +195,6 @@ object SegmentedDocumentCodec {
     private val STANDALONE_IMAGE_REGEX = Regex("""^!\[([^\[\]\r\n]*)\]\(([^)\r\n]+)\)$""")
     private val MENTION_REGEX = Pattern.compile("""(?:^|\s)@([^\s@#]+)""")
 
-    private data class Fence(val marker: Char, val count: Int)
-    private data class OpenFenceSpan(val marker: Char, val count: Int, val startOffset: Int)
-
     fun parse(
         markdown: String,
         preservingIdsFrom: List<NoteSegment> = emptyList(),
@@ -284,10 +269,10 @@ object SegmentedDocumentCodec {
                 }
             }
 
-            var activeFence: Fence? = null
+            var openFenceUntil = 0
             var previousLineWasBlank = true
 
-            for ((lineIndex, line) in lines.withIndex()) {
+            for (line in lines) {
                 val range = Utf16Range.ofLength(lineOffset, line.length)
                 lineOffset += range.length + 1
                 val trimmed = line.trim()
@@ -305,20 +290,16 @@ object SegmentedDocumentCodec {
                     }
                 }
 
-                val fence = activeFence
-                if (fence != null) {
+                if (range.start < openFenceUntil) {
                     proseBuffer.add(line to range)
-                    if (isClosingFence(trimmed, fence.marker, fence.count)) {
-                        activeFence = null
-                    }
                     previousLineWasBlank = false
                     continue
                 }
 
-                val opened = openingFence(trimmed)
-                if (opened != null && hasMatchingClosingFence(lines, lineIndex, opened.marker, opened.count)) {
+                val opened = MarkdownFence.read(markdown, range.start)
+                if (opened?.isClosed == true) {
                     flushChecklist()
-                    activeFence = opened
+                    openFenceUntil = opened.lineRange.endExclusive
                     proseBuffer.add(line to range)
                     previousLineWasBlank = false
                     continue
@@ -687,36 +668,8 @@ object SegmentedDocumentCodec {
         return doc.replacingBody(body + separator + trimmed + "\n")
     }
 
-    fun fencedCodeRanges(inText: String): List<Utf16Range> {
-        if (inText.isEmpty()) return emptyList()
-        val lines = inText.split('\n')
-        val ranges = mutableListOf<Utf16Range>()
-        var activeFence: OpenFenceSpan? = null
-        var offset = 0
-
-        for ((idx, line) in lines.withIndex()) {
-            val lineEnd = offset + line.length + if (idx < lines.lastIndex) 1 else 0
-            val trimmed = line.trim { it == ' ' || it == '\t' || it == '\r' }
-            val fence = activeFence
-            if (fence != null) {
-                if (isClosingFence(trimmed, fence.marker, fence.count)) {
-                    ranges.add(Utf16Range(fence.startOffset, lineEnd))
-                    activeFence = null
-                }
-            } else {
-                val opened = openingFence(trimmed)
-                if (opened != null) {
-                    activeFence = OpenFenceSpan(opened.marker, opened.count, offset)
-                }
-            }
-            offset = lineEnd
-        }
-
-        activeFence?.let { fence ->
-            ranges.add(Utf16Range(fence.startOffset, offset))
-        }
-        return ranges
-    }
+    fun fencedCodeRanges(inText: String): List<Utf16Range> =
+        MarkdownFence.scan(inText).map(MarkdownFence::lineRange).toList()
 
     fun sourceChecklistBlock(
         inBody: String,
@@ -745,15 +698,6 @@ object SegmentedDocumentCodec {
         val fromIdx = blocks.indexOf(from).takeIf { it >= 0 } ?: return null
         val toIdx = if (to == null) null else blocks.indexOf(to).takeIf { it >= 0 } ?: return null
         return MarkdownBlocks.editChecklistBranch(inBody, blocks, from = fromIdx, to = toIdx)
-    }
-
-    fun toggleAndSortChecklist(
-        inBody: String,
-        persistedDocument: SegmentedDocument,
-        itemId: String,
-    ): String? {
-        val source = sourceChecklistBlock(inBody, persistedDocument, itemId) ?: return null
-        return MarkdownBlocks.toggleAndSortChecklist(inBody, source.rawRange.start)?.body
     }
 
     // --- Interactive Checklist Mutations (parity with SegmentedEditorSession + MarkdownBlocks) ---
@@ -992,35 +936,6 @@ object SegmentedDocumentCodec {
         return match.groupValues[1] to match.groupValues[2]
     }
 
-    private fun openingFence(trimmed: String): Fence? {
-        val first = trimmed.firstOrNull() ?: return null
-        if (first != '`' && first != '~') return null
-        val count = trimmed.takeWhile { it == first }.length
-        if (count < 3) return null
-        if (first == '`' && trimmed.substring(count).contains('`')) return null
-        return Fence(first, count)
-    }
-
-    private fun isClosingFence(trimmed: String, marker: Char, minCount: Int): Boolean {
-        if (trimmed.firstOrNull() != marker) return false
-        val count = trimmed.takeWhile { it == marker }.length
-        if (count < minCount) return false
-        return trimmed.substring(count).trim { it == ' ' || it == '\t' }.isEmpty()
-    }
-
-    private fun hasMatchingClosingFence(
-        lines: List<String>,
-        afterIndex: Int,
-        marker: Char,
-        minCount: Int,
-    ): Boolean {
-        if (afterIndex + 1 >= lines.size) return false
-        for (i in (afterIndex + 1) until lines.size) {
-            if (isClosingFence(lines[i].trim(), marker, minCount)) return true
-        }
-        return false
-    }
-
     private fun leadNoteRange(document: SegmentedDocument): Utf16Range? {
         val firstSeg = document.segments.firstOrNull() as? ProseSegment ?: return null
         val span = document.segmentRanges.firstOrNull() ?: return null
@@ -1028,7 +943,7 @@ object SegmentedDocumentCodec {
         var offset = span.start
         for ((idx, line) in lines.withIndex()) {
             val trimmed = line.trim()
-            if (openingFence(trimmed) != null) return null
+            if (MarkdownFence.read(firstSeg.markdown, offset - span.start) != null) return null
             if (trimmed.isNotEmpty()) {
                 if (trimmed.startsWith("#") || trimmed.startsWith("|")) return null
                 if (trimmed.contains('|') && idx + 1 < lines.size && isTableDelimiterRow(lines[idx + 1])) {
@@ -1181,7 +1096,6 @@ data class ChecklistSortResult(
 )
 
 object MarkdownBlocks {
-    private val FENCE_REGEX = Pattern.compile("""^[ \t]{0,3}(`{3,}|~{3,})""")
     private val HEADING_REGEX = Pattern.compile("""^([ \t]{0,3})(#{1,3})([ \t]+)(.*)$""")
     private val CHECKLIST_REGEX = Pattern.compile("""^([ \t]*)([-+*])([ \t]+)\[([ xX])\](?:([ \t]+)(.*)|())$""")
     private val BULLET_REGEX = Pattern.compile("""^([ \t]*)([-+*])([ \t]+)(.*)$""")
@@ -1218,51 +1132,25 @@ object MarkdownBlocks {
             val bounds = Utf16Lines.boundsAt(body, offset)
             val lineText = bounds.rawRange.substring(body)
 
-            // Fenced code block
-            val fenceMatcher = FENCE_REGEX.matcher(lineText)
-            if (fenceMatcher.find()) {
-                val marker = fenceMatcher.group(1)
-                val blockStart = offset
-                var cursor = bounds.lineEnd
-                var blockContentsEnd = bounds.contentsEnd
-                var blockLineEnd = bounds.lineEnd
-                while (cursor < body.length) {
-                    val nextBounds = Utf16Lines.boundsAt(body, cursor)
-                    val sub = nextBounds.rawRange.substring(body)
-                    blockContentsEnd = nextBounds.contentsEnd
-                    blockLineEnd = nextBounds.lineEnd
-                    cursor = nextBounds.lineEnd
-                    val closeMatcher = FENCE_REGEX.matcher(sub)
-                    if (closeMatcher.find()) {
-                        val closeMarker = closeMatcher.group(1)
-                        val rem = sub.substring(closeMatcher.end())
-                        if (closeMarker.first() == marker.first() &&
-                            closeMarker.length >= marker.length &&
-                            rem.trim { it == ' ' || it == '\t' }.isEmpty()
-                        ) {
-                            break
-                        }
-                    }
-                    if (nextBounds.lineEnd <= cursor && cursor >= body.length) break
-                }
-                val codeRawRange = Utf16Range(blockStart, blockContentsEnd)
-                val codeLineRange = Utf16Range(blockStart, blockLineEnd)
-                val raw = codeRawRange.substring(body)
+            val fence = MarkdownFence.read(body, offset)
+            if (fence != null) {
+                val raw = fence.range.substring(body)
+                val empty = Utf16Range(offset, offset)
                 blocks.add(
                     MarkdownBlock(
                         id = "block-${blocks.size}",
                         kind = MarkdownBlockKind.CodeBlock,
-                        rawRange = codeRawRange,
-                        lineRange = codeLineRange,
-                        prefixRange = Utf16Range(blockStart, blockStart),
-                        contentRange = codeRawRange,
+                        rawRange = fence.range,
+                        lineRange = fence.lineRange,
+                        prefixRange = empty,
+                        contentRange = fence.range,
                         rawText = raw,
                         displayText = raw,
                         linkTarget = null,
                         isExternalLink = false,
                     )
                 )
-                offset = blockLineEnd
+                offset = fence.lineRange.endExclusive
                 continue
             }
 
@@ -1431,7 +1319,7 @@ object MarkdownBlocks {
             if (target.lowercase(Locale.ROOT).startsWith("household-member:")) {
                 return ItemLink(label = content, target = null, isExternal = false)
             }
-            return ItemLink(label = label, target = target, isExternal = MarkdownPathUtil.isExternalUrl(target))
+            return ItemLink(label = label, target = target, isExternal = WorkspacePath.isExternalURL(target))
         }
 
         val bareMatch = BARE_FILE_LINK_FULL_REGEX.matcher(trimmed)
@@ -1644,6 +1532,17 @@ object MarkdownBlocks {
         return updated to (atSourceIndex + nextSubCount)
     }
 
+    /** Rebase an item across unrelated edits only when its source line remains unambiguous. */
+    fun checkedChecklistToggle(expectedBody: String, currentBody: String, lineLocation: Int): ChecklistSortResult? {
+        if (expectedBody == currentBody) return toggleAndSortChecklist(currentBody, lineLocation)
+        val expected = parse(expectedBody).filter(MarkdownBlock::isChecklist)
+        val original = expected.firstOrNull { it.rawRange.start == lineLocation } ?: return null
+        if (expected.count { it.rawText == original.rawText } != 1) return null
+        val current = parse(currentBody).singleOrNull { it.isChecklist && it.rawText == original.rawText }
+            ?: return null
+        return toggleAndSortChecklist(currentBody, current.rawRange.start)
+    }
+
     fun toggleAndSortChecklist(inBody: String, atLineLocation: Int): ChecklistSortResult? {
         val blocks = parse(inBody)
         val hasSyntheticTrailing = inBody.endsWith("\n") &&
@@ -1732,22 +1631,26 @@ object MarkdownBlocks {
         val didReorder = ordered.map { it.startIndex } != groups.map { it.startIndex }
 
         val reorderedLines = ordered.flatMap { it.lines }
-        rawLines.subList(runStart, runEnd).clear()
-        rawLines.addAll(runStart, reorderedLines)
+        val runOffset = blocks[runStart].rawRange.start
+        val runEndOffset = blocks[runEnd - 1].rawRange.endExclusive
 
-        var newToggledBlockIndex = runStart
-        for (g in ordered) {
-            if (g.isToggled) break
-            newToggledBlockIndex += g.lines.size
+        var movedIndex = 0
+        for (group in ordered) {
+            if (group.isToggled) break
+            movedIndex += group.lines.size
         }
-
-        var result = rawLines.joinToString("\n")
-        if (hasSyntheticTrailing) result += "\n"
-
-        var newLineLocation = 0
-        for (idx in 0 until newToggledBlockIndex) {
-            newLineLocation += rawLines[idx].length + 1
+        var newLineLocation = runOffset
+        val replacement = buildString {
+            reorderedLines.forEachIndexed { index, text ->
+                if (index == movedIndex) newLineLocation = runOffset + length
+                append(text)
+                val sourceIndex = runStart + index
+                if (sourceIndex + 1 < runEnd) {
+                    append(inBody, blocks[sourceIndex].rawRange.endExclusive, blocks[sourceIndex + 1].rawRange.start)
+                }
+            }
         }
+        val result = inBody.replaceRange(runOffset, runEndOffset, replacement)
         return ChecklistSortResult(
             body = result,
             movedFromLine = atLineLocation,
@@ -2121,8 +2024,7 @@ class NoteMarkdown(val source: String) {
             if (isLit(full) || overlapsMention(full) || overlapsImage(full)) continue
             val target = linkMatcher.group(2).trim { it == ' ' || it == '\t' }
             if (target.startsWith("household-member:")) continue
-            val lower = target.lowercase(Locale.ROOT)
-            val isExternal = lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("mailto:")
+            val isExternal = WorkspacePath.isExternalURL(target)
             val lineRange = Utf16Lines.lineRangeFor(source, Utf16Range(full.start, full.start))
             detectedLinks.add(
                 LinkSpan(
@@ -2253,12 +2155,8 @@ class NoteMarkdown(val source: String) {
                 } else {
                     if (range.start >= literal.start && range.start < literal.endExclusive) return true
                     if (range.start == literal.endExclusive && literal.endExclusive == source.length && range.start > literal.start) {
-                        val text = literal.substring(source)
-                        if (!text.endsWith("\n") && !text.endsWith("\r")) return true
-                        val lines = text.split('\n')
-                        val lastNonEmpty = lines.lastOrNull { it.trim().isNotEmpty() } ?: ""
-                        val isClosingFence = lines.size > 1 && FENCE_PATTERN.matcher(lastNonEmpty).find()
-                        if (!isClosingFence) return true
+                        val hasTerminalNewline = source.endsWith("\n") || source.endsWith("\r")
+                        if (!hasTerminalNewline || MarkdownFence.read(source, literal.start)?.isClosed != true) return true
                     }
                 }
             } else if (literal.intersects(range)) {
@@ -2360,7 +2258,6 @@ class NoteMarkdown(val source: String) {
             """(?:^|[\s\p{Z}(\[{])(@([\p{L}\p{M}\p{N}_.’'\-]*))$""",
         )
         private val INLINE_CODE_PATTERN: Pattern = Pattern.compile("""(`+)([^`\r\n]+)\1""")
-        private val FENCE_PATTERN: Pattern = Pattern.compile("""^[ \t]{0,3}(`{3,}|~{3,})""")
 
         private fun computeIndentLevel(indentText: String): Int = indentColumns(indentText) / 2
 
@@ -2384,43 +2281,24 @@ class NoteMarkdown(val source: String) {
         private fun findLiteralRanges(document: String): Pair<List<Utf16Range>, List<Utf16Range>> {
             val ranges = mutableListOf<Utf16Range>()
             val inlineMatches = mutableListOf<Utf16Range>()
-            var openStart: Int? = null
-            var openMarker: String? = null
             var offset = 0
 
             while (offset < document.length) {
-                val line = Utf16Lines.boundsAt(document, offset).lineRange
-                val text = line.substring(document)
-                val fenceMatcher = FENCE_PATTERN.matcher(text)
-                if (fenceMatcher.find()) {
-                    val run = fenceMatcher.group(1)
-                    val curStart = openStart
-                    val curMarker = openMarker
-                    if (curStart != null && curMarker != null) {
-                        val rem = text.substring(fenceMatcher.end())
-                        if (run.first() == curMarker.first() && run.length >= curMarker.length && rem.trim().isEmpty()) {
-                            ranges.add(Utf16Range(curStart, line.endExclusive))
-                            openStart = null
-                            openMarker = null
-                        }
-                    } else {
-                        openStart = offset
-                        openMarker = run
-                    }
-                } else if (openStart == null) {
-                    val codeMatcher = INLINE_CODE_PATTERN.matcher(document)
-                    codeMatcher.region(line.start, line.endExclusive)
-                    while (codeMatcher.find()) {
-                        val r = Utf16Range(codeMatcher.start(), codeMatcher.end())
-                        inlineMatches.add(r)
-                        ranges.add(r)
-                    }
+                val fence = MarkdownFence.read(document, offset)
+                if (fence != null) {
+                    ranges.add(fence.lineRange)
+                    offset = fence.lineRange.endExclusive
+                    continue
                 }
-                if (line.endExclusive <= offset) break
+                val line = Utf16Lines.boundsAt(document, offset).lineRange
+                val matcher = INLINE_CODE_PATTERN.matcher(document)
+                matcher.region(line.start, line.endExclusive)
+                while (matcher.find()) {
+                    val range = Utf16Range(matcher.start(), matcher.end())
+                    inlineMatches.add(range)
+                    ranges.add(range)
+                }
                 offset = line.endExclusive
-            }
-            openStart?.let { start ->
-                ranges.add(Utf16Range(start, document.length))
             }
             return ranges to inlineMatches
         }

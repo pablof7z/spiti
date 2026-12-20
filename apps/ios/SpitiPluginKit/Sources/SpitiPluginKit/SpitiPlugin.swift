@@ -221,19 +221,22 @@ public struct PluginMountBinding: Identifiable, Hashable, Sendable {
     public let mountPath: String?
     public let pattern: String?
     public let optionsJSON: String
+    public let sourceToken: String?
 
     public init(
         id: String,
         pluginID: String,
         mountPath: String?,
         pattern: String? = nil,
-        optionsJSON: String = "{}"
+        optionsJSON: String = "{}",
+        sourceToken: String? = nil
     ) {
         self.id = id
         self.pluginID = pluginID
         self.mountPath = mountPath
         self.pattern = pattern
         self.optionsJSON = optionsJSON
+        self.sourceToken = sourceToken
     }
 }
 
@@ -688,6 +691,7 @@ public final class NoopPluginEditorHost: PluginEditorHost {
 /// Generic host capabilities exposed to compiled UI plugins (zero plugin-specific methods).
 @MainActor
 public protocol PluginHostContext: AnyObject {
+    var activeGroupID: String? { get }
     var selectedLogicalPath: String? { get }
     var groupMembers: [PluginGroupMember] { get }
     func isPluginEnabled(_ pluginID: String) -> Bool
@@ -698,6 +702,8 @@ public protocol PluginHostContext: AnyObject {
     func mountPoints(for pluginID: String) -> [PluginMountPoint]
     func mountBindings(for pluginID: String) -> [PluginMountBinding]
     func upsertMount(_ binding: PluginMountBinding) throws
+    func canonicalMountPath(_ path: String, relativeTo: String?) throws -> String
+    func saveMountOptions(expectedGroupID: String, pluginID: String, original: PluginMountBinding?, path: String?, editsJSON: String) async throws -> PluginMountBinding
     func removeMount(id: String) throws
     func upsertGroupMember(stableKey: String, name: String, detail: String?) throws -> PluginGroupMember
     func removeGroupMember(id: String) throws
@@ -716,6 +722,7 @@ public protocol PluginHostContext: AnyObject {
 }
 
 public extension PluginHostContext {
+    var activeGroupID: String? { nil }
     var selectedLogicalPath: String? { nil }
     var groupMembers: [PluginGroupMember] { [] }
     var noteData: any PluginNoteDataHost { NoopPluginNoteDataHost() }
@@ -730,6 +737,13 @@ public extension PluginHostContext {
     func pathExists(_ logicalPath: String) -> Bool { false }
     func mountBindings(for pluginID: String) -> [PluginMountBinding] { [] }
     func upsertMount(_ binding: PluginMountBinding) throws {}
+    func canonicalMountPath(_ path: String) throws -> String { try canonicalMountPath(path, relativeTo: nil) }
+    func canonicalMountPath(_ path: String, relativeTo: String?) throws -> String {
+        throw CocoaError(.featureUnsupported)
+    }
+    func saveMountOptions(expectedGroupID: String, pluginID: String, original: PluginMountBinding?, path: String?, editsJSON: String) async throws -> PluginMountBinding {
+        throw CocoaError(.featureUnsupported)
+    }
     func removeMount(id: String) throws {}
     func upsertGroupMember(stableKey: String, name: String, detail: String?) throws -> PluginGroupMember {
         PluginGroupMember(id: stableKey, name: name, detail: detail)

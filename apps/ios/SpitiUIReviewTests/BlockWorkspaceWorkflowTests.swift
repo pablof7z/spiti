@@ -94,9 +94,10 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let canvas = app.otherElements["note-body-canvas"].firstMatch
         XCTAssertTrue(canvas.waitForExistence(timeout: 15))
         canvas.tap()
-        let editor = app.textViews.firstMatch
-        XCTAssertTrue(editor.waitForExistence(timeout: 10))
-        editor.typeText("iPhone live exchange marker")
+        let marker = "iPhone live exchange marker"
+        app.typeText(marker)
+        let editedBody = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", marker)).firstMatch
+        XCTAssertTrue(editedBody.waitForExistence(timeout: 10), app.debugDescription)
         if app.buttons["Dismiss keyboard"].exists { app.buttons["Dismiss keyboard"].tap() }
         openSettings(app)
 

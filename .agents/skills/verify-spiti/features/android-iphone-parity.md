@@ -6,13 +6,14 @@ The mobile apps share Markdown, settings, assets and household membership. The p
 
 - `android-app` exercises navigation, editor and widget input, views, household settings, Quick Actions and the Calendar Provider on a disposable Android emulator. It covers grouped Kanban children, untouched and edited note drafts from Quick Open and Quick Actions, editor focus, and exact HTTPS invite and pairing intent resolution.
 - `view-wire` reads the same file-backed view definitions (including single-level `extends`) in Swift and Kotlin.
+- Android’s launcher tests open Quick Open, Search, and Commands through one workspace overlay. The inline View test exercises an embedded checkbox and checks its source note. Capture both phone and expanded layouts when changing these surfaces.
 - Logical note paths cover extensionless links, a folder’s lone README, and a README that coexists with a same-named sibling note. Check link opening, Quick Open, path filters and linked checklist details.
-- `mobile-peer-exchange` compares exact notes, settings and assets after updates in both directions. Each client pairs a fresh companion and checks memberships, synchronized edits and revocation.
+- `mobile-peer-exchange` compares exact notes, settings and assets after updates in both directions. iPhone authors a compound-sort View, Android edits its title, and iPhone checks the unchanged sort and unknown field. Each client pairs a fresh companion and checks memberships, synchronized edits and revocation.
 - `mobile-app-exchange` opens the actual apps. iPhone creates a group and invites Android, Android reads the iPhone edit and creates an edited note, and the iPhone opens and reads the new note.
 
 ## How to get to it (user POV)
 
-- Open a workspace from the Android drawer or iPhone sidebar. Use Quick Open or select a note or file-backed View note.
+- Open a workspace from the Android drawer or iPhone sidebar. Use the Android launcher’s mode menu to switch between Quick Open, Search, and Commands. Open a file-backed View and choose Custom sort in the View options.
 - Open a Calendar view and enable its device mirror through the view settings.
 - Open Settings, then Devices, to link or revoke a companion device.
 

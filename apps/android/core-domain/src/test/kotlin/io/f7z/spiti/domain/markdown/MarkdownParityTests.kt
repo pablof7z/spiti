@@ -829,8 +829,9 @@ class MarkdownParityTests {
                     block?.rawRange?.start == lineLoc
                 }
                 .id
-            val viaCodec = SegmentedDocumentCodec.toggleAndSortChecklist(case.body, doc, targetId)
-            assertEquals(case.name, case.expectedBody, viaCodec)
+            val source = checkNotNull(SegmentedDocumentCodec.sourceChecklistBlock(case.body, doc, targetId))
+            val checked = MarkdownBlocks.checkedChecklistToggle(case.body, case.body, source.rawRange.start)
+            assertEquals(case.name, case.expectedBody, checked?.body)
         }
 
         for (case in fixture.interactiveMutationCases) {
