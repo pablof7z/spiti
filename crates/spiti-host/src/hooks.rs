@@ -29,7 +29,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    cli_path::{display_path_without_catalog, load_path_resolver},
+    cli_path::{display_path_without_catalog, resolve_existing_with_hint},
     config::{HookConfig, HookEvent, slugify_group_name},
     frontmatter::{Frontmatter, normalized_key},
     search_engine::{
@@ -572,6 +572,7 @@ pub struct HookSearchScope {
 pub struct HookSearchCatalog {
     generation: Option<(Vec<u8>, bool)>,
     entries: BTreeMap<String, Vec<CatalogEntry>>,
+    path_keys: HashMap<Uuid, String>,
     paths: Arc<[String]>,
     resolver: PathResolver,
 }
@@ -584,33 +585,63 @@ impl HookSearchCatalog {
     fn load_snapshot(store: &CheckpointStore, generation: Option<(Vec<u8>, bool)>) -> Result<Self> {
         let checkpoint = store.load(CATALOG_ROOM)?;
         let entries = Catalog::load(&checkpoint.document)?.claims();
+        let path_keys = entries
+            .iter()
+            .flat_map(|(key, claims)| {
+                claims
+                    .iter()
+                    .map(move |claim| (claim.document, key.clone()))
+            })
+            .collect();
         let winning_paths = entries.values().map(|claims| &claims[0].path);
         let resolver = PathResolver::new(winning_paths.clone());
         let paths = winning_paths.map(|path| path.as_str().to_owned()).collect();
         Ok(Self {
             generation,
             entries,
+            path_keys,
             paths,
             resolver,
         })
     }
 
-    fn cached_scope(
-        cache: &mut Option<Self>,
-        store: &CheckpointStore,
-        view_path: Option<&str>,
-        target_path: &str,
-    ) -> Result<HookSearchScope> {
+    fn cached<'a>(cache: &'a mut Option<Self>, store: &CheckpointStore) -> Result<&'a Self> {
         let generation = store.applied_version_and_pending(CATALOG_ROOM)?;
-        let catalog = match &cache {
-            Some(catalog)
-                if catalog.generation == generation && !matches!(&generation, Some((_, true))) =>
-            {
-                catalog
-            }
-            _ => cache.insert(Self::load_snapshot(store, generation)?),
-        };
-        catalog.scope(store, view_path, target_path)
+        let reusable = cache.as_ref().is_some_and(|catalog| {
+            catalog.generation == generation && !matches!(&generation, Some((_, true)))
+        });
+        if !reusable {
+            *cache = Some(Self::load_snapshot(store, generation)?);
+        }
+        Ok(cache.as_ref().expect("catalog was just loaded or reused"))
+    }
+
+    fn winning_claim_for(&self, document: Uuid) -> Option<&CatalogEntry> {
+        let key = self.path_keys.get(&document)?;
+        self.winning_claim_at(key)
+    }
+
+    fn winning_claim_at(&self, key: &str) -> Option<&CatalogEntry> {
+        self.entries.get(key).map(|claims| &claims[0])
+    }
+
+    pub fn resolve_note_with_hint(
+        &self,
+        raw: &str,
+    ) -> Result<(LogicalPath, Option<&CatalogEntry>, Option<LogicalPath>)> {
+        let (logical, storage, hint) = resolve_existing_with_hint(raw, &self.resolver)?;
+        let winner = storage.and_then(|path| self.winning_claim_at(&path.comparison_key()));
+        Ok((logical, winner, hint))
+    }
+
+    fn logical_path(&self, path: &str) -> Option<String> {
+        let storage = WorkspacePath::parse_normalized(path).ok()?;
+        Some(
+            self.resolver
+                .logical_for_storage(&storage)
+                .as_str()
+                .to_owned(),
+        )
     }
 
     /// Loads only the selected View and its base. The event body is supplied separately.
@@ -660,8 +691,7 @@ impl HookSearchCatalog {
             .resolve_existing(&logical)
             .or_else(|| WorkspacePath::parse(logical.inner()).ok());
         let entry = storage
-            .and_then(|path| self.entries.get(&path.comparison_key()))
-            .map(|claims| &claims[0])
+            .and_then(|path| self.winning_claim_at(&path.comparison_key()))
             .with_context(|| format!("{label} '{logical}' not found in group"))?;
         let room = format!("note/{}", entry.document);
         ensure!(
@@ -1454,6 +1484,7 @@ pub async fn execute_hook(
 /// (used by both the live watcher and `spiti hooks test`).
 pub fn build_note_context_from_store(
     store: &CheckpointStore,
+    catalog: &HookSearchCatalog,
     group_id: Uuid,
     group_name: Option<String>,
     markdown_dir: &Path,
@@ -1463,19 +1494,47 @@ pub fn build_note_context_from_store(
     event: HookEvent,
     fallback_is_local: bool,
 ) -> Result<NoteEventContext> {
+    let logical_path = catalog.logical_path(&path);
+    let room = format!("note/{note_uuid}");
+    let checkpoint = if event == HookEvent::NoteDeleted || !store.contains(&room)? {
+        None
+    } else {
+        Some(store.load(&room)?)
+    };
+    build_note_context(
+        store,
+        group_id,
+        group_name,
+        markdown_dir,
+        local_endpoint,
+        path,
+        logical_path,
+        event,
+        fallback_is_local,
+        checkpoint.as_ref().map(|cp| &cp.document),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_note_context(
+    store: &CheckpointStore,
+    group_id: Uuid,
+    group_name: Option<String>,
+    markdown_dir: &Path,
+    local_endpoint: EndpointId,
+    path: String,
+    logical_path: Option<String>,
+    event: HookEvent,
+    fallback_is_local: bool,
+    document: Option<&loro::LoroDoc>,
+) -> Result<NoteEventContext> {
     let group_slug = group_name
         .as_deref()
         .map(slugify_group_name)
         .filter(|s| !s.is_empty());
     let file_path = markdown_dir.join(&path);
-    let logical_path = load_path_resolver(store).ok().and_then(|resolver| {
-        WorkspacePath::parse_normalized(&path)
-            .ok()
-            .map(|sp| resolver.logical_for_storage(&sp).as_str().to_owned())
-    });
-    let room = format!("note/{note_uuid}");
 
-    if event == HookEvent::NoteDeleted || !store.contains(&room)? {
+    let Some(document) = document else {
         return Ok(NoteEventContext {
             event,
             group_id,
@@ -1497,10 +1556,9 @@ pub fn build_note_context_from_store(
             body: None,
             diff: None,
         });
-    }
+    };
 
-    let checkpoint = store.load(&room)?;
-    let text = checkpoint.document.get_text("content").to_string();
+    let text = document.get_text("content").to_string();
     let content_sha256 = Some(sha256_hex(&text));
     let frontmatter = Frontmatter::parse(&text)
         .and_then(|fm| fm.properties_map())
@@ -1511,7 +1569,7 @@ pub fn build_note_context_from_store(
         None
     };
     let latest = extract_note_changes_with_limit(
-        &checkpoint.document,
+        document,
         store.author(),
         local_endpoint,
         people.as_ref(),
@@ -1647,7 +1705,8 @@ fn snapshot_known_notes(store: &CheckpointStore) -> HashMap<Uuid, KnownNoteState
     let Ok(catalog) = Catalog::load(&cat_cp.document) else {
         return map;
     };
-    for entry in catalog.entries() {
+    for claims in catalog.claims().values() {
+        let entry = &claims[0];
         let room = format!("note/{}", entry.document);
         let (text, last_saved_ms, last_version) = if store.contains(&room).unwrap_or(false) {
             store
@@ -2040,6 +2099,8 @@ fn spawn_group_hook_watcher_with_engine(
                         pending.remove(key);
                     }
                     let current_group_name = group_name.read().await.clone();
+                    // Reuse the catalog while draining ready hooks, without keeping the
+                    // full snapshot resident while the watcher is idle.
                     let mut search_catalog = None;
                     for ((note_uuid, hook_idx, _), pending_info) in ready {
                         let hook = &hooks[hook_idx];
@@ -2047,40 +2108,41 @@ fn spawn_group_hook_watcher_with_engine(
                             && hook.events.contains(&HookEvent::NoteSaved);
                         let emit_plugin_updated = pending_info.is_plugin_update
                             && hook.events.contains(&HookEvent::PluginUpdated);
-                        let maybe_ctx = process_ready_note(
-                            &workspace,
-                            group_id,
-                            current_group_name.clone(),
-                            &markdown_dir,
-                            local_endpoint,
-                            note_uuid,
-                            pending_info.saw_remote,
-                            emit_note_saved,
-                            emit_plugin_updated,
-                            &mut hook_known[hook_idx],
-                        );
-                        let Ok(Some(ctx)) = maybe_ctx else {
+                        let prepared = workspace.with_checkpoint(|store, _| {
+                            let catalog = HookSearchCatalog::cached(&mut search_catalog, store)?;
+                            let Some(ctx) = process_ready_note(
+                                store,
+                                catalog,
+                                group_id,
+                                current_group_name.clone(),
+                                &markdown_dir,
+                                local_endpoint,
+                                note_uuid,
+                                pending_info.saw_remote,
+                                emit_note_saved,
+                                emit_plugin_updated,
+                                &mut hook_known[hook_idx],
+                            )? else {
+                                return Ok(None);
+                            };
+                            if !evaluate_hook(hook, &ctx).matched {
+                                return Ok(None);
+                            }
+                            let scope = hook.has_search_query().then(|| {
+                                catalog.scope(store, hook.view_path.as_deref(), &ctx.path)
+                            });
+                            Ok(Some((ctx, scope)))
+                        });
+                        let Ok(Some((ctx, scope))) = prepared else {
                             continue;
                         };
-                        let decision = evaluate_hook(hook, &ctx);
-                        if !decision.matched {
-                            continue;
-                        }
                         let payload = HookPayload::from_context(hook, &ctx);
                         let hook_clone = hook.clone();
                         let log_path = hooks_log_path.clone();
                         let err_store = Arc::clone(&error_store);
                         let sem = semaphore.clone();
-                        if hook.has_search_query() {
+                        if let Some(scope) = scope {
                             let roster = SearchRoster::from_peer(&peer);
-                            let scope = workspace.with_checkpoint(|store, _| {
-                                HookSearchCatalog::cached_scope(
-                                    &mut search_catalog,
-                                    store,
-                                    hook.view_path.as_deref(),
-                                    &ctx.path,
-                                )
-                            });
                             let scope = match scope {
                                 Ok(scope) => scope,
                                 Err(err) => {
@@ -2206,8 +2268,9 @@ fn schedule_catalog_diff(
             }
             let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
             Ok(catalog
-                .entries()
-                .map(|e| (e.document, e.path.as_str().to_owned()))
+                .claims()
+                .values()
+                .map(|claims| (claims[0].document, claims[0].path.as_str().to_owned()))
                 .collect())
         })
         .unwrap_or_default();
@@ -2265,7 +2328,8 @@ fn schedule_catalog_diff(
 
 #[allow(clippy::too_many_arguments)]
 fn process_ready_note(
-    workspace: &FolderWorkspace,
+    store: &CheckpointStore,
+    catalog: &HookSearchCatalog,
     group_id: Uuid,
     group_name: Option<String>,
     markdown_dir: &Path,
@@ -2276,117 +2340,117 @@ fn process_ready_note(
     emit_plugin_updated: bool,
     known_notes: &mut HashMap<Uuid, KnownNoteState>,
 ) -> Result<Option<NoteEventContext>> {
-    workspace.with_checkpoint(|store, _| {
-        let catalog_path: Option<String> = if store.contains(CATALOG_ROOM)? {
-            let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
-            catalog
-                .entries()
-                .find(|e| e.document == note_uuid)
-                .map(|e| e.path.as_str().to_owned())
-        } else {
-            None
-        };
-
-        let Some(path) = catalog_path else {
-            let Some(prev) = known_notes.remove(&note_uuid) else {
-                return Ok(None);
-            };
-            let mut ctx = build_note_context_from_store(
-                store,
-                group_id,
-                group_name,
-                markdown_dir,
-                local_endpoint,
-                note_uuid,
-                prev.path,
-                HookEvent::NoteDeleted,
-                !saw_remote,
-            )?;
-            ctx.is_local_device = !saw_remote;
-            ctx.frontmatter = prev.frontmatter;
-            ctx.diff = unified_line_diff(&prev.last_markdown, "");
-            ctx.body = Some(prev.last_markdown);
-            return Ok(Some(ctx));
-        };
-
-        let room = format!("note/{note_uuid}");
-        if !store.contains(&room)? {
+    let catalog_path = match catalog.winning_claim_for(note_uuid) {
+        Some(winner) if winner.document == note_uuid => Some(winner.path.as_str().to_owned()),
+        Some(_) => {
+            // A live losing claim is neither an update to the winning note nor a deletion.
+            known_notes.remove(&note_uuid);
             return Ok(None);
         }
+        None => None,
+    };
 
-        let current_doc = store.load(&room)?.document;
-        let current_last_saved_ms = note_last_saved_ms(&current_doc);
-        let current_version = current_doc.oplog_vv();
-        let prev_version = known_notes.get(&note_uuid).map(|prev| &prev.last_version);
-        let event = if emit_plugin_updated {
-            HookEvent::PluginUpdated
-        } else if emit_note_saved {
-            HookEvent::NoteSaved
-        } else if known_notes.contains_key(&note_uuid) {
-            HookEvent::NoteUpdated
-        } else {
-            HookEvent::NoteCreated
+    let Some(path) = catalog_path else {
+        let Some(prev) = known_notes.remove(&note_uuid) else {
+            return Ok(None);
         };
-
-        let mut ctx = build_note_context_from_store(
+        let logical_path = catalog.logical_path(&prev.path);
+        let mut ctx = build_note_context(
             store,
             group_id,
             group_name,
             markdown_dir,
             local_endpoint,
-            note_uuid,
-            path.clone(),
-            event,
+            prev.path,
+            logical_path,
+            HookEvent::NoteDeleted,
             !saw_remote,
+            None,
         )?;
-        // For plugin.updated events, the change occurred in the sibling plugin/<uuid> room,
-        // so do not inherit prose-room agent attribution or clobber known_notes prose state.
-        if emit_plugin_updated {
-            ctx.agent_session_id = None;
-            ctx.is_local_device = !saw_remote;
-            return Ok(Some(ctx));
-        }
-
-        // If any commit since the hook's last known version came from a human, do not let
-        // a trailing agent edit inside the same debounce window suppress the human edit.
-        if ctx.agent_session_id.is_some() && has_non_agent_change_since(&current_doc, prev_version)
-        {
-            ctx.agent_session_id = None;
-        }
         ctx.is_local_device = !saw_remote;
-        if emit_note_saved && let Some(ts) = current_last_saved_ms {
-            ctx.timestamp_ms = ts;
-        }
+        ctx.frontmatter = prev.frontmatter;
+        ctx.diff = unified_line_diff(&prev.last_markdown, "");
+        ctx.body = Some(prev.last_markdown);
+        return Ok(Some(ctx));
+    };
 
-        let new_sha = ctx.content_sha256.clone().unwrap_or_default();
-        if let Some(prev) = known_notes.get_mut(&note_uuid)
-            && prev.content_sha256 == new_sha
-            && prev.path == path
-            && !(emit_note_saved && last_saved_advanced(current_last_saved_ms, prev.last_saved_ms))
-        {
-            prev.last_version = current_version;
-            return Ok(None);
-        }
+    let room = format!("note/{note_uuid}");
+    if !store.contains(&room)? {
+        return Ok(None);
+    }
 
-        let prev_markdown = known_notes
-            .get(&note_uuid)
-            .map(|prev| prev.last_markdown.as_str())
-            .unwrap_or("");
-        ctx.diff = unified_line_diff(prev_markdown, ctx.body.as_deref().unwrap_or(""));
+    let current_doc = store.load(&room)?.document;
+    let current_last_saved_ms = note_last_saved_ms(&current_doc);
+    let current_version = current_doc.oplog_vv();
+    let prev_version = known_notes.get(&note_uuid).map(|prev| &prev.last_version);
+    let event = if emit_plugin_updated {
+        HookEvent::PluginUpdated
+    } else if emit_note_saved {
+        HookEvent::NoteSaved
+    } else if known_notes.contains_key(&note_uuid) {
+        HookEvent::NoteUpdated
+    } else {
+        HookEvent::NoteCreated
+    };
 
-        known_notes.insert(
-            note_uuid,
-            KnownNoteState {
-                path,
-                content_sha256: new_sha,
-                frontmatter: ctx.frontmatter.clone(),
-                last_markdown: ctx.body.clone().unwrap_or_default(),
-                last_saved_ms: current_last_saved_ms,
-                last_version: current_version,
-            },
-        );
-        Ok(Some(ctx))
-    })
+    let mut ctx = build_note_context(
+        store,
+        group_id,
+        group_name,
+        markdown_dir,
+        local_endpoint,
+        path.clone(),
+        catalog.logical_path(&path),
+        event,
+        !saw_remote,
+        Some(&current_doc),
+    )?;
+    // For plugin.updated events, the change occurred in the sibling plugin/<uuid> room,
+    // so do not inherit prose-room agent attribution or clobber known_notes prose state.
+    if emit_plugin_updated {
+        ctx.agent_session_id = None;
+        ctx.is_local_device = !saw_remote;
+        return Ok(Some(ctx));
+    }
+
+    // If any commit since the hook's last known version came from a human, do not let
+    // a trailing agent edit inside the same debounce window suppress the human edit.
+    if ctx.agent_session_id.is_some() && has_non_agent_change_since(&current_doc, prev_version) {
+        ctx.agent_session_id = None;
+    }
+    ctx.is_local_device = !saw_remote;
+    if emit_note_saved && let Some(ts) = current_last_saved_ms {
+        ctx.timestamp_ms = ts;
+    }
+
+    let new_sha = ctx.content_sha256.clone().unwrap_or_default();
+    if let Some(prev) = known_notes.get_mut(&note_uuid)
+        && prev.content_sha256 == new_sha
+        && prev.path == path
+        && !(emit_note_saved && last_saved_advanced(current_last_saved_ms, prev.last_saved_ms))
+    {
+        prev.last_version = current_version;
+        return Ok(None);
+    }
+
+    let prev_markdown = known_notes
+        .get(&note_uuid)
+        .map(|prev| prev.last_markdown.as_str())
+        .unwrap_or("");
+    ctx.diff = unified_line_diff(prev_markdown, ctx.body.as_deref().unwrap_or(""));
+
+    known_notes.insert(
+        note_uuid,
+        KnownNoteState {
+            path,
+            content_sha256: new_sha,
+            frontmatter: ctx.frontmatter.clone(),
+            last_markdown: ctx.body.clone().unwrap_or_default(),
+            last_saved_ms: current_last_saved_ms,
+            last_version: current_version,
+        },
+    );
+    Ok(Some(ctx))
 }
 
 #[cfg(test)]
@@ -3195,8 +3259,7 @@ mod tests {
         let index_version = notes_peer::search_index::SEARCH_INDEX_VERSION_KEY;
         assert_eq!(store.setting(index_version)?, None);
         let mut cache = None;
-        let scope = HookSearchCatalog::cached_scope(
-            &mut cache,
+        let scope = HookSearchCatalog::cached(&mut cache, &store)?.scope(
             &store,
             Some(" /views/child/ "),
             "projects/spiti/a.md",
@@ -3215,8 +3278,7 @@ mod tests {
         assert_eq!(self_scope.view_path.as_deref(), Some("views/child.md"));
         assert_eq!(self_scope.extra_notes.len(), 1);
         assert_eq!(self_scope.extra_notes[0].path, "views/base.md");
-        let repeated = HookSearchCatalog::cached_scope(
-            &mut cache,
+        let repeated = HookSearchCatalog::cached(&mut cache, &store)?.scope(
             &store,
             Some("/views/child"),
             "projects/spiti/a.md",
@@ -3244,8 +3306,7 @@ mod tests {
                 confirmed_coverage: None,
             },
         )?;
-        let refreshed = HookSearchCatalog::cached_scope(
-            &mut cache,
+        let refreshed = HookSearchCatalog::cached(&mut cache, &store)?.scope(
             &store,
             Some("/views/child"),
             "projects/spiti/a.md",
@@ -3730,6 +3791,104 @@ esac
     }
 
     #[test]
+    fn ready_hook_uses_the_winning_claim_and_preserves_a_real_deletion() -> Result<()> {
+        let dir = tempdir()?;
+        let mut store = CheckpointStore::open(&dir.path().join("workspace.sqlite"))?;
+        let checkpoint = store.load(CATALOG_ROOM)?;
+        let catalog = Catalog::load(&checkpoint.document)?;
+        let winner = Uuid::from_u128(1);
+        let loser = Uuid::from_u128(2);
+        let winning_path = WorkspacePath::parse("views/shared.md")?;
+        catalog.insert(
+            &checkpoint.document,
+            loser,
+            &WorkspacePath::parse("views/SHARED.md")?,
+        )?;
+        store.save(CATALOG_ROOM, &checkpoint)?;
+        let winning_body = "---\ntype: view\n---\n# Winner\n\n```spiti-view\n{}\n```\n";
+        for (claim, body) in [(winner, winning_body), (loser, "# Losing body")] {
+            let document = LoroDoc::new();
+            document.get_text("content").insert(0, body)?;
+            document.commit();
+            store.save(
+                &format!("note/{claim}"),
+                &RoomCheckpoint {
+                    document,
+                    confirmed_coverage: None,
+                },
+            )?;
+        }
+        let mut known = snapshot_known_notes(&store);
+        assert!(known.contains_key(&loser));
+        catalog.insert(&checkpoint.document, winner, &winning_path)?;
+        store.save(CATALOG_ROOM, &checkpoint)?;
+        let known_snapshot = snapshot_known_notes(&store);
+        assert_eq!(known_snapshot.len(), 1);
+        assert!(known_snapshot.contains_key(&winner));
+
+        let endpoint = iroh::SecretKey::from_bytes(&[1; 32]).public();
+        let mut cache = None;
+        let mut process = |store: &CheckpointStore, note_uuid| -> Result<_> {
+            let catalog = HookSearchCatalog::cached(&mut cache, store)?;
+            let Some(ctx) = process_ready_note(
+                store,
+                catalog,
+                Uuid::nil(),
+                None,
+                dir.path(),
+                endpoint,
+                note_uuid,
+                true,
+                false,
+                false,
+                &mut known,
+            )?
+            else {
+                return Ok(None);
+            };
+            let scope = catalog.scope(store, Some("/views/shared"), &ctx.path)?;
+            Ok(Some((ctx, scope)))
+        };
+        assert!(process(&store, loser)?.is_none());
+        let (ctx, scope) = process(&store, winner)?.expect("winner should dispatch");
+        assert_eq!(ctx.event, HookEvent::NoteCreated);
+        assert_eq!(ctx.path, winning_path.as_str());
+        assert_eq!(ctx.effective_logical_path(), "/views/shared");
+        assert_eq!(ctx.body.as_deref(), Some(winning_body));
+        assert_eq!(scope.view_path.as_deref(), Some(winning_path.as_str()));
+        assert!(scope.extra_notes.is_empty());
+        assert_eq!(scope.catalog_paths.as_ref(), &[winning_path.as_str()]);
+
+        let catalog = Catalog::load(&checkpoint.document)?;
+        catalog.delete(&checkpoint.document, loser)?;
+        store.save(CATALOG_ROOM, &checkpoint)?;
+        assert!(process(&store, loser)?.is_none());
+        // The configured View must remain resolvable for the deletion path. Here we
+        // exercise the event itself because the deleted note was also the View.
+        catalog.delete(&checkpoint.document, winner)?;
+        store.save(CATALOG_ROOM, &checkpoint)?;
+        let catalog = HookSearchCatalog::cached(&mut cache, &store)?;
+        let deleted = process_ready_note(
+            &store,
+            catalog,
+            Uuid::nil(),
+            None,
+            dir.path(),
+            endpoint,
+            winner,
+            true,
+            false,
+            false,
+            &mut known,
+        )?
+        .expect("genuine deletion should dispatch");
+        assert_eq!(deleted.event, HookEvent::NoteDeleted);
+        assert_eq!(deleted.effective_logical_path(), "/views/shared");
+        assert_eq!(deleted.body.as_deref(), Some(winning_body));
+        Ok(())
+    }
+
+    #[test]
     fn process_ready_note_does_not_swallow_human_edit_followed_by_agent_edit_in_same_window()
     -> Result<()> {
         let dir = tempdir()?;
@@ -3772,6 +3931,23 @@ esac
         })?;
 
         let mut known = ws.with_checkpoint(|store, _| Ok(snapshot_known_notes(store)))?;
+        let process = |known: &mut HashMap<Uuid, KnownNoteState>| {
+            ws.with_checkpoint(|store, _| {
+                process_ready_note(
+                    store,
+                    &HookSearchCatalog::load(store)?,
+                    group_id,
+                    Some("Personal".into()),
+                    &md_dir,
+                    local_endpoint,
+                    note_uuid,
+                    true,
+                    false,
+                    false,
+                    known,
+                )
+            })
+        };
 
         // 1. Human adds a line, then an agent appends a status update before the debounce window fires.
         ws.with_checkpoint(|store, _| {
@@ -3797,19 +3973,7 @@ esac
             Ok(())
         })?;
 
-        let ctx = process_ready_note(
-            &ws,
-            group_id,
-            Some("Personal".into()),
-            &md_dir,
-            local_endpoint,
-            note_uuid,
-            true,
-            false,
-            false,
-            &mut known,
-        )?
-        .expect("context expected");
+        let ctx = process(&mut known)?.expect("context expected");
         assert!(
             ctx.agent_session_id.is_none(),
             "trailing agent edit must not mask human edit in same debounce window"
@@ -3831,19 +3995,7 @@ esac
             Ok(())
         })?;
 
-        let agent_ctx = process_ready_note(
-            &ws,
-            group_id,
-            Some("Personal".into()),
-            &md_dir,
-            local_endpoint,
-            note_uuid,
-            true,
-            false,
-            false,
-            &mut known,
-        )?
-        .expect("context expected");
+        let agent_ctx = process(&mut known)?.expect("context expected");
         assert_eq!(agent_ctx.agent_session_id.as_deref(), Some("amber-agy"));
 
         // 3. A human edit that reverts back to the same SHA (skipped window) must advance
@@ -3859,21 +4011,7 @@ esac
             store.save_from_peer(&format!("note/{note_uuid}"), &cp, remote_peer, false)?;
             Ok(())
         })?;
-        assert!(
-            process_ready_note(
-                &ws,
-                group_id,
-                Some("Personal".into()),
-                &md_dir,
-                local_endpoint,
-                note_uuid,
-                true,
-                false,
-                false,
-                &mut known,
-            )?
-            .is_none()
-        );
+        assert!(process(&mut known)?.is_none());
 
         ws.with_checkpoint(|store, _| {
             let cp = store.load(&format!("note/{note_uuid}"))?;
@@ -3890,19 +4028,7 @@ esac
             Ok(())
         })?;
 
-        let agent_ctx_2 = process_ready_note(
-            &ws,
-            group_id,
-            Some("Personal".into()),
-            &md_dir,
-            local_endpoint,
-            note_uuid,
-            true,
-            false,
-            false,
-            &mut known,
-        )?
-        .expect("context expected");
+        let agent_ctx_2 = process(&mut known)?.expect("context expected");
         assert_eq!(agent_ctx_2.agent_session_id.as_deref(), Some("amber-agy"));
         Ok(())
     }
