@@ -2,9 +2,7 @@ use std::time::Duration;
 
 use crate::{
     checkpoint::CheckpointStore,
-    session::{
-        RoomAccess, RoomDeclined, accept_join, exchange as exchange_room, receive_document,
-    },
+    session::{RoomAccess, RoomDeclined, accept_join, exchange as exchange_room, receive_document},
     transport::ALPN,
 };
 use anyhow::{Result, anyhow};

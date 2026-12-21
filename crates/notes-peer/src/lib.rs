@@ -17,7 +17,6 @@ pub mod logical_path;
 pub mod markdown;
 pub mod pairing;
 pub mod path_scope;
-pub use path_scope::{EffectiveScope, PathScope};
 pub use ffi::{
     LocalNotes, PeerAssetMeta, PeerAttachmentKind, PeerDevice, PeerInviteInfo, PeerNoteChange,
     PeerNoteDownload, PeerNoteWrite, PeerRoster, PeerWorkspaceMoveResult, ResolvedWorkspaceLink,
@@ -30,6 +29,7 @@ pub use pairing::{
     PairingTransferResult, PendingPairingSession, is_valid_pairing_token, pair_with_device,
     start_selective_pairing,
 };
+pub use path_scope::{EffectiveScope, PathScope};
 pub mod plugins;
 pub mod presence;
 pub mod property_schema;

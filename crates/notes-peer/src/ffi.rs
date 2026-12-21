@@ -689,8 +689,7 @@ impl LocalNotes {
     ) -> Result<Self, WorkspaceError> {
         let state_ref = Path::new(&state_path);
         let mut store = CheckpointStore::open(state_ref).map_err(|_| WorkspaceError::Open)?;
-        if !crate::folder::store_has_unrestricted_scope(&store).map_err(|_| WorkspaceError::Open)?
-        {
+        if !crate::folder::store_has_unrestricted_scope(&store).map_err(|_| WorkspaceError::Open)? {
             return Err(WorkspaceError::Save);
         }
         std::fs::create_dir_all(&folder_path).map_err(|_| WorkspaceError::Open)?;
@@ -722,8 +721,7 @@ impl LocalNotes {
         }
         let state_ref = Path::new(&state_path);
         let mut store = CheckpointStore::open(state_ref).map_err(|_| WorkspaceError::Open)?;
-        if !crate::folder::store_has_unrestricted_scope(&store).map_err(|_| WorkspaceError::Open)?
-        {
+        if !crate::folder::store_has_unrestricted_scope(&store).map_err(|_| WorkspaceError::Open)? {
             return Err(WorkspaceError::Save);
         }
         store
@@ -1595,7 +1593,9 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::Save)?;
         let outcome = workspace_ops::move_note_tree(
             &mut store,
-            self.folder.as_deref().filter(|_| own_scope.is_unrestricted()),
+            self.folder
+                .as_deref()
+                .filter(|_| own_scope.is_unrestricted()),
             &source_note_path,
             source_dir.as_deref(),
             is_directory,
@@ -1617,7 +1617,9 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::Save)?;
         workspace_ops::delete_notes_with_assets(
             &mut store,
-            self.folder.as_deref().filter(|_| own_scope.is_unrestricted()),
+            self.folder
+                .as_deref()
+                .filter(|_| own_scope.is_unrestricted()),
             &paths,
             &own_scope,
         )
@@ -1883,9 +1885,9 @@ impl LocalNotes {
             .into_iter()
             .find(|entry| {
                 entry.path.as_str() == path
-                    && resolver.as_ref().is_none_or(|r| {
-                        own_scope.matches_workspace_path(&entry.path, r)
-                    })
+                    && resolver
+                        .as_ref()
+                        .is_none_or(|r| own_scope.matches_workspace_path(&entry.path, r))
             })
             .map(|entry| format!("note/{}", entry.document)))
     }
@@ -2270,7 +2272,9 @@ impl LocalNotes {
         }
         let (_, hash, byte_len) = workspace_ops::import_asset_from_file(
             &mut store,
-            self.folder.as_deref().filter(|_| own_scope.is_unrestricted()),
+            self.folder
+                .as_deref()
+                .filter(|_| own_scope.is_unrestricted()),
             Path::new(src_file_path),
             &target,
         )?;
@@ -2738,10 +2742,7 @@ impl LocalNotes {
         group::validate_linked_device_issuer(&store, self.peer.endpoint_id())
     }
 
-    pub(crate) fn revoke_linked_device_endpoint(
-        &self,
-        endpoint: iroh::EndpointId,
-    ) -> Result<bool> {
+    pub(crate) fn revoke_linked_device_endpoint(&self, endpoint: iroh::EndpointId) -> Result<bool> {
         let mut store = self
             .store
             .lock()

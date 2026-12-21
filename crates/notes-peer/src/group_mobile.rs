@@ -32,7 +32,9 @@ use crate::{
     },
     presence::{self, Presence},
     property_schema::PROPERTY_SCHEMA_ROOM,
-    session::{RoomAccess, RoomDeclined, accept_join, accept_next_join, exchange, receive_document},
+    session::{
+        RoomAccess, RoomDeclined, accept_join, accept_next_join, exchange, receive_document,
+    },
     transport::{ALPN, BLOB_ALPN, PeerNetwork},
     workspace::{
         ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, SETTINGS_ROOM, SettingsCatalog,
@@ -327,11 +329,9 @@ pub(crate) fn read_note_download_locked(
     }
     let (received, total) = match storage.note_download_counts_indexed(scope)? {
         Some(counts) => counts,
-        None => Catalog::note_download_counts(
-            &storage.load(CATALOG_ROOM)?.document,
-            storage,
-            scope,
-        )?,
+        None => {
+            Catalog::note_download_counts(&storage.load(CATALOG_ROOM)?.document, storage, scope)?
+        }
     };
     Ok(Some(PeerNoteDownload { received, total }))
 }
@@ -877,7 +877,9 @@ impl ScopeSnapshot {
         {
             return Ok(None);
         }
-        let effective_scope = people.peer_scope(&own).intersect(people.peer_scope(&remote));
+        let effective_scope = people
+            .peer_scope(&own)
+            .intersect(people.peer_scope(&remote));
         let restricted_catalog = if effective_scope.is_unrestricted() {
             None
         } else if storage.contains(CATALOG_ROOM)? {
@@ -920,7 +922,11 @@ impl ScopeSnapshot {
         };
         match index.active_notes.get(&id) {
             None => Ok(RoomAccess::NotFound),
-            Some(wp) if self.effective_scope.matches_workspace_path(wp, &index.resolver) => {
+            Some(wp)
+                if self
+                    .effective_scope
+                    .matches_workspace_path(wp, &index.resolver) =>
+            {
                 Ok(RoomAccess::Allowed(Permission::Write))
             }
             Some(_) => Ok(RoomAccess::OutOfScope),
@@ -2078,7 +2084,9 @@ fn blob_transfer_allowed(
     {
         return false;
     }
-    let effective_scope = people.peer_scope(&own).intersect(people.peer_scope(&remote));
+    let effective_scope = people
+        .peer_scope(&own)
+        .intersect(people.peer_scope(&remote));
     if effective_scope.is_unrestricted() {
         return true;
     }
@@ -2091,9 +2099,9 @@ fn blob_transfer_allowed(
     let Ok(assets) = AssetsCatalog::load(&assets_doc.document) else {
         return false;
     };
-    assets.entries().any(|entry| {
-        entry.blake3_hash == hash && effective_scope.matches_asset_path(&entry.path)
-    })
+    assets
+        .entries()
+        .any(|entry| entry.blake3_hash == hash && effective_scope.matches_asset_path(&entry.path))
 }
 
 async fn serve_documents(

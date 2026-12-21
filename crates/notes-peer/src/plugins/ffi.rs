@@ -1282,8 +1282,7 @@ impl LocalNotes {
         logical_path: &str,
         for_mutation: bool,
     ) -> Result<(uuid::Uuid, String), FfiPluginError> {
-        let (id, path, _, _) =
-            self.resolve_note_for_plugin_action(logical_path, for_mutation)?;
+        let (id, path, _, _) = self.resolve_note_for_plugin_action(logical_path, for_mutation)?;
         Ok((id, path))
     }
 
