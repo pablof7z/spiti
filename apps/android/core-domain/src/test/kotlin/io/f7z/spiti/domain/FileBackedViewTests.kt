@@ -268,6 +268,26 @@ class FileBackedViewTests {
     }
 
     @Test
+    fun `live plugin rows provide typed values without reopening archived notes`() {
+        val key = "test:ready"
+        val notes = mapOf("active.md" to "# Active", "archived.md" to "# Archived")
+        val checkpoint = WorkspaceIndex.PageCache().build(
+            paths = notes.keys.toList(), textForPath = notes::getValue, modifiedAtMsForPath = { 0L },
+            resolvedPropertiesByPath = notes.keys.associateWith { emptyMap() },
+            activePaths = setOf("active.md"),
+            unavailablePropertyKeys = setOf(key),
+        )
+        val filter = ViewQueryWire.decodeFilter(Json.parseToJsonElement("""["property:test:ready","=","true"]"""))
+        val view = WorkspaceView(title = "Ready", filter = filter)
+        assertNotNull(ViewEvaluator.validationError(view, checkpoint))
+        val properties = notes.keys.associateWith { mapOf(key to ObservedProperty("true", PropertyType.BOOLEAN)) }
+        val index = checkpoint.withLiveProperties(properties, setOf(key))
+        assertNull(ViewEvaluator.validationError(view, index))
+        val context = ViewEvaluator.Context(index, notes::getValue, null)
+        assertEquals(setOf("active.md"), ViewEvaluator.evaluate(view, context = context).matchingNotePaths)
+    }
+
+    @Test
     fun `an archived shadowed readme leaves the sibling branch active`() {
         val notes = mapOf(
             "work.md" to "# Work\n",

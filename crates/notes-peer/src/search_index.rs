@@ -5,8 +5,7 @@ use loro::{LoroDoc, LoroValue};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::{
-    logical_path::LogicalPath,
-    property_schema::normalize_property_key_str,
+    logical_path::LogicalPath, property_schema::normalize_property_key_str,
     workspace_path::WorkspacePath,
 };
 
