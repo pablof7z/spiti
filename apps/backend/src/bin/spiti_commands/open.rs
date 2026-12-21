@@ -161,27 +161,34 @@ pub(crate) async fn open(
             selector,
             logical_path,
         } => {
-            let resolved_group_id = match group_id.or(default_group_id) {
-                Some(id) if selector.is_none() => Some(id),
+            let (resolved_group_id, resolved_group_label) = match group_id.or(default_group_id) {
+                Some(id) if selector.is_none() && !args.print_url => (Some(id), None),
+                Some(id) if selector.is_none() => {
+                    let id_str = id.hyphenated().to_string();
+                    match resolve_group(socket, Some(&id_str)).await {
+                        Ok((resolved_id, label)) => (Some(resolved_id), Some(label)),
+                        Err(err) => return Err(err),
+                    }
+                }
                 _ => match resolve_group(socket, selector.as_deref()).await {
-                    Ok((id, _)) => Some(id),
+                    Ok((id, label)) => (Some(id), Some(label)),
                     // Allow `spiti open /` without -w when daemon is stopped (Mac app navigates active workspace).
                     Err(_)
                         if explicit_flag.is_none()
                             && logical_path.as_str() == "/"
                             && !args.print_url =>
                     {
-                        None
+                        (None, None)
                     }
                     Err(err) => return Err(err),
                 },
             };
 
             if args.print_url {
-                let id = resolved_group_id.context(
-                    "could not resolve workspace ID for --print-url; pass -w <workspace> or start `spiti headless`",
+                let label = resolved_group_label.context(
+                    "could not resolve workspace name for --print-url; pass -w <workspace> or start `spiti headless`",
                 )?;
-                let url = build_open_url(id, logical_path.as_str(), disposition);
+                let url = build_open_url(&label, logical_path.as_str(), disposition);
                 writeln!(stdout().lock(), "{url}")?;
                 return Ok(());
             }
@@ -798,17 +805,19 @@ fn disposition_query_value(args: &OpenArgs) -> Option<&'static str> {
 }
 
 pub(crate) fn build_open_url(
-    group_id: Uuid,
+    group_label: &str,
     logical_path: &str,
     disposition: Option<&str>,
 ) -> String {
-    let mut url = format!(
-        "spiti://note?group={}&path={}",
-        group_id.hyphenated(),
-        percent_encode_query_value(logical_path)
-    );
+    let encoded_path = percent_encode_query_value(logical_path);
+    let normalized_path = if encoded_path.starts_with('/') {
+        encoded_path
+    } else {
+        format!("/{encoded_path}")
+    };
+    let mut url = format!("spiti://{group_label}{normalized_path}");
     if let Some(disposition) = disposition {
-        let _ = write!(url, "&disposition={disposition}");
+        let _ = write!(url, "?disposition={disposition}");
     }
     url
 }
@@ -975,18 +984,17 @@ mod tests {
 
     #[test]
     fn builds_canonical_logical_path_url() {
-        let id = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
         assert_eq!(
-            build_open_url(id, "/projects/spiti", None),
-            "spiti://note?group=11111111-2222-3333-4444-555555555555&path=/projects/spiti"
+            build_open_url("personal", "/projects/spiti", None),
+            "spiti://personal/projects/spiti"
         );
         assert_eq!(
-            build_open_url(id, "/", Some("new-window")),
-            "spiti://note?group=11111111-2222-3333-4444-555555555555&path=/&disposition=new-window"
+            build_open_url("personal", "/", Some("new-window")),
+            "spiti://personal/?disposition=new-window"
         );
         assert_eq!(
-            build_open_url(id, "/notes/my doc & more", Some("split-right")),
-            "spiti://note?group=11111111-2222-3333-4444-555555555555&path=/notes/my%20doc%20%26%20more&disposition=split-right"
+            build_open_url("family-notes", "/notes/my doc & more", Some("split-right")),
+            "spiti://family-notes/notes/my%20doc%20%26%20more?disposition=split-right"
         );
     }
 }

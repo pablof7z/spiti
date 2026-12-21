@@ -248,6 +248,37 @@ final class AppleCalendarMirrorTests: XCTestCase {
         XCTAssertEqual(draftLink.disposition, .backgroundTab)
     }
 
+    func testGroupNameURIRoundTripAndRegistryResolution() throws {
+        let link = try XCTUnwrap(SpitiNoteDeepLink(groupName: "Personal", path: "/projects/spiti/work/uri"))
+        XCTAssertEqual(link.uri.absoluteString, "spiti://personal/projects/spiti/work/uri")
+        XCTAssertEqual(link.url.absoluteString, "spiti://personal/projects/spiti/work/uri")
+        XCTAssertTrue(SpitiNoteDeepLink.isSpitiNoteURL(link.uri))
+        XCTAssertFalse(SpitiNoteDeepLink.isSpitiNoteURL(URL(string: "spiti://invite#peer.abc")))
+        XCTAssertFalse(SpitiNoteDeepLink.isSpitiNoteURL(URL(string: "spiti://pair#pair.abc")))
+        XCTAssertFalse(SpitiNoteDeepLink.isSpitiNoteURL(URL(string: "spiti://folder?path=/tmp")))
+
+        let parsed = try XCTUnwrap(SpitiNoteDeepLink(url: link.uri))
+        XCTAssertEqual(parsed, link)
+        XCTAssertNil(parsed.groupID)
+        XCTAssertEqual(parsed.groupName, "personal")
+        XCTAssertEqual(parsed.path, "/projects/spiti/work/uri")
+
+        let spacedURL = try XCTUnwrap(URL(string: "spiti://family-notes/trips/crete%20summer?disposition=split-right"))
+        let spacedLink = try XCTUnwrap(SpitiNoteDeepLink(url: spacedURL))
+        XCTAssertEqual(spacedLink.groupName, "family-notes")
+        XCTAssertEqual(spacedLink.path, "/trips/crete summer")
+        XCTAssertEqual(spacedLink.disposition, .split(.right))
+
+        let familyID = UUID()
+        let personalID = UUID()
+        let registry = GroupRegistry(groups: [
+            JoinedGroupEntry(location: .workspace(personalID), groupID: personalID, name: "Personal"),
+            JoinedGroupEntry(location: .workspace(familyID), groupID: familyID, name: "Family Notes"),
+        ])
+        XCTAssertEqual(registry.entry(matching: parsed)?.groupID, personalID)
+        XCTAssertEqual(registry.entry(matching: spacedLink)?.groupID, familyID)
+    }
+
     @MainActor
     func testLayoutControllerRevealSelectionIfOpenFocusesExistingTabAndPane() {
         let controller = WorkspaceLayoutController(initialSelection: .home)
