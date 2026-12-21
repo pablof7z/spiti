@@ -21,16 +21,16 @@ data class NotePresenceSummary(
 )
 
 class WorkspaceItemMetadata(
-    presenceByPath: Map<String, NotePresenceSummary>,
+    presenceByPath: Map<String, NotePresenceSummary>?,
     private val resolvedPropertiesByPath: Map<String, Map<String, ObservedProperty>> = emptyMap(),
 ) {
-    private val presenceByPath = presenceByPath.mapKeys { (path, _) -> WorkspacePath.presenceKey(path) }
+    private val presenceByPath = presenceByPath?.mapKeys { (path, _) -> WorkspacePath.presenceKey(path) }
 
-    fun presenceFor(path: String): NotePresenceSummary? = presenceByPath[WorkspacePath.presenceKey(path)]
+    fun presenceFor(path: String): NotePresenceSummary? = presenceByPath?.get(WorkspacePath.presenceKey(path))
 
     fun resolvedProperties(path: String): Map<String, ObservedProperty>? {
         val properties = resolvedPropertiesByPath[path] ?: return null
-        val presence = presenceFor(path)?.properties.orEmpty()
-        return properties.filterValues { !it.isPresence } + presence
+        if (presenceByPath == null) return properties
+        return properties.filterValues { !it.isPresence } + presenceFor(path)?.properties.orEmpty()
     }
 }

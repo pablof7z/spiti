@@ -66,7 +66,7 @@ object ViewEvaluator {
         val zoneId: ZoneId = ZoneId.systemDefault(),
         val currentMemberNames: Set<String> = emptySet(),
         val roster: HouseholdRoster? = null,
-        groupPresenceByPath: Map<String, NotePresenceSummary> = emptyMap(),
+        groupPresenceByPath: Map<String, NotePresenceSummary>? = null,
     ) {
         val unseenPaths: Set<String> = unseenPaths.map { it.lowercase(Locale.ROOT) }.toSet()
         val metadata = WorkspaceItemMetadata(groupPresenceByPath, index.resolvedPropertiesByPath)

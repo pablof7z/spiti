@@ -30,7 +30,7 @@ class ItemSortContext(
     private val roster: HouseholdRoster? = null,
 ) {
     constructor(
-        presenceByPath: Map<String, NotePresenceSummary> = emptyMap(),
+        presenceByPath: Map<String, NotePresenceSummary>? = null,
         zone: ZoneId = ZoneId.systemDefault(),
         roster: HouseholdRoster? = null,
         resolvedPropertiesByPath: Map<String, Map<String, ObservedProperty>> = emptyMap(),

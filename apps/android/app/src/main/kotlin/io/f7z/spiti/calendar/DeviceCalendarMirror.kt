@@ -150,6 +150,8 @@ class DeviceCalendarMirror(
                     textForPath = { state.notesMap[it].orEmpty() },
                     currentMemberId = roster?.currentMemberId,
                     currentMemberNames = setOfNotNull(member?.name, member?.let { roster?.let(it::choiceLabel) }),
+                    roster = roster,
+                    groupPresenceByPath = state.groupPresenceByPath,
                 ),
             ).calendarItems
             provider.reconcile(key, "Spiti+ · ${state.resolvedGroupTitle} · ${view.title}", items.map {
@@ -210,7 +212,9 @@ class DeviceCalendarMirror(
             previous.fileViews == next.fileViews &&
             previous.sharedPathSettings == next.sharedPathSettings &&
             previous.roster == next.roster &&
-            previous.notesMap == next.notesMap
+            previous.notesMap == next.notesMap &&
+            previous.index.resolvedPropertiesByPath == next.index.resolvedPropertiesByPath &&
+            previous.groupPresenceByPath == next.groupPresenceByPath
 
     companion object {
         val REQUIRED_PERMISSIONS = arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
