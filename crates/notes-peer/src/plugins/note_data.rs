@@ -3,8 +3,9 @@
 //!
 //! Each note with plugin sidecar data gets a sibling Loro room `plugin/<note_uuid>`
 //! registered in `PLUGIN_DATA_ROOM` (`"plugin_data"`), mirroring `SETTINGS_ROOM` +
-//! `settings/<uuid>`. Prose history, unread/unseen badges, `.md` disk projection,
-//! and `note.updated` hooks remain structurally isolated from plugin writes.
+//! `settings/<uuid>`. Prose history, unread/unseen badges, and `.md` disk projection
+//! remain structurally isolated from plugin writes, while property-changing writes
+//! feed unified `note.updated` change detection alongside `note/<note_uuid>`.
 
 use std::sync::Mutex;
 
@@ -146,6 +147,7 @@ pub struct LoroPluginNoteStore<'a> {
     store: &'a Mutex<CheckpointStore>,
     note_id: Uuid,
     logical_path: String,
+    commit_message: Option<String>,
     mutated: std::sync::atomic::AtomicBool,
 }
 
@@ -155,8 +157,14 @@ impl<'a> LoroPluginNoteStore<'a> {
             store,
             note_id,
             logical_path,
+            commit_message: None,
             mutated: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    pub fn with_commit_message(mut self, commit_message: Option<String>) -> Self {
+        self.commit_message = commit_message;
+        self
     }
 
     pub fn did_mutate(&self) -> bool {
@@ -246,6 +254,9 @@ impl PluginNoteStore for LoroPluginNoteStore<'_> {
         let map = Self::plugin_map(&checkpoint.document, plugin_id);
         map.insert(key, value_json)
             .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+        if let Some(msg) = &self.commit_message {
+            checkpoint.document.set_next_commit_message(msg);
+        }
         checkpoint.document.commit();
 
         let catalog_doc = guard
@@ -294,6 +305,9 @@ impl PluginNoteStore for LoroPluginNoteStore<'_> {
         }
         map.delete(key)
             .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+        if let Some(msg) = &self.commit_message {
+            checkpoint.document.set_next_commit_message(msg);
+        }
         checkpoint.document.commit();
         guard
             .save(&room, &checkpoint)

@@ -14,10 +14,13 @@ use iroh::EndpointId;
 use notes_peer::{
     LocalNotes,
     checkpoint::{CheckpointStore, RoomDelta},
-    history::{extract_note_changes_with_limit, note_last_saved_ms, parse_agent_session_message},
+    history::{
+        extract_note_changes_with_limit, latest_commit_attribution, note_last_saved_ms,
+        parse_agent_session_message,
+    },
     logical_path::LogicalPath,
     view_definition::{ViewDefinition, capture_view_definitions},
-    workspace::{CATALOG_ROOM, Catalog, CatalogEntry},
+    workspace::{CATALOG_ROOM, CatalogEntry, SETTINGS_ROOM},
     workspace_path::WorkspacePath,
 };
 use serde::{Deserialize, Serialize};
@@ -1481,6 +1484,17 @@ pub fn build_note_context_from_store(
     )
 }
 
+pub(crate) fn load_plugin_room_doc(
+    store: &CheckpointStore,
+    note_uuid: Uuid,
+) -> Result<Option<loro::LoroDoc>> {
+    let plugin_room = notes_peer::plugins::note_data::plugin_data_room(note_uuid);
+    if !store.contains(&plugin_room)? {
+        return Ok(None);
+    }
+    Ok(Some(store.load(&plugin_room)?.document))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_note_context(
     peer: &LocalNotes,
@@ -1687,7 +1701,7 @@ fn capture_event_mappings(
         .collect()
 }
 
-fn hook_frontmatter(
+pub(crate) fn hook_frontmatter(
     properties: &HashMap<String, notes_peer::property_schema::PropertyObservation>,
 ) -> BTreeMap<String, Value> {
     use notes_peer::property_schema::PropertyProvider;
@@ -1719,6 +1733,7 @@ struct KnownNoteState {
     last_saved_ms: Option<i64>,
     last_version: loro::VersionVector,
     archived: bool,
+    last_plugin_version: Option<loro::VersionVector>,
 }
 
 pub(crate) fn has_non_agent_change_since(
@@ -1753,7 +1768,6 @@ struct PendingNote {
     deadline: tokio::time::Instant,
     saw_remote: bool,
     is_explicit_save: bool,
-    is_plugin_update: bool,
 }
 
 fn last_saved_advanced(current: Option<i64>, previous: Option<i64>) -> bool {
@@ -1803,6 +1817,10 @@ fn snapshot_known_notes(
                 peer, store, &files, &projection, entry.path.as_str(), &text,
             )?
         };
+        let last_plugin_version = load_plugin_room_doc(store, entry.document)
+            .ok()
+            .flatten()
+            .map(|doc| doc.oplog_vv());
         map.insert(
             entry.document,
             KnownNoteState {
@@ -1824,6 +1842,7 @@ fn snapshot_known_notes(
                 last_saved_ms,
                 last_version,
                 archived,
+                last_plugin_version,
             },
         );
     }
@@ -1899,32 +1918,37 @@ fn dispatch_plugin_hook_subscribers(
             if enabled.is_empty() {
                 return;
             }
-            let logical_path = workspace
+            let resolved = workspace
                 .with_checkpoint(|store, _| {
-                    let catalog_doc = store.load(CATALOG_ROOM)?;
-                    let catalog = Catalog::load(&catalog_doc.document)?;
-                    let Some(entry) = catalog.entries().find(|e| e.document == note_uuid) else {
+                    let files = store.file_catalog()?;
+                    let Some(entry) = files.winning_claim_for(note_uuid) else {
                         return Ok(None);
                     };
-                    let all_paths: Vec<_> = catalog.entries().map(|e| e.path.clone()).collect();
-                    let resolver = notes_peer::logical_path::PathResolver::new(&all_paths);
-                    Ok(Some(
-                        resolver
-                            .logical_for_storage(&entry.path)
-                            .as_str()
-                            .to_string(),
-                    ))
+                    if entry.document != note_uuid || files.is_archived(&entry.path) {
+                        return Ok(None);
+                    }
+                    let logical_path = files.resolver().logical_for_storage(&entry.path).as_str().to_owned();
+                    let note_room = format!("note/{note_uuid}");
+                    if !store.contains(&note_room)? {
+                        return Ok(None);
+                    }
+                    let document = store.load(&note_room)?.document;
+                    let text = document.get_text("content").to_string();
+                    let projection = peer.property_read_context(store)?;
+                    let (observed, _) = peer.project_note_properties(store, &projection, &note_room, &text, &document)?;
+                    let properties_json = serde_json::to_string(&hook_frontmatter(&observed.values))?;
+                    Ok(Some((logical_path, properties_json)))
                 })
                 .ok()
                 .flatten();
-            let Some(logical_path) = logical_path else {
+            let Some((logical_path, properties_json)) = resolved else {
                 return;
             };
             let ctx = notes_peer::spiti_plugin_api::PluginHookContext {
                 group_id: group_id.to_string(),
                 event: "note.updated".to_string(),
                 logical_path,
-                properties_json: "{}".to_string(),
+                properties_json,
                 is_local_edit: !saw_remote,
                 is_agent_edit: false,
             };
@@ -2072,7 +2096,7 @@ fn spawn_group_hook_watcher_with_engine(
         let plugin_subscribers =
             notes_peer::plugins::PluginRegistry::from_compiled().hook_subscribers();
         let mut change_rx = change_log.subscribe();
-        let mut pending: HashMap<(Uuid, usize, bool), PendingNote> = HashMap::new();
+        let mut pending: HashMap<(Uuid, usize), PendingNote> = HashMap::new();
 
         loop {
             let next_deadline = pending.values().map(|p| p.deadline).min();
@@ -2117,11 +2141,18 @@ fn spawn_group_hook_watcher_with_engine(
                         RoomDelta::Rooms { next_seq, rooms } => {
                             cursor = next_seq;
                             let mut catalog_changed = false;
+                            let mut settings_changed = false;
                             let mut catalog_remote = false;
                             for room in rooms {
                                 if room == CATALOG_ROOM {
                                     catalog_changed = true;
                                     if change_log.has_remote_change_since(prev_cursor, CATALOG_ROOM) {
+                                        catalog_remote = true;
+                                    }
+                                } else if room == SETTINGS_ROOM {
+                                    settings_changed = true;
+                                    if change_log.has_remote_change_since(prev_cursor, SETTINGS_ROOM)
+                                    {
                                         catalog_remote = true;
                                     }
                                 } else if let Some(uuid) = parse_note_room_uuid(&room) {
@@ -2151,7 +2182,7 @@ fn spawn_group_hook_watcher_with_engine(
                                             now + Duration::from_secs(hook.debounce_secs)
                                         };
                                         pending
-                                            .entry((uuid, hook_idx, false))
+                                            .entry((uuid, hook_idx))
                                             .and_modify(|p| {
                                                 if fire_saved_immediately {
                                                     p.deadline = now;
@@ -2165,7 +2196,6 @@ fn spawn_group_hook_watcher_with_engine(
                                                 deadline,
                                                 saw_remote,
                                                 is_explicit_save: fire_saved_immediately,
-                                                is_plugin_update: false,
                                             });
                                     }
                                     if !plugin_subscribers.is_empty() {
@@ -2185,30 +2215,39 @@ fn spawn_group_hook_watcher_with_engine(
                                     let saw_remote =
                                         change_log.has_remote_change_since(prev_cursor, &room);
                                     for (hook_idx, hook) in hooks.iter().enumerate() {
-                                        if !hook.enabled
-                                            || !hook.events.contains(&HookEvent::PluginUpdated)
-                                        {
+                                        if !hook.enabled {
                                             continue;
                                         }
                                         let deadline =
                                             now + Duration::from_secs(hook.debounce_secs);
                                         pending
-                                            .entry((uuid, hook_idx, true))
+                                            .entry((uuid, hook_idx))
                                             .and_modify(|p| {
-                                                p.deadline = p.deadline.min(deadline);
+                                                if !p.is_explicit_save {
+                                                    p.deadline = deadline;
+                                                }
                                                 p.saw_remote |= saw_remote;
-                                                p.is_plugin_update = true;
                                             })
                                             .or_insert(PendingNote {
                                                 deadline,
                                                 saw_remote,
                                                 is_explicit_save: false,
-                                                is_plugin_update: true,
                                             });
+                                    }
+                                    if !plugin_subscribers.is_empty() {
+                                        dispatch_plugin_hook_subscribers(
+                                            group_id,
+                                            &peer,
+                                            &workspace,
+                                            uuid,
+                                            saw_remote,
+                                            &plugin_subscribers,
+                                            &semaphore,
+                                        );
                                     }
                                 }
                             }
-                            if catalog_changed {
+                            if catalog_changed || settings_changed {
                                 schedule_catalog_diff(
                                     &workspace,
                                     &hooks,
@@ -2216,7 +2255,7 @@ fn spawn_group_hook_watcher_with_engine(
                                     &mut pending,
                                     now,
                                     catalog_remote,
-                                    false,
+                                    settings_changed,
                                 );
                             }
                         }
@@ -2240,7 +2279,7 @@ fn spawn_group_hook_watcher_with_engine(
                     }
                 }, if next_deadline.is_some() => {
                     let now = tokio::time::Instant::now();
-                    let ready: Vec<((Uuid, usize, bool), PendingNote)> = pending
+                    let ready: Vec<((Uuid, usize), PendingNote)> = pending
                         .iter()
                         .filter(|(_, p)| p.deadline <= now)
                         .map(|(key, p)| (*key, p.clone()))
@@ -2252,12 +2291,10 @@ fn spawn_group_hook_watcher_with_engine(
                     // Reuse the catalog while draining ready hooks, without keeping the
                     // full snapshot resident while the watcher is idle.
                     let mut search_catalog = None;
-                    for ((note_uuid, hook_idx, _), pending_info) in ready {
+                    for ((note_uuid, hook_idx), pending_info) in ready {
                         let hook = &hooks[hook_idx];
                         let emit_note_saved = pending_info.is_explicit_save
                             && hook.events.contains(&HookEvent::NoteSaved);
-                        let emit_plugin_updated = pending_info.is_plugin_update
-                            && hook.events.contains(&HookEvent::PluginUpdated);
                         let prepared = workspace.with_checkpoint(|store, _| {
                             let catalog = HookSearchCatalog::cached(&mut search_catalog, store)?;
                             let Some(ctx) = process_ready_note(
@@ -2271,7 +2308,6 @@ fn spawn_group_hook_watcher_with_engine(
                                 note_uuid,
                                 pending_info.saw_remote,
                                 emit_note_saved,
-                                emit_plugin_updated,
                                 &mut hook_known[hook_idx],
                             )? else {
                                 return Ok(None);
@@ -2429,21 +2465,17 @@ fn schedule_catalog_diff(
     workspace: &FolderWorkspace,
     hooks: &[HookConfig],
     hook_known: &[HashMap<Uuid, KnownNoteState>],
-    pending: &mut HashMap<(Uuid, usize, bool), PendingNote>,
+    pending: &mut HashMap<(Uuid, usize), PendingNote>,
     now: tokio::time::Instant,
     saw_remote: bool,
     include_all_existing: bool,
 ) {
     let catalog_map: HashMap<Uuid, String> = workspace
         .with_checkpoint(|store, _| {
-            if !store.contains(CATALOG_ROOM)? {
-                return Ok(HashMap::new());
-            }
-            let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+            let catalog = store.file_catalog()?;
             Ok(catalog
-                .claims()
-                .values()
-                .map(|claims| (claims[0].document, claims[0].path.as_str().to_owned()))
+                .winning_claims()
+                .map(|entry| (entry.document, entry.path.as_str().to_owned()))
                 .collect())
         })
         .unwrap_or_default();
@@ -2463,7 +2495,7 @@ fn schedule_catalog_diff(
                 };
             if changed {
                 pending
-                    .entry((*uuid, hook_idx, false))
+                    .entry((*uuid, hook_idx))
                     .and_modify(|p| {
                         if !p.is_explicit_save {
                             p.deadline = deadline;
@@ -2474,14 +2506,13 @@ fn schedule_catalog_diff(
                         deadline,
                         saw_remote,
                         is_explicit_save: false,
-                        is_plugin_update: false,
                     });
             }
         }
         for uuid in known_notes.keys() {
             if !catalog_map.contains_key(uuid) {
                 pending
-                    .entry((*uuid, hook_idx, false))
+                    .entry((*uuid, hook_idx))
                     .and_modify(|p| {
                         if !p.is_explicit_save {
                             p.deadline = deadline;
@@ -2492,7 +2523,6 @@ fn schedule_catalog_diff(
                         deadline,
                         saw_remote,
                         is_explicit_save: false,
-                        is_plugin_update: false,
                     });
             }
         }
@@ -2511,7 +2541,6 @@ fn process_ready_note(
     note_uuid: Uuid,
     saw_remote: bool,
     emit_note_saved: bool,
-    emit_plugin_updated: bool,
     known_notes: &mut HashMap<Uuid, KnownNoteState>,
 ) -> Result<Option<NoteEventContext>> {
     let files = &catalog.files;
@@ -2571,10 +2600,9 @@ fn process_ready_note(
     let current_doc = store.load(&room)?.document;
     let current_last_saved_ms = note_last_saved_ms(&current_doc);
     let current_version = current_doc.oplog_vv();
-    let prev_version = known_notes.get(&note_uuid).map(|prev| &prev.last_version);
-    let event = if emit_plugin_updated {
-        HookEvent::PluginUpdated
-    } else if emit_note_saved {
+    let current_plugin_doc = load_plugin_room_doc(store, note_uuid)?;
+    let current_plugin_version = current_plugin_doc.as_ref().map(|doc| doc.oplog_vv());
+    let event = if emit_note_saved {
         HookEvent::NoteSaved
     } else if known_notes.contains_key(&note_uuid) {
         HookEvent::NoteUpdated
@@ -2598,40 +2626,116 @@ fn process_ready_note(
         Some(&current_doc),
     )?;
     ctx.archived_at_event = files.is_archived(&WorkspacePath::parse(&path)?);
-    // For plugin.updated events, the change occurred in the sibling plugin/<uuid> room,
-    // so do not inherit prose-room agent attribution or clobber known_notes prose state.
-    if emit_plugin_updated {
-        ctx.agent_session_id = None;
-        ctx.is_local_device = !saw_remote;
-        return Ok(Some(ctx));
-    }
-
-    // If any commit since the hook's last known version came from a human, do not let
-    // a trailing agent edit inside the same debounce window suppress the human edit.
-    if ctx.agent_session_id.is_some() && has_non_agent_change_since(&current_doc, prev_version) {
-        ctx.agent_session_id = None;
-    }
-    ctx.is_local_device = !saw_remote;
-    if emit_note_saved && let Some(ts) = current_last_saved_ms {
-        ctx.timestamp_ms = ts;
-    }
 
     let new_sha = ctx.content_sha256.clone().unwrap_or_default();
+    let (
+        body_changed,
+        path_changed,
+        props_changed,
+        explicit_save,
+        note_advanced,
+        plugin_advanced,
+        prev_version,
+        prev_plugin_version,
+    ) = if let Some(prev) = known_notes.get(&note_uuid) {
+        let body_changed = prev.content_sha256 != new_sha;
+        let path_changed = prev.path != path;
+        let props_changed = prev.frontmatter != ctx.frontmatter;
+        let explicit_save =
+            emit_note_saved && last_saved_advanced(current_last_saved_ms, prev.last_saved_ms);
+        let note_advanced = prev.last_version != current_version;
+        let plugin_advanced = props_changed && prev.last_plugin_version != current_plugin_version;
+        (
+            body_changed,
+            path_changed,
+            props_changed,
+            explicit_save,
+            note_advanced,
+            plugin_advanced,
+            Some(prev.last_version.clone()),
+            prev.last_plugin_version.clone(),
+        )
+    } else {
+        (true, true, true, emit_note_saved, true, false, None, None)
+    };
+
     if let Some(prev) = known_notes.get_mut(&note_uuid)
-        && prev.content_sha256 == new_sha
-        && prev.path == path
-        && !(emit_note_saved && last_saved_advanced(current_last_saved_ms, prev.last_saved_ms))
+        && !body_changed
+        && !path_changed
+        && !props_changed
+        && !explicit_save
     {
         prev.last_version = current_version;
         prev.archived = ctx.archived_at_event;
+        prev.last_plugin_version = current_plugin_version;
         return Ok(None);
     }
 
-    let prev_markdown = known_notes
-        .get(&note_uuid)
-        .map(|prev| prev.last_markdown.as_str())
-        .unwrap_or("");
-    ctx.diff = unified_line_diff(prev_markdown, ctx.body.as_deref().unwrap_or(""));
+    if !note_advanced && plugin_advanced {
+        if let Some(plugin_doc) = current_plugin_doc.as_ref() {
+            let projection = peer.property_read_context(store)?;
+            if let Some(attr) = latest_commit_attribution(
+                plugin_doc,
+                store.author(),
+                local_endpoint,
+                projection.people(),
+            ) {
+                ctx.timestamp_ms = if attr.timestamp_ms > 0 {
+                    attr.timestamp_ms
+                } else {
+                    now_epoch_ms()
+                };
+                ctx.author_id = attr.author_id;
+                ctx.author_name = attr.author_name;
+                ctx.agent_session_id = attr.agent_session_id;
+                ctx.is_local_device = !saw_remote && attr.is_local_device;
+            } else {
+                ctx.timestamp_ms = now_epoch_ms();
+                ctx.author_id = None;
+                ctx.author_name = None;
+                ctx.agent_session_id = None;
+                ctx.is_local_device = !saw_remote;
+            }
+            if ctx.agent_session_id.is_some()
+                && has_non_agent_change_since(plugin_doc, prev_plugin_version.as_ref())
+            {
+                ctx.agent_session_id = None;
+            }
+        }
+        ctx.added_lines = 0;
+        ctx.removed_lines = 0;
+        ctx.diff = None;
+    } else if !note_advanced && props_changed && !body_changed && !path_changed && !explicit_save {
+        // Resolved properties changed via group settings (e.g., plugin enabled/disabled).
+        ctx.timestamp_ms = now_epoch_ms();
+        ctx.author_id = None;
+        ctx.author_name = None;
+        ctx.agent_session_id = None;
+        ctx.is_local_device = !saw_remote;
+        ctx.added_lines = 0;
+        ctx.removed_lines = 0;
+        ctx.diff = None;
+    } else {
+        // If any commit in either changed room since the hook's last known version came from a
+        // human, do not let a trailing agent edit inside the same debounce window suppress it.
+        let human_in_note = has_non_agent_change_since(&current_doc, prev_version.as_ref());
+        let human_in_plugin = plugin_advanced
+            && current_plugin_doc
+                .as_ref()
+                .is_some_and(|pd| has_non_agent_change_since(pd, prev_plugin_version.as_ref()));
+        if ctx.agent_session_id.is_some() && (human_in_note || human_in_plugin) {
+            ctx.agent_session_id = None;
+        }
+        ctx.is_local_device = !saw_remote;
+        if emit_note_saved && let Some(ts) = current_last_saved_ms {
+            ctx.timestamp_ms = ts;
+        }
+        let prev_markdown = known_notes
+            .get(&note_uuid)
+            .map(|prev| prev.last_markdown.as_str())
+            .unwrap_or("");
+        ctx.diff = unified_line_diff(prev_markdown, ctx.body.as_deref().unwrap_or(""));
+    }
 
     known_notes.insert(
         note_uuid,
@@ -2650,6 +2754,7 @@ fn process_ready_note(
             last_saved_ms: current_last_saved_ms,
             last_version: current_version,
             archived: ctx.archived_at_event,
+            last_plugin_version: current_plugin_version,
         },
     );
     Ok(Some(ctx))
@@ -2659,7 +2764,7 @@ fn process_ready_note(
 mod tests {
     use super::*;
     use loro::LoroDoc;
-    use notes_peer::{checkpoint::RoomCheckpoint, workspace_path::WorkspacePath};
+    use notes_peer::{checkpoint::RoomCheckpoint, workspace::Catalog, workspace_path::WorkspacePath};
     use tempfile::tempdir;
 
     #[test]
@@ -4050,7 +4155,6 @@ esac
                 note_uuid,
                 true,
                 false,
-                false,
                 &mut known,
             )?
             else {
@@ -4091,7 +4195,6 @@ esac
             endpoint,
             winner,
             true,
-            false,
             false,
             &mut known,
         )?
@@ -4158,7 +4261,6 @@ esac
                     local_endpoint,
                     note_uuid,
                     true,
-                    false,
                     false,
                     known,
                 )
@@ -4532,7 +4634,7 @@ esac
         let md_dir = dir.path().join("markdown");
         fs::create_dir_all(&md_dir)?;
         let ws = Arc::new(FolderWorkspace::open(&state_path, &md_dir)?);
-        let peer = Arc::new(LocalNotes::open(state_path.to_str().unwrap().to_owned())?);
+        let peer = Arc::new(ws.peer()?);
         let group_id = peer
             .group_id()?
             .as_deref()
@@ -4630,6 +4732,172 @@ esac
             !marker.exists(),
             "queued execution waiting for a permit must not start after Pause is acknowledged"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn plugin_property_update_fires_note_updated_and_respects_noop_and_agent_attribution()
+    -> Result<()> {
+        let dir = tempfile::TempDir::new()?;
+        let state_path = dir.path().join("state.loro");
+        let md_dir = dir.path().join("markdown");
+        fs::create_dir_all(&md_dir)?;
+        let ws = Arc::new(FolderWorkspace::open(&state_path, &md_dir)?);
+        let peer = Arc::new(ws.peer()?);
+        let group_id = peer
+            .group_id()?
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .unwrap_or_else(Uuid::new_v4);
+
+        peer.set_plugin_enabled("mosaico".into(), true)?;
+        let initial_body = "# Trigger\n\nBody text\n";
+        let expected_sha = sha256_hex(initial_body);
+        peer.save_note("notes/trigger.md".into(), initial_body.into())?;
+
+        let capture_file = dir.path().join("captured.jsonl");
+        let script = dir.path().join("capture.sh");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ncat >> {}\necho >> {}\n",
+                capture_file.display(),
+                capture_file.display()
+            ),
+        )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+        }
+
+        let mut hook = sample_hook(
+            "unified-prop-hook",
+            vec![script.to_string_lossy().into_owned()],
+        );
+        hook.paths.clear();
+        hook.frontmatter.clear();
+        hook.events = vec![HookEvent::NoteUpdated, HookEvent::NoteSaved];
+        hook.ignore_local = false;
+        hook.ignore_agent_edits = true;
+        hook.debounce_secs = 0;
+
+        let log_file = dir.path().join("hooks.log.jsonl");
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let handle = spawn_group_hook_watcher(
+            group_id,
+            Arc::new(RwLock::new(Some("Personal".into()))),
+            md_dir.clone(),
+            ws.clone(),
+            peer.clone(),
+            vec![hook],
+            log_file.clone(),
+            Arc::new(Semaphore::new(2)),
+            stop_rx,
+        );
+
+        tokio::task::yield_now().await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        // 1. Human sets plugin-owned property (`mosaico = true`) with body unchanged.
+        let action_res = peer.invoke_plugin_note_action(
+            "/notes/trigger".into(),
+            "mosaico".into(),
+            "set_enabled".into(),
+            r#"{"enabled":true}"#.into(),
+            "Pablo".into(),
+            "human".into(),
+        )?;
+        assert!(action_res.ok && action_res.did_mutate);
+        let mut payloads = Vec::new();
+        for _ in 0..30 {
+            let captured = fs::read_to_string(&capture_file).unwrap_or_default();
+            payloads = captured
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| serde_json::from_str::<Value>(l).unwrap())
+                .collect();
+            if !payloads.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(payloads.len(), 1, "expected 1 note.updated payload");
+        assert_eq!(payloads[0]["event"], "note.updated");
+        assert_eq!(payloads[0]["frontmatter"]["mosaico"], "true");
+        assert_eq!(payloads[0]["content_sha256"], expected_sha);
+        assert!(payloads[0]["agent_session_id"].is_null());
+
+        // 2. Internal sidecar write leaving resolved properties unchanged must not fire.
+        peer.upsert_plugin_note_entry(
+            "/notes/trigger".into(),
+            "mosaico".into(),
+            "internal_cache".into(),
+            r#"{"k":1}"#.into(),
+        )?;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let count_after_noop = fs::read_to_string(&capture_file)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .count();
+        assert_eq!(
+            count_after_noop, 1,
+            "internal sidecar no-op must not fire note.updated"
+        );
+
+        // 3. Agent-attributed plugin property write must be suppressed by ignore_agent_edits.
+        peer.invoke_plugin_note_action(
+            "/notes/trigger".into(),
+            "mosaico".into(),
+            "set_agent".into(),
+            r#"{"agent":"lumen-815-agy"}"#.into(),
+            "mosaico-hook".into(),
+            "agent".into(),
+        )?;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let count_after_agent = fs::read_to_string(&capture_file)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .count();
+        assert_eq!(
+            count_after_agent, 1,
+            "agent-attributed plugin property write must be ignored when ignore_agent_edits=true"
+        );
+
+        // 4. Human clears `mosaico = false`; hook fires note.updated with key absent.
+        peer.invoke_plugin_note_action(
+            "/notes/trigger".into(),
+            "mosaico".into(),
+            "set_enabled".into(),
+            r#"{"enabled":false}"#.into(),
+            "Pablo".into(),
+            "human".into(),
+        )?;
+        let mut payloads_after_clear = Vec::new();
+        for _ in 0..30 {
+            payloads_after_clear = fs::read_to_string(&capture_file)
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| serde_json::from_str::<Value>(l).unwrap())
+                .collect();
+            if payloads_after_clear.len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            payloads_after_clear.len(),
+            2,
+            "clearing plugin-owned property must fire note.updated"
+        );
+        assert_eq!(payloads_after_clear[1]["event"], "note.updated");
+        assert!(payloads_after_clear[1]["frontmatter"]["mosaico"].is_null());
+
+        let _ = stop_tx.send(true);
+        let _ = handle.await;
         Ok(())
     }
 }

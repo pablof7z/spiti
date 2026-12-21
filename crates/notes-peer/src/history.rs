@@ -141,6 +141,59 @@ const COALESCE_GAP_MS: i64 = 30_000;
 const MAX_BURST_SPAN_MS: i64 = 300_000;
 const DEFAULT_HISTORY_LIMIT: usize = 100;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitAttribution {
+    pub timestamp_ms: i64,
+    pub author_id: Option<String>,
+    pub author_name: Option<String>,
+    pub agent_session_id: Option<String>,
+    pub is_local_device: bool,
+}
+
+/// Resolves attribution from the latest causal commit in any Loro document
+/// (e.g. a `plugin/<note_uuid>` sidecar room) without checking out note text.
+pub fn latest_commit_attribution(
+    doc: &LoroDoc,
+    local_author: u64,
+    local_endpoint: EndpointId,
+    people: Option<&People>,
+) -> Option<CommitAttribution> {
+    let tips: Vec<ID> = doc.oplog_frontiers().iter().collect();
+    if tips.is_empty() {
+        return None;
+    }
+    let mut best: Option<(u32, u64, i64, Option<String>)> = None;
+    let _ = doc.travel_change_ancestors(&tips, &mut |meta| {
+        let end_lamport = meta
+            .lamport
+            .saturating_add(meta.len as u32)
+            .saturating_sub(1);
+        let (agent_session_id, _) = parse_agent_session_message(meta.message.as_deref());
+        let candidate = (end_lamport, meta.id.peer, meta.timestamp, agent_session_id);
+        if best
+            .as_ref()
+            .is_none_or(|prev| (candidate.0, candidate.1) > (prev.0, prev.1))
+        {
+            best = Some(candidate);
+        }
+        ControlFlow::Continue(())
+    });
+    let (_, peer_id, timestamp, agent_session_id) = best?;
+    let (author_id, author_name, is_local_device) =
+        resolve_author_opt(peer_id, local_author, Some(local_endpoint), people);
+    Some(CommitAttribution {
+        timestamp_ms: if timestamp > 0 {
+            timestamp.saturating_mul(1000)
+        } else {
+            0
+        },
+        author_id,
+        author_name,
+        agent_session_id,
+        is_local_device,
+    })
+}
+
 pub fn format_agent_session_message(session_id: &str, session_title: Option<&str>) -> String {
     let clean_id: String = session_id
         .trim()

@@ -1363,7 +1363,7 @@ pub(crate) struct HookTestArgs {
     #[arg(long, value_name = "PATH")]
     pub(crate) path: String,
 
-    /// Simulated lifecycle event (note.created, note.updated, note.saved, note.deleted, plugin.updated)
+    /// Simulated lifecycle event (note.created, note.updated, note.saved, note.deleted)
     #[arg(long, value_name = "EVENT", value_parser = HookEvent::parse, default_value = "note.updated")]
     pub(crate) event: HookEvent,
 

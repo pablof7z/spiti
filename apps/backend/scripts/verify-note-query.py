@@ -118,7 +118,7 @@ def verify(cli: Path, engine: Path, root: Path) -> None:
 
         spiti("edit", "/collision-host", "--content-file", "-", body="# Host\n\n- [Literal](archive.md)\n")
         exact = json.loads(spiti("read", "--json", "/collision-host"))
-        selected = json.loads(spiti("read", "--json", "--where", '["path","=","/collision-host"]'))
+        selected = json.loads(spiti("read", "--json", "--where", '["path","in",["/collision-host"]]'))
         assert selected["content"] == exact["content"], (selected, exact)
         assert "# Archive" not in json.dumps(selected), selected
         spiti("edit", "/Straße", "--content-file", "-", body="# Street\n")
