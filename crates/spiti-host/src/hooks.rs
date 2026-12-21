@@ -14,7 +14,6 @@ use iroh::EndpointId;
 use notes_peer::{
     LocalNotes,
     checkpoint::{CheckpointStore, RoomDelta},
-    group::{PEOPLE_ROOM, People},
     history::{extract_note_changes_with_limit, note_last_saved_ms, parse_agent_session_message},
     logical_path::{LogicalPath, PathResolver},
     view_definition::{ViewDefinition, capture_view_definitions},
@@ -456,6 +455,7 @@ pub struct NoteEventContext {
     pub frontmatter: BTreeMap<String, Value>,
     pub properties: HashMap<String, notes_peer::property_schema::PropertyObservation>,
     pub unavailable_property_keys: Vec<String>,
+    pub search_roster: SearchRoster,
     pub body: Option<String>,
     pub diff: Option<String>,
     pub archived_at_event: bool,
@@ -747,8 +747,6 @@ fn build_search_engine_payload<'a>(
         members: roster.members.clone(),
         presence: None,
         property_types: roster.property_types.clone(),
-        plugin_owned_property_keys: notes_peer::plugins::PluginRegistry::compiled()
-            .owned_property_keys(),
         unavailable_property_keys: ctx.unavailable_property_keys.clone(),
         match_only: Some(true),
         notes: vec![note],
@@ -1532,6 +1530,9 @@ fn build_note_context(
     fallback_is_local: bool,
     document: Option<&loro::LoroDoc>,
 ) -> Result<NoteEventContext> {
+    let projection = peer.property_read_context(store)?;
+    let (roster, types, unavailable_property_keys) = peer.captured_query_context(&projection);
+    let search_roster = SearchRoster::from_parts(roster, types);
     let group_slug = group_name
         .as_deref()
         .map(slugify_group_name)
@@ -1561,7 +1562,8 @@ fn build_note_context(
             removed_lines: 0,
             frontmatter: BTreeMap::new(),
             properties: HashMap::new(),
-            unavailable_property_keys: Vec::new(),
+            unavailable_property_keys,
+            search_roster,
             body: None,
             diff: None,
             archived_at_event: false,
@@ -1576,33 +1578,21 @@ fn build_note_context(
         .unwrap_or_default();
     frontmatter.retain(|k, _| registry.property_owner(k).is_none());
     let room = format!("note/{note_uuid}");
-    let (observed, unavailable_property_keys, _) =
-        peer.checkpoint_note_properties(store, &room, &text, document)?;
+    let (observed, note_metadata) =
+        peer.project_note_properties(store, &projection, &room, &text, document)?;
     for (key, observation) in &observed.values {
         if observation.provider == notes_peer::property_schema::PropertyProvider::Plugin {
             frontmatter.insert(key.clone(), Value::String(observation.raw.clone()));
         }
     }
-    let people = if store.contains(PEOPLE_ROOM)? {
-        People::load(&store.load(PEOPLE_ROOM)?.document).ok()
-    } else {
-        None
-    };
-    let note_metadata = notes_peer::extract_note_metadata(
-        document,
-        store.author(),
-        Some(local_endpoint),
-        people.as_ref(),
-    );
     let latest = extract_note_changes_with_limit(
         document,
         store.author(),
         local_endpoint,
-        people.as_ref(),
+        projection.people(),
         1,
-    )
-    .ok()
-    .and_then(|mut list| list.pop());
+    )?
+    .pop();
 
     let (
         timestamp_ms,
@@ -1666,6 +1656,7 @@ fn build_note_context(
         frontmatter,
         properties: observed.values,
         unavailable_property_keys,
+        search_roster,
         body: Some(text),
         diff,
         archived_at_event: false,
@@ -1732,72 +1723,36 @@ fn last_saved_advanced(current: Option<i64>, previous: Option<i64>) -> bool {
 fn snapshot_known_notes(
     peer: &LocalNotes,
     store: &mut CheckpointStore,
-    local_endpoint: Option<EndpointId>,
-) -> HashMap<Uuid, KnownNoteState> {
+) -> Result<HashMap<Uuid, KnownNoteState>> {
     let mut map = HashMap::new();
-    let files = store.file_catalog().ok();
-    let Ok(true) = store.contains(CATALOG_ROOM) else {
-        return map;
-    };
-    let Ok(cat_cp) = store.load(CATALOG_ROOM) else {
-        return map;
-    };
-    let Ok(catalog) = Catalog::load(&cat_cp.document) else {
-        return map;
-    };
-    let people = store
-        .load(PEOPLE_ROOM)
-        .ok()
-        .and_then(|cp| People::load(&cp.document).ok());
+    let files = store.file_catalog()?;
+    let projection = peer.property_read_context(store)?;
+    let (_, _, unavailable_property_keys) = peer.captured_query_context(&projection);
+    if !store.contains(CATALOG_ROOM)? {
+        return Ok(map);
+    }
+    let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
     for claims in catalog.claims().values() {
         let entry = &claims[0];
         let room = format!("note/{}", entry.document);
-        let (
-            text,
-            last_saved_ms,
-            last_version,
-            note_metadata,
-            properties,
-            unavailable_property_keys,
-        ) = if store.contains(&room).unwrap_or(false) {
-            store
-                .load(&room)
-                .map(|cp| {
-                    let text = cp.document.get_text("content").to_string();
-                    let saved = note_last_saved_ms(&cp.document);
-                    let vv = cp.document.oplog_vv();
-                    let meta = notes_peer::extract_note_metadata(
-                        &cp.document,
-                        store.author(),
-                        local_endpoint,
-                        people.as_ref(),
-                    );
-                    let (properties, unavailable) = peer
-                        .checkpoint_note_properties(store, &room, &text, &cp.document)
-                        .map(|(projection, unavailable, _)| (projection.values, unavailable))
-                        .unwrap_or_default();
-                    (text, saved, vv, meta, properties, unavailable)
-                })
-                .unwrap_or_else(|_| {
-                    (
-                        String::new(),
-                        None,
-                        loro::VersionVector::new(),
-                        Default::default(),
-                        HashMap::new(),
-                        Vec::new(),
-                    )
-                })
-        } else {
-            (
-                String::new(),
-                None,
-                loro::VersionVector::new(),
-                Default::default(),
-                HashMap::new(),
-                Vec::new(),
-            )
-        };
+        let (text, last_saved_ms, last_version, note_metadata, properties) =
+            if store.contains(&room)? {
+                let cp = store.load(&room)?;
+                let text = cp.document.get_text("content").to_string();
+                let saved = note_last_saved_ms(&cp.document);
+                let vv = cp.document.oplog_vv();
+                let (resolved, metadata) =
+                    peer.project_note_properties(store, &projection, &room, &text, &cp.document)?;
+                (text, saved, vv, metadata, resolved.values)
+            } else {
+                (
+                    String::new(),
+                    None,
+                    loro::VersionVector::new(),
+                    Default::default(),
+                    HashMap::new(),
+                )
+            };
         let sha = sha256_hex(&text);
         let frontmatter = Frontmatter::parse(&text)
             .and_then(|fm| fm.properties_map())
@@ -1810,17 +1765,15 @@ fn snapshot_known_notes(
                 frontmatter,
                 note_metadata,
                 properties,
-                unavailable_property_keys,
+                unavailable_property_keys: unavailable_property_keys.clone(),
                 last_markdown: text,
                 last_saved_ms,
                 last_version,
-                archived: files
-                    .as_ref()
-                    .is_none_or(|files| files.is_archived(&entry.path)),
+                archived: files.is_archived(&entry.path),
             },
         );
     }
-    map
+    Ok(map)
 }
 
 pub(crate) fn parse_note_room_uuid(room: &str) -> Option<Uuid> {
@@ -2047,7 +2000,7 @@ fn spawn_group_hook_watcher_with_engine(
         let init = workspace.with_checkpoint(|store, _| {
             let change_log = store.change_log();
             let cursor = change_log.current_seq();
-            let known = snapshot_known_notes(&peer, store, Some(local_endpoint));
+            let known = snapshot_known_notes(&peer, store)?;
             Ok((change_log, cursor, known))
         });
         let (change_log, mut cursor, initial_known) = match init {
@@ -2086,7 +2039,7 @@ fn spawn_group_hook_watcher_with_engine(
                         .map(|(h, k)| (h.id, k))
                         .collect();
                     let fallback_known = workspace
-                        .with_checkpoint(|store, _| Ok(snapshot_known_notes(&peer, store, Some(local_endpoint))))
+                        .with_checkpoint(|store, _| snapshot_known_notes(&peer, store))
                         .unwrap_or_default();
                     hook_known = hooks
                         .iter()
@@ -2281,8 +2234,7 @@ fn spawn_group_hook_watcher_with_engine(
                             }
                             let scope = hook.has_search_query().then(|| {
                                 let scope = HookSearchCatalog::make_search_scope(store, files, hook.view_path.as_deref(), false)?;
-                                let roster = SearchRoster::from_checkpoint(&peer, store)?;
-                                Ok::<_, anyhow::Error>((scope, roster))
+                                Ok::<_, anyhow::Error>((scope, ctx.search_roster.clone()))
                             });
                             Ok(Some((ctx, scope)))
                         });
@@ -2760,6 +2712,7 @@ mod tests {
             )
             .values,
             unavailable_property_keys: Vec::new(),
+            search_roster: Default::default(),
             body: Some("---\nworkflow: '@tango-agy'\n---\nSECRET PRIVATE BODY".to_owned()),
             diff: Some("@@ -1,1 +1,1 @@\n-old\n+SECRET PRIVATE DIFF\n".to_owned()),
             archived_at_event: false,
@@ -4040,11 +3993,11 @@ esac
                 .to_string_lossy()
                 .into_owned(),
         )?;
-        let mut known = snapshot_known_notes(&peer, &mut store, None);
+        let mut known = snapshot_known_notes(&peer, &mut store)?;
         assert!(known.contains_key(&loser));
         catalog.insert(&checkpoint.document, winner, &winning_path)?;
         store.save(CATALOG_ROOM, &checkpoint)?;
-        let known_snapshot = snapshot_known_notes(&peer, &mut store, None);
+        let known_snapshot = snapshot_known_notes(&peer, &mut store)?;
         assert_eq!(known_snapshot.len(), 1);
         assert!(known_snapshot.contains_key(&winner));
 
@@ -4161,8 +4114,7 @@ esac
             Ok(())
         })?;
 
-        let mut known =
-            ws.with_checkpoint(|store, _| Ok(snapshot_known_notes(&peer, store, None)))?;
+        let mut known = ws.with_checkpoint(|store, _| snapshot_known_notes(&peer, store))?;
         let process = |known: &mut HashMap<Uuid, KnownNoteState>| {
             ws.with_checkpoint(|store, _| {
                 let files = store.file_catalog()?;

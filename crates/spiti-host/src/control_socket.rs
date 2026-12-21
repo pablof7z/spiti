@@ -680,8 +680,6 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                         members: roster.members,
                         presence: Some(presence_json),
                         property_types: roster.property_types,
-                        plugin_owned_property_keys: notes_peer::plugins::PluginRegistry::compiled()
-                            .owned_property_keys(),
                         unavailable_property_keys: search_notes.unavailable_property_keys,
                         match_only: None,
                         notes: search_notes.notes.into_iter().map(Into::into).collect(),
@@ -1401,7 +1399,7 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                     )?;
                     let archived = scope.is_archived();
                     let query = if !archived && hook_for_build.has_search_query() {
-                        Some((scope, SearchRoster::from_checkpoint(&peer, store)?))
+                        Some((scope, ctx.search_roster.clone()))
                     } else {
                         None
                     };

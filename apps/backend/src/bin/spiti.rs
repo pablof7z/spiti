@@ -850,10 +850,7 @@ async fn run_hooks_test(cfg: &ResolvedConfig, args: HookTestArgs) -> Result<()> 
         let search_outcome = match scope {
             Ok(scope) if scope.is_archived() => Ok(false),
             Ok(scope) if hook.has_search_query() => {
-                match SearchRoster::from_checkpoint(&peer, &store) {
-                    Ok(roster) => evaluate_search_query(&hook, &ctx, &roster, scope).await,
-                    Err(err) => Err(err),
-                }
+                evaluate_search_query(&hook, &ctx, &ctx.search_roster, scope).await
             }
             Ok(_) => Ok(true),
             Err(err) => Err(err),

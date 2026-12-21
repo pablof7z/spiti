@@ -69,7 +69,6 @@ private struct Request: Decodable {
     let members: [MemberInput]?
     let presence: [PresenceInput]?
     let propertyTypes: [String: String]?
-    let pluginOwnedPropertyKeys: [String]?
     let unavailablePropertyKeys: [String]?
     let matchOnly: Bool?
     let timeZone: String?

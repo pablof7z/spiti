@@ -19,7 +19,7 @@ use notes_peer::{
 
 use crate::{
     cli_path::resolve_existing_with_hint,
-    outline::{DocumentOutline, add_resolved_read_properties, canonical_tree_path_with_resolver},
+    outline::{CapturedReadNote, DocumentOutline, canonical_tree_path_with_resolver},
     write_tx::sha256_hex,
 };
 
@@ -320,39 +320,51 @@ impl FolderWorkspace {
 
                 let display_path = canonical_tree_path_with_resolver(parsed, resolver);
                 let note_id = room.strip_prefix("note/").unwrap_or(&room).to_string();
-                let mut structured_map = if structured {
-                    DocumentOutline::parse_with_resolver(parsed, &text, Some(resolver))
-                        .and_then(|outline| {
-                            outline.to_read_json(
-                                depth.unwrap_or(0),
-                                resolver,
-                                &|path| !catalog.is_archived(path),
-                                &|child_path| {
-                                    let Some(child) = catalog.exact(child_path) else {
-                                        return Ok(None);
-                                    };
-                                    if catalog.is_archived(child_path) {
-                                        return Ok(None);
-                                    }
-                                    let cp = tx.load(&child.room)?;
-                                    Ok(Some(cp.document.get_text("content").to_string()))
-                                },
-                            )
-                        })
-                        .ok()
-                        .and_then(|val| match val {
-                            serde_json::Value::Object(map) => Some(map),
-                            _ => None,
-                        })
+                let structured_map = if structured {
+                    let context = peer.property_read_context(tx)?;
+                    let (properties, _) = peer.project_note_properties(
+                        tx,
+                        &context,
+                        room,
+                        &text,
+                        &checkpoint.document,
+                    )?;
+                    let outline =
+                        DocumentOutline::parse_with_resolver(parsed, &text, Some(resolver))?;
+                    let rendered = outline.to_read_json(
+                        depth.unwrap_or(0),
+                        resolver,
+                        &properties.values,
+                        &|path| !catalog.is_archived(path),
+                        &|child_path| {
+                            let Some(child) = catalog.exact(child_path) else {
+                                return Ok(None);
+                            };
+                            if catalog.is_archived(child_path) {
+                                return Ok(None);
+                            }
+                            let cp = tx.load(&child.room)?;
+                            let markdown = cp.document.get_text("content").to_string();
+                            let (projection, _) = peer.project_note_properties(
+                                tx,
+                                &context,
+                                &child.room,
+                                &markdown,
+                                &cp.document,
+                            )?;
+                            Ok(Some(CapturedReadNote {
+                                markdown,
+                                properties: projection.values,
+                            }))
+                        },
+                    )?;
+                    match rendered {
+                        serde_json::Value::Object(map) => Some(map),
+                        _ => None,
+                    }
                 } else {
                     None
                 };
-
-                if let Some(map) = structured_map.as_mut() {
-                    let (properties, _, _) =
-                        peer.checkpoint_note_properties(tx, room, &text, &checkpoint.document)?;
-                    add_resolved_read_properties(map, properties.values);
-                }
 
                 Ok((
                     ReadNoteOutcome::Found {

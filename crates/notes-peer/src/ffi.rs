@@ -129,11 +129,17 @@ pub struct PeerNoteEditSnapshot {
     pub markdown: String,
 }
 
-struct PropertyReadContext {
+pub struct PropertyReadContext {
     enabled_plugins: HashSet<String>,
     presence: HashMap<String, crate::presence::NotePresenceSummary>,
     people: Option<People>,
     property_types: HashMap<String, String>,
+}
+
+impl PropertyReadContext {
+    pub fn people(&self) -> Option<&People> {
+        self.people.as_ref()
+    }
 }
 
 pub struct SearchNoteSnapshot {
@@ -2095,15 +2101,16 @@ impl LocalNotes {
             })
     }
 
-    pub fn checkpoint_query_context(
+    pub fn captured_query_context(
         &self,
-        store: &CheckpointStore,
-    ) -> Result<(Option<PeerRoster>, HashMap<String, String>)> {
-        let people = GroupMobile::people(store)?;
-        Ok((
-            self.roster_from_people(people.as_ref()),
-            Self::property_registry_locked(store)?,
-        ))
+        context: &PropertyReadContext,
+    ) -> (Option<PeerRoster>, HashMap<String, String>, Vec<String>) {
+        (
+            self.roster_from_people(context.people()),
+            context.property_types.clone(),
+            self.plugin_registry()
+                .unavailable_note_properties(&context.enabled_plugins),
+        )
     }
 
     pub fn property_registry_locked(
@@ -2165,7 +2172,7 @@ impl LocalNotes {
         })
     }
 
-    fn property_read_context(
+    pub fn property_read_context(
         &self,
         store: &impl crate::checkpoint::CheckpointRead,
     ) -> Result<PropertyReadContext> {
@@ -2187,7 +2194,7 @@ impl LocalNotes {
         })
     }
 
-    fn project_note_properties(
+    pub fn project_note_properties(
         &self,
         store: &impl crate::checkpoint::CheckpointRead,
         context: &PropertyReadContext,

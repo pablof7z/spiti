@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use spiti_host::{
     cli_path::sanitize_search_result,
     control_socket::ControlRequest,
-    outline::{DocumentOutline, add_resolved_read_properties},
+    outline::{CapturedReadNote, DocumentOutline},
 };
 use uuid::Uuid;
 
@@ -163,29 +163,31 @@ pub(crate) async fn read_query(socket: &Path, group: Option<&str>, args: ReadArg
             .iter()
             .filter_map(|mapping| mapping["storagePath"].as_str())
             .collect();
-        let text_by_path: HashMap<_, _> = evaluated.snapshot["notes"]
+        let rows_by_path: HashMap<_, _> = evaluated.snapshot["notes"]
             .as_array()
             .context("missing files from the note snapshot")?
             .iter()
-            .filter_map(|row| Some((row["path"].as_str()?, row["text"].as_str()?)))
+            .filter_map(|row| row["path"].as_str().map(|path| (path, row)))
             .collect();
-        let mut result =
-            DocumentOutline::parse_with_resolver(&path, text, Some(&evaluated.resolver))?
-                .to_read_json(
-                    0,
-                    &evaluated.resolver,
-                    &|path| active.contains(path.as_str()),
-                    &|path| {
-                        Ok(text_by_path
-                            .get(path.as_str())
-                            .map(|text| (*text).to_owned()))
-                    },
-                )?;
+        let captured = captured_read_note(note)?;
+        let mut result = DocumentOutline::parse_with_resolver(
+            &path,
+            &captured.markdown,
+            Some(&evaluated.resolver),
+        )?
+        .to_read_json(
+            0,
+            &evaluated.resolver,
+            &captured.properties,
+            &|path| active.contains(path.as_str()),
+            &|path| {
+                rows_by_path
+                    .get(path.as_str())
+                    .map(|row| captured_read_note(row))
+                    .transpose()
+            },
+        )?;
         if let Some(fields) = result.as_object_mut() {
-            let properties: HashMap<String, notes_peer::property_schema::PropertyObservation> =
-                serde_json::from_value(note["properties"].clone())
-                    .context("invalid captured note properties")?;
-            add_resolved_read_properties(fields, properties);
             fields.insert("created_at_ms".into(), note["createdAtMs"].clone());
             fields.insert("updated_at_ms".into(), note["updatedAtMs"].clone());
         }
@@ -194,6 +196,17 @@ pub(crate) async fn read_query(socket: &Path, group: Option<&str>, args: ReadArg
         print!("{text}");
     }
     Ok(())
+}
+
+fn captured_read_note(note: &Value) -> Result<CapturedReadNote> {
+    Ok(CapturedReadNote {
+        markdown: note["text"]
+            .as_str()
+            .context("missing captured Markdown")?
+            .to_owned(),
+        properties: serde_json::from_value(note["properties"].clone())
+            .context("invalid captured note properties")?,
+    })
 }
 
 async fn evaluate(socket: &Path, group: Option<&str>, query: Query) -> Result<Evaluation> {

@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use notes_peer::{LocalNotes, PeerRoster, SearchNote, checkpoint::CheckpointStore};
+use notes_peer::{PeerRoster, SearchNote};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -29,11 +29,6 @@ pub struct SearchRoster {
 }
 
 impl SearchRoster {
-    pub fn from_checkpoint(peer: &LocalNotes, store: &CheckpointStore) -> Result<Self> {
-        let (roster, types) = peer.checkpoint_query_context(store)?;
-        Ok(Self::from_parts(roster, types))
-    }
-
     pub(crate) fn from_parts(
         roster: Option<PeerRoster>,
         property_types: HashMap<String, String>,
@@ -94,8 +89,6 @@ pub(crate) struct SearchEngineRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub presence: Option<Vec<Value>>,
     pub property_types: HashMap<String, String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub plugin_owned_property_keys: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unavailable_property_keys: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

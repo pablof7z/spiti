@@ -609,11 +609,12 @@ impl DocumentOutline {
         &self,
         depth: u32,
         resolver: &PathResolver,
+        properties: &ReadProperties,
         is_active: &impl Fn(&WorkspacePath) -> bool,
         read_child: &F,
     ) -> Result<Value>
     where
-        F: Fn(&WorkspacePath) -> Result<Option<String>>,
+        F: Fn(&WorkspacePath) -> Result<Option<CapturedReadNote>>,
     {
         let mut obj = Map::new();
         obj.insert("ok".into(), Value::Bool(true));
@@ -624,9 +625,9 @@ impl DocumentOutline {
         if let Some(title) = &self.title {
             obj.insert("title".into(), Value::String(title.clone()));
         }
-        for (k, v) in &self.properties {
-            if authored_read_property(k) {
-                obj.insert(k.clone(), v.clone());
+        for (key, value) in self.read_properties(properties) {
+            if !is_read_field(&key) {
+                obj.insert(key, value);
             }
         }
         let mut content = Vec::new();
@@ -678,26 +679,34 @@ fn is_read_field(key: &str) -> bool {
     )
 }
 
-fn authored_read_property(key: &str) -> bool {
-    !is_read_field(key)
-        && !notes_peer::property_schema::is_observed_metadata_key(key)
-        && !notes_peer::property_schema::is_plugin_computed_property_key_str(key)
-        && notes_peer::plugins::PluginRegistry::compiled()
-            .property_owner(key)
-            .is_none()
+type ReadProperties =
+    std::collections::HashMap<String, notes_peer::property_schema::PropertyObservation>;
+
+pub struct CapturedReadNote {
+    pub markdown: String,
+    pub properties: ReadProperties,
 }
 
-pub fn add_resolved_read_properties(
-    fields: &mut Map<String, Value>,
-    properties: impl IntoIterator<Item = (String, notes_peer::property_schema::PropertyObservation)>,
-) {
-    // Authored properties already appear with their stored spelling and structured YAML.
-    for (key, observation) in properties {
-        if observation.provider != notes_peer::property_schema::PropertyProvider::Authored
-            && !is_read_field(&key)
-        {
-            fields.insert(key, Value::String(observation.raw));
+impl DocumentOutline {
+    fn read_properties(&self, observations: &ReadProperties) -> BTreeMap<String, Value> {
+        use notes_peer::property_schema::{PropertyProvider, normalize_property_key_str};
+        let mut fields = BTreeMap::new();
+        // Keep authored YAML spelling and shape for fields admitted by the property reader.
+        for (key, yaml) in &self.properties {
+            let canonical = normalize_property_key_str(key);
+            if observations
+                .get(&canonical)
+                .is_some_and(|property| property.provider == PropertyProvider::Authored)
+            {
+                fields.insert(key.clone(), yaml.clone());
+            }
         }
+        for (key, observation) in observations {
+            if observation.provider != PropertyProvider::Authored {
+                fields.insert(key.clone(), Value::String(observation.raw.clone()));
+            }
+        }
+        fields
     }
 }
 
@@ -709,7 +718,7 @@ fn item_to_read_json<F>(
     read_child: &F,
 ) -> Result<Option<Value>>
 where
-    F: Fn(&WorkspacePath) -> Result<Option<String>>,
+    F: Fn(&WorkspacePath) -> Result<Option<CapturedReadNote>>,
 {
     if item
         .resolved_path
@@ -740,16 +749,24 @@ where
             _ => None,
         };
         if let Some((actual_child_path, child_md)) = loaded_child
-            && let Ok(child_outline) =
-                DocumentOutline::parse_with_resolver(&actual_child_path, &child_md, Some(resolver))
+            && let Ok(child_outline) = DocumentOutline::parse_with_resolver(
+                &actual_child_path,
+                &child_md.markdown,
+                Some(resolver),
+            )
         {
             if let Some(h1) = &child_outline.title {
                 display_title = h1.clone();
             }
-            child_props = child_outline.properties.clone();
+            child_props = child_outline.read_properties(&child_md.properties);
             if depth > 0 {
-                let nested =
-                    child_outline.to_read_json(depth - 1, resolver, is_active, read_child)?;
+                let nested = child_outline.to_read_json(
+                    depth - 1,
+                    resolver,
+                    &child_md.properties,
+                    is_active,
+                    read_child,
+                )?;
                 if let Some(c) = nested.get("content") {
                     child_content = Some(c.clone());
                 }
@@ -762,7 +779,7 @@ where
         obj.insert("checked".into(), Value::Bool(checked));
     }
     for (k, v) in child_props {
-        if authored_read_property(&k)
+        if !is_read_field(&k)
             && !matches!(
                 k.as_str(),
                 "id" | "title" | "checked" | "content" | "children"

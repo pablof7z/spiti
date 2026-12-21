@@ -259,6 +259,9 @@ class EditorAndHistoryUiTest {
             composeRule.onAllNodesWithTag("editor-autocomplete-popover").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("autocomplete-item-member:$aliceId").performClick()
+        composeRule.waitUntil(5_000) {
+            NoteDocument(latestSaved).body.contains("[@Alice](household-member:$aliceId)")
+        }
 
         // Done dismisses focus without replacing the note.
         composeRule.onNodeWithTag("toolbar-bold").performClick()
