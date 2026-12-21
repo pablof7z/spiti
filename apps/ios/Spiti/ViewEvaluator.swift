@@ -1558,29 +1558,46 @@ enum ViewEvaluator {
                 return op == .notEquals || op == .notInList
             }
             let wanted = value.trimmedListValue
-            func boundMember(_ raw: String) -> UUID? {
+            enum MemberBinding {
+                case identified(UUID)
+                case ambiguous
+                case unbound
+            }
+            func memberBinding(_ raw: String) -> MemberBinding {
                 if let identifier = PropertySchema.memberID(raw) ?? HouseholdMember.id(for: raw) {
-                    return identifier
+                    return .identified(identifier)
                 }
-                guard let roster = context.roster else { return nil }
-                let normalName = HouseholdMember.fallbackName(for: raw)
+                guard let roster = context.roster else { return .unbound }
                 let matching = roster.members.filter {
-                    $0.name.caseInsensitiveCompare(normalName) == .orderedSame
-                        || $0.choiceLabel(in: roster).caseInsensitiveCompare(normalName) == .orderedSame
+                    $0.name.caseInsensitiveCompare(raw) == .orderedSame
+                        || $0.choiceLabel(in: roster).caseInsensitiveCompare(raw) == .orderedSame
                 }
-                return matching.count == 1 ? matching.first?.id : nil
+                switch matching.count {
+                case 0: return .unbound
+                case 1: return .identified(matching[0].id)
+                default: return .ambiguous
+                }
             }
             switch op {
             case .equals, .inList, .notEquals, .notInList:
-                guard let actualID = boundMember(trimmedActual), !wanted.isEmpty else { return false }
-                let members = wanted.compactMap { token in
+                guard !wanted.isEmpty else { return false }
+                let actualMember = memberBinding(trimmedActual)
+                let matches = wanted.contains { token in
                     let lower = token.lowercased()
-                    if lower == ViewAssigneeToken.currentUser || lower == "me" { return context.currentMemberID }
-                    return boundMember(token)
+                    if lower == ViewAssigneeToken.currentUser || lower == "me" {
+                        switch actualMember {
+                        case .identified(let actualID): return actualID == context.currentMemberID
+                        case .ambiguous: return false
+                        case .unbound: return matchesCurrentUserPropertyValue(trimmedActual, context: context)
+                        }
+                    }
+                    switch (actualMember, memberBinding(token)) {
+                    case (.identified(let actualID), .identified(let targetID)): return actualID == targetID
+                    case (.unbound, .unbound): return trimmedActual.caseInsensitiveCompare(token) == .orderedSame
+                    default: return false
+                    }
                 }
-                guard members.count == wanted.count else { return false }
-                let contains = members.contains(actualID)
-                return op == .equals || op == .inList ? contains : !contains
+                return op == .equals || op == .inList ? matches : !matches
             case .contains: return wanted.contains { trimmedActual.localizedCaseInsensitiveContains($0) }
             default: return true
             }
