@@ -71,8 +71,8 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
 
         let collections = collectSubviews(ofType: UICollectionView.self, in: host.view)
         let textFields = collectSubviews(ofType: UITextField.self, in: host.view)
-        XCTAssertFalse(collections.isEmpty, "LayoutEditorSheet must mount a native grouped Form (UICollectionView)")
-        XCTAssertFalse(textFields.isEmpty, "LayoutEditorSheet must mount native UITextField controls for name/icon")
+        XCTAssertFalse(collections.isEmpty, "LayoutEditorSheet must mount the native inline folder picker (UICollectionView)")
+        XCTAssertFalse(textFields.isEmpty, "LayoutEditorSheet must mount a native UITextField for the layout name")
     }
 
     func testMultiRootSidebarMountsNativeCollectionViewListCells() {

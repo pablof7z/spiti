@@ -447,7 +447,7 @@ class XcodeVerifyTests(unittest.TestCase):
         self.assertIn("Debug-iphonesimulator", res.stderr)
         self.assertFalse(rec.exists())
 
-    def test_m3_allows_warm_catalyst_and_simulator_below_60_gib(self) -> None:
+    def test_m3_allows_warm_catalyst_and_simulator_at_40_gib(self) -> None:
         self.seed_warm_slice("Debug-maccatalyst")
         self.seed_warm_slice("Release-maccatalyst")
         self.seed_warm_slice("Debug-iphonesimulator")
@@ -478,12 +478,65 @@ class XcodeVerifyTests(unittest.TestCase):
             rec = self.tmp_path / f"{label}.json"
             res = subprocess.run(
                 [str(XCODE_VERIFY), *args],
-                env=self.m3_env(42.0, FAKE_RECORD=str(rec)),
+                env=self.m3_env(40.0, FAKE_RECORD=str(rec)),
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(res.returncode, 0, f"{label}: {res.stderr}")
             self.assertTrue(rec.exists(), label)
+
+    def test_m3_rejects_warm_catalyst_before_build_or_export_below_40_gib(self) -> None:
+        slot = self.seed_warm_slice("Release-maccatalyst")
+        keep = slot / "Build/Products/Release-maccatalyst/Spiti.app/marker.txt"
+        log = slot / "Logs/keep.log"
+        log.parent.mkdir()
+        log.write_text("previous logs")
+        export = self.tmp_path / "exported.app"
+        record = self.tmp_path / "warm-rejected.json"
+        args = [
+            str(XCODE_VERIFY), "--export-product", f"Release-maccatalyst/Spiti.app={export}",
+            "build", "-scheme", "Spiti", "-configuration", "Release",
+            "-destination", "platform=macOS,variant=Mac Catalyst,arch=arm64",
+        ]
+        for free_gib in (40 - 1 / 1024**3, 39.0, 18.6):
+            with self.subTest(free_gib=free_gib):
+                result = subprocess.run(
+                    args,
+                    env=self.m3_env(free_gib, FAKE_RECORD=str(record)),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("refusing warm Xcode build on M3", result.stderr)
+                self.assertIn("below the 40 GiB reserve", result.stderr)
+                self.assertIn(f"{int(free_gib * 1024**3):,} bytes", result.stderr)
+                self.assertIn("Free disk space", result.stderr)
+                self.assertIn("SPITI_XCODE_VERIFY_SKIP_DISK_CHECK=1", result.stderr)
+                self.assertFalse(record.exists())
+                self.assertFalse(export.exists())
+                self.assertEqual(log.read_text(), "previous logs")
+                self.assertEqual(keep.read_text(), "warm-Release-maccatalyst")
+
+    def test_m3_explicit_disk_override_still_allows_warm_catalyst_below_40_gib(self) -> None:
+        self.seed_warm_slice("Debug-maccatalyst")
+        record = self.tmp_path / "override.json"
+        slot_record = self.tmp_path / "slot-record.json"
+        result = subprocess.run(
+            [str(XCODE_VERIFY), "build", "-destination", "platform=macOS,variant=Mac Catalyst,arch=arm64"],
+            env=self.m3_env(
+                18.6,
+                SPITI_XCODE_VERIFY_SKIP_DISK_CHECK="1",
+                FAKE_RECORD=str(record),
+                FAKE_SLOT_RECORD=str(slot_record),
+            ),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(record.exists())
+        self.assertTrue(slot_record.exists())
 
     def test_m3_rejected_clean_reset_preserves_existing_slot(self) -> None:
         slot = self.seed_warm_slice("Debug-maccatalyst")
@@ -534,6 +587,7 @@ class XcodeVerifyTests(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 2)
         self.assertIn("reset would rebuild cold", res.stderr)
+        self.assertNotIn("Reuse a warm slice", res.stderr)
         self.assertTrue(keep.exists())
         self.assertFalse(rec.exists())
 
