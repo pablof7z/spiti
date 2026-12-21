@@ -19,7 +19,10 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    blobs::{LocalBlobStore, fetch_blob_from_peer, push_blob_to_peer, serve_blob_connection},
+    blobs::{
+        LocalBlobStore, connect_blob, fetch_blob_from_peer, push_blob_to_peer,
+        serve_blob_connection,
+    },
     checkpoint::{CheckpointStore, RoomCheckpoint, RoomDelta, RoomStore},
     ffi::{PeerNoteDownload, WorkspaceError},
     group::{self, Group, GroupInvite, PEOPLE_ROOM, People},
@@ -30,7 +33,7 @@ use crate::{
     presence::{self, Presence},
     property_schema::PROPERTY_SCHEMA_ROOM,
     session::{RoomDeclined, accept_join, accept_next_join, exchange, receive_document},
-    transport::{ALPN, BLOB_ALPN, PeerNetwork},
+    transport::{ALPN, BLOB_ALPN, BLOB_ALPN_V2, PeerNetwork},
     workspace::{
         ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, SETTINGS_ROOM, SettingsCatalog,
     },
@@ -644,12 +647,7 @@ impl GroupMobile {
         }
         if !missing_blobs.is_empty() || !local_blobs.is_empty() {
             let blob_store = self.blobs.clone();
-            if let Ok(Ok(blob_conn)) = timeout(
-                Duration::from_secs(10),
-                endpoint.connect(contact.clone(), BLOB_ALPN),
-            )
-            .await
-            {
+            if let Ok(blob_conn) = connect_blob(&endpoint, contact.clone()).await {
                 for (hash, len) in missing_blobs {
                     if !blob_store.has_blob(&hash) {
                         let _ = fetch_blob_from_peer(&blob_conn, &blob_store, hash, len).await;
@@ -1663,7 +1661,7 @@ async fn accept_peers(
                 let blob_permits = blob_permits.clone();
                 connections.spawn(async move {
                     let connection = timeout(Duration::from_secs(5), incoming).await??;
-                    if connection.alpn() == BLOB_ALPN {
+                    if connection.alpn() == BLOB_ALPN || connection.alpn() == BLOB_ALPN_V2 {
                         drop(handshake);
                         let _permit = blob_permits.try_acquire_owned()?;
                         ensure!(
@@ -1698,12 +1696,7 @@ async fn sync_blobs_with_peer(
     missing: Vec<([u8; 32], u64)>,
     local: Vec<([u8; 32], u64)>,
 ) {
-    let Ok(Ok(conn)) = timeout(
-        Duration::from_secs(10),
-        endpoint.connect(peer_addr, BLOB_ALPN),
-    )
-    .await
-    else {
+    let Ok(conn) = connect_blob(&endpoint, peer_addr).await else {
         return;
     };
     let mut downloaded_any = false;
