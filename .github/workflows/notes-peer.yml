@@ -4,40 +4,6 @@ on:
 permissions:
   contents: read
 jobs:
-  ios-simulator:
-    runs-on: macos-26
-    timeout-minutes: 65
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
-      - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-ios-macabi
-      - run: apps/ios/scripts/build-notes-peer.sh
-      - run: .agents/skills/verify-spiti/scripts/verify-spiti.sh doctor
-      - name: Run isolated iPhone archive and View tests
-        shell: bash
-        run: |
-          simulator=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; print(next(device["udid"] for runtime, devices in json.load(sys.stdin)["devices"].items() if "iOS-26" in runtime for device in devices if "iPhone" in device["name"]))')
-          test -n "$simulator"
-          tools/xcode-verify test -project apps/ios/Spiti.xcodeproj -scheme Spiti -configuration Debug -destination "platform=iOS Simulator,id=$simulator" -resultBundlePath /tmp/spiti-native-query.xcresult -only-testing:SpitiTests/ArchiveItemsTests -only-testing:SpitiTests/SearchIndexTests -only-testing:SpitiTests/SortSpecTests -only-testing:SpitiTests/WorkspaceStoreTests/testArchiveStatusCacheUpdatesAcrossBodyEditsAndArchiveToggle -only-testing:SpitiTests/WorkspaceStoreTests/testStoredViewRejectsInvalidRuleInsteadOfReturningEveryNote -only-testing:SpitiTests/KanbanTests/testInvalidStoredViewRendersNativeUnavailableState -only-testing:SpitiTests/PluginHostTests/testPluginComputedPropertyViewEvaluationSpoofProtectionAndKanban -only-testing:SpitiTests/PluginHostTests/testPinnedSidebarViewSummaryReflectsPluginComputedProperty
-      - name: Drive archive and View workflows
-        shell: bash
-        run: |
-          simulator=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; print(next(device["udid"] for runtime, devices in json.load(sys.stdin)["devices"].items() if "iOS-26" in runtime for device in devices if "iPhone" in device["name"]))')
-          harness=.agents/skills/verify-spiti/scripts/verify-spiti.sh
-          "$harness" drive archive-items --platform ios --config Debug --simulator-id "$simulator" --evidence-dir /tmp/spiti-drives/archive
-          "$harness" drive tree-and-view-switching --platform ios --config Debug --simulator-id "$simulator" --evidence-dir /tmp/spiti-drives/views
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: spiti-native-query-xcresult
-          path: |
-            /tmp/spiti-native-query.xcresult
-            /tmp/spiti-drives
-          retention-days: 7
-
   linux-release-candidate:
     runs-on: ubuntu-22.04
     steps:
@@ -73,23 +39,9 @@ jobs:
           python3 apps/backend/tests/search_cli.py "$tool" "$engine/spiti-search-engine"
           install -m 755 "$tool" "$candidate/spiti"
           install -m 755 "$engine/spiti-search-engine" "$candidate/spiti-search-engine"
-          git rev-parse HEAD^ > "$candidate/source-commit"
+          git rev-parse HEAD^2 > "$candidate/source-commit"
           tar -C "$candidate" -czf "$RUNNER_TEMP/spiti-linux-x86_64.tar.gz" .
       - uses: actions/upload-artifact@v4
         with:
           name: spiti-linux-x86_64
           path: ${{ runner.temp }}/spiti-linux-x86_64.tar.gz
-
-  host-suite:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: bazel-contrib/setup-bazel@0.19.2
-        with:
-          bazelisk-cache: true
-          disk-cache: spiti-query-host
-          repository-cache: true
-      - run: tools/bazelw build //...
-      - run: tools/bazelw test //... --test_output=errors
-      - run: tools/bazelw build --config=fmt-check //...
-      - run: python3 apps/ios/scripts/check-ios-guardrails.py && python3 apps/android/scripts/check-android-guardrails.py

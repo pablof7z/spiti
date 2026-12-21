@@ -8,6 +8,9 @@ import subprocess
 import sys
 
 
+M3_MIN_WARM_FREE_GIB = 40
+
+
 def is_m3_host(brand: str | None) -> bool:
     if brand is None:
         if sys.platform != "darwin":
