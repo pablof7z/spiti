@@ -112,12 +112,18 @@ final class WorkspaceCommandRouter: ObservableObject {
         var capabilities: CommandMenuCapabilities
     }
 
-    private var entriesBySceneID: [String: SceneEntry] = [:]
-    private var lastActiveSceneID: String?
+    private let sceneRegistry = SceneRegistry<SceneEntry>(tracker: .shared)
     private var appHandler: AppCommandHandler?
     private var dispatcherWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
+    private var activeSceneObserverID: Int?
 
     @Published private(set) var menuCapabilities = CommandMenuCapabilities()
+
+    init() {
+        activeSceneObserverID = ActiveSceneTracker.shared.addObserver { [weak self] in
+            self?.syncActiveCapabilities()
+        }
+    }
 
     var activeCatalog: (any CommandTargetCatalog)? {
         activeSceneEntry?.catalog
@@ -200,37 +206,34 @@ final class WorkspaceCommandRouter: ObservableObject {
         self.appHandler = handler
     }
 
+    @discardableResult
     func register(
         sceneID: String,
         dispatcher: any WorkspaceCommandDispatcher,
         capabilities: CommandMenuCapabilities,
-        catalog: any CommandTargetCatalog
-    ) {
-        entriesBySceneID[sceneID] = SceneEntry(
-            dispatcher: dispatcher,
-            catalog: catalog,
-            capabilities: capabilities
+        catalog: any CommandTargetCatalog,
+        token: UUID = UUID()
+    ) -> UUID {
+        let assigned = sceneRegistry.register(
+            sceneID: sceneID,
+            entry: SceneEntry(
+                dispatcher: dispatcher,
+                catalog: catalog,
+                capabilities: capabilities
+            ),
+            token: token
         )
-        if Self.currentKeySceneID() == sceneID || lastActiveSceneID == nil {
-            lastActiveSceneID = sceneID
-        }
         syncActiveCapabilities()
         notifyDispatcherWaiters()
+        return assigned
     }
 
     func markActive(sceneID: String) {
-        guard entriesBySceneID[sceneID] != nil else { return }
-        if lastActiveSceneID != sceneID {
-            lastActiveSceneID = sceneID
-        }
-        syncActiveCapabilities()
+        ActiveSceneTracker.shared.markActive(sceneID: sceneID)
     }
 
-    func unregister(sceneID: String) {
-        entriesBySceneID.removeValue(forKey: sceneID)
-        if lastActiveSceneID == sceneID {
-            lastActiveSceneID = Self.currentKeySceneID() ?? entriesBySceneID.keys.first
-        }
+    func unregister(sceneID: String, token: UUID? = nil) {
+        sceneRegistry.unregister(sceneID: sceneID, token: token)
         syncActiveCapabilities()
     }
 
@@ -620,17 +623,10 @@ final class WorkspaceCommandRouter: ObservableObject {
     }
 
     private var activeSceneEntry: SceneEntry? {
-        if let keySceneID = Self.currentKeySceneID(),
-           let entry = entriesBySceneID[keySceneID],
-           entry.dispatcher != nil {
-            return entry
+        if let active = sceneRegistry.activeEntry, active.dispatcher != nil {
+            return active
         }
-        if let lastActiveSceneID,
-           let entry = entriesBySceneID[lastActiveSceneID],
-           entry.dispatcher != nil {
-            return entry
-        }
-        return entriesBySceneID.values.first(where: { $0.dispatcher != nil })
+        return sceneRegistry.allEntries.first(where: { $0.dispatcher != nil })
     }
 
     private func syncActiveCapabilities() {
@@ -648,16 +644,6 @@ final class WorkspaceCommandRouter: ObservableObject {
                 KeymapStore.shared.notifyMenuSystemChanged()
             }
         }
-    }
-
-    private static func currentKeySceneID() -> String? {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        if let key = scenes.first(where: { scene in
-            scene.activationState == .foregroundActive && scene.windows.contains(where: \.isKeyWindow)
-        }) {
-            return key.session.persistentIdentifier
-        }
-        return scenes.first(where: { $0.activationState == .foregroundActive })?.session.persistentIdentifier
     }
 }
 

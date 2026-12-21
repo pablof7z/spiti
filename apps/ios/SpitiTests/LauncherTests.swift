@@ -673,8 +673,8 @@ final class LauncherTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let store = try WorkspaceStore(rootDirectory: tempDir)
-        let created = store.createNote(atPath: "projects/Kitchen-Plan.md")
-        XCTAssertEqual(created, "projects/Kitchen-Plan.md")
+        let created = try store.createNote(atLogicalPath: "/projects/Kitchen-Plan", content: "# Kitchen Plan\n")
+        XCTAssertEqual(created, "/projects/Kitchen-Plan")
         XCTAssertTrue(store.exists("projects/Kitchen-Plan.md"))
         XCTAssertTrue(store.text(for: "projects/Kitchen-Plan.md").contains("# Kitchen Plan"))
     }

@@ -40,7 +40,7 @@ struct LogicalPathCatalog {
 
     let storagePaths: [String]
     let assetPaths: [String]
-    private let resolver: LogicalPathResolver?
+    private let resolver: LogicalPathResolver
     private let byLowerStorage: [String: Entry]
     private let storageByLowerLogical: [String: String]
     private let linkCache = LinkResolutionCache()
@@ -55,12 +55,6 @@ struct LogicalPathCatalog {
     init(storagePaths: [String], assetPaths: [String] = []) {
         self.storagePaths = storagePaths
         self.assetPaths = assetPaths
-        if storagePaths.isEmpty && assetPaths.isEmpty {
-            self.resolver = nil
-            self.byLowerStorage = [:]
-            self.storageByLowerLogical = [:]
-            return
-        }
         let resolver = LogicalPathResolver(
             existingStoragePaths: storagePaths,
             existingAssetPaths: assetPaths
@@ -95,12 +89,7 @@ struct LogicalPathCatalog {
         if let entry = byLowerStorage[storagePath.lowercased()] {
             return entry.logicalPath
         }
-        if let resolver {
-            if let resolved = resolver.logicalPathForStorage(storagePath: storagePath) {
-                return resolved
-            }
-        }
-        if let resolved = logicalPathForStorage(storagePath: storagePath, existingStoragePaths: [storagePath]) {
+        if let resolved = resolver.logicalPathForStorage(storagePath: storagePath) {
             return resolved
         }
         return "/" + storagePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -147,25 +136,18 @@ struct LogicalPathCatalog {
         if let hit = storageByLowerLogical[normalized.lowercased()] {
             return hit
         }
-        if let resolver {
-            return resolver.resolveLogicalNotePath(logicalPath: normalized)
-        }
-        return resolveLogicalNotePath(logicalPath: normalized, existingStoragePaths: storagePaths)
+        return resolver.resolveLogicalNotePath(logicalPath: normalized)
+    }
+
+    func resolveForWrite(logicalPath: String) -> FfiWritePathResolution {
+        resolver.resolveForWrite(logicalPath: logicalPath)
     }
 
     func resolveWorkspaceLink(_ rawTarget: String, from sourceStoragePath: String) -> ResolvedWorkspaceLink? {
         linkCache.getOrCompute(rawTarget: rawTarget, from: sourceStoragePath) {
-            if let resolver {
-                return resolver.resolveWorkspaceLink(
-                    rawTarget: rawTarget,
-                    fromStoragePath: sourceStoragePath
-                )
-            }
-            return NotesPeer.resolveWorkspaceLink(
+            resolver.resolveWorkspaceLink(
                 rawTarget: rawTarget,
-                fromStoragePath: sourceStoragePath,
-                existingStoragePaths: storagePaths,
-                existingAssetPaths: assetPaths
+                fromStoragePath: sourceStoragePath
             )
         }
     }
@@ -178,17 +160,7 @@ struct LogicalPathCatalog {
     }
 
     func resolveEmbedAsset(_ rawTarget: String, from sourceStoragePath: String) -> String? {
-        if let resolver {
-            return resolver.resolveEmbedAsset(
-                rawTarget: rawTarget,
-                fromStoragePath: sourceStoragePath
-            )
-        }
-        let temp = LogicalPathResolver(
-            existingStoragePaths: storagePaths,
-            existingAssetPaths: assetPaths
-        )
-        return temp.resolveEmbedAsset(
+        resolver.resolveEmbedAsset(
             rawTarget: rawTarget,
             fromStoragePath: sourceStoragePath
         )

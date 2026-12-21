@@ -802,16 +802,16 @@ private struct WorkspaceWindowHost: View {
         }
         #endif
         .onChange(of: phase) { _, newPhase in
-            #if targetEnvironment(macCatalyst)
             if newPhase == .active {
+                #if targetEnvironment(macCatalyst)
                 if let hostedScene {
                     configureMacWindow(hostedScene)
                 }
+                #endif
                 if let windowSceneID {
-                    WorkspaceCommandRouter.shared.markActive(sceneID: windowSceneID)
+                    ActiveSceneTracker.shared.markActive(sceneID: windowSceneID)
                 }
             }
-            #endif
             pool.setWindowActive(windowID, isActive: newPhase == .active)
         }
         .onChange(of: pool.pendingWindowSwitch) { _, pending in
@@ -1403,7 +1403,7 @@ private struct DetachedWorkspaceWindowHost: View {
                     configureMacWindow(hostedScene)
                 }
                 if let windowSceneID {
-                    WorkspaceCommandRouter.shared.markActive(sceneID: windowSceneID)
+                    ActiveSceneTracker.shared.markActive(sceneID: windowSceneID)
                 }
             }
             pool.setWindowActive(windowID, isActive: newPhase == .active)

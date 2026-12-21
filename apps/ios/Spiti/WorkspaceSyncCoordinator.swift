@@ -318,27 +318,6 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         }
     }
 
-    func setPinned(_ pinned: Bool, path: String, in layoutID: WorkspaceLayoutID) throws {
-        try store.setPinned(pinned, path: path, in: layoutID)
-        if isLinked {
-            store.notes.nudgeSync()
-        }
-    }
-
-    func setArchived(_ archived: Bool, path: String) throws {
-        try store.setArchived(archived, path: path)
-        if isLinked {
-            store.notes.nudgeSync()
-        }
-    }
-
-    func saveViewNote(_ view: WorkspaceView, at path: String) throws {
-        try store.saveViewNote(view, at: path)
-        if isLinked {
-            store.notes.nudgeSync()
-        }
-    }
-
     func setActive(_ active: Bool) {
         store.setAppActive(active)
         guard active != self.active else { return }

@@ -285,7 +285,7 @@ final class KanbanTests: XCTestCase {
         // Standalone view note.
         let viewPath = "views/work-board.md"
         let baseView = WorkspaceView(id: viewPath, title: "Work Board", viewAs: .kanban, kanbanConfig: .fizzyDefaults)
-        try sync.saveViewNote(baseView, at: viewPath)
+        try store.saveViewNote(baseView, at: viewPath)
 
         var updatedConfig = KanbanBoardConfig.fizzyDefaults
         updatedConfig.setColumnFolded(false, forBucketID: KanbanBoardConfig.defaultDoneID)

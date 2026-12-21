@@ -620,6 +620,24 @@ pub fn bind_relative_logical_path(reference: String, base: String) -> Option<Str
     Some(base.resolve_relative(&reference)?.as_str().to_owned())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiWritePathResolution {
+    Existing {
+        storage_path: String,
+    },
+    Create {
+        storage_path: String,
+    },
+    InvalidPath {
+        detail: String,
+    },
+    StorageCollision {
+        occupied_storage_path: String,
+        owner_logical_path: String,
+        detail: String,
+    },
+}
+
 #[derive(uniffi::Object)]
 pub struct LogicalPathResolver {
     inner: PathResolver,
@@ -687,6 +705,41 @@ impl LogicalPathResolver {
             .map(|p| p.as_str().to_owned())
     }
 
+    pub fn resolve_for_write(&self, logical_path: String) -> FfiWritePathResolution {
+        let logical = match LogicalPath::parse(&logical_path) {
+            Ok(logical) => logical,
+            Err(err) => {
+                return FfiWritePathResolution::InvalidPath {
+                    detail: err.to_string(),
+                };
+            }
+        };
+        match self.inner.resolve_for_write(&logical) {
+            Ok(crate::logical_path::ResolvedWrite::Existing(path)) => {
+                FfiWritePathResolution::Existing {
+                    storage_path: path.as_str().to_owned(),
+                }
+            }
+            Ok(crate::logical_path::ResolvedWrite::Create(path)) => {
+                FfiWritePathResolution::Create {
+                    storage_path: path.as_str().to_owned(),
+                }
+            }
+            Err(crate::logical_path::ResolveWriteError::InvalidPath { detail }) => {
+                FfiWritePathResolution::InvalidPath { detail }
+            }
+            Err(crate::logical_path::ResolveWriteError::StorageCollision {
+                occupied_storage_path,
+                owner_logical_path,
+                detail,
+            }) => FfiWritePathResolution::StorageCollision {
+                occupied_storage_path,
+                owner_logical_path,
+                detail,
+            },
+        }
+    }
+
     pub fn resolve_workspace_link(
         &self,
         raw_target: String,
@@ -724,64 +777,10 @@ fn convert_resolved_link(target: WorkspaceLinkTarget) -> ResolvedWorkspaceLink {
 }
 
 #[uniffi::export]
-pub fn logical_path_map(existing_storage_paths: Vec<String>) -> Vec<LogicalPathMapping> {
-    let parsed: Vec<WorkspacePath> = existing_storage_paths
-        .iter()
-        .filter_map(|p| WorkspacePath::parse_normalized(p).ok())
-        .collect();
-    let resolver = PathResolver::new(&parsed);
-    parsed
-        .iter()
-        .map(|storage| LogicalPathMapping::from_path(&resolver, storage))
-        .collect()
-}
-
-#[uniffi::export]
-pub fn logical_path_for_storage(
-    storage_path: String,
-    existing_storage_paths: Vec<String>,
-) -> Option<String> {
-    let target = WorkspacePath::parse_normalized(&storage_path).ok()?;
-    let parsed: Vec<WorkspacePath> = existing_storage_paths
-        .iter()
-        .filter_map(|p| WorkspacePath::parse_normalized(p).ok())
-        .collect();
-    let resolver = PathResolver::new(&parsed);
-    Some(resolver.logical_for_storage(&target).as_str().to_owned())
-}
-
-#[uniffi::export]
 pub fn logical_path_comparison_key(path: String) -> Option<String> {
     LogicalPath::parse(&path)
         .ok()
         .map(|logical| logical.comparison_key())
-}
-
-#[uniffi::export]
-pub fn resolve_logical_note_path(
-    logical_path: String,
-    existing_storage_paths: Vec<String>,
-) -> Option<String> {
-    let logical = LogicalPath::parse(&logical_path).ok()?;
-    let parsed: Vec<WorkspacePath> = existing_storage_paths
-        .iter()
-        .filter_map(|p| WorkspacePath::parse_normalized(p).ok())
-        .collect();
-    let resolver = PathResolver::new(&parsed);
-    resolver
-        .resolve_existing(&logical)
-        .map(|p| p.as_str().to_owned())
-}
-
-#[uniffi::export]
-pub fn resolve_workspace_link(
-    raw_target: String,
-    from_storage_path: String,
-    existing_storage_paths: Vec<String>,
-    existing_asset_paths: Vec<String>,
-) -> Option<ResolvedWorkspaceLink> {
-    let resolver = LogicalPathResolver::new(existing_storage_paths, existing_asset_paths);
-    resolver.resolve_workspace_link(raw_target, from_storage_path)
 }
 
 use crate::markdown::SETTING_APPLY_IGNORE_RULES;

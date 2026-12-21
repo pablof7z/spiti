@@ -8,7 +8,7 @@ public final class MosaicoUIPlugin:
     SpitiUIPlugin,
     PluginResourceProviding,
     PluginMountEditorProviding,
-    PluginFencedBlockProviding,
+    PluginBlockProviding,
     PluginInspectorTabProviding,
     PluginPathSettingsSectionProviding,
     PluginMentionProviding,
@@ -81,7 +81,7 @@ public final class MosaicoUIPlugin:
             return
         }
 
-        let bindings = context.noteBindings(propertyKey: "mosaico-agent")
+        let bindings = context.workspace.noteBindings(propertyKey: "mosaico-agent")
             .compactMap { pair -> MosaicoSessionNoteBinding? in
                 let normalized = Self.normalizeAgentHandle(pair.value)
                 guard !normalized.isEmpty else { return nil }
@@ -194,14 +194,13 @@ public final class MosaicoUIPlugin:
         }
     }
 
-    public func makeFencedBlockView(
-        language: String,
-        source: String,
-        noteLogicalPath: String,
+    public func makeBlockView(
+        input: PluginBlockInput,
+        actions: PluginBlockActions,
         context: any PluginHostContext
     ) -> AnyView? {
-        guard language.lowercased() == "mosaico" else { return nil }
-        return AnyView(MosaicoRosterBlockView(noteLogicalPath: noteLogicalPath, context: context))
+        guard input.language.lowercased() == "mosaico" else { return nil }
+        return AnyView(MosaicoRosterBlockView(noteLogicalPath: input.noteLogicalPath, context: context))
     }
 
     public func makeMountEditorView(
@@ -302,7 +301,7 @@ public final class MosaicoUIPlugin:
                     let scopePath = context.selectedLogicalPath
                     if let input, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                        let targetPath = try? context.canonicalMountPath(input, relativeTo: scopePath),
-                       !context.pathExists(targetPath) {
+                       !context.workspace.pathExists(targetPath) {
                         context.presentSheet(
                             AnyView(
                                 NavigationStack {
@@ -313,7 +312,7 @@ public final class MosaicoUIPlugin:
                                         onSave: { binding in
                                             context.dismissSheet()
                                             if let path = binding.mountPath {
-                                                context.openPath(path)
+                                                context.navigation.openPath(path)
                                             }
                                         },
                                         onCancel: {
@@ -344,7 +343,7 @@ public final class MosaicoUIPlugin:
                     subtitle: "\(primary.logicalPath)/channels",
                     systemImage: "number",
                     perform: { _ in
-                        context.openPath("\(primary.logicalPath)/channels")
+                        context.navigation.openPath("\(primary.logicalPath)/channels")
                         return .handled
                     }
                 )
@@ -356,7 +355,7 @@ public final class MosaicoUIPlugin:
                     subtitle: "\(primary.logicalPath)/sessions",
                     systemImage: "terminal",
                     perform: { _ in
-                        context.openPath("\(primary.logicalPath)/sessions")
+                        context.navigation.openPath("\(primary.logicalPath)/sessions")
                         return .handled
                     }
                 )

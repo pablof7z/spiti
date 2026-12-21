@@ -5,6 +5,7 @@ import SwiftUI
 public struct MosaicoRosterView: View {
     public let logicalPath: String
     public let context: any PluginHostContext
+    @Environment(\.pluginNavigation) private var pluginNavigation
     @State private var roster: MosaicoRosterPayload?
     @State private var members: [PluginGroupMember]
     @State private var errorMessage: String?
@@ -44,7 +45,7 @@ public struct MosaicoRosterView: View {
                         Section("Active Sessions") {
                             ForEach(roster.sessions) { s in
                                 Button {
-                                    context.openPath("\(logicalPath)/sessions/\(s.handle)")
+                                    pluginNavigation.openPath("\(logicalPath)/sessions/\(s.handle)")
                                 } label: {
                                     LabeledContent("@\(s.handle)", value: s.state)
                                 }

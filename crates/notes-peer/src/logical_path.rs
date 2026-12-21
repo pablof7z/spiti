@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use unicode_casefold::UnicodeCaseFold;
 use unicode_normalization::UnicodeNormalization;
 
@@ -204,6 +204,19 @@ pub struct LogicalPathInfo {
     pub logical_matches_storage_path: bool,
 }
 
+/// Error returned when resolving a logical path for write/create.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum ResolveWriteError {
+    #[error("{detail}")]
+    InvalidPath { detail: String },
+    #[error("{detail}")]
+    StorageCollision {
+        occupied_storage_path: String,
+        owner_logical_path: String,
+        detail: String,
+    },
+}
+
 /// Result of resolving a logical path for write/create operations.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ResolvedWrite {
@@ -323,18 +336,31 @@ impl PathResolver {
     /// - Otherwise returns `ResolvedWrite::Create(<inner>.md)` (or `README.md` for `/`),
     ///   failing loudly if that storage file already backs a different logical address
     ///   (e.g. targeting `/path1/README` when solo `path1/README.md` already backs `/path1`).
-    pub fn resolve_for_write(&self, logical: &LogicalPath) -> Result<ResolvedWrite> {
+    pub fn resolve_for_write(
+        &self,
+        logical: &LogicalPath,
+    ) -> std::result::Result<ResolvedWrite, ResolveWriteError> {
         if let Some(existing) = self.resolve_existing(logical) {
             return Ok(ResolvedWrite::Existing(existing));
         }
 
-        let target = logical.storage_path_for_create()?;
+        let target =
+            logical
+                .storage_path_for_create()
+                .map_err(|err| ResolveWriteError::InvalidPath {
+                    detail: err.to_string(),
+                })?;
         if let Some(occupied) = self.storage_by_key.get(&target.comparison_key()) {
             let owner = self.logical_for_storage(occupied);
-            bail!(
+            let detail = format!(
                 "cannot target \"{logical}\" because storage path \"{}\" already backs \"{owner}\"; use \"{owner}\" instead",
                 occupied.as_str()
             );
+            return Err(ResolveWriteError::StorageCollision {
+                occupied_storage_path: occupied.as_str().to_owned(),
+                owner_logical_path: owner.as_str().to_owned(),
+                detail,
+            });
         }
 
         Ok(ResolvedWrite::Create(target))

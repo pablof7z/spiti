@@ -84,7 +84,7 @@ public final class TerminalUIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginL
         ]
     }
 
-    private func openTerminal(disposition: PluginPaneOpenDisposition, context: any PluginHostContext) {
+    private func openTerminal(disposition: PluginOpenDisposition, context: any PluginHostContext) {
         let cwd = TerminalCwdResolver.resolve(
             selectedLogicalPath: context.selectedLogicalPath,
             context: context,
@@ -109,7 +109,7 @@ public final class TerminalUIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginL
             title: title,
             systemImage: "terminal"
         )
-        context.openPluginPane(descriptor, disposition: disposition)
+        context.navigation.openPluginPane(descriptor, disposition: disposition)
     }
 
     // MARK: - PluginPaneProviding

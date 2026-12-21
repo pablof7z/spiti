@@ -80,8 +80,8 @@ public enum TerminalCwdResolver {
     ) -> String {
         resolve(
             selectedLogicalPath: selectedLogicalPath,
-            propertiesProvider: { context.noteProperties(for: $0) },
-            bodyProvider: { context.noteBody(for: $0) },
+            propertiesProvider: { context.workspace.noteSummary(for: $0)?.properties ?? [:] },
+            bodyProvider: { context.workspace.noteBody(for: $0) },
             fallbackDirectory: fallbackDirectory,
             homeDirectory: homeDirectory,
             directoryExists: directoryExists

@@ -1,3 +1,4 @@
+import Combine
 @testable import SpitiMosaicoPlugin
 import SpitiPluginKit
 import SwiftUI
@@ -5,7 +6,51 @@ import UIKit
 import XCTest
 
 @MainActor
+private final class MockMosaicoWorkspaceHost: PluginWorkspaceHost {
+    unowned let owner: MockMosaicoHostContext
+    init(owner: MockMosaicoHostContext) { self.owner = owner }
+
+    var metadataRevision: Int { 0 }
+    var metadataRevisionPublisher: AnyPublisher<Int, Never> {
+        Empty(completeImmediately: false).eraseToAnyPublisher()
+    }
+    func pathExists(_ logicalPath: String) -> Bool { owner.existingPaths.contains(logicalPath) }
+    func noteSummary(for logicalPath: String) -> PluginNoteSummary? {
+        guard let props = owner.properties[logicalPath] else { return nil }
+        return PluginNoteSummary(logicalPath: logicalPath, title: logicalPath, properties: props)
+    }
+    func noteBody(for logicalPath: String) -> String? { nil }
+    func noteBindings(propertyKey: String) -> [(logicalPath: String, value: String)] {
+        owner.bindingsByPropertyKey[propertyKey] ?? []
+    }
+    func resolveNote(target: String, relativeTo sourceLogicalPath: String) -> PluginNoteSummary? { nil }
+    func noteIcon(for logicalPath: String) -> PluginNoteIcon? { nil }
+    func searchNotes(query: String, limit: Int) -> [PluginNoteSummary] { [] }
+    func setNoteProperty(for logicalPath: String, key: String, value: String) throws {}
+    func removeNoteProperty(for logicalPath: String, key: String) throws {}
+    func createNote(at logicalPath: String, content: String) throws -> String { logicalPath }
+    func canArchive(_ logicalPath: String) -> Bool { false }
+    func setArchived(_ archived: Bool, for logicalPath: String) throws {}
+}
+
+@MainActor
+private final class MockMosaicoNavigationHost: PluginNavigationHost {
+    unowned let owner: MockMosaicoHostContext
+    init(owner: MockMosaicoHostContext) { self.owner = owner }
+
+    func openPath(_ logicalPath: String, disposition: PluginOpenDisposition?) {
+        owner.openedPaths.append(logicalPath)
+    }
+    func openURL(_ url: URL) {}
+    func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginOpenDisposition?) {}
+}
+
+@MainActor
 private final class MockMosaicoHostContext: PluginHostContext {
+    private lazy var mockWorkspace = MockMosaicoWorkspaceHost(owner: self)
+    private lazy var mockNavigation = MockMosaicoNavigationHost(owner: self)
+    var workspace: any PluginWorkspaceHost { mockWorkspace }
+    var navigation: any PluginNavigationHost { mockNavigation }
     var mounts: [PluginMountPoint] = [
         PluginMountPoint(
             mountID: "spiti-mosaico",
@@ -67,10 +112,6 @@ private final class MockMosaicoHostContext: PluginHostContext {
         return Data()
     }
 
-    func noteBindings(propertyKey: String) -> [(logicalPath: String, value: String)] {
-        bindingsByPropertyKey[propertyKey] ?? []
-    }
-
     func upsertGroupMember(stableKey: String, name: String, detail: String?) throws -> PluginGroupMember {
         upsertedMembers.append((stableKey, name, detail))
         let member = PluginGroupMember(id: stableKey, name: name, detail: detail)
@@ -83,10 +124,6 @@ private final class MockMosaicoHostContext: PluginHostContext {
     func removeGroupMember(id: String) throws {
         removedMemberIDs.append(id)
         groupMembers.removeAll { $0.id == id }
-    }
-
-    func pathExists(_ logicalPath: String) -> Bool {
-        existingPaths.contains(logicalPath)
     }
 
     func canonicalMountPath(_ path: String, relativeTo: String?) throws -> String {
@@ -113,10 +150,6 @@ private final class MockMosaicoHostContext: PluginHostContext {
         mounts.filter { $0.pluginID == pluginID }
     }
 
-    func noteProperties(for logicalPath: String) -> [String: String] {
-        properties[logicalPath] ?? [:]
-    }
-
     func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> PluginVirtualPage {
         PluginVirtualPage(nodes: [], nextCursor: nil)
     }
@@ -132,10 +165,6 @@ private final class MockMosaicoHostContext: PluginHostContext {
 
     func pollVirtualDelta(at logicalPath: String, sinceCursor: String?, timeoutMs: UInt32) async throws -> PluginProviderDelta? {
         nil
-    }
-
-    func openPath(_ logicalPath: String) {
-        openedPaths.append(logicalPath)
     }
 }
 

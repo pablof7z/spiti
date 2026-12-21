@@ -129,30 +129,40 @@ enum HistoryMetadataField: String, CaseIterable {
 struct PathMetadataStore: Equatable {
     private var slicesByPath: [String: [PathMetadataSource: [PathMetadataField]]] = [:]
 
+    private static func storageKey(_ path: String) -> String {
+        path.lowercased()
+    }
+
     mutating func update(path: String, source: PathMetadataSource, fields: [PathMetadataField]) {
+        let key = Self.storageKey(path)
         if fields.isEmpty {
-            slicesByPath[path]?.removeValue(forKey: source)
-            if slicesByPath[path]?.isEmpty == true {
-                slicesByPath.removeValue(forKey: path)
+            slicesByPath[key]?.removeValue(forKey: source)
+            if slicesByPath[key]?.isEmpty == true {
+                slicesByPath.removeValue(forKey: key)
             }
         } else {
-            slicesByPath[path, default: [:]][source] = fields
+            slicesByPath[key, default: [:]][source] = fields
         }
     }
 
     @discardableResult
     mutating func replaceSource(_ source: PathMetadataSource, byPath: [String: [PathMetadataField]]) -> Bool {
+        var normalizedByPath: [String: [PathMetadataField]] = [:]
+        normalizedByPath.reserveCapacity(byPath.count)
+        for (path, fields) in byPath {
+            normalizedByPath[Self.storageKey(path)] = fields
+        }
         var changed = false
-        for path in Array(slicesByPath.keys) where byPath[path] == nil {
-            if slicesByPath[path]?.removeValue(forKey: source) != nil {
+        for pathKey in Array(slicesByPath.keys) where normalizedByPath[pathKey] == nil {
+            if slicesByPath[pathKey]?.removeValue(forKey: source) != nil {
                 changed = true
             }
-            if slicesByPath[path]?.isEmpty == true {
-                slicesByPath.removeValue(forKey: path)
+            if slicesByPath[pathKey]?.isEmpty == true {
+                slicesByPath.removeValue(forKey: pathKey)
             }
         }
-        for (path, fields) in byPath {
-            let existing = slicesByPath[path]?[source]
+        for (pathKey, fields) in normalizedByPath {
+            let existing = slicesByPath[pathKey]?[source]
             if fields.isEmpty {
                 if existing != nil {
                     changed = true
@@ -160,39 +170,53 @@ struct PathMetadataStore: Equatable {
             } else if existing != fields {
                 changed = true
             }
-            update(path: path, source: source, fields: fields)
+            update(path: pathKey, source: source, fields: fields)
         }
         return changed
     }
 
+    func pluginProperties(forStoragePath storagePath: String) -> [String: String] {
+        guard let bySource = slicesByPath[Self.storageKey(storagePath)] else {
+            return [:]
+        }
+        return Self.extractPluginProperties(from: bySource)
+    }
+
     func pluginPropertySnapshot() -> [String: [String: String]] {
         var snapshot: [String: [String: String]] = [:]
-        for (path, bySource) in slicesByPath {
-            var fields: [String: String] = [:]
-            for source in bySource.keys.sorted() {
-                guard case .plugin = source else { continue }
-                for field in bySource[source, default: []] {
-                    let key = PropertySchema.normalizeKey(field.key)
-                    guard !key.isEmpty, fields[key] == nil else { continue }
-                    switch field.value {
-                    case .date(let date):
-                        fields[key] = date.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
-                    case .person(let id, _):
-                        if let id { fields[key] = HouseholdMember.memberDestination(for: id) }
-                    case .text(let value):
-                        fields[key] = value
-                    }
-                }
-            }
+        for (pathKey, bySource) in slicesByPath {
+            let fields = Self.extractPluginProperties(from: bySource)
             if !fields.isEmpty {
-                snapshot[path.lowercased()] = fields
+                snapshot[pathKey] = fields
             }
         }
         return snapshot
     }
 
+    private static func extractPluginProperties(
+        from bySource: [PathMetadataSource: [PathMetadataField]]
+    ) -> [String: String] {
+        var fields: [String: String] = [:]
+        for source in bySource.keys.sorted() {
+            guard case .plugin = source else { continue }
+            for field in bySource[source, default: []] {
+                let key = PropertySchema.normalizeKey(field.key)
+                guard !key.isEmpty, fields[key] == nil else { continue }
+                switch field.value {
+                case .date(let date):
+                    fields[key] = date.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+                case .person(let id, _):
+                    if let id { fields[key] = HouseholdMember.memberDestination(for: id) }
+                case .text(let value):
+                    fields[key] = value
+                }
+            }
+        }
+        return fields
+    }
+
     mutating func removePath(_ path: String) {
-        slicesByPath.removeValue(forKey: path)
+        slicesByPath.removeValue(forKey: Self.storageKey(path))
     }
 
     mutating func removeAll() {
@@ -202,7 +226,7 @@ struct PathMetadataStore: Equatable {
     /// Returns merged metadata fields for `path` ordered by source precedence, deduplicated by key
     /// so higher-precedence sources (e.g. Loro) always win over lower-precedence ones.
     func fields(for path: String, frontmatter: [PathMetadataField]? = nil) -> [PathMetadataField] {
-        var bySource = slicesByPath[path] ?? [:]
+        var bySource = slicesByPath[Self.storageKey(path)] ?? [:]
         if let frontmatter {
             bySource[.frontmatter] = frontmatter
         }

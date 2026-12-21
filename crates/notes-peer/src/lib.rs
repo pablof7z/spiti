@@ -22,11 +22,12 @@ pub mod markdown;
 pub mod nostr_identity;
 pub mod pairing;
 pub use ffi::{
-    LocalNotes, LogicalPathMapping, PeerAssetMeta, PeerAttachmentKind, PeerConditionalSaveResult,
-    PeerDevice, PeerInviteInfo, PeerNoteChange, PeerNoteEditResult, PeerNotePresence,
-    PeerNoteWrite, PeerRoster, PeerWorkspaceMoveResult, PropertyReadContext, ResolvedWorkspaceLink,
-    SearchNote, SearchNoteSnapshot, WorkspaceError, inspect_invite, linked_devices_at_state_path,
-    read_checked_property, remove_device_at_state_path, set_checked_property,
+    FfiWritePathResolution, LocalNotes, LogicalPathMapping, LogicalPathResolver, PeerAssetMeta,
+    PeerAttachmentKind, PeerConditionalSaveResult, PeerDevice, PeerInviteInfo, PeerNoteChange,
+    PeerNoteEditResult, PeerNotePresence, PeerNoteWrite, PeerRoster, PeerWorkspaceMoveResult,
+    PropertyReadContext, ResolvedWorkspaceLink, SearchNote, SearchNoteSnapshot, WorkspaceError,
+    inspect_invite, linked_devices_at_state_path, read_checked_property,
+    remove_device_at_state_path, set_checked_property,
 };
 pub use pairing::{
     DevicePairingHost, NostrEndpointHint, NostrGroupBootstrap, NostrInviteInbox, NostrInviteQr,

@@ -628,11 +628,12 @@ struct TodosView: View {
     private func setDueDate(for row: WorkspaceTodoOutline.Row, date: Date?) {
         let iso = date.map { NoteDocument.formatISODate($0) }
         if let linked = row.linkedNote {
-            let current = store.text(for: linked.path)
-            let childDoc = NoteDocument(current)
-            if let updated = try? childDoc.settingProperty(key: "due", value: iso, propertyType: .date) {
-                store.edit(linked.path, text: updated)
-            }
+            _ = try? store.setNoteProperty(
+                atStoragePath: linked.path,
+                key: "due",
+                value: iso,
+                propertyType: .date
+            )
             return
         }
         guard let iso, let draft = store.pendingSubNote(for: row.item) else { return }

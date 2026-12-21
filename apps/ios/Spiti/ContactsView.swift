@@ -370,12 +370,16 @@ struct ContactDetailView: View {
 
     private func openWeb(_ url: URL) {
         #if targetEnvironment(macCatalyst)
-        if let validWeb = WorkspacePath.webURL(from: url.absoluteString),
-           WorkspaceNavigator.handleModifiedWebURLClick(validWeb, surface: .view, openWebLink: openWebLink) {
-            return
-        }
+        let webLinkHandler = openWebLink
+        #else
+        let webLinkHandler: ((URL, OpenDisposition) -> Void)? = nil
         #endif
-        openURL(url)
+        WorkspaceNavigator.openExternalURL(
+            url,
+            surface: .view,
+            openURL: openURL,
+            openWebLink: webLinkHandler
+        )
     }
 
     var body: some View {

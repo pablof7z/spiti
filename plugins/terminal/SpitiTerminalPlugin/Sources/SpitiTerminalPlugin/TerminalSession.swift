@@ -177,6 +177,7 @@ final class TerminalPaneSession: NSObject, ObservableObject, TerminalViewDelegat
     private var masterFD: Int32 = -1
     private var childPID: pid_t = 0
     private var readSource: DispatchSourceRead?
+    var onOpenURL: ((URL) -> Void)?
     private let tmuxBinary: String?
     private let shellBinary: String
 
@@ -440,8 +441,8 @@ final class TerminalPaneSession: NSObject, ObservableObject, TerminalViewDelegat
 
     nonisolated func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
         guard let url = URL(string: link) else { return }
-        Task { @MainActor in
-            UIApplication.shared.open(url)
+        Task { @MainActor [weak self] in
+            self?.onOpenURL?(url)
         }
     }
 
@@ -562,8 +563,14 @@ struct TerminalPaneView: View {
     @ObservedObject var session: TerminalPaneSession
     @ObservedObject var preferences: TerminalPreferences
     let isActive: Bool
+    @Environment(\.pluginNavigation) private var pluginNavigation
 
     var body: some View {
+        let _ = {
+            session.onOpenURL = { url in
+                pluginNavigation.openURL(url)
+            }
+        }()
         ZStack {
             Color(.systemBackground)
                 .ignoresSafeArea()

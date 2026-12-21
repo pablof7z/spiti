@@ -28,7 +28,7 @@ final class PathShellTests: XCTestCase {
             filter: FilterGroup(id: "where"),
             viewAs: viewAs
         )
-        try sync.saveViewNote(view, at: path)
+        try store.saveViewNote(view, at: path)
     }
 
     func testCapabilityMatrixAcrossPathKinds() throws {
@@ -96,11 +96,11 @@ final class PathShellTests: XCTestCase {
         // Archive Kanban view and verify persistence + non-interference with Calendar view.
         let kanbanTarget = PathActionPolicy.target(for: "views/board.md", in: store)
         XCTAssertTrue(PathActionPolicy.authorize(.archive, for: kanbanTarget, in: store))
-        try sync.setArchived(true, path: "views/board.md")
+        try store.setArchived(true, path: "views/board.md")
         XCTAssertTrue(store.isDirectlyArchived(path: "views/board.md"))
         XCTAssertFalse(store.isDirectlyArchived(path: "views/schedule.md"))
 
-        try sync.setArchived(false, path: "views/board.md")
+        try store.setArchived(false, path: "views/board.md")
         XCTAssertFalse(store.isDirectlyArchived(path: "views/board.md"))
 
         // Hide Calendar view via Advanced > Hide Path and verify persistence + inheritance.
@@ -135,8 +135,10 @@ final class PathShellTests: XCTestCase {
         XCTAssertFalse(PathActionPolicy.authorize(.archive, for: virtualTarget, in: store))
         XCTAssertFalse(PathActionPolicy.authorize(.pin, for: virtualTarget, in: store))
 
-        // Verify root remains intact.
-        try sync.setArchived(true, path: WorkspacePath.rootStoragePath)
+        // Verify root cannot be archived.
+        XCTAssertThrowsError(try store.setArchived(true, path: WorkspacePath.rootStoragePath)) { error in
+            XCTAssertEqual(error as? WorkspaceWriteError, .cannotArchiveRoot)
+        }
         XCTAssertFalse(store.isArchived(path: WorkspacePath.rootStoragePath))
     }
 
@@ -226,7 +228,7 @@ final class PathShellTests: XCTestCase {
             children: [.rule(FilterRule(field: .tags, op: .inList, value: .stringList(["work"])))]
         )
         let baseView = WorkspaceView(id: "views/base.md", title: "Base", filter: baseFilter, viewAs: .kanban)
-        try sync.saveViewNote(baseView, at: "views/base.md")
+        try store.saveViewNote(baseView, at: "views/base.md")
 
         let derivedFilter = FilterGroup(
             id: "where",
@@ -240,7 +242,7 @@ final class PathShellTests: XCTestCase {
             viewAs: .kanban,
             showMatchingCount: true
         )
-        try sync.saveViewNote(derivedView, at: "views/derived.md")
+        try store.saveViewNote(derivedView, at: "views/derived.md")
 
         let sections = PathSettingsSectionItem.standaloneViewSections(
             for: "views/derived.md",
@@ -253,7 +255,7 @@ final class PathShellTests: XCTestCase {
         // raw view must never bake in the base view's filter or duplicate inherited rules.
         var rawCopy = try XCTUnwrap(store.view(at: "views/derived.md"))
         rawCopy.showMatchingCount = false
-        try sync.saveViewNote(rawCopy, at: "views/derived.md")
+        try store.saveViewNote(rawCopy, at: "views/derived.md")
 
         let savedRaw = try XCTUnwrap(store.view(at: "views/derived.md"))
         XCTAssertEqual(savedRaw.extendsPath, "views/base.md")
@@ -306,7 +308,7 @@ final class PathShellTests: XCTestCase {
     func testVirtualPluginTargetResolutionIsCaseInsensitive() throws {
         let dir = try makeTempDir()
         let store = try WorkspaceStore(rootDirectory: dir)
-        store.pluginHost.attach(store: store, openPathHandler: { _ in })
+        store.pluginHost.attach(store: store)
         try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
         try store.pluginHost.upsertMount(
             PluginMountBinding(

@@ -45,7 +45,7 @@ struct SegmentedNoteEditor: View {
     let onTapIcon: () -> Void
     let onShowProperties: () -> Void
     let onHideProperties: () -> Void
-    let onPropertyChange: (NotePropertiesView.Change) throws -> Void
+    let onPropertyChange: (WorkspacePropertyMutation) throws -> Void
     let imageProvider: (String) -> UIImage?
 
     let onEdit: (_ original: String, _ updated: String, _ snapshot: PeerNoteEditSnapshot?) -> Bool
@@ -98,6 +98,7 @@ struct SegmentedNoteEditor: View {
     @State private var lastInsertToken: Int = 0
     @State private var lastFocusTitleTrigger: Int = 0
     @State private var imageDropInsertionIndex: Int?
+    @State private var pluginBlockBoxRegistry = PluginBlockBoxRegistry()
     @State private var blockHeights: [UUID: CGFloat] = [:]
     @State private var audioCoordinator = AudioPlaybackCoordinator()
     @State private var observedPluginDecorationsRevision: Int = 0
@@ -905,16 +906,67 @@ struct SegmentedNoteEditor: View {
                                     )
                                 )
 
-                            case .pluginBlock(_, let language, let rawCode, _):
+                            case .pluginBlock(let blockID, let language, let rawCode, _):
                                 let logical = store.pathCatalog.logicalPath(forStorage: path)
-                                if let pluginView = store.pluginHost.makeFencedBlockView(
+                                let box = pluginBlockBoxRegistry.box(for: blockID)
+                                let _ = {
+                                    box.onUpdateSource = { newSource, undoActionName in
+                                        session.updatePluginBlockSource(
+                                            blockID: blockID,
+                                            newSource: newSource,
+                                            undoActionName: undoActionName
+                                        )
+                                    }
+                                    box.onClaimFocus = {
+                                        session.claimPluginBlockFocus(blockID: blockID)
+                                        onFocusChange(true)
+                                    }
+                                    box.onReleaseFocus = {
+                                        session.releasePluginBlockFocus(blockID: blockID)
+                                    }
+                                    box.onExitFocus = { direction in
+                                        session.exitPluginBlockFocus(blockID: blockID, direction: direction)
+                                    }
+                                    box.onRequestBlockSelection = {
+                                        session.selectAtomicBlock(blockID)
+                                        onFocusChange(true)
+                                    }
+                                    box.onUndo = {
+                                        session.undo()
+                                    }
+                                    box.onRedo = {
+                                        session.redo()
+                                    }
+                                }()
+                                let blockInput = PluginBlockInput(
                                     language: language,
                                     source: rawCode,
-                                    noteLogicalPath: logical
-                                ) {
-                                    pluginView
-                                        .padding(.vertical, 6)
-                                }
+                                    noteLogicalPath: logical,
+                                    isSelected: session.selectedBlockID == blockID,
+                                    isFocused: session.focusedPluginBlockID == blockID,
+                                    allowsEditing: allowsEditing,
+                                    focusRequest: session.pluginBlockFocusRequest(for: blockID)
+                                )
+                                PluginBlockShell(
+                                    input: blockInput,
+                                    callbackBox: box,
+                                    pluginHost: store.pluginHost
+                                )
+                                .equatable()
+                                .id(blockID)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { blockHeights[blockID] = $0 }
+                                .onDrop(
+                                    of: WorkspaceMedia.acceptedDropTypes,
+                                    delegate: EditorImageBlockDropDelegate(
+                                        allowsEditing: allowsEditing,
+                                        blockIndex: blockIndex,
+                                        blockHeight: blockHeights[blockID] ?? 120,
+                                        insertionIndex: $imageDropInsertionIndex,
+                                        onDropAttachments: { result, targetIndex in
+                                            session.insertAttachments(result, at: .atBlockIndex(targetIndex))
+                                        }
+                                    )
+                                )
 
                             case .mermaid(let blockID, let rawCode, _):
                                 mermaidBlockView(blockID: blockID, rawCode: rawCode, blockIndex: blockIndex)
@@ -1345,18 +1397,20 @@ struct SegmentedNoteEditor: View {
                 .modifier(PullDownQuickOpenModifier(isEnabled: activeField == nil))
                 .background(
                     EditorCommandResponderView(
-                        isActive: allowsEditing,
+                        isActive: allowsEditing && !session.pluginClaimedFocus,
                         focusToken: session.responderFocusToken,
                         needsSoftwareKeyboard: session.responderNeedsSoftwareKeyboard,
                         sessionUndoManager: session.undoManager,
                         onInsertText: { session.handleResponderInsertText($0) },
                         onDeleteBackward: { session.handleResponderDeleteBackward() },
                         onDeleteForward: { session.handleResponderDeleteForward() },
-                        onMoveUp: { extending in session.handleResponderMove(direction: .up, extendingSelection: extending) },
-                        onMoveDown: { extending in session.handleResponderMove(direction: .down, extendingSelection: extending) },
+                        onMoveUp: { extending in session.handleResponderMove(direction: .up, axis: .vertical, extendingSelection: extending) },
+                        onMoveDown: { extending in session.handleResponderMove(direction: .down, axis: .vertical, extendingSelection: extending) },
+                        onMoveLeft: { session.handleResponderMove(direction: .up, axis: .horizontal, extendingSelection: false) },
+                        onMoveRight: { session.handleResponderMove(direction: .down, axis: .horizontal, extendingSelection: false) },
                         onReturn: { session.handleResponderReturn() },
                         onSelectAll: { session.handleResponderSelectAll() },
-                        onEscape: { session.clearNonTextSelection() },
+                        onEscape: { session.handleResponderEscape() },
                         onUndo: { session.undo() },
                         onRedo: { session.redo() }
                     )
@@ -1529,6 +1583,9 @@ struct SegmentedNoteEditor: View {
                 activeEditorTarget?.register(session: session)
             } else {
                 activeEditorTarget?.unregister(session: session)
+                if case .pluginBlockFocus = session.selection {
+                    session.setSelection(nil)
+                }
             }
         }
         .onChange(of: session.toolbarState) { _, _ in
@@ -2249,6 +2306,108 @@ private struct EditorGapSlotView: View {
     }
 }
 
+/// Stable per-block callback box so `PluginBlockActions` never changes identity across prose keystrokes.
+@MainActor
+private final class PluginBlockCallbackBox {
+    var onUpdateSource: ((String, String?) -> Void)?
+    var onClaimFocus: (() -> Void)?
+    var onReleaseFocus: (() -> Void)?
+    var onExitFocus: ((PluginBlockVerticalDirection) -> Void)?
+    var onRequestBlockSelection: (() -> Void)?
+    var onUndo: (() -> Void)?
+    var onRedo: (() -> Void)?
+
+    lazy var actions: PluginBlockActions = PluginBlockActions(
+        updateSource: { [weak self] newSource, undoActionName in
+            self?.onUpdateSource?(newSource, undoActionName)
+        },
+        claimFocus: { [weak self] in
+            self?.onClaimFocus?()
+        },
+        releaseFocus: { [weak self] in
+            self?.onReleaseFocus?()
+        },
+        exitFocus: { [weak self] direction in
+            self?.onExitFocus?(direction)
+        },
+        requestBlockSelection: { [weak self] in
+            self?.onRequestBlockSelection?()
+        }
+    )
+}
+
+@MainActor
+private final class PluginBlockBoxRegistry {
+    private var boxes: [UUID: PluginBlockCallbackBox] = [:]
+
+    func box(for blockID: UUID) -> PluginBlockCallbackBox {
+        if let existing = boxes[blockID] {
+            return existing
+        }
+        let created = PluginBlockCallbackBox()
+        boxes[blockID] = created
+        return created
+    }
+}
+
+/// Equatable host shell around a plugin-provided block view.
+/// Insulates plugin blocks from unrelated prose keystrokes, draws the native node-selection
+/// ring when selected, and provides automatic host Up/Down/Escape/Cmd+Z safety for SwiftUI focusable controls.
+private struct PluginBlockShell: View, Equatable {
+    let input: PluginBlockInput
+    let callbackBox: PluginBlockCallbackBox
+    let pluginHost: SpitiPluginHost
+
+    static func == (lhs: PluginBlockShell, rhs: PluginBlockShell) -> Bool {
+        lhs.input == rhs.input && ObjectIdentifier(lhs.pluginHost) == ObjectIdentifier(rhs.pluginHost)
+    }
+
+    var body: some View {
+        if let pluginView = pluginHost.makeBlockView(input: input, actions: callbackBox.actions) {
+            pluginView
+                .padding(.vertical, 6)
+                .overlay {
+                    if input.isSelected {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(Color.primary.opacity(0.65), lineWidth: 2.5)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .onKeyPress(keys: [.upArrow, .downArrow, .escape]) { press in
+                    guard input.allowsEditing else { return .ignored }
+                    let modifiers = press.modifiers.intersection([.command, .control, .option, .shift])
+                    guard modifiers.isEmpty else { return .ignored }
+                    switch press.key {
+                    case .upArrow:
+                        callbackBox.onExitFocus?(.up)
+                        return .handled
+                    case .downArrow:
+                        callbackBox.onExitFocus?(.down)
+                        return .handled
+                    case .escape:
+                        callbackBox.onRequestBlockSelection?()
+                        return .handled
+                    default:
+                        return .ignored
+                    }
+                }
+                .onKeyPress(characters: CharacterSet(charactersIn: "zZ")) { press in
+                    guard input.allowsEditing else { return .ignored }
+                    let mods = press.modifiers.intersection([.command, .control, .option, .shift])
+                    if mods == [.command] {
+                        callbackBox.onUndo?()
+                        return .handled
+                    }
+                    if mods == [.command, .shift] {
+                        callbackBox.onRedo?()
+                        return .handled
+                    }
+                    return .ignored
+                }
+        }
+    }
+}
+
 /// Persistent invisible first-responder host that handles keyboard navigation, `GapCursor` typing,
 /// atomic block selection, link-list multi-row selection, and document-level Undo/Redo.
 private struct EditorCommandResponderView: UIViewRepresentable {
@@ -2261,6 +2420,8 @@ private struct EditorCommandResponderView: UIViewRepresentable {
     let onDeleteForward: () -> Bool
     let onMoveUp: (Bool) -> Bool
     let onMoveDown: (Bool) -> Bool
+    let onMoveLeft: () -> Bool
+    let onMoveRight: () -> Bool
     let onReturn: () -> Bool
     let onSelectAll: () -> Bool
     let onEscape: () -> Void
@@ -2289,13 +2450,20 @@ private struct EditorCommandResponderView: UIViewRepresentable {
         if keyboardModeChanged, uiView.isFirstResponder {
             uiView.reloadInputViews()
         }
-        if isActive, focusToken != context.coordinator.lastFocusToken {
-            context.coordinator.lastFocusToken = focusToken
+        let tokenChanged = focusToken != context.coordinator.lastFocusToken
+        context.coordinator.lastFocusToken = focusToken
+        guard isActive else {
+            if uiView.isFirstResponder {
+                uiView.resignFirstResponder()
+            }
+            return
+        }
+        if tokenChanged {
             if uiView.window != nil, !uiView.isFirstResponder {
                 uiView.becomeFirstResponder()
             } else if uiView.window == nil {
                 DispatchQueue.main.async { [weak uiView] in
-                    guard let uiView, uiView.window != nil, !uiView.isFirstResponder else { return }
+                    guard let uiView, uiView.isActive, uiView.window != nil, !uiView.isFirstResponder else { return }
                     uiView.becomeFirstResponder()
                 }
             }
@@ -2311,6 +2479,8 @@ private struct EditorCommandResponderView: UIViewRepresentable {
         view.onDeleteForward = onDeleteForward
         view.onMoveUp = onMoveUp
         view.onMoveDown = onMoveDown
+        view.onMoveLeft = onMoveLeft
+        view.onMoveRight = onMoveRight
         view.onReturn = onReturn
         view.onSelectAll = onSelectAll
         view.onEscape = onEscape
@@ -2329,6 +2499,8 @@ private final class EditorCommandResponderUIView: UIView, UIKeyInput {
     var onDeleteForward: (() -> Bool)?
     var onMoveUp: ((Bool) -> Bool)?
     var onMoveDown: ((Bool) -> Bool)?
+    var onMoveLeft: (() -> Bool)?
+    var onMoveRight: (() -> Bool)?
     var onReturn: (() -> Bool)?
     var onSelectAll: (() -> Bool)?
     var onEscape: (() -> Void)?
@@ -2395,11 +2567,11 @@ private final class EditorCommandResponderUIView: UIView, UIKeyInput {
                 case .keyboardUpArrow:
                     if onMoveUp?(isShift) == true { return }
                 case .keyboardLeftArrow where !isShift:
-                    if onMoveUp?(false) == true { return }
+                    if onMoveLeft?() == true { return }
                 case .keyboardDownArrow:
                     if onMoveDown?(isShift) == true { return }
                 case .keyboardRightArrow where !isShift:
-                    if onMoveDown?(false) == true { return }
+                    if onMoveRight?() == true { return }
                 case .keyboardReturnOrEnter where !isShift:
                     if onReturn?() == true { return }
                 case .keyboardEscape where !isShift:

@@ -300,11 +300,7 @@ struct WorkspaceSplitView: View {
         } message: {
             Text(switchGroupErrorMessage ?? "")
         }
-        .onAppear {
-            attachPluginHost()
-        }
         .onChange(of: store.groupID) { _, _ in
-            attachPluginHost()
             hoistState.reset()
             if showsSidebar {
                 hoistState.applyNavigation(
@@ -321,40 +317,6 @@ struct WorkspaceSplitView: View {
                     store.pluginHost.loadVirtualChildrenIfNeeded(for: virtualPath)
                 }
             }
-        }
-    }
-
-    private func attachPluginHost() {
-        store.pluginHost.attach(store: store) { nextPath in
-            onSelectHistoryTarget(.note(path: nextPath))
-        }
-        store.pluginHost.openPluginPaneHandler = { descriptor, disposition in
-            let target = WorkspaceSidebarSelection.pluginPane(descriptor)
-            #if targetEnvironment(macCatalyst)
-            if let controller = layoutController {
-                let containerSize = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
-                switch disposition {
-                case .newTab:
-                    controller.createTab(opening: target)
-                case .splitRight:
-                    if !controller.splitActivePane(axis: .vertical, opening: target, availableSize: containerSize) {
-                        controller.createTab(opening: target)
-                    }
-                case .splitBelow:
-                    if !controller.splitActivePane(axis: .horizontal, opening: target, availableSize: containerSize) {
-                        controller.createTab(opening: target)
-                    }
-                case .currentPane:
-                    controller.navigatePane(id: controller.activePaneID, to: target)
-                }
-                selection = controller.activeSelection
-                return
-            }
-            #endif
-            onSelectHistoryTarget(target)
-        }
-        store.pluginHost.updatePluginPaneHandler = { paneID, title, payloadJSON in
-            layoutController?.updatePluginPane(id: paneID, title: title, payloadJSON: payloadJSON)
         }
     }
 
@@ -537,7 +499,7 @@ struct WorkspaceSplitView: View {
                 onOpenEntry(entry.path)
             },
             onSetPinned: { path, isPinned in
-                try? sync.setPinned(isPinned, path: path, in: resolvedActiveLayoutID)
+                try? store.setPinned(isPinned, path: path, in: resolvedActiveLayoutID)
             },
             onCreateNote: onCreateNote,
             onCreateContact: onCreateContact,
@@ -1085,10 +1047,117 @@ struct WorkspaceSplitView: View {
     }
     #endif
 
+    @State private var detailPaneNavBox = PluginNavigationBox()
+    #if targetEnvironment(macCatalyst)
+    @State private var macPaneNavBoxes = PluginNavigationPaneBoxRegistry()
+    #endif
+
+    private func configuredDetailPaneNavigationBox() -> PluginNavigationBox {
+        #if targetEnvironment(macCatalyst)
+        if let controller = layoutController {
+            return configuredMacPaneNavigationBox(for: controller.activePaneID, controller: controller)
+        }
+        #endif
+        detailPaneNavBox.onOpenPath = { logicalPath, _ in
+            switch store.resolveTarget(forLogicalPath: logicalPath) {
+            case .root:
+                detailNavPath.append(.file(path: WorkspacePath.rootStoragePath, autoFocus: false))
+            case .virtualPlugin(let path):
+                detailNavPath.append(.file(path: path, autoFocus: false))
+            case .note(let storagePath, _):
+                detailNavPath.append(.file(path: storagePath, autoFocus: false))
+            case .folder, .missing, .storageCollision, .invalidPath:
+                break
+            }
+        }
+        detailPaneNavBox.onOpenURL = { url in
+            WorkspaceNavigator.openExternalURL(url, surface: .note, openURL: openURL)
+        }
+        detailPaneNavBox.onOpenPluginPane = { descriptor, _ in
+            onSelectHistoryTarget(.pluginPane(descriptor))
+        }
+        return detailPaneNavBox
+    }
+
+    #if targetEnvironment(macCatalyst)
+    private func configuredMacPaneNavigationBox(
+        for paneID: UUID,
+        controller: WorkspaceLayoutController
+    ) -> PluginNavigationBox {
+        let box = macPaneNavBoxes.box(for: paneID)
+        box.onOpenPath = { logicalPath, disposition in
+            let target: WorkspaceSidebarSelection
+            switch store.resolveTarget(forLogicalPath: logicalPath) {
+            case .root:
+                target = .home
+            case .virtualPlugin(let path):
+                target = .note(path: path)
+            case .note(let storagePath, _):
+                target = .note(path: storagePath)
+            case .folder, .missing, .storageCollision, .invalidPath:
+                return
+            }
+            let modifiers = disposition == nil ? MacKeyModifiers.consumeCurrent() : []
+            let resolvedDisposition = WorkspaceNavigationPolicy.resolve(
+                selection: target,
+                surface: .note,
+                modifiers: modifiers,
+                explicitDisposition: disposition?.openDisposition
+            )
+            WorkspaceNavigator.execute(
+                selection: target,
+                disposition: resolvedDisposition,
+                sourcePaneID: paneID,
+                controller: controller,
+                availableSize: macSplitContainerSize.width > 0 ? macSplitContainerSize : nil,
+                openExternalURL: { openURL($0) },
+                openInNewWindow: onOpenInNewWindow.map { handler in
+                    { sel, autoFocus in handler(sel, autoFocus, nil) }
+                }
+            )
+            selection = controller.activeSelection
+        }
+        box.onOpenURL = { url in
+            WorkspaceNavigator.openExternalURL(
+                url,
+                surface: .note,
+                openURL: openURL,
+                openWebLink: { webURL, disposition in
+                    handleMacOpenWebLink(url: webURL, disposition: disposition, sourcePaneID: paneID)
+                }
+            )
+        }
+        box.onOpenPluginPane = { descriptor, disposition in
+            let target = WorkspaceSidebarSelection.pluginPane(descriptor)
+            let modifiers = disposition == nil ? MacKeyModifiers.consumeCurrent() : []
+            let resolvedDisposition = WorkspaceNavigationPolicy.resolve(
+                selection: target,
+                surface: .note,
+                modifiers: modifiers,
+                explicitDisposition: disposition?.openDisposition
+            )
+            WorkspaceNavigator.execute(
+                selection: target,
+                disposition: resolvedDisposition,
+                sourcePaneID: paneID,
+                controller: controller,
+                availableSize: macSplitContainerSize.width > 0 ? macSplitContainerSize : nil,
+                openExternalURL: { openURL($0) },
+                openInNewWindow: onOpenInNewWindow.map { handler in
+                    { sel, autoFocus in handler(sel, autoFocus, nil) }
+                }
+            )
+            selection = controller.activeSelection
+        }
+        return box
+    }
+    #endif
+
     @ViewBuilder
     private func detailPaneNavigationStack<Root: View>(
         @ViewBuilder root: () -> Root
     ) -> some View {
+        let paneNavBox = configuredDetailPaneNavigationBox()
         NavigationStack(path: $detailNavPath) {
             if showsSidebar {
                 root()
@@ -1108,6 +1177,7 @@ struct WorkspaceSplitView: View {
                     }
             }
         }
+        .environment(\.pluginNavigation, paneNavBox)
         .environment(\.workspaceRunQuickAction, onRunQuickAction.map { handler in
             { resolved in handler(resolved, nil) }
         })
@@ -1814,7 +1884,9 @@ struct WorkspaceSplitView: View {
             handleMacOpenWebLink(url: url, disposition: disposition, sourcePaneID: pane.id)
         }
 
+        let paneNavBox = configuredMacPaneNavigationBox(for: pane.id, controller: controller)
         macSplitLeafRootContent(pane: pane, isActive: true, controller: controller)
+        .environment(\.pluginNavigation, paneNavBox)
         .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
         .environment(\.workspaceOpenResolvedNote) { target, disposition in
             handleMacResolvedNoteOpen(target, disposition: disposition, sourcePaneID: pane.id, controller: controller)
@@ -1859,6 +1931,7 @@ struct WorkspaceSplitView: View {
                 },
                 onOpenPluginSettings: onShowSettings
             )
+            .environment(\.pluginNavigation, paneNavBox)
             .modifier(
                 MacDetailLeadingToolbarModifier(
                     canGoBack: false,
@@ -2070,6 +2143,7 @@ struct WorkspaceSplitView: View {
                 }
         }
         .environment(\.isActiveWorkspacePane, isActive)
+        .environment(\.pluginNavigation, configuredMacPaneNavigationBox(for: pane.id, controller: controller))
         .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
         .environment(\.workspaceOpenResolvedNote) { target, disposition in
             handleMacResolvedNoteOpen(target, disposition: disposition, sourcePaneID: pane.id, controller: controller)
@@ -2577,7 +2651,7 @@ final class WorkspacePropertiesInspectorController {
         let pageIcon: String?
         let pageIconImage: UIImage?
         let onSaveIcon: (String?) throws -> Void
-        let onChange: (NotePropertiesView.Change) throws -> Void
+        let onChange: (WorkspacePropertyMutation) throws -> Void
     }
 
     var isPresented: Bool = false
@@ -2629,7 +2703,7 @@ struct InspectorTabHostView: View {
     let isSheetPresentation: Bool
     @Binding var selectedTabID: String
     let onSaveIcon: (String?) throws -> Void
-    let onChange: (NotePropertiesView.Change) throws -> Void
+    let onChange: (WorkspacePropertyMutation) throws -> Void
     let onDismiss: () -> Void
 
     var body: some View {

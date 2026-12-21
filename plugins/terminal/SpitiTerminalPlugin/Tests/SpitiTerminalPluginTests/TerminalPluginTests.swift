@@ -229,11 +229,26 @@ final class TerminalPluginTests: XCTestCase {
 }
 
 @MainActor
+private final class FakeTerminalNavigationHost: PluginNavigationHost {
+    var openedPanes: [(descriptor: PluginPaneDescriptor, disposition: PluginOpenDisposition?)] = []
+    var openedURLs: [URL] = []
+
+    func openPath(_ logicalPath: String, disposition: PluginOpenDisposition?) {}
+    func openURL(_ url: URL) { openedURLs.append(url) }
+    func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginOpenDisposition?) {
+        openedPanes.append((descriptor, disposition))
+    }
+}
+
+@MainActor
 private final class FakeTerminalHostContext: PluginHostContext {
-    var openedPanes: [(descriptor: PluginPaneDescriptor, disposition: PluginPaneOpenDisposition)] = []
+    let fakeNavigation = FakeTerminalNavigationHost()
+    var navigation: any PluginNavigationHost { fakeNavigation }
+    var openedPanes: [(descriptor: PluginPaneDescriptor, disposition: PluginOpenDisposition?)] {
+        fakeNavigation.openedPanes
+    }
 
     func mountPoints(for pluginID: String) -> [PluginMountPoint] { [] }
-    func noteProperties(for logicalPath: String) -> [String: String] { [:] }
     func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> PluginVirtualPage {
         PluginVirtualPage(nodes: [])
     }
@@ -245,10 +260,6 @@ private final class FakeTerminalHostContext: PluginHostContext {
     }
     func pollVirtualDelta(at logicalPath: String, sinceCursor: String?, timeoutMs: UInt32) async throws -> PluginProviderDelta? {
         nil
-    }
-    func openPath(_ logicalPath: String) {}
-    func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginPaneOpenDisposition) {
-        openedPanes.append((descriptor, disposition))
     }
 }
 #endif

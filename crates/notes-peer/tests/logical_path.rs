@@ -301,3 +301,58 @@ fn contentless_directory_ancestors_create_zero_files_and_merge_conflict_free() {
         ResolvedWrite::Create(wp("projects/spiti/Product/Docs.md"))
     );
 }
+
+#[test]
+fn resolve_for_write_returns_typed_storage_collision_and_ffi_enum() {
+    use notes_peer::logical_path::ResolveWriteError;
+    use notes_peer::{FfiWritePathResolution, LogicalPathResolver};
+
+    let paths = vec![wp("projects/README.md")];
+    let resolver = PathResolver::new(&paths);
+
+    // Solo projects/README.md owns /projects; targeting /projects/README collides.
+    let err = resolver
+        .resolve_for_write(&lp("/projects/README"))
+        .unwrap_err();
+    match err {
+        ResolveWriteError::StorageCollision {
+            occupied_storage_path,
+            owner_logical_path,
+            detail,
+        } => {
+            assert_eq!(occupied_storage_path, "projects/README.md");
+            assert_eq!(owner_logical_path, "/projects");
+            assert!(detail.contains("/projects"));
+        }
+        other => panic!("expected StorageCollision, got {other:?}"),
+    }
+
+    // FFI resolver works even on an empty workspace and maps all 4 cases cleanly.
+    let empty_ffi = LogicalPathResolver::new(vec![], vec![]);
+    assert_eq!(
+        empty_ffi.resolve_for_write("/notes/first".to_owned()),
+        FfiWritePathResolution::Create {
+            storage_path: "notes/first.md".to_owned()
+        }
+    );
+    assert!(matches!(
+        empty_ffi.resolve_for_write("   ".to_owned()),
+        FfiWritePathResolution::InvalidPath { .. }
+    ));
+
+    let ffi = LogicalPathResolver::new(vec!["projects/README.md".to_owned()], vec![]);
+    assert_eq!(
+        ffi.resolve_for_write("/projects".to_owned()),
+        FfiWritePathResolution::Existing {
+            storage_path: "projects/README.md".to_owned()
+        }
+    );
+    assert!(matches!(
+        ffi.resolve_for_write("/projects/README".to_owned()),
+        FfiWritePathResolution::StorageCollision {
+            occupied_storage_path,
+            owner_logical_path,
+            ..
+        } if occupied_storage_path == "projects/README.md" && owner_logical_path == "/projects"
+    ));
+}

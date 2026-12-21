@@ -456,7 +456,7 @@ struct ViewDetailView: View {
                     canUnarchive: true,
                     onUnarchive: {
                         do {
-                            try sync.setArchived(false, path: path)
+                            try store.setArchived(false, path: path)
                         } catch {
                             saveErrorMessage = error.localizedDescription
                         }
@@ -627,7 +627,7 @@ struct ViewDetailView: View {
                 let capturedTarget = PathActionPolicy.target(for: capturedPath, in: store)
                 guard PathActionPolicy.authorize(.pin, for: capturedTarget, in: store) else { return }
                 do {
-                    try sync.setPinned(nextPinned, path: capturedPath, in: activeWorkspaceLayoutID)
+                    try store.setPinned(nextPinned, path: capturedPath, in: activeWorkspaceLayoutID)
                 } catch {
                     saveErrorMessage = error.localizedDescription
                 }
@@ -636,7 +636,7 @@ struct ViewDetailView: View {
                 let capturedTarget = PathActionPolicy.target(for: capturedPath, in: store)
                 guard PathActionPolicy.authorize(.archive, for: capturedTarget, in: store) else { return }
                 do {
-                    try sync.setArchived(archived, path: capturedPath)
+                    try store.setArchived(archived, path: capturedPath)
                 } catch {
                     saveErrorMessage = error.localizedDescription
                 }
@@ -1044,11 +1044,11 @@ struct ViewDetailView: View {
     ) throws {
         guard var rawView = store.view(at: path) else { return }
         rawView.kanbanConfig = updatedConfig
-        try sync.saveViewNote(rawView, at: path)
+        try store.saveViewNote(rawView, at: path)
     }
 
     private func saveToCurrentLayer(_ view: WorkspaceView) throws {
-        try sync.saveViewNote(view, at: path)
+        try store.saveViewNote(view, at: path)
     }
 
     private func saveToBaseView(_ edited: WorkspaceView, basePath: String) throws {
@@ -1063,13 +1063,13 @@ struct ViewDetailView: View {
         }
         base.showMatchingCount = edited.showMatchingCount
         base.showUnreadIndicator = edited.showUnreadIndicator
-        try sync.saveViewNote(base, at: basePath)
+        try store.saveViewNote(base, at: basePath)
     }
 
     private func replaceExtendsBase(with newBasePath: String?) throws {
         guard var view = store.view(at: path) else { return }
         view.extendsPath = newBasePath
-        try sync.saveViewNote(view, at: path)
+        try store.saveViewNote(view, at: path)
     }
 
     private func handleKanbanMove(path: String, to targetColumn: KanbanColumn, in view: WorkspaceView) {
@@ -1587,14 +1587,14 @@ extension PathSettingsSectionItem {
               let rawInitial = store.view(at: path) else { return [] }
         let viewBinding = Binding<WorkspaceView>(
             get: { store.view(at: path) ?? rawInitial },
-            set: { updated in try? sync.saveViewNote(updated, at: path) }
+            set: { updated in try? store.saveViewNote(updated, at: path) }
         )
         let filterBinding = Binding<FilterGroup>(
             get: { (store.view(at: path) ?? rawInitial).filter },
             set: { updated in
                 var copy = store.view(at: path) ?? rawInitial
                 copy.filter = updated
-                try? sync.saveViewNote(copy, at: path)
+                try? store.saveViewNote(copy, at: path)
             }
         )
 
@@ -1716,7 +1716,7 @@ struct NotesResultList: View {
         if let sync, store.canArchive(path: path) {
             sections.append(UIMenu(options: .displayInline, children: [
                 UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { _ in
-                    try? sync.setArchived(true, path: path)
+                    try? store.setArchived(true, path: path)
                 }
             ]))
         }

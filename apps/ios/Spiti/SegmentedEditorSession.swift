@@ -1,6 +1,7 @@
 import Foundation
 import NotesPeer
 import Observation
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 
@@ -34,8 +35,14 @@ final class SegmentedEditorSession {
         case title
         case prose(blockIndex: Int, range: NSRange)
         case selectedBlock(blockIndex: Int)
+        case pluginBlockFocus(blockIndex: Int)
         case gapCursor(GapAnchor)
         case linkListRows(blockIndex: Int, selectedTargets: [String], anchorTarget: String, focusTarget: String)
+    }
+
+    struct SessionPluginBlockFocusRequest: Equatable {
+        let blockID: UUID
+        let request: PluginBlockFocusRequest
     }
 
     struct ScrollToBlockRequest: Equatable {
@@ -77,6 +84,9 @@ final class SegmentedEditorSession {
 
     var linkListFocusRequest: LinkListFocusRequest? = nil
     @ObservationIgnored private var linkListFocusCounter: Int = 0
+    var pluginBlockFocusRequest: SessionPluginBlockFocusRequest? = nil
+    @ObservationIgnored private var pluginBlockFocusCounter: Int = 0
+    var pluginClaimedFocus: Bool = false
     var responderFocusToken: Int = 0
     var scrollToBlockRequest: ScrollToBlockRequest? = nil
     @ObservationIgnored private var scrollToBlockCounter: Int = 0
@@ -98,6 +108,24 @@ final class SegmentedEditorSession {
     var selectedBlockID: UUID? {
         if case .atomicBlock(let id) = selection { return id }
         return nil
+    }
+
+    var focusedPluginBlockID: UUID? {
+        if case .pluginBlockFocus(let id) = selection { return id }
+        return nil
+    }
+
+    func pluginBlockFocusRequest(for blockID: UUID) -> PluginBlockFocusRequest? {
+        guard let req = pluginBlockFocusRequest, req.blockID == blockID else { return nil }
+        return req.request
+    }
+
+    private func acceptsPluginBlockFocus(language: String, source: String) -> Bool {
+        allowsEditing && (store?.pluginHost.acceptsBlockFocus(
+            language: language,
+            source: source,
+            allowsEditing: allowsEditing
+        ) ?? false)
     }
 
     var gapCursorAnchor: GapAnchor? {
@@ -197,10 +225,20 @@ final class SegmentedEditorSession {
             }
         }
         selection = next
+        if case .pluginBlockFocus = next {
+            // Keep plugin focus state managed by focusPluginBlock / claimPluginBlockFocus.
+        } else {
+            pluginClaimedFocus = false
+            pluginBlockFocusRequest = nil
+        }
         switch next {
         case .table(let id), .linkListEdit(let id), .atomicBlock(let id):
             lastInsertionAnchor = .afterBlock(id)
             onRequestActiveField?(nil)
+        case .pluginBlockFocus(let id):
+            lastInsertionAnchor = .afterBlock(id)
+            onRequestActiveField?(nil)
+            responderFocusToken &+= 1
         case .linkListRows(let id, _):
             lastInsertionAnchor = .afterBlock(id)
             onRequestActiveField?(nil)
@@ -255,6 +293,12 @@ final class SegmentedEditorSession {
         case .atomicBlock(let blockID):
             if !parsed.blocks.contains(where: { $0.id == blockID && $0.isAtomicBlock }) {
                 selection = nil
+            }
+        case .pluginBlockFocus(let blockID):
+            if !parsed.blocks.contains(where: { $0.id == blockID && $0.isAtomicBlock }) {
+                selection = nil
+                pluginClaimedFocus = false
+                pluginBlockFocusRequest = nil
             }
         default:
             break
@@ -470,6 +514,11 @@ final class SegmentedEditorSession {
                 return .selectedBlock(blockIndex: idx)
             }
             return .none
+        case .pluginBlockFocus(let id):
+            if let idx = parsed.blocks.firstIndex(where: { $0.id == id }) {
+                return .pluginBlockFocus(blockIndex: idx)
+            }
+            return .none
         case .gapCursor(let anchor):
             return .gapCursor(anchor)
         case .linkListRows(let blockID, let rows):
@@ -526,6 +575,23 @@ final class SegmentedEditorSession {
             }
             let block = parsed.blocks[idx]
             if block.isAtomicBlock {
+                selectAtomicBlock(block.id)
+                requestScrollToBlock(block.id)
+            } else if case .prose(let id, _) = block {
+                focusProseBlock(id, at: 0)
+                requestScrollToBlock(id)
+            }
+        case .pluginBlockFocus(let idx):
+            guard idx >= 0, idx < parsed.blocks.count else {
+                responderFocusToken &+= 1
+                return
+            }
+            let block = parsed.blocks[idx]
+            if case .pluginBlock(let id, let language, let rawCode, _) = block,
+               acceptsPluginBlockFocus(language: language, source: rawCode) {
+                focusPluginBlock(blockID: id, edge: .start)
+                requestScrollToBlock(id)
+            } else if block.isAtomicBlock {
                 selectAtomicBlock(block.id)
                 requestScrollToBlock(block.id)
             } else if case .prose(let id, _) = block {
@@ -854,7 +920,7 @@ final class SegmentedEditorSession {
         switch selection {
         case .title:
             return .startOfDocument
-        case .atomicBlock(let id), .table(let id), .linkListEdit(let id), .linkListRows(let id, _):
+        case .atomicBlock(let id), .pluginBlockFocus(let id), .table(let id), .linkListEdit(let id), .linkListRows(let id, _):
             return .afterBlock(id)
         case .gapCursor(let anchor):
             return .gapCursor(anchor)
@@ -1104,6 +1170,8 @@ final class SegmentedEditorSession {
         pruneEmptyProseBlocks(keeping: nil)
         withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
             selection = nil
+            pluginClaimedFocus = false
+            pluginBlockFocusRequest = nil
             rawInlineEditingItemID = nil
             duePickerItemID = nil
             linkListFocusRequest = nil
@@ -1231,11 +1299,12 @@ final class SegmentedEditorSession {
         guard let childPath = ensureLinkedChildPath(
             blockIndex: blockIndex, itemID: itemID, assignedToReference: reference
         ), store.exists(childPath) else { return }
-        let source = store.text(for: childPath)
-        let document = NoteDocument(source)
-        guard let updated = try? document.settingProperty(key: "assigned_to", value: reference, propertyType: .entityMember),
-              updated != source else { return }
-        store.edit(childPath, text: updated)
+        _ = try? store.setNoteProperty(
+            atStoragePath: childPath,
+            key: "assigned_to",
+            value: reference,
+            propertyType: .entityMember
+        )
     }
 
     // MARK: - Frontmatter-Only Metadata & Single-Source-of-Truth Title Sync
@@ -1377,12 +1446,12 @@ final class SegmentedEditorSession {
         guard let childPath = ensureLinkedChildPath(blockIndex: blockIndex, itemID: itemID, assignedToReference: ref),
               store.exists(childPath) else { return }
 
-        let currentSource = store.text(for: childPath)
-        let childDoc = NoteDocument(currentSource)
-        if let updated = try? childDoc.settingProperty(key: "assigned_to", value: ref, propertyType: .entityMember),
-           updated != currentSource {
-            store.edit(childPath, text: updated)
-        }
+        _ = try? store.setNoteProperty(
+            atStoragePath: childPath,
+            key: "assigned_to",
+            value: ref,
+            propertyType: .entityMember
+        )
     }
 
     func commitQuickNoteIfNeeded() {
@@ -1714,9 +1783,97 @@ final class SegmentedEditorSession {
     }
 
     @discardableResult
-    func handleResponderMove(direction: VerticalDirection, extendingSelection: Bool) -> Bool {
+    func handleResponderMove(
+        direction: VerticalDirection,
+        axis: NavigationAxis = .vertical,
+        extendingSelection: Bool
+    ) -> Bool {
         guard allowsEditing else { return false }
+        if axis == .horizontal, case .pluginBlockFocus = selection {
+            return false
+        }
         return navigate(direction: direction, extendingSelection: extendingSelection)
+    }
+
+    func handleResponderEscape() {
+        if case .pluginBlockFocus(let blockID) = selection {
+            selectAtomicBlock(blockID)
+            return
+        }
+        clearNonTextSelection()
+    }
+
+    // MARK: - Plugin Block Interactive Focus & Source Updates
+
+    func focusPluginBlock(blockID: UUID, edge: BlockEdge) {
+        guard allowsEditing else { return }
+        flushPendingPersist()
+        commitQuickNoteIfNeeded()
+        pluginClaimedFocus = false
+        pluginBlockFocusCounter &+= 1
+        let pluginEdge: PluginBlockEdge = (edge == .start) ? .start : .end
+        pluginBlockFocusRequest = SessionPluginBlockFocusRequest(
+            blockID: blockID,
+            request: PluginBlockFocusRequest(edge: pluginEdge, token: pluginBlockFocusCounter)
+        )
+        setSelection(.pluginBlockFocus(blockID: blockID))
+    }
+
+    func claimPluginBlockFocus(blockID: UUID) {
+        guard allowsEditing else { return }
+        guard parsed.blocks.contains(where: { $0.id == blockID }) else { return }
+        pluginClaimedFocus = true
+        if selection != .pluginBlockFocus(blockID: blockID) {
+            setSelection(.pluginBlockFocus(blockID: blockID))
+        }
+    }
+
+    func releasePluginBlockFocus(blockID: UUID) {
+        if case .pluginBlockFocus(let activeID) = selection, activeID == blockID {
+            pluginClaimedFocus = false
+            pluginBlockFocusRequest = nil
+            setSelection(nil)
+        }
+    }
+
+    func exitPluginBlockFocus(blockID: UUID, direction: PluginBlockVerticalDirection) {
+        guard allowsEditing,
+              let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }) else {
+            return
+        }
+        let verticalDirection: VerticalDirection = (direction == .up) ? .up : .down
+        pluginClaimedFocus = false
+        pluginBlockFocusRequest = nil
+        guard let destination = SegmentedEditorNavigation.exitBlock(
+            at: blockIndex,
+            direction: verticalDirection,
+            in: parsed.blocks,
+            displayedLinkItemIDs: { self.displayedLinkItemIDs(for: $0) },
+            acceptsPluginBlockFocus: { self.acceptsPluginBlockFocus(language: $0, source: $1) }
+        ) else {
+            return
+        }
+        applyNavigationDestination(destination)
+    }
+
+    func updatePluginBlockSource(blockID: UUID, newSource: String, undoActionName: String? = nil) {
+        guard allowsEditing else { return }
+        flushPendingPersist()
+        guard let idx = parsed.blocks.firstIndex(where: { $0.id == blockID }),
+              case .pluginBlock(_, let language, let existingSource, let fence) = parsed.blocks[idx],
+              existingSource != newSource else {
+            return
+        }
+        let beforeSelection = captureCurrentSelection()
+        var updated = parsed
+        updated.blocks[idx] = .pluginBlock(id: blockID, language: language, rawCode: newSource, fence: fence)
+        _ = commitParsedDocument(
+            updated,
+            undoActionName: undoActionName ?? "Edit Block",
+            isStructural: true,
+            selectionBefore: beforeSelection,
+            selectionAfter: beforeSelection
+        )
     }
 
     @discardableResult
@@ -1893,7 +2050,8 @@ final class SegmentedEditorSession {
             from: effectiveCurrent,
             direction: direction,
             blocks: parsed.blocks,
-            displayedLinkItemIDs: { self.displayedLinkItemIDs(for: $0) }
+            displayedLinkItemIDs: { self.displayedLinkItemIDs(for: $0) },
+            acceptsPluginBlockFocus: { self.acceptsPluginBlockFocus(language: $0, source: $1) }
         ) else { return false }
         applyNavigationDestination(destination)
         return true
@@ -1904,7 +2062,8 @@ final class SegmentedEditorSession {
             at: index,
             edge: edge,
             in: parsed.blocks,
-            displayedLinkItemIDs: { self.displayedLinkItemIDs(for: $0) }
+            displayedLinkItemIDs: { self.displayedLinkItemIDs(for: $0) },
+            acceptsPluginBlockFocus: { self.acceptsPluginBlockFocus(language: $0, source: $1) }
         ) else { return }
         applyNavigationDestination(destination)
     }
@@ -1928,6 +2087,9 @@ final class SegmentedEditorSession {
             selectLinkRow(blockID: blockID, itemID: itemID)
         case .atomicBlock(let blockID):
             selectAtomicBlock(blockID)
+            requestScrollToBlock(blockID)
+        case .pluginBlockFocus(let blockID, let edge):
+            focusPluginBlock(blockID: blockID, edge: edge)
             requestScrollToBlock(blockID)
         case .gapCursor(let anchor):
             selectGapCursor(anchor)
@@ -1961,7 +2123,8 @@ final class SegmentedEditorSession {
             from: .linkListEdit(blockID: blockID),
             direction: direction,
             blocks: parsed.blocks,
-            displayedLinkItemIDs: { self.displayedLinkItemIDs(for: $0) }
+            displayedLinkItemIDs: { self.displayedLinkItemIDs(for: $0) },
+            acceptsPluginBlockFocus: { self.acceptsPluginBlockFocus(language: $0, source: $1) }
         ) else { return false }
         applyNavigationDestination(destination)
         return true
@@ -1974,7 +2137,8 @@ final class SegmentedEditorSession {
             from: .title,
             direction: .down,
             blocks: parsed.blocks,
-            displayedLinkItemIDs: { self.displayedLinkItemIDs(for: $0) }
+            displayedLinkItemIDs: { self.displayedLinkItemIDs(for: $0) },
+            acceptsPluginBlockFocus: { self.acceptsPluginBlockFocus(language: $0, source: $1) }
         ) else { return false }
         applyNavigationDestination(destination)
         return true
@@ -2646,11 +2810,12 @@ final class SegmentedEditorSession {
               let childPath = ensureLinkedChildPath(blockIndex: blockIndex, itemID: itemID, dueISODate: iso),
               store.exists(childPath) else { return }
 
-        let currentSource = store.text(for: childPath)
-        let childDoc = NoteDocument(currentSource)
-        if let updated = try? childDoc.settingProperty(key: "due", value: iso, propertyType: .date) {
-            store.edit(childPath, text: updated)
-        }
+        _ = try? store.setNoteProperty(
+            atStoragePath: childPath,
+            key: "due",
+            value: iso,
+            propertyType: .date
+        )
     }
 
     func indentItem(blockIndex: Int, itemID: UUID, delta: Int) {

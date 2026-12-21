@@ -421,7 +421,7 @@ private struct PathGeneralChangesContentView: View {
         let shellTarget = PathActionPolicy.target(for: path, in: store)
         guard PathActionPolicy.authorize(.archive, for: shellTarget, in: store) else { return }
         do {
-            try sync.setArchived(archived, path: path)
+            try store.setArchived(archived, path: path)
         } catch {
             failure = error.localizedDescription
         }

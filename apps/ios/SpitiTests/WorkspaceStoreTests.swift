@@ -686,7 +686,7 @@ final class WorkspaceStoreTests: XCTestCase {
         var callbackCount = 0
         store.onWorkspaceIndexDidChange = {
             callbackCount += 1
-            _ = store.pluginHost.noteBindings(propertyKey: "mosaico-agent")
+            _ = store.pluginHost.workspace.noteBindings(propertyKey: "mosaico-agent")
         }
 
         // Plain-prose edit must NOT fire onWorkspaceIndexDidChange or rebuild store.index.

@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 
@@ -90,9 +91,77 @@ enum NavigationSurface: Equatable, Hashable, Sendable {
     case quickAction
 }
 
+extension PluginOpenDisposition {
+    var openDisposition: OpenDisposition {
+        switch self {
+        case .currentPane: return .currentPane
+        case .splitRight: return .split(.right)
+        case .splitBelow: return .split(.down)
+        case .newTab: return .newTab
+        case .backgroundTab: return .backgroundTab
+        case .newWindow: return .newWindow
+        }
+    }
+}
+
+/// Stable reference-type `PluginNavigationHost` box updated in place so SwiftUI views
+/// never reallocate environment objects on `store.revisionTick`.
+@MainActor
+final class PluginNavigationBox: PluginNavigationHost {
+    var onOpenPath: ((String, PluginOpenDisposition?) -> Void)?
+    var onOpenURL: ((URL) -> Void)?
+    var onOpenPluginPane: ((PluginPaneDescriptor, PluginOpenDisposition?) -> Void)?
+
+    func openPath(_ logicalPath: String, disposition: PluginOpenDisposition?) {
+        onOpenPath?(logicalPath, disposition)
+    }
+
+    func openURL(_ url: URL) {
+        onOpenURL?(url)
+    }
+
+    func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginOpenDisposition?) {
+        onOpenPluginPane?(descriptor, disposition)
+    }
+}
+
+/// Stable per-pane registry of `PluginNavigationBox` instances keyed by pane ID.
+@MainActor
+final class PluginNavigationPaneBoxRegistry {
+    private var boxes: [UUID: PluginNavigationBox] = [:]
+
+    func box(for paneID: UUID) -> PluginNavigationBox {
+        if let existing = boxes[paneID] {
+            return existing
+        }
+        let created = PluginNavigationBox()
+        boxes[paneID] = created
+        return created
+    }
+
+    func prune(keeping activeIDs: Set<UUID>) {
+        boxes = boxes.filter { activeIDs.contains($0.key) }
+    }
+}
+
 /// Single execution entry point for opening workspace links across iOS and Mac Catalyst.
 @MainActor
 enum WorkspaceNavigator {
+    static func openExternalURL(
+        _ url: URL,
+        surface: NavigationSurface = .note,
+        openURL: OpenURLAction,
+        openWebLink: ((URL, OpenDisposition) -> Void)? = nil
+    ) {
+        #if targetEnvironment(macCatalyst)
+        if let webURL = WorkspacePath.webURL(from: url.absoluteString),
+           handleModifiedWebURLClick(webURL, surface: surface, openWebLink: openWebLink) {
+            return
+        }
+        #endif
+        openURL(url)
+    }
+
     static func openWorkspaceLink(
         _ target: String,
         from sourcePath: String,
@@ -109,13 +178,7 @@ enum WorkspaceNavigator {
             return
         }
         if WorkspacePath.isExternalURL(target), let url = URL(string: target) {
-            #if targetEnvironment(macCatalyst)
-            if let webURL = WorkspacePath.webURL(from: target),
-               handleModifiedWebURLClick(webURL, surface: surface, openWebLink: openWebLink) {
-                return
-            }
-            #endif
-            openURL(url)
+            openExternalURL(url, surface: surface, openURL: openURL, openWebLink: openWebLink)
             return
         }
         guard let link = store.pathCatalog.resolveWorkspaceLink(target, from: sourcePath) else { return }
@@ -125,13 +188,7 @@ enum WorkspaceNavigator {
                 return
             }
             if let url = URL(string: rawURL) {
-                #if targetEnvironment(macCatalyst)
-                if let webURL = WorkspacePath.webURL(from: rawURL),
-                   handleModifiedWebURLClick(webURL, surface: surface, openWebLink: openWebLink) {
-                    return
-                }
-                #endif
-                openURL(url)
+                openExternalURL(url, surface: surface, openURL: openURL, openWebLink: openWebLink)
             }
         case .note(let resolved):
             onOpenNote(resolved)
