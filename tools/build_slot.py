@@ -1,5 +1,7 @@
 """Enter the M3 host build slot before performing worktree-local admission."""
 
+from __future__ import annotations
+
 import os
 import pathlib
 import subprocess
