@@ -11,7 +11,7 @@ import shutil
 import signal
 import sys
 
-from build_slot import enter_build_slot, is_m3_host
+from build_slot import M3_MIN_WARM_FREE_GIB, enter_build_slot, is_m3_host
 
 
 # Value-taking startup flags from Bazel's client parser. A space-separated
@@ -40,6 +40,8 @@ STARTUP_VALUE_FLAGS = {
     "--unix_digest_hash_attribute_name",
 }
 ALLOCATING_COMMANDS = {"build", "coverage", "fetch", "mobile-install", "run", "test", "vendor"}
+GIB = 1024**3
+DEFAULT_MIN_COLD_FREE_GIB = 60
 
 
 def parse_startup(argv: list[str]) -> tuple[str | None, str | None, str | None]:
@@ -130,14 +132,15 @@ def is_genuinely_warm(ob: pathlib.Path) -> bool:
 
 
 def check_disk(command: str, output_base: pathlib.Path) -> int:
-    if is_genuinely_warm(output_base):
-        return 0
-
-    try:
-        min_free_gb = float(os.environ.get("SPITI_BAZEL_MIN_COLD_FREE_GB", "60"))
-    except ValueError:
-        min_free_gb = 60.0
-    min_free_bytes = max(0, int(min_free_gb * 1024 * 1024 * 1024))
+    warm = is_genuinely_warm(output_base)
+    min_free_gib = M3_MIN_WARM_FREE_GIB
+    if not warm:
+        cold_override = os.environ.get("SPITI_BAZEL_MIN_COLD_FREE_GB", str(DEFAULT_MIN_COLD_FREE_GIB))
+        try:
+            min_free_gib = float(cold_override)
+        except ValueError:
+            min_free_gib = DEFAULT_MIN_COLD_FREE_GIB
+    min_free_bytes = max(0, int(min_free_gib * GIB))
 
     override_free = os.environ.get("SPITI_BAZEL_TEST_FREE_BYTES")
     if override_free is not None:
@@ -148,18 +151,24 @@ def check_disk(command: str, output_base: pathlib.Path) -> int:
             probe = probe.parent
         avail_bytes = shutil.disk_usage(probe).free
 
-    if avail_bytes < min_free_bytes:
-        avail_gb = avail_bytes / (1024 ** 3)
-        print(
-            f"tools/bazelw: refusing cold Bazel `{command}` on M3: {avail_gb:.1f} GiB free < "
-            f"{min_free_gb:g} GiB reserve (output_base={output_base} has no reusable warm cache). "
-            f"Reuse an existing warm checkout, reclaim stopped worktrees via tools/worktree-rm, "
-            f"or set SPITI_BAZEL_SKIP_DISK_CHECK=1 to override.",
-            file=sys.stderr,
-            flush=True,
-        )
-        return 2
-    return 0
+    if avail_bytes >= min_free_bytes:
+        return 0
+
+    kind = "warm" if warm else "cold"
+    cache_detail = "" if warm else " has no reusable warm cache"
+    reuse_hint = ""
+    if not warm and avail_bytes >= M3_MIN_WARM_FREE_GIB * GIB:
+        reuse_hint = "Reuse an existing warm checkout. "
+    print(
+        f"tools/bazelw: refusing {kind} Bazel `{command}` on M3, below the {min_free_gib:g} GiB reserve. "
+        f"Available space is {avail_bytes / GIB:.1f} GiB ({avail_bytes:,} bytes) "
+        f"(output_base={output_base}{cache_detail}). "
+        f"{reuse_hint}Free disk space, reclaim stopped worktrees via tools/worktree-rm, "
+        f"or set SPITI_BAZEL_SKIP_DISK_CHECK=1 to override.",
+        file=sys.stderr,
+        flush=True,
+    )
+    return 2
 
 
 # Keep the existing foreground Bazel client, SDK setup, and short socket paths.
@@ -205,7 +214,7 @@ def main(
     if command in ALLOCATING_COMMANDS:
         # Production always classifies the physical host. Tests inject the
         # classification through the Python entry point, never the environment.
-        m3_host = is_m3_host(None) if host_is_m3 is None else host_is_m3
+        m3_host = admitted or (is_m3_host(None) if host_is_m3 is None else host_is_m3)
         if m3_host and not admitted:
             return enter_build_slot(script, "Household Bazel", "SPITI_BAZEL_TEST_BUILD_SLOT", argv)
         if disk_admission_enabled(m3_host):

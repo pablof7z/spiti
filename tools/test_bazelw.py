@@ -102,6 +102,28 @@ def populate_warm_output_base(ob: pathlib.Path) -> None:
     (bin_dir / "spiti").write_bytes(b"binary")
 
 
+class HostClassificationTests(unittest.TestCase):
+    def test_darwin_probe_errors_and_unknown_results_require_admission(self) -> None:
+        from tools import build_slot
+
+        with mock.patch.object(build_slot.sys, "platform", "darwin"):
+            for error in (OSError("probe unavailable"), subprocess.CalledProcessError(1, "sysctl")):
+                with self.subTest(error=error), mock.patch.object(
+                    build_slot.subprocess, "check_output", side_effect=error
+                ):
+                    self.assertTrue(build_slot.is_m3_host(None))
+            for brand in ("", "unknown", "Apple M3 Max"):
+                with self.subTest(brand=brand), mock.patch.object(
+                    build_slot.subprocess, "check_output", return_value=brand
+                ):
+                    self.assertTrue(build_slot.is_m3_host(None))
+            for brand in ("Apple M1 Pro", "Apple M2", "Apple M4 Max", "Intel(R) Core(TM)"):
+                with self.subTest(brand=brand), mock.patch.object(
+                    build_slot.subprocess, "check_output", return_value=brand
+                ):
+                    self.assertFalse(build_slot.is_m3_host(None))
+
+
 class BazelwAdmissionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -183,7 +205,7 @@ class BazelwAdmissionTests(unittest.TestCase):
         self.assertEqual(res.returncode, 2)
         self.assertFalse(rec.exists())
 
-    def test_genuinely_warm_output_base_passes_through_below_reserve(self) -> None:
+    def test_genuinely_warm_output_base_passes_at_warm_floor(self) -> None:
         ws_real = os.path.realpath(str(self.ws))
         ob = self.custom_our / hashlib.md5(ws_real.encode()).hexdigest()
         populate_warm_output_base(ob)
@@ -201,6 +223,62 @@ class BazelwAdmissionTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertTrue(rec.exists())
 
+    def test_warm_output_base_rechecks_free_space_for_every_build(self) -> None:
+        output_base = self.root / "warm-output"
+        populate_warm_output_base(output_base)
+        executable = self.ws / "tools/bazelw"
+        cases = (
+            (40 * 1024**3, ["test", "//...", "--test_output=errors"], 0),
+            (40 * 1024**3 - 1, ["test", "//..."], 2),
+            (39 * 1024**3, ["test", "//...", "--test_output=errors"], 2),
+            (30 * 1024**3, ["build", "--config=fmt-check", "//..."], 2),
+            (19 * 1024**3, ["test", "//..."], 2),
+        )
+        for free_bytes, command, expected_status in cases:
+            with self.subTest(free_bytes=free_bytes, command=command):
+                record = self.root / f"bazel-{free_bytes}.json"
+                result = subprocess.run(
+                    [str(executable), f"--output_base={output_base}", *command],
+                    env=self.base_env(
+                        FAKE_BAZEL_RECORD=str(record),
+                        SPITI_BAZEL_TEST_CPU_BRAND="Apple M3 Max",
+                        SPITI_BAZEL_TEST_FREE_BYTES=str(free_bytes),
+                    ),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, expected_status, result.stderr)
+                self.assertEqual(record.exists(), expected_status == 0)
+                if expected_status:
+                    self.assertIn(f"refusing warm Bazel `{command[0]}`", result.stderr)
+                    self.assertIn("below the 40 GiB reserve", result.stderr)
+                    self.assertIn(f"{free_bytes:,} bytes", result.stderr)
+                    self.assertIn("tools/worktree-rm", result.stderr)
+                    self.assertIn("SPITI_BAZEL_SKIP_DISK_CHECK=1", result.stderr)
+
+        self.assertEqual((output_base / "action_cache/action_cache.blaze").read_bytes(), b"warm-action-cache")
+
+    def test_explicit_disk_override_still_allows_warm_reuse_below_floor(self) -> None:
+        output_base = self.root / "warm-output"
+        populate_warm_output_base(output_base)
+        record = self.root / "bazel.json"
+        result = subprocess.run(
+            [str(self.ws / "tools/bazelw"), f"--output_base={output_base}", "test", "//..."],
+            env=self.base_env(
+                FAKE_BAZEL_RECORD=str(record),
+                SPITI_TEST_HOST_IS_M3="1",
+                SPITI_BAZEL_TEST_FREE_BYTES=str(19 * 1024**3),
+                SPITI_BAZEL_SKIP_DISK_CHECK="1",
+            ),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(record.exists())
+        self.assertTrue((self.root / "global-slot" / "lock").exists())
+
     def test_explicit_output_base_and_symlinked_workspace_resolution(self) -> None:
         # Symlinked workspace must hash the same realpath as the target workspace.
         link_ws = self.root / "ws-symlink"
@@ -214,7 +292,7 @@ class BazelwAdmissionTests(unittest.TestCase):
             [str(link_ws / "tools/bazelw"), f"--output_user_root={self.custom_our}", "build", "//..."],
             env=self.base_env(
                 FAKE_BAZEL_RECORD=str(rec_sym),
-                SPITI_BAZEL_TEST_FREE_BYTES=str(30 * 1024**3),
+                SPITI_BAZEL_TEST_FREE_BYTES=str(45 * 1024**3),
             ),
             capture_output=True,
             text=True,
@@ -237,7 +315,7 @@ class BazelwAdmissionTests(unittest.TestCase):
             ],
             env=self.base_env(
                 FAKE_BAZEL_RECORD=str(rec_exp),
-                SPITI_BAZEL_TEST_FREE_BYTES=str(30 * 1024**3),
+                SPITI_BAZEL_TEST_FREE_BYTES=str(45 * 1024**3),
             ),
             capture_output=True,
             text=True,
@@ -337,7 +415,7 @@ else:
         bazel_env = self.base_env(
             SPITI_TEST_HOST_IS_M3="1",
             SPITI_BAZEL_TEST_BUILD_SLOT=slot,
-            SPITI_BAZEL_TEST_FREE_BYTES="0",
+            SPITI_BAZEL_TEST_FREE_BYTES=str(50 * 1024**3),
             FAKE_BAZEL_RECORD=str(record),
             FAKE_BAZEL_READ_STDIN="1",
             FAKE_BAZEL_EXIT="17",

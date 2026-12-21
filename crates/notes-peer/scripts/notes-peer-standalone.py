@@ -12,6 +12,8 @@ and 40 GiB warm / 60 GiB cold disk headroom before Cargo starts.
 from __future__ import annotations
 
 import fcntl
+import hashlib
+import json
 import math
 import os
 import pathlib
@@ -26,7 +28,7 @@ TOOLS_DIR = ROOT / "tools"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-from build_slot import enter_build_slot, is_m3_host  # noqa: E402
+from build_slot import M3_MIN_WARM_FREE_GIB, enter_build_slot, is_m3_host  # noqa: E402
 
 REQUIRED_WARM_XCFRAMEWORK_ARTIFACTS = (
     "debug/libnotes_peer.dylib",
@@ -36,6 +38,7 @@ REQUIRED_WARM_XCFRAMEWORK_ARTIFACTS = (
 )
 WARM_TEST_ARTIFACT_BASENAME = "libnotes_peer"
 WARM_TEST_ARTIFACT_SUFFIXES = (".rlib", ".rmeta", ".dylib", ".a")
+TEST_CACHE_RECEIPT = ".notes-peer-test-cache.json"
 FORWARDED_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
 
 
@@ -125,9 +128,25 @@ def test_args_override_target_dir(test_args: list[str]) -> bool:
     return False
 
 
+def test_cache_identity(test_args: list[str]) -> str:
+    # Preserve Cargo's option parsing, including every spelling of feature flags.
+    # Arguments after -- select tests inside the already-built binary.
+    manifests = ("Cargo.toml", "Cargo.lock", "crates/notes-peer/Cargo.toml")
+    return json.dumps({
+        "root": str(ROOT),
+        "cargo_args": cargo_args_before_separator(test_args),
+        "manifests": [hashlib.sha256((ROOT / path).read_bytes()).hexdigest() for path in manifests],
+    })
+
+
 def is_warm_target(target_dir: pathlib.Path, test_mode: bool, test_args: list[str]) -> bool:
     if test_mode:
         if test_args_require_cold_floor(test_args):
+            return False
+        try:
+            if (target_dir / TEST_CACHE_RECEIPT).read_text() != test_cache_identity(test_args):
+                return False
+        except (OSError, UnicodeError):
             return False
         deps_dir = target_dir / "debug" / "deps"
         if not deps_dir.is_dir():
@@ -232,7 +251,7 @@ def check_disk_admission(
     try:
         warm = is_warm_target(target_dir, test_mode, test_args)
         required_gb = (
-            parse_positive_gb("SPITI_NOTES_PEER_MIN_WARM_FREE_GB", 40.0)
+            parse_positive_gb("SPITI_NOTES_PEER_MIN_WARM_FREE_GB", M3_MIN_WARM_FREE_GIB)
             if warm
             else parse_positive_gb("SPITI_NOTES_PEER_MIN_COLD_FREE_GB", 60.0)
         )
@@ -394,7 +413,7 @@ def main(
 
     # Production always detects the physical host. Tests inject this value through
     # the Python entry point so no environment variable can bypass M3 admission.
-    m3 = is_m3_host(None) if host_is_m3 is None else host_is_m3
+    m3 = admitted or (is_m3_host(None) if host_is_m3 is None else host_is_m3)
 
     # Enter M3 host build-slot first (no env bypass) so waiters queue behind holders
     # that may warm the cache or free space, and disk admission runs under the slot.
@@ -443,12 +462,20 @@ def main(
             cpus = os.cpu_count() or 4
             env["CARGO_BUILD_JOBS"] = str(min(8, max(2, cpus - 4)))
 
+        receipt = target_dir / TEST_CACHE_RECEIPT
         if test_mode:
             cmd = ["cargo", "test", "--locked", "-p", "notes-peer", *test_args]
             if dry_run:
                 print("DRY-RUN:", " ".join(cmd))
                 return 0
-            return run_supervised(cmd, env)
+            identity = test_cache_identity(test_args)
+            receipt.unlink(missing_ok=True)
+            result = run_supervised(cmd, env)
+            if result == 0:
+                receipt.write_text(identity)
+            return result
+        if not dry_run:
+            receipt.unlink(missing_ok=True)
         return run_xcframework_build(out_dir, env, dry_run)
     finally:
         try:

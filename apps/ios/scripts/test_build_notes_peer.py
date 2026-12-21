@@ -3,12 +3,12 @@
 
 from __future__ import annotations
 
-import contextlib
-import io
+import fcntl
 import json
 import os
 import pathlib
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -26,6 +26,7 @@ from tools.run_test_wrapper import load_wrapper
 
 BUILD_SCRIPT = REPO_ROOT / "apps" / "ios" / "scripts" / "build-notes-peer.sh"
 BUILD_CONTROLLER = REPO_ROOT / "tools" / "build_notes_peer.py"
+FRAMEWORK_SCRIPT = BUILD_SCRIPT.with_name("build-notes-peer-framework.sh")
 RUN_TEST_WRAPPER = REPO_ROOT / "tools" / "run_test_wrapper.py"
 
 
@@ -105,6 +106,7 @@ def make_fake_worktree(base: pathlib.Path, name: str) -> pathlib.Path:
     scripts_dir.mkdir(parents=True)
     dst = scripts_dir / "build-notes-peer.sh"
     shutil.copy2(BUILD_SCRIPT, dst)
+    shutil.copy2(FRAMEWORK_SCRIPT, scripts_dir)
     dst.chmod(dst.stat().st_mode | stat.S_IXUSR)
     tools_dir = wt / "tools"
     tools_dir.mkdir()
@@ -130,6 +132,35 @@ class BuildNotesPeerTests(unittest.TestCase):
         self.bin_dir.mkdir()
         install_stubs(self.bin_dir)
         self.shared_target = self.root / "shared-target"
+        self.slot_state = self.root / "slot-state"
+        self.slot_state.mkdir()
+        self.slot = self.bin_dir / "build-slot"
+        self.slot.write_text(
+            """#!/usr/bin/env python3
+import fcntl, os, pathlib, signal, subprocess, sys
+
+action, flag, label, separator, *worker = sys.argv[1:]
+assert (action, flag, label, separator) == ("run", "--label", "Household NotesPeer", "--")
+state = pathlib.Path(os.environ["BUILD_SLOT_STATE_DIR"])
+with (state / "build.lock").open("a+") as lock:
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        (state / "queued").touch()
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    child = subprocess.Popen(worker, start_new_session=True)
+    def forward(signum, _frame):
+        try:
+            os.killpg(child.pid, signum)
+        except ProcessLookupError:
+            pass
+    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, forward)
+    result = child.wait()
+sys.exit(128 - result if result < 0 else result)
+"""
+        )
+        self.slot.chmod(0o755)
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
@@ -139,6 +170,8 @@ class BuildNotesPeerTests(unittest.TestCase):
         env["PATH"] = f"{self.bin_dir}:{env.get('PATH', '')}"
         env["SPITI_NOTES_PEER_CARGO_TARGET_DIR"] = str(self.shared_target)
         env["SPITI_TEST_HOST_IS_M3"] = "0"
+        env["BUILD_SLOT_STATE_DIR"] = str(self.slot_state)
+        env["SPITI_NOTES_PEER_TEST_BUILD_SLOT"] = str(self.slot)
         env["SPITI_NOTES_PEER_TEST_FREE_BYTES"] = str(60 * 1024 * 1024 * 1024)
         env.pop("CARGO_BUILD_JOBS", None)
         env.pop("CARGO_PROFILE_DEV_DEBUG", None)
@@ -160,12 +193,13 @@ class BuildNotesPeerTests(unittest.TestCase):
         with (
             mock.patch.dict(os.environ, env, clear=True),
             mock.patch.object(module, "is_m3_host", return_value=True) as detect,
-            contextlib.redirect_stderr(io.StringIO()),
+            mock.patch.object(module, "enter_build_slot", return_value=73) as enter,
         ):
             returncode = module.main([])
 
-        self.assertEqual(returncode, 2)
+        self.assertEqual(returncode, 73)
         detect.assert_called_once_with(None)
+        enter.assert_called_once()
         self.assertNotIn("SPITI_NOTES_PEER_TEST_CPU_BRAND", BUILD_CONTROLLER.read_text())
 
     def seed_warm_target(self) -> None:
@@ -194,6 +228,115 @@ class BuildNotesPeerTests(unittest.TestCase):
         for e in cargo_entries:
             self.assertEqual(pathlib.Path(e["target_dir"]), self.shared_target.resolve())
             self.assertTrue(int(e["jobs"]) >= 2)
+
+    def test_m3_requires_coordinator_even_when_disk_check_is_disabled(self) -> None:
+        wt = make_fake_worktree(self.root, "wt1")
+        log = self.root / "notes-peer.jsonl"
+        res = subprocess.run(
+            [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
+            env=self.base_env(
+                FAKE_LOG=str(log),
+                SPITI_TEST_HOST_IS_M3="1",
+                SPITI_NOTES_PEER_TEST_BUILD_SLOT=str(self.root / "missing-slot"),
+                SPITI_NOTES_PEER_SKIP_DISK_CHECK="1",
+            ),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn("could not start build-slot", res.stderr)
+        self.assertFalse(self.shared_target.with_suffix(".lock").exists())
+        self.assertFalse(self.shared_target.exists())
+        self.assertFalse((wt / "build").exists())
+        self.assertFalse(log.exists())
+
+    def wait_for(self, condition, message: str) -> None:
+        deadline = time.monotonic() + 5
+        while not condition():
+            if time.monotonic() >= deadline:
+                self.fail(f"Timed out waiting for {message}")
+            time.sleep(0.02)
+
+    def test_m3_admits_disk_and_takes_cargo_lock_only_after_global_slot(self) -> None:
+        wt = make_fake_worktree(self.root, "queued")
+        path = self.slot_state / "build.lock"
+        with path.open("a+") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            log = self.root / "queued.jsonl"
+            worker = subprocess.Popen(
+                [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
+                env=self.base_env(
+                    FAKE_LOG=str(log),
+                    SPITI_TEST_HOST_IS_M3="1",
+                    SPITI_NOTES_PEER_TEST_FREE_BYTES=str(40 * 1024**3),
+                ),
+            )
+            try:
+                self.wait_for(lambda: (self.slot_state / "queued").exists(), "global slot")
+                self.assertFalse(self.shared_target.with_suffix(".lock").exists())
+                self.assertFalse(log.exists())
+                self.seed_warm_target()
+            finally:
+                fcntl.flock(holder, fcntl.LOCK_UN)
+                result = worker.wait(timeout=10)
+
+        self.assertEqual(result, 0)
+        self.assertTrue((wt / "build/notes-peer/NotesPeer/Package.swift").is_file())
+
+    def test_m3_cancellation_holds_both_locks_until_compiler_exits(self) -> None:
+        wt = make_fake_worktree(self.root, "cancel")
+        ready, stopping, release = (self.root / name for name in ("ready", "stopping", "release"))
+        compiler = self.bin_dir / "compiler"
+        compiler.write_text(
+            """#!/usr/bin/env python3
+import os, pathlib, signal, time
+
+stopping = pathlib.Path(os.environ["COMPILER_STOPPING"])
+signal.signal(signal.SIGTERM, lambda *_: stopping.touch())
+pathlib.Path(os.environ["COMPILER_READY"]).touch()
+release = pathlib.Path(os.environ["COMPILER_RELEASE"])
+for _ in range(500):
+    if release.exists():
+        break
+    time.sleep(0.02)
+"""
+        )
+        compiler.chmod(0o755)
+        # subprocess closes inherited lock descriptors in the compiler. Cargo
+        # can die immediately, so only the supervisor can keep both locks held.
+        (self.bin_dir / "cargo").write_text(
+            "#!/usr/bin/env python3\n"
+            "import subprocess\n"
+            "subprocess.run(['compiler'], check=True)\n"
+        )
+        process = subprocess.Popen(
+            [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
+            env=self.base_env(
+                SPITI_TEST_HOST_IS_M3="1",
+                COMPILER_READY=str(ready),
+                COMPILER_STOPPING=str(stopping),
+                COMPILER_RELEASE=str(release),
+            ),
+        )
+        locks = [self.slot_state / "build.lock", self.shared_target.with_suffix(".lock")]
+        try:
+            self.wait_for(ready.exists, "compiler to launch")
+            process.terminate()
+            self.wait_for(stopping.exists, "compiler to receive SIGTERM")
+            with self.assertRaises(subprocess.TimeoutExpired):
+                process.wait(timeout=0.25)
+            for path in locks:
+                with path.open("r+") as lock, self.assertRaises(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            release.touch()
+            result = process.wait(timeout=10)
+
+        self.assertEqual(result, 128 + signal.SIGTERM)
+        for path in locks:
+            with path.open("r+") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_serializes_concurrent_worktrees_including_export(self) -> None:
         wt1 = make_fake_worktree(self.root, "wt1")
@@ -323,17 +466,25 @@ class BuildNotesPeerTests(unittest.TestCase):
         )
         self.assertEqual(res_m1.returncode, 0, res_m1.stderr)
 
-        # M3 with warm target and 15 GiB free -> admitted (>= 10 GiB warm threshold).
-        res_m3_warm = subprocess.run(
-            [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
-            env=self.base_env(
-                SPITI_TEST_HOST_IS_M3="1",
-                SPITI_NOTES_PEER_TEST_FREE_BYTES=str(15 * 1024 * 1024 * 1024),
-            ),
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(res_m3_warm.returncode, 0, res_m3_warm.stderr)
+        for free_gib, expected in ((39, 2), (40, 0)):
+            with self.subTest(free_gib=free_gib):
+                log = self.root / f"warm-{free_gib}.jsonl"
+                result = subprocess.run(
+                    [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
+                    env=self.base_env(
+                        FAKE_LOG=str(log),
+                        SPITI_TEST_HOST_IS_M3="1",
+                        SPITI_NOTES_PEER_MIN_WARM_FREE_GB="10",
+                        SPITI_NOTES_PEER_TEST_FREE_BYTES=str(free_gib * 1024**3),
+                    ),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertEqual(log.exists(), expected == 0)
+                if expected:
+                    self.assertIn("40 GiB required", result.stderr)
 
     def test_m3_classifies_emptied_or_partial_target_as_cold(self) -> None:
         wt = make_fake_worktree(self.root, "wt1")
@@ -456,7 +607,7 @@ class BuildNotesPeerTests(unittest.TestCase):
                 FAKE_LOG=str(log),
                 SPITI_NOTES_PEER_MAX_CACHE_GB="0.000002",  # ~2 KiB: over with temps, under without temps
                 SPITI_TEST_HOST_IS_M3="1",
-                SPITI_NOTES_PEER_TEST_FREE_BYTES=str(49 * 1024 * 1024 * 1024),  # < 60 GiB cold, >= 10 GiB warm
+                SPITI_NOTES_PEER_TEST_FREE_BYTES=str(49 * 1024 * 1024 * 1024),  # < 60 GiB cold, >= 40 GiB warm
             ),
             capture_output=True,
             text=True,

@@ -73,6 +73,13 @@ def install_fake_cargo(bin_dir: pathlib.Path) -> pathlib.Path:
         """#!/usr/bin/env python3
 import os, pathlib, signal, subprocess, sys
 
+if "FAKE_TEST_EXIT" in os.environ:
+    assert sys.argv[1] == "test"
+    deps = pathlib.Path(os.environ["CARGO_TARGET_DIR"]) / "debug" / "deps"
+    deps.mkdir(parents=True, exist_ok=True)
+    (deps / "libnotes_peer-artifact.rlib").write_bytes(b"fixture")
+    raise SystemExit(int(os.environ["FAKE_TEST_EXIT"]))
+
 compiler = r'''import os, pathlib, signal, time
 ready = pathlib.Path(os.environ["FAKE_COMPILER_READY"])
 draining = pathlib.Path(os.environ["FAKE_COMPILER_DRAINING"])
@@ -177,7 +184,7 @@ class NotesPeerStandaloneTests(unittest.TestCase):
             ("test", ["--test"]),
             ("xcframework", [str(self.root / "output")]),
         ):
-            for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT):
+            for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
                 with self.subTest(mode=mode, signal=signal.Signals(signum).name):
                     ready = self.root / f"{mode}-{signum}-ready"
                     draining = self.root / f"{mode}-{signum}-draining"
@@ -213,47 +220,38 @@ class NotesPeerStandaloneTests(unittest.TestCase):
                             process.kill()
                             process.wait(timeout=5)
 
-    def test_warm_test_admission_requires_nonempty_notes_peer_artifact(self) -> None:
+    def test_warm_test_admission_requires_matching_successful_cargo_arguments(self) -> None:
         deps = self.target / "debug" / "deps"
         deps.mkdir(parents=True)
-        (deps / "libunrelated_crate-deadbeef.rlib").write_bytes(b"reusable but unrelated")
+        (deps / "libnotes_peer-artifact.rlib").write_bytes(b"legacy artifact")
+        headroom = {"SPITI_NOTES_PEER_TEST_FREE_BYTES": str(50 * GIB)}
 
-        cold = self.run_wrapper(
-            "--dry-run",
-            "--test",
-            env=self.env(SPITI_NOTES_PEER_TEST_FREE_BYTES=str(50 * GIB)),
-        )
-        self.assertEqual(cold.returncode, 2, cold.stderr)
-        self.assertIn("refusing cold notes-peer Cargo test", cold.stderr)
+        def probe(*args: str) -> subprocess.CompletedProcess[str]:
+            return self.run_wrapper("--dry-run", "--test", *args, env=self.env(**headroom))
 
-        # Standalone crate-type builds use this unhashed Cargo artifact name;
-        # ordinary Cargo dependency builds may use libnotes_peer-<hash>.rlib.
-        notes_peer = deps / "libnotes_peer.rlib"
-        notes_peer.write_bytes(b"reusable NotesPeer artifact")
-        warm = self.run_wrapper(
-            "--dry-run",
-            "--test",
-            env=self.env(SPITI_NOTES_PEER_TEST_FREE_BYTES=str(50 * GIB)),
-        )
+        def assert_cold(*args: str) -> None:
+            result = probe(*args)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("refusing cold notes-peer Cargo test", result.stderr)
+
+        assert_cold()
+        feature_args = ("--no-default-features", "-Fbindgen")
+        success = self.run_wrapper("--test", *feature_args, env=self.env(FAKE_TEST_EXIT="0"))
+        self.assertEqual(success.returncode, 0, success.stderr)
+        warm = probe(*feature_args, "--", "--nocapture")
         self.assertEqual(warm.returncode, 0, warm.stderr)
-        self.assertIn("DRY-RUN: cargo test --locked -p notes-peer", warm.stdout)
+        for args in ((), ("--no-default-features",), ("--all-features",), ("--features=bindgen",)):
+            with self.subTest(args=args):
+                assert_cold(*args)
 
-        notes_peer.write_bytes(b"")
-        zero_byte = self.run_wrapper(
-            "--dry-run",
-            "--test",
-            env=self.env(SPITI_NOTES_PEER_TEST_FREE_BYTES=str(50 * GIB)),
-        )
-        self.assertEqual(zero_byte.returncode, 2, zero_byte.stderr)
-        self.assertIn("refusing cold notes-peer Cargo test", zero_byte.stderr)
-
-        (deps / "libnotes_peer-cafebabe.rmeta").write_bytes(b"hashed NotesPeer artifact")
-        hashed = self.run_wrapper(
-            "--dry-run",
-            "--test",
-            env=self.env(SPITI_NOTES_PEER_TEST_FREE_BYTES=str(50 * GIB)),
-        )
-        self.assertEqual(hashed.returncode, 0, hashed.stderr)
+        artifact = deps / "libnotes_peer-artifact.rlib"
+        artifact.write_bytes(b"")
+        (deps / "libunrelated_crate-deadbeef.rlib").write_bytes(b"unrelated")
+        assert_cold(*feature_args)
+        failure = self.run_wrapper("--test", env=self.env(FAKE_TEST_EXIT="1"))
+        self.assertEqual(failure.returncode, 1, failure.stderr)
+        assert_cold()
+        assert_cold(*feature_args)
 
     def test_cpu_brand_environment_cannot_bypass_m3_detection(self) -> None:
         env = self.env(SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M1 Max")

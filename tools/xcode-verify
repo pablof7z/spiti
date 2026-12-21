@@ -28,7 +28,7 @@ import sys
 import time
 import uuid
 
-from build_slot import enter_build_slot, is_m3_host
+from build_slot import M3_MIN_WARM_FREE_GIB, enter_build_slot, is_m3_host
 from xcode_test_results import missing_test_selectors, test_cases
 
 
@@ -74,10 +74,11 @@ def usage() -> str:
         "  SPITI_XCODE_VERIFY_CACHE_DIR=<DIR>     Override cache directory.\n"
         "  SPITI_XCODE_VERIFY_MAX_CACHE_GB=<GB>   Auto-wipe warm slot when larger than GB (default 6).\n"
         "  SPITI_XCODE_VERIFY_MIN_COLD_FREE_GB=<GB> M3 cold-start free-space reserve (default 60).\n"
-        "  SPITI_XCODE_VERIFY_SKIP_DISK_CHECK=1   Bypass M3 cold-start admission check.\n"
+        "  SPITI_XCODE_VERIFY_SKIP_DISK_CHECK=1   Bypass M3 free-space admission checks.\n"
         "\n"
         "Notes:\n"
         "  - Heavy builds and tests on M3 require ~/.local/bin/build-slot.\n"
+        f"  - Warm builds on M3 require {M3_MIN_WARM_FREE_GIB} GiB free.\n"
         "  - Do not pass -derivedDataPath (managed automatically).\n"
         "  - A targeted test run requires a passed test for every -only-testing selector.\n"
         "  - Pass -resultBundlePath <retained-path> to keep .xcresult output outside the warm slot.\n"
@@ -106,7 +107,25 @@ def get_flag_value(args: list[str], flag: str) -> str | None:
 
 
 def is_inspection_invocation(xcode_args: list[str]) -> bool:
-    return any(arg in INSPECTION_FLAGS for arg in xcode_args)
+    value_flags = {
+        "-arch", "-configuration", "-destination", "-destination-timeout",
+        "-project", "-scheme", "-sdk", "-target", "-workspace", "-xcconfig",
+    }
+    switches = {"-alltargets", "-json", "-quiet", "-verbose"}
+    report_requested = False
+    args = iter(xcode_args)
+    for arg in args:
+        if arg in INSPECTION_FLAGS:
+            report_requested = True
+        elif arg in value_flags:
+            value = next(args, "")
+            if not value or value.startswith("-"):
+                return False
+        elif arg not in switches:
+            name, separator, _value = arg.partition("=")
+            if not separator or (name.startswith("-") and name not in value_flags):
+                return False
+    return report_requested
 
 
 def is_m3_disk_admission_enabled(m3_host: bool) -> bool:
@@ -533,6 +552,7 @@ def main(
         return 0 if argv else 2
 
     clean_requested = os.environ.get("SPITI_XCODE_VERIFY_CLEAN", "").strip() in ("1", "true", "yes")
+    explicit_clean = False
     exports: list[tuple[pathlib.PurePosixPath, pathlib.Path]] = []
     xcode_args: list[str] = []
 
@@ -541,6 +561,7 @@ def main(
         while idx < len(argv):
             arg = argv[idx]
             if not xcode_args and arg == "--clean":
+                explicit_clean = True
                 clean_requested = True
                 idx += 1
                 continue
@@ -571,11 +592,21 @@ def main(
         )
         return 2
 
-    inspection = is_inspection_invocation(xcode_args)
+    xcodebuild_bin = os.environ.get("SPITI_XCODEBUILD_BIN", "xcodebuild")
+    if is_inspection_invocation(xcode_args):
+        if explicit_clean or exports:
+            print("tools/xcode-verify: --clean and --export-product require a build action.", file=sys.stderr)
+            return 2
+        try:
+            os.execvp(xcodebuild_bin, [xcodebuild_bin, *xcode_args])
+        except OSError as exc:
+            print(f"tools/xcode-verify: could not start {xcodebuild_bin}: {exc.strerror}", file=sys.stderr)
+            return 127 if isinstance(exc, FileNotFoundError) else 126
+
     # Production always classifies the physical host. Tests inject the
     # classification through the Python entry point, never the environment.
-    m3_host = is_m3_host(None) if host_is_m3 is None else host_is_m3
-    if m3_host and not inspection and not admitted:
+    m3_host = admitted or (is_m3_host(None) if host_is_m3 is None else host_is_m3)
+    if m3_host and not admitted:
         return enter_build_slot(
             pathlib.Path(__file__).resolve(), "Household Xcode",
             "SPITI_XCODE_VERIFY_TEST_BUILD_SLOT", argv,
@@ -601,7 +632,6 @@ def main(
     result_path = get_flag_value(xcode_args, "-resultBundlePath")
     result_bundle = pathlib.Path(result_path) if result_path else None
 
-    xcodebuild_bin = os.environ.get("SPITI_XCODEBUILD_BIN", "xcodebuild")
     cmd = [xcodebuild_bin, *xcode_args, "-derivedDataPath", str(slot_dd)]
     if not has_flag(xcode_args, "-clonedSourcePackagesDirPath"):
         cmd.extend(["-clonedSourcePackagesDirPath", str(spm_dir)])
@@ -652,32 +682,37 @@ def main(
         )
         will_reset = clean_requested or oversize_reset
 
-        if not inspection and is_m3_disk_admission_enabled(m3_host):
+        if is_m3_disk_admission_enabled(m3_host):
             target_slice = infer_target_slice(xcode_args)
             warm = (not will_reset) and is_warm_slice(slot_dd, target_slice)
-            if not warm:
-                reserve_gb = min_cold_free_gb()
-                reserve_bytes = int(reserve_gb * 1024 * 1024 * 1024)
-                avail_bytes = available_disk_bytes(cache_dir)
-                if avail_bytes < reserve_bytes:
-                    avail_gb = avail_bytes / (1024 ** 3)
-                    if clean_requested:
-                        reason = "--clean reset would discard warm slot"
-                    elif oversize_reset:
-                        reason = f"warm slot exceeded {limit // (1024**3)} GiB and reset would rebuild cold"
-                    elif target_slice is None:
-                        reason = "unclassified destination requires conservative cold admission"
-                    else:
-                        reason = f"slice {target_slice} is not warm in {slot_dd}"
-                    print(
-                        f"tools/xcode-verify: refusing cold Xcode build on M3: {avail_gb:.1f} GiB free < "
-                        f"{reserve_gb:g} GiB reserve ({reason}). Existing warm slot left intact. "
-                        f"Use M1 for cold builds, reuse a warm slice, or set "
-                        f"SPITI_XCODE_VERIFY_SKIP_DISK_CHECK=1 to override.",
-                        file=sys.stderr,
-                        flush=True,
-                    )
-                    return 2
+            reserve_gib = M3_MIN_WARM_FREE_GIB if warm else min_cold_free_gb()
+            avail_bytes = available_disk_bytes(cache_dir)
+            if avail_bytes < int(reserve_gib * 1024**3):
+                avail_gib = avail_bytes / 1024**3
+                kind = "warm" if warm else "cold"
+                if warm:
+                    reason = f"slice {target_slice} is warm in {slot_dd}"
+                elif clean_requested:
+                    reason = "--clean reset would discard warm slot"
+                elif oversize_reset:
+                    reason = f"warm slot exceeded {limit // (1024**3)} GiB and reset would rebuild cold"
+                elif target_slice is None:
+                    reason = "unclassified destination requires conservative cold admission"
+                else:
+                    reason = f"slice {target_slice} is not warm in {slot_dd}"
+                reuse_hint = ""
+                if not warm and not will_reset and avail_bytes >= M3_MIN_WARM_FREE_GIB * 1024**3:
+                    reuse_hint = "Reuse a warm slice. "
+                print(
+                    f"tools/xcode-verify: refusing {kind} Xcode build on M3, below the {reserve_gib:g} GiB reserve. "
+                    f"Available space is {avail_gib:.1f} GiB ({avail_bytes:,} bytes) ({reason}). "
+                    f"Existing warm slot left intact. "
+                    f"{reuse_hint}Free disk space, use M1, or set "
+                    f"SPITI_XCODE_VERIFY_SKIP_DISK_CHECK=1 to override.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                return 2
 
         if clean_requested:
             remove_tree_reliable(slot_dd)
@@ -692,8 +727,7 @@ def main(
         slot_dd.mkdir(parents=True, exist_ok=True)
         spm_dir.mkdir(parents=True, exist_ok=True)
 
-        if not inspection:
-            maybe_invalidate_explicit_module_caches(slot_dd, xcode_args)
+        maybe_invalidate_explicit_module_caches(slot_dd, xcode_args)
 
         if selectors and result_bundle is None:
             result_bundle = slot_dd / "Logs" / "Test" / f"targeted-{uuid.uuid4()}.xcresult"
