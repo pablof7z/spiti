@@ -347,6 +347,30 @@ extension PluginOpenDisposition {
     }
 }
 
+extension OpenDisposition {
+    var pluginOpenDisposition: PluginOpenDisposition? {
+        switch self {
+        case .currentPane: return .currentPane
+        case .split(.right): return .splitRight
+        case .split(.down): return .splitBelow
+        case .split(.left), .split(.up): return nil
+        case .newTab: return .newTab
+        case .backgroundTab: return .backgroundTab
+        case .newWindow: return .newWindow
+        case .externalApp: return nil
+        }
+    }
+}
+
+extension PluginDispositionSupport {
+    var dispositionSupport: DispositionSupport {
+        .navigable(
+            default: defaultDisposition.openDisposition,
+            supported: Set(supported.map(\.openDisposition))
+        )
+    }
+}
+
 /// Stable reference-type `PluginNavigationHost` box updated in place so SwiftUI views
 /// never reallocate environment objects on `store.revisionTick`.
 @MainActor

@@ -56,7 +56,7 @@ final class TerminalPluginTests: XCTestCase {
         XCTAssertEqual(resolved, "/Users/test/Work")
     }
 
-    func testLauncherCommandsOpenTabAndSplitsWithDistinctSessions() {
+    func testLauncherCommandSupportsDefaultAndExplicitDispositionsWithDistinctSessions() {
         let suiteName = "TerminalPluginTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -68,16 +68,19 @@ final class TerminalPluginTests: XCTestCase {
         let context = FakeTerminalHostContext()
 
         let commands = plugin.launcherCommands(context: context)
-        XCTAssertEqual(commands.map(\.id), ["new-tab", "split-right", "split-below"])
+        XCTAssertEqual(commands.map(\.id), ["new"])
+        XCTAssertEqual(commands[0].title, "New Terminal")
+        XCTAssertEqual(commands[0].dispositionSupport, .allPaneTargets(default: .newTab))
 
-        XCTAssertEqual(commands[0].perform(nil), .handled)
-        XCTAssertEqual(commands[1].perform(nil), .handled)
-        XCTAssertEqual(commands[2].perform(nil), .handled)
+        XCTAssertEqual(commands[0].perform(nil, nil), .handled)
+        XCTAssertEqual(commands[0].perform(nil, .splitRight), .handled)
+        XCTAssertEqual(commands[0].perform(nil, .splitBelow), .handled)
+        XCTAssertEqual(commands[0].perform(nil, .newWindow), .handled)
 
-        XCTAssertEqual(context.openedPanes.map(\.disposition), [.newTab, .splitRight, .splitBelow])
+        XCTAssertEqual(context.openedPanes.map(\.disposition), [.newTab, .splitRight, .splitBelow, .newWindow])
         let payloads = context.openedPanes.compactMap { TerminalPanePayload.decode(from: $0.descriptor.payloadJSON) }
-        XCTAssertEqual(payloads.count, 3)
-        XCTAssertEqual(Set(payloads.map(\.sessionName)).count, 3)
+        XCTAssertEqual(payloads.count, 4)
+        XCTAssertEqual(Set(payloads.map(\.sessionName)).count, 4)
     }
 
     func testDuplicateDescriptorForSplitCreatesFreshSessionInSameDirectory() {

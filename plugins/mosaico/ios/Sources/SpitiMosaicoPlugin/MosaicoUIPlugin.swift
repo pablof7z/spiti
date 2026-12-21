@@ -297,7 +297,7 @@ public final class MosaicoUIPlugin:
                 subtitle: "Attach a live Mosaico view at a new path",
                 systemImage: "plus.rectangle.on.folder",
                 acceptsPathInput: true,
-                perform: { input in
+                perform: { input, _ in
                     let scopePath = context.selectedLogicalPath
                     if let input, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                        let targetPath = try? context.canonicalMountPath(input, relativeTo: scopePath),
@@ -342,8 +342,9 @@ public final class MosaicoUIPlugin:
                     title: "Open Channels",
                     subtitle: "\(primary.logicalPath)/channels",
                     systemImage: "number",
-                    perform: { _ in
-                        context.navigation.openPath("\(primary.logicalPath)/channels")
+                    dispositionSupport: .allPaneTargets(default: .currentPane),
+                    perform: { _, disposition in
+                        context.navigation.openPath("\(primary.logicalPath)/channels", disposition: disposition)
                         return .handled
                     }
                 )
@@ -354,8 +355,9 @@ public final class MosaicoUIPlugin:
                     title: "Open Sessions",
                     subtitle: "\(primary.logicalPath)/sessions",
                     systemImage: "terminal",
-                    perform: { _ in
-                        context.navigation.openPath("\(primary.logicalPath)/sessions")
+                    dispositionSupport: .allPaneTargets(default: .currentPane),
+                    perform: { _, disposition in
+                        context.navigation.openPath("\(primary.logicalPath)/sessions", disposition: disposition)
                         return .handled
                     }
                 )
@@ -367,7 +369,7 @@ public final class MosaicoUIPlugin:
                 title: "Refresh Roster",
                 subtitle: "Reload active agents and channels",
                 systemImage: "arrow.clockwise",
-                perform: { [weak self] _ in
+                perform: { [weak self] _, _ in
                     guard let self else { return .handled }
                     let currentMounts = context.mountPoints(for: self.pluginID).filter(\.available)
                     let key = currentMounts.map(\.logicalPath).sorted().joined(separator: "|")

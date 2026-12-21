@@ -267,6 +267,34 @@ public enum PluginCommandOutcome: Equatable, Sendable {
     case promptLauncher(PluginLauncherPrompt)
 }
 
+/// Declares which open dispositions a plugin launcher command supports.
+public struct PluginDispositionSupport: Equatable, Hashable, Sendable {
+    public let defaultDisposition: PluginOpenDisposition
+    public let supported: Set<PluginOpenDisposition>
+
+    public init(
+        defaultDisposition: PluginOpenDisposition,
+        supported: Set<PluginOpenDisposition>
+    ) {
+        self.defaultDisposition = defaultDisposition
+        self.supported = supported.union([defaultDisposition])
+    }
+
+    public static func allPaneTargets(
+        default defaultDisposition: PluginOpenDisposition = .currentPane
+    ) -> PluginDispositionSupport {
+        PluginDispositionSupport(
+            defaultDisposition: defaultDisposition,
+            supported: [.currentPane, .backgroundTab, .newTab, .splitRight, .splitBelow, .newWindow]
+        )
+    }
+
+    public static let windowOnly = PluginDispositionSupport(
+        defaultDisposition: .currentPane,
+        supported: [.currentPane, .newWindow]
+    )
+}
+
 /// Command contributed by an enabled plugin to the unified `⌘P` launcher.
 public struct PluginLauncherCommand: Identifiable {
     public let id: String
@@ -274,7 +302,8 @@ public struct PluginLauncherCommand: Identifiable {
     public let subtitle: String?
     public let systemImage: String
     public let acceptsPathInput: Bool
-    public let perform: @MainActor (_ input: String?) -> PluginCommandOutcome
+    public let dispositionSupport: PluginDispositionSupport?
+    public let perform: @MainActor (_ input: String?, _ disposition: PluginOpenDisposition?) -> PluginCommandOutcome
 
     public init(
         id: String,
@@ -282,13 +311,15 @@ public struct PluginLauncherCommand: Identifiable {
         subtitle: String? = nil,
         systemImage: String,
         acceptsPathInput: Bool = false,
-        perform: @escaping @MainActor (_ input: String?) -> PluginCommandOutcome
+        dispositionSupport: PluginDispositionSupport? = nil,
+        perform: @escaping @MainActor (_ input: String?, _ disposition: PluginOpenDisposition?) -> PluginCommandOutcome
     ) {
         self.id = id
         self.title = title
         self.subtitle = subtitle
         self.systemImage = systemImage
         self.acceptsPathInput = acceptsPathInput
+        self.dispositionSupport = dispositionSupport
         self.perform = perform
     }
 }

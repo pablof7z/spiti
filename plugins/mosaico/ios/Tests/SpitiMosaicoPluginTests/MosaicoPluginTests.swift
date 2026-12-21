@@ -40,6 +40,7 @@ private final class MockMosaicoNavigationHost: PluginNavigationHost {
 
     func openPath(_ logicalPath: String, disposition: PluginOpenDisposition?) {
         owner.openedPaths.append(logicalPath)
+        owner.openedDispositions.append(disposition)
     }
     func openURL(_ url: URL) {}
     func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginOpenDisposition?) {}
@@ -65,6 +66,7 @@ private final class MockMosaicoHostContext: PluginHostContext {
     var existingPaths: Set<String> = ["/projects/spiti", "/projects/spiti/mosaico"]
     var selectedLogicalPath: String? = "/projects/spiti"
     var openedPaths: [String] = []
+    var openedDispositions: [PluginOpenDisposition?] = []
     var invokedActions: [(String, String, String)] = []
     var saveMountHandler: ((String, String, PluginMountBinding?, String?, String) throws -> PluginMountBinding)?
     var canonicalMountPaths: [String: String] = [:]
@@ -312,8 +314,11 @@ final class MosaicoPluginTests: XCTestCase {
         let openChannels = commands.first { $0.id == "open-channels" }
         XCTAssertNotNil(openChannels)
         XCTAssertEqual(openChannels?.title, "Open Channels")
-        XCTAssertEqual(openChannels?.perform(nil), .handled)
-        XCTAssertEqual(ctx.openedPaths, ["/projects/spiti/mosaico/channels"])
+        XCTAssertEqual(openChannels?.dispositionSupport, .allPaneTargets(default: .currentPane))
+        XCTAssertEqual(openChannels?.perform(nil, nil), .handled)
+        XCTAssertEqual(openChannels?.perform(nil, .splitRight), .handled)
+        XCTAssertEqual(ctx.openedPaths, ["/projects/spiti/mosaico/channels", "/projects/spiti/mosaico/channels"])
+        XCTAssertEqual(ctx.openedDispositions, [nil, .splitRight])
     }
 
     func testMountMosaicoViewPromptsWhenNoNewPathAndOpensSheetForNewPath() {
@@ -328,7 +333,7 @@ final class MosaicoPluginTests: XCTestCase {
         XCTAssertEqual(mountCmd?.acceptsPathInput, true)
 
         // Invoked without a non-existent path -> prompts launcher with current scope + "mosaico"
-        let promptOutcome = mountCmd?.perform(nil)
+        let promptOutcome = mountCmd?.perform(nil, nil)
         XCTAssertEqual(
             promptOutcome,
             .promptLauncher(
@@ -343,11 +348,11 @@ final class MosaicoPluginTests: XCTestCase {
         XCTAssertEqual(ctx.presentedSheetCount, 0)
 
         // Invoked with an already-existing path -> also prompts launcher
-        XCTAssertEqual(mountCmd?.perform("/projects/spiti/mosaico"), promptOutcome)
+        XCTAssertEqual(mountCmd?.perform("/projects/spiti/mosaico", nil), promptOutcome)
         XCTAssertEqual(ctx.presentedSheetCount, 0)
 
         // Invoked with a non-existent path -> presents native mount editor sheet
-        XCTAssertEqual(mountCmd?.perform("agents"), .handled)
+        XCTAssertEqual(mountCmd?.perform("agents", nil), .handled)
         XCTAssertEqual(ctx.requestedMountScope, "/projects/spiti")
         XCTAssertEqual(ctx.presentedSheetCount, 1)
     }

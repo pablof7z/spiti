@@ -559,6 +559,23 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         try Self.validatedLauncherCommands(for: enabledUIPlugins, context: self)
     }
 
+    private static func wrapLauncherCommand(
+        _ cmd: PluginLauncherCommand,
+        pluginDisplayName: String
+    ) -> PluginLauncherCommand {
+        let prefix = "\(pluginDisplayName): "
+        let prefixedTitle = cmd.title.hasPrefix(prefix) ? cmd.title : "\(prefix)\(cmd.title)"
+        return PluginLauncherCommand(
+            id: cmd.id,
+            title: prefixedTitle,
+            subtitle: cmd.subtitle,
+            systemImage: cmd.systemImage,
+            acceptsPathInput: cmd.acceptsPathInput,
+            dispositionSupport: cmd.dispositionSupport,
+            perform: cmd.perform
+        )
+    }
+
     static func validatedLauncherCommands(
         for plugins: [any SpitiUIPlugin],
         context: any PluginHostContext
@@ -567,7 +584,6 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         var results: [HostPluginLauncherCommand] = []
         for plugin in plugins {
             guard let provider = plugin as? any PluginLauncherCommandProviding else { continue }
-            let prefix = "\(plugin.displayName): "
             for cmd in provider.launcherCommands(context: context) {
                 let canonical = try CommandID.validatedPluginCommandID(
                     pluginID: plugin.pluginID,
@@ -576,20 +592,11 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                 guard seen.insert(canonical).inserted else {
                     throw CommandID.PluginCommandValidationError.duplicateCanonicalID(canonical)
                 }
-                let prefixedTitle = cmd.title.hasPrefix(prefix) ? cmd.title : "\(prefix)\(cmd.title)"
-                let wrapped = PluginLauncherCommand(
-                    id: cmd.id,
-                    title: prefixedTitle,
-                    subtitle: cmd.subtitle,
-                    systemImage: cmd.systemImage,
-                    acceptsPathInput: cmd.acceptsPathInput,
-                    perform: cmd.perform
-                )
                 results.append(
                     HostPluginLauncherCommand(
                         pluginID: plugin.pluginID,
                         canonicalCommandID: canonical,
-                        command: wrapped
+                        command: wrapLauncherCommand(cmd, pluginDisplayName: plugin.displayName)
                     )
                 )
             }
@@ -602,7 +609,6 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         var results: [HostPluginLauncherCommand] = []
         for plugin in enabledUIPlugins {
             guard let provider = plugin as? any PluginLauncherCommandProviding else { continue }
-            let prefix = "\(plugin.displayName): "
             for cmd in provider.launcherCommands(context: self) {
                 guard let canonical = try? CommandID.validatedPluginCommandID(
                     pluginID: plugin.pluginID,
@@ -611,20 +617,11 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                     assertionFailure("Invalid or duplicate plugin launcher command '\(cmd.id)' on plugin '\(plugin.pluginID)'")
                     continue
                 }
-                let prefixedTitle = cmd.title.hasPrefix(prefix) ? cmd.title : "\(prefix)\(cmd.title)"
-                let wrapped = PluginLauncherCommand(
-                    id: cmd.id,
-                    title: prefixedTitle,
-                    subtitle: cmd.subtitle,
-                    systemImage: cmd.systemImage,
-                    acceptsPathInput: cmd.acceptsPathInput,
-                    perform: cmd.perform
-                )
                 results.append(
                     HostPluginLauncherCommand(
                         pluginID: plugin.pluginID,
                         canonicalCommandID: canonical,
-                        command: wrapped
+                        command: Self.wrapLauncherCommand(cmd, pluginDisplayName: plugin.displayName)
                     )
                 )
             }

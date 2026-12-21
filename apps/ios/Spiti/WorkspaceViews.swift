@@ -3050,10 +3050,14 @@ struct WorkspaceRootView: View {
         }
     }
 
-    private func runPluginLauncherCommand(_ hostCmd: SpitiPluginHost.HostPluginLauncherCommand, input: String?) {
+    private func runPluginLauncherCommand(
+        _ hostCmd: SpitiPluginHost.HostPluginLauncherCommand,
+        input: String?,
+        disposition: OpenDisposition? = nil
+    ) {
         let invokingSceneID = commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
         let outcome = store.pluginHost.withActiveScene(invokingSceneID) {
-            hostCmd.command.perform(input)
+            hostCmd.command.perform(input, disposition?.pluginOpenDisposition)
         }
         switch outcome {
         case .handled:

@@ -1103,7 +1103,7 @@ final class PluginHostTests: XCTestCase {
                         title: "Bad Action",
                         subtitle: nil,
                         systemImage: "hammer",
-                        perform: { _ in .handled }
+                        perform: { _, _ in .handled }
                     )
                 ]
             }
