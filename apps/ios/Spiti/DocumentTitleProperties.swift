@@ -30,13 +30,20 @@ struct DocumentTitleProperties: View {
     }
 }
 
-struct FolderTitlePropertiesSettings: View {
+struct FolderTitleKeysEditor: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     let target: SettingsPathTarget
 
-    @State private var query = ""
+    @State private var rows: [TitleKeyDraft] = []
+    @State private var focusedID: UUID?
     @State private var failure: String?
+    @State private var didLoad = false
+
+    private struct TitleKeyDraft: Identifiable, Equatable {
+        let id: UUID
+        var key: String
+    }
 
     private var inherited: Bool {
         LayeredSettingsResolver.folderTitleProperties(
@@ -53,48 +60,38 @@ struct FolderTitlePropertiesSettings: View {
     }
 
     var body: some View {
-        let options = propertyOptions
-        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let candidate = PropertySchema.normalizeKey(search)
-        List {
-            Section {
-                if inherited {
-                    Text("Inherits folder settings")
-                        .foregroundStyle(.secondary)
-                } else {
-                    Button("Use inherited settings") { save(nil) }
-                        .disabled(!canEdit)
-                }
-            } footer: {
-                Text("Choose the properties shown beneath document titles in this folder and its subfolders.")
+        VStack(alignment: .leading, spacing: 10) {
+            if inherited {
+                Text("Inherits folder settings")
+                    .foregroundStyle(.secondary)
+            } else {
+                Button("Use inherited settings") { save(nil) }
+                    .disabled(!canEdit)
             }
-            Section {
-                ForEach(options.filter {
-                    search.isEmpty || $0.key.localizedCaseInsensitiveContains(search)
-                        || $0.value.localizedCaseInsensitiveContains(search)
-                }.sorted { $0.value.localizedStandardCompare($1.value) == .orderedAscending }, id: \.key) { option in
-                    Toggle(option.value, isOn: Binding(
-                        get: { selection.contains(option.key) },
-                        set: { enabled in
-                            var keys = selection.filter { $0 != option.key }
-                            if enabled { keys.append(option.key) }
-                            save(keys)
-                        }
-                    ))
-                    .disabled(!canEdit)
-                    .accessibilityIdentifier("title-property-\(option.key)")
-                }
-                if !candidate.isEmpty, options[candidate] == nil, !PropertySchema.isSystemKey(candidate) {
-                    Button("Add “\(search)”") {
-                        save(selection + [candidate])
-                        query = ""
-                    }
-                    .disabled(!canEdit)
-                }
+            ForEach(rows) { row in
+                keyRow(row)
+            }
+            Button {
+                let draft = TitleKeyDraft(id: UUID(), key: "")
+                rows.append(draft)
+                focusedID = draft.id
+            } label: {
+                Label("Add property", systemImage: "plus")
+            }
+            .disabled(!canEdit)
+            .accessibilityIdentifier("title-property-add")
+        }
+        .onAppear {
+            guard !didLoad else { return }
+            didLoad = true
+            rows = selection.map { TitleKeyDraft(id: UUID(), key: $0) }
+        }
+        .onChange(of: selection) { _, keys in
+            let current = rows.map(\.key).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            if current != keys && focusedID == nil {
+                rows = keys.map { TitleKeyDraft(id: UUID(), key: $0) }
             }
         }
-        .navigationTitle("Show under title")
-        .searchable(text: $query, prompt: "Find or add a property")
         .alert("Couldn't save title properties", isPresented: Binding(
             get: { failure != nil },
             set: { if !$0 { failure = nil } }
@@ -105,15 +102,88 @@ struct FolderTitlePropertiesSettings: View {
         }
     }
 
-    private var propertyOptions: [String: String] {
+    private func keyRow(_ row: TitleKeyDraft) -> some View {
+        let index = rows.firstIndex(where: { $0.id == row.id })
+        let suggestions = suggestionKeys.filter { candidate in
+            !rows.contains { other in
+                other.id != row.id && PropertySchema.normalizeKey(other.key) == PropertySchema.normalizeKey(candidate)
+            }
+        }
+        return HStack(spacing: 8) {
+            InlinePropertyTextField(
+                placeholder: "Property",
+                text: Binding(
+                    get: { row.key },
+                    set: { newValue in
+                        guard let index else { return }
+                        rows[index].key = newValue
+                    }
+                ),
+                isFocused: Binding(
+                    get: { focusedID == row.id },
+                    set: { focused in
+                        if focused { focusedID = row.id }
+                        else if focusedID == row.id { focusedID = nil }
+                    }
+                ),
+                autocapitalizationType: .none,
+                autocorrectionType: .no,
+                accessibilityLabel: "Property name",
+                accessibilityIdentifier: row.key.isEmpty ? "title-property-draft" : "title-property-\(row.key)",
+                onSubmit: { commit() },
+                onEndEditing: { commit() }
+            )
+            if !suggestions.isEmpty {
+                Menu {
+                    ForEach(suggestions, id: \.self) { suggestion in
+                        Button(suggestion) {
+                            guard let index else { return }
+                            rows[index].key = suggestion
+                            commit()
+                        }
+                    }
+                } label: {
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityLabel("Choose property")
+            }
+            Button {
+                rows.removeAll { $0.id == row.id }
+                if focusedID == row.id { focusedID = nil }
+                commit()
+            } label: {
+                Image(systemName: "minus.circle.fill")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .disabled(!canEdit)
+            .accessibilityLabel("Remove property")
+            .accessibilityIdentifier(row.key.isEmpty ? "title-property-remove-draft" : "title-property-remove-\(row.key)")
+        }
+        .disabled(!canEdit)
+    }
+
+    private var suggestionKeys: [String] {
         var labels = store.documentPropertyLabels()
         for field in HistoryMetadataField.allCases {
             labels[field.rawValue] = field.label
         }
-        for key in selection where labels[key] == nil {
-            labels[key] = key
+        return labels.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    private func commit() {
+        var seen: Set<String> = []
+        var keys: [String] = []
+        for row in rows {
+            let key = PropertySchema.normalizeKey(row.key)
+            guard !key.isEmpty, NoteDocument.isValidKey(key) else { continue }
+            if seen.insert(key).inserted {
+                keys.append(key)
+            }
         }
-        return labels
+        save(keys)
     }
 
     private func save(_ keys: [String]?) {

@@ -569,51 +569,48 @@ struct QuickActionsToolbarControl: View {
     let onRun: (ResolvedPathQuickAction) -> Void
 
     var body: some View {
-        if actions.count == 1, let single = actions.first {
-            Button {
-                onRun(single)
-            } label: {
-                if compactStyle {
-                    HStack(spacing: 4) {
-                        Image(systemName: single.action.icon)
-                            .font(.system(size: 12, weight: .medium))
-                        Text(single.action.name)
-                            .font(.system(size: 12, weight: .medium))
-                            .lineLimit(1)
+        if let primary = actions.first {
+            if actions.count == 1 {
+                runButton(primary)
+            } else {
+                Menu {
+                    ForEach(actions) { resolved in
+                        Button {
+                            onRun(resolved)
+                        } label: {
+                            Label(resolved.action.name, systemImage: resolved.action.icon)
+                        }
+                        .accessibilityIdentifier("page-quick-action-\(resolved.action.id)")
                     }
-                    .foregroundStyle(.primary)
-                } else {
-                    Label(single.action.name, systemImage: single.action.icon)
+                } label: {
+                    face(for: primary)
+                } primaryAction: {
+                    onRun(primary)
                 }
+                .buttonStyle(.glassProminent)
+                .tint(Color.spitiAccent)
+                .accessibilityLabel(primary.action.name)
+                .accessibilityIdentifier("page-quick-actions-menu")
+                .help("\(primary.action.name) (\(primary.displayTargetPath))")
             }
-            .accessibilityLabel(single.action.name)
-            .accessibilityIdentifier("page-quick-action-\(single.action.id)")
-            .help("\(single.action.name) (\(single.displayTargetPath))")
-        } else if actions.count > 1 {
-            Menu {
-                ForEach(actions) { resolved in
-                    Button {
-                        onRun(resolved)
-                    } label: {
-                        Label(resolved.action.name, systemImage: resolved.action.icon)
-                    }
-                    .accessibilityIdentifier("page-quick-action-\(resolved.action.id)")
-                }
-            } label: {
-                if compactStyle {
-                    HStack(spacing: 4) {
-                        Image(systemName: "bolt")
-                            .font(.system(size: 12, weight: .medium))
-                        Text("Actions")
-                            .font(.system(size: 12, weight: .medium))
-                    }
-                    .foregroundStyle(.primary)
-                } else {
-                    Label("Quick Actions", systemImage: "bolt")
-                }
-            }
-            .accessibilityLabel("Quick Actions")
-            .accessibilityIdentifier("page-quick-actions-menu")
         }
+    }
+
+    private func runButton(_ resolved: ResolvedPathQuickAction) -> some View {
+        Button {
+            onRun(resolved)
+        } label: {
+            face(for: resolved)
+        }
+        .buttonStyle(.glassProminent)
+        .tint(Color.spitiAccent)
+        .accessibilityLabel(resolved.action.name)
+        .accessibilityIdentifier("page-quick-action-\(resolved.action.id)")
+        .help("\(resolved.action.name) (\(resolved.displayTargetPath))")
+    }
+
+    private func face(for resolved: ResolvedPathQuickAction) -> some View {
+        Image(systemName: resolved.action.icon)
+            .font(compactStyle ? .system(size: 12, weight: .medium) : .body)
     }
 }

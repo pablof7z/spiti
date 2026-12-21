@@ -24,23 +24,18 @@ final class NoteChangesWorkflowTests: XCTestCase {
         let settings = app.buttons["note-settings-action"].firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
         settings.tap()
-        let titleSettings = app.buttons["folder-title-properties"].firstMatch
-        XCTAssertTrue(titleSettings.waitForExistence(timeout: 5))
-        titleSettings.tap()
-        let page = app.navigationBars["Show under title"]
+        let general = app.buttons["path-settings-general-row"].firstMatch
+        XCTAssertTrue(general.waitForExistence(timeout: 5))
+        general.tap()
+        let page = app.navigationBars["General"]
         XCTAssertTrue(page.waitForExistence(timeout: 5))
-        let statusRow = app.switches["title-property-status"].firstMatch
-        let status = statusRow.switches.firstMatch
-        for _ in 0..<4 where !status.isHittable {
+        let removeStatus = app.buttons["title-property-remove-status"].firstMatch
+        for _ in 0..<4 where !removeStatus.isHittable {
             app.swipeUp()
         }
-        XCTAssertTrue(status.isHittable, app.debugDescription)
+        XCTAssertTrue(removeStatus.waitForExistence(timeout: 5), app.debugDescription)
         capture("Folder title property settings", in: app)
-        XCTAssertEqual(status.value as? String, "1")
-        status.tap()
-        let switchIsOff = NSPredicate(format: "value == %@", "0")
-        expectation(for: switchIsOff, evaluatedWith: status)
-        waitForExpectations(timeout: 5)
+        removeStatus.tap()
 
         let close = app.buttons["path-settings-close"].firstMatch
         if !close.exists {

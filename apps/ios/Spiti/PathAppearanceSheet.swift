@@ -15,6 +15,7 @@ struct PathSettingsSheet: View {
     let capabilities: PathCapabilities
     let contributedSections: [PathSettingsSectionItem]
     let onRestoredVersion: (() -> Void)?
+    let onOpenPath: ((String) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -30,7 +31,8 @@ struct PathSettingsSheet: View {
         noteTitle: String? = nil,
         capabilities: PathCapabilities? = nil,
         contributedSections: [PathSettingsSectionItem] = [],
-        onRestoredVersion: (() -> Void)? = nil
+        onRestoredVersion: (() -> Void)? = nil,
+        onOpenPath: ((String) -> Void)? = nil
     ) {
         self.store = store
         self.sync = sync
@@ -51,6 +53,7 @@ struct PathSettingsSheet: View {
         }
         self.contributedSections = contributedSections
         self.onRestoredVersion = onRestoredVersion
+        self.onOpenPath = onOpenPath
     }
 
     private var usesSplitLayout: Bool {
@@ -61,9 +64,17 @@ struct PathSettingsSheet: View {
         store.definedQuickActions(forScopePath: target.scopePath, scope: .everyoneInGroup).count
     }
 
+    private var showsTitleProperties: Bool {
+        let hasRule = LayeredSettingsResolver.folderTitleProperties(
+            at: target.scopePath, rules: store.folderTitleRules, inherited: false
+        ) != nil
+        return target.isDirectory || hasRule || store.pathCatalog.hasDescendant(of: target.scopePath)
+    }
+
     private var showsGeneralSection: Bool {
-        guard let notePath else { return false }
-        return store.exists(notePath) && store.supportsChangeHistory
+        let history = notePath.map { store.exists($0) && store.supportsChangeHistory } ?? false
+        let archive = capabilities.contains(.archive) && notePath != nil
+        return history || archive || showsTitleProperties
     }
 
     private var showsAdvancedSection: Bool {
@@ -83,12 +94,17 @@ struct PathSettingsSheet: View {
                 ) {
                     PathGeneralChangesContentView(
                         store: store,
-                        path: notePath,
+                        sync: sync,
+                        target: target,
+                        notePath: notePath,
                         title: noteTitle,
+                        capabilities: capabilities,
+                        showsTitleProperties: showsTitleProperties,
                         onRestoredVersion: {
                             onRestoredVersion?()
                             dismiss()
-                        }
+                        },
+                        onOpenPath: onOpenPath
                     )
                 }
             )
@@ -305,20 +321,27 @@ struct PathSettingsSheet: View {
     }
 }
 
-/// Host General section showing version history for file-backed paths.
+/// Host General section: changes, archive, and the keys shown under document titles.
 private struct PathGeneralChangesContentView: View {
     @ObservedObject var store: WorkspaceStore
-    let path: String
+    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let target: SettingsPathTarget
+    let notePath: String?
     let title: String
+    let capabilities: PathCapabilities
+    let showsTitleProperties: Bool
     let onRestoredVersion: () -> Void
+    let onOpenPath: ((String) -> Void)?
+
+    @State private var failure: String?
 
     var body: some View {
         Form {
-            if store.exists(path) && store.supportsChangeHistory {
+            if let notePath, store.exists(notePath), store.supportsChangeHistory {
                 Section {
                     NavigationLink {
-                        NoteChangesView(store: store, path: path, noteTitle: title) { restored in
-                            try store.restoreVersion(of: path, markdown: restored)
+                        NoteChangesView(store: store, path: notePath, noteTitle: title) { restored in
+                            try store.restoreVersion(of: notePath, markdown: restored)
                             onRestoredVersion()
                         }
                     } label: {
@@ -331,10 +354,77 @@ private struct PathGeneralChangesContentView: View {
                     .accessibilityIdentifier("note-changes")
                 }
             }
+            if let notePath, capabilities.contains(.archive) {
+                Section {
+                    archiveControl(for: notePath)
+                }
+            }
+            if showsTitleProperties {
+                Section {
+                    FolderTitleKeysEditor(store: store, sync: sync, target: target)
+                } header: {
+                    Text("Show under title")
+                } footer: {
+                    Text("Properties shown beneath document titles in this folder and its subfolders.")
+                }
+            }
         }
         .formStyle(.grouped)
         .navigationTitle("General")
         .navigationBarTitleDisplayMode(.inline)
+        .alert("Couldn't update archive", isPresented: Binding(
+            get: { failure != nil },
+            set: { if !$0 { failure = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(failure ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private func archiveControl(for path: String) -> some View {
+        let action = NoteArchiveMenuAction.resolve(
+            path: path,
+            hasSavedDocument: store.exists(path),
+            isDirectlyArchived: store.isDirectlyArchived(path: path),
+            archivedAncestorPath: store.archivedAncestorPath(for: path)
+        )
+        switch action {
+        case .none:
+            EmptyView()
+        case .archive:
+            Button {
+                setArchived(true, path: path)
+            } label: {
+                Label("Archive", systemImage: "archivebox")
+            }
+            .accessibilityIdentifier("note-archive-action")
+        case .unarchive:
+            Button {
+                setArchived(false, path: path)
+            } label: {
+                Label("Unarchive", systemImage: "tray.and.arrow.up")
+            }
+            .accessibilityIdentifier("note-unarchive-action")
+        case .openArchivedParent(let ancestor):
+            Button {
+                onOpenPath?(ancestor)
+            } label: {
+                Label("Open Archived Parent", systemImage: "arrow.up.forward.square")
+            }
+            .accessibilityIdentifier("note-open-archived-parent-action")
+        }
+    }
+
+    private func setArchived(_ archived: Bool, path: String) {
+        let shellTarget = PathActionPolicy.target(for: path, in: store)
+        guard PathActionPolicy.authorize(.archive, for: shellTarget, in: store) else { return }
+        do {
+            try sync.setArchived(archived, path: path)
+        } catch {
+            failure = error.localizedDescription
+        }
     }
 }
 
@@ -367,22 +457,7 @@ extension PathSettingsSectionItem {
         sync: WorkspaceSyncCoordinator,
         target: SettingsPathTarget
     ) -> [PathSettingsSectionItem] {
-        let sort = folderSidebarSortSection(store: store, sync: sync, target: target)
-        let hasRule = LayeredSettingsResolver.folderTitleProperties(
-            at: target.scopePath, rules: store.folderTitleRules, inherited: false
-        ) != nil
-        guard target.isDirectory || hasRule || store.pathCatalog.hasDescendant(of: target.scopePath) else {
-            return [sort].compactMap { $0 }
-        }
-        return [sort, PathSettingsSectionItem(
-            id: "title-properties",
-            title: "Show under title",
-            systemImage: "list.bullet",
-            iconColor: .gray,
-            accessibilityIdentifier: "folder-title-properties"
-        ) {
-            FolderTitlePropertiesSettings(store: store, sync: sync, target: target)
-        }].compactMap { $0 }
+        return [folderSidebarSortSection(store: store, sync: sync, target: target)].compactMap { $0 }
     }
 }
 

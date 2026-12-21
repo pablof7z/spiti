@@ -284,10 +284,6 @@ struct PathOverflowMenu<ViewContributions: View>: View {
                 .accessibilityIdentifier("note-pin-action")
             }
 
-            if capabilities.contains(.archive), let path = target.actionPath {
-                archiveMenuItem(for: path)
-            }
-
             if capabilities.contains(.settings), let onOpenSettings {
                 Button(action: onOpenSettings) {
                     Label("Settings", systemImage: "gearshape")
@@ -308,46 +304,5 @@ struct PathOverflowMenu<ViewContributions: View>: View {
             Label("Path Actions", systemImage: "ellipsis")
         }
         .accessibilityIdentifier("note-actions")
-    }
-
-    @ViewBuilder
-    private func archiveMenuItem(for path: String) -> some View {
-        let action = NoteArchiveMenuAction.resolve(
-            path: path,
-            hasSavedDocument: target.hasSavedDocument,
-            isDirectlyArchived: isDirectlyArchived,
-            archivedAncestorPath: archivedAncestorPath
-        )
-        switch action {
-        case .none:
-            EmptyView()
-        case .archive:
-            if let onSetArchived {
-                Button {
-                    onSetArchived(path, true)
-                } label: {
-                    Label("Archive", systemImage: "archivebox")
-                }
-                .accessibilityIdentifier("note-archive-action")
-            }
-        case .unarchive:
-            if let onSetArchived {
-                Button {
-                    onSetArchived(path, false)
-                } label: {
-                    Label("Unarchive", systemImage: "tray.and.arrow.up")
-                }
-                .accessibilityIdentifier("note-unarchive-action")
-            }
-        case .openArchivedParent(let ancestor):
-            if let onOpenArchivedParent {
-                Button {
-                    onOpenArchivedParent(ancestor)
-                } label: {
-                    Label("Open Archived Parent", systemImage: "arrow.up.forward.square")
-                }
-                .accessibilityIdentifier("note-open-archived-parent-action")
-            }
-        }
     }
 }

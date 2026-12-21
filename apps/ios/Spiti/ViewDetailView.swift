@@ -194,7 +194,11 @@ struct ViewDetailView: View {
                             activeView: activeView,
                             basePath: basePath,
                             evaluation: evaluation
-                        )
+                        ),
+                        onOpenPath: { ancestor in
+                            showsPathSettings = false
+                            onOpenPage(ancestor)
+                        }
                     )
                 }
                 .confirmationDialog(
