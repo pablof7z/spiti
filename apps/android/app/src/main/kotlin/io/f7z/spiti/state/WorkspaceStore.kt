@@ -2,7 +2,6 @@ package io.f7z.spiti.state
 
 import io.f7z.spiti.domain.markdown.PropertyRegistry
 import io.f7z.spiti.domain.markdown.PropertyType
-import io.f7z.spiti.domain.markdown.PropertySchema
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
@@ -1109,7 +1108,7 @@ class WorkspaceStore(
                 createdAtMsForPath = { createdAtMap[it] ?: 0L },
                 propertyRegistry = snapshotData.propertyRegistry,
                 resolvedPropertiesByPath = snapshotData.savedNotes.associate { note ->
-                    note.path to note.resolvedProperties.mapKeys { (key, _) -> PropertySchema.normalizeKey(key) }.mapValues { (_, property) ->
+                    note.path to note.resolvedProperties.mapValues { (_, property) ->
                         ObservedProperty(property.raw, checkNotNull(PropertyType.fromWireName(propertyTypeToWire(property.propertyType))))
                     }
                 },

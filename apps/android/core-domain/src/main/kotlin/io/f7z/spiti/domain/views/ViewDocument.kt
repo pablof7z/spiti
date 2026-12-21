@@ -212,7 +212,9 @@ object ViewDocument {
     fun extractViewBlockJSON(body: String): String? =
         MarkdownFence.find(body, FENCE_LANGUAGE)?.body?.substring(body)
 
-    fun parseBlock(json: String): BlockPayload? = decodeBlock(json, strict = true)
+    fun parseBlock(json: String): BlockPayload? = decodeBlock(json, strict = false)
+
+    fun parseBlockForExecution(json: String): BlockPayload? = decodeBlock(json, strict = true)
 
     private fun decodeBlock(json: String, strict: Boolean): BlockPayload? = runCatching {
         val wire = wireJson.parseToJsonElement(json) as? JsonObject ?: throw SerializationException("Expected view object")

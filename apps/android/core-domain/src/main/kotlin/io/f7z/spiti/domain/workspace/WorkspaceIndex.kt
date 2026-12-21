@@ -503,6 +503,9 @@ class WorkspaceIndex(
             activePaths: Set<String>,
             unavailablePropertyKeys: Set<String>,
         ): WorkspaceIndex {
+            val propertyRows = resolvedPropertiesByPath.mapValues { (_, properties) ->
+                properties.mapKeys { (key, _) -> PropertySchema.normalizeKey(key) }
+            }
             val globalTagCounts = mutableMapOf<String, Int>()
             val contactTagCounts = mutableMapOf<String, Int>()
             val todoGroups = mutableListOf<WorkspaceTodoPageGroup>()
@@ -551,7 +554,7 @@ class WorkspaceIndex(
 
             val allTags = sortedTagSummaries(globalTagCounts)
             val contactTags = sortedTagSummaries(contactTagCounts)
-            val todos = WorkspaceTodoExtractor.buildSnapshot(todoGroups, todoFallbackNames)
+            val todos = WorkspaceTodoExtractor.buildSnapshot(todoGroups, todoFallbackNames, propertyRows)
             val calendar = WorkspaceCalendarExtractor.buildSnapshot(calendarItems, calendarFallbackNames)
             val allPropertyKeys = (propertyKeysById.values + propertyRegistry.allRegisteredKeys)
                 .distinctBy(PropertySchema::normalizeKey).sortedWith(DomainCollator::compareCaseInsensitive)
@@ -567,7 +570,7 @@ class WorkspaceIndex(
                 allPropertyKeys = allPropertyKeys,
                 summaryPropertyKeys = summaryPropertyKeys,
                 propertyRegistry = propertyRegistry,
-                resolvedPropertiesByPath = resolvedPropertiesByPath,
+                resolvedPropertiesByPath = propertyRows,
                 unavailablePropertyKeys = unavailablePropertyKeys,
             )
         }

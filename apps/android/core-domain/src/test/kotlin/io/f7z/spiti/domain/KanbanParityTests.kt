@@ -98,7 +98,11 @@ class KanbanParityTests {
             ViewEvaluator.evaluate(hidden, context = context).matchingNotePaths)
         assertEquals(setOf("foo/bar.md"), ViewEvaluator.evaluate(view, "Bar task", context).matchingNotePaths)
         val archivedNotes = notes + ("foo/bar.md" to NoteDocument(notes.getValue("foo/bar.md")).settingArchived(true))
-        val archiveIndex = WorkspaceIndex.build(archivedNotes.keys.toList(), archivedNotes::getValue)
+        val archiveIndex = WorkspaceIndex.PageCache().build(
+            archivedNotes.keys.toList(), archivedNotes::getValue, { 0L },
+            resolvedPropertiesByPath = context.index.resolvedPropertiesByPath,
+            activePaths = archivedNotes.keys - setOf("foo/bar.md", "foo/bar/deep.md"),
+        )
         val archiveView = view.copy(
             archived = ArchiveFilterMode.INCLUDE,
             kanbanConfig = view.effectiveKanbanConfig.copy(columns = listOf(todo.copy(childPropertyKey = "archived"), done)),

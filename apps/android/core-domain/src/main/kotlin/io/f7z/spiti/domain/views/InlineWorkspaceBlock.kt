@@ -6,7 +6,7 @@ sealed interface InlineWorkspaceBlock {
 
     companion object {
         fun parse(language: String?, source: String): InlineWorkspaceBlock? = when {
-            language.equals(ViewDocument.FENCE_LANGUAGE, ignoreCase = true) -> View(ViewDocument.parseBlock(source))
+            language.equals(ViewDocument.FENCE_LANGUAGE, ignoreCase = true) -> View(ViewDocument.parseBlockForExecution(source))
             language.equals(InlineKanbanColumn.LANGUAGE, ignoreCase = true) -> Column(InlineKanbanColumn.parse(source))
             else -> null
         }
