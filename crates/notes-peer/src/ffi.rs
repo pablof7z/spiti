@@ -92,6 +92,12 @@ pub struct PeerWorkspaceSnapshot {
 }
 
 #[derive(uniffi::Record)]
+pub struct PeerNoteRefresh {
+    pub notes: Vec<PeerNote>,
+    pub visibility: Option<PeerFileVisibility>,
+}
+
+#[derive(uniffi::Record)]
 pub struct PeerFileVisibility {
     pub active_paths: Vec<String>,
     pub archive_ancestors: HashMap<String, String>,
@@ -1397,31 +1403,47 @@ impl LocalNotes {
         .map_err(|_| WorkspaceError::Read)
     }
 
-    pub fn resolved_properties_at(
+    /// Read the committed note revisions and any changed discovery scope after a local write.
+    pub fn refresh_written_notes(
         &self,
-        path: String,
-        expected_markdown: String,
-    ) -> Result<HashMap<String, crate::property_schema::PropertyObservation>, WorkspaceError> {
+        paths: Vec<String>,
+        previous: HashMap<String, String>,
+    ) -> Result<PeerNoteRefresh, WorkspaceError> {
         (|| -> Result<_> {
-            let path = WorkspacePath::parse(&path)?;
-            let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
-            let entry = editor_note_entry(&store, &path)?;
-            let room = format!("note/{}", entry.document);
-            let checkpoint = store.load(&room)?;
-            let markdown = checkpoint.document.get_text("content").to_string();
-            anyhow::ensure!(
-                markdown == expected_markdown,
-                "note revision changed while reading properties"
-            );
+            let paths = paths
+                .iter()
+                .map(|path| WorkspacePath::parse(path))
+                .collect::<Result<Vec<_>>>()?;
+            let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
             let context = self.property_read_context(&store)?;
-            let (resolved, _) = self.project_note_properties(
+            let rooms = paths
+                .iter()
+                .map(|path| {
+                    let entry = editor_note_entry(&store, path)?;
+                    Ok((format!("note/{}", entry.document), path))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let notes = self.read_notes_from_rooms(
                 &store,
                 &context,
-                &room,
-                &markdown,
-                &checkpoint.document,
+                rooms.iter().map(|(room, path)| (room.as_str(), *path)),
             )?;
-            Ok(resolved.values)
+            anyhow::ensure!(
+                notes.len() == paths.len(),
+                "a written note is no longer available"
+            );
+            let scope_changed = notes.iter().any(|note| {
+                previous.get(&note.path).is_none_or(|old| {
+                    crate::search_index::note_is_directly_archived(old)
+                        != crate::search_index::note_is_directly_archived(&note.markdown)
+                })
+            });
+            let visibility = if scope_changed {
+                Some(PeerFileVisibility::from(&store.file_catalog()?))
+            } else {
+                None
+            };
+            Ok(PeerNoteRefresh { notes, visibility })
         })()
         .map_err(|_| WorkspaceError::Read)
     }

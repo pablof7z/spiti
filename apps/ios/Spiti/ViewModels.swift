@@ -1808,6 +1808,11 @@ enum ViewDocument {
             case limit
         }
 
+        func resolvedSort(inheriting base: SortSpec) -> SortSpec {
+            let ordered = sort ?? base
+            return SortSpec(clauses: ordered.clauses, limit: limit ?? ordered.limit)
+        }
+
         private static func trimmedNonEmpty(_ value: String?) -> String? {
             let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines)
             return (trimmed?.isEmpty == false) ? trimmed : nil
@@ -1953,7 +1958,7 @@ enum ViewDocument {
             extendsPath: base.id,
             filter: conjoin(base.filter, payload.filter ?? FilterGroup(id: "where")),
             archived: payload.archived ?? base.archived,
-            sort: payload.sort ?? base.sort,
+            sort: payload.resolvedSort(inheriting: base.sort),
             viewAs: payload.viewAs ?? base.viewAs,
             notesLayout: payload.notesLayout ?? base.notesLayout,
             todoLayout: payload.todoLayout ?? base.todoLayout,
@@ -2057,7 +2062,7 @@ enum ViewDocument {
             extendsPath: (trimmedExtends?.isEmpty == false) ? trimmedExtends : nil,
             filter: payload.filter ?? FilterGroup(id: "where"),
             archived: payload.archived ?? .exclude,
-            sort: payload.sort ?? .defaultRecent,
+            sort: payload.resolvedSort(inheriting: .defaultRecent),
             viewAs: payload.viewAs ?? .notes,
             notesLayout: payload.notesLayout ?? .list,
             todoLayout: payload.todoLayout ?? .nested,

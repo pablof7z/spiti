@@ -188,7 +188,8 @@ object ViewEvaluator {
     private fun evaluateTodos(
         group: FilterGroup,
         sort: SortSpec,
-        context: Context
+        context: Context,
+        useLinkedProperties: Boolean = true,
     ): ViewEvaluationResult {
         val matchedGroups = mutableListOf<WorkspaceTodoPageGroup>()
         val matchingPaths = mutableSetOf<String>()
@@ -234,7 +235,7 @@ object ViewEvaluator {
                     updatedAtDay = updatedAtDay,
                     properties = pageGroup.frontmatterProperties,
                     fallbackPageText = pageText,
-                    linkedPropertyPath = child?.path,
+                    linkedPropertyPath = child?.path?.takeIf { useLinkedProperties },
                 )
                 if (evaluateGroup(group, target, context, typoCache)) {
                     if (item.isChecked) matchedCompleted.add(item) else matchedOpen.add(item)
@@ -343,7 +344,7 @@ object ViewEvaluator {
         val calendarPathsLower = searchIndex.calendarLowerPaths
         val shouldUnionTodos = !contactsOnlyDefault && !group.isEmpty && !containsNegatedRule(group)
         val todoMatchedPaths = if (shouldUnionTodos) {
-            evaluateTodos(group, sort, context).matchingNotePaths
+            evaluateTodos(group, sort, context, useLinkedProperties = false).matchingNotePaths
         } else {
             emptySet()
         }

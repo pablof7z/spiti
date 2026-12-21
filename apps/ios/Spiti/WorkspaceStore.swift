@@ -2391,7 +2391,6 @@ final class WorkspaceStore: ObservableObject {
             let saved = try notes.applyNoteEdit(path: path, snapshot: snapshot, markdown: newText)
             folderWatcher?.recordLocalWrite(relativePath: path, expectedByteCount: saved.markdown.utf8.count)
             didWrite([path: saved.markdown])
-            editorSnapshots[path] = saved
         } catch {
             didFail(error, path: path, draft: newText, editorBase: snapshot)
         }
@@ -2537,16 +2536,23 @@ final class WorkspaceStore: ObservableObject {
 
     private func didWrite(_ updates: [String: String]) {
         localWriteGeneration &+= 1
-        // Normalize to millisecond precision to match Rust `updated_at_ms` so subsequent
-        // reloads do not see spurious sub-millisecond timestamp diffs.
-        let now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970 * 1000.0) / 1000.0)
+        let prior = Dictionary(uniqueKeysWithValues: updates.keys.compactMap { path in
+            markdown[path].map { (path, $0) }
+        })
+        guard let refresh = try? notes.refreshWrittenNotes(paths: Array(updates.keys), previous: prior) else {
+            // Recover from a concurrently moved/deleted note or a transient checkpoint read failure.
+            try? reload()
+            return
+        }
         var sidebarChanged = false
         var topologyChanged = false
         var frontmatterChanged = false
         var todosChanged = false
         var viewsMetadataChanged = false
         var viewsDefinitionChanged = false
-        for (path, text) in updates {
+        for note in refresh.notes {
+            let path = note.path
+            let text = note.markdown
             let previousText = failedDrafts[path]?.markdown ?? markdown[path]
             let newSig = WorkspaceSidebarTree.sidebarSignature(
                 forPath: path,
@@ -2635,44 +2641,27 @@ final class WorkspaceStore: ObservableObject {
             }
             sidebarSignatureByPath[path] = newSig
             markdown[path] = text
-            resolvedPropertyRows[path] = try? notes.resolvedPropertiesAt(path: path, expectedMarkdown: text)
-            let isNewPath = (createdAtByPath[path] == nil)
-            if isNewPath {
-                createdAtByPath[path] = now
-            }
-            modifiedAtByPath[path] = now
-            let existingLoro = pathMetadata.fields(for: path).filter { $0.source == .loro }
-            let existingCreator = existingLoro.first(where: { $0.key == "created_by" })
-            let currentMember = roster?.currentMember
-            let currentName = currentMember?.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            let createdByID: UUID?
-            let createdByName: String?
-            if isNewPath {
-                createdByID = currentMember?.id
-                createdByName = currentName?.isEmpty == false ? currentName : nil
-            } else if case .person(let id, let name)? = existingCreator?.value {
-                createdByID = id
-                createdByName = name
-            } else {
-                createdByID = nil
-                createdByName = nil
-            }
+            resolvedPropertyRows[path] = note.resolvedProperties
+            let createdAt = note.createdAtMs > 0 ? Date(timeIntervalSince1970: Double(note.createdAtMs) / 1_000) : nil
+            let updatedAt = note.updatedAtMs > 0 ? Date(timeIntervalSince1970: Double(note.updatedAtMs) / 1_000) : nil
+            createdAtByPath[path] = createdAt
+            modifiedAtByPath[path] = updatedAt
             pathMetadata.update(
                 path: path,
                 source: .loro,
                 fields: PathMetadataStore.loroFields(
-                    createdAt: createdAtByPath[path],
-                    createdByID: createdByID,
-                    createdByName: createdByName,
-                    updatedAt: now,
-                    updatedByID: currentMember?.id,
-                    updatedByName: currentName?.isEmpty == false ? currentName : nil
+                    createdAt: createdAt,
+                    createdByID: note.createdById.flatMap(UUID.init(uuidString:)),
+                    createdByName: note.createdByName,
+                    updatedAt: updatedAt,
+                    updatedByID: note.updatedById.flatMap(UUID.init(uuidString:)),
+                    updatedByName: note.updatedByName
                 )
             )
             failedDrafts.removeValue(forKey: path)
-            editorSnapshots.removeValue(forKey: path)
+            editorSnapshots[path] = PeerNoteEditSnapshot(base: note.editBase, markdown: note.markdown)
             failedLinkSaves.removeValue(forKey: path)
-            if !pendingPaths.contains(path) { pendingPaths.insert(path) }
+            if note.pending { pendingPaths.insert(path) } else { pendingPaths.remove(path) }
             if !sidebarChanged {
                 let writtenScope = LayeredSettingsResolver.scopePath(forNotePath: path, in: pathCatalog)
                 let ancestors = LayeredSettingsResolver.ancestors(of: writtenScope).dropLast()
@@ -2691,12 +2680,12 @@ final class WorkspaceStore: ObservableObject {
         if sidebarChanged {
             sidebarRevisionTick += 1
         }
-        if topologyChanged {
-            let visibility = try? notes.fileVisibility()
-            archiveAncestors = visibility?.archiveAncestors ?? [:]
-            activeFilePaths = Set(visibility?.activePaths ?? [])
-            directoryTopologyRevision += 1
+        if let visibility = refresh.visibility {
+            archiveAncestors = visibility.archiveAncestors
+            activeFilePaths = Set(visibility.activePaths)
+            topologyChanged = true
         }
+        if topologyChanged { directoryTopologyRevision += 1 }
         if sidebarChanged || frontmatterChanged {
             linkMetadataTick += 1
         }
@@ -3163,9 +3152,13 @@ final class WorkspaceStore: ObservableObject {
         if let resolved = resolvedViewCache[raw.id] { return resolved }
         let resolved: ViewResolution
         do {
-            let view = try ViewDocument.executionView(path: raw.id, markdown: text(for: raw.id), directory: nil) { basePath in
+            let view = try ViewDocument.executionView(
+                path: raw.id,
+                markdown: text(for: raw.id),
+                directory: pathCatalog.containingDirectory(forStorage: raw.id)
+            ) { basePath in
                 guard let base = self.view(at: basePath) else { return nil }
-                return (base.id, text(for: base.id), nil)
+                return (base.id, text(for: base.id), pathCatalog.containingDirectory(forStorage: base.id))
             }
             try ViewEvaluator.validate(view, registry: propertyRegistry, unavailable: unavailablePropertyKeys)
             resolved = .resolved(view: view, basePath: view.extendsPath)
@@ -3185,7 +3178,7 @@ final class WorkspaceStore: ObservableObject {
         var seen = Set<String>()
         var result: [String] = []
         for raw in rawPaths {
-            guard let canonical = notePath(raw), exists(canonical) else { continue }
+            guard let canonical = notePath(raw), activeFilePaths.contains(canonical) else { continue }
             let lower = canonical.lowercased()
             if seen.insert(lower).inserted {
                 result.append(canonical)

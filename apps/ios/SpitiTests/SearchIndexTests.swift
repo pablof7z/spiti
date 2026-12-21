@@ -111,7 +111,7 @@ final class SearchIndexTests: XCTestCase {
             calendar: utcCal
         )
 
-        // 1. Notes view property:Assigned to == alice must include parent.md via child-linked todo
+        // 1. A Notes property query reads the containing note's own assignment.
         let assignedView = WorkspaceView(
             id: "a",
             title: "Alice",
@@ -119,7 +119,7 @@ final class SearchIndexTests: XCTestCase {
                 .rule(FilterRule(field: .property("Assigned to"), op: .inList, value: .stringList([aliceID.uuidString])))
             ])
         )
-        XCTAssertEqual(Set(ViewEvaluator.evaluate(view: assignedView, context: ctx).entries.map(\.path)), ["child.md", "parent.md"])
+        XCTAssertEqual(Set(ViewEvaluator.evaluate(view: assignedView, context: ctx).entries.map(\.path)), ["child.md"])
 
         // 2. Notes view status == done must include mixed.md via checked todo
         let doneNotesView = WorkspaceView(

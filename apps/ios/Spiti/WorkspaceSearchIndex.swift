@@ -501,8 +501,8 @@ struct WorkspaceSearchIndex {
             var pageTags = Set<String>()
             var pageMentioned = Set<UUID>()
             // A positive candidate can match any one of the group's effective rows.
-            var possibleProperties: [(key: String, value: PropertyObservation)] = []
             let pageProperties = resolvedPropertiesByPath[group.pagePath] ?? [:]
+            var possibleProperties = pageProperties.map { (key: $0.key, value: $0.value) }
             var propertySourcePaths = Set<String?>()
             for item in group.allItems {
                 if item.isChecked { hasDone = true } else { hasOpen = true }

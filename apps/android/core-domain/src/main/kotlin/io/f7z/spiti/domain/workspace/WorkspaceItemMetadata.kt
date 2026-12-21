@@ -30,7 +30,8 @@ class WorkspaceItemMetadata(
 
     fun resolvedProperties(path: String): Map<String, ObservedProperty>? {
         val properties = resolvedPropertiesByPath[path] ?: return null
-        val active = presenceFor(path)?.activeProperty
+        val presence = presenceFor(path) ?: return properties
+        val active = presence.activeProperty
         return when {
             active != null -> properties + (ACTIVE_PROPERTY_KEY to active)
             ACTIVE_PROPERTY_KEY in properties -> properties - ACTIVE_PROPERTY_KEY

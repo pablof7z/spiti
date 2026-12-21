@@ -399,7 +399,10 @@ final class ViewQueryTests: XCTestCase {
             HouseholdMember(id: local, name: "Alex", detail: "Local", active: true),
             HouseholdMember(id: other, name: "Alex", detail: "Remote", active: true)
         ])
-        let text = { (_: String) in "---\ncreated_by: Alex\n---\n# Note\n" }
+        let text: (String) -> String = { path in
+            let body = path == "other.md" ? "- [ ] [Local note](local.md)\n" : ""
+            return "---\ncreated_by: Alex\n---\n# Note\n\n" + body
+        }
         let properties = [
             "local.md": ["created_by": PropertyObservation(raw: HouseholdMember.memberDestination(for: local), propertyType: .entityMember, provider: .history)],
             "other.md": ["created_by": PropertyObservation(raw: HouseholdMember.memberDestination(for: other), propertyType: .entityMember, provider: .history)],
@@ -408,7 +411,8 @@ final class ViewQueryTests: XCTestCase {
         let index = WorkspaceIndex.build(
             paths: properties.keys.sorted(),
             textForPath: text,
-            modifiedAtForPath: { _ in .distantPast }
+            modifiedAtForPath: { _ in .distantPast },
+            createdAtForPath: { path in Date(timeIntervalSince1970: path == "other.md" ? 200 : 100) }
         )
         let context = ViewEvaluator.Context(
             index: index.withResolvedProperties(properties),
@@ -417,6 +421,14 @@ final class ViewQueryTests: XCTestCase {
             roster: roster,
             currentMemberNames: ["Alex"]
         )
+        let creator = FilterRule(field: .property("created_by"), op: .equals, value: .string("me"))
+        let newest = WorkspaceView(
+            title: "Newest",
+            filter: FilterGroup(children: [.rule(creator)]),
+            sort: SortSpec(clauses: [SortClause(key: .createdAt, direction: .descending)], limit: 1)
+        )
+        XCTAssertEqual(ViewEvaluator.evaluate(view: newest, context: context).entries.map(\.path), ["local.md"])
+
         let cases: [(String, Set<String>)] = [
             ("me", ["local.md"]),
             (other.uuidString, ["other.md"]),

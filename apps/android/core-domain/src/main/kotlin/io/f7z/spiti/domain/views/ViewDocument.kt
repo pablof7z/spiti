@@ -163,7 +163,7 @@ object ViewDocument {
         internal val authoredOptions: Set<Option> get() = buildSet {
             if (filter != null) add(Option.FILTER)
             if (archived != null) add(Option.ARCHIVED)
-            if (sort != null) add(Option.SORT)
+            if (sort != null || limit != null) add(Option.SORT)
             if (viewAs != null) add(Option.PRESENTATION)
             if (notesLayout != null) add(Option.NOTES_LAYOUT)
             if (todoLayout != null) add(Option.TODO_LAYOUT)
@@ -176,7 +176,9 @@ object ViewDocument {
         internal fun applyTo(defaults: WorkspaceView) = defaults.copy(
             filter = filter?.let { conjoin(defaults.filter, it) } ?: defaults.filter,
             archived = archived ?: defaults.archived,
-            sort = sort ?: defaults.sort,
+            sort = (sort ?: defaults.sort).let { ordering ->
+                ordering.copy(limit = limit?.toLong() ?: ordering.limit)
+            },
             viewAs = viewAs ?: defaults.viewAs,
             notesLayout = notesLayout ?: defaults.notesLayout,
             todoLayout = todoLayout ?: defaults.todoLayout,

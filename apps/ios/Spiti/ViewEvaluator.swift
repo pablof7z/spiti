@@ -724,6 +724,7 @@ enum ViewEvaluator {
         group: FilterGroup,
         sort: SortSpec,
         includeHidden: Bool? = nil,
+        useLinkedProperties: Bool = true,
         context: Context
     ) -> ViewEvaluationResult {
         var matchedGroups: [WorkspaceTodoPageGroup] = []
@@ -768,9 +769,9 @@ enum ViewEvaluator {
                     mentionedMemberIDs: metadata.mentionedMemberIDs,
                     createdAt: createdAt,
                     updatedAt: pageGroup.updatedAt,
-                    properties: metadata.properties,
+                    properties: useLinkedProperties ? metadata.properties : pageGroup.frontmatterProperties,
                     fallbackPageText: pageText,
-                    linkedPropertyPath: metadata.propertySourcePath
+                    linkedPropertyPath: useLinkedProperties ? metadata.propertySourcePath : nil
                 )
                 if evaluateGroup(group, against: target, context: context, typoCache: typoCache) {
                     if item.isChecked {
@@ -931,7 +932,7 @@ enum ViewEvaluator {
         let calendarPathsLower = searchIndex.calendarLowerPaths
         let shouldUnionTodos = !contactsOnlyDefault && !group.isEmpty && !containsNegatedRule(group)
         let todoMatchedPaths: Set<String> = shouldUnionTodos
-            ? evaluateTodos(group: group, sort: sort, includeHidden: includeHidden, context: context).matchingNotePaths
+            ? evaluateTodos(group: group, sort: sort, includeHidden: includeHidden, useLinkedProperties: false, context: context).matchingNotePaths
             : []
 
         var matched: [WorkspaceEntrySummary] = []
