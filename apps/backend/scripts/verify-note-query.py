@@ -56,7 +56,7 @@ def verify(cli: Path, engine: Path, root: Path) -> None:
         original = json.loads(spiti("read", "--json", "/original"))
         original_body = spiti("read", "/original")
         creator = json.loads(spiti("prop", "get", "/original", "created_by"))
-        assert creator["properties"][0]["value"].startswith("household-member:")
+        assert creator["properties"][0]["value"] == "Probe"
         assert original["created_by"] == creator["properties"][0]["value"]
         created = json.loads(spiti("prop", "get", "/original", "created_at"))
         assert created["properties"][0]["value"].endswith("Z")

@@ -191,6 +191,11 @@ impl PropertyObservation {
         match parse_property_value_str(&self.raw, self.property_type) {
             FfiParsedPropertyValue::Number { value, .. } => serde_json::json!(value),
             FfiParsedPropertyValue::Boolean { value } => serde_json::Value::Bool(value),
+            FfiParsedPropertyValue::EntityMember { fallback_label, .. }
+                if self.provider == PropertyProvider::History =>
+            {
+                serde_json::json!(fallback_label)
+            }
             _ => serde_json::Value::String(self.raw.clone()),
         }
     }
@@ -274,12 +279,30 @@ pub fn history_property_values(history: &crate::history::NoteMetadata) -> HashMa
             values.insert(key.to_owned(), value);
         }
     }
-    for (key, member) in [
-        ("created_by", history.created_by_id.as_deref()),
-        ("updated_by", history.updated_by_id.as_deref()),
+    for (key, member, name) in [
+        (
+            "created_by",
+            history.created_by_id.as_deref(),
+            history.created_by_name.as_deref(),
+        ),
+        (
+            "updated_by",
+            history.updated_by_id.as_deref(),
+            history.updated_by_name.as_deref(),
+        ),
     ] {
         if let Some(id) = member {
-            values.insert(key.to_owned(), format!("household-member:{id}"));
+            let reference = format!("household-member:{id}");
+            let value = match name.map(str::trim).filter(|name| !name.is_empty()) {
+                Some(name) => {
+                    let label = name
+                        .replace(['\r', '\n'], " ")
+                        .replace("](household-member:", "] (household-member:");
+                    format!("[@{label}]({reference})")
+                }
+                None => reference,
+            };
+            values.insert(key.to_owned(), value);
         }
     }
     values

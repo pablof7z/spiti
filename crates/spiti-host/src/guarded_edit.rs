@@ -277,7 +277,12 @@ fn apply_property(
             computed.sort_by(|(left, _), (right, _)| left.cmp(right));
             for (key, observation) in computed {
                 let value = observation.json_scalar();
-                properties.push(Property::scalar(key, format_yaml_scalar(&value)?, value));
+                let yaml = if value.is_null() {
+                    "null".to_owned()
+                } else {
+                    format_yaml_scalar(&value)?
+                };
+                properties.push(Property::scalar(key, yaml, value));
             }
             if let PropertyAction::Get { key } = &operation {
                 ensure!(
