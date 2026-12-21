@@ -914,7 +914,6 @@ extension InlineViewBlockSpec {
             )
             merged.sort = merged.sort.withLimit(resolvedLimit)
             let hasOverrides = !(filter?.children.isEmpty ?? true)
-                || (archived != nil && merged.archived != base.archived)
                 || (sort != nil && merged.sort != base.sort)
                 || (viewAs != nil && merged.viewAs != base.viewAs)
                 || (todoLayout != nil && merged.todoLayout != base.todoLayout)
@@ -938,7 +937,6 @@ extension InlineViewBlockSpec {
                 icon: icon,
                 extendsPath: nil,
                 filter: filter ?? FilterGroup(id: "where"),
-                archived: archived ?? .exclude,
                 sort: (sort ?? .defaultRecent).withLimit(resolvedLimit),
                 viewAs: resolvedPresentation,
                 notesLayout: notesLayout ?? .list,
