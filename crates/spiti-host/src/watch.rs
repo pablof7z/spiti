@@ -389,7 +389,7 @@ impl WatcherState {
         deleted_candidates.sort_by(|a, b| a.1.as_str().cmp(b.1.as_str()));
         for (uuid, old_path) in deleted_candidates {
             self.known_notes.remove(&uuid);
-            if !previous_visibility.contains(&uuid) || files.is_logical_path_archived(&old_path) {
+            if !previous_visibility.contains(&uuid) {
                 continue;
             }
             if self.ignore_agent_edits && catalog_agent_session.is_some() {

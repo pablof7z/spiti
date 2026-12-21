@@ -247,14 +247,6 @@ struct WorkspaceIndex {
         }
     }
 
-    func withResolvedProperties(_ rows: [String: [String: PropertyObservation]]) -> WorkspaceIndex {
-        WorkspaceIndex(
-            entries: entries, allTags: allTags, contactTags: contactTags, todos: todos,
-            calendar: calendar, allPropertyKeys: allPropertyKeys, summaryPropertyKeys: summaryPropertyKeys,
-            pathCatalog: pathCatalog, resolvedPropertiesByPath: rows
-        )
-    }
-
     var activeEntries: [WorkspaceEntrySummary] {
         searchIndex.activeEntryIDs.map { entries[Int($0)] }
     }

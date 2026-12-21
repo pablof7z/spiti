@@ -11,10 +11,10 @@ use serde_json::Value;
 
 use crate::{
     cli_path::{missing_note_error, resolve_existing_with_hint},
-    frontmatter::{Frontmatter, Property, format_yaml_scalar, normalized_key},
     workspace_peer::FolderWorkspace,
     write_tx::{EditSession, MAX_NOTE_BYTES, ProjectionChanged, save_live_note, sha256_hex},
 };
+use notes_peer::frontmatter::{Frontmatter, Property, format_yaml_scalar, normalized_key};
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -266,22 +266,18 @@ fn apply_property(
                 .into_iter()
                 .filter_map(|property| {
                     let observation = projected_values.remove(&normalized_key(&property.key))?;
-                    Some(Property {
-                        key: property.key,
-                        value: observation.json_scalar(),
-                        yaml: property.yaml,
-                    })
+                    Some(Property::scalar(
+                        property.key,
+                        property.yaml,
+                        observation.json_scalar(),
+                    ))
                 })
                 .collect();
             let mut computed = projected_values.into_iter().collect::<Vec<_>>();
             computed.sort_by(|(left, _), (right, _)| left.cmp(right));
             for (key, observation) in computed {
                 let value = observation.json_scalar();
-                properties.push(Property {
-                    key,
-                    yaml: format_yaml_scalar(&value)?,
-                    value,
-                });
+                properties.push(Property::scalar(key, format_yaml_scalar(&value)?, value));
             }
             if let PropertyAction::Get { key } = &operation {
                 ensure!(

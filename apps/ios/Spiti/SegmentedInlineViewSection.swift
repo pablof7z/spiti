@@ -737,7 +737,6 @@ struct InlineViewBlockEditorSheet: View {
     @State private var didEditSort = false
     @State private var limit: Int
     @State private var filter: FilterGroup
-    @State private var archived: ArchiveFilterMode
     @State private var preservedSpec: InlineViewBlockSpec
     @State private var showingFiltersSheet = false
     @State private var isRawJSONExpanded = false
@@ -803,7 +802,6 @@ struct InlineViewBlockEditorSheet: View {
         _sortSpec = State(initialValue: effectiveSort)
         _limit = State(initialValue: initialLimit)
         _filter = State(initialValue: parsed.filter ?? FilterGroup(id: "where"))
-        _archived = State(initialValue: parsed.archived ?? resolvedView?.archived ?? .exclude)
         _rawJSONText = State(initialValue: initialJSON)
         _lastSyncedJSON = State(initialValue: initialJSON)
     }
@@ -847,7 +845,6 @@ struct InlineViewBlockEditorSheet: View {
             if didEditSort {
                 spec.sort = savedSort == baseView.sort ? nil : savedSort
             }
-            spec.archived = archived == baseView.archived ? nil : archived
         } else if basePath == nil {
             spec.viewAs = presentation
             if presentation == .todos {
@@ -859,7 +856,6 @@ struct InlineViewBlockEditorSheet: View {
             if didEditSort {
                 spec.sort = savedSort == .defaultRecent ? nil : savedSort
             }
-            spec.archived = archived == .exclude ? nil : archived
         }
         return spec
     }
@@ -915,7 +911,6 @@ struct InlineViewBlockEditorSheet: View {
                             todoLayout = base.todoLayout
                             sortSpec = base.sort
                             didEditSort = false
-                            archived = base.archived
                         }
                         syncRawJSONFromForm()
                     }

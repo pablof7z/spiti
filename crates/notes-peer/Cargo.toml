@@ -17,6 +17,7 @@ path = "src/bin/bindgen.rs"
 required-features = ["bindgen"]
 
 [dependencies]
+yaml-edit = "=0.3.6"
 anyhow = "1"
 base64 = "0.22"
 blake3 = "1"

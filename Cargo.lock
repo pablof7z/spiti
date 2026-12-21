@@ -3147,6 +3147,7 @@ dependencies = [
  "unicode-normalization",
  "uniffi",
  "uuid",
+ "yaml-edit",
 ]
 
 [[package]]
@@ -4545,7 +4546,6 @@ dependencies = [
  "unicode-normalization",
  "uniffi",
  "uuid",
- "yaml-edit",
 ]
 
 [[package]]

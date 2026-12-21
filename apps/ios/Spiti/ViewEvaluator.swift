@@ -280,8 +280,7 @@ enum ViewEvaluator {
         restricting restriction: FilterGroup? = nil,
         context: Context
     ) -> ViewEvaluationResult {
-        guard view.archived != .only,
-              (try? validate(view, restricting: restriction, registry: context.propertyRegistry, unavailable: context.unavailablePropertyKeys)) != nil else { return .empty }
+        guard (try? validate(view, restricting: restriction, registry: context.propertyRegistry, unavailable: context.unavailablePropertyKeys)) != nil else { return .empty }
         var effectiveGroup = restriction.map { ViewDocument.conjoin(view.filter, $0) } ?? view.filter
         let trimmedExtra = extraSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedExtra.isEmpty {
@@ -856,31 +855,7 @@ enum ViewEvaluator {
                 fallbackPageText: nil
             )
             if evaluateGroup(group, against: target, context: context, typoCache: typoCache) {
-                if entry?.isArchived == true {
-                    let archivedItem = WorkspaceCalendarItem(
-                        id: item.id,
-                        pagePath: item.pagePath,
-                        title: WorkspaceArchiveDisplay.titled(item.title, isArchived: true),
-                        icon: item.icon,
-                        isContact: item.isContact,
-                        directoryLabel: item.directoryLabel,
-                        topLevelFolder: item.topLevelFolder,
-                        updatedAt: item.updatedAt,
-                        propertyKey: item.propertyKey,
-                        propertyType: item.propertyType,
-                        startDate: item.startDate,
-                        endDate: item.endDate,
-                        isAllDay: item.isAllDay,
-                        effectiveTags: item.effectiveTags,
-                        memberEntityIDs: item.memberEntityIDs,
-                        mentionedMemberIDs: item.mentionedMemberIDs,
-                        mentionedFallbackNames: item.mentionedFallbackNames,
-                        frontmatterProperties: item.frontmatterProperties
-                    )
-                    matched.append(archivedItem)
-                } else {
-                    matched.append(item)
-                }
+                matched.append(item)
                 matchingPaths.insert(item.pagePath.lowercased())
             }
         }
@@ -1710,7 +1685,6 @@ struct ViewStickyRetention: Equatable {
     struct ResetKey: Equatable {
         let viewID: String
         let filter: FilterGroup
-        let archived: ArchiveFilterMode
         let viewAs: ViewPresentation
         let searchQuery: String
         let kanbanConfig: KanbanBoardConfig?
@@ -1718,14 +1692,12 @@ struct ViewStickyRetention: Equatable {
         init(
             viewID: String,
             filter: FilterGroup,
-            archived: ArchiveFilterMode = .exclude,
             viewAs: ViewPresentation,
             searchQuery: String = "",
             kanbanConfig: KanbanBoardConfig? = nil
         ) {
             self.viewID = viewID
             self.filter = filter
-            self.archived = archived
             self.viewAs = viewAs
             self.searchQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
             self.kanbanConfig = viewAs == .kanban ? kanbanConfig : nil

@@ -29,31 +29,6 @@ pub struct SearchRoster {
 }
 
 impl SearchRoster {
-    pub(crate) fn resolve_member_operand(
-        &self,
-        acting_as: Option<&str>,
-        operand: &str,
-    ) -> Option<&str> {
-        let operand = operand.trim();
-        if operand.eq_ignore_ascii_case("me") || operand.eq_ignore_ascii_case("current_user") {
-            let acting_id = acting_as.or(self.current_member_id.as_deref())?;
-            return self
-                .members
-                .iter()
-                .find(|member| member.id.eq_ignore_ascii_case(acting_id))
-                .map(|member| member.id.as_str());
-        }
-        let mut matches = self.members.iter().filter(|member| {
-            member.id.eq_ignore_ascii_case(operand)
-                || member.name.eq_ignore_ascii_case(operand)
-                || member.detail.as_ref().is_some_and(|detail| {
-                    format!("{} ({detail})", member.name).eq_ignore_ascii_case(operand)
-                })
-        });
-        let member = matches.next()?;
-        matches.next().is_none().then_some(member.id.as_str())
-    }
-
     pub(crate) fn from_parts(
         roster: Option<PeerRoster>,
         property_types: HashMap<String, String>,

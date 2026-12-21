@@ -3286,13 +3286,17 @@ final class WorkspaceStore: ObservableObject {
         var seen = Set<String>()
         var result: [String] = []
         for raw in rawPaths {
-            guard let canonical = notePath(raw), activeFilePaths.contains(canonical) else { continue }
+            guard let canonical = notePath(raw) else { continue }
             let lower = canonical.lowercased()
             if seen.insert(lower).inserted {
                 result.append(canonical)
             }
         }
         return result
+    }
+
+    private var activePinnedPaths: [String] {
+        pinnedPaths.filter { activeFilePaths.contains($0) }
     }
 
     var rootNoteIcon: String? {
@@ -3304,12 +3308,9 @@ final class WorkspaceStore: ObservableObject {
     }
 
     var pinnedEntries: [WorkspaceEntrySummary] {
-        let currentPinned = pinnedPaths
+        let currentPinned = activePinnedPaths
         if cachedPinnedEntriesTick != sidebarRevisionTick || cachedPinnedEntriesPaths != currentPinned {
-            cachedPinnedEntries = currentPinned.compactMap { path in
-                guard let entry = linkMetadataEntry(forPath: path), !entry.isArchived else { return nil }
-                return entry
-            }
+            cachedPinnedEntries = currentPinned.compactMap { linkMetadataEntry(forPath: $0) }
             cachedPinnedEntriesTick = sidebarRevisionTick
             cachedPinnedEntriesPaths = currentPinned
         }
@@ -3328,7 +3329,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private func hasPinnedViewDependingOnBodyOrUpdatedAt() -> Bool {
-        for pinnedPath in pinnedPaths {
+        for pinnedPath in activePinnedPaths {
             guard isViewNote(pinnedPath),
                   let resolved = resolveView(at: pinnedPath)?.resolvedView else { continue }
             if resolved.filter.dependsOnBodyOrUpdatedAt {
@@ -3477,7 +3478,6 @@ final class WorkspaceStore: ObservableObject {
 
     struct ViewEvaluationKey: Equatable {
         fileprivate let filter: FilterGroup
-        fileprivate let archived: ArchiveFilterMode
         fileprivate let sort: SortSpec
         fileprivate let presentation: ViewPresentation
         fileprivate let board: KanbanBoardConfig?
@@ -3499,7 +3499,6 @@ final class WorkspaceStore: ObservableObject {
             || !extraSearchText.isEmpty
         return ViewEvaluationKey(
             filter: view.filter,
-            archived: view.archived,
             sort: view.sort,
             presentation: view.viewAs,
             board: view.viewAs == .kanban ? view.effectiveKanbanConfig : nil,
@@ -3851,7 +3850,7 @@ final class WorkspaceStore: ObservableObject {
             let updated = self.pinnedViewSummariesByPath
             if self.debouncedPinnedViewSummariesDict != updated {
                 self.debouncedPinnedViewSummariesDict = updated
-                self.debouncedPinnedViewSummariesPaths = self.pinnedPaths
+                self.debouncedPinnedViewSummariesPaths = self.activePinnedPaths
                 self.objectWillChange.send()
             }
         }
@@ -3860,7 +3859,7 @@ final class WorkspaceStore: ObservableObject {
     /// Sidebar-facing pinned view summaries that avoid synchronous re-evaluation during active
     /// typing (deferring body-only updates until typing settles).
     var sidebarPinnedViewSummariesByPath: [String: ViewSidebarSummary] {
-        let currentPinned = pinnedPaths
+        let currentPinned = activePinnedPaths
         if pendingPinnedViewSummariesTask != nil,
            let cached = debouncedPinnedViewSummariesDict,
            debouncedPinnedViewSummariesPaths == currentPinned {
@@ -3873,7 +3872,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     var pinnedViewSummariesByPath: [String: ViewSidebarSummary] {
-        let currentPinned = pinnedPaths
+        let currentPinned = activePinnedPaths
         let fastKey = PinnedViewSummariesFastKey(
             pinnedViewSummariesTick: pinnedViewSummariesTick,
             pinnedPaths: currentPinned,

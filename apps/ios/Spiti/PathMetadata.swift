@@ -169,24 +169,12 @@ struct PathMetadataStore: Equatable {
         return changed
     }
 
-    func computedPropertySnapshot() -> [String: [String: String]] {
-        propertySnapshot { $0 != .frontmatter }
-    }
-
     func pluginPropertySnapshot() -> [String: [String: String]] {
-        propertySnapshot { source in
-            if case .plugin = source { return true }
-            return false
-        }
-    }
-
-    private func propertySnapshot(
-        includes: (PathMetadataSource) -> Bool
-    ) -> [String: [String: String]] {
         var snapshot: [String: [String: String]] = [:]
         for (path, bySource) in slicesByPath {
             var fields: [String: String] = [:]
-            for source in bySource.keys.filter(includes).sorted() {
+            for source in bySource.keys.sorted() {
+                guard case .plugin = source else { continue }
                 for field in bySource[source, default: []] {
                     let key = PropertySchema.normalizeKey(field.key)
                     guard !key.isEmpty, fields[key] == nil else { continue }

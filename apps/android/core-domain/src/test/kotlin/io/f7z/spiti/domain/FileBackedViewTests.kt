@@ -4,7 +4,6 @@ import io.f7z.spiti.domain.views.ViewStickyRetention
 import io.f7z.spiti.domain.markdown.MarkdownFence
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.markdown.PropertyType
-import io.f7z.spiti.domain.views.ArchiveFilterMode
 import io.f7z.spiti.domain.views.DateWindowDirection
 import io.f7z.spiti.domain.views.FilterDateValue
 import io.f7z.spiti.domain.views.FilterField
@@ -57,7 +56,6 @@ class FileBackedViewTests {
         assertEquals("Projects", view.title)
         assertEquals("rectangle.split.3x1", view.icon)
         assertEquals(ViewPresentation.KANBAN, view.viewAs)
-        assertEquals(ArchiveFilterMode.INCLUDE, view.archived)
         assertEquals(SortSpec.DEFAULT_RECENT, view.sort)
         assertFalse(view.isPinned)
         assertEquals(listOf("not-now", "__maybe__", "done"), view.effectiveKanbanConfig.columns.map { it.id })
@@ -151,7 +149,6 @@ class FileBackedViewTests {
         val view = checkNotNull(result.resolvedView)
         assertEquals("views/child.md", view.id)
         assertEquals(3, view.filter.ruleCount)
-        assertEquals(ArchiveFilterMode.INCLUDE, view.archived)
         assertEquals(ViewResolution.UnresolvedBase("views/base"), ViewDocument.resolve(child) { null })
         assertEquals(
             ViewResolution.ChainedExtensionNotAllowed("views/base.md"),
@@ -313,14 +310,14 @@ class FileBackedViewTests {
             activePaths = setOf("assigned.md", "mentioned.md", "views/query.md"),
         )
         val context = ViewEvaluator.Context(index, notes::getValue, member)
-        fun paths(query: String? = null, archive: ArchiveFilterMode = ArchiveFilterMode.EXCLUDE): Set<String> {
+        fun paths(query: String? = null): Set<String> {
             val filter = ViewQueryWire.decodeFilter(query?.let { Json.parseToJsonElement(it) })
-            return ViewEvaluator.evaluate(WorkspaceView(title = "View", filter = filter, archived = archive), context = context).matchingNotePaths
+            return ViewEvaluator.evaluate(WorkspaceView(title = "View", filter = filter), context = context).matchingNotePaths
         }
         assertEquals(setOf("assigned.md", "mentioned.md"), paths())
         assertEquals(setOf("assigned.md"), paths("""["assigned","in",["current_user"]]"""))
         assertEquals(setOf("mentioned.md"), paths("""["mentions","in",["current_user"]]"""))
-        assertTrue(paths(archive = ArchiveFilterMode.ONLY).isEmpty())
+        assertNull(ViewDocument.parseBlockForExecution("""{"archived":"only"}"""))
         assertEquals(setOf("views/query.md"), paths("""["type","=","view"]"""))
         assertEquals("archive.md", index.entry("archive/child.md")?.archivedAncestorPath)
     }

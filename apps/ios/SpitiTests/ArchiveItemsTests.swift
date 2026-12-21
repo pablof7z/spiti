@@ -150,7 +150,7 @@ final class ArchiveItemsTests: XCTestCase {
         )
         XCTAssertTrue(unseen.isEmpty)
 
-        // ViewEvaluator: default (.exclude) across all 5 presentations
+        // Every View presentation consumes the active index.
         let context = ViewEvaluator.Context(
             index: index,
             textForPath: { files[$0] ?? "" },
@@ -172,43 +172,21 @@ final class ArchiveItemsTests: XCTestCase {
         let kanbanExclude = ViewEvaluator.evaluate(view: WorkspaceView(title: "Board", viewAs: .kanban), context: context)
         XCTAssertTrue(kanbanExclude.entries.allSatisfy { !$0.isArchived })
 
-        // Older View settings cannot widen active discovery.
-        let notesInclude = ViewEvaluator.evaluate(view: WorkspaceView(title: "All", archived: .include, viewAs: .notes), context: context)
-        XCTAssertFalse(notesInclude.entries.contains(where: { $0.path == "projects/old/task.md" }))
-        XCTAssertTrue(notesInclude.entries.contains(where: { $0.path == "active/note.md" }))
-
-        let notesOnly = ViewEvaluator.evaluate(view: WorkspaceView(title: "Archived", archived: .only, viewAs: .notes), context: context)
-        XCTAssertTrue(notesOnly.entries.isEmpty)
-
-        let todosOnly = ViewEvaluator.evaluate(view: WorkspaceView(title: "Archived Todos", archived: .only, viewAs: .todos), context: context)
-        XCTAssertTrue(todosOnly.todoGroups.isEmpty)
-
         // Property filters only operate over eligible files.
         let propQuery = WorkspaceView(
             title: "Prop",
             filter: FilterGroup(children: [.rule(FilterRule(field: .property("archived"), op: .equals, value: .string("true")))]),
-            archived: .exclude,
             viewAs: .notes
         )
         let propResult = ViewEvaluator.evaluate(view: propQuery, context: context)
         XCTAssertTrue(propResult.entries.isEmpty)
     }
 
-    // MARK: - WorkspaceView JSON Backwards Compatibility & ArchiveFilterMode
-
-    func testViewArchivedJSONRoundTripAndValidation() throws {
-        let defaultView = WorkspaceView(title: "Default")
-        let defaultData = try JSONEncoder().encode(defaultView)
-        let defaultJSON = String(data: defaultData, encoding: .utf8)!
-        XCTAssertFalse(defaultJSON.contains("\"archived\""))
-
-        let onlyView = WorkspaceView(title: "Archived", archived: .only)
-        let onlyData = try JSONEncoder().encode(onlyView)
-        let decoded = try JSONDecoder().decode(WorkspaceView.self, from: onlyData)
-        XCTAssertEqual(decoded.archived, .only)
-
-        let invalidData = Data("{\"archived\":\"bogus\"}".utf8)
-        XCTAssertThrowsError(try JSONDecoder().decode(WorkspaceView.self, from: invalidData))
+    func testStoredViewRetiresArchiveModesAtDecode() throws {
+        let include = try ViewDocument.decodeExecutionPayload(Data(#"{"viewAs":"notes","archived":"include"}"#.utf8))
+        let encoded = try JSONEncoder().encode(include)
+        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains(#""archived""#))
+        XCTAssertThrowsError(try ViewDocument.decodeExecutionPayload(Data(#"{"archived":"only"}"#.utf8)))
     }
 
     // MARK: - Note Archive Menu State Derivation
@@ -494,15 +472,6 @@ final class ArchiveItemsTests: XCTestCase {
 
     // MARK: - Interrogate Regression Tests
 
-    func testStickyRetentionResetKeyChangesWhenArchiveModeChanges() {
-        let excludeKey = ViewStickyRetention.ResetKey(viewID: "v", filter: FilterGroup(), archived: .exclude, viewAs: .notes)
-        let onlyKey = ViewStickyRetention.ResetKey(viewID: "v", filter: FilterGroup(), archived: .only, viewAs: .notes)
-        let includeKey = ViewStickyRetention.ResetKey(viewID: "v", filter: FilterGroup(), archived: .include, viewAs: .notes)
-        XCTAssertNotEqual(excludeKey, onlyKey)
-        XCTAssertNotEqual(excludeKey, includeKey)
-        XCTAssertNotEqual(onlyKey, includeKey)
-    }
-
     func testTodoOutlineAndCalendarExcludeArchivedParents() throws {
         let todayISO = NoteDocument.formatISODate(Date())
         let files: [String: String] = [
@@ -516,7 +485,7 @@ final class ArchiveItemsTests: XCTestCase {
         let outline = index.todoOutline(sort: .todoMostRecent, allowedItemIDs: allowedIDs)
         XCTAssertFalse(outline.sections.contains(where: { $0.page.pagePath == "old.md" }), "Archived parent checklist must not leak into default Todos outline")
 
-        let calOnly = ViewEvaluator.evaluate(view: WorkspaceView(title: "Cal", archived: .only, viewAs: .calendar), context: ctx)
-        XCTAssertTrue(calOnly.calendarItems.isEmpty)
+        let calendar = ViewEvaluator.evaluate(view: WorkspaceView(title: "Cal", viewAs: .calendar), context: ctx)
+        XCTAssertTrue(calendar.calendarItems.isEmpty)
     }
 }

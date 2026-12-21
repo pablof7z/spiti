@@ -1393,39 +1393,6 @@ enum ViewAssigneeToken {
     static let currentUser = "current_user"
 }
 
-enum ArchiveFilterMode: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
-    case exclude
-    case include
-    case only
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .exclude: return "Exclude archived"
-        case .include: return "Include archived"
-        case .only: return "Only archived"
-        }
-    }
-
-    var shortLabel: String {
-        switch self {
-        case .exclude: return "Exclude"
-        case .include: return "Include"
-        case .only: return "Only"
-        }
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        let raw = try container.decode(String.self)
-        guard let mode = ArchiveFilterMode(rawValue: raw.lowercased()) else {
-            throw ViewQueryError.invalid("Unknown archived mode '\(raw)'. Use exclude, include, or only.")
-        }
-        self = mode
-    }
-}
-
 struct RowPropertyKey: Hashable, Codable, Sendable {
     let rawValue: String
 
@@ -1472,7 +1439,7 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
     /// Optional path to a base view note (max 1 level of extension).
     var extendsPath: String?
     var filter: FilterGroup
-    var archived: ArchiveFilterMode
+
     var sort: SortSpec
     var viewAs: ViewPresentation
     var notesLayout: NotesViewLayout
@@ -1489,7 +1456,7 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
         icon: String? = nil,
         extendsPath: String? = nil,
         filter: FilterGroup = FilterGroup(),
-        archived: ArchiveFilterMode = .exclude,
+
         sort: SortSpec = .defaultRecent,
         viewAs: ViewPresentation = .notes,
         notesLayout: NotesViewLayout = .list,
@@ -1505,7 +1472,7 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.icon = icon
         self.extendsPath = extendsPath
         self.filter = filter
-        self.archived = archived
+
         self.sort = sort
         self.viewAs = viewAs
         self.notesLayout = notesLayout
@@ -1524,7 +1491,6 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, title, icon
         case extendsPath = "extends"
-        case archived
         case sort, viewAs
         case query = "where"
         case notesLayout, todoLayout, calendarLayout, kanbanConfig
@@ -1537,10 +1503,10 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
             let fields = try decoder.container(keyedBy: ViewQueryKey.self).allKeys
             let unknown = fields.filter { CodingKeys(rawValue: $0.stringValue) == nil }
             if let key = unknown.sorted(by: { $0.stringValue < $1.stringValue }).first {
-                throw ViewQueryError.invalid("Unknown query field '\(key.stringValue)'. Use viewAs, sort, archived, or where.")
+                throw ViewQueryError.invalid("Unknown query field '\(key.stringValue)'. Use viewAs, sort, or where.")
             }
             guard !fields.isEmpty else {
-                throw ViewQueryError.invalid("Expected viewAs, sort, archived, or where in the query.")
+                throw ViewQueryError.invalid("Expected viewAs, sort, or where in the query.")
             }
             id = try c.decodeIfPresent(String.self, forKey: .id) ?? "__cli_search__"
             title = try c.decodeIfPresent(String.self, forKey: .title) ?? "Search"
@@ -1561,7 +1527,7 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
             filter = FilterGroup(id: "where")
         }
         sort = try c.decodeIfPresent(SortSpec.self, forKey: .sort) ?? .defaultRecent
-        archived = try c.decodeIfPresent(ArchiveFilterMode.self, forKey: .archived) ?? .exclude
+
         viewAs = try c.decodeIfPresent(ViewPresentation.self, forKey: .viewAs) ?? .notes
         notesLayout = try c.decodeIfPresent(NotesViewLayout.self, forKey: .notesLayout) ?? .list
         todoLayout = try c.decodeIfPresent(TodoViewLayout.self, forKey: .todoLayout) ?? .nested
@@ -1579,9 +1545,6 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
         try c.encodeIfPresent(icon, forKey: .icon)
         try c.encodeIfPresent(extendsPath, forKey: .extendsPath)
         try c.encode(filter, forKey: .query)
-        if archived != .exclude {
-            try c.encode(archived, forKey: .archived)
-        }
         try c.encode(sort, forKey: .sort)
         try c.encode(viewAs, forKey: .viewAs)
         try c.encode(notesLayout, forKey: .notesLayout)
@@ -1735,7 +1698,7 @@ enum ViewDocument {
         var icon: String?
         var extendsPath: String?
         var filter: FilterGroup?
-        var archived: ArchiveFilterMode?
+
         var sort: SortSpec?
         var viewAs: ViewPresentation?
         var notesLayout: NotesViewLayout?
@@ -1752,7 +1715,7 @@ enum ViewDocument {
             icon: String? = nil,
             extendsPath: String? = nil,
             filter: FilterGroup? = nil,
-            archived: ArchiveFilterMode? = nil,
+
             sort: SortSpec? = nil,
             viewAs: ViewPresentation? = nil,
             notesLayout: NotesViewLayout? = nil,
@@ -1768,7 +1731,7 @@ enum ViewDocument {
             self.icon = Self.trimmedNonEmpty(icon)
             self.extendsPath = Self.trimmedNonEmpty(extendsPath)
             self.filter = filter
-            self.archived = archived
+
             self.sort = sort
             self.viewAs = viewAs
             self.notesLayout = notesLayout
@@ -1785,7 +1748,7 @@ enum ViewDocument {
             self.init(
                 extendsPath: view.extendsPath,
                 filter: view.filter,
-                archived: view.archived == .exclude ? nil : view.archived,
+
                 sort: view.sort,
                 viewAs: view.viewAs,
                 notesLayout: view.notesLayout,
@@ -1802,7 +1765,7 @@ enum ViewDocument {
             case title, icon
             case extendsPath = "extends"
             case filter = "where"
-            case archived
+            case retiredArchiveMode = "archived"
             case sort, viewAs, notesLayout, todoLayout, calendarLayout, kanbanConfig
             case showMatchingCount, showUnreadIndicator, rowProperties
             case limit
@@ -1827,6 +1790,10 @@ enum ViewDocument {
                 }
             }
             let c = try decoder.container(keyedBy: CodingKeys.self)
+            if let legacyMode = try c.decodeIfPresent(String.self, forKey: .retiredArchiveMode),
+               !["include", "exclude"].contains(legacyMode.lowercased()) {
+                throw ViewQueryError.invalid("This View uses an unsupported archived mode. Open archived notes by exact path.")
+            }
             title = Self.trimmedNonEmpty(try c.decodeIfPresent(String.self, forKey: .title))
             icon = Self.trimmedNonEmpty(try c.decodeIfPresent(String.self, forKey: .icon))
             extendsPath = Self.trimmedNonEmpty(try c.decodeIfPresent(String.self, forKey: .extendsPath))
@@ -1840,7 +1807,7 @@ enum ViewDocument {
             } else {
                 filter = nil
             }
-            archived = try c.decodeIfPresent(ArchiveFilterMode.self, forKey: .archived)
+
             sort = try c.decodeIfPresent(SortSpec.self, forKey: .sort)
             viewAs = try c.decodeIfPresent(ViewPresentation.self, forKey: .viewAs)
             notesLayout = try c.decodeIfPresent(NotesViewLayout.self, forKey: .notesLayout)
@@ -1867,7 +1834,7 @@ enum ViewDocument {
             if let filter, !filter.children.isEmpty {
                 try c.encode(filter, forKey: .filter)
             }
-            try c.encodeIfPresent(archived, forKey: .archived)
+
             try c.encodeIfPresent(sort, forKey: .sort)
             try c.encodeIfPresent(viewAs, forKey: .viewAs)
             try c.encodeIfPresent(notesLayout, forKey: .notesLayout)
@@ -1900,7 +1867,7 @@ enum ViewDocument {
                 || calendarLayout != nil
                 || kanbanConfig != nil
                 || sort != nil
-                || archived != nil
+
                 || title != nil
         }
     }
@@ -1957,7 +1924,7 @@ enum ViewDocument {
             icon: payload.icon ?? fallbackIcon ?? (inheritBaseIcon ? base.icon : nil),
             extendsPath: base.id,
             filter: conjoin(base.filter, payload.filter ?? FilterGroup(id: "where")),
-            archived: payload.archived ?? base.archived,
+
             sort: payload.resolvedSort(inheriting: base.sort),
             viewAs: payload.viewAs ?? base.viewAs,
             notesLayout: payload.notesLayout ?? base.notesLayout,
@@ -2061,7 +2028,7 @@ enum ViewDocument {
             icon: icon,
             extendsPath: (trimmedExtends?.isEmpty == false) ? trimmedExtends : nil,
             filter: payload.filter ?? FilterGroup(id: "where"),
-            archived: payload.archived ?? .exclude,
+
             sort: payload.resolvedSort(inheriting: .defaultRecent),
             viewAs: payload.viewAs ?? .notes,
             notesLayout: payload.notesLayout ?? .list,

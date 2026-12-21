@@ -249,6 +249,14 @@ final class SearchIndexTests: XCTestCase {
 }
 
 extension WorkspaceIndex {
+    func withResolvedProperties(_ rows: [String: [String: PropertyObservation]]) -> WorkspaceIndex {
+        WorkspaceIndex(
+            entries: entries, allTags: allTags, contactTags: contactTags, todos: todos,
+            calendar: calendar, allPropertyKeys: allPropertyKeys, summaryPropertyKeys: summaryPropertyKeys,
+            pathCatalog: pathCatalog, resolvedPropertiesByPath: rows
+        )
+    }
+
     func fixtureObservations(registry: PropertyRegistry = .empty) -> [String: [String: PropertyObservation]] {
         Dictionary(uniqueKeysWithValues: entries.map { entry in
             let observations = entry.frontmatterProperties.map { key, raw in

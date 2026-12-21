@@ -1,7 +1,6 @@
 package io.f7z.spiti.domain
 
 import io.f7z.spiti.domain.markdown.NoteDocument
-import io.f7z.spiti.domain.views.ArchiveFilterMode
 import io.f7z.spiti.domain.views.FilterField
 import io.f7z.spiti.domain.views.FilterGroup
 import io.f7z.spiti.domain.views.FilterNode
@@ -104,7 +103,6 @@ class KanbanParityTests {
             activePaths = archivedNotes.keys - setOf("foo/bar.md", "foo/bar/deep.md"),
         )
         val archiveView = view.copy(
-            archived = ArchiveFilterMode.INCLUDE,
             kanbanConfig = view.effectiveKanbanConfig.copy(columns = listOf(todo.copy(childPropertyKey = "archived"), done)),
         )
         val archivedBoard = checkNotNull(ViewEvaluator.evaluate(archiveView,

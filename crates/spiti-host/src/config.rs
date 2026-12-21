@@ -97,7 +97,7 @@ pub struct HookConfig {
 
 impl HookConfig {
     pub fn has_search_query(&self) -> bool {
-        self.where_clause.is_some() || self.view_path.is_some()
+        self.where_clause.is_some() || self.view_path.is_some() || !self.frontmatter.is_empty()
     }
 }
 

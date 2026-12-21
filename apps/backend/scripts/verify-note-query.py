@@ -72,8 +72,10 @@ def verify(cli: Path, engine: Path, root: Path) -> None:
         assert spiti("read", "/archive/child") == "# Child"
         assert spiti("read", "--created-by", "me", "--sort=-createdAt", "--limit", "1") == original_body
         assert spiti("ls", "--view", "/archive/derived") == "/original"
-        include = json.loads(spiti("search", "--view", "-", body='{"archived":"include"}'))
-        assert [entry["path"] for entry in include["entries"]] == ["/original"]
+        spiti("search", "--view", "-", body='{"archived":"include"}', expect_error="Unknown query field")
+        spiti("edit", "/archive/only", "--content-file", "-", "--prop", "type=view",
+              body='```spiti-view\n{"archived":"only"}\n```\n')
+        spiti("ls", "--view", "/archive/only", expect_error="unsupported archived mode")
 
         spiti("edit", "/tasks", "--content-file", "-", body="# Tasks\n\n- [ ] [Child](archive/child.md)\n")
         todos = json.loads(spiti("search", "--view", "-", body='{"viewAs":"todos"}'))

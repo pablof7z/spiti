@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::force::ForceOption;
-use crate::frontmatter::{Frontmatter, render_frontmatter};
+use notes_peer::frontmatter::{Frontmatter, render_frontmatter};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ReplaceSpec {

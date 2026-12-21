@@ -404,7 +404,7 @@ impl FileCatalog {
         self.is_logical_path_archived(&logical)
     }
 
-    pub fn is_logical_path_archived(&self, logical: &LogicalPath) -> bool {
+    fn is_logical_path_archived(&self, logical: &LogicalPath) -> bool {
         let mut ancestor = Some(logical.clone());
         while let Some(candidate) = ancestor {
             if self

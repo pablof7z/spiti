@@ -80,7 +80,7 @@ object ViewEvaluator {
         extraSearchText: String = "",
         context: Context
     ): ViewEvaluationResult {
-        if (view.archived == ArchiveFilterMode.ONLY || unavailableProperty(view, context.index) != null) {
+        if (unavailableProperty(view, context.index) != null) {
             return ViewEvaluationResult.EMPTY
         }
         var effectiveGroup = view.filter

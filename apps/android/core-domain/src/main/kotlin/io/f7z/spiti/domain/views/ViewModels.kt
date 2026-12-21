@@ -482,7 +482,6 @@ data class WorkspaceView(
     val showUnreadIndicator: Boolean = false,
     val order: Int = 0,
     val extendsPath: String? = null,
-    val archived: ArchiveFilterMode = ArchiveFilterMode.EXCLUDE,
     val kanbanConfig: KanbanBoardConfig? = null,
     // Null represents a programmatically constructed, fully authored View.
     @Transient val authoredOptions: Set<ViewDocument.Option>? = null,

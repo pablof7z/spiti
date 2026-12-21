@@ -130,7 +130,6 @@ object ViewDocument {
 
     enum class Option(val wireKey: String) {
         FILTER("where"),
-        ARCHIVED("archived"),
         SORT("sort"),
         PRESENTATION("viewAs"),
         NOTES_LAYOUT("notesLayout"),
@@ -141,7 +140,8 @@ object ViewDocument {
         SHOW_UNREAD("showUnreadIndicator"),
     }
 
-    private val wireKeys = Option.entries.mapTo(mutableSetOf("extends")) { it.wireKey }
+    private const val RETIRED_ARCHIVE_MODE = "archived"
+    private val wireKeys = Option.entries.mapTo(mutableSetOf("extends", RETIRED_ARCHIVE_MODE)) { it.wireKey }
 
     /** A fence distinguishes an unset field from a deliberate override of its default. */
     data class BlockPayload(
@@ -149,7 +149,6 @@ object ViewDocument {
         val icon: String?,
         val extendsPath: String?,
         val filter: FilterGroup?,
-        val archived: ArchiveFilterMode?,
         val sort: SortSpec?,
         val viewAs: ViewPresentation?,
         val notesLayout: NotesViewLayout?,
@@ -162,7 +161,6 @@ object ViewDocument {
     ) {
         internal val authoredOptions: Set<Option> get() = buildSet {
             if (filter != null) add(Option.FILTER)
-            if (archived != null) add(Option.ARCHIVED)
             if (sort != null || limit != null) add(Option.SORT)
             if (viewAs != null) add(Option.PRESENTATION)
             if (notesLayout != null) add(Option.NOTES_LAYOUT)
@@ -175,7 +173,6 @@ object ViewDocument {
 
         internal fun applyTo(defaults: WorkspaceView) = defaults.copy(
             filter = filter?.let { conjoin(defaults.filter, it) } ?: defaults.filter,
-            archived = archived ?: defaults.archived,
             sort = (sort ?: defaults.sort).let { ordering ->
                 ordering.copy(limit = limit?.toLong() ?: ordering.limit)
             },
@@ -198,7 +195,6 @@ object ViewDocument {
             icon = icon,
             extendsPath = extendsPath,
             filter = option(Option.FILTER, filter, filter.isEmpty),
-            archived = option(Option.ARCHIVED, archived, archived == ArchiveFilterMode.EXCLUDE),
             sort = option(Option.SORT, sort, sort == SortSpec.DEFAULT_RECENT),
             viewAs = option(Option.PRESENTATION, viewAs, viewAs == ViewPresentation.NOTES),
             notesLayout = option(Option.NOTES_LAYOUT, notesLayout, notesLayout == NotesViewLayout.LIST),
@@ -225,12 +221,15 @@ object ViewDocument {
             if (unknown.isNotEmpty()) throw SerializationException("Unknown View option: ${unknown.first()}")
             for (key in listOf("title", "icon", "extends")) wire.decode<String>(key)
         }
+        val legacyArchiveMode = wire.decode<String>(RETIRED_ARCHIVE_MODE)?.lowercase()
+        if (legacyArchiveMode != null && legacyArchiveMode != "include" && legacyArchiveMode != "exclude") {
+            throw SerializationException("This View uses an unsupported archived mode. Open archived notes by exact path.")
+        }
         BlockPayload(
             title = wire.nonEmptyString("title"),
             icon = wire.nonEmptyString("icon"),
             extendsPath = wire.nonEmptyString("extends"),
             filter = wire["where"]?.takeUnless { it == JsonNull }?.let(ViewQueryWire::decodeFilter),
-            archived = wire.decode<ArchiveFilterMode>("archived"),
             sort = wire["sort"]?.takeUnless { it == JsonNull }?.let(ViewQueryWire::decodeSort),
             viewAs = wire.decode<ViewPresentation>("viewAs"),
             notesLayout = wire.decode<NotesViewLayout>("notesLayout"),
@@ -392,7 +391,6 @@ object ViewDocument {
             val previous = priorFields[Option.FILTER.wireKey].takeIf { filter == priorPayload?.filter }
             fields[Option.FILTER.wireKey] = previous ?: ViewQueryWire.encodeFilter(filter)
         }
-        payload.archived?.let { fields[Option.ARCHIVED.wireKey] = wireJson.encodeToJsonElement(it) }
         payload.sort?.let { sort ->
             val previous = priorFields[Option.SORT.wireKey].takeIf { sort == priorPayload?.sort }
             fields[Option.SORT.wireKey] = previous ?: ViewQueryWire.encodeSort(sort)

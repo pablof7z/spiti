@@ -131,14 +131,14 @@ struct ViewDetailView: View {
 
     var body: some View {
         let _ = store.revisionTick
+        let resolution = currentResolution()
 
-        if case .resolved(let original, let basePath) = currentResolution() {
+        if case .resolved(let original, let basePath) = resolution {
             let activeView = liveDraftView(from: original)
             let evaluation = cachedEvaluation(for: activeView)
             let retentionKey = ViewStickyRetention.ResetKey(
                 viewID: path,
                 filter: activeView.filter,
-                archived: activeView.archived,
                 viewAs: activeView.viewAs,
                 searchQuery: inlineSearchQuery,
                 kanbanConfig: activeView.viewAs == .kanban ? activeView.effectiveKanbanConfig : nil
@@ -255,7 +255,6 @@ struct ViewDetailView: View {
                     let seedKey = ViewStickyRetention.ResetKey(
                         viewID: seedView.id,
                         filter: seedView.filter,
-                        archived: seedView.archived,
                         viewAs: seedView.viewAs,
                         searchQuery: inlineSearchQuery,
                         kanbanConfig: seedView.viewAs == .kanban ? seedView.effectiveKanbanConfig : nil
@@ -269,7 +268,6 @@ struct ViewDetailView: View {
                         let nextKey = ViewStickyRetention.ResetKey(
                             viewID: next.id,
                             filter: next.filter,
-                            archived: next.archived,
                             viewAs: next.viewAs,
                             searchQuery: inlineSearchQuery,
                             kanbanConfig: next.viewAs == .kanban ? next.effectiveKanbanConfig : nil
@@ -291,7 +289,6 @@ struct ViewDetailView: View {
                     let currentKey = ViewStickyRetention.ResetKey(
                         viewID: path,
                         filter: activeView.filter,
-                        archived: activeView.archived,
                         viewAs: activeView.viewAs,
                         searchQuery: inlineSearchQuery,
                         kanbanConfig: activeView.viewAs == .kanban ? activeView.effectiveKanbanConfig : nil
@@ -357,18 +354,8 @@ struct ViewDetailView: View {
                 } message: {
                     Text(appleCalendarErrorMessage ?? "")
                 }
-        } else if case .unresolvedBase(let missingPath) = currentResolution() {
-            brokenBaseView(
-                title: "Base View Not Found",
-                message: "This view extends “\(missingPath)”, which no longer exists."
-            )
-        } else if case .chainedExtensionNotAllowed(let basePath) = currentResolution() {
-            brokenBaseView(
-                title: "Nested View Extension",
-                message: "“\(basePath)” already extends another view. Only one level of extension is supported."
-            )
-        } else if case .invalidDefinition(let message) = currentResolution() {
-            brokenBaseView(title: "Invalid View", message: message, canRepairBase: false)
+        } else if let diagnostic = viewDiagnostic(for: resolution) {
+            brokenBaseView(title: diagnostic.title, message: diagnostic.message, canRepairBase: diagnostic.canRepairBase)
         } else {
             ContentUnavailableView {
                 Label("View Removed", systemImage: "line.3.horizontal.decrease.circle")
@@ -383,8 +370,21 @@ struct ViewDetailView: View {
         }
     }
 
+    private func viewDiagnostic(for resolution: ViewResolution?) -> (title: String, message: String, canRepairBase: Bool)? {
+        switch resolution {
+        case .unresolvedBase(let missingPath):
+            return ("Base View Not Found", "This view extends “\(missingPath)”, which no longer exists.", true)
+        case .chainedExtensionNotAllowed(let basePath):
+            return ("Nested View Extension", "“\(basePath)” already extends another view. Only one level of extension is supported.", true)
+        case .invalidDefinition(let message):
+            return ("Invalid View", message, false)
+        case .resolved, nil:
+            return nil
+        }
+    }
+
     @ViewBuilder
-    private func brokenBaseView(title: String, message: String, canRepairBase: Bool = true) -> some View {
+    private func brokenBaseView(title: String, message: String, canRepairBase: Bool) -> some View {
         let candidates = store.allViews.filter {
             $0.extendsPath == nil && $0.id.lowercased() != path.lowercased()
         }
@@ -446,7 +446,7 @@ struct ViewDetailView: View {
                     }
                 )
             }
-            if isShowingFilterPills && (!draftView.filter.isEmpty || draftView.archived != .exclude) && activeView.viewAs != .notes && activeView.viewAs != .kanban {
+            if isShowingFilterPills && !draftView.filter.isEmpty && activeView.viewAs != .notes && activeView.viewAs != .kanban {
                 HStack(alignment: .top, spacing: 8) {
                     ActiveFilterPillsBar(
                         store: store,
@@ -512,7 +512,7 @@ struct ViewDetailView: View {
                 } label: {
                     Label(
                         "Filters",
-                        systemImage: (draftView.filter.isEmpty && draftView.archived == .exclude)
+                        systemImage: draftView.filter.isEmpty
                             ? "line.3.horizontal.decrease.circle"
                             : "line.3.horizontal.decrease.circle.fill"
                     )
@@ -625,7 +625,7 @@ struct ViewDetailView: View {
             },
             onRequestDelete: onRequestDelete
         ) {
-            if !draftView.filter.isEmpty || draftView.archived != .exclude {
+            if !draftView.filter.isEmpty {
                 Toggle(isOn: $isShowingFilterPills) {
                     Label("Show Filter Bar", systemImage: "slider.horizontal.3")
                 }
@@ -964,7 +964,7 @@ struct ViewDetailView: View {
                     showingFilterPopover = true
                 }
             },
-            showsFilterBar: isShowingFilterPills && (!draftView.filter.isEmpty || draftView.archived != .exclude)
+            showsFilterBar: isShowingFilterPills && !draftView.filter.isEmpty
         ) {
             ActiveFilterPillsBar(
                 store: store,
@@ -976,7 +976,7 @@ struct ViewDetailView: View {
     }
 
     private func showFilterPillsIfNeeded() {
-        if !draftView.filter.isEmpty || draftView.archived != .exclude {
+        if !draftView.filter.isEmpty {
             isShowingFilterPills = true
         }
     }

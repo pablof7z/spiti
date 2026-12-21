@@ -59,7 +59,7 @@ sealed interface InlineWorkspaceBlock {
                 val base = (resolution as ViewResolution.Resolved).basePath?.let(lookupView)
                 val fullPath = base?.id?.takeIf {
                     payload?.filter?.isEmpty != false &&
-                        view.archived == base.archived && (payload?.sort == null || view.sort == base.sort) &&
+                        (payload?.sort == null || view.sort == base.sort) &&
                         view.viewAs == base.viewAs && view.todoLayout == base.todoLayout &&
                         view.notesLayout == base.notesLayout && view.calendarLayout == base.calendarLayout &&
                         view.kanbanConfig == base.kanbanConfig

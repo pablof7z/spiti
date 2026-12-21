@@ -194,47 +194,11 @@ impl PropertyObservation {
             _ => serde_json::Value::String(self.raw.clone()),
         }
     }
-
-    pub fn matches_member(&self, member_id: &str) -> bool {
-        matches!(
-            parse_property_value_str(&self.raw, self.property_type),
-            FfiParsedPropertyValue::EntityMember { member_id: id, .. }
-                if id.eq_ignore_ascii_case(member_id)
-        )
-    }
-
-    /// The hook shorthand uses exact text matches, typed scalar equality, and a presence wildcard.
-    pub fn matches_constraint(&self, operand: &str) -> bool {
-        if operand == "*" {
-            return !self.raw.trim().is_empty();
-        }
-        let actual = parse_property_value_str(&self.raw, self.property_type);
-        let wanted = parse_property_value_str(operand, self.property_type);
-        match (actual, wanted) {
-            (
-                FfiParsedPropertyValue::Number { value: left, .. },
-                FfiParsedPropertyValue::Number { value: right, .. },
-            ) => left == right,
-            (
-                FfiParsedPropertyValue::Boolean { value: left },
-                FfiParsedPropertyValue::Boolean { value: right },
-            ) => left == right,
-            (
-                FfiParsedPropertyValue::EntityMember {
-                    member_id: left, ..
-                },
-                FfiParsedPropertyValue::EntityMember {
-                    member_id: right, ..
-                },
-            ) => left == right,
-            _ => self.raw == operand,
-        }
-    }
 }
 
 pub struct ResolvedNoteProperties {
     pub values: HashMap<String, PropertyObservation>,
-    pub authored: Vec<crate::markdown::MarkdownProperty>,
+    pub authored: Vec<crate::frontmatter::MarkdownProperty>,
 }
 
 pub fn resolve_note_properties(

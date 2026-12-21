@@ -31,7 +31,6 @@ use uuid::Uuid;
 use crate::{
     cli_path::{display_path_without_catalog, resolve_existing_with_hint},
     config::{HookConfig, HookEvent, slugify_group_name},
-    frontmatter::{Frontmatter, normalized_key},
     hook_store::ActiveHookSnapshot,
     search_engine::{
         SearchEngineNote, SearchEngineRequest, SearchRoster, resolve_search_engine_path,
@@ -39,6 +38,7 @@ use crate::{
     workspace_peer::FolderWorkspace,
     write_tx::sha256_hex,
 };
+use notes_peer::frontmatter::normalized_key;
 
 pub const MAX_CONCURRENT_HOOKS: usize = 4;
 pub const HOOK_ERRORS_FILENAME: &str = "hook-errors.json";
@@ -349,36 +349,6 @@ fn scalar_value_string(value: &Value) -> String {
     }
 }
 
-/// Checks whether `actual` frontmatter satisfies every `required` rule.
-/// A required value of `"*"` matches any non-empty value for that key;
-/// any other value requires an exact string match.
-pub fn frontmatter_matches(
-    required: &BTreeMap<String, String>,
-    actual: &BTreeMap<String, Value>,
-) -> bool {
-    if required.is_empty() {
-        return true;
-    }
-    let normalized_actual: HashMap<String, String> = actual
-        .iter()
-        .map(|(k, v)| (normalized_key(k), scalar_value_string(v)))
-        .collect();
-    for (req_key, req_val) in required {
-        let key = normalized_key(req_key);
-        let Some(actual_val) = normalized_actual.get(&key) else {
-            return false;
-        };
-        if req_val == "*" {
-            if actual_val.is_empty() {
-                return false;
-            }
-        } else if actual_val != req_val {
-            return false;
-        }
-    }
-    true
-}
-
 pub fn group_matches(
     hook_group: Option<&str>,
     group_id: Uuid,
@@ -455,7 +425,7 @@ pub struct NoteEventContext {
     pub frontmatter: BTreeMap<String, Value>,
     pub properties: HashMap<String, notes_peer::property_schema::PropertyObservation>,
     pub unavailable_property_keys: Vec<String>,
-    pub search_roster: SearchRoster,
+    pub search_roster: Arc<SearchRoster>,
     pub body: Option<String>,
     pub diff: Option<String>,
     pub archived_at_event: bool,
@@ -565,30 +535,6 @@ pub fn evaluate_hook(hook: &HookConfig, ctx: &NoteEventContext) -> MatchDecision
             .any(|p| glob_matches(p, &ctx.path) || glob_matches(p, &display_path))
     {
         return MatchDecision::no("note path does not match configured path globs");
-    }
-    if !hook.frontmatter.is_empty() {
-        if let Some(key) = hook
-            .frontmatter
-            .keys()
-            .find(|key| ctx.unavailable_property_keys.contains(&normalized_key(key)))
-        {
-            return MatchDecision::no(format!("property '{key}' is unavailable"));
-        }
-        let matches = hook.frontmatter.iter().all(|(key, required)| {
-            ctx.properties
-                .get(&normalized_key(key))
-                .is_some_and(|observation| {
-                    observation.matches_constraint(required)
-                        || (observation.property_type == notes_peer::FfiPropertyType::EntityMember
-                            && ctx
-                                .search_roster
-                                .resolve_member_operand(hook.as_member.as_deref(), required)
-                                .is_some_and(|id| observation.matches_member(id)))
-                })
-        });
-        if !matches {
-            return MatchDecision::no("note properties do not match filter");
-        }
     }
     MatchDecision::yes()
 }
@@ -700,6 +646,30 @@ impl HookSearchCatalog {
     }
 }
 
+fn hook_query(hook: &HookConfig) -> Option<Value> {
+    let mut clauses: Vec<_> = hook.where_clause.iter().cloned().collect();
+    clauses.extend(hook.frontmatter.iter().map(|(key, value)| {
+        let field = format!("property:{}", normalized_key(key));
+        if value == "*" {
+            serde_json::json!([field, "exists"])
+        } else {
+            serde_json::json!([field, "=", value])
+        }
+    }));
+    if clauses.is_empty() {
+        return None;
+    }
+    let filter = if clauses.len() == 1 {
+        clauses.pop().expect("single hook query clause")
+    } else {
+        serde_json::json!({"all": clauses})
+    };
+    Some(serde_json::json!({
+        "viewAs": hook.view_as.as_deref().unwrap_or("notes"),
+        "where": filter,
+    }))
+}
+
 fn build_search_engine_payload<'a>(
     hook: &'a HookConfig,
     ctx: &NoteEventContext,
@@ -739,12 +709,7 @@ fn build_search_engine_payload<'a>(
         },
         catalog_mappings: &scope.catalog_mappings,
         view_definitions: &scope.view_definitions,
-        view: hook.where_clause.as_ref().map(|where_clause| {
-            serde_json::json!({
-                "viewAs": hook.view_as.as_deref().unwrap_or("notes"),
-                "where": where_clause,
-            })
-        }),
+        view: hook_query(hook),
         view_path: scope.view_path.clone(),
         time_zone: hook.time_zone.as_deref(),
         now_ms: ctx.timestamp_ms,
@@ -1519,7 +1484,7 @@ fn build_note_context(
 ) -> Result<NoteEventContext> {
     let projection = peer.property_read_context(store)?;
     let (roster, types, unavailable_property_keys) = peer.captured_query_context(&projection);
-    let search_roster = SearchRoster::from_parts(roster, types);
+    let search_roster = Arc::new(SearchRoster::from_parts(roster, types));
     let group_slug = group_name
         .as_deref()
         .map(slugify_group_name)
@@ -1559,19 +1524,10 @@ fn build_note_context(
 
     let text = document.get_text("content").to_string();
     let content_sha256 = Some(sha256_hex(&text));
-    let registry = notes_peer::plugins::PluginRegistry::compiled();
-    let mut frontmatter = Frontmatter::parse(&text)
-        .and_then(|fm| fm.properties_map())
-        .unwrap_or_default();
-    frontmatter.retain(|k, _| registry.property_owner(k).is_none());
     let room = format!("note/{note_uuid}");
     let (observed, note_metadata) =
         peer.project_note_properties(store, &projection, &room, &text, document)?;
-    for (key, observation) in &observed.values {
-        if observation.provider == notes_peer::property_schema::PropertyProvider::Plugin {
-            frontmatter.insert(key.clone(), Value::String(observation.raw.clone()));
-        }
-    }
+    let frontmatter = hook_frontmatter(&observed.values);
     let latest = extract_note_changes_with_limit(
         document,
         store.author(),
@@ -1650,6 +1606,22 @@ fn build_note_context(
     })
 }
 
+fn hook_frontmatter(
+    properties: &HashMap<String, notes_peer::property_schema::PropertyObservation>,
+) -> BTreeMap<String, Value> {
+    use notes_peer::property_schema::PropertyProvider;
+    properties
+        .iter()
+        .filter(|(_, observed)| {
+            matches!(
+                observed.provider,
+                PropertyProvider::Authored | PropertyProvider::Plugin
+            )
+        })
+        .map(|(key, observed)| (key.clone(), observed.json_scalar()))
+        .collect()
+}
+
 #[derive(Clone, Debug)]
 struct KnownNoteState {
     path: String,
@@ -1658,6 +1630,7 @@ struct KnownNoteState {
     note_metadata: notes_peer::NoteMetadata,
     properties: HashMap<String, notes_peer::property_schema::PropertyObservation>,
     unavailable_property_keys: Vec<String>,
+    search_roster: Arc<SearchRoster>,
     last_markdown: String,
     last_saved_ms: Option<i64>,
     last_version: loro::VersionVector,
@@ -1714,7 +1687,8 @@ fn snapshot_known_notes(
     let mut map = HashMap::new();
     let files = store.file_catalog()?;
     let projection = peer.property_read_context(store)?;
-    let (_, _, unavailable_property_keys) = peer.captured_query_context(&projection);
+    let (roster, types, unavailable_property_keys) = peer.captured_query_context(&projection);
+    let search_roster = Arc::new(SearchRoster::from_parts(roster, types));
     for entry in files.winning_claims() {
         let room = format!("note/{}", entry.document);
         let (text, last_saved_ms, last_version, note_metadata, properties) =
@@ -1736,9 +1710,7 @@ fn snapshot_known_notes(
                 )
             };
         let sha = sha256_hex(&text);
-        let frontmatter = Frontmatter::parse(&text)
-            .and_then(|fm| fm.properties_map())
-            .unwrap_or_default();
+        let frontmatter = hook_frontmatter(&properties);
         map.insert(
             entry.document,
             KnownNoteState {
@@ -1748,6 +1720,7 @@ fn snapshot_known_notes(
                 note_metadata,
                 properties,
                 unavailable_property_keys: unavailable_property_keys.clone(),
+                search_roster: Arc::clone(&search_roster),
                 last_markdown: text,
                 last_saved_ms,
                 last_version,
@@ -2479,6 +2452,7 @@ fn process_ready_note(
             prev.archived || files.is_archived(&WorkspacePath::parse(&ctx.path)?);
         ctx.properties = prev.properties;
         ctx.unavailable_property_keys = prev.unavailable_property_keys;
+        ctx.search_roster = prev.search_roster;
         ctx.diff = unified_line_diff(&prev.last_markdown, "");
         ctx.body = Some(prev.last_markdown);
         return Ok(Some(ctx));
@@ -2562,6 +2536,7 @@ fn process_ready_note(
             note_metadata: ctx.note_metadata.clone(),
             properties: ctx.properties.clone(),
             unavailable_property_keys: ctx.unavailable_property_keys.clone(),
+            search_roster: Arc::clone(&ctx.search_roster),
             last_markdown: ctx.body.clone().unwrap_or_default(),
             last_saved_ms: current_last_saved_ms,
             last_version: current_version,
@@ -2600,98 +2575,6 @@ mod tests {
         assert!(glob_matches("**/*.md", "readme.md"));
         assert!(glob_matches("**/*.md", "a/b/c/readme.md"));
         assert!(glob_matches("**.md", "a/b/readme.md"));
-    }
-
-    #[test]
-    fn frontmatter_matches_exact_and_wildcard_presence() {
-        let mut actual = BTreeMap::new();
-        actual.insert("mosaico".into(), Value::String("@tango-agy".into()));
-        actual.insert("status".into(), Value::String("needs-decision".into()));
-        actual.insert("empty".into(), Value::String("   ".into()));
-
-        let mut req = BTreeMap::new();
-        req.insert("mosaico".into(), "*".into());
-        req.insert("status".into(), "needs-decision".into());
-        assert!(frontmatter_matches(&req, &actual));
-
-        // Wildcard rejects blank values.
-        let mut req_empty = BTreeMap::new();
-        req_empty.insert("empty".into(), "*".into());
-        assert!(!frontmatter_matches(&req_empty, &actual));
-
-        // Exact mismatch fails.
-        let mut req_wrong = BTreeMap::new();
-        req_wrong.insert("status".into(), "done".into());
-        assert!(!frontmatter_matches(&req_wrong, &actual));
-
-        // Missing key fails.
-        let mut req_missing = BTreeMap::new();
-        req_missing.insert("owner".into(), "*".into());
-        assert!(!frontmatter_matches(&req_missing, &actual));
-    }
-
-    fn sample_hook(id: &str, command: Vec<String>) -> HookConfig {
-        HookConfig {
-            id: id.to_owned(),
-            enabled: true,
-            group: Some("personal".to_owned()),
-            events: vec![HookEvent::NoteUpdated],
-            paths: vec!["projects/**/*.md".to_owned()],
-            frontmatter: BTreeMap::from([("workflow".to_owned(), "*".to_owned())]),
-            where_clause: None,
-            view_as: None,
-            view_path: None,
-            time_zone: None,
-            as_member: None,
-            ignore_local: true,
-            ignore_agent_edits: true,
-            debounce_secs: 0,
-            timeout_secs: 5,
-            command,
-            include_body: false,
-            include_diff: false,
-        }
-    }
-
-    fn sample_ctx(is_local: bool, agent_session_id: Option<&str>) -> NoteEventContext {
-        NoteEventContext {
-            event: HookEvent::NoteUpdated,
-            group_id: Uuid::nil(),
-            group_name: Some("Personal".to_owned()),
-            group_slug: Some("personal".to_owned()),
-            note_id: None,
-            path: "projects/spiti/ideas/hooks.md".to_owned(),
-            logical_path: None,
-            file_path: PathBuf::from("/tmp/projects/spiti/ideas/hooks.md"),
-            note_metadata: Default::default(),
-            timestamp_ms: 1_797_360_000_000,
-            content_sha256: Some("abc123".to_owned()),
-            author_id: Some("person-1".to_owned()),
-            author_name: Some("Pablo".to_owned()),
-            agent_session_id: agent_session_id.map(str::to_owned),
-            is_local_device: is_local,
-            edit_origin: EditOrigin::Unknown,
-            added_lines: 2,
-            removed_lines: 0,
-            frontmatter: BTreeMap::from([(
-                "workflow".to_owned(),
-                Value::String("@tango-agy".into()),
-            )]),
-            properties: notes_peer::property_schema::resolve_note_properties(
-                "---\nworkflow: '@tango-agy'\n---\nSECRET PRIVATE BODY",
-                &HashMap::new(),
-                None,
-                &Default::default(),
-                notes_peer::plugins::PluginRegistry::compiled(),
-                &HashMap::new(),
-            )
-            .values,
-            unavailable_property_keys: Vec::new(),
-            search_roster: Default::default(),
-            body: Some("---\nworkflow: '@tango-agy'\n---\nSECRET PRIVATE BODY".to_owned()),
-            diff: Some("@@ -1,1 +1,1 @@\n-old\n+SECRET PRIVATE DIFF\n".to_owned()),
-            archived_at_event: false,
-        }
     }
 
     #[test]

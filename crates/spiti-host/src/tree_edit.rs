@@ -17,7 +17,6 @@ use serde::{Deserialize, Serialize};
 use crate::{
     cli_path::{missing_note_error, resolve_existing_with_hint, resolve_for_write_checked},
     force::{ForceFlags, ForceOption},
-    frontmatter::{Frontmatter, normalized_key},
     link_rewrite::{extract_internal_links, image_insertion_offset, rewrite_links_for_move},
     outline::{
         ContentInput, DocumentOutline, ItemInput, ListKind, NodePatch, OrderedPatches, ParsedItem,
@@ -31,6 +30,7 @@ use crate::{
         validate_staged_writes,
     },
 };
+use notes_peer::frontmatter::{Frontmatter, normalized_key};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct TreeEditResult {

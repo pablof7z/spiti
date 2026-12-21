@@ -84,7 +84,6 @@ final class CrossPlatformFixturesTests: XCTestCase {
         XCTAssertEqual(view.title, "Projects")
         XCTAssertEqual(view.icon, "rectangle.split.3x1")
         XCTAssertEqual(view.viewAs, .kanban)
-        XCTAssertEqual(view.archived, .include)
         XCTAssertEqual(view.sort, .defaultRecent)
         XCTAssertEqual(view.effectiveKanbanConfig.columns.map(\.id), ["not-now", "__maybe__", "done"])
         XCTAssertTrue(view.effectiveKanbanConfig.columns[1].startsFolded)

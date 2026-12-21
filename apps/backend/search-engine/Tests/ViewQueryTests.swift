@@ -206,28 +206,17 @@ final class ViewQueryTests: XCTestCase {
         let cli = JSONDecoder()
         cli.userInfo[.requireCanonicalViewQuery] = true
 
-        // Default (exclude) hides archived folder and its descendants, but keeps root README and sibling prefix.
+        // Active discovery hides archived folder and its descendants, but keeps root README and sibling prefix.
         let defaultView = try cli.decode(WorkspaceView.self, from: Data(#"{"viewAs":"notes","where":["text","contains","hello"]}"#.utf8))
         XCTAssertEqual(
             ViewEvaluator.evaluate(view: defaultView, context: context).matchingNotePaths,
             Set(["active.md", "projects/old-2.md"])
         )
 
-        // Persisted include settings cannot widen active discovery.
-        let includeView = try cli.decode(WorkspaceView.self, from: Data(#"{"viewAs":"notes","archived":"include","where":["text","contains","hello"]}"#.utf8))
-        XCTAssertEqual(
-            ViewEvaluator.evaluate(view: includeView, context: context).matchingNotePaths,
-            Set(["active.md", "projects/old-2.md"])
-        )
-
-        // Intersecting active candidates with an archived-only filter yields no results.
-        let onlyView = try cli.decode(WorkspaceView.self, from: Data(#"{"viewAs":"notes","archived":"only"}"#.utf8))
-        let onlyResult = ViewEvaluator.evaluate(view: onlyView, context: context)
-        XCTAssertTrue(onlyResult.matchingNotePaths.isEmpty)
-        XCTAssertTrue(onlyResult.entries.isEmpty)
-
-        // Invalid archived value fails canonical decode.
-        XCTAssertThrowsError(try cli.decode(WorkspaceView.self, from: Data(#"{"viewAs":"notes","archived":"invalid"}"#.utf8)))
+        for mode in ["include", "exclude", "only", "invalid"] {
+            let retired = Data(#"{"viewAs":"notes","archived":"\#(mode)"}"#.utf8)
+            XCTAssertThrowsError(try cli.decode(WorkspaceView.self, from: retired))
+        }
     }
 
     func testTodoPropertyFiltersMatchLinkedOverridesAndMissingValues() {

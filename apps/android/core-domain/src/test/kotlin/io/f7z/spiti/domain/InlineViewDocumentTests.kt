@@ -4,7 +4,6 @@ import io.f7z.spiti.domain.markdown.MarkdownBlocks
 import io.f7z.spiti.domain.markdown.MarkdownFence
 import io.f7z.spiti.domain.markdown.ChecklistSegment
 import io.f7z.spiti.domain.markdown.SegmentedDocumentCodec
-import io.f7z.spiti.domain.views.ArchiveFilterMode
 import io.f7z.spiti.domain.views.InlineKanbanColumn
 import io.f7z.spiti.domain.views.KanbanBucket
 import io.f7z.spiti.domain.views.KanbanColumn
@@ -76,7 +75,6 @@ class InlineViewDocumentTests {
         assertEquals("Open work", resolution.view.title)
         assertEquals(ViewPresentation.TODOS, resolution.view.viewAs)
         assertEquals(TodoViewLayout.GROUPED, resolution.view.todoLayout)
-        assertEquals(ArchiveFilterMode.EXCLUDE, resolution.view.archived)
         assertEquals(base.sort.copy(limit = 2L), resolution.view.sort)
         assertEquals(3, resolution.view.filter.ruleCount)
         assertEquals(
@@ -295,7 +293,6 @@ class InlineViewDocumentTests {
         assertEquals(resolvedInline.viewAs, resolved.viewAs)
         assertEquals(resolvedInline.todoLayout, resolved.todoLayout)
         assertEquals(resolved.sort.copy(limit = 10L), resolvedInline.sort)
-        assertEquals(resolvedInline.archived, resolved.archived)
         assertEquals(resolvedInline.filter, resolved.filter)
         assertTrue(!resolved.showMatchingCount)
         assertTrue(resolved.showUnreadIndicator)
@@ -313,14 +310,10 @@ class InlineViewDocumentTests {
         val explicitRoundTrip = checkNotNull(ViewDocument.parse(hostPath, ViewDocument.serialize(explicit, explicitSource)))
         assertEquals(explicit, explicitRoundTrip)
         val overridden = resolveFile(explicitRoundTrip)
-        assertEquals(ArchiveFilterMode.EXCLUDE, overridden.archived)
         assertEquals(ViewPresentation.NOTES, overridden.viewAs)
         assertTrue(overridden.showMatchingCount)
         assertEquals(resolved.sort, overridden.sort)
 
-        val authorDefault = fileView.copy(authoredOptions = fileView.authoredOptions.orEmpty() + ViewDocument.Option.ARCHIVED)
-        val editedBody = ViewDocument.serialize(authorDefault, original)
-        assertEquals(ArchiveFilterMode.EXCLUDE, resolveFile(checkNotNull(ViewDocument.parse(hostPath, editedBody))).archived)
     }
 
 }

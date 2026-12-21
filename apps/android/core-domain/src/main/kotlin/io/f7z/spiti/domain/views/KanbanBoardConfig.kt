@@ -7,22 +7,6 @@ import kotlinx.serialization.Serializable
 import java.util.Locale
 
 @Serializable
-enum class ArchiveFilterMode {
-    @SerialName("exclude") EXCLUDE,
-    @SerialName("include") INCLUDE,
-    @SerialName("only") ONLY;
-
-    val label: String
-        get() = when (this) {
-            EXCLUDE -> "Exclude archived"
-            INCLUDE -> "Include archived"
-            ONLY -> "Archived only"
-        }
-
-
-}
-
-@Serializable
 enum class KanbanColumnColor {
     @SerialName("blue") BLUE,
     @SerialName("indigo") INDIGO,
