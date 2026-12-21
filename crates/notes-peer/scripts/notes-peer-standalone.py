@@ -36,7 +36,7 @@ REQUIRED_WARM_XCFRAMEWORK_ARTIFACTS = (
 )
 WARM_TEST_ARTIFACT_BASENAME = "libnotes_peer"
 WARM_TEST_ARTIFACT_SUFFIXES = (".rlib", ".rmeta", ".dylib", ".a")
-FORWARDED_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+FORWARDED_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
 
 
 def usage() -> str:
@@ -191,12 +191,20 @@ def run_supervised(command: list[str], env: dict[str, str]) -> int:
         signal.signal(signum, forward)
 
     try:
-        process = subprocess.Popen(
-            command,
-            cwd=str(ROOT),
-            env=env,
-            start_new_session=True,
-        )
+        try:
+            process = subprocess.Popen(
+                command,
+                cwd=str(ROOT),
+                env=env,
+                start_new_session=True,
+            )
+        except FileNotFoundError:
+            print(
+                f"notes-peer-standalone: {command[0]}: command not found",
+                file=sys.stderr,
+                flush=True,
+            )
+            return 127
         process_group = process.pid
         if interrupted_by is not None:
             try:
@@ -263,6 +271,17 @@ def parse_cli(argv: list[str]) -> tuple[bool, bool, pathlib.Path, list[str]]:
             continue
         if tok == "--test":
             test_args = argv[i + 1 :]
+            if "--" in test_args:
+                separator = test_args.index("--")
+                cargo_args = test_args[:separator]
+                binary_args = test_args[separator:]
+            else:
+                cargo_args = test_args
+                binary_args = []
+            if "--dry-run" in cargo_args:
+                dry_run = True
+                cargo_args = [arg for arg in cargo_args if arg != "--dry-run"]
+            test_args = [*cargo_args, *binary_args]
             if test_args_override_target_dir(test_args):
                 raise ValueError("--target-dir is not allowed under --test; use NOTES_PEER_STANDALONE_CARGO_TARGET_DIR")
             return dry_run, True, ROOT / "build" / "notes-peer-standalone", test_args
@@ -271,7 +290,10 @@ def parse_cli(argv: list[str]) -> tuple[bool, bool, pathlib.Path, list[str]]:
         # Positional out_dir for XCFramework build mode: reject trailing args (including --test).
         if i + 1 < len(argv):
             raise ValueError(f"unexpected argument {argv[i + 1]!r} after out_dir\n{usage()}")
-        return dry_run, False, pathlib.Path(tok).expanduser().resolve(), []
+        out_dir = pathlib.Path(tok).expanduser()
+        if not out_dir.is_absolute():
+            out_dir = ROOT / out_dir
+        return dry_run, False, out_dir.resolve(), []
     return dry_run, False, ROOT / "build" / "notes-peer-standalone", []
 
 
@@ -361,16 +383,18 @@ let package = Package(
     return 0
 
 
-def main(argv: list[str], *, admitted: bool = False) -> int:
+def main(
+    argv: list[str], *, admitted: bool = False, host_is_m3: bool | None = None
+) -> int:
     try:
         dry_run, test_mode, out_dir, test_args = parse_cli(argv)
     except ValueError as err:
         print(f"notes-peer-standalone: {err}", file=sys.stderr, flush=True)
         return 2
 
-    brand_raw = os.environ.get("SPITI_NOTES_PEER_TEST_CPU_BRAND")
-    brand_override = brand_raw.strip() if brand_raw and brand_raw.strip() else None
-    m3 = is_m3_host(brand_override)
+    # Production always detects the physical host. Tests inject this value through
+    # the Python entry point so no environment variable can bypass M3 admission.
+    m3 = is_m3_host(None) if host_is_m3 is None else host_is_m3
 
     # Enter M3 host build-slot first (no env bypass) so waiters queue behind holders
     # that may warm the cache or free space, and disk admission runs under the slot.
@@ -394,7 +418,15 @@ def main(argv: list[str], *, admitted: bool = False) -> int:
     lock_path = target_dir.parent / f"{target_dir.name}.lock"
     lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(
+                f"build-standalone-xcframework.sh: waiting for lock ({lock_path})...",
+                file=sys.stderr,
+                flush=True,
+            )
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
 
         # Re-check disk headroom & warm/cold status AFTER acquiring flock to prevent TOCTOU.
         rc = check_disk_admission(target_dir, test_mode, test_args, m3)

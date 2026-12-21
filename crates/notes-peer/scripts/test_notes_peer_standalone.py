@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import fcntl
+import importlib.util
 import os
 import pathlib
+import select
 import signal
 import stat
 import subprocess
@@ -13,11 +15,22 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 STANDALONE = REPO_ROOT / "crates" / "notes-peer" / "scripts" / "notes-peer-standalone.py"
 GIB = 1024**3
+ADMITTED_ENTRY = (
+    "import runpy, sys; "
+    "entry = runpy.run_path(sys.argv[1]); "
+    "raise SystemExit(entry['main'](sys.argv[2:], admitted=True, host_is_m3=True))"
+)
+
+STANDALONE_SPEC = importlib.util.spec_from_file_location("notes_peer_standalone", STANDALONE)
+assert STANDALONE_SPEC is not None and STANDALONE_SPEC.loader is not None
+STANDALONE_MODULE = importlib.util.module_from_spec(STANDALONE_SPEC)
+STANDALONE_SPEC.loader.exec_module(STANDALONE_MODULE)
 
 
 def write_executable(path: pathlib.Path, source: str) -> pathlib.Path:
@@ -46,7 +59,7 @@ with (state / "build.lock").open("a+") as lock:
         except ProcessLookupError:
             pass
 
-    for forwarded in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    for forwarded in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
         signal.signal(forwarded, forward)
     returncode = child.wait()
 sys.exit(128 - returncode if returncode < 0 else returncode)
@@ -69,7 +82,7 @@ def drain(signum, _frame):
     time.sleep(float(os.environ.get("FAKE_COMPILER_DRAIN_SECONDS", "0.75")))
     raise SystemExit(128 + signum)
 
-for forwarded in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+for forwarded in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
     signal.signal(forwarded, drain)
 ready.write_text(str(os.getpid()), encoding="utf-8")
 while True:
@@ -79,7 +92,7 @@ while True:
 def exit_promptly(signum, _frame):
     os._exit(128 + signum)
 
-for forwarded in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+for forwarded in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
     signal.signal(forwarded, exit_promptly)
 child = subprocess.Popen([sys.executable, "-c", compiler])
 sys.exit(child.wait())
@@ -108,11 +121,34 @@ class NotesPeerStandaloneTests(unittest.TestCase):
             BUILD_SLOT_STATE_DIR=str(self.slot_state),
             NOTES_PEER_STANDALONE_CARGO_TARGET_DIR=str(self.target),
             SPITI_NOTES_PEER_BUILD_SLOT_BIN=str(self.slot),
-            SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
             SPITI_NOTES_PEER_TEST_FREE_BYTES=str(80 * GIB),
         )
         env.update(extra)
         return env
+
+    def command(self, *argv: str) -> list[str]:
+        return [sys.executable, "-c", ADMITTED_ENTRY, str(STANDALONE), *argv]
+
+    def slot_command(self, *argv: str) -> list[str]:
+        return [
+            str(self.slot),
+            "run",
+            "--label",
+            "NotesPeer Standalone Test",
+            "--",
+            *self.command(*argv),
+        ]
+
+    def run_wrapper(
+        self, *argv: str, env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            self.command(*argv),
+            env=env or self.env(),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
 
     def wait_for(self, condition, message: str, timeout: float = 5.0) -> None:
         deadline = time.monotonic() + timeout
@@ -141,12 +177,12 @@ class NotesPeerStandaloneTests(unittest.TestCase):
             ("test", ["--test"]),
             ("xcframework", [str(self.root / "output")]),
         ):
-            for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT):
                 with self.subTest(mode=mode, signal=signal.Signals(signum).name):
                     ready = self.root / f"{mode}-{signum}-ready"
                     draining = self.root / f"{mode}-{signum}-draining"
                     process = subprocess.Popen(
-                        [sys.executable, str(STANDALONE), *argv],
+                        self.slot_command(*argv),
                         env=self.env(
                             FAKE_COMPILER_READY=str(ready),
                             FAKE_COMPILER_DRAINING=str(draining),
@@ -182,12 +218,10 @@ class NotesPeerStandaloneTests(unittest.TestCase):
         deps.mkdir(parents=True)
         (deps / "libunrelated_crate-deadbeef.rlib").write_bytes(b"reusable but unrelated")
 
-        cold = subprocess.run(
-            [sys.executable, str(STANDALONE), "--dry-run", "--test"],
+        cold = self.run_wrapper(
+            "--dry-run",
+            "--test",
             env=self.env(SPITI_NOTES_PEER_TEST_FREE_BYTES=str(50 * GIB)),
-            capture_output=True,
-            text=True,
-            timeout=5,
         )
         self.assertEqual(cold.returncode, 2, cold.stderr)
         self.assertIn("refusing cold notes-peer Cargo test", cold.stderr)
@@ -196,36 +230,112 @@ class NotesPeerStandaloneTests(unittest.TestCase):
         # ordinary Cargo dependency builds may use libnotes_peer-<hash>.rlib.
         notes_peer = deps / "libnotes_peer.rlib"
         notes_peer.write_bytes(b"reusable NotesPeer artifact")
-        warm = subprocess.run(
-            [sys.executable, str(STANDALONE), "--dry-run", "--test"],
+        warm = self.run_wrapper(
+            "--dry-run",
+            "--test",
             env=self.env(SPITI_NOTES_PEER_TEST_FREE_BYTES=str(50 * GIB)),
-            capture_output=True,
-            text=True,
-            timeout=5,
         )
         self.assertEqual(warm.returncode, 0, warm.stderr)
         self.assertIn("DRY-RUN: cargo test --locked -p notes-peer", warm.stdout)
 
         notes_peer.write_bytes(b"")
-        zero_byte = subprocess.run(
-            [sys.executable, str(STANDALONE), "--dry-run", "--test"],
+        zero_byte = self.run_wrapper(
+            "--dry-run",
+            "--test",
             env=self.env(SPITI_NOTES_PEER_TEST_FREE_BYTES=str(50 * GIB)),
-            capture_output=True,
-            text=True,
-            timeout=5,
         )
         self.assertEqual(zero_byte.returncode, 2, zero_byte.stderr)
         self.assertIn("refusing cold notes-peer Cargo test", zero_byte.stderr)
 
         (deps / "libnotes_peer-cafebabe.rmeta").write_bytes(b"hashed NotesPeer artifact")
-        hashed = subprocess.run(
-            [sys.executable, str(STANDALONE), "--dry-run", "--test"],
+        hashed = self.run_wrapper(
+            "--dry-run",
+            "--test",
             env=self.env(SPITI_NOTES_PEER_TEST_FREE_BYTES=str(50 * GIB)),
-            capture_output=True,
-            text=True,
-            timeout=5,
         )
         self.assertEqual(hashed.returncode, 0, hashed.stderr)
+
+    def test_cpu_brand_environment_cannot_bypass_m3_detection(self) -> None:
+        env = self.env(SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M1 Max")
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(STANDALONE_MODULE, "is_m3_host", return_value=True) as detect,
+            mock.patch.object(STANDALONE_MODULE, "enter_build_slot", return_value=73) as enter,
+        ):
+            returncode = STANDALONE_MODULE.main(["--dry-run", "--test"])
+
+        self.assertEqual(returncode, 73)
+        detect.assert_called_once_with(None)
+        enter.assert_called_once()
+
+    def test_dry_run_is_preserved_after_test_mode_flag(self) -> None:
+        result = self.run_wrapper("--test", "--dry-run", "specific_test")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout.strip(),
+            "DRY-RUN: cargo test --locked -p notes-peer specific_test",
+        )
+
+        dry_run, test_mode, _out_dir, test_args = STANDALONE_MODULE.parse_cli(
+            ["--test", "--", "--dry-run"]
+        )
+        self.assertFalse(dry_run)
+        self.assertTrue(test_mode)
+        self.assertEqual(test_args, ["--", "--dry-run"])
+
+    def test_relative_xcframework_output_is_resolved_beneath_repository_root(self) -> None:
+        _dry_run, test_mode, out_dir, _test_args = STANDALONE_MODULE.parse_cli(
+            ["relative-output"]
+        )
+        self.assertFalse(test_mode)
+        self.assertEqual(out_dir, (REPO_ROOT / "relative-output").resolve())
+
+    def test_missing_tool_returns_shell_compatible_127_without_traceback(self) -> None:
+        missing_bin = self.root / "missing-bin"
+        missing_bin.mkdir()
+        result = self.run_wrapper("--test", env=self.env(PATH=str(missing_bin)))
+        self.assertEqual(result.returncode, 127)
+        self.assertEqual(
+            result.stderr.strip(),
+            "notes-peer-standalone: cargo: command not found",
+        )
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_private_lock_wait_reports_original_diagnostic(self) -> None:
+        resolved_target = self.target.resolve()
+        lock_path = resolved_target.parent / f"{resolved_target.name}.lock"
+        lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        process = subprocess.Popen(
+            self.command("--dry-run", "--test"),
+            env=self.env(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            assert process.stderr is not None
+            ready, _writable, _exceptional = select.select([process.stderr], [], [], 5)
+            self.assertTrue(ready, "timed out waiting for private-lock diagnostic")
+            first_stderr = process.stderr.readline()
+            self.assertEqual(
+                first_stderr,
+                f"build-standalone-xcframework.sh: waiting for lock ({lock_path})...\n",
+            )
+            self.assertIsNone(process.poll(), "wrapper exited instead of waiting for private lock")
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            stdout, stderr = process.communicate(timeout=5)
+            self.assertEqual(process.returncode, 0, first_stderr + stderr)
+            self.assertIn("DRY-RUN: cargo test --locked -p notes-peer", stdout)
+        finally:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            os.close(lock_fd)
+            if process.poll() is None:
+                process.kill()
+            process.communicate(timeout=5)
 
 
 if __name__ == "__main__":
