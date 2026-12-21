@@ -240,6 +240,7 @@ struct InvertedFacetTables {
     let byTag: [String: [Int32]]
     let byPropertyKey: [String: [Int32]]
     fileprivate let byPropertyKeyValue: [PropertyKeyValue: [Int32]]
+    let nonTextPropertyIDs: [String: [Int32]]
     let byStatus: [String: [Int32]]
     let byMentionedMember: [UUID: [Int32]]
     let byPathPrefix: [String: [Int32]]
