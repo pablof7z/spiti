@@ -150,7 +150,9 @@ impl<'a> FolderProjection<'a> {
     pub fn reconcile_notes(&mut self) -> Result<bool> {
         let local_unlinked = self.files.uses_ignore_rules() && !self.store.contains(PEOPLE_ROOM)?;
         let (mut changed, paths, mut catalog_vv) = self.prepare_reconcile_notes()?;
-        changed |= self.reconcile_note_batch(&paths, &mut catalog_vv)?;
+        let mut pending_checked = Vec::new();
+        changed |= self.reconcile_note_batch(&paths, &mut catalog_vv, &mut pending_checked)?;
+        changed |= self.flush_pending_checked_sync(&pending_checked)?;
         if !local_unlinked {
             changed |= self.reconcile_assets()?;
             changed |= self.reconcile_settings()?;
@@ -189,11 +191,21 @@ impl<'a> FolderProjection<'a> {
             FolderProjection::new(&mut guard, files)
                 .prepare_reconcile_notes_with_disk_paths(disk.notes)?
         };
+        let mut pending_checked = Vec::new();
         for chunk in paths.chunks(RECONCILE_CHUNK_SIZE) {
             std::thread::yield_now();
             let mut guard = store.lock().map_err(|_| lock_err())?;
+            changed |= FolderProjection::new(&mut guard, files).reconcile_note_batch(
+                chunk,
+                &mut catalog_vv,
+                &mut pending_checked,
+            )?;
+        }
+        if !pending_checked.is_empty() {
+            std::thread::yield_now();
+            let mut guard = store.lock().map_err(|_| lock_err())?;
             changed |= FolderProjection::new(&mut guard, files)
-                .reconcile_note_batch(chunk, &mut catalog_vv)?;
+                .flush_pending_checked_sync(&pending_checked)?;
         }
         if !local_unlinked {
             let (assets_changed, asset_paths, mut assets_vv) = {
@@ -340,6 +352,7 @@ impl<'a> FolderProjection<'a> {
         &mut self,
         paths: &[String],
         catalog_vv: &mut Vec<u8>,
+        pending_checked: &mut Vec<(WorkspacePath, Option<String>, String)>,
     ) -> Result<bool> {
         let mut changed = false;
         let current_vv = self.store.load(CATALOG_ROOM)?.document.oplog_vv().encode();
@@ -350,7 +363,7 @@ impl<'a> FolderProjection<'a> {
         let mut cache: Option<CatalogCache> = None;
         for path in paths {
             let parsed = WorkspacePath::parse(path)?;
-            match self.reconcile_external_with_cache(&parsed, &mut cache) {
+            match self.reconcile_external_with_cache(&parsed, &mut cache, pending_checked) {
                 Ok(did_change) => changed |= did_change,
                 Err(_) => {
                     cache = None;
@@ -363,6 +376,30 @@ impl<'a> FolderProjection<'a> {
             None => self.store.load(CATALOG_ROOM)?.document.oplog_vv().encode(),
         };
         Ok(changed)
+    }
+
+    fn flush_pending_checked_sync(
+        &mut self,
+        pending_checked: &[(WorkspacePath, Option<String>, String)],
+    ) -> Result<bool> {
+        if pending_checked.is_empty() {
+            return Ok(false);
+        }
+        let planned = crate::workspace_ops::plan_checked_sync_updates(
+            self.store,
+            pending_checked,
+            &[],
+            &std::collections::BTreeMap::new(),
+        )?;
+        if planned.is_empty() {
+            return Ok(false);
+        }
+        let applied = crate::workspace_ops::apply_checked_sync_updates(
+            self.store,
+            Some(self.files),
+            &planned,
+        )?;
+        Ok(!applied.is_empty())
     }
 
     /// Deterministically resolves concurrent catalog conflicts (multiple active
@@ -1225,13 +1262,19 @@ impl<'a> FolderProjection<'a> {
     /// Returns `true` if any CRDT state or disk file changed.
     pub fn reconcile_external(&mut self, path: &WorkspacePath) -> Result<bool> {
         let mut cache = None;
-        self.reconcile_external_with_cache(path, &mut cache)
+        let mut pending_checked = Vec::new();
+        let mut changed =
+            self.reconcile_external_with_cache(path, &mut cache, &mut pending_checked)?;
+        drop(cache);
+        changed |= self.flush_pending_checked_sync(&pending_checked)?;
+        Ok(changed)
     }
 
     fn reconcile_external_with_cache(
         &mut self,
         path: &WorkspacePath,
         cache: &mut Option<CatalogCache>,
+        pending_checked: &mut Vec<(WorkspacePath, Option<String>, String)>,
     ) -> Result<bool> {
         let contents = self.files.read(path)?;
         if cache.is_none() {
@@ -1270,6 +1313,7 @@ impl<'a> FolderProjection<'a> {
                     Some(&projection),
                 )?;
                 cache.record_insert(id, path.clone());
+                pending_checked.push((path.clone(), None, text));
                 return Ok(true);
             }
             return Ok(false);
@@ -1458,6 +1502,7 @@ impl<'a> FolderProjection<'a> {
             self.store.save_with_projection(&[], Some(&projection))?;
             return Ok(false);
         }
+        let before_markdown = checkpoint.document.get_text("content").to_string();
         let base = projection
             .as_ref()
             .map(|job| VersionVector::decode(&job.expected_version))
@@ -1471,6 +1516,7 @@ impl<'a> FolderProjection<'a> {
             &text,
             unix_timestamp_ms(),
         )?;
+        let after_markdown = checkpoint.document.get_text("content").to_string();
         let job = FileProjection {
             room,
             path: path.as_str().to_owned(),
@@ -1484,6 +1530,9 @@ impl<'a> FolderProjection<'a> {
         self.finish_projection(job, &checkpoint)?;
         if let Some((id, hash)) = displaced_edit {
             self.files.remove_displaced(path, id, hash)?;
+        }
+        if before_markdown != after_markdown {
+            pending_checked.push((path.clone(), Some(before_markdown), after_markdown));
         }
         Ok(true)
     }
@@ -1509,11 +1558,32 @@ impl<'a> FolderProjection<'a> {
         path: &WorkspacePath,
         checkpoint: &RoomCheckpoint,
     ) -> Result<()> {
+        let _ = self.project_or_reconcile_room_at_path_no_checked_sync(room, path, checkpoint)?;
+        Ok(())
+    }
+
+    /// Non-flushing projection used by `save_notes_inner`, `apply_note_edit_inner`, and
+    /// `apply_checked_sync_updates`. Never re-enters checked-sync propagation; returns
+    /// `Some(merged_markdown)` when an external disk edit was merged during projection.
+    pub(crate) fn project_or_reconcile_room_at_path_no_checked_sync(
+        &mut self,
+        room: &str,
+        path: &WorkspacePath,
+        checkpoint: &RoomCheckpoint,
+    ) -> Result<Option<String>> {
         let previous = self.store.projection(room)?;
         let disk_missing = self.files.read(path)?.is_none();
         if previous.as_ref().is_some_and(|job| job.pending) && !disk_missing {
-            let _ = self.reconcile_external(path)?;
-            return Ok(());
+            let mut cache = None;
+            let mut ignored_pending = Vec::new();
+            let changed =
+                self.reconcile_external_with_cache(path, &mut cache, &mut ignored_pending)?;
+            return Ok(changed.then(|| {
+                self.store
+                    .load(room)
+                    .map(|cp| cp.document.get_text("content").to_string())
+                    .unwrap_or_default()
+            }));
         }
         let expected_str = if disk_missing {
             None
@@ -1542,7 +1612,8 @@ impl<'a> FolderProjection<'a> {
                 job.expected = Some(blake3::hash(text.as_bytes()).to_hex().to_string());
                 job.expected_version = checkpoint.document.oplog_vv().encode();
                 job.pending = false;
-                self.store.save_with_projection(&[], Some(&job))
+                self.store.save_with_projection(&[], Some(&job))?;
+                Ok(None)
             }
             ProjectionOutcome::ExternalEdit => {
                 if self.files.read(path)?.is_none() {
@@ -1554,15 +1625,32 @@ impl<'a> FolderProjection<'a> {
                         job.expected = Some(blake3::hash(text.as_bytes()).to_hex().to_string());
                         job.expected_version = checkpoint.document.oplog_vv().encode();
                         job.pending = false;
-                        return self.store.save_with_projection(&[], Some(&job));
+                        self.store.save_with_projection(&[], Some(&job))?;
+                        return Ok(None);
                     }
                 }
-                let _ = self.reconcile_external(path)?;
-                Ok(())
+                let mut cache = None;
+                let mut ignored_pending = Vec::new();
+                let changed =
+                    self.reconcile_external_with_cache(path, &mut cache, &mut ignored_pending)?;
+                Ok(changed.then(|| {
+                    self.store
+                        .load(room)
+                        .map(|cp| cp.document.get_text("content").to_string())
+                        .unwrap_or_default()
+                }))
             }
             ProjectionOutcome::DisplacedExternalEdit { .. } => {
-                let _ = self.reconcile_external(path)?;
-                Ok(())
+                let mut cache = None;
+                let mut ignored_pending = Vec::new();
+                let changed =
+                    self.reconcile_external_with_cache(path, &mut cache, &mut ignored_pending)?;
+                Ok(changed.then(|| {
+                    self.store
+                        .load(room)
+                        .map(|cp| cp.document.get_text("content").to_string())
+                        .unwrap_or_default()
+                }))
             }
         }
     }
@@ -1834,8 +1922,11 @@ mod tests {
         let first_chunk = chunks.next().expect("first chunk");
         let second_chunk = chunks.next().expect("second chunk");
 
-        FolderProjection::new(&mut store, &root)
-            .reconcile_note_batch(first_chunk, &mut catalog_vv)?;
+        FolderProjection::new(&mut store, &root).reconcile_note_batch(
+            first_chunk,
+            &mut catalog_vv,
+            &mut Vec::new(),
+        )?;
 
         // Simulate a remote peer tombstoning `note-0069.md` in CATALOG_ROOM between chunks.
         let catalog_doc = store.load(CATALOG_ROOM)?;
@@ -1847,8 +1938,11 @@ mod tests {
         catalog.delete(&catalog_doc.document, target.document)?;
         store.save(CATALOG_ROOM, &catalog_doc)?;
 
-        FolderProjection::new(&mut store, &root)
-            .reconcile_note_batch(second_chunk, &mut catalog_vv)?;
+        FolderProjection::new(&mut store, &root).reconcile_note_batch(
+            second_chunk,
+            &mut catalog_vv,
+            &mut Vec::new(),
+        )?;
 
         let after_catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
         let resurrected: Vec<_> = after_catalog

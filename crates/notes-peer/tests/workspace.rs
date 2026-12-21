@@ -149,7 +149,9 @@ async fn stale_editor_edits_preserve_peer_insertions_and_delete_only_the_observe
                 .markdown
                 .contains("[burst]")
         );
-        let saved = editor.apply_note_edit((*path).into(), baseline.clone(), (*draft).into())?;
+        let saved = editor
+            .apply_note_edit((*path).into(), baseline.clone(), (*draft).into())?
+            .snapshot;
         assert_eq!(&saved.markdown, expected, "{path}");
     }
     editor.synchronize().await?;

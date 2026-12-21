@@ -1,4 +1,5 @@
 import Foundation
+import NotesPeer
 
 struct WorkspaceTagSummary: Equatable, Identifiable, Hashable {
     let tag: String
@@ -46,6 +47,14 @@ struct WorkspaceEntrySummary: Equatable, Identifiable, Hashable {
 
     var displayTitle: String {
         WorkspaceArchiveDisplay.titled(title, isArchived: isArchived)
+    }
+
+    var checkedProperty: Bool? {
+        guard let raw = frontmatterProperties["checked"] else { return nil }
+        if case .boolean(let value) = parsePropertyValue(rawValue: raw, propertyType: .boolean) {
+            return value
+        }
+        return nil
     }
 
     /// Value-based contact phone extraction (looks for a phone-like scalar value on contact notes,
@@ -453,6 +462,10 @@ struct WorkspaceIndex {
             summary.memberEntityIDs = pageMetadata.memberEntityIDs
             summary.mentionedMemberIDs = pageMetadata.allMentionedMemberIDs
             summary.frontmatterProperties = pageMetadata.frontmatterProperties
+            if summary.frontmatterProperties["checked"] == nil,
+               let rustChecked = readCheckedProperty(markdown: source) {
+                summary.frontmatterProperties["checked"] = rustChecked ? "true" : "false"
+            }
             summary.isDirectlyArchived = document.isArchived
                 && !WorkspacePath.isRoot(path)
             let previewBody = pageMetadata.blocks.filter { !$0.isChecklist }.map(\.rawText).joined(separator: "\n")
@@ -578,7 +591,16 @@ struct WorkspaceIndex {
         let contactTags = contactTagCounts
             .map { WorkspaceTagSummary(tag: $0.key, count: $0.value) }
             .sorted { ($0.count, $1.tag) > ($1.count, $0.tag) }
-        let todos = WorkspaceTodoExtractor.buildSnapshot(groups: todoGroups, fallbackNames: todoFallbackNames)
+        let entriesByLowerPath = Dictionary(
+            resolvedEntries.map { ($0.path.lowercased(), $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let resolvedTodoGroups = WorkspaceTodoExtractor.resolvingLinkedChecked(
+            groups: todoGroups,
+            pathCatalog: pathCatalog,
+            entryForLowerPath: { entriesByLowerPath[$0] }
+        )
+        let todos = WorkspaceTodoExtractor.buildSnapshot(groups: resolvedTodoGroups, fallbackNames: todoFallbackNames)
         let calendar = WorkspaceCalendarExtractor.buildSnapshot(items: calendarItems, fallbackNames: calendarFallbackNames)
         let allPropertyKeys = propertyKeysByID.values.sorted {
             $0.localizedCaseInsensitiveCompare($1) == .orderedAscending

@@ -50,13 +50,20 @@ struct SegmentedChecklistSection: View {
             ForEach(items) { item in
                 let isFocused = focusedItemID == item.id && allowsChecklistEditing
                 let resolvedLinkedNote = item.linkTarget.flatMap { store.linkedNoteSummary($0, from: parentPath) }
-                let title = resolvedLinkedNote?.title ?? displayTitleForItem(item)
-                let due = dueDateForItem(item)
-                let assignedReference = assignedReferenceForItem(item)
-                let preview = previewForItem(item)
+                let effectiveItem: SegmentedChecklistItem = {
+                    guard let linkedChecked = resolvedLinkedNote?.checkedProperty,
+                          linkedChecked != item.isChecked else { return item }
+                    var copy = item
+                    copy.isChecked = linkedChecked
+                    return copy
+                }()
+                let title = resolvedLinkedNote?.title ?? displayTitleForItem(effectiveItem)
+                let due = dueDateForItem(effectiveItem)
+                let assignedReference = assignedReferenceForItem(effectiveItem)
+                let preview = previewForItem(effectiveItem)
 
                 SegmentedChecklistRow(
-                    item: item,
+                    item: effectiveItem,
                     resolvedLinkedNote: resolvedLinkedNote,
                     parentPath: parentPath,
                     linkMetadataTick: linkMetadataTick,
@@ -97,7 +104,7 @@ struct SegmentedChecklistSection: View {
                     onOpenLink: onOpenLink
                 )
                 .modifier(ChecklistReorderModifier(
-                    item: item,
+                    item: effectiveItem,
                     title: title,
                     accent: accent,
                     isEnabled: allowsChecklistEditing,
@@ -124,8 +131,8 @@ struct SegmentedChecklistSection: View {
                             onToggle(item.id)
                         } label: {
                             Label(
-                                item.isChecked ? "Mark as Incomplete" : "Mark as Completed",
-                                systemImage: item.isChecked ? "circle" : "checkmark.circle"
+                                effectiveItem.isChecked ? "Mark as Incomplete" : "Mark as Completed",
+                                systemImage: effectiveItem.isChecked ? "circle" : "checkmark.circle"
                             )
                         }
 

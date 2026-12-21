@@ -45,7 +45,7 @@ const MAX_COMPONENT_BYTES: usize = 240;
 
 pub const SETTINGS_FILE_NAME: &str = ".settings.json";
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct WorkspacePath(String);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]

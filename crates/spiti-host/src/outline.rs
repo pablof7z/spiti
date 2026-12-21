@@ -263,47 +263,10 @@ pub fn resolve_link_target(source: &WorkspacePath, raw_target: &str) -> Option<W
 /// - Standard Markdown link: `[Title](groceries/buy-cheese.md)`
 /// - Wikilink: `[[groceries/buy-cheese.md]]` or `[[groceries/buy-cheese.md|Title]]`
 pub fn parse_item_link(text: &str) -> (Option<String>, Option<String>) {
-    let trimmed = text.trim();
-    // Wikilink: [[target]] or [[target|label]]
-    if let Some(inner) = trimmed
-        .strip_prefix("[[")
-        .and_then(|s| s.strip_suffix("]]"))
-    {
-        if let Some((target, label)) = inner.split_once('|') {
-            return (
-                Some(target.trim().to_owned()),
-                Some(label.trim().to_owned()),
-            );
-        }
-        return (Some(inner.trim().to_owned()), None);
+    match notes_peer::linked_checklist::parse_link_only_content(text) {
+        Some((target, label)) => (Some(target.to_owned()), label.map(str::to_owned)),
+        None => (None, None),
     }
-    // Standard Markdown link: [label](target)
-    if trimmed.starts_with('[')
-        && trimmed.ends_with(')')
-        && let Some(mid) = trimmed.find("](")
-    {
-        let label = trimmed[1..mid].trim();
-        let target = trimmed[mid + 2..trimmed.len() - 1].trim();
-        if !target.is_empty() && !target.contains("://") {
-            return (
-                Some(target.to_owned()),
-                if label.is_empty() {
-                    None
-                } else {
-                    Some(label.to_owned())
-                },
-            );
-        }
-    }
-    // Title-less bracket link: [relPath.md]
-    if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        let inner = inner.trim();
-        if !inner.is_empty() && !inner.contains(']') && inner.to_ascii_lowercase().ends_with(".md")
-        {
-            return (Some(inner.to_owned()), None);
-        }
-    }
-    (None, None)
 }
 
 /// Formats a list item line (always title-less relative link when file-backed).
@@ -696,8 +659,12 @@ where
     }
 
     obj.insert("title".into(), Value::String(display_title));
-    if let Some(checked) = item.checked {
-        obj.insert("checked".into(), Value::Bool(checked));
+    if let Some(line_checked) = item.checked {
+        let child_checked = child_props.get("checked").and_then(Value::as_bool);
+        obj.insert(
+            "checked".into(),
+            Value::Bool(child_checked.unwrap_or(line_checked)),
+        );
     }
     for (k, v) in child_props {
         if !matches!(
@@ -1043,9 +1010,17 @@ pub fn materialize_item_input(
                 }
                 None => ContentInput::Markdown(format!("# {item_title}")),
             };
+            let mut child_props = spec.properties.clone();
+            if checked == Some(true)
+                && !child_props.keys().any(|k| {
+                    notes_peer::property_schema::normalize_property_key_str(k) == "checked"
+                })
+            {
+                child_props.insert("checked".into(), Value::Bool(true));
+            }
             render_note_tree(
                 &child_path,
-                &spec.properties,
+                &child_props,
                 Some(&child_content),
                 existing_keys,
                 out_notes,

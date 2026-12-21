@@ -27,8 +27,8 @@ use crate::{
     },
     workspace_peer::FolderWorkspace,
     write_tx::{
-        EditSession, NoteEdit, NoteSplice, StagedWrite, commit_staged_writes, sha256_hex,
-        validate_staged_writes,
+        EditSession, ExpandedStagedWrite, NoteEdit, NoteSplice, StagedWrite, commit_staged_writes,
+        expand_staged_writes_with_checked_sync, sha256_hex, validate_staged_writes,
     },
 };
 
@@ -1013,6 +1013,7 @@ async fn apply_tree_changes(
         let mut touched_for_baseline_check: Vec<(WorkspacePath, &'static str, bool)> = Vec::new();
         let mut pending_add_to: Vec<(WorkspacePath, Vec<String>)> = Vec::new();
         let mut pending_plugin_props: Vec<(WorkspacePath, String, String, Value)> = Vec::new();
+        let mut forced_checked_targets: Vec<(WorkspacePath, bool)> = Vec::new();
         let mut allowed_broken_link_notes: HashSet<String> = HashSet::new();
 
         for (raw_path, patch) in &patches.0 {
@@ -1362,9 +1363,28 @@ async fn apply_tree_changes(
                             photo.append_to(&mut overlay, child_path)?;
                             continue;
                         }
-                        let (fm_props, plugin_props) = partition_properties(&patch.properties);
+                        let (mut fm_props, plugin_props) = partition_properties(&patch.properties);
                         for (plugin_id, key, val) in plugin_props {
                             pending_plugin_props.push((child_path.clone(), plugin_id, key, val));
+                        }
+                        let child_exists = child_path != &parent_path
+                            && overlay.get_text(child_path).is_some();
+                        let route_checked_to_child = patch.checked.is_some()
+                            && (child_exists
+                                || patch.content.is_some()
+                                || patch.add.is_some()
+                                || patch.replace.is_some()
+                                || !fm_props.is_empty());
+                        if route_checked_to_child
+                            && let Some(target_checked) = patch.checked
+                        {
+                            if !fm_props.keys().any(|k| {
+                                notes_peer::property_schema::normalize_property_key_str(k)
+                                    == "checked"
+                            }) {
+                                fm_props.insert("checked".into(), Value::Bool(target_checked));
+                            }
+                            forced_checked_targets.push((child_path.clone(), target_checked));
                         }
                         let needs_child_edit = patch.content.is_some()
                             || patch.add.is_some()
@@ -1386,7 +1406,7 @@ async fn apply_tree_changes(
                                 &mut blocked,
                             )?;
                         }
-                        if patch.checked.is_some() {
+                        if patch.checked.is_some() && !route_checked_to_child {
                             let rel = relative_link_path(&parent_path, child_path);
                             lines[item.line_index] = format!(
                                 "{indent_prefix}{}",
@@ -1421,9 +1441,17 @@ async fn apply_tree_changes(
                             child_title,
                             &existing_keys,
                         )?;
-                        let (fm_props, plugin_props) = partition_properties(&patch.properties);
+                        let (mut fm_props, plugin_props) = partition_properties(&patch.properties);
                         for (plugin_id, key, val) in plugin_props {
                             pending_plugin_props.push((child_path.clone(), plugin_id, key, val));
+                        }
+                        if new_checked == Some(true)
+                            && !fm_props.keys().any(|k| {
+                                notes_peer::property_schema::normalize_property_key_str(k)
+                                    == "checked"
+                            })
+                        {
+                            fm_props.insert("checked".into(), Value::Bool(true));
                         }
                         let mut generated = Vec::new();
                         let default_content = ContentInput::Markdown(format!("# {child_title}"));
@@ -1581,7 +1609,16 @@ async fn apply_tree_changes(
             .collect();
         dirty_notes.sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
 
-        let staged = build_staged_writes(&dirty_notes);
+        let raw_staged = build_staged_writes(&dirty_notes);
+        let expanded_writes = expand_staged_writes_with_checked_sync(
+            store,
+            &raw_staged,
+            &forced_checked_targets,
+        )?;
+        let staged: Vec<StagedWrite<'_>> = expanded_writes
+            .iter()
+            .map(ExpandedStagedWrite::as_staged_write)
+            .collect();
 
         if let Some(violation) = validate_staged_writes(store, files, &staged)? {
             let resolver = if violation.is_existing {
@@ -1599,7 +1636,7 @@ async fn apply_tree_changes(
         }
 
         if dry_run {
-            let mut results: Vec<TreeEditResult> = dirty_notes
+            let mut results: Vec<TreeEditResult> = expanded_writes
                 .iter()
                 .map(|n| {
                     let (status, display) = match (&n.original, &n.current) {

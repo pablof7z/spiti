@@ -1059,4 +1059,14 @@ impl CheckpointStore {
         self.ensure_search_index_populated()?;
         search_index::query_candidate_rooms(&self.db, view_json, member_id)
     }
+
+    pub fn checklist_link_candidates(&mut self) -> Result<Vec<(String, String)>> {
+        self.ensure_search_index_populated()?;
+        search_index::checklist_link_candidates(&self.db)
+    }
+
+    pub fn checklist_links_for_rooms(&mut self, rooms: &[String]) -> Result<Vec<(String, String)>> {
+        self.ensure_search_index_populated()?;
+        search_index::checklist_links_for_rooms(&self.db, rooms)
+    }
 }

@@ -75,7 +75,7 @@ class MobilePeerExchangeTest {
                     assertEquals(sortTokens, view.sort.clauses.map { it.wireToken })
                     assertEquals(3L, view.sort.limit)
                     val updatedView = ViewDocument.serialize(view.copy(title = "Android priorities"), currentViewSource)
-                    assertTrue(notes.saveNoteIfUnchanged(viewPath, currentViewSource, updatedView))
+                    assertTrue(notes.saveNoteIfUnchanged(viewPath, currentViewSource, updatedView).saved)
 
                     notes.saveNote(notePath, edited)
                     val androidAssetFile = File(workspace, "android-asset.jpg").apply { writeBytes(androidAsset) }

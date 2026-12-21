@@ -6,15 +6,15 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::Value as JsonValue;
 
 use crate::{
+    frontmatter::parse_frontmatter,
+    link_rewrite::inside_fenced_code,
+    linked_checklist::parse_link_only_checklist_line,
     logical_path::LogicalPath,
-    property_schema::{
-        is_plugin_computed_property_key_str, normalize_property_key_str,
-        parse_property_yaml_scalar_str,
-    },
+    property_schema::{is_plugin_computed_property_key_str, normalize_property_key_str},
     workspace_path::WorkspacePath,
 };
 
-pub const SEARCH_INDEX_VERSION: &[u8] = b"5";
+pub const SEARCH_INDEX_VERSION: &[u8] = b"6";
 pub const SEARCH_INDEX_VERSION_KEY: &str = "search-index-version";
 
 pub(crate) fn create_tables(db: &Connection) -> Result<()> {
@@ -65,6 +65,11 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
              PRIMARY KEY (prefix_lower, room)
          ) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS idx_search_path_prefix_room ON search_path_prefix (room);
+         CREATE TABLE IF NOT EXISTS search_checklist_link (
+             room TEXT NOT NULL,
+             raw_target TEXT NOT NULL,
+             PRIMARY KEY (room, raw_target)
+         ) WITHOUT ROWID;
          DROP TABLE IF EXISTS search_person;",
     )?;
     let has_created_at_ms: bool = db
@@ -191,83 +196,13 @@ pub fn normalize_path_prefix_query(raw: &str) -> String {
 struct ExtractedMetadata {
     properties: HashMap<String, String>,
     tags: BTreeSet<String>,
+    checklist_links: BTreeSet<String>,
     is_directly_archived: bool,
     is_contact: bool,
     is_view: bool,
     has_todo: bool,
     has_open_todo: bool,
     has_done_todo: bool,
-}
-
-fn strip_yaml_inline_comment(raw: &str) -> &str {
-    let bytes = raw.as_bytes();
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_double {
-            if b == b'\\' && i + 1 < bytes.len() {
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
-                in_double = false;
-            }
-        } else if in_single {
-            if b == b'\'' {
-                if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
-                    i += 2;
-                    continue;
-                }
-                in_single = false;
-            }
-        } else if b == b'"' {
-            in_double = true;
-        } else if b == b'\'' {
-            in_single = true;
-        } else if b == b'#' && (i == 0 || bytes[i - 1] == b' ' || bytes[i - 1] == b'\t') {
-            return &raw[..i];
-        }
-        i += 1;
-    }
-    raw
-}
-
-fn is_yaml_block_scalar_indicator(val: &str) -> bool {
-    let mut chars = val.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if first != '|' && first != '>' {
-        return false;
-    }
-    chars.all(|c| matches!(c, '-' | '+' | '1'..='9'))
-}
-
-fn starts_multiline_yaml_value(raw_v: &str) -> (bool, Option<char>) {
-    let val = strip_yaml_inline_comment(raw_v).trim();
-    if val.is_empty() || is_yaml_block_scalar_indicator(val) {
-        return (true, None);
-    }
-    if val.starts_with('[') && !val.ends_with(']') {
-        return (true, Some(']'));
-    }
-    if val.starts_with('{') && !val.ends_with('}') {
-        return (true, Some('}'));
-    }
-    (false, None)
-}
-
-fn unquote_scalar(raw: &str) -> Option<String> {
-    let stripped = strip_yaml_inline_comment(raw);
-    let decoded = parse_property_yaml_scalar_str(stripped)?;
-    let clean = decoded.trim();
-    if clean.is_empty() {
-        None
-    } else {
-        Some(clean.to_owned())
-    }
 }
 
 fn is_hashtag_trailing_punct(c: char) -> bool {
@@ -434,89 +369,25 @@ fn extract_hashtags(body: &str, out: &mut BTreeSet<String>) {
 
 fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
     let mut meta = ExtractedMetadata::default();
-    let body = if let Some(rest) = markdown
-        .strip_prefix("---\n")
-        .or_else(|| markdown.strip_prefix("---\r\n"))
-    {
-        let mut cursor = 0usize;
-        let mut closed_at = None;
-        let mut raw_rows: Vec<(String, String)> = Vec::new();
-        let mut valid_header = true;
-        let mut in_multiline_block = false;
-        let mut flow_close: Option<char> = None;
-        for line in rest.split_inclusive('\n') {
-            let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
-            if trimmed == "---" {
-                closed_at = Some(cursor + line.len());
-                break;
-            }
-            if trimmed.trim().is_empty() || trimmed.trim_start().starts_with('#') {
-                cursor += line.len();
-                continue;
-            }
-            if let Some(close) = flow_close {
-                if strip_yaml_inline_comment(trimmed).trim().ends_with(close) {
-                    flow_close = None;
-                    in_multiline_block = false;
+    let parsed_fm = parse_frontmatter(markdown);
+    let body = if parsed_fm.has_frontmatter && parsed_fm.valid_header {
+        for entry in parsed_fm.entries {
+            if let Some(val) = entry.scalar_value {
+                if entry.canonical_key == "archived" && val.eq_ignore_ascii_case("true") {
+                    meta.is_directly_archived = !WorkspacePath::parse_normalized(path)
+                        .is_ok_and(|wp| wp.is_readme() && wp.parent_dir().is_empty());
                 }
-                cursor += line.len();
-                continue;
-            }
-            if in_multiline_block
-                && (trimmed.starts_with(' ')
-                    || trimmed.starts_with('\t')
-                    || trimmed.starts_with('-'))
-            {
-                cursor += line.len();
-                continue;
-            }
-            in_multiline_block = false;
-            if trimmed.starts_with(' ') || trimmed.starts_with('\t') || trimmed.starts_with('-') {
-                // Unexpected leading indentation / sequence without a preceding key: treat as opaque header.
-                valid_header = false;
-                break;
-            }
-            if let Some((raw_k, raw_v)) = trimmed.split_once(':') {
-                let k = raw_k.trim().trim_matches('"').trim();
-                if k.is_empty() {
-                    valid_header = false;
-                    break;
-                }
-                let (is_multiline, close) = starts_multiline_yaml_value(raw_v);
-                if is_multiline {
-                    in_multiline_block = true;
-                    flow_close = close;
-                } else {
-                    raw_rows.push((k.to_owned(), raw_v.to_owned()));
-                }
-            } else {
-                valid_header = false;
-                break;
-            }
-            cursor += line.len();
-        }
-        if valid_header && let Some(body_start) = closed_at {
-            for (k, raw_v) in raw_rows {
-                let canon = canonical_property_key(&k);
-                if let Some(val) = unquote_scalar(&raw_v) {
-                    if canon == "archived" && val.eq_ignore_ascii_case("true") {
-                        meta.is_directly_archived = !WorkspacePath::parse_normalized(path)
-                            .is_ok_and(|wp| wp.is_readme() && wp.parent_dir().is_empty());
+                if entry.canonical_key == "type" {
+                    if val.eq_ignore_ascii_case("contact") {
+                        meta.is_contact = true;
+                    } else if val.eq_ignore_ascii_case("view") {
+                        meta.is_view = true;
                     }
-                    if canon == "type" {
-                        if val.eq_ignore_ascii_case("contact") {
-                            meta.is_contact = true;
-                        } else if val.eq_ignore_ascii_case("view") {
-                            meta.is_view = true;
-                        }
-                    }
-                    meta.properties.insert(canon, val);
                 }
+                meta.properties.insert(entry.canonical_key, val);
             }
-            &rest[body_start..]
-        } else {
-            markdown
         }
+        parsed_fm.body
     } else {
         markdown
     };
@@ -525,19 +396,16 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
         extract_hashtags(body, &mut meta.tags);
     }
 
-    let mut in_fence = false;
+    let mut open_fence = None;
     for line in body.lines() {
+        if inside_fenced_code(line, &mut open_fence) {
+            continue;
+        }
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
-            continue;
-        }
         if let Some(rest) = trimmed
             .strip_prefix("- [")
             .or_else(|| trimmed.strip_prefix("* ["))
+            .or_else(|| trimmed.strip_prefix("+ ["))
         {
             if rest.starts_with(" ] ") || rest == " ]" {
                 meta.has_todo = true;
@@ -549,6 +417,9 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
             {
                 meta.has_todo = true;
                 meta.has_done_todo = true;
+            }
+            if let Some(link) = parse_link_only_checklist_line(line) {
+                meta.checklist_links.insert(link.target.to_owned());
             }
         }
     }
@@ -598,6 +469,8 @@ fn delete_room_index(tx: &Transaction<'_>, room: &str) -> Result<()> {
     tx.prepare_cached("DELETE FROM search_property WHERE room = ?1")?
         .execute([room])?;
     tx.prepare_cached("DELETE FROM search_path_prefix WHERE room = ?1")?
+        .execute([room])?;
+    tx.prepare_cached("DELETE FROM search_checklist_link WHERE room = ?1")?
         .execute([room])?;
     Ok(())
 }
@@ -769,6 +642,17 @@ pub(crate) fn index_note_in_tx(
         )?;
         for prefix in &prefixes {
             ins.execute(params![prefix, room])?;
+        }
+    }
+
+    tx.prepare_cached("DELETE FROM search_checklist_link WHERE room = ?1")?
+        .execute([room])?;
+    if !meta.checklist_links.is_empty() {
+        let mut ins = tx.prepare_cached(
+            "INSERT OR IGNORE INTO search_checklist_link (room, raw_target) VALUES (?1, ?2)",
+        )?;
+        for raw_target in &meta.checklist_links {
+            ins.execute(params![room, raw_target])?;
         }
     }
 
@@ -1009,7 +893,10 @@ pub fn query_candidate_rooms(
                     .filter(|v| !v.is_empty())
                     .collect();
                 if vals.len() == 1 && vals[0] == "done" {
-                    sql_wheres.push("NOT (sn.has_todo = 1 AND sn.has_open_todo = 0)".to_owned());
+                    sql_wheres.push(
+                        "NOT (sn.has_todo = 1 AND sn.has_open_todo = 0 AND NOT EXISTS (SELECT 1 FROM search_checklist_link scl WHERE scl.room = sn.room))"
+                            .to_owned(),
+                    );
                     narrowed_by_index = true;
                 }
             }
@@ -1140,6 +1027,38 @@ fn normalize_field_name(raw: &str) -> String {
         _ if lower.starts_with("property:") => lower,
         _ => format!("property:{lower}"),
     }
+}
+
+pub(crate) fn checklist_link_candidates(db: &Connection) -> Result<Vec<(String, String)>> {
+    let mut stmt =
+        db.prepare_cached("SELECT room, raw_target FROM search_checklist_link ORDER BY room ASC")?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    rows.collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(Into::into)
+}
+
+pub(crate) fn checklist_links_for_rooms(
+    db: &Connection,
+    rooms: &[String],
+) -> Result<Vec<(String, String)>> {
+    if rooms.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut stmt = db.prepare_cached(
+        "SELECT room, raw_target FROM search_checklist_link WHERE room = ?1 ORDER BY raw_target ASC",
+    )?;
+    let mut out = Vec::new();
+    for room in rooms {
+        let rows = stmt.query_map([room], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            out.push(row?);
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

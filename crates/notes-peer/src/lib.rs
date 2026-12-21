@@ -4,6 +4,7 @@ pub use checkpoint::{RoomChangeLog, RoomDelta};
 mod ffi;
 pub mod folder;
 mod folder_title_properties;
+pub mod frontmatter;
 pub mod group;
 mod group_mobile;
 pub mod history;
@@ -15,14 +16,16 @@ pub use history::{
     note_last_saved_ms, note_updated_at_ms,
 };
 pub mod link_rewrite;
+pub mod linked_checklist;
 pub mod logical_path;
 pub mod markdown;
 pub mod pairing;
 pub use ffi::{
-    LocalNotes, PeerAssetMeta, PeerAttachmentKind, PeerDevice, PeerInviteInfo, PeerNoteChange,
-    PeerNoteWrite, PeerRoster, PeerWorkspaceMoveResult, ResolvedWorkspaceLink, SearchNote,
-    SearchNoteSnapshot, WorkspaceError, inspect_invite, linked_devices_at_state_path,
-    remove_device_at_state_path,
+    LocalNotes, PeerAssetMeta, PeerAttachmentKind, PeerConditionalSaveResult, PeerDevice,
+    PeerInviteInfo, PeerNoteChange, PeerNoteEditResult, PeerNoteWrite, PeerRoster,
+    PeerWorkspaceMoveResult, ResolvedWorkspaceLink, SearchNote, SearchNoteSnapshot, WorkspaceError,
+    inspect_invite, linked_devices_at_state_path, read_checked_property,
+    remove_device_at_state_path, set_checked_property,
 };
 pub use pairing::{
     DevicePairingHost, PairedGroupResult, PairingTransferResult, is_valid_pairing_token,

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, ensure};
@@ -134,6 +134,101 @@ pub(crate) struct StagedWrite<'a> {
     pub original: Option<&'a str>,
     pub current: Option<&'a str>,
     pub edits: &'a [NoteEdit],
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ExpandedStagedWrite {
+    pub path: WorkspacePath,
+    pub original: Option<String>,
+    pub current: Option<String>,
+    pub edits: Vec<NoteEdit>,
+}
+
+impl ExpandedStagedWrite {
+    pub(crate) fn as_staged_write(&self) -> StagedWrite<'_> {
+        StagedWrite {
+            path: &self.path,
+            original: self.original.as_deref(),
+            current: self.current.as_deref(),
+            edits: &self.edits,
+        }
+    }
+}
+
+/// Expands a batch of staged writes with bidirectional linked-checklist `checked` sync updates
+/// before `validate_staged_writes`, `--dry-run`, or `commit_staged_writes`.
+/// Any staged note whose `current` is rewritten clears its `edits` slice so `commit_staged_writes`
+/// commits the rewritten Markdown cleanly without splice mismatches.
+pub(crate) fn expand_staged_writes_with_checked_sync(
+    store: &mut CheckpointStore,
+    writes: &[StagedWrite<'_>],
+    forced_targets: &[(WorkspacePath, bool)],
+) -> Result<Vec<ExpandedStagedWrite>> {
+    let mut expanded: BTreeMap<String, ExpandedStagedWrite> = BTreeMap::new();
+    let mut edited_notes: Vec<(WorkspacePath, Option<String>, String)> = Vec::new();
+    let mut staged_overrides: BTreeMap<WorkspacePath, Option<String>> = BTreeMap::new();
+
+    for w in writes {
+        staged_overrides.insert(w.path.clone(), w.current.map(str::to_owned));
+        if let Some(cur) = w.current {
+            edited_notes.push((
+                w.path.clone(),
+                w.original.map(str::to_owned),
+                cur.to_owned(),
+            ));
+        }
+        expanded.insert(
+            w.path.comparison_key(),
+            ExpandedStagedWrite {
+                path: w.path.clone(),
+                original: w.original.map(str::to_owned),
+                current: w.current.map(str::to_owned),
+                edits: w.edits.to_vec(),
+            },
+        );
+    }
+
+    let propagated = notes_peer::workspace_ops::plan_checked_sync_updates(
+        store,
+        &edited_notes,
+        forced_targets,
+        &staged_overrides,
+    )?;
+
+    if !propagated.is_empty() {
+        let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+        let claims = catalog.claims();
+        for (path, new_md) in propagated {
+            let key = path.comparison_key();
+            if let Some(existing) = expanded.get_mut(&key) {
+                if existing.current.as_deref() != Some(new_md.as_str()) {
+                    existing.current = Some(new_md);
+                    existing.edits.clear();
+                }
+            } else {
+                let original = claims
+                    .get(&key)
+                    .and_then(|g| g.first())
+                    .and_then(|entry| store.load(&format!("note/{}", entry.document)).ok())
+                    .map(|cp| notes_peer::workspace::read_note_content(&cp.document));
+                if original.as_deref() != Some(new_md.as_str()) {
+                    expanded.insert(
+                        key,
+                        ExpandedStagedWrite {
+                            path,
+                            original,
+                            current: Some(new_md),
+                            edits: Vec::new(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    let mut out: Vec<ExpandedStagedWrite> = expanded.into_values().collect();
+    out.sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
+    Ok(out)
 }
 
 pub(crate) struct WriteViolation {
@@ -580,83 +675,49 @@ pub(crate) fn save_live_note(
     commit_message: Option<&str>,
     require_projection: bool,
 ) -> Result<String> {
-    let catalog_doc = store.load(CATALOG_ROOM)?;
-    let catalog = Catalog::load(&catalog_doc.document)?;
-    let claims = catalog.claims();
-    let matches = claims
-        .get(&path.comparison_key())
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    ensure!(matches.len() <= 1, "conflicting note paths");
-    let id = if let Some(entry) = matches.first() {
-        ensure!(
-            entry.path == *path,
-            "note path differs from the active claim"
-        );
-        entry.document
-    } else {
-        let id = Uuid::new_v4();
-        catalog.insert_with_message(&catalog_doc.document, id, path, commit_message)?;
-        id
+    let original = {
+        let catalog_doc = store.load(CATALOG_ROOM)?;
+        let catalog = Catalog::load(&catalog_doc.document)?;
+        let claims = catalog.claims();
+        let matches = claims
+            .get(&path.comparison_key())
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        ensure!(matches.len() <= 1, "conflicting note paths");
+        if let Some(entry) = matches.first() {
+            ensure!(
+                entry.path == *path,
+                "note path differs from the active claim"
+            );
+            let room = format!("note/{}", entry.document);
+            let cp = store.load(&room)?;
+            Some(notes_peer::workspace::read_note_content(&cp.document))
+        } else {
+            None
+        }
     };
 
-    let room = format!("note/{id}");
-    let checkpoint = store.load(&room)?;
-    let ts = now_ms();
-    if checkpoint.document.oplog_vv().is_empty() {
-        let note_map = checkpoint.document.get_map("note");
-        note_map.insert("created", true)?;
-        note_map.insert("created_at_ms", ts)?;
-    }
-    checkpoint
-        .document
-        .get_map("note")
-        .insert("updated_at_ms", ts)?;
-    checkpoint
-        .document
-        .get_text("content")
-        .update(markdown, Default::default())?;
-    if let Some(message) = commit_message {
-        checkpoint.document.set_next_commit_message(message);
-    }
-    checkpoint.document.commit();
+    let initial = [StagedWrite {
+        path,
+        original: original.as_deref(),
+        current: Some(markdown),
+        edits: &[],
+    }];
+    let expanded = expand_staged_writes_with_checked_sync(store, &initial, &[])?;
+    let staged_refs: Vec<StagedWrite<'_>> = expanded
+        .iter()
+        .map(ExpandedStagedWrite::as_staged_write)
+        .collect();
 
-    let previous = store.projection(&room)?;
-    let expected = previous
-        .as_ref()
-        .and_then(|job| job.expected.as_deref())
-        .map(blake3::Hash::from_hex)
-        .transpose()?;
-    let job_id = Uuid::new_v4();
-    let outcome = files.project(job_id, path, expected, markdown)?;
-    if require_projection && !matches!(outcome, notes_peer::markdown::ProjectionOutcome::Complete) {
+    if require_projection && validate_staged_writes(store, files, &staged_refs)?.is_some() {
         return Err(ProjectionChanged.into());
     }
-    let new_expected = match outcome {
-        notes_peer::markdown::ProjectionOutcome::Complete => {
-            Some(blake3::hash(markdown.as_bytes()).to_hex().to_string())
-        }
-        _ => previous.and_then(|job| job.expected),
-    };
-    let projection = FileProjection {
-        room: room.clone(),
-        path: path.as_str().to_owned(),
-        job: job_id,
-        expected: new_expected,
-        expected_version: checkpoint.document.oplog_vv().encode(),
-        pending: false,
-    };
-    store.save_with_projection(
-        &[(CATALOG_ROOM, &catalog_doc), (&room, &checkpoint)],
-        Some(&projection),
-    )?;
 
-    let tip = checkpoint
-        .document
-        .oplog_frontiers()
-        .iter()
-        .next()
-        .map(|id| format!("{}:{}", id.peer, id.counter))
+    let committed = commit_staged_writes(store, files, &staged_refs, None, commit_message, None)?;
+    let tip = committed
+        .into_iter()
+        .find(|c| c.path.comparison_key() == path.comparison_key())
+        .and_then(|c| c.change_id)
         .unwrap_or_else(|| "0:0".into());
     Ok(tip)
 }
