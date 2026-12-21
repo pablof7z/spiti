@@ -654,6 +654,14 @@ async fn handle_connection(
     let clean_name = group::label(&req.device_name)
         .map_err(|_| PairingAttemptError::Client)?
         .to_owned();
+    let clean_class = req
+        .device_class
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|v| group::label(v).map(str::to_owned))
+        .transpose()
+        .map_err(|_| PairingAttemptError::Client)?;
     let existing: BTreeSet<Uuid> = req.existing_group_ids.into_iter().collect();
 
     let mut previews = Vec::new();
@@ -775,26 +783,12 @@ async fn handle_connection(
         return Err(PairingAttemptError::Client);
     }
 
-    let mut ordered_bundles: Vec<Option<PairedGroupBundle>> = vec![None; resolved_selections.len()];
+    let mut active_selection: Option<(usize, PathScope)> = None;
     let mut inactive_to_commit: Vec<(usize, String, PathScope)> = Vec::new();
-
     for (idx, target, path_scope) in resolved_selections {
         match target {
             OfferedTarget::Active => {
-                let active = config
-                    .active_group
-                    .as_ref()
-                    .ok_or(PairingAttemptError::Host(WorkspaceError::Save))?;
-                let bundle = active
-                    .commit_linked_device_peer(
-                        req.device_id,
-                        &clean_name,
-                        req.device_class.as_deref(),
-                        &path_scope,
-                        config.local_fixture,
-                    )
-                    .map_err(|_| PairingAttemptError::Host(WorkspaceError::Save))?;
-                ordered_bundles[idx] = Some(bundle);
+                active_selection = Some((idx, path_scope));
             }
             OfferedTarget::Inactive(path) => {
                 inactive_to_commit.push((idx, path, path_scope));
@@ -802,58 +796,137 @@ async fn handle_connection(
         }
     }
 
+    // Validate all selected targets BEFORE committing any group so missing/corrupt
+    // stores or revoked issuers fail cleanly with zero mutations.
+    if active_selection.is_some() {
+        let active = config
+            .active_group
+            .as_ref()
+            .ok_or(PairingAttemptError::Host(WorkspaceError::Save))?;
+        active
+            .validate_pairing_commit_ready()
+            .map_err(|_| PairingAttemptError::Host(WorkspaceError::Save))?;
+    }
+
+    let mut ordered_bundles: Vec<Option<PairedGroupBundle>> =
+        vec![None; active_selection.is_some() as usize + inactive_to_commit.len()];
+    let mut committed_endpoints: Vec<CommittedEndpoint> = Vec::new();
+    let mut paths_to_propagate: Vec<String> = Vec::new();
+
     if !inactive_to_commit.is_empty() {
-        let paths_to_propagate: Vec<String> = inactive_to_commit
-            .iter()
-            .map(|(_, path, _)| path.clone())
-            .collect();
         let req_device_id = req.device_id;
         let clean_name_bg = clean_name.clone();
-        let req_device_class = req.device_class.clone();
+        let clean_class_bg = clean_class.clone();
         let local_fixture = config.local_fixture;
 
         let committed_inactive = tokio::task::spawn_blocking(move || {
-            let mut results = Vec::with_capacity(inactive_to_commit.len());
+            // Phase 2a: Open and validate every selected inactive store before mutating any of them.
+            let mut prepared = Vec::with_capacity(inactive_to_commit.len());
             for (idx, path, path_scope) in inactive_to_commit {
-                let mut store = CheckpointStore::open(Path::new(&path))
-                    .with_context(|| format!("failed to open inactive group store: {path}"))?;
-                let issuer = read_store_endpoint_id(&store)?
-                    .with_context(|| format!("missing endpoint key in inactive group: {path}"))?;
-                let local_route = if local_fixture {
-                    crate::group_mobile::read_local_route(&store)?
-                } else {
-                    None
-                };
-                let (group, key, people_snapshot) = group::commit_linked_device_peer(
-                    &mut store,
-                    issuer,
-                    req_device_id,
-                    &clean_name_bg,
-                    req_device_class.as_deref(),
-                    &path_scope,
-                )?;
-                results.push((
-                    idx,
-                    PairedGroupBundle {
+                let state_path = Path::new(&path);
+                if !state_path.exists() {
+                    return Err(WorkspaceError::Open);
+                }
+                let store = CheckpointStore::open(state_path).map_err(|_| WorkspaceError::Open)?;
+                let issuer = read_store_endpoint_id(&store)
+                    .map_err(|_| WorkspaceError::Save)?
+                    .ok_or(WorkspaceError::Save)?;
+                group::validate_linked_device_issuer(&store, issuer)
+                    .map_err(|_| WorkspaceError::Save)?;
+                prepared.push((idx, path, store, issuer, path_scope));
+            }
+
+            // Phase 2b: Commit each selected inactive group; if a later group fails,
+            // monotonically revoke all endpoints minted in earlier groups during this attempt.
+            let mut results: Vec<(usize, String, PairedGroupBundle)> =
+                Vec::with_capacity(prepared.len());
+            let mut committed_stores: Vec<(CheckpointStore, EndpointId, EndpointId)> =
+                Vec::with_capacity(prepared.len());
+            for (idx, path, mut store, issuer, path_scope) in prepared {
+                let commit_step = (|| -> Result<PairedGroupBundle> {
+                    let local_route = if local_fixture {
+                        crate::group_mobile::read_local_route(&store)?
+                    } else {
+                        None
+                    };
+                    let (group, key, people_snapshot) = group::commit_linked_device_peer(
+                        &mut store,
+                        issuer,
+                        req_device_id,
+                        &clean_name_bg,
+                        clean_class_bg.as_deref(),
+                        &path_scope,
+                    )?;
+                    Ok(PairedGroupBundle {
                         group_id: group.id,
                         group_name: group.name,
                         secret_key: key.to_bytes(),
                         people_snapshot,
                         local_route,
                         is_active: false,
-                    },
-                ));
+                    })
+                })();
+                match commit_step {
+                    Ok(bundle) => {
+                        let minted = SecretKey::from_bytes(&bundle.secret_key).public();
+                        committed_stores.push((store, issuer, minted));
+                        results.push((idx, path, bundle));
+                    }
+                    Err(_) => {
+                        for (mut prior_store, prior_issuer, prior_minted) in committed_stores {
+                            let _ = group::revoke_device_peers(
+                                &mut prior_store,
+                                prior_issuer,
+                                None,
+                                Some(prior_minted),
+                            );
+                        }
+                        return Err(WorkspaceError::Save);
+                    }
+                }
             }
-            Ok::<_, anyhow::Error>(results)
+            Ok(results)
         })
         .await
         .map_err(|_| PairingAttemptError::Host(WorkspaceError::Save))?
-        .map_err(|_| PairingAttemptError::Host(WorkspaceError::Save))?;
+        .map_err(PairingAttemptError::Host)?;
 
-        for (idx, bundle) in committed_inactive {
+        for (idx, path, bundle) in committed_inactive {
+            let minted = SecretKey::from_bytes(&bundle.secret_key).public();
+            committed_endpoints.push(CommittedEndpoint::Inactive {
+                path: path.clone(),
+                endpoint: minted,
+            });
+            paths_to_propagate.push(path);
             ordered_bundles[idx] = Some(bundle);
         }
+    }
 
+    if let Some((idx, path_scope)) = active_selection {
+        let active = config
+            .active_group
+            .as_ref()
+            .ok_or(PairingAttemptError::Host(WorkspaceError::Save))?;
+        match active.commit_linked_device_peer(
+            req.device_id,
+            &clean_name,
+            clean_class.as_deref(),
+            &path_scope,
+            config.local_fixture,
+        ) {
+            Ok(bundle) => {
+                let minted = SecretKey::from_bytes(&bundle.secret_key).public();
+                committed_endpoints.push(CommittedEndpoint::Active(minted));
+                ordered_bundles[idx] = Some(bundle);
+            }
+            Err(_) => {
+                revoke_committed_endpoints(&config, committed_endpoints, false).await;
+                return Err(PairingAttemptError::Host(WorkspaceError::Save));
+            }
+        }
+    }
+
+    if !paths_to_propagate.is_empty() {
         let mut propagations = paths_to_propagate
             .into_iter()
             .map(|path| async move {
@@ -863,29 +936,117 @@ async fn handle_connection(
         while propagations.next().await.is_some() {}
     }
 
-    let groups: Vec<PairedGroupBundle> = ordered_bundles
+    let groups: Vec<PairedGroupBundle> = match ordered_bundles
         .into_iter()
-        .map(|entry| entry.ok_or(PairingAttemptError::Host(WorkspaceError::Save)))
-        .collect::<std::result::Result<Vec<_>, _>>()?;
+        .map(|entry| entry.ok_or(WorkspaceError::Save))
+        .collect::<std::result::Result<Vec<_>, _>>()
+    {
+        Ok(groups) => groups,
+        Err(err) => {
+            revoke_committed_endpoints(&config, committed_endpoints, true).await;
+            return Err(PairingAttemptError::Host(err));
+        }
+    };
 
     let ack = PairCommitAck { groups };
-    let ack_payload =
-        serde_json::to_vec(&ack).map_err(|_| PairingAttemptError::Host(WorkspaceError::Save))?;
-    if timeout(PAIRING_IO_TIMEOUT, writer.send(Bytes::from(ack_payload)))
+    let ack_payload = match serde_json::to_vec(&ack) {
+        Ok(payload) => payload,
+        Err(_) => {
+            revoke_committed_endpoints(&config, committed_endpoints, true).await;
+            return Err(PairingAttemptError::Host(WorkspaceError::Save));
+        }
+    };
+    let ack_sent = timeout(PAIRING_IO_TIMEOUT, writer.send(Bytes::from(ack_payload)))
         .await
-        .map_err(|_| ())
-        .and_then(|res| res.map_err(|_| ()))
-        .is_err()
-    {
-        commit_claimed.store(false, Ordering::Release);
-        return Err(PairingAttemptError::Client);
+        .is_ok_and(|res| res.is_ok())
+        && writer.get_mut().finish().is_ok();
+    if !ack_sent {
+        revoke_committed_endpoints(&config, committed_endpoints, true).await;
+        return Err(PairingAttemptError::Host(WorkspaceError::Unavailable));
     }
-    let _ = writer.get_mut().finish();
     // Wait briefly for the client to finish reading `PairCommitAck` (signaled by closing its
-    // send stream) before `wait_for_pairing` tears down the ephemeral QUIC endpoint.
-    let _ = timeout(Duration::from_secs(5), reader.next()).await;
+    // send stream) before `wait_for_pairing` tears down the ephemeral QUIC endpoint. If the
+    // peer explicitly aborts reading (`STOP_SENDING`), revoke newly minted endpoints so zero
+    // ghost peers remain. Never reset `commit_claimed` once credentials have been committed.
+    let ack_aborted = timeout(Duration::from_secs(5), async {
+        let mut stream_stopped = std::pin::pin!(writer.get_mut().stopped());
+        let mut check_stopped = true;
+        loop {
+            tokio::select! {
+                _ = reader.next() => return false,
+                stopped = &mut stream_stopped, if check_stopped => {
+                    if matches!(stopped, Ok(Some(_))) {
+                        return true;
+                    }
+                    check_stopped = false;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap_or(false);
+    if ack_aborted {
+        revoke_committed_endpoints(&config, committed_endpoints, true).await;
+        return Err(PairingAttemptError::Host(WorkspaceError::Unavailable));
+    }
 
     Ok(clean_name)
+}
+
+enum CommittedEndpoint {
+    Active(EndpointId),
+    Inactive { path: String, endpoint: EndpointId },
+}
+
+async fn revoke_committed_endpoints(
+    config: &PairingHostConfig,
+    committed: Vec<CommittedEndpoint>,
+    propagate_inactive: bool,
+) {
+    if committed.is_empty() {
+        return;
+    }
+    let mut inactive_revocations: Vec<(String, EndpointId)> = Vec::new();
+    for entry in committed {
+        match entry {
+            CommittedEndpoint::Active(endpoint) => {
+                if let Some(active) = &config.active_group {
+                    let _ = active.revoke_linked_device_endpoint(endpoint);
+                }
+            }
+            CommittedEndpoint::Inactive { path, endpoint } => {
+                inactive_revocations.push((path, endpoint));
+            }
+        }
+    }
+    if inactive_revocations.is_empty() {
+        return;
+    }
+    let propagate_paths: Vec<String> = inactive_revocations
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
+    let _ = tokio::task::spawn_blocking(move || {
+        for (path, endpoint) in inactive_revocations {
+            let Ok(mut store) = CheckpointStore::open(Path::new(&path)) else {
+                continue;
+            };
+            let Ok(Some(issuer)) = read_store_endpoint_id(&store) else {
+                continue;
+            };
+            let _ = group::revoke_device_peers(&mut store, issuer, None, Some(endpoint));
+        }
+    })
+    .await;
+    if propagate_inactive {
+        let mut propagations = propagate_paths
+            .into_iter()
+            .map(|path| async move {
+                let _ = crate::group_mobile::propagate_people_room(Path::new(&path)).await;
+            })
+            .collect::<FuturesUnordered<_>>();
+        while propagations.next().await.is_some() {}
+    }
 }
 
 struct LivePairingTransport {
@@ -1083,6 +1244,13 @@ pub async fn start_selective_pairing(
     let clean_name = group::label(&device_name)
         .map_err(|_| WorkspaceError::Save)?
         .to_owned();
+    let clean_class = device_class
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|v| group::label(v).map(str::to_owned))
+        .transpose()
+        .map_err(|_| WorkspaceError::Save)?;
     let parsed_existing: Vec<Uuid> = existing_group_ids
         .iter()
         .filter_map(|raw| Uuid::parse_str(raw).ok())
@@ -1113,7 +1281,7 @@ pub async fn start_selective_pairing(
             token: invite.token,
             device_id: parsed_device_id,
             device_name: clean_name,
-            device_class,
+            device_class: clean_class,
             existing_group_ids: parsed_existing,
         };
         let payload = serde_json::to_vec(&request)?;

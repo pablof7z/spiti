@@ -814,9 +814,13 @@ impl LocalNotes {
         state_path: String,
         folder_path: String,
     ) -> Result<Self, WorkspaceError> {
-        std::fs::create_dir_all(&folder_path).map_err(|_| WorkspaceError::Open)?;
         let state_ref = Path::new(&state_path);
         let mut store = CheckpointStore::open(state_ref).map_err(|_| WorkspaceError::Open)?;
+        if !crate::folder::store_has_unrestricted_scope(&store).map_err(|_| WorkspaceError::Open)?
+        {
+            return Err(WorkspaceError::Save);
+        }
+        std::fs::create_dir_all(&folder_path).map_err(|_| WorkspaceError::Open)?;
         let folder = Arc::new(
             MarkdownRoot::open_for_store(Path::new(&folder_path), &store)
                 .map_err(|_| WorkspaceError::Open)?,
@@ -845,6 +849,10 @@ impl LocalNotes {
         }
         let state_ref = Path::new(&state_path);
         let mut store = CheckpointStore::open(state_ref).map_err(|_| WorkspaceError::Open)?;
+        if !crate::folder::store_has_unrestricted_scope(&store).map_err(|_| WorkspaceError::Open)?
+        {
+            return Err(WorkspaceError::Save);
+        }
         store
             .set_setting(SETTING_APPLY_IGNORE_RULES, b"1")
             .map_err(|_| WorkspaceError::Open)?;
@@ -869,6 +877,16 @@ impl LocalNotes {
             .reconcile_lock
             .lock()
             .map_err(|_| WorkspaceError::Save)?;
+        {
+            let store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+            if !self
+                .own_scope_locked(&store)
+                .map_err(|_| WorkspaceError::Save)?
+                .is_unrestricted()
+            {
+                return Err(WorkspaceError::Save);
+            }
+        }
         FolderProjection::reconcile_notes_chunked(&self.store, folder)
             .map_err(|_| WorkspaceError::Save)
     }
@@ -1813,7 +1831,7 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::Save)?;
         let outcome = workspace_ops::move_note_tree(
             &mut store,
-            self.folder.as_deref(),
+            self.folder.as_deref().filter(|_| own_scope.is_unrestricted()),
             &source_note_path,
             source_dir.as_deref(),
             is_directory,
@@ -1835,7 +1853,7 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::Save)?;
         workspace_ops::delete_notes_with_assets(
             &mut store,
-            self.folder.as_deref(),
+            self.folder.as_deref().filter(|_| own_scope.is_unrestricted()),
             &paths,
             &own_scope,
         )
@@ -1929,7 +1947,7 @@ impl LocalNotes {
         let map = update(store, &matching, people.as_ref())?;
         crate::workspace_ops::write_settings_for_path(
             store,
-            self.folder.as_deref(),
+            self.folder.as_deref().filter(|_| own_scope.is_unrestricted()),
             people.is_some(),
             requested_path,
             map,
@@ -2759,7 +2777,7 @@ impl LocalNotes {
         }
         let (_, hash, byte_len) = workspace_ops::import_asset_from_file(
             &mut store,
-            self.folder.as_deref(),
+            self.folder.as_deref().filter(|_| own_scope.is_unrestricted()),
             Path::new(src_file_path),
             &target,
         )?;
@@ -2860,7 +2878,8 @@ impl LocalNotes {
         let entry = editor_note_entry(&store, &path, &own_scope)?;
         ensure!(entry.document == snapshot.base.note_id, "note was replaced");
         let room = format!("note/{}", entry.document);
-        if let Some(folder) = &self.folder
+        if own_scope.is_unrestricted()
+            && let Some(folder) = &self.folder
             && store.projection(&room)?.is_some_and(|job| job.pending)
         {
             let current = store.load(&room)?;
@@ -2887,7 +2906,9 @@ impl LocalNotes {
                 updated_backlinks: Vec::new(),
             });
         }
-        let final_snapshot = if let Some(folder) = &self.folder {
+        let final_snapshot = if own_scope.is_unrestricted()
+            && let Some(folder) = &self.folder
+        {
             folder.validate_writable_note(
                 &path,
                 &crate::workspace::read_note_content(&checkpoint.document),
@@ -3238,7 +3259,9 @@ impl LocalNotes {
         }
         store.save_all(&writes)?;
         let mut extra_reconciled: Vec<PeerNoteWrite> = Vec::new();
-        if let Some(folder) = &self.folder {
+        if own_scope.is_unrestricted()
+            && let Some(folder) = &self.folder
+        {
             let mut projection = FolderProjection::new(&mut store, folder);
             if !deleted_entries.is_empty() {
                 for (room, entry_path) in &deleted_entries {
@@ -3292,6 +3315,31 @@ impl LocalNotes {
             .lock()
             .map_err(|_| anyhow::anyhow!("store unavailable"))?;
         crate::pairing::read_pairing_group_preview(&store, self.peer.endpoint_id())
+    }
+
+    pub(crate) fn validate_pairing_commit_ready(&self) -> Result<()> {
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("store unavailable"))?;
+        group::validate_linked_device_issuer(&store, self.peer.endpoint_id())
+    }
+
+    pub(crate) fn revoke_linked_device_endpoint(
+        &self,
+        endpoint: iroh::EndpointId,
+    ) -> Result<bool> {
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("store unavailable"))?;
+        let removed =
+            group::revoke_device_peers(&mut store, self.peer.endpoint_id(), None, Some(endpoint))?;
+        drop(store);
+        if removed {
+            self.peer.nudge_sync();
+        }
+        Ok(removed)
     }
 
     pub(crate) fn commit_linked_device_peer(

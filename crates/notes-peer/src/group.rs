@@ -485,6 +485,34 @@ pub fn upsert_virtual_member(
     Ok(person)
 }
 
+/// Validates that `store` has a valid `PEOPLE_ROOM` where `issuer` is an active peer
+/// mapped to an active `GroupPerson`, suitable for linking a new device peer.
+pub(crate) fn validate_linked_device_issuer(
+    store: &CheckpointStore,
+    issuer: EndpointId,
+) -> Result<()> {
+    ensure!(
+        store.contains(PEOPLE_ROOM)?,
+        "this device is not linked to a group"
+    );
+    let checkpoint = store.load(PEOPLE_ROOM)?;
+    let roster = People::load(&checkpoint.document)?;
+    ensure!(
+        roster.is_active_peer(&issuer),
+        "only an active group member can link a device"
+    );
+    let person_id = roster
+        .peers
+        .get(&issuer)
+        .and_then(|peer| peer.person)
+        .context("issuer peer is not mapped to a person")?;
+    ensure!(
+        roster.is_active_person(&person_id),
+        "issuer member is not active"
+    );
+    Ok(())
+}
+
 /// Atomically links a new device peer (`GroupPeer`) bound to the issuer's existing `GroupPerson`
 /// in this group, revoking any prior active peers for `(person_id, device_id)` other than
 /// `issuer`, persisting `path_scope` when restricted, committing once to SQLite, and returning

@@ -1254,3 +1254,328 @@ async fn selective_pairing_explicit_empty_selections_and_validation() {
     assert_eq!(host2_task.await.unwrap().unwrap(), "Selective Mac");
     assert_eq!(phone.linked_devices().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn selective_pairing_phase2_ack_failure_revokes_minted_peers_and_consumes_host() {
+    use bytes::Bytes;
+    use futures_util::{SinkExt, StreamExt};
+    use notes_peer::pairing::PairingInvite;
+    use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
+
+    let dir = tempdir().unwrap();
+    let (_, personal_host) = open_notes(&dir, "personal.sqlite");
+    let (family_path, family_host) = open_notes(&dir, "family.sqlite");
+    let (_, family_daemon) = open_notes(&dir, "family_daemon.sqlite");
+
+    personal_host
+        .create_group("Personal".into(), "Alice".into(), true)
+        .unwrap();
+    let personal_id = personal_host.group_id().unwrap().unwrap();
+
+    family_daemon
+        .create_group("Family".into(), "Bob".into(), true)
+        .unwrap();
+    family_daemon.start_sync().await.unwrap();
+    let invite_alice = family_daemon.issue_invite("Alice".into()).unwrap();
+    family_host.enroll(invite_alice, true).await.unwrap();
+    family_host.synchronize().await.unwrap();
+    let family_id = family_host.group_id().unwrap().unwrap();
+    family_host.pause().await;
+    drop(family_host);
+
+    let host = DevicePairingHost::start(
+        Some(personal_host.clone()),
+        vec![family_path.clone()],
+        "Alice".into(),
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+    let token = host.pairing_token();
+    let invite = PairingInvite::decode(&token).unwrap();
+    let host_task = tokio::spawn({
+        let host = host.clone();
+        async move { host.wait_for_pairing().await }
+    });
+
+    // A second distinct device already connected in Phase 1 before Ghost Phone A fails Phase 2.
+    let device_b = notes_peer::start_selective_pairing(
+        token,
+        Uuid::new_v4().to_string(),
+        "Second Device B".into(),
+        Some("mac".into()),
+        vec![],
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(device_b.offered_groups().len(), 2);
+
+    // Client A completes Phase 1, stops its receive stream so Phase 2 PairCommitAck cannot be
+    // delivered, and sends a valid multi-group PairCommitRequest.
+    {
+        let client_ep = notes_peer::transport::PeerNetwork::Loopback
+            .bind_with_alpn(
+                iroh::SecretKey::generate(),
+                0,
+                notes_peer::transport::PAIRING_ALPN,
+            )
+            .await
+            .unwrap();
+        let conn = client_ep
+            .connect(invite.addr(), notes_peer::transport::PAIRING_ALPN)
+            .await
+            .unwrap();
+        let (send, recv) = conn.open_bi().await.unwrap();
+        let codec = LengthDelimitedCodec::new();
+        let mut reader = FramedRead::new(recv, codec.clone());
+        let mut writer = FramedWrite::new(send, codec);
+
+        let req = serde_json::json!({
+            "version": 2,
+            "token": invite.token,
+            "device_id": Uuid::new_v4(),
+            "device_name": "Ghost Phone A",
+            "device_class": "iphone",
+            "existing_group_ids": []
+        });
+        writer
+            .send(Bytes::from(serde_json::to_vec(&req).unwrap()))
+            .await
+            .unwrap();
+        let _offer = reader.next().await.expect("offer").unwrap();
+
+        reader.get_mut().stop(0u32.into()).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        let commit = serde_json::json!({
+            "selections": [
+                { "group_id": personal_id.clone(), "path_scope": ["/journal"] },
+                { "group_id": family_id, "path_scope": [] }
+            ]
+        });
+        writer
+            .send(Bytes::from(serde_json::to_vec(&commit).unwrap()))
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        drop((reader, writer));
+        conn.close(0u32.into(), b"dropped before ack");
+        client_ep.close().await;
+    }
+
+    // Single-use host must terminate with Unavailable rather than resetting commit_claimed.
+    let host_result = tokio::time::timeout(std::time::Duration::from_secs(5), host_task)
+        .await
+        .expect("host must finish after phase-2 ack failure")
+        .unwrap();
+    assert!(
+        matches!(host_result, Err(WorkspaceError::Unavailable)),
+        "expected Unavailable after phase-2 ack failure, got {host_result:?}"
+    );
+
+    // Zero ghost peers remain on active group, inactive group, or inactive group's remote peer.
+    assert_eq!(personal_host.linked_devices().unwrap().len(), 1);
+    assert_eq!(
+        linked_devices_at_state_path(family_path).unwrap().len(),
+        1
+    );
+    let daemon_roster = family_daemon.roster().unwrap().unwrap();
+    let alice_on_daemon = daemon_roster
+        .members
+        .iter()
+        .find(|m| m.name == "Alice")
+        .expect("Alice on daemon");
+    assert_eq!(
+        alice_on_daemon.endpoints.len(),
+        1,
+        "revocation must propagate so remote peers hold zero ghost endpoints"
+    );
+
+    // The second distinct device cannot commit against the consumed single-use host.
+    let second_attempt = device_b
+        .commit(vec![notes_peer::GroupPairingSelection {
+            group_id: personal_id,
+            path_scope: vec![],
+        }])
+        .await;
+    assert!(matches!(second_attempt, Err(WorkspaceError::Unavailable)));
+    assert_eq!(personal_host.linked_devices().unwrap().len(), 1);
+
+    family_daemon.pause().await;
+}
+
+#[tokio::test]
+async fn selective_pairing_prevalidates_inactive_stores_before_committing_any_group() {
+    use notes_peer::{GroupPairingSelection, start_selective_pairing};
+
+    let dir = tempdir().unwrap();
+    let (_, personal) = open_notes(&dir, "personal.sqlite");
+    let (family_path, family) = open_notes(&dir, "family.sqlite");
+    let (work_path, work) = open_notes(&dir, "work.sqlite");
+
+    personal
+        .create_group("Personal".into(), "Alice".into(), true)
+        .unwrap();
+    family
+        .create_group("Family".into(), "Alice".into(), true)
+        .unwrap();
+    work.create_group("Work".into(), "Alice".into(), true)
+        .unwrap();
+
+    let personal_id = personal.group_id().unwrap().unwrap();
+    let family_id = family.group_id().unwrap().unwrap();
+    let work_id = work.group_id().unwrap().unwrap();
+    drop(family);
+    drop(work);
+
+    let host = DevicePairingHost::start(
+        Some(personal.clone()),
+        vec![work_path.clone(), family_path.clone()],
+        "Alice".into(),
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+    let token = host.pairing_token();
+    let host_task = tokio::spawn({
+        let host = host.clone();
+        async move { host.wait_for_pairing().await }
+    });
+
+    let session = start_selective_pairing(
+        token,
+        Uuid::new_v4().to_string(),
+        "Partial Ghost".into(),
+        Some("iphone".into()),
+        vec![],
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(session.offered_groups().len(), 3);
+
+    // Corrupt the second inactive store during the selection window.
+    std::fs::remove_file(&family_path).unwrap();
+    std::fs::write(&family_path, b"not-a-sqlite-db").unwrap();
+
+    let commit_res = session
+        .commit(vec![
+            GroupPairingSelection {
+                group_id: personal_id,
+                path_scope: vec!["/journal".into()],
+            },
+            GroupPairingSelection {
+                group_id: work_id,
+                path_scope: vec![],
+            },
+            GroupPairingSelection {
+                group_id: family_id,
+                path_scope: vec![],
+            },
+        ])
+        .await;
+    assert!(matches!(commit_res, Err(WorkspaceError::Unavailable)));
+
+    let host_res = host_task.await.unwrap();
+    assert!(
+        matches!(host_res, Err(WorkspaceError::Open)),
+        "expected WorkspaceError::Open for corrupted inactive store, got {host_res:?}"
+    );
+
+    // Zero ghost peers on active `Personal` AND sibling inactive `Work`.
+    assert_eq!(personal.linked_devices().unwrap().len(), 1);
+    assert_eq!(linked_devices_at_state_path(work_path).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn selective_pairing_invalid_device_class_is_rejected_without_killing_host() {
+    use bytes::Bytes;
+    use futures_util::SinkExt;
+    use notes_peer::{pairing::PairingInvite, start_selective_pairing};
+    use tokio_util::codec::{FramedWrite, LengthDelimitedCodec};
+
+    let dir = tempdir().unwrap();
+    let (_, personal) = open_notes(&dir, "personal.sqlite");
+    personal
+        .create_group("Personal".into(), "Alice".into(), true)
+        .unwrap();
+
+    let host = DevicePairingHost::start(
+        Some(personal.clone()),
+        vec![],
+        "Alice".into(),
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+    let token = host.pairing_token();
+    let invite = PairingInvite::decode(&token).unwrap();
+    let host_task = tokio::spawn({
+        let host = host.clone();
+        async move { host.wait_for_pairing().await }
+    });
+
+    // Client helper rejects invalid device_class up front before dialing.
+    let local_err = start_selective_pairing(
+        token.clone(),
+        Uuid::new_v4().to_string(),
+        "Bad Class Phone".into(),
+        Some("bad\nclass".into()),
+        vec![],
+        true,
+    )
+    .await;
+    assert!(matches!(local_err, Err(WorkspaceError::Save)));
+
+    // Malformed wire PairRequest with invalid device_class is ignored as a client error
+    // without terminating the host.
+    {
+        let client_ep = notes_peer::transport::PeerNetwork::Loopback
+            .bind_with_alpn(
+                iroh::SecretKey::generate(),
+                0,
+                notes_peer::transport::PAIRING_ALPN,
+            )
+            .await
+            .unwrap();
+        let conn = client_ep
+            .connect(invite.addr(), notes_peer::transport::PAIRING_ALPN)
+            .await
+            .unwrap();
+        let (send, _recv) = conn.open_bi().await.unwrap();
+        let mut writer = FramedWrite::new(send, LengthDelimitedCodec::new());
+        let bad_req = serde_json::json!({
+            "version": 2,
+            "token": invite.token,
+            "device_id": Uuid::new_v4(),
+            "device_name": "Bad Wire Phone",
+            "device_class": "bad\nclass",
+            "existing_group_ids": []
+        });
+        writer
+            .send(Bytes::from(serde_json::to_vec(&bad_req).unwrap()))
+            .await
+            .unwrap();
+        drop(writer);
+        client_ep.close().await;
+    }
+
+    // Valid client still pairs cleanly on the same host.
+    let transfer = pair_with_device(
+        token,
+        Uuid::new_v4().to_string(),
+        "Valid Mac".into(),
+        Some("mac".into()),
+        vec![],
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(transfer.groups.len(), 1);
+    assert_eq!(host_task.await.unwrap().unwrap(), "Valid Mac");
+    assert_eq!(personal.linked_devices().unwrap().len(), 2);
+}

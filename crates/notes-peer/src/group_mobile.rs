@@ -1090,6 +1090,21 @@ impl ScopeSnapshot {
         Ok(RoomAccess::NotFound)
     }
 
+    fn in_scope_note_ids(&self) -> BTreeSet<Uuid> {
+        let Some(index) = &self.restricted_catalog else {
+            return BTreeSet::new();
+        };
+        index
+            .active_notes
+            .iter()
+            .filter(|(_, wp)| {
+                self.effective_scope
+                    .matches_workspace_path(wp, &index.resolver)
+            })
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
     fn note_rooms(&self, storage: &CheckpointStore) -> Result<Vec<(bool, String)>> {
         if self.effective_scope.is_unrestricted() {
             return Catalog::load(&storage.load(CATALOG_ROOM)?.document)?.note_rooms(storage);
@@ -1221,7 +1236,7 @@ async fn catch_up(
     sync: Option<Arc<SyncHub>>,
     blobs: LocalBlobStore,
     await_blobs: bool,
-) -> Result<EffectiveScope> {
+) -> Result<(EffectiveScope, BTreeSet<Uuid>)> {
     let remote = conn.remote_id();
     let mut rooms = SharedRooms {
         store: store.as_ref(),
@@ -1358,7 +1373,8 @@ async fn catch_up(
         Err(err) if is_room_skipped(&err) => {}
         Err(err) => return Err(err),
     }
-    Ok(scope_snapshot.effective_scope)
+    let synced_in_scope_notes = scope_snapshot.in_scope_note_ids();
+    Ok((scope_snapshot.effective_scope, synced_in_scope_notes))
 }
 
 async fn push_rooms(
@@ -1368,7 +1384,7 @@ async fn push_rooms(
     group_id: Uuid,
     sync: Option<Arc<SyncHub>>,
     dirty_rooms: &[String],
-) -> Result<()> {
+) -> Result<Vec<Uuid>> {
     let remote = conn.remote_id();
     let mut rooms = SharedRooms {
         store,
@@ -1388,6 +1404,7 @@ async fn push_rooms(
     // fork commit or new agent loro_peer_id before its `loro_peers` entry arrives.
     let mut ordered_rooms: Vec<&String> = dirty_rooms.iter().collect();
     ordered_rooms.sort_by_key(|r| if r.as_str() == PEOPLE_ROOM { 0u8 } else { 1u8 });
+    let mut pushed_notes = Vec::new();
     for room in ordered_rooms {
         let access = {
             let storage = lock(store)?;
@@ -1405,13 +1422,20 @@ async fn push_rooms(
             }
             return Err(err);
         }
+        if let Some(id) = room
+            .strip_prefix("note/")
+            .and_then(|raw| Uuid::parse_str(raw).ok())
+            && room == &format!("note/{id}")
+        {
+            pushed_notes.push(id);
+        }
         if room == PEOPLE_ROOM || room == CATALOG_ROOM {
             let storage = lock(store)?;
             scope_snapshot = ScopeSnapshot::load(&storage, group_id, own, remote)?
                 .context("peer was removed from the group")?;
         }
     }
-    Ok(())
+    Ok(pushed_notes)
 }
 
 async fn maintain_sync(
@@ -1524,7 +1548,7 @@ async fn sync_with_peer(
         sync.set_peer_state(remote, PeerLinkState::CatchingUp, &store);
         let _ = access_rx.borrow_and_update();
         let mut last_seq = change_log.current_seq();
-        let mut applied_scope = match catch_up(
+        let (mut applied_scope, mut synced_in_scope_notes) = match catch_up(
             &conn,
             &endpoint,
             address.clone(),
@@ -1537,7 +1561,7 @@ async fn sync_with_peer(
         )
         .await
         {
-            Ok(scope) => scope,
+            Ok(result) => result,
             Err(err) => {
                 let msg = format!("{err:#}");
                 if last_err.as_deref() != Some(msg.as_str()) {
@@ -1573,11 +1597,17 @@ async fn sync_with_peer(
                 RoomDelta::Rooms { next_seq, rooms } if !rooms.is_empty() => {
                     last_seq = next_seq;
                     let local_assets_changed = rooms.iter().any(|r| r == ASSETS_ROOM);
-                    if let Err(err) =
-                        push_rooms(&conn, own, &store, group_id, Some(sync.clone()), &rooms).await
+                    match push_rooms(&conn, own, &store, group_id, Some(sync.clone()), &rooms).await
                     {
-                        approval_required = is_approval_required(&err);
-                        break;
+                        Ok(pushed_notes) => {
+                            if !applied_scope.is_unrestricted() {
+                                synced_in_scope_notes.extend(pushed_notes);
+                            }
+                        }
+                        Err(err) => {
+                            approval_required = is_approval_required(&err);
+                            break;
+                        }
                     }
                     if local_assets_changed || remote_assets_changed {
                         spawn_in_scope_blob_sync(
@@ -1611,8 +1641,9 @@ async fn sync_with_peer(
                     )
                     .await
                     {
-                        Ok(scope) => {
+                        Ok((scope, synced_notes)) => {
                             applied_scope = scope;
+                            synced_in_scope_notes = synced_notes;
                             sync.set_peer_state(remote, PeerLinkState::Idle, &store);
                         }
                         Err(err) => {
@@ -1649,18 +1680,36 @@ async fn sync_with_peer(
                 }
                 result = access_rx.changed() => {
                     if result.is_err() { return; }
-                    let next_scope = lock(&store)
-                        .ok()
-                        .and_then(|s| GroupMobile::people(&s).ok().flatten())
-                        .filter(|people| {
-                            people.group.id == group_id
-                                && people.is_active_peer(&own)
-                                && people.is_active_peer(&remote)
-                        })
-                        .map(|people| {
-                            people.peer_scope(&own).intersect(people.peer_scope(&remote))
-                        });
-                    if next_scope.as_ref() != Some(&applied_scope) {
+                    let (next_scope, current_in_scope_notes, own_missing_in_scope) =
+                        match lock(&store) {
+                            Ok(storage) => {
+                                let snapshot =
+                                    ScopeSnapshot::load(&storage, group_id, own, remote)
+                                        .ok()
+                                        .flatten();
+                                let own_scope = read_own_scope_locked(&storage, Some(own))
+                                    .unwrap_or_else(|_| PathScope::unrestricted());
+                                let own_missing = !own_scope.is_unrestricted()
+                                    && read_note_download_locked(&storage, &own_scope)
+                                        .ok()
+                                        .flatten()
+                                        .is_some_and(|d| d.received < d.total);
+                                match snapshot {
+                                    Some(snap) => {
+                                        let ids = snap.in_scope_note_ids();
+                                        (Some(snap.effective_scope), ids, own_missing)
+                                    }
+                                    None => (None, BTreeSet::new(), own_missing),
+                                }
+                            }
+                            Err(_) => (None, BTreeSet::new(), false),
+                        };
+                    let scope_changed = next_scope.as_ref() != Some(&applied_scope);
+                    let newly_in_scope = !applied_scope.is_unrestricted()
+                        && current_in_scope_notes
+                            .iter()
+                            .any(|id| !synced_in_scope_notes.contains(id));
+                    if scope_changed || newly_in_scope || own_missing_in_scope {
                         let seq_before = change_log.current_seq();
                         sync.set_peer_state(remote, PeerLinkState::CatchingUp, &store);
                         match catch_up(
@@ -1676,8 +1725,9 @@ async fn sync_with_peer(
                         )
                         .await
                         {
-                            Ok(scope) => {
+                            Ok((scope, synced_notes)) => {
                                 applied_scope = scope;
+                                synced_in_scope_notes = synced_notes;
                                 last_seq = seq_before;
                                 sync.set_peer_state(remote, PeerLinkState::Idle, &store);
                             }
@@ -1686,6 +1736,8 @@ async fn sync_with_peer(
                                 break;
                             }
                         }
+                    } else if !applied_scope.is_unrestricted() {
+                        synced_in_scope_notes.retain(|id| current_in_scope_notes.contains(id));
                     }
                 }
                 result = nudge_rx.changed() => {
@@ -1705,8 +1757,9 @@ async fn sync_with_peer(
                     )
                     .await
                     {
-                        Ok(scope) => {
+                        Ok((scope, synced_notes)) => {
                             applied_scope = scope;
+                            synced_in_scope_notes = synced_notes;
                             last_seq = seq_before;
                         }
                         Err(err) => {

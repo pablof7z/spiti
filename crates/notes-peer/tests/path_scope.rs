@@ -708,3 +708,295 @@ async fn blob_server_rejects_unauthorized_get_and_put() -> Result<()> {
     client_ep.close().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn live_coexisting_dir_md_remapping_readme_into_scope_transfers_without_stall() -> Result<()>
+{
+    let temp = tempdir()?;
+    let scoped_db = temp.path().join("scoped.sqlite");
+    let full_db = temp.path().join("full.sqlite");
+
+    // `scoped` is restricted to `/journal/README`; `full` pushes live edits over a warm link.
+    let scoped = LocalNotes::open(scoped_db.to_string_lossy().into_owned())?;
+    scoped.create_group("Coexist".into(), "Alex".into(), true)?;
+    scoped.set_path_scope(vec!["/journal/README".into()])?;
+    scoped.start_sync().await?;
+    let invite = scoped.issue_invite("Desktop".into())?;
+
+    let full = LocalNotes::open(full_db.to_string_lossy().into_owned())?;
+    full.enroll(invite, true).await?;
+    full.start_sync().await?;
+
+    wait_until_sync(&full, |s| {
+        s.phase == PeerSyncPhase::Synced && s.connected_peers == 1
+    })
+    .await?;
+
+    // 1. Solo `journal/README.md` resolves to `/journal` (out of scope for `/journal/README`).
+    full.save_note("journal/README.md".into(), "# Important README".into())?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        scoped.note_download()?,
+        Some(PeerNoteDownload {
+            received: 0,
+            total: 0
+        })
+    );
+    assert!(scoped.notes()?.is_empty());
+
+    // 2. Creating `journal.md` while live-connected remaps unmodified `journal/README.md` into
+    //    `/journal/README` (in scope). Live sync must deliver it automatically without stalling.
+    full.save_note("journal.md".into(), "# Journal Index".into())?;
+
+    wait_until_sync(&scoped, |s| {
+        s.is_initial_sync_complete
+            && s.download
+                == Some(PeerNoteDownload {
+                    received: 1,
+                    total: 1,
+                })
+            && scoped.notes().ok().is_some_and(|notes| {
+                notes
+                    .iter()
+                    .any(|n| n.path == "journal/README.md" && n.markdown == "# Important README")
+            })
+    })
+    .await?;
+
+    // 3. Removing `journal.md` drops `journal/README.md` back out of scope; edits made while out
+    //    of scope arrive live when `journal.md` is later recreated.
+    full.apply_workspace_changes(vec![], vec!["journal.md".into()])?;
+    wait_until_sync(&scoped, |s| {
+        s.download
+            == Some(PeerNoteDownload {
+                received: 0,
+                total: 0,
+            })
+    })
+    .await?;
+    full.save_note(
+        "journal/README.md".into(),
+        "# Important README\nEdited while out of scope".into(),
+    )?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(scoped.notes()?.is_empty());
+
+    full.save_note("journal.md".into(), "# Journal Index v2".into())?;
+    wait_until_sync(&scoped, |s| {
+        s.is_initial_sync_complete
+            && scoped.notes().ok().is_some_and(|notes| {
+                notes.iter().any(|n| {
+                    n.path == "journal/README.md"
+                        && n.markdown == "# Important README\nEdited while out of scope"
+                })
+            })
+    })
+    .await?;
+
+    full.pause().await;
+    scoped.pause().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn scoped_peer_rejects_folder_open_and_reconcile_without_mutating_out_of_scope_data()
+-> Result<()> {
+    let temp = tempdir()?;
+    let founder_db = temp.path().join("founder.sqlite");
+    let scoped_db = temp.path().join("scoped.sqlite");
+    let scoped_dir = temp.path().join("scoped_folder");
+    std::fs::create_dir_all(&scoped_dir)?;
+
+    let founder = LocalNotes::open(founder_db.to_string_lossy().into_owned())?;
+    founder.create_group("Personal".into(), "Alex".into(), true)?;
+    founder.save_note("journal/day1.md".into(), "# Day 1".into())?;
+    founder.save_note("secret/plan.md".into(), "# Top Secret Plan".into())?;
+    founder.start_sync().await?;
+    let invite = founder.issue_invite("Laptop".into())?;
+
+    // Part A: A folder-backed peer narrowed to `/journal` rejects `reconcile_folder()` so disk
+    // files outside scope cannot be imported or poison remote peers.
+    {
+        let scoped = LocalNotes::open_with_folder(
+            scoped_db.to_string_lossy().into_owned(),
+            scoped_dir.to_string_lossy().into_owned(),
+        )?;
+        scoped.enroll(invite, true).await?;
+        scoped.set_path_scope(vec!["/journal".into()])?;
+        scoped.synchronize().await?;
+
+        std::fs::create_dir_all(scoped_dir.join("secret"))?;
+        std::fs::write(scoped_dir.join("secret/bypass.md"), "# Bypassed scope")?;
+        std::fs::write(scoped_dir.join("secret/bypass.jpg"), b"bypass-jpg")?;
+        std::fs::write(scoped_dir.join(".settings.json"), r#"{"bypass":true}"#)?;
+
+        assert!(matches!(
+            scoped.reconcile_folder(),
+            Err(WorkspaceError::Save)
+        ));
+
+        let raw = CheckpointStore::open(&scoped_db)?;
+        let cat = Catalog::load(&raw.load(CATALOG_ROOM)?.document)?;
+        assert!(!cat.entries().any(|e| e.path.as_str() == "secret/bypass.md"));
+        let assets = AssetsCatalog::load(&raw.load(ASSETS_ROOM)?.document)?;
+        assert!(
+            !assets
+                .entries()
+                .any(|e| e.path.as_str() == "secret/bypass.jpg")
+        );
+        let settings = SettingsCatalog::load(&raw.load(SETTINGS_ROOM)?.document)?;
+        assert!(!settings.entries().any(|e| e.path.scope_path() == "/"));
+
+        scoped.synchronize().await?;
+        assert_eq!(
+            founder.note_download()?,
+            Some(PeerNoteDownload {
+                received: 2,
+                total: 2
+            })
+        );
+        assert!(founder.sync_snapshot().is_initial_sync_complete);
+        scoped.pause().await;
+    }
+
+    // Reopening an already-scoped SQLite store with folder projection is rejected up front.
+    assert!(matches!(
+        LocalNotes::open_with_folder(
+            scoped_db.to_string_lossy().into_owned(),
+            scoped_dir.to_string_lossy().into_owned(),
+        ),
+        Err(WorkspaceError::Save)
+    ));
+    assert!(matches!(
+        LocalNotes::open_with_local_directory(
+            scoped_db.to_string_lossy().into_owned(),
+            scoped_dir.to_string_lossy().into_owned(),
+        ),
+        Err(WorkspaceError::Save)
+    ));
+
+    // Part B: Narrowing scope after an unrestricted folder sync and deleting local out-of-scope
+    // mirror files must not tombstone remote out-of-scope notes.
+    {
+        let peer2_db = temp.path().join("peer2.sqlite");
+        let peer2_dir = temp.path().join("peer2_folder");
+        std::fs::create_dir_all(&peer2_dir)?;
+        let invite2 = founder.issue_invite("Laptop2".into())?;
+
+        let peer2 = LocalNotes::open_with_folder(
+            peer2_db.to_string_lossy().into_owned(),
+            peer2_dir.to_string_lossy().into_owned(),
+        )?;
+        peer2.enroll(invite2, true).await?;
+        peer2.synchronize().await?;
+        peer2.reconcile_folder()?;
+        assert!(peer2_dir.join("secret/plan.md").exists());
+
+        peer2.set_path_scope(vec!["/journal".into()])?;
+        std::fs::remove_file(peer2_dir.join("secret/plan.md"))?;
+        assert!(matches!(
+            peer2.reconcile_folder(),
+            Err(WorkspaceError::Save)
+        ));
+        peer2.synchronize().await?;
+
+        assert!(
+            founder
+                .notes()?
+                .iter()
+                .any(|n| n.path == "secret/plan.md" && n.markdown == "# Top Secret Plan"),
+            "founder's out-of-scope secret/plan.md must remain intact"
+        );
+        peer2.pause().await;
+    }
+
+    founder.pause().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn scoped_peer_plugin_group_config_filters_out_of_scope_pattern_mounts() -> Result<()> {
+    let temp = tempdir()?;
+    let founder_db = temp.path().join("founder.sqlite");
+    let scoped_db = temp.path().join("scoped.sqlite");
+
+    let founder = LocalNotes::open(founder_db.to_string_lossy().into_owned())?;
+    founder.create_group("Personal".into(), "Alex".into(), true)?;
+    founder.set_path_settings(
+        "/journal".into(),
+        Some(
+            serde_json::json!({
+                "plugins": {
+                    "mounts": [
+                        {
+                            "id": "m-in-exact",
+                            "plugin": "mosaico",
+                            "mount_path": "/journal/chat",
+                            "options": {}
+                        },
+                        {
+                            "id": "m-out-exact",
+                            "plugin": "mosaico",
+                            "mount_path": "/secret/chat",
+                            "options": {}
+                        },
+                        {
+                            "id": "m-in-pattern",
+                            "plugin": "mosaico",
+                            "pattern": "/journal/*/agents",
+                            "options": {}
+                        },
+                        {
+                            "id": "m-wild-pattern",
+                            "plugin": "mosaico",
+                            "pattern": "/*/agents",
+                            "options": {}
+                        },
+                        {
+                            "id": "m-out-pattern",
+                            "plugin": "mosaico",
+                            "pattern": "/secret/*",
+                            "options": {}
+                        },
+                        {
+                            "id": "m-sibling-pattern",
+                            "plugin": "mosaico",
+                            "pattern": "/journal-old/*",
+                            "options": {}
+                        },
+                        {
+                            "id": "m-other-pattern",
+                            "plugin": "mosaico",
+                            "pattern": "/projects/*/agents",
+                            "options": {}
+                        }
+                    ]
+                }
+            })
+            .to_string(),
+        ),
+    )?;
+    founder.start_sync().await?;
+    let invite = founder.issue_invite("Scoped".into())?;
+
+    let scoped = LocalNotes::open(scoped_db.to_string_lossy().into_owned())?;
+    scoped.enroll(invite, true).await?;
+    scoped.set_path_scope(vec!["/journal".into()])?;
+    scoped.synchronize().await?;
+
+    let cfg = scoped.plugin_group_config()?;
+    let mut visible_ids: Vec<String> = cfg.mounts.into_iter().map(|m| m.id).collect();
+    visible_ids.sort();
+    assert_eq!(
+        visible_ids,
+        vec![
+            "m-in-exact".to_owned(),
+            "m-in-pattern".to_owned(),
+            "m-wild-pattern".to_owned(),
+        ]
+    );
+
+    scoped.pause().await;
+    founder.pause().await;
+    Ok(())
+}
