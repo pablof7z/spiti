@@ -679,6 +679,7 @@ final class PluginHostTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
+        try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
         try store.notes.saveNote(
             path: "projects/spiti/work/alpha.md",
             markdown: "---\nmosaico-agent: flint-138-agy\nstatus: in-progress\n---\n# Alpha\n"
@@ -851,6 +852,7 @@ final class PluginHostTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
+        try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
         try store.notes.saveNote(
             path: "projects/spiti/work/alpha.md",
             markdown: "---\nmosaico-agent: flint-138-agy\n---\n# Alpha\n"

@@ -373,7 +373,11 @@ impl FileCatalog {
     }
 
     pub fn archive_ancestor(&self, path: &WorkspacePath) -> Option<&WorkspacePath> {
-        let mut ancestor = self.resolver.logical_for_storage(path).parent();
+        self.logical_archive_ancestor(&self.resolver.logical_for_storage(path))
+    }
+
+    pub fn logical_archive_ancestor(&self, path: &LogicalPath) -> Option<&WorkspacePath> {
+        let mut ancestor = path.parent();
         let mut archived = None;
         while let Some(candidate) = ancestor {
             if let Some(path) = self.archived_roots.get(&candidate.comparison_key()) {

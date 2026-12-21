@@ -2562,6 +2562,11 @@ fn process_ready_note(
             .catalog_mappings
             .first()
             .map(|path| path.logical_path.clone());
+        let archived_by_ancestor = logical_path
+            .as_deref()
+            .map(LogicalPath::parse)
+            .transpose()?
+            .is_some_and(|path| files.logical_archive_ancestor(&path).is_some());
         let mut ctx = build_note_context(
             peer,
             store,
@@ -2580,7 +2585,7 @@ fn process_ready_note(
         ctx.is_local_device = !saw_remote;
         ctx.frontmatter = prev.frontmatter;
         ctx.note_metadata = prev.note_metadata;
-        ctx.archived_at_event = prev.archived;
+        ctx.archived_at_event = prev.archived || archived_by_ancestor;
         ctx.properties = prev.properties;
         ctx.unavailable_property_keys = prev.unavailable_property_keys;
         ctx.search_roster = prev.search_roster;
