@@ -46,10 +46,21 @@ final class ActiveSceneTracker {
         observers.removeValue(forKey: id)
     }
 
+    func foregroundActiveSceneIDs() -> Set<String> {
+        #if canImport(UIKit)
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return Set(scenes.filter { $0.activationState == .foregroundActive }.map { $0.session.persistentIdentifier })
+        #else
+        return []
+        #endif
+    }
+
     func currentKeySceneID() -> String? {
         #if canImport(UIKit)
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        if let keyScene = scenes.first(where: { $0.windows.contains(where: \.isKeyWindow) }) {
+        if let keyScene = scenes.first(where: {
+            $0.activationState == .foregroundActive && $0.windows.contains(where: \.isKeyWindow)
+        }) {
             return keyScene.session.persistentIdentifier
         }
         if let active = scenes.first(where: { $0.activationState == .foregroundActive }) {
@@ -114,20 +125,27 @@ final class SceneRegistry<Entry> {
         entriesByScene.isEmpty
     }
 
-    var activeEntry: Entry? {
-        if let keySceneID = tracker.currentKeySceneID(), let slot = entriesByScene[keySceneID] {
-            return slot.entry
-        }
-        for recentID in tracker.recentSceneIDs {
-            if let slot = entriesByScene[recentID] {
-                return slot.entry
+    var activeSceneID: String? {
+        let foregroundIDs = tracker.foregroundActiveSceneIDs()
+        for recentID in tracker.recentSceneIDs where foregroundIDs.contains(recentID) {
+            if entriesByScene[recentID] != nil {
+                return recentID
             }
         }
-        for sceneID in insertionOrder {
-            if let slot = entriesByScene[sceneID] {
-                return slot.entry
-            }
+        if let keySceneID = tracker.currentKeySceneID(), entriesByScene[keySceneID] != nil {
+            return keySceneID
+        }
+        for recentID in tracker.recentSceneIDs where entriesByScene[recentID] != nil {
+            return recentID
+        }
+        for sceneID in insertionOrder where entriesByScene[sceneID] != nil {
+            return sceneID
         }
         return nil
+    }
+
+    var activeEntry: Entry? {
+        guard let id = activeSceneID else { return nil }
+        return entriesByScene[id]?.entry
     }
 }

@@ -50,6 +50,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     private let uiPlugins: [any SpitiUIPlugin]
     private weak var store: WorkspaceStore?
     private let sceneRegistry = SceneRegistry<ScenePluginRouter>()
+    private var presentedSheetSceneID: String?
     private var noteIndexCancellable: AnyCancellable?
     private var lastSyncedPeerID: ObjectIdentifier?
     private var localConfigObserver: NSObjectProtocol?
@@ -704,11 +705,20 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     func presentSheet(_ view: AnyView) {
+        presentedSheetSceneID = sceneRegistry.activeSceneID
         sceneRegistry.activeEntry?.presentSheet(IdentifiedPluginSheet(view: view))
     }
 
     func dismissSheet() {
-        sceneRegistry.activeEntry?.dismissSheet()
+        if let sceneID = presentedSheetSceneID, let router = sceneRegistry.entry(for: sceneID) {
+            presentedSheetSceneID = nil
+            router.dismissSheet()
+            return
+        }
+        presentedSheetSceneID = nil
+        for router in sceneRegistry.allEntries {
+            router.dismissSheet()
+        }
     }
 
     fileprivate func propertyValue(_ observation: PropertyObservation) -> String? {
@@ -1190,19 +1200,17 @@ final class SpitiPluginWorkspaceBridge: PluginWorkspaceHost {
     }
 
     func pathExists(_ logicalPath: String) -> Bool {
-        let trimmed = logicalPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        let normalized = trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
-        if host?.isKnownVirtualOrUnavailablePath(normalized) == true {
-            return true
+        guard let store = host?.hostStore else {
+            let trimmed = logicalPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return false }
+            let normalized = trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
+            return host?.isKnownVirtualOrUnavailablePath(normalized) == true
         }
-        guard let store = host?.hostStore else { return false }
-        if store.pathCatalog.resolveStoragePath(forLogical: normalized) != nil {
+        switch store.resolveTarget(forLogicalPath: logicalPath) {
+        case .root, .virtualPlugin, .note, .folder, .storageCollision:
             return true
-        }
-        let dirPrefix = String(normalized.dropFirst()).lowercased() + "/"
-        return store.linkMetadata.entries.contains { entry in
-            entry.path.lowercased().hasPrefix(dirPrefix)
+        case .missing, .invalidPath:
+            return false
         }
     }
 
@@ -1306,7 +1314,7 @@ final class SpitiPluginWorkspaceBridge: PluginWorkspaceHost {
         do {
             try store.setNoteProperty(atStoragePath: storagePath, key: key, value: value, nudgeSync: true)
         } catch {
-            throw Self.translateWriteError(error, logicalPath: logicalPath)
+            throw Self.translateWriteError(error, logicalPath: logicalPath, key: key)
         }
     }
 
@@ -1321,7 +1329,7 @@ final class SpitiPluginWorkspaceBridge: PluginWorkspaceHost {
         do {
             try store.removeNoteProperty(atStoragePath: storagePath, key: key, nudgeSync: true)
         } catch {
-            throw Self.translateWriteError(error, logicalPath: logicalPath)
+            throw Self.translateWriteError(error, logicalPath: logicalPath, key: key)
         }
     }
 
@@ -1389,7 +1397,11 @@ final class SpitiPluginWorkspaceBridge: PluginWorkspaceHost {
         )
     }
 
-    private static func translateWriteError(_ error: Error, logicalPath: String) -> PluginWorkspaceError {
+    private static func translateWriteError(
+        _ error: Error,
+        logicalPath: String,
+        key: String? = nil
+    ) -> PluginWorkspaceError {
         if let writeError = error as? WorkspaceWriteError {
             switch writeError {
             case .noteNotFound:
@@ -1398,8 +1410,8 @@ final class SpitiPluginWorkspaceBridge: PluginWorkspaceHost {
                 return .noteAlreadyExists(existing)
             case .invalidPath(let detail):
                 return .invalidLogicalPath(detail)
-            case .readOnlyPropertyKey(let key):
-                return .readOnlyPropertyKey(key)
+            case .readOnlyPropertyKey(let rejectedKey):
+                return .readOnlyPropertyKey(rejectedKey)
             case .propertiesNotEditable:
                 return .propertiesNotEditable(logicalPath)
             case .cannotArchiveRoot:
@@ -1411,7 +1423,7 @@ final class SpitiPluginWorkspaceBridge: PluginWorkspaceHost {
         if let editError = error as? NoteDocument.EditError {
             switch editError {
             case .reservedKey:
-                return .readOnlyPropertyKey(editError.localizedDescription)
+                return .readOnlyPropertyKey(key ?? editError.localizedDescription)
             case .unavailable, .unsupportedProperty:
                 return .propertiesNotEditable(logicalPath)
             case .invalidKey, .duplicateKey, .missingProperty, .invalidIcon:

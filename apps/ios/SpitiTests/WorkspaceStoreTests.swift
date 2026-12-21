@@ -701,7 +701,7 @@ final class WorkspaceStoreTests: XCTestCase {
         store.onWorkspaceIndexDidChange = {
             callbackCount += 1
             revSeenInCallback = store.revisionTick
-            _ = store.pluginHost.noteBindings(propertyKey: "mosaico-agent")
+            _ = store.pluginHost.workspace.noteBindings(propertyKey: "mosaico-agent")
         }
         store.edit("notes/agent.md", text: "---\nmosaico-agent: beta\n---\n# Agent\nTyping prose.\n")
         XCTAssertEqual(callbackCount, 1)

@@ -707,7 +707,7 @@ public enum PluginOpenDisposition: String, Hashable, Sendable {
 public protocol PluginNavigationHost: AnyObject {
     /// Passing `disposition: nil` honors live Mac modifier keys via `WorkspaceNavigationPolicy`.
     func openPath(_ logicalPath: String, disposition: PluginOpenDisposition?)
-    /// Routes through `WorkspaceNavigator.openExternalURL` (`pluginHost.handlePluginURL` -> Mac modifier web-pane -> system openURL).
+    /// Routes through `WorkspaceNavigator.openExternalURL` (Mac modifier web-pane -> system openURL).
     func openURL(_ url: URL)
     func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginOpenDisposition?)
 }

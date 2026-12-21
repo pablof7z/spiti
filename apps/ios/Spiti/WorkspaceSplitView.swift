@@ -1084,6 +1084,8 @@ struct WorkspaceSplitView: View {
         for paneID: UUID,
         controller: WorkspaceLayoutController
     ) -> PluginNavigationBox {
+        let activePaneIDs = Set(controller.tabs.flatMap { $0.root.allPanes.map(\.id) })
+        macPaneNavBoxes.prune(keeping: activePaneIDs.union([paneID]))
         let box = macPaneNavBoxes.box(for: paneID)
         box.onOpenPath = { logicalPath, disposition in
             let target: WorkspaceSidebarSelection

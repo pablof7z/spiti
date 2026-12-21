@@ -923,6 +923,9 @@ struct SegmentedNoteEditor: View {
                                     }
                                     box.onReleaseFocus = {
                                         session.releasePluginBlockFocus(blockID: blockID)
+                                        if session.selection == nil {
+                                            onFocusChange(false)
+                                        }
                                     }
                                     box.onExitFocus = { direction in
                                         session.exitPluginBlockFocus(blockID: blockID, direction: direction)
@@ -949,6 +952,7 @@ struct SegmentedNoteEditor: View {
                                 )
                                 PluginBlockShell(
                                     input: blockInput,
+                                    hostRevision: store.pluginHost.editorDecorationsRevision,
                                     callbackBox: box,
                                     pluginHost: store.pluginHost
                                 )
@@ -1397,7 +1401,7 @@ struct SegmentedNoteEditor: View {
                 .modifier(PullDownQuickOpenModifier(isEnabled: activeField == nil))
                 .background(
                     EditorCommandResponderView(
-                        isActive: allowsEditing && !session.pluginClaimedFocus,
+                        isActive: allowsEditing && isActiveWorkspacePane && !session.pluginClaimedFocus,
                         focusToken: session.responderFocusToken,
                         needsSoftwareKeyboard: session.responderNeedsSoftwareKeyboard,
                         sessionUndoManager: session.undoManager,
@@ -1585,8 +1589,12 @@ struct SegmentedNoteEditor: View {
                 activeEditorTarget?.unregister(session: session)
                 if case .pluginBlockFocus = session.selection {
                     session.setSelection(nil)
+                    onFocusChange(false)
                 }
             }
+        }
+        .onChange(of: path) { _, _ in
+            pluginBlockBoxRegistry.prune(keeping: [])
         }
         .onChange(of: session.toolbarState) { _, _ in
             if isActiveWorkspacePane {
@@ -2348,6 +2356,10 @@ private final class PluginBlockBoxRegistry {
         boxes[blockID] = created
         return created
     }
+
+    func prune(keeping activeIDs: Set<UUID>) {
+        boxes = boxes.filter { activeIDs.contains($0.key) }
+    }
 }
 
 /// Equatable host shell around a plugin-provided block view.
@@ -2355,11 +2367,14 @@ private final class PluginBlockBoxRegistry {
 /// ring when selected, and provides automatic host Up/Down/Escape/Cmd+Z safety for SwiftUI focusable controls.
 private struct PluginBlockShell: View, Equatable {
     let input: PluginBlockInput
+    let hostRevision: Int
     let callbackBox: PluginBlockCallbackBox
     let pluginHost: SpitiPluginHost
 
     static func == (lhs: PluginBlockShell, rhs: PluginBlockShell) -> Bool {
-        lhs.input == rhs.input && ObjectIdentifier(lhs.pluginHost) == ObjectIdentifier(rhs.pluginHost)
+        lhs.input == rhs.input
+            && lhs.hostRevision == rhs.hostRevision
+            && ObjectIdentifier(lhs.pluginHost) == ObjectIdentifier(rhs.pluginHost)
     }
 
     var body: some View {

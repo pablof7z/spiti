@@ -589,8 +589,13 @@ final class SegmentedEditorSession {
             let block = parsed.blocks[idx]
             if case .pluginBlock(let id, let language, let rawCode, _) = block,
                acceptsPluginBlockFocus(language: language, source: rawCode) {
-                focusPluginBlock(blockID: id, edge: .start)
-                requestScrollToBlock(id)
+                if selection == .pluginBlockFocus(blockID: id), pluginClaimedFocus {
+                    // Preserve active plugin focus across Undo/Redo without stealing first responder.
+                    requestScrollToBlock(id)
+                } else {
+                    focusPluginBlock(blockID: id, edge: .start)
+                    requestScrollToBlock(id)
+                }
             } else if block.isAtomicBlock {
                 selectAtomicBlock(block.id)
                 requestScrollToBlock(block.id)
@@ -1821,7 +1826,10 @@ final class SegmentedEditorSession {
 
     func claimPluginBlockFocus(blockID: UUID) {
         guard allowsEditing else { return }
-        guard parsed.blocks.contains(where: { $0.id == blockID }) else { return }
+        guard parsed.blocks.contains(where: {
+            if case .pluginBlock(let id, _, _, _) = $0 { return id == blockID }
+            return false
+        }) else { return }
         pluginClaimedFocus = true
         if selection != .pluginBlockFocus(blockID: blockID) {
             setSelection(.pluginBlockFocus(blockID: blockID))
@@ -1842,8 +1850,6 @@ final class SegmentedEditorSession {
             return
         }
         let verticalDirection: VerticalDirection = (direction == .up) ? .up : .down
-        pluginClaimedFocus = false
-        pluginBlockFocusRequest = nil
         guard let destination = SegmentedEditorNavigation.exitBlock(
             at: blockIndex,
             direction: verticalDirection,
@@ -1853,6 +1859,8 @@ final class SegmentedEditorSession {
         ) else {
             return
         }
+        pluginClaimedFocus = false
+        pluginBlockFocusRequest = nil
         applyNavigationDestination(destination)
     }
 

@@ -2103,6 +2103,16 @@ final class PluginHostTests: XCTestCase {
         // Metadata revisions emitted without firing PluginHostContext.objectWillChange
         XCTAssertFalse(observedRevisions.isEmpty)
         XCTAssertEqual(hostObjectWillChangeCount, 0)
+
+        // Interrogate regressions: unslashed literal .md deep-link opens existing workout.md.md;
+        // pathExists("/") is true even without README.md, and invalid virtual traversal is false.
+        store.edit("projects/workout.md.md", text: "# Workout\n")
+        XCTAssertEqual(
+            store.resolveSelection(forDeepLinkPath: "projects/workout.md"),
+            .note(path: "projects/workout.md.md")
+        )
+        XCTAssertTrue(ws.pathExists("/"))
+        XCTAssertFalse(ws.pathExists("/mosaico/../escape"))
     }
 
     func testSceneRegistryTokenGuardsOverlappingUnregisterAndTracksMRU() {

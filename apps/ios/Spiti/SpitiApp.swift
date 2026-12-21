@@ -742,7 +742,11 @@ private struct WorkspaceWindowHost: View {
         .background(
             WindowSceneAccessor { scene in
                 hostedScene = scene
-                windowSceneID = scene.session.persistentIdentifier
+                let sceneID = scene.session.persistentIdentifier
+                windowSceneID = sceneID
+                if phase == .active {
+                    ActiveSceneTracker.shared.markActive(sceneID: sceneID)
+                }
                 #if targetEnvironment(macCatalyst)
                 configureMacWindow(scene)
                 #endif
@@ -766,6 +770,9 @@ private struct WorkspaceWindowHost: View {
             }
         }
         .onDisappear {
+            if let windowSceneID {
+                ActiveSceneTracker.shared.remove(sceneID: windowSceneID)
+            }
             pool.unregisterWindow(windowID)
         }
         .onOpenURL { handleIncomingURL($0) }
@@ -1354,6 +1361,9 @@ private struct DetachedWorkspaceWindowHost: View {
             }
         }
         .onDisappear {
+            if let windowSceneID {
+                ActiveSceneTracker.shared.remove(sceneID: windowSceneID)
+            }
             pool.unregisterWindow(windowID)
         }
         .onOpenURL { url in

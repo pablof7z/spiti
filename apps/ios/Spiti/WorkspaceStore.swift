@@ -151,8 +151,8 @@ final class WorkspaceStore: ObservableObject {
             sidebarRevisionTick += 1
             todosRevisionTick += 1
             viewsDefinitionRevisionTick += 1
-            linkMetadataTick += 1
             directoryTopologyRevision += 1
+            linkMetadataTick += 1
             pinnedViewSummariesTick += 1
             bumpRevisionTick(notifyUI: true)
             notifyMetadataIndexChanged()
@@ -773,8 +773,8 @@ final class WorkspaceStore: ObservableObject {
             sidebarRevisionTick += 1
             todosRevisionTick += 1
             viewsDefinitionRevisionTick += 1
-            linkMetadataTick += 1
             directoryTopologyRevision += 1
+            linkMetadataTick += 1
             pinnedViewSummariesTick += 1
             bumpRevisionTick(notifyUI: true)
             notifyMetadataIndexChanged()
@@ -826,8 +826,8 @@ final class WorkspaceStore: ObservableObject {
         localSettings = next
         quickActionsRevisionTick += 1
         sidebarRevisionTick += 1
-        linkMetadataTick += 1
         directoryTopologyRevision += 1
+        linkMetadataTick += 1
         notifyMetadataIndexChanged()
     }
 
@@ -858,8 +858,8 @@ final class WorkspaceStore: ObservableObject {
         localSettings = next
         quickActionsRevisionTick += 1
         sidebarRevisionTick += 1
-        linkMetadataTick += 1
         directoryTopologyRevision += 1
+        linkMetadataTick += 1
         notifyMetadataIndexChanged()
     }
 
@@ -1069,6 +1069,13 @@ final class WorkspaceStore: ObservableObject {
         }
 
         if pluginHost.hasVirtualPath(canonicalLogical) {
+            let segments = inner.split(separator: "/", omittingEmptySubsequences: false)
+            let isValidVirtual = !segments.isEmpty && segments.allSatisfy { seg in
+                !seg.isEmpty && seg != "." && seg != ".."
+            }
+            if !isValidVirtual {
+                return .invalidPath(detail: "Invalid logical path '\(rawLogicalPath)'.")
+            }
             return .virtualPlugin(logicalPath: canonicalLogical)
         }
 
@@ -1121,18 +1128,10 @@ final class WorkspaceStore: ObservableObject {
                     ? .home
                     : .note(path: existing)
             }
-            if let normalizedStorage = WorkspacePath.normalize(trimmed) {
-                if WorkspacePath.isRoot(normalizedStorage) {
-                    return .home
-                }
-                if let existing = paths.first(where: { $0.caseInsensitiveCompare(normalizedStorage) == .orderedSame }) {
-                    return .note(path: existing)
-                }
-                return makeEmptyDeepLinkDraft(forStoragePath: normalizedStorage)
-            }
         }
 
-        switch resolveTarget(forLogicalPath: trimmed) {
+        let resolvedTarget = resolveTarget(forLogicalPath: trimmed)
+        switch resolvedTarget {
         case .root:
             return .home
         case .virtualPlugin(let logicalPath):
@@ -1142,11 +1141,20 @@ final class WorkspaceStore: ObservableObject {
         case .storageCollision(let occupiedStoragePath, _):
             return WorkspacePath.isRoot(occupiedStoragePath) ? .home : .note(path: occupiedStoragePath)
         case .folder(_, let creatableStoragePath):
+            if !trimmed.hasPrefix("/"), let normalizedStorage = WorkspacePath.normalize(trimmed) {
+                return makeEmptyDeepLinkDraft(forStoragePath: normalizedStorage)
+            }
             guard let targetStoragePath = creatableStoragePath else { return nil }
             return makeEmptyDeepLinkDraft(forStoragePath: targetStoragePath)
         case .missing(let creatableStoragePath):
+            if !trimmed.hasPrefix("/"), let normalizedStorage = WorkspacePath.normalize(trimmed) {
+                return makeEmptyDeepLinkDraft(forStoragePath: normalizedStorage)
+            }
             return makeEmptyDeepLinkDraft(forStoragePath: creatableStoragePath)
         case .invalidPath:
+            if !trimmed.hasPrefix("/"), let normalizedStorage = WorkspacePath.normalize(trimmed) {
+                return makeEmptyDeepLinkDraft(forStoragePath: normalizedStorage)
+            }
             return nil
         }
     }
@@ -1473,19 +1481,19 @@ final class WorkspaceStore: ObservableObject {
             sidebarRevisionTick += 1
             todosRevisionTick += 1
             viewsDefinitionRevisionTick += 1
-            linkMetadataTick += 1
             if hiddenSettingsChanged {
                 directoryTopologyRevision += 1
             }
+            linkMetadataTick += 1
             pinnedViewSummariesTick += 1
             bumpRevisionTick(notifyUI: true)
             notifyMetadataIndexChanged()
         } else if pathSettingsChanged {
             sidebarRevisionTick += 1
-            linkMetadataTick += 1
             if sortCollapseSettingsChanged {
                 directoryTopologyRevision += 1
             }
+            linkMetadataTick += 1
             notifyMetadataIndexChanged()
         }
         if changed {
@@ -2830,8 +2838,8 @@ final class WorkspaceStore: ObservableObject {
         if deletedView {
             viewsDefinitionRevisionTick += 1
         }
-        linkMetadataTick += 1
         directoryTopologyRevision += 1
+        linkMetadataTick += 1
         pinnedViewSummariesTick += 1
         bumpRevisionTick(notifyUI: true)
         notifyMetadataIndexChanged()
@@ -2860,10 +2868,10 @@ final class WorkspaceStore: ObservableObject {
         if Self.touchesViewDefinition(previous: previousText, next: draft) {
             viewsDefinitionRevisionTick += 1
         }
-        linkMetadataTick += 1
         if topologyChanged {
             directoryTopologyRevision += 1
         }
+        linkMetadataTick += 1
         pinnedViewSummariesTick += 1
         bumpRevisionTick(notifyUI: true)
         notifyMetadataIndexChanged()
@@ -3040,7 +3048,7 @@ final class WorkspaceStore: ObservableObject {
             topologyChanged = true
         }
         if topologyChanged { directoryTopologyRevision += 1 }
-        let metadataChanged = sidebarChanged || frontmatterChanged
+        let metadataChanged = sidebarChanged || frontmatterChanged || topologyChanged
         if metadataChanged {
             linkMetadataTick += 1
         }

@@ -1438,6 +1438,16 @@ struct WorkspaceRootView: View {
         #if targetEnvironment(macCatalyst)
         let activeSelection = layoutController.activeSelection
         #else
+        if !usesSidebarNavigation, case .file(let pushedPath, _, _) = compactNavPath.last {
+            return store.pluginHost.isKnownVirtualOrUnavailablePath(pushedPath)
+                ? pushedPath
+                : store.pathCatalog.logicalPath(forStorage: pushedPath)
+        }
+        if usesSidebarNavigation, case .file(let pushedPath, _, _) = splitDetailNavPath.last {
+            return store.pluginHost.isKnownVirtualOrUnavailablePath(pushedPath)
+                ? pushedPath
+                : store.pathCatalog.logicalPath(forStorage: pushedPath)
+        }
         let activeSelection = sidebarSelection ?? .home
         #endif
         switch activeSelection {
@@ -1486,6 +1496,8 @@ struct WorkspaceRootView: View {
         )
         sidebarSelection = layoutController.activeSelection
         #else
+        compactNavPath = []
+        splitDetailNavPath = []
         navigateSidebar(to: target)
         #endif
     }
@@ -1539,6 +1551,8 @@ struct WorkspaceRootView: View {
         )
         sidebarSelection = layoutController.activeSelection
         #else
+        compactNavPath = []
+        splitDetailNavPath = []
         navigateSidebar(to: target)
         #endif
     }
