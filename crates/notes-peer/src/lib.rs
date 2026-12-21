@@ -21,14 +21,17 @@ pub mod logical_path;
 pub mod markdown;
 pub mod nostr_identity;
 pub mod pairing;
+pub mod path_scope;
+pub use path_scope::{EffectiveScope, PathScope};
 pub use ffi::{
     FfiWritePathResolution, LocalNotes, LogicalPathMapping, LogicalPathResolver, PeerAssetMeta,
     PeerAttachmentKind, PeerConditionalSaveResult, PeerDevice, PeerInviteInfo, PeerNoteChange,
-    PeerNoteEditResult, PeerNotePresence, PeerNoteWrite, PeerRoster, PeerWorkspaceMoveResult,
+    PeerNoteDownload, PeerNoteEditResult, PeerNotePresence, PeerNoteWrite, PeerRoster, PeerWorkspaceMoveResult,
     PropertyReadContext, ResolvedWorkspaceLink, SearchNote, SearchNoteSnapshot, WorkspaceError,
     inspect_invite, linked_devices_at_state_path, read_checked_property,
     remove_device_at_state_path, set_checked_property,
 };
+pub use group_mobile::{PeerSyncPhase, PeerSyncSnapshot};
 pub use pairing::{
     DevicePairingHost, NostrEndpointHint, NostrGroupBootstrap, NostrInviteInbox, NostrInviteQr,
     NostrLinkGroup, NostrLinkPayload, PairedGroupResult, PairingTransferResult,

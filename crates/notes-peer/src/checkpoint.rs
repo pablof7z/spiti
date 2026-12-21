@@ -920,9 +920,14 @@ impl CheckpointStore {
         Ok(out)
     }
 
-    /// Computes `(received, total)` note download counts via a single SQLite aggregate
-    /// when `search_catalog` is populated at the current schema version (0 Loro decodes).
-    pub(crate) fn note_download_counts_indexed(&self) -> Result<Option<(u64, u64)>> {
+    /// Computes `(received, total)` note download counts via `search_catalog` when the
+    /// search index is populated at the current schema version (0 `Catalog::load` decodes).
+    /// Unrestricted scopes run a single SQLite `COUNT`/`SUM` aggregate; restricted scopes
+    /// filter `search_catalog` rows through `PathResolver` in Rust.
+    pub(crate) fn note_download_counts_indexed(
+        &self,
+        scope: &crate::path_scope::PathScope,
+    ) -> Result<Option<(u64, u64)>> {
         if self
             .setting(search_index::SEARCH_INDEX_VERSION_KEY)?
             .as_deref()
@@ -931,16 +936,51 @@ impl CheckpointStore {
             return Ok(None);
         }
         let empty = VersionVector::default().encode();
-        let (total, received): (i64, i64) = self
-            .db
-            .prepare_cached(
-                "SELECT COUNT(sc.room),
-                        COALESCE(SUM(CASE WHEN rc.applied_version IS NOT NULL AND rc.applied_version != ?1 THEN 1 ELSE 0 END), 0)
-                 FROM search_catalog sc
-                 LEFT JOIN room_checkpoint rc ON rc.room = sc.room",
-            )?
-            .query_row(params![empty], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        Ok(Some((received.max(0) as u64, total.max(0) as u64)))
+        if scope.is_unrestricted() {
+            let (total, received): (i64, i64) = self
+                .db
+                .prepare_cached(
+                    "SELECT COUNT(sc.room),
+                            COALESCE(SUM(CASE WHEN rc.applied_version IS NOT NULL AND rc.applied_version != ?1 THEN 1 ELSE 0 END), 0)
+                     FROM search_catalog sc
+                     LEFT JOIN room_checkpoint rc ON rc.room = sc.room",
+                )?
+                .query_row(params![empty], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            return Ok(Some((received.max(0) as u64, total.max(0) as u64)));
+        }
+        let mut stmt = self.db.prepare_cached(
+            "SELECT sc.path,
+                    (rc.applied_version IS NOT NULL AND rc.applied_version != ?1) AS has_doc
+             FROM search_catalog sc
+             LEFT JOIN room_checkpoint rc ON rc.room = sc.room",
+        )?;
+        let rows = stmt
+            .query_map(params![empty], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let parsed: Vec<(crate::workspace_path::WorkspacePath, bool)> = rows
+            .into_iter()
+            .filter_map(|(path, has_doc)| {
+                crate::workspace_path::WorkspacePath::parse(&path)
+                    .ok()
+                    .map(|wp| (wp, has_doc))
+            })
+            .collect();
+        let all_paths: Vec<&crate::workspace_path::WorkspacePath> =
+            parsed.iter().map(|(wp, _)| wp).collect();
+        let resolver = crate::logical_path::PathResolver::new(all_paths);
+        let mut received = 0u64;
+        let mut total = 0u64;
+        for (wp, has_doc) in &parsed {
+            if scope.matches_workspace_path(wp, &resolver) {
+                total += 1;
+                if *has_doc {
+                    received += 1;
+                }
+            }
+        }
+        Ok(Some((received, total)))
     }
 
     pub fn setting(&self, name: &str) -> Result<Option<Vec<u8>>> {

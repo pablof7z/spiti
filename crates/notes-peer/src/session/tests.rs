@@ -2,7 +2,9 @@ use std::time::Duration;
 
 use crate::{
     checkpoint::CheckpointStore,
-    session::{accept_join, exchange as exchange_room, receive_document},
+    session::{
+        RoomAccess, RoomDeclined, accept_join, exchange as exchange_room, receive_document,
+    },
     transport::ALPN,
 };
 use anyhow::{Result, anyhow};
@@ -104,7 +106,11 @@ async fn exchange(relay: bool, large: bool) -> Result<()> {
         async {
             let incoming = accept_join(&server).await?;
             receive_document(incoming, &mut kind2_store, |_, room, auth| {
-                Ok((room == ROOM && auth == b"test group").then_some(Permission::Write))
+                if room == ROOM && auth == b"test group" {
+                    Ok(RoomAccess::Allowed(Permission::Write))
+                } else {
+                    Ok(RoomAccess::Denied)
+                }
             })
             .await
         },
@@ -131,6 +137,62 @@ async fn exchange(relay: bool, large: bool) -> Result<()> {
     assert_eq!(phone_text, kind2_text);
     assert!(kind2_text.contains("Apples\n"));
     assert!(kind2_text.contains("Oat milk\n"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn room_access_variants_decode_to_typed_room_declined() -> Result<()> {
+    let client_ep = endpoint(SecretKey::generate(), RelayMode::Disabled).await?;
+    let server_ep = endpoint(SecretKey::generate(), RelayMode::Disabled).await?;
+    let dir = tempdir()?;
+    let mut client_store = CheckpointStore::open(&dir.path().join("client.sqlite"))?;
+    let mut server_store = CheckpointStore::open(&dir.path().join("server.sqlite"))?;
+
+    let accepted = async {
+        Ok::<_, anyhow::Error>(
+            server_ep
+                .accept()
+                .await
+                .ok_or_else(|| anyhow!("endpoint closed"))?
+                .await?,
+        )
+    };
+    let (client, server) = tokio::try_join!(
+        async { Ok::<_, anyhow::Error>(client_ep.connect(server_ep.addr(), ALPN).await?) },
+        accepted,
+    )?;
+
+    for (access, check) in [
+        (
+            RoomAccess::OutOfScope,
+            (|d: &RoomDeclined| matches!(d, RoomDeclined::OutOfScope)) as fn(&RoomDeclined) -> bool,
+        ),
+        (
+            RoomAccess::NotFound,
+            (|d: &RoomDeclined| matches!(d, RoomDeclined::NotFound)) as fn(&RoomDeclined) -> bool,
+        ),
+        (
+            RoomAccess::Denied,
+            (|d: &RoomDeclined| matches!(d, RoomDeclined::AuthFailed)) as fn(&RoomDeclined) -> bool,
+        ),
+    ] {
+        let (client_res, server_res) = tokio::join!(
+            exchange_room(&client, ROOM, b"test group", false, &mut client_store),
+            async {
+                let incoming = accept_join(&server).await?;
+                receive_document(incoming, &mut server_store, |_, _, _| Ok(access)).await
+            },
+        );
+        server_res?;
+        let err = client_res.unwrap_err();
+        let declined = err
+            .downcast_ref::<RoomDeclined>()
+            .expect("error must downcast to RoomDeclined");
+        assert!(check(declined), "unexpected RoomDeclined: {declined:?}");
+    }
+
+    drop((client, server));
+    tokio::join!(server_ep.close(), client_ep.close());
     Ok(())
 }
 

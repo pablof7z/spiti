@@ -81,6 +81,7 @@ rust_test(
         "logical_path",
         "multi_device",
         "nostr_identity_e2e",
+        "path_scope",
         "scaling_invariants",
         "settings",
         "unseen_metadata",

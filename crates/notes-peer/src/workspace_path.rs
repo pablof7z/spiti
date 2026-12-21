@@ -241,6 +241,16 @@ impl AssetPath {
         AttachmentKind::from_path(&self.0)
     }
 
+    /// Whether this asset lives at or below `prefix` in the logical namespace.
+    /// Compares folded keys directly without round-tripping through `LogicalPath::parse`
+    /// so 238-240 byte asset filenames remain valid.
+    pub fn is_at_or_below(&self, prefix: &crate::logical_path::LogicalPath) -> bool {
+        if prefix.is_root() {
+            return true;
+        }
+        folded_path_is_at_or_below(&self.comparison_key(), &prefix.comparison_key())
+    }
+
     /// Sanitizes an OS-supplied filename into a portable, NFC-normalized asset filename,
     /// preserving readable spaces/parentheses and extension. Rejects `.md` files.
     pub fn sanitize_filename(raw: &str) -> Option<String> {
@@ -479,6 +489,15 @@ impl SettingsPath {
         Self::from_exact_scope_path(&combined).ok()
     }
 
+    /// Whether this settings file applies at or below `prefix` in the logical namespace.
+    /// Root `.settings.json` has scope `"/"` and matches only `prefix.is_root()`.
+    pub fn is_at_or_below(&self, prefix: &crate::logical_path::LogicalPath) -> bool {
+        if prefix.is_root() {
+            return true;
+        }
+        folded_path_is_at_or_below(&self.scope_comparison_key(), &prefix.comparison_key())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -486,6 +505,22 @@ impl SettingsPath {
     pub fn comparison_key(&self) -> String {
         self.0.as_str().case_fold().nfc().collect()
     }
+}
+
+/// Shared folded-slash containment check over Unicode case-folded NFC keys.
+/// Leading slashes are optional on both inputs so `LogicalPath` (`"/a/b"`),
+/// `AssetPath` (`"a/b"`), and `SettingsPath::scope_comparison_key()` (`"/"` or `"/a"`)
+/// share one boundary-safe prefix rule without exposing key formats outside the path layer.
+pub(crate) fn folded_path_is_at_or_below(path_key: &str, ancestor_key: &str) -> bool {
+    let path = path_key.strip_prefix('/').unwrap_or(path_key);
+    let ancestor = ancestor_key.strip_prefix('/').unwrap_or(ancestor_key);
+    if ancestor.is_empty() {
+        return true;
+    }
+    path == ancestor
+        || path
+            .strip_prefix(ancestor)
+            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 fn validate_portable_path(path: &str) -> Result<()> {
