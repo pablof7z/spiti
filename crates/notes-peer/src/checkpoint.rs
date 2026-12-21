@@ -1299,11 +1299,10 @@ impl CheckpointStore {
         raw: &str,
     ) -> Result<Option<crate::view_definition::ViewDefinition>> {
         use crate::view_definition::ViewDefinition;
-        let logical = LogicalPath::parse(raw)?;
+        let root = WorkspacePath::parse("README.md")?;
         let Some(entry) = catalog
             .resolver()
-            .resolve_existing(&logical)
-            .or_else(|| WorkspacePath::parse(logical.inner()).ok())
+            .resolve_note_link(raw, &root)
             .and_then(|path| catalog.exact(&path))
         else {
             return Ok(None);

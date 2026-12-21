@@ -119,13 +119,14 @@ impl PluginRegistry {
         &self,
         enabled: &std::collections::HashSet<String>,
     ) -> Vec<String> {
-        self.owned_property_keys()
-            .into_iter()
-            .filter(|key| {
-                self.property_owner(key)
-                    .is_some_and(|plugin| !enabled.contains(plugin))
-            })
-            .collect()
+        let mut keys: Vec<_> = self
+            .owned_properties
+            .iter()
+            .filter(|(plugin, descriptor)| descriptor.live_only || !enabled.contains(plugin))
+            .map(|(_, descriptor)| normalize_property_key_str(descriptor.key))
+            .collect();
+        keys.sort();
+        keys
     }
 
     /// Returns the owning `plugin_id` if `raw_key` (after lowercase normalization) is owned by a plugin.

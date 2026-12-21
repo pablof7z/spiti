@@ -1,6 +1,5 @@
 package io.f7z.spiti.domain.workspace
 
-import io.f7z.spiti.domain.markdown.PropertySchema
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -166,16 +165,6 @@ data class PathMetadataStore(
         }
         return result
     }
-
-    fun computedProperties(path: String): Map<String, String> =
-        fields(path).filter { it.source != PathMetadataSource.Frontmatter }.mapNotNull { field ->
-            val value = when (val value = field.value) {
-                is PathMetadataValue.Date -> Instant.ofEpochMilli(value.epochMs).toString()
-                is PathMetadataValue.Person -> value.id?.let { "household-member:$it" }
-                is PathMetadataValue.Text -> value.value
-            } ?: return@mapNotNull null
-            PropertySchema.indexKey(field.key) to value
-        }.toMap()
 
     fun readOnlyFields(path: String): List<PathMetadataField> =
         fields(path).filter { it.isReadOnly }

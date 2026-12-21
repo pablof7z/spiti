@@ -200,6 +200,8 @@ pub struct LogicalPathInfo {
     /// True only when this storage file is root `README.md` or a solo `<dir>/README.md`
     /// (i.e. `<dir>.md` does NOT exist). False when `path1.md` and `path1/README.md` coexist.
     pub is_folder_readme: bool,
+    /// Another file claims this logical address when it is written as a Markdown storage link.
+    pub logical_matches_storage_path: bool,
 }
 
 /// Result of resolving a logical path for write/create operations.
@@ -238,6 +240,13 @@ impl PathResolver {
         for info in entries {
             let key = info.storage_path.comparison_key();
             storage_by_key.insert(key.clone(), info.storage_path.clone());
+            if info.logical_matches_storage_path
+                && let Ok(storage) = WorkspacePath::parse_normalized(info.logical_path.inner())
+            {
+                storage_by_key
+                    .entry(storage.comparison_key())
+                    .or_insert(storage);
+            }
             logical_to_storage.insert(
                 info.logical_path.comparison_key(),
                 info.storage_path.clone(),
@@ -273,10 +282,17 @@ impl PathResolver {
     /// Returns the resolved logical metadata for any storage path (whether currently in the catalog
     /// or newly constructed).
     pub fn info_for_storage(&self, storage: &WorkspacePath) -> LogicalPathInfo {
-        if let Some(info) = self.storage_to_info.get(&storage.comparison_key()) {
-            return info.clone();
-        }
-        compute_info(storage, &self.storage_by_key)
+        let mut info = self
+            .storage_to_info
+            .get(&storage.comparison_key())
+            .cloned()
+            .unwrap_or_else(|| compute_info(storage, &self.storage_by_key));
+        info.logical_matches_storage_path =
+            WorkspacePath::parse_normalized(info.logical_path.inner()).is_ok_and(|candidate| {
+                self.storage_by_key
+                    .contains_key(&candidate.comparison_key())
+            });
+        info
     }
 
     /// Maps a storage path to its canonical `LogicalPath`.
@@ -522,6 +538,7 @@ fn compute_info(
             logical_path: LogicalPath::root(),
             companion_dir: String::new(),
             is_folder_readme: true,
+            logical_matches_storage_path: false,
         };
     }
 
@@ -537,6 +554,7 @@ fn compute_info(
                 logical_path: LogicalPath(format!("/{dir}")),
                 companion_dir: dir.to_owned(),
                 is_folder_readme: true,
+                logical_matches_storage_path: false,
             };
         }
 
@@ -549,6 +567,7 @@ fn compute_info(
             logical_path: LogicalPath(format!("/{full_stem}")),
             companion_dir: full_stem,
             is_folder_readme: false,
+            logical_matches_storage_path: false,
         };
     }
 
@@ -558,6 +577,7 @@ fn compute_info(
         logical_path: LogicalPath(format!("/{stem}")),
         companion_dir: stem.to_owned(),
         is_folder_readme: false,
+        logical_matches_storage_path: false,
     }
 }
 

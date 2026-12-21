@@ -701,15 +701,19 @@ struct QueryPropertyRows: Sendable {
     func observation(for key: String, path: String) -> PropertyObservation? {
         guard let row = rows[path] else { return nil }
         guard let liveValues else { return row[key] }
-        if let observed = liveValues[path]?[key] { return observed }
-        return row[key].flatMap { $0.provider == .presence ? nil : $0 }
+        let captured = row[key].flatMap { $0.provider == .presence ? nil : $0 }
+        guard let observed = liveValues[path]?[key] else { return captured }
+        if observed.provider == .presence || captured?.provider == .authored { return observed }
+        return captured ?? observed
     }
 
     func row(for path: String) -> [String: PropertyObservation]? {
         guard let row = rows[path] else { return nil }
         guard let liveValues else { return row }
         let stable = row.filter { $0.value.provider != .presence }
-        return stable.merging(liveValues[path] ?? [:], uniquingKeysWith: { _, current in current })
+        return stable.merging(liveValues[path] ?? [:]) { captured, observed in
+            observed.provider == .presence || captured.provider == .authored ? observed : captured
+        }
     }
 }
 

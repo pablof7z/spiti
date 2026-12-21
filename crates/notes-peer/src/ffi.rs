@@ -472,6 +472,8 @@ pub struct LogicalPathMapping {
     pub logical_path: String,
     pub companion_dir: String,
     pub is_folder_readme: bool,
+    #[serde(default)]
+    pub logical_matches_storage_path: bool,
 }
 
 impl LogicalPathMapping {
@@ -482,6 +484,7 @@ impl LogicalPathMapping {
             logical_path: info.logical_path.as_str().to_owned(),
             companion_dir: info.companion_dir,
             is_folder_readme: info.is_folder_readme,
+            logical_matches_storage_path: info.logical_matches_storage_path,
         }
     }
 
@@ -491,6 +494,7 @@ impl LogicalPathMapping {
             logical_path: LogicalPath::parse(&self.logical_path)?,
             companion_dir: self.companion_dir,
             is_folder_readme: self.is_folder_readme,
+            logical_matches_storage_path: self.logical_matches_storage_path,
         })
     }
 }
@@ -685,15 +689,7 @@ pub fn logical_path_map(existing_storage_paths: Vec<String>) -> Vec<LogicalPathM
     let resolver = PathResolver::new(&parsed);
     parsed
         .iter()
-        .map(|storage| {
-            let info = resolver.info_for_storage(storage);
-            LogicalPathMapping {
-                storage_path: info.storage_path.as_str().to_owned(),
-                logical_path: info.logical_path.as_str().to_owned(),
-                companion_dir: info.companion_dir,
-                is_folder_readme: info.is_folder_readme,
-            }
-        })
+        .map(|storage| LogicalPathMapping::from_path(&resolver, storage))
         .collect()
 }
 

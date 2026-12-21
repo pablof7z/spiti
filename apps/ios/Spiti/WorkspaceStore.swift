@@ -107,6 +107,20 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var activePresenceByPath: [String: [PeerPresence]] = [:]
     @Published private(set) var groupPresenceTick = 0
     private var activePresencePropertiesByPath: [String: [String: PropertyObservation]] = [:]
+    private var livePluginPropertiesByProvider: [String: [String: [String: PropertyObservation]]] = [:]
+
+    private var liveQueryPropertiesByPath: [String: [String: PropertyObservation]] {
+        var rows: [String: [String: PropertyObservation]] = [:]
+        for provider in livePluginPropertiesByProvider.keys.sorted() {
+            for (path, values) in livePluginPropertiesByProvider[provider, default: [:]] {
+                rows[path, default: [:]].merge(values, uniquingKeysWith: { first, _ in first })
+            }
+        }
+        for (path, values) in activePresencePropertiesByPath {
+            rows[path, default: [:]].merge(values, uniquingKeysWith: { _, live in live })
+        }
+        return rows
+    }
 
     func updateGroupPresence(
         infoByPath: [String: NotePresenceInfo],
@@ -179,9 +193,22 @@ final class WorkspaceStore: ObservableObject {
         pluginID: String,
         byStoragePath: [String: [PathMetadataField]]
     ) {
-        guard pathMetadata.replaceSource(.plugin(pluginID), byPath: byStoragePath) else {
-            return
-        }
+        let liveRows = byStoragePath.mapValues { fields in
+            Dictionary(fields.compactMap { field -> (String, PropertyObservation)? in
+                guard case .text(let raw) = field.value,
+                      let descriptor = pluginHost.computedPropertyDescriptor(forKey: field.key) else { return nil }
+                let observation = PropertyObservation(
+                    raw: raw,
+                    propertyType: descriptor.kind == .boolean ? .boolean : .string,
+                    provider: .plugin
+                )
+                return (PropertySchema.normalizeKey(field.key), observation)
+            }, uniquingKeysWith: { first, _ in first })
+        }.filter { !$0.value.isEmpty }
+        let liveChanged = livePluginPropertiesByProvider[pluginID, default: [:]] != liveRows
+        let metadataChanged = pathMetadata.replaceSource(.plugin(pluginID), byPath: byStoragePath)
+        guard liveChanged || metadataChanged else { return }
+        livePluginPropertiesByProvider[pluginID] = liveRows.isEmpty ? nil : liveRows
         pathMetadataTick &+= 1
         pinnedViewSummariesTick &+= 1
     }
@@ -273,7 +300,12 @@ final class WorkspaceStore: ObservableObject {
     private var parsedViewCache: [String: WorkspaceView?] = [:]
     private var resolvedViewCache: [String: ViewResolution] = [:]
     private var resolvedPropertyRows: [String: [String: PropertyObservation]] = [:]
-    private var unavailablePropertyKeys: Set<String> = []
+    private var unavailableCheckpointPropertyKeys: Set<String> = []
+    private var unavailablePropertyKeys: Set<String> {
+        unavailableCheckpointPropertyKeys.subtracting(
+            pluginHost.computedPropertyDescriptors.map { PropertySchema.normalizeKey($0.key) }
+        )
+    }
     private var archiveAncestors: [String: String] = [:]
     private var activeFilePaths: Set<String> = []
     private var cachedViewSidebarSummariesKey: ViewSidebarSummariesCacheKey?
@@ -681,7 +713,7 @@ final class WorkspaceStore: ObservableObject {
             presenceByPath: presenceByPath,
             roster: roster,
             resolvedPropertiesByPath: resolvedPropertyRows,
-            livePropertiesByPath: activePresencePropertiesByPath
+            livePropertiesByPath: liveQueryPropertiesByPath
         )
     }
 
@@ -1190,9 +1222,9 @@ final class WorkspaceStore: ObservableObject {
         let archiveScopeChanged = archiveAncestors != snapshot.visibility.archiveAncestors || activeFilePaths != nextActivePaths
         archiveAncestors = snapshot.visibility.archiveAncestors
         activeFilePaths = nextActivePaths
-        let resolvedPropertiesChanged = resolvedPropertyRows != propertyRows || unavailablePropertyKeys != snapshot.unavailablePropertyKeys
+        let resolvedPropertiesChanged = resolvedPropertyRows != propertyRows || unavailableCheckpointPropertyKeys != snapshot.unavailablePropertyKeys
         resolvedPropertyRows = propertyRows
-        unavailablePropertyKeys = snapshot.unavailablePropertyKeys
+        unavailableCheckpointPropertyKeys = snapshot.unavailablePropertyKeys
         let previous = markdown
         let files = Dictionary(saved.map { ($0.path, $0.markdown) }, uniquingKeysWith: { first, _ in first })
         editorSnapshots = Dictionary(saved.map { note in
@@ -3532,7 +3564,7 @@ final class WorkspaceStore: ObservableObject {
             now: now,
             includeHidden: showHiddenPaths,
             isScopeHidden: { self.isHidden(scopePath: $0) },
-            livePropertiesByPath: activePresencePropertiesByPath,
+            livePropertiesByPath: liveQueryPropertiesByPath,
             unavailablePropertyKeys: unavailablePropertyKeys
         )
         return ViewEvaluator.evaluate(view: view, extraSearchText: extraSearchText, context: context)
@@ -3917,7 +3949,7 @@ final class WorkspaceStore: ObservableObject {
             propertyRegistry: propertyRegistry,
             includeHidden: showHiddenPaths,
             isScopeHidden: { self.isHidden(scopePath: $0) },
-            livePropertiesByPath: activePresencePropertiesByPath,
+            livePropertiesByPath: liveQueryPropertiesByPath,
             unavailablePropertyKeys: unavailablePropertyKeys
         )
         let summaries = pinnedViews.map { ViewEvaluator.sidebarSummary(for: $0, context: context) }

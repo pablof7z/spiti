@@ -352,6 +352,7 @@ struct InvertedFacetTables {
 }
 
 struct WorkspaceSearchIndex {
+    let checkpointPresenceKeys: Set<String>
     let entryIDByLowerPath: [String: Int32]
     let todoGroupByLowerPath: [String: WorkspaceTodoPageGroup]
     let calendarLowerPaths: Set<String>
@@ -558,7 +559,14 @@ struct WorkspaceSearchIndex {
             )
         }
 
+        var checkpointPresenceKeys = Set<String>()
+        for properties in resolvedPropertiesByPath.values {
+            for (key, observation) in properties where observation.provider == .presence {
+                checkpointPresenceKeys.insert(key)
+            }
+        }
         return WorkspaceSearchIndex(
+            checkpointPresenceKeys: checkpointPresenceKeys,
             entryIDByLowerPath: entryIDByLowerPath,
             todoGroupByLowerPath: todoGroupByLowerPath,
             calendarLowerPaths: calendarLowerPaths,
@@ -833,7 +841,11 @@ extension WorkspaceSearchIndex {
         context: ViewEvaluator.Context
     ) -> CandidatePlan {
         let canonical = PropertySchema.normalizeKey(key)
-        guard !canonical.isEmpty, canonical != context.propertyRows.liveKey else { return .unindexed }
+        guard !canonical.isEmpty else { return .unindexed }
+        if let live = context.propertyRows.liveValues,
+           checkpointPresenceKeys.contains(canonical) || live.values.contains(where: { $0[canonical] != nil }) {
+            return .unindexed
+        }
         let keyMatches = tables.facets.byPropertyKey[canonical] ?? []
         switch op {
         case .exists:

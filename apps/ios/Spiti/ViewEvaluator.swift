@@ -1529,36 +1529,29 @@ enum ViewEvaluator {
             guard let trimmedActual, !trimmedActual.isEmpty else {
                 return op == .notEquals || op == .notInList
             }
-            let parsed = PropertySchema.parseValue(trimmedActual, as: .entityMember)
-            let wanted = value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-            guard !wanted.isEmpty else { return true }
-            func matchesMemberToken(_ token: String) -> Bool? {
-                let lower = token.lowercased()
-                if lower == ViewAssigneeToken.currentUser || lower == "me" {
-                    guard let current = context.currentMemberID else { return nil }
-                    return HouseholdMember.id(for: trimmedActual) == current
+            let wanted = value.trimmedListValue
+            func boundMember(_ raw: String) -> UUID? {
+                if let identifier = UUID(uuidString: raw) ?? HouseholdMember.id(for: raw) {
+                    return identifier
                 }
-                if let wantedID = UUID(uuidString: token) ?? HouseholdMember.id(for: token) {
-                    return HouseholdMember.id(for: trimmedActual) == wantedID
+                guard let roster = context.roster else { return nil }
+                let normalName = HouseholdMember.fallbackName(for: raw)
+                let matching = roster.members.filter {
+                    $0.name.caseInsensitiveCompare(normalName) == .orderedSame
+                        || $0.choiceLabel(in: roster).caseInsensitiveCompare(normalName) == .orderedSame
                 }
-                if case .entityMember(let actualID, _) = parsed {
-                    if let roster = context.roster {
-                        let matching = roster.members.filter {
-                            $0.name.caseInsensitiveCompare(token) == .orderedSame
-                                || $0.choiceLabel(in: roster).caseInsensitiveCompare(token) == .orderedSame
-                        }
-                        guard matching.count == 1 else { return nil }
-                        return matching.first?.id == actualID
-                    }
-                    return nil
-                }
-                return trimmedActual.caseInsensitiveCompare(token) == .orderedSame
+                return matching.count == 1 ? matching.first?.id : nil
             }
             switch op {
             case .equals, .inList, .notEquals, .notInList:
-                let matches = wanted.compactMap(matchesMemberToken)
-                guard matches.count == wanted.count else { return false }
-                let contains = matches.contains(true)
+                guard let actualID = boundMember(trimmedActual), !wanted.isEmpty else { return false }
+                let members = wanted.compactMap { token in
+                    let lower = token.lowercased()
+                    if lower == ViewAssigneeToken.currentUser || lower == "me" { return context.currentMemberID }
+                    return boundMember(token)
+                }
+                guard members.count == wanted.count else { return false }
+                let contains = members.contains(actualID)
                 return op == .equals || op == .inList ? contains : !contains
             case .contains: return wanted.contains { trimmedActual.localizedCaseInsensitiveContains($0) }
             default: return true

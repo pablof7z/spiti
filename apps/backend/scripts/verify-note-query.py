@@ -114,6 +114,13 @@ def verify(cli: Path, engine: Path, root: Path) -> None:
         spiti("edit", "/views/visible", "--content-file", "-", "--prop", "type=view",
               body='```spiti-view\n{}\n```\n')
         assert spiti("ls", "--view", "/views/derived") == "/views/visible"
+
+        spiti("edit", "/archive.md", "--content-file", "-", body="# Active second suffix\n")
+        spiti("edit", "/collision-host", "--content-file", "-", body="# Host\n\n- [Literal](archive.md)\n")
+        exact = json.loads(spiti("read", "--json", "/collision-host"))
+        selected = json.loads(spiti("read", "--json", "--where", '["path","=","/collision-host"]'))
+        assert selected["content"] == exact["content"], (selected, exact)
+        assert "Active second suffix" not in json.dumps(selected), selected
     finally:
         if daemon.poll() is None:
             daemon.terminate()

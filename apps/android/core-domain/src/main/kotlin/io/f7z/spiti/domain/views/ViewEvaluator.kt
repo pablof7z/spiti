@@ -828,42 +828,57 @@ object ViewEvaluator {
             if (operands.isEmpty() || operands.size != value.listValue.size) return false
             return (candidate in operands) != negated
         }
-        if (actual != null
-            && type == PropertyType.ENTITY_MEMBER
-            && op in setOf(FilterOperator.EQUALS, FilterOperator.NOT_EQUALS, FilterOperator.IN_LIST, FilterOperator.NOT_IN_LIST)
+        if (type == PropertyType.ENTITY_MEMBER &&
+            op in setOf(FilterOperator.EQUALS, FilterOperator.NOT_EQUALS, FilterOperator.IN_LIST, FilterOperator.NOT_IN_LIST)
         ) {
-            val parsed = PropertySchema.parseValue(actual, PropertyType.ENTITY_MEMBER, context.zoneId)
-            val actualId = (parsed as? ParsedPropertyValue.EntityMember)?.memberId?.toString()
-            if (actualId != null) {
-                val roster = context.roster
-                val memberIds = value.listValue.mapNotNull { raw ->
-                    val token = raw.trim()
-                    when {
-                        token.equals("me", ignoreCase = true) ||
-                            token.equals(ViewAssigneeToken.CURRENT_USER, ignoreCase = true) -> context.currentMemberId
-                        else -> MemberReference.parseUuid(token)
-                            ?: (PropertySchema.parseValue(token, PropertyType.ENTITY_MEMBER, context.zoneId)
-                                as? ParsedPropertyValue.EntityMember)?.memberId?.toString()
-                            ?: roster?.members?.singleOrNull {
-                                it.name.equals(token, ignoreCase = true)
-                                    || it.choiceLabel(roster).equals(token, ignoreCase = true)
-                            }?.id
-                    }
-                }
-                if (memberIds.size != value.listValue.size) return false
-                val matched = memberIds.any { actualId.equals(it, ignoreCase = true) }
-                return when (op) {
-                    FilterOperator.NOT_EQUALS, FilterOperator.NOT_IN_LIST -> !matched
-                    else -> matched
+            if (actual.isNullOrBlank()) return negated
+            fun boundMember(raw: String): String? {
+                MemberReference.parseUuid(raw)?.let { return it }
+                HouseholdMember.idForReference(raw)?.let { return it }
+                val roster = context.roster ?: return null
+                val name = HouseholdMember.fallbackName(raw)
+                return roster.members.singleOrNull {
+                    it.name.equals(name, ignoreCase = true) || it.choiceLabel(roster).equals(name, ignoreCase = true)
+                }?.id
+            }
+            val actualId = boundMember(actual.trim()) ?: return false
+            val wanted = value.listValue
+            val operands = wanted.mapNotNull { raw ->
+                val token = raw.trim()
+                if (token.equals("me", ignoreCase = true) || token.equals(ViewAssigneeToken.CURRENT_USER, ignoreCase = true)) {
+                    context.currentMemberId
+                } else {
+                    boundMember(token)
                 }
             }
+            if (operands.isEmpty() || operands.size != wanted.size) return false
+            return operands.any { actualId.equals(it, ignoreCase = true) } != negated
         }
-        val isDateComparison = value is FilterValue.DateVal ||
+
+        val typedDate = type == PropertyType.DATE || type == PropertyType.DATETIME || type == PropertyType.DATE_RANGE
+        val temporalOperand = value is FilterValue.DateVal ||
             op == FilterOperator.LESS_THAN || op == FilterOperator.LESS_THAN_OR_EQUAL ||
             op == FilterOperator.GREATER_THAN || op == FilterOperator.GREATER_THAN_OR_EQUAL
-        if (isDateComparison) {
-            val candidateDay = actual?.let { NoteDocument.parseCreatedAt(it, context.zoneId) }
-                ?.atZone(context.zoneId)?.toLocalDate()
+        if (typedDate || temporalOperand) {
+            fun day(epochMs: Long): LocalDate = Instant.ofEpochMilli(epochMs).atZone(context.zoneId).toLocalDate()
+            val parsed = actual?.let { PropertySchema.parseValue(it, type, context.zoneId) }
+            val candidateDay = when (parsed) {
+                is ParsedPropertyValue.DateValue -> parsed.date
+                is ParsedPropertyValue.DateTimeValue -> day(parsed.epochMs)
+                is ParsedPropertyValue.DateRangeValue -> {
+                    val start = day(parsed.startMs)
+                    if (op == FilterOperator.EQUALS || op == FilterOperator.NOT_EQUALS) {
+                        val target = value.listValue.singleOrNull()?.let { NoteDocument.parseCreatedAt(it, context.zoneId) }
+                        if (target != null) {
+                            val overlaps = day(target.toEpochMilli()) in start..day(parsed.endMs)
+                            return overlaps != negated
+                        }
+                    }
+                    start
+                }
+                else -> if (typedDate) null else actual?.let { NoteDocument.parseCreatedAt(it, context.zoneId) }
+                    ?.atZone(context.zoneId)?.toLocalDate()
+            }
             return evaluateDateRule(op, value, candidateDay, context)
         }
         if (actual == null) {
