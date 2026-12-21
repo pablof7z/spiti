@@ -2024,12 +2024,16 @@ enum ViewDocument {
         guard document.isView, let json = extractViewBlockJSON(from: document.body) else {
             throw ViewQueryError.invalid("View '\(path)' does not contain a spiti-view definition.")
         }
-        let decoder = JSONDecoder()
-        decoder.userInfo[.requireCanonicalViewQuery] = true
-        let payload = try decoder.decode(BlockPayload.self, from: Data(json.utf8))
+        let payload = try decodeExecutionPayload(Data(json.utf8))
         let summary = NoteSummary(text: document.body, pending: false, blocked: false, showsApproval: false)
         let title = summary.isUntitled ? WorkspacePath.displayName(for: path) : summary.title
         return (payload, title, document.rawIconProperty)
+    }
+
+    static func decodeExecutionPayload(_ data: Data) throws -> BlockPayload {
+        let decoder = JSONDecoder()
+        decoder.userInfo[.requireCanonicalViewQuery] = true
+        return try decoder.decode(BlockPayload.self, from: data)
     }
 
     private static func materialize(

@@ -362,7 +362,7 @@ class WorkspaceIndex(
             zoneId: ZoneId = ZoneId.systemDefault(),
             propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
             resolvedPropertiesByPath: Map<String, Map<String, String>> = emptyMap(),
-            archiveAncestors: Map<String, String>? = null,
+            archiveAncestors: Map<String, String> = emptyMap(),
             unavailablePropertyKeys: Set<String> = emptySet(),
         ): WorkspaceIndex {
             if (cachedZone != zoneId) {
@@ -488,7 +488,7 @@ class WorkspaceIndex(
             pages: List<Page>,
             propertyRegistry: PropertyRegistry,
             resolvedPropertiesByPath: Map<String, Map<String, String>>,
-            archiveAncestors: Map<String, String>?,
+            archiveAncestors: Map<String, String>,
             unavailablePropertyKeys: Set<String>,
         ): WorkspaceIndex {
             val globalTagCounts = mutableMapOf<String, Int>()
@@ -500,23 +500,9 @@ class WorkspaceIndex(
             val propertyKeysById = linkedMapOf<String, String>()
             val builtInKeysById = linkedMapOf<String, String>()
 
-            val catalog = WorkspacePath.Catalog(pages.map { it.summary.path })
-            val archivedFolders = linkedMapOf<String, String>()
-            for (page in if (archiveAncestors == null) pages else emptyList()) {
-                val summary = page.summary
-                if (!summary.isDirectlyArchived) continue
-                val directory = catalog.companionDirectory(summary.path)
-                if (directory.isNotEmpty()) archivedFolders.putIfAbsent(directory.lowercase(Locale.ROOT), summary.path)
-            }
             val entries = pages.map { page ->
                 val summary = page.summary
-                var directory = WorkspacePath.parentDirectory(catalog.companionDirectory(summary.path))
-                var ancestor = archiveAncestors?.get(summary.path)
-                while (directory.isNotEmpty() && archivedFolders.isNotEmpty()) {
-                    val candidate = archivedFolders[directory.lowercase(Locale.ROOT)]
-                    if (candidate != null && !candidate.equals(summary.path, ignoreCase = true)) ancestor = candidate
-                    directory = WorkspacePath.parentDirectory(directory)
-                }
+                val ancestor = archiveAncestors[summary.path]
                 if (ancestor == null) summary else summary.copy(archivedAncestorPath = ancestor)
             }
 

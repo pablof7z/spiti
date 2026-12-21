@@ -961,7 +961,7 @@ extension InlineViewBlockSpec {
     func resolve(in store: WorkspaceStore, hostPath: String) -> InlineViewResolution {
         resolve(
             hostPath: hostPath,
-            lookupView: { store.view(at: $0) },
+            lookupView: { store.resolveView(at: $0)?.resolvedView },
             resolveRelativePath: { rawTarget, fromPath in
                 store.pathCatalog.resolveNoteLink(rawTarget, from: fromPath)
             }
@@ -992,7 +992,7 @@ enum InlineViewBlockParser {
         let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("{"), trimmed.hasSuffix("}"),
               let data = trimmed.data(using: .utf8),
-              let spec = try? JSONDecoder().decode(InlineViewBlockSpec.self, from: data),
+              let spec = try? ViewDocument.decodeExecutionPayload(data),
               spec.hasMeaningfulConfiguration else {
             return nil
         }

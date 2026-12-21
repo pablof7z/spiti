@@ -297,7 +297,10 @@ class FileBackedViewTests {
             "archive/child.md" to "# Child",
             "views/query.md" to "---\ntype: view\n---\n# View",
         )
-        val index = WorkspaceIndex.build(notes.keys.toList(), notes::getValue)
+        val index = WorkspaceIndex.PageCache().build(
+            notes.keys.toList(), notes::getValue, { 0L },
+            archiveAncestors = mapOf("archive/child.md" to "archive.md"),
+        )
         val context = ViewEvaluator.Context(index, notes::getValue, member)
         fun paths(query: String? = null, archive: ArchiveFilterMode = ArchiveFilterMode.EXCLUDE): Set<String> {
             val filter = ViewQueryWire.decodeFilter(query?.let { Json.parseToJsonElement(it) })

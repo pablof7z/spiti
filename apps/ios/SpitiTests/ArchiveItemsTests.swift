@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import XCTest
+import NotesPeer
 @testable import Spiti
 
 final class ArchiveItemsTests: XCTestCase {
@@ -29,17 +30,25 @@ final class ArchiveItemsTests: XCTestCase {
 
     // MARK: - Recursive Inheritance & Edge Cases (WorkspaceIndex)
 
-    private func makeIndex(_ files: [String: String]) -> WorkspaceIndex {
+    private func makeIndex(_ files: [String: String]) throws -> WorkspaceIndex {
         let now = Date(timeIntervalSince1970: 1_765_000_000)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let notes = try LocalNotes.open(path: directory.appendingPathComponent("workspace.sqlite").path)
+        for (path, markdown) in files {
+            try notes.saveNote(path: path, markdown: markdown)
+        }
         return WorkspaceIndex.build(
             paths: files.keys.sorted(),
             textForPath: { files[$0] ?? "" },
-            modifiedAtForPath: { _ in now }
+            modifiedAtForPath: { _ in now },
+            archiveAncestors: try notes.fileArchiveAncestors()
         )
     }
 
-    func testRecursiveArchiveForFolderReadmeAndCompanionDirectory() {
-        let index = makeIndex([
+    func testRecursiveArchiveForFolderReadmeAndCompanionDirectory() throws {
+        let index = try makeIndex([
             "README.md": "---\narchived: true\n---\n# Home\n",
             "projects/gym/README.md": "---\narchived: true\n---\n# Gym\n",
             "projects/gym/budget.md": "# Budget\n\n- [ ] Buy rack #fitness\n",
@@ -86,8 +95,8 @@ final class ArchiveItemsTests: XCTestCase {
         XCTAssertFalse(index.entry(forPath: "trips/athens-2.md")!.isArchived)
     }
 
-    func testOutermostArchivedAncestorWins() {
-        let index = makeIndex([
+    func testOutermostArchivedAncestorWins() throws {
+        let index = try makeIndex([
             "a/README.md": "---\narchived: true\n---\n# Outer\n",
             "a/b/README.md": "---\narchived: true\n---\n# Inner\n",
             "a/b/c.md": "# Leaf\n"
@@ -100,7 +109,7 @@ final class ArchiveItemsTests: XCTestCase {
 
     // MARK: - Default Exclusions Across All Surfaces
 
-    func testDefaultExclusionsAcrossIndexSidebarAndViewEvaluator() {
+    func testDefaultExclusionsAcrossIndexSidebarAndViewEvaluator() throws {
         let todayISO = NoteDocument.formatISODate(Date())
         let files: [String: String] = [
             "README.md": "# Home\n",
@@ -110,7 +119,7 @@ final class ArchiveItemsTests: XCTestCase {
             "projects/old/task.md": "---\ndue: \(todayISO)\ndate: \(todayISO)\nstatus: planning\n---\n# Old Task\n\n- [ ] Archived task #retired\n",
             "projects/old/contact.md": "---\ntype: contact\n---\n# Old Contact\n\n#retiredcontact\n"
         ]
-        let index = makeIndex(files)
+        let index = try makeIndex(files)
 
         // WorkspaceIndex default collections
         XCTAssertEqual(index.pinnedItems.map(\.path), ["active/note.md"])
@@ -492,13 +501,13 @@ final class ArchiveItemsTests: XCTestCase {
         XCTAssertNotEqual(onlyKey, includeKey)
     }
 
-    func testTodoOutlineAndCalendarExcludeArchivedParents() {
+    func testTodoOutlineAndCalendarExcludeArchivedParents() throws {
         let todayISO = NoteDocument.formatISODate(Date())
         let files: [String: String] = [
             "old.md": "---\narchived: true\ndate: \(todayISO)\n---\n# Old Parent\n\n- [ ] [Active Child](active.md)\n",
             "active.md": "# Active Child\n\n- [ ] Active leaf task\n"
         ]
-        let index = makeIndex(files)
+        let index = try makeIndex(files)
         let ctx = ViewEvaluator.Context(index: index, textForPath: { files[$0] ?? "" }, currentMemberID: nil)
         let todosResult = ViewEvaluator.evaluate(view: WorkspaceView(title: "Todos", viewAs: .todos), context: ctx)
         let allowedIDs = Set(todosResult.todoGroups.flatMap(\.allItems).map(\.id))
