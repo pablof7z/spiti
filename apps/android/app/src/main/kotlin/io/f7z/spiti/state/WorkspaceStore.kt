@@ -508,7 +508,9 @@ class WorkspaceStore(
                 ) {
                     val snapshot = _uiState.value
                     if (snapshot.activeGroupId != groupId || activeNotes !== peer) return
-                    val resolver = LogicalPathResolver(existingStoragePaths = snapshot.notesMap.keys.sorted())
+                    val resolver = LogicalPathResolver(
+                        existingStoragePaths = snapshot.notesMap.keys.sorted(), existingAssetPaths = emptyList(),
+                    )
                     val byStorage = LinkedHashMap<String, List<PathMetadataField>>()
                     for ((lp, fields) in byLogicalPath) {
                         val storagePath = runCatching { resolver.resolveLogicalNotePath(lp) }.getOrNull() ?: continue
