@@ -26,8 +26,9 @@ pub use ffi::{
 };
 pub use group_mobile::{PeerSyncPhase, PeerSyncSnapshot};
 pub use pairing::{
-    DevicePairingHost, PairedGroupResult, PairingTransferResult, is_valid_pairing_token,
-    pair_with_device,
+    DevicePairingHost, GroupPairingSelection, PairedGroupPreview, PairedGroupResult,
+    PairingTransferResult, PendingPairingSession, is_valid_pairing_token, pair_with_device,
+    start_selective_pairing,
 };
 pub mod plugins;
 pub mod presence;
