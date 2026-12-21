@@ -1,9 +1,9 @@
 import SwiftUI
 
 /// Native SwiftUI sheet for creating, editing, and deleting workspace layouts.
-/// Uses `NavigationStack` + grouped `Form`, native `TextField`/`Picker` controls,
-/// `WorkspaceSidebarOutlineView(mode: .pathMultiPicker, directoriesOnly: true)` for roots,
-/// and `.confirmationDialog` for destructive deletion.
+/// Pairs an icon button (`PageIconButton` + `NoteIconEditor`) and auto-focused name field
+/// directly above an inline `WorkspaceSidebarOutlineView(mode: .pathMultiPicker, directoriesOnly: true)`
+/// folder picker — no multi-section form chrome and no nested modal-on-modal picker sheet.
 struct LayoutEditorSheet: View {
     let existingLayout: WorkspaceLayoutDefinition?
     let sidebarTree: [WorkspaceSidebarNode]
@@ -13,25 +13,14 @@ struct LayoutEditorSheet: View {
     let onDelete: ((WorkspaceLayoutID) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
+    @FocusState private var isNameFocused: Bool
 
     @State private var name: String
-    @State private var icon: String
-    @State private var selectedIconPreset: String
+    @State private var icon: String?
     @State private var rootPaths: [String]
-    @State private var isRootPickerPresented = false
+    @State private var isIconPickerPresented = false
     @State private var isDeleteConfirmationPresented = false
     @State private var pickerExpandedNodeIDs: Set<String> = []
-
-    private static let iconPresets: [(label: String, value: String)] = [
-        ("None", ""),
-        ("🧩 Puzzle", "🧩"),
-        ("🛠️ Tools", "🛠️"),
-        ("✍️ Writing", "✍️"),
-        ("📚 Research", "📚"),
-        ("🧭 Navigation", "🧭"),
-        ("⚡️ Focus", "⚡️"),
-        ("🏠 Home", "🏠"),
-    ]
 
     init(
         existingLayout: WorkspaceLayoutDefinition?,
@@ -54,11 +43,9 @@ struct LayoutEditorSheet: View {
         self.onSave = onSave
         self.onDelete = onDelete
 
-        let initialIcon = existingLayout?.icon ?? ""
+        let initialIcon = existingLayout?.icon?.trimmingCharacters(in: .whitespacesAndNewlines)
         _name = State(initialValue: existingLayout?.name ?? initialName ?? "")
-        _icon = State(initialValue: initialIcon)
-        let matchingPreset = Self.iconPresets.first(where: { $0.value == initialIcon })?.value ?? ""
-        _selectedIconPreset = State(initialValue: matchingPreset)
+        _icon = State(initialValue: (initialIcon?.isEmpty == false) ? initialIcon : nil)
         _rootPaths = State(initialValue: existingLayout?.rootPaths ?? initialRootPaths)
     }
 
@@ -77,66 +64,99 @@ struct LayoutEditorSheet: View {
         isDefaultLayout || (!trimmedName.isEmpty && trimmedName.count <= 64)
     }
 
+    private var folderSelectionSummary: String {
+        switch rootPaths.count {
+        case 0:
+            return "All folders"
+        case 1:
+            return "1 folder selected"
+        default:
+            return "\(rootPaths.count) folders selected"
+        }
+    }
+
     var body: some View {
         NavigationStack {
-            Form {
-                Section("Layout") {
-                    TextField("Name", text: $name)
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    PageIconButton(text: icon, minimumTapSize: 38) {
+                        isIconPickerPresented = true
+                    }
+                    .popover(isPresented: $isIconPickerPresented) {
+                        NoteIconEditor(icon: icon) { picked in
+                            let cleaned = picked?.trimmingCharacters(in: .whitespacesAndNewlines)
+                            icon = (cleaned?.isEmpty == false) ? cleaned : nil
+                        }
+                        .frame(minWidth: 320, minHeight: 300)
+                    }
+                    .accessibilityIdentifier("layout-editor-icon-button")
+
+                    TextField("Layout name", text: $name)
+                        .font(.title3.weight(.semibold))
+                        .focused($isNameFocused)
                         .disabled(isDefaultLayout)
+                        .onSubmit {
+                            if canSave {
+                                saveLayout()
+                            }
+                        }
                         .accessibilityIdentifier("layout-editor-name-field")
-
-                    TextField("Icon (emoji)", text: $icon)
-                        .accessibilityIdentifier("layout-editor-icon-field")
-
-                    Picker("Icon Preset", selection: $selectedIconPreset) {
-                        ForEach(Self.iconPresets, id: \.value) { preset in
-                            Text(preset.label).tag(preset.value)
-                        }
-                    }
-                    .onChange(of: selectedIconPreset) { _, newValue in
-                        if !newValue.isEmpty {
-                            icon = newValue
-                        }
-                    }
-                    .accessibilityIdentifier("layout-editor-icon-picker")
                 }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
 
                 if !isDefaultLayout {
-                    Section("Workspace Roots") {
-                        if rootPaths.isEmpty {
-                            Text("All folders (full workspace)")
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(rootPaths, id: \.self) { rootPath in
-                                Label(rootPath, systemImage: "folder")
-                            }
-                            .onMove { indices, newOffset in
-                                rootPaths.move(fromOffsets: indices, toOffset: newOffset)
-                            }
-                            .onDelete { offsets in
-                                rootPaths.remove(atOffsets: offsets)
-                            }
-                        }
+                    Divider()
 
-                        Button {
-                            isRootPickerPresented = true
-                        } label: {
-                            Label("Add Root…", systemImage: "folder.badge.plus")
+                    HStack(spacing: 8) {
+                        Text(folderSelectionSummary)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if !rootPaths.isEmpty {
+                            Button("Clear") {
+                                rootPaths.removeAll()
+                            }
+                            .font(.subheadline)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
                         }
-                        .accessibilityIdentifier("layout-editor-add-root")
                     }
-                }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
 
-                if let existingLayout, !existingLayout.id.isDefault, onDelete != nil {
-                    Section {
-                        Button("Delete Layout", role: .destructive) {
-                            isDeleteConfirmationPresented = true
-                        }
-                        .accessibilityIdentifier("layout-editor-delete-button")
-                    }
+                    WorkspaceSidebarOutlineView(
+                        mode: .pathMultiPicker,
+                        tree: sidebarTree,
+                        pinnedItems: [],
+                        rootIcon: nil,
+                        folderIconImage: folderIconImage,
+                        noteIconImage: noteIconImage,
+                        selection: .constant(nil),
+                        expandedNodeIDs: $pickerExpandedNodeIDs,
+                        selectedFilterPaths: Set(rootPaths),
+                        directoriesOnly: true,
+                        onToggleFilterPath: { logicalPath in
+                            guard let normalized = WorkspaceLayoutScope.rootScopePath(from: logicalPath) else { return }
+                            if let idx = rootPaths.firstIndex(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) {
+                                rootPaths.remove(at: idx)
+                            } else {
+                                rootPaths.append(normalized)
+                            }
+                        },
+                        onSelect: { _ in },
+                        onOpenPinned: { _ in },
+                        onSetPinned: { _, _ in },
+                        onCreateNote: { _ in },
+                        onDeleteNotes: { _ in },
+                        onMoveNode: { _, _, _ in }
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    Spacer(minLength: 0)
                 }
             }
-            .formStyle(.grouped)
+            .background(Color(uiColor: .systemBackground))
             .navigationTitle(existingLayout == nil ? "New Layout" : "Edit Layout")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -145,10 +165,21 @@ struct LayoutEditorSheet: View {
                         dismiss()
                     }
                 }
+                if let existingLayout, !existingLayout.id.isDefault, onDelete != nil {
+                    ToolbarItem(placement: .bottomBar) {
+                        Button("Delete Layout", role: .destructive) {
+                            isDeleteConfirmationPresented = true
+                        }
+                        .accessibilityIdentifier("layout-editor-delete-button")
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(existingLayout == nil ? "Create" : "Save") {
                         saveLayout()
                     }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.spitiAccent)
+                    .fontWeight(.semibold)
                     .disabled(!canSave)
                     .accessibilityIdentifier("layout-editor-save-button")
                 }
@@ -168,55 +199,22 @@ struct LayoutEditorSheet: View {
             } message: {
                 Text("Closes its saved tabs and panes on this device and removes this layout.")
             }
-            .sheet(isPresented: $isRootPickerPresented) {
-                rootFolderPickerSheet
-            }
-        }
-    }
-
-    private var rootFolderPickerSheet: some View {
-        NavigationStack {
-            WorkspaceSidebarOutlineView(
-                mode: .pathMultiPicker,
-                tree: sidebarTree,
-                pinnedItems: [],
-                rootIcon: nil,
-                folderIconImage: folderIconImage,
-                noteIconImage: noteIconImage,
-                selection: .constant(nil),
-                expandedNodeIDs: $pickerExpandedNodeIDs,
-                selectedFilterPaths: Set(rootPaths),
-                directoriesOnly: true,
-                onToggleFilterPath: { logicalPath in
-                    guard let normalized = WorkspaceLayoutScope.rootScopePath(from: logicalPath) else { return }
-                    if let idx = rootPaths.firstIndex(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) {
-                        rootPaths.remove(at: idx)
-                    } else {
-                        rootPaths.append(normalized)
-                    }
-                },
-                onSelect: { _ in },
-                onOpenPinned: { _ in },
-                onSetPinned: { _, _ in },
-                onCreateNote: { _ in },
-                onDeleteNotes: { _ in },
-                onMoveNode: { _, _, _ in }
-            )
-            .navigationTitle("Choose Workspace Roots")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
-                        isRootPickerPresented = false
-                    }
+            .onAppear {
+                if existingLayout == nil {
+                    isNameFocused = true
                 }
             }
         }
+        #if targetEnvironment(macCatalyst)
+        .frame(minWidth: 400, idealWidth: 440, minHeight: 440, idealHeight: 520)
+        #endif
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 
     private func saveLayout() {
-        let cleanedIcon = icon.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedIcon = cleanedIcon.isEmpty ? nil : cleanedIcon
+        let cleanedIcon = icon?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedIcon = (cleanedIcon?.isEmpty == false) ? cleanedIcon : nil
         let definition: WorkspaceLayoutDefinition
         if let existing = existingLayout {
             definition = WorkspaceLayoutDefinition(

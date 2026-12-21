@@ -1631,7 +1631,8 @@ impl LocalNotes {
             .into_iter()
             .map(|entry| (entry.path, entry.markdown))
             .collect();
-        self.save_and_delete_notes(&pairs, &deletes)
+        let saved = self
+            .save_and_delete_notes(&pairs, &deletes)
             .map_err(|_| WorkspaceError::Save)?;
         if !deletes.is_empty() {
             let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
@@ -1641,7 +1642,7 @@ impl LocalNotes {
                 &deletes,
             );
         }
-        Ok(())
+        Ok(saved)
     }
 
     pub fn list_assets(&self) -> Result<Vec<PeerAssetMeta>, WorkspaceError> {
