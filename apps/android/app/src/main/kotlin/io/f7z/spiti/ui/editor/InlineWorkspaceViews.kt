@@ -75,7 +75,7 @@ internal fun InlineWorkspaceViewCard(
     val roster = state.roster
     val readOnly = !state.canMutateGroupSettings
     val identity = remember(roster) { KanbanIdentity.fromRoster(roster) }
-    val context = remember(index, state.notesMap, identity, roster, state.groupPresenceByPath, state.pathMetadata) {
+    val context = remember(index, state.notesMap, identity, roster, state.groupPresenceByPath) {
         ViewEvaluator.Context(
             index = index,
             textForPath = { state.notesMap[it].orEmpty() },
