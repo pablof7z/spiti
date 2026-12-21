@@ -604,12 +604,11 @@ private struct MacRestartRadialSnoozeButton: View {
     let deadline: Date
     let action: () -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
-            TimelineView(.animation(minimumInterval: reduceMotion ? 1.0 : 1.0 / 30.0)) { context in
+            TimelineView(.periodic(from: startedAt, by: 1.0)) { context in
                 let progress = MacRestartCoordinator.countdownProgress(
                     startedAt: startedAt,
                     deadline: deadline,
