@@ -2551,8 +2551,7 @@ fn process_ready_note(
         ctx.is_local_device = !saw_remote;
         ctx.frontmatter = prev.frontmatter;
         ctx.note_metadata = prev.note_metadata;
-        ctx.archived_at_event =
-            prev.archived || files.is_archived(&WorkspacePath::parse(&ctx.path)?);
+        ctx.archived_at_event = prev.archived;
         ctx.properties = prev.properties;
         ctx.unavailable_property_keys = prev.unavailable_property_keys;
         ctx.search_roster = prev.search_roster;

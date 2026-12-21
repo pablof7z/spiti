@@ -137,7 +137,9 @@ object ViewQueryWire {
                 if (NoteDocument.extractCalendarISODate(raw) != null) {
                     return FilterValue.DateVal(FilterDateValue.Absolute(raw))
                 }
-                if (isPropertyDateComparison) return FilterValue.Str(raw)
+                if (isPropertyDateComparison && raw.trim().toDoubleOrNull()?.isFinite() == true) {
+                    return FilterValue.Str(raw)
+                }
                 throw SerializationException("Expected an ISO date or a relative date tuple")
             }
             val days = raw.removePrefix("today").toIntOrNull()?.takeIf {

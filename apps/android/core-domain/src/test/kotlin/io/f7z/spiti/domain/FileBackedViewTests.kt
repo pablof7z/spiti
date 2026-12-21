@@ -239,6 +239,8 @@ class FileBackedViewTests {
         assertNull(ViewDocument.parseBlockForExecution("""{"rowProperties":42}"""))
         assertNull(ViewDocument.parseBlockForExecution("""{"rowProperties":[42]}"""))
         assertNull(ViewDocument.parseBlockForExecution("""{"where":["created_at",">","garbage"]}"""))
+        assertNull(ViewDocument.parseBlockForExecution("""{"where":["property:deadline",">","garbage"]}"""))
+        assertNotNull(ViewDocument.parseBlockForExecution("""{"where":["property:effort",">","2"]}"""))
         assertNotNull(ViewDocument.parseBlockForExecution("""{"rowProperties":["status"]}"""))
     }
 
