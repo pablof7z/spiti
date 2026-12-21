@@ -238,28 +238,33 @@ struct MermaidFlowchartCanvasView: View, Animatable {
 
             // 5. Crisp native SwiftUI centered multi-line node labels
             ForEach(layout.nodes) { node in
-                let textInsetX: CGFloat = (node.shape == .diamond || node.shape == .hexagon) ? 18 : 12
-                let textInsetY: CGFloat = node.shape == .cylinder ? 14 : 8
-                let isHighlighted = neighborhood?.nodeIDs.contains(node.id) ?? true
-                Text(node.label)
-                    .font(.system(size: 13 * scale, weight: .medium))
-                    .foregroundStyle(nodeTextColor(for: node, palette: palette))
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(2 * scale)
-                    .minimumScaleFactor(0.85)
-                    .frame(
-                        width: max(10, (node.rect.width - textInsetX * 2) * scale),
-                        height: max(10, (node.rect.height - textInsetY * 2) * scale),
-                        alignment: .center
-                    )
-                    .position(
-                        x: node.rect.midX * scale + camera.translation.x,
-                        y: node.rect.midY * scale + camera.translation.y
-                    )
-                    .opacity(isHighlighted ? 1.0 : 0.22)
-                    .allowsHitTesting(false)
+                nodeLabel(node, palette: palette, scale: scale, highlighted: neighborhood?.nodeIDs.contains(node.id) ?? true)
             }
         }
+    }
+
+    private func nodeLabel(
+        _ node: MermaidFlowchartLayout.PlacedNode,
+        palette: DiagramPalette,
+        scale: CGFloat,
+        highlighted: Bool
+    ) -> some View {
+        let insetX: CGFloat = (node.shape == .diamond || node.shape == .hexagon) ? 18 : 12
+        let insetY: CGFloat = node.shape == .cylinder ? 14 : 8
+        let width = max(10, (node.rect.width - insetX * 2) * scale)
+        let height = max(10, (node.rect.height - insetY * 2) * scale)
+        let x = node.rect.midX * scale + camera.translation.x
+        let y = node.rect.midY * scale + camera.translation.y
+        return Text(node.label)
+            .font(.system(size: 13 * scale, weight: .medium))
+            .foregroundStyle(nodeTextColor(for: node, palette: palette))
+            .multilineTextAlignment(.center)
+            .lineSpacing(2 * scale)
+            .minimumScaleFactor(0.85)
+            .frame(width: width, height: height, alignment: .center)
+            .position(x: x, y: y)
+            .opacity(highlighted ? 1.0 : 0.22)
+            .allowsHitTesting(false)
     }
 
     private func nodeTextColor(

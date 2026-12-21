@@ -181,10 +181,20 @@ final class ViewQueryTests: XCTestCase {
             "projects/old-2.md": "# Old 2\nhello world",
         ]
         let read: (String) -> String = { texts[$0] ?? "" }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let notes = try LocalNotes.open(path: directory.appendingPathComponent("workspace.sqlite").path)
+        for (path, markdown) in texts {
+            try notes.saveNote(path: path, markdown: markdown)
+        }
+        let visibility = try notes.fileVisibility()
         let index = WorkspaceIndex.build(
             paths: texts.keys.sorted(),
             textForPath: read,
-            modifiedAtForPath: { _ in now }
+            modifiedAtForPath: { _ in now },
+            archiveAncestors: visibility.archiveAncestors,
+            activePaths: Set(visibility.activePaths)
         )
         let context = ViewEvaluator.Context(
             index: index,
