@@ -184,8 +184,7 @@ struct PathSettingsSectionItem: Identifiable {
 /// Single host-owned overflow menu (`...`) shared by Notes, Views, and Plugin paths.
 /// Fixed menu groups:
 /// 1. Renderer / plugin transient contributions (e.g. Show Filter Bar, Contact Edit, plugin actions)
-/// 2. Host path actions gated by `PathCapabilities` (Properties, Settings, Delete)
-/// 3. Destructive actions gated by `PathCapabilities` (Delete)
+/// 2. Host path actions gated by `PathCapabilities` (Properties, Settings)
 struct PathOverflowMenu<ViewContributions: View>: View {
     let target: PathShellTarget
     let capabilities: PathCapabilities
@@ -279,16 +278,6 @@ struct PathOverflowMenu<ViewContributions: View>: View {
                     Label("Settings", systemImage: "gearshape")
                 }
                 .accessibilityIdentifier("note-settings-action")
-            }
-
-            if capabilities.contains(.delete), let path = target.actionPath, let onRequestDelete {
-                Divider()
-                Button(role: .destructive) {
-                    onRequestDelete(path)
-                } label: {
-                    Label("Delete", systemImage: "trash")
-                }
-                .accessibilityIdentifier("note-delete-action")
             }
         } label: {
             Label("Path Actions", systemImage: "ellipsis")
