@@ -340,7 +340,11 @@ final class KanbanTests: XCTestCase {
         guard case .invalidDefinition(let message) = store.resolveView(at: path) else {
             return XCTFail("Expected a query diagnostic")
         }
-        let detail = ViewDetailView(store: store, sync: sync, path: path, onOpenPage: { _ in }, onOpenSubNote: nil, onJumpToHome: {}, onOpenTagSearch: { _ in })
+        let detail = ViewDetailView(
+            store: store, sync: sync, path: path,
+            onOpenPage: { _ in }, onOpenSubNote: nil, onJumpToHome: {},
+            onOpenTagSearch: { _ in }, onOpenTreeSheet: nil
+        )
         let (window, host) = mountInWindow(detail)
         defer { window.isHidden = true }
 
