@@ -465,6 +465,22 @@ final class ArchiveItemsTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testFilterBuilderKeepsNativeListWithoutArchiveOptions() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = try WorkspaceStore(rootDirectory: directory)
+        let popover = FilterBuilderPopover(store: store, filter: .constant(FilterGroup()))
+        let (window, host) = mountInWindow(popover)
+        defer { window.isHidden = true }
+
+        let views = allDescendants(of: host.view)
+        XCTAssertTrue(views.contains { $0 is UICollectionView || $0 is UITableView })
+        XCTAssertFalse(views.contains { $0.accessibilityIdentifier == "filter-category-archived" })
+    }
+
     // MARK: - Interrogate Regression Tests
 
     func testStickyRetentionResetKeyChangesWhenArchiveModeChanges() {
