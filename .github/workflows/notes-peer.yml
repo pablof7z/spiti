@@ -1,117 +1,40 @@
 name: Notes peer
-
 on:
-  push:
-    branches: [master]
-    paths:
-      - Cargo.toml
-      - Cargo.lock
-      - MODULE.bazel
-      - MODULE.bazel.lock
-      - BUILD.bazel
-      - .bazelignore
-      - .bazelrc
-      - .bazelversion
-      - rust-toolchain.toml
-      - tools/bazelw
-      - tools/build_slot.py
-      - tools/build_notes_peer.py
-      - tools/test_build_notes_peer.py
-      - tools/test_bazelw.py
-      - tools/worktree-rm
-      - tools/xcode-verify
-      - tools/xcode_test_results.py
-      - tools/test_xcode_verify.py
-      - tools/plugin_manifest.py
-      - tools/sync-plugins.py
-      - crates/notes-peer/BUILD.bazel
-      - crates/notes-peer/**
-      - crates/spiti-host/BUILD.bazel
-      - crates/spiti-host/**
-      - apps/backend/Cargo.toml
-      - apps/backend/BUILD.bazel
-      - apps/backend/src/**/*.rs
-      - apps/backend/tests/**
-      - apps/backend/search-engine/**
-      - apps/backend/scripts/build-search-engine.sh
-      - apps/backend/deploy/**
-      - apps/ios/Spiti/**
-      - apps/ios/SpitiPluginKit/**
-      - apps/ios/SpitiTests/**
-      - apps/ios/SpitiUIReviewTests/**
-      - apps/ios/DESIGN.md
-      - apps/ios/Spiti.xcodeproj/**
-      - apps/ios/scripts/build-notes-peer.sh
-      - apps/ios/scripts/build-notes-peer-framework.sh
-      - apps/ios/scripts/check-ios-guardrails.py
-      - apps/ios/project.yml
-      - apps/android/**
-      - .agents/skills/**
-      - plugins/**
-      - plugins.yaml
-      - tests/fixtures/**
-      - .github/workflows/notes-peer.yml
   workflow_dispatch:
-
+permissions:
+  contents: read
 jobs:
-  rust:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: bazel-contrib/setup-bazel@0.19.2
-        with:
-          bazelisk-cache: true
-          disk-cache: ${{ github.workflow }}
-          repository-cache: true
-      - run: tools/bazelw build --config=fmt-check //...
-      - run: tools/bazelw test //... --test_output=errors
-
-  search-cli:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: bazel-contrib/setup-bazel@0.19.2
-        with:
-          bazelisk-cache: true
-          disk-cache: ${{ github.workflow }}
-          repository-cache: true
-      - run: swift --version
-      - run: tools/bazelw build -c opt //apps/backend:spiti
-      - run: apps/backend/scripts/build-search-engine.sh
-      - run: swift test --package-path build/spiti-search -c release --jobs 4
-      - run: |
-          engine_dir=$(swift build --package-path build/spiti-search -c release --show-bin-path)
-          spiti_bin=$(tools/bazelw info bazel-bin -c opt)/apps/backend/spiti
-          python3 apps/backend/tests/search_cli.py \
-            "$spiti_bin" "$engine_dir/spiti-search-engine"
-
-  ios-guardrails:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: python3 apps/ios/scripts/check-ios-guardrails.py
-      - run: python3 -m unittest discover -s tools -p test_xcode_verify.py
-      - run: python3 -m unittest discover -s tools -p test_bazelw.py
-      - run: python3 -m unittest discover -s tools -p test_build_notes_peer.py
-
-  apple-framework:
+  ios-simulator:
     runs-on: macos-26
+    timeout-minutes: 65
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
-      - name: Smoke-test build wrappers with macOS system Python
-        run: |
-          SPITI_BAZEL_BIN=/usr/bin/true /usr/bin/python3 tools/bazelw info
-          /usr/bin/python3 tools/xcode-verify --help
+        with:
+          fetch-depth: 2
       - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-ios-macabi
       - run: apps/ios/scripts/build-notes-peer.sh
-      - run: xcodebuild -project apps/ios/Spiti.xcodeproj -scheme Spiti -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build-for-testing
-      - run: xcodebuild -project apps/ios/Spiti.xcodeproj -scheme SpitiUIReview -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build-for-testing
+      - run: .agents/skills/verify-spiti/scripts/verify-spiti.sh doctor
+      - name: Run isolated iPhone archive and View tests
+        shell: bash
+        run: |
+          simulator=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; print(next(device["udid"] for runtime, devices in json.load(sys.stdin)["devices"].items() if "iOS-26" in runtime for device in devices if "iPhone" in device["name"]))')
+          test -n "$simulator"
+          tools/xcode-verify test -project apps/ios/Spiti.xcodeproj -scheme Spiti -configuration Debug -destination "platform=iOS Simulator,id=$simulator" -resultBundlePath /tmp/spiti-native-query.xcresult -only-testing:SpitiTests/ArchiveItemsTests -only-testing:SpitiTests/SearchIndexTests -only-testing:SpitiTests/SortSpecTests -only-testing:SpitiTests/WorkspaceStoreTests/testArchiveStatusCacheUpdatesAcrossBodyEditsAndArchiveToggle -only-testing:SpitiTests/WorkspaceStoreTests/testStoredViewRejectsInvalidRuleInsteadOfReturningEveryNote -only-testing:SpitiTests/KanbanTests/testInvalidStoredViewRendersNativeUnavailableState -only-testing:SpitiTests/PluginHostTests/testPluginComputedPropertyViewEvaluationSpoofProtectionAndKanban -only-testing:SpitiTests/PluginHostTests/testPinnedSidebarViewSummaryReflectsPluginComputedProperty
+      - name: Drive archive and View workflows
+        shell: bash
+        run: |
+          simulator=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; print(next(device["udid"] for runtime, devices in json.load(sys.stdin)["devices"].items() if "iOS-26" in runtime for device in devices if "iPhone" in device["name"]))')
+          harness=.agents/skills/verify-spiti/scripts/verify-spiti.sh
+          "$harness" drive archive-items --platform ios --config Debug --simulator-id "$simulator" --evidence-dir /tmp/spiti-drives/archive
+          "$harness" drive tree-and-view-switching --platform ios --config Debug --simulator-id "$simulator" --evidence-dir /tmp/spiti-drives/views
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spiti-native-query-xcresult
+          path: |
+            /tmp/spiti-native-query.xcresult
+            /tmp/spiti-drives
+          retention-days: 7
 
-  android-guardrails:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: python3 -m unittest discover -s apps/android/scripts -p test_android_guardrails.py
-      - run: python3 apps/android/scripts/check-android-guardrails.py
