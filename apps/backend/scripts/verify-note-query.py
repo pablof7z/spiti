@@ -95,7 +95,8 @@ def verify(cli: Path, engine: Path, root: Path) -> None:
         ))
         replacement = json.loads(spiti("read", "--json", "/original"))
         assert selected["note_id"] == original["note_id"] != replacement["note_id"]
-        assert selected["text"]  .rstrip() == original_body
+        assert selected["title"] == original["title"]
+        assert selected["content"] == original["content"]
     finally:
         if daemon.poll() is None:
             daemon.terminate()

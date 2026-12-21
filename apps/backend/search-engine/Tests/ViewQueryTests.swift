@@ -397,8 +397,7 @@ final class ViewQueryTests: XCTestCase {
         let index = WorkspaceIndex.build(
             paths: properties.keys.sorted(),
             textForPath: text,
-            modifiedAtForPath: { _ in .distantPast },
-            resolvedPropertiesForPath: { properties[$0] }
+            modifiedAtForPath: { _ in .distantPast }
         )
         let context = ViewEvaluator.Context(
             index: index,
@@ -407,7 +406,7 @@ final class ViewQueryTests: XCTestCase {
             roster: roster,
             currentMemberNames: ["Alex"],
             ownedPropertyKeys: ["created_by"],
-            propertiesAreResolved: true
+            resolvedPropertiesByPath: properties
         )
         let cases: [(String, Set<String>)] = [
             ("me", ["local.md"]),

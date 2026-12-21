@@ -122,7 +122,6 @@ enum ViewEvaluator {
         let presenceByPath: [String: NotePresenceInfo]
         let computedPropertiesByPath: [String: [String: String]]
         let ownedPropertyKeys: Set<String>
-        let propertiesAreResolved: Bool
         let propertyRegistry: PropertyRegistry
         let now: Date
         let calendar: Calendar
@@ -141,7 +140,6 @@ enum ViewEvaluator {
             presenceByPath: [String: NotePresenceInfo] = [:],
             computedPropertiesByPath: [String: [String: String]] = [:],
             ownedPropertyKeys: Set<String> = [],
-            propertiesAreResolved: Bool = false,
             propertyRegistry: PropertyRegistry = .empty,
             now: Date = Date(),
             calendar: Calendar = .current,
@@ -173,7 +171,6 @@ enum ViewEvaluator {
             }
             self.computedPropertiesByPath = normalizedPluginProps
             self.ownedPropertyKeys = Set(ownedPropertyKeys.map { PropertySchema.normalizeKey($0) })
-            self.propertiesAreResolved = propertiesAreResolved
             self.propertyRegistry = propertyRegistry
             self.now = now
             self.calendar = calendar
@@ -187,7 +184,6 @@ enum ViewEvaluator {
             ItemSortContext(
                 computedPropertiesByPath: computedPropertiesByPath,
                 ownedPropertyKeys: ownedPropertyKeys,
-                propertiesAreResolved: propertiesAreResolved,
                 presenceByPath: presenceByPath,
                 propertyRegistry: propertyRegistry,
                 roster: roster,
@@ -261,6 +257,26 @@ enum ViewEvaluator {
         }
     }
 
+    static func validate(
+        _ view: WorkspaceView,
+        restricting restriction: FilterGroup? = nil,
+        registry: PropertyRegistry,
+        unavailable: Set<String>,
+        usesSort: Bool = true
+    ) throws {
+        try validateOperands(view.filter, registry: registry, unavailable: unavailable)
+        if let restriction {
+            try validateOperands(restriction, registry: registry, unavailable: unavailable)
+        }
+        if usesSort {
+            for clause in view.sort.clauses {
+                if case .property(let key) = clause.key, unavailable.contains(PropertySchema.normalizeKey(key)) {
+                    throw ViewQueryError.invalid("Property '\(key)' is unavailable in this group.")
+                }
+            }
+        }
+    }
+
     static func evaluate(
         view: WorkspaceView,
         extraSearchText: String = "",
@@ -268,7 +284,7 @@ enum ViewEvaluator {
         context: Context
     ) -> ViewEvaluationResult {
         guard view.archived != .only,
-              (try? validateOperands(view.filter, registry: context.propertyRegistry, unavailable: context.unavailablePropertyKeys)) != nil else { return .empty }
+              (try? validate(view, restricting: restriction, registry: context.propertyRegistry, unavailable: context.unavailablePropertyKeys)) != nil else { return .empty }
         var effectiveGroup = restriction.map { ViewDocument.conjoin(view.filter, $0) } ?? view.filter
         let trimmedExtra = extraSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedExtra.isEmpty {
@@ -1487,7 +1503,7 @@ enum ViewEvaluator {
             authored: resolved ?? properties,
             computed: context.computedPropertiesByPath[path.lowercased()] ?? [:],
             ownedKeys: context.ownedPropertyKeys,
-            isComplete: context.propertiesAreResolved || resolved != nil
+            isComplete: resolved != nil
         )
         let trimmedActual = actual?.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasValue = !(trimmedActual?.isEmpty ?? true)

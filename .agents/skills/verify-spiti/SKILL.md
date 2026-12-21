@@ -70,7 +70,7 @@ Mapped `<feature>` names (see [`features/README.md`](./features/README.md)):
 - `pad-annotations` — silent highlights, comments on the same anchor, and the margin or compact popover.
 - `split-panes` — Mac Catalyst recursive split panes & tabs, detached windows, sibling `UINavigationBar` structural identity, native `SplitDividerUIView` pan/pointer handles, and scoped `todosRevisionTick` / `linkMetadataTick` isolation.
 - `command-palette` — `⌘P` Command Palette (`FloatingPaletteOverlay` with `Esc` dismissal on Mac/iPad; `.sheet` on compact iPhone), contextual commands, fuzzy matching, MRU recency, and clipboard path/link formatting.
-- `archive-items` — Spec 046 recursive frontmatter archiving (`archived: true`), link-list context-menu `Archive`, default exclusions, `ArchivedFilterCriterionView` (`Exclude`/`Include`/`Only`), and `ArchivedNoteStatusBar`.
+- `archive-items` — Spec 058 active-only discovery, exact archived opens, inherited archive state, and restore actions.
 - `hidden-paths` — per-path `Settings → Advanced → Hide Path`, recursive exclusion with pinned-view preservation, and `Show Hidden Paths` toggles (`⇧⌘.`, Quick Open, Command Palette, Search, Group Settings).
 - `deep-links` — `spiti://` deep-link routing and `spiti open` CLI window/tab targeting without spawning duplicate Mac Catalyst instances.
 - `android-iphone-parity` — M1-only Android component suites, shared fixtures on iPhone, and live bidirectional peer exchange and pairing. Pass the UUID of a disposable iPhone simulator with `--simulator-id`.

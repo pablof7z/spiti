@@ -536,8 +536,7 @@ struct WorkspacePageFilterMetadata {
         summary: WorkspaceEntrySummary,
         document: NoteDocument,
         roster: HouseholdRoster? = nil,
-        propertyRegistry: PropertyRegistry = .empty,
-        resolvedProperties: [String: String]? = nil
+        propertyRegistry: PropertyRegistry = .empty
     ) -> WorkspacePageFilterMetadata {
         let blocks = MarkdownBlocks.parse(document.body)
 
@@ -612,7 +611,7 @@ struct WorkspacePageFilterMetadata {
             bodyMentionedFallbackNames: bodyMentionedNames,
             fallbackNames: fallbackNames,
             topLevelFolder: topLevelFolder(for: summary.path),
-            frontmatterProperties: resolvedProperties ?? frontmatterProperties
+            frontmatterProperties: frontmatterProperties
         )
     }
 

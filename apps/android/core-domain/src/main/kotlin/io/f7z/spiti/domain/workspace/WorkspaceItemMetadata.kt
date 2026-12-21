@@ -6,6 +6,7 @@ data class NotePresenceSummary(
     val activeCount: Int = 0,
     val lastSeenMs: Long? = null,
     val activeNames: List<String> = emptyList(),
+    val activePropertyValue: String? = null,
 )
 
 class WorkspaceItemMetadata(
@@ -21,8 +22,12 @@ class WorkspaceItemMetadata(
 
     fun resolvedProperties(path: String): Map<String, String>? {
         val properties = resolvedPropertiesByPath[path] ?: return null
-        val active = presenceFor(path)?.activeNames?.takeIf { it.isNotEmpty() }?.joinToString(", ")
-        return if (active == null) properties - "active_presence" else properties + ("active_presence" to active)
+        val active = presenceFor(path)?.activePropertyValue
+        return when {
+            active != null -> properties + ("active_presence" to active)
+            "active_presence" in properties -> properties - "active_presence"
+            else -> properties
+        }
     }
 
     fun propertyValue(path: String, key: String, frontmatter: Map<String, String>): String? {

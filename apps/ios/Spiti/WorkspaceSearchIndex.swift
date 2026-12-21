@@ -751,6 +751,7 @@ extension WorkspaceSearchIndex {
         case .path:
             return planPathRule(op: rule.op, value: rule.value, tables: tables)
         case .property(let key):
+            guard context.resolvedPropertiesByPath.isEmpty else { return .unindexed }
             return planPropertyRule(key: key, op: rule.op, value: rule.value, tables: tables, context: context)
         case .status:
             return planStatusRule(op: rule.op, value: rule.value, tables: tables)

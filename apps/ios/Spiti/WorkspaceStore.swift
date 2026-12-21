@@ -106,20 +106,22 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var presenceByPath: [String: NotePresenceInfo] = [:]
     @Published private(set) var activePresenceByPath: [String: [PeerPresence]] = [:]
     @Published private(set) var groupPresenceTick = 0
+    private var activePresencePropertiesByPath: [String: String] = [:]
 
     func updateGroupPresence(
         infoByPath: [String: NotePresenceInfo],
-        activeByPath: [String: [PeerPresence]]
+        activeByPath: [String: [PeerPresence]],
+        activePropertyByPath: [String: String] = [:]
     ) {
         let infoChanged = presenceByPath != infoByPath
         let activeChanged = activePresenceByPath != activeByPath
-        guard infoChanged || activeChanged else { return }
+        let propertiesChanged = activePresencePropertiesByPath != activePropertyByPath
+        guard infoChanged || activeChanged || propertiesChanged else { return }
         if infoChanged {
             presenceByPath = infoByPath
             pinnedViewSummariesTick += 1
         }
         if activeChanged {
-            let affected = Set(activePresenceByPath.keys).union(activeByPath.keys)
             activePresenceByPath = activeByPath
             var presenceFieldsByPath: [String: [PathMetadataField]] = [:]
             for (path, peers) in activeByPath where !peers.isEmpty {
@@ -142,13 +144,13 @@ final class WorkspaceStore: ObservableObject {
                 }
             }
             pathMetadata.replaceSource(.presence, byPath: presenceFieldsByPath)
+        }
+        if propertiesChanged {
+            let affected = Set(activePresencePropertiesByPath.keys).union(activePropertyByPath.keys)
+            activePresencePropertiesByPath = activePropertyByPath
             for path in affected {
                 guard let storagePath = notePath(path), resolvedPropertyRows[storagePath] != nil else { continue }
-                if case .text(let names)? = presenceFieldsByPath[path]?.first?.value {
-                    resolvedPropertyRows[storagePath]?[PresenceMetadataField.active] = names
-                } else {
-                    resolvedPropertyRows[storagePath]?.removeValue(forKey: PresenceMetadataField.active)
-                }
+                resolvedPropertyRows[storagePath]?[PresenceMetadataField.active] = activePropertyByPath[path]
             }
         }
         groupPresenceTick += 1
@@ -1655,8 +1657,7 @@ final class WorkspaceStore: ObservableObject {
                     currentHiddenSignature.isHidden(scopePath: scopePath)
                 } : nil,
                 pathCatalog: pathCatalog,
-                archiveAncestors: archiveAncestors,
-                resolvedPropertiesForPath: { self.failedDrafts[$0] == nil ? self.resolvedPropertyRows[$0] : nil }
+                archiveAncestors: archiveAncestors
             )
             cachedIndexTick = revisionTick
             cachedIndexAssetTick = assetRevisionTick
@@ -3173,7 +3174,7 @@ final class WorkspaceStore: ObservableObject {
                 guard let base = self.view(at: basePath) else { return nil }
                 return (base.id, text(for: base.id), nil)
             }
-            try ViewEvaluator.validateOperands(view.filter, registry: propertyRegistry, unavailable: unavailablePropertyKeys)
+            try ViewEvaluator.validate(view, registry: propertyRegistry, unavailable: unavailablePropertyKeys)
             resolved = .resolved(view: view, basePath: view.extendsPath)
         } catch ViewQueryError.missingBase(_, let base) {
             resolved = .unresolvedBase(missingPath: base)

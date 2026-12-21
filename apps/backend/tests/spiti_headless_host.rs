@@ -114,6 +114,7 @@ fn make_ctx(
         plugin_properties: std::collections::HashMap::new(),
         body: Some("# Note\n".to_owned()),
         diff: None,
+        archived_at_event: false,
     }
 }
 

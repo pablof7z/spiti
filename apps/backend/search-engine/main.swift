@@ -259,8 +259,7 @@ private func evaluate(_ request: Request) throws -> Response {
         } },
         roster: roster,
         propertyRegistry: propertyRegistry,
-        pathCatalog: LogicalPathCatalog(storagePaths: request.catalogPaths),
-        resolvedPropertiesForPath: { byPath[$0]?.properties }
+        pathCatalog: LogicalPathCatalog(storagePaths: request.catalogPaths)
     )
     var presenceByPath: [String: NotePresenceInfo] = [:]
     if let presence = request.presence {
@@ -278,9 +277,9 @@ private func evaluate(_ request: Request) throws -> Response {
         roster: roster,
         presenceByPath: presenceByPath,
         ownedPropertyKeys: Set(request.pluginOwnedPropertyKeys ?? []),
-        propertiesAreResolved: true,
         propertyRegistry: propertyRegistry,
-        now: request.nowMs.map(date(milliseconds:)) ?? Date()
+        now: request.nowMs.map(date(milliseconds:)) ?? Date(),
+        resolvedPropertiesByPath: byPath.mapValues(\.properties)
     )
     var activeView: WorkspaceView
     if let rawViewPath = request.viewPath?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -319,18 +318,8 @@ private func evaluate(_ request: Request) throws -> Response {
         let clauses = overlay.sort.isEmpty ? activeView.sort.clauses : overlay.sort
         activeView.sort = SortSpec(clauses: clauses, limit: overlay.limit ?? activeView.sort.limit)
     }
-    let unavailable = Set(request.unavailablePropertyKeys ?? [])
-    try ViewEvaluator.validateOperands(activeView.filter, registry: propertyRegistry, unavailable: unavailable)
-    if let restriction {
-        try ViewEvaluator.validateOperands(restriction, registry: propertyRegistry, unavailable: unavailable)
-    }
-    if request.matchOnly != true {
-        for clause in activeView.sort.clauses {
-            if case .property(let key) = clause.key, unavailable.contains(PropertySchema.normalizeKey(key)) {
-                throw ViewQueryError.invalid("Property '\(key)' is unavailable in this group.")
-            }
-        }
-    }
+    try ViewEvaluator.validate(activeView, restricting: restriction, registry: propertyRegistry,
+                               unavailable: Set(request.unavailablePropertyKeys ?? []), usesSort: request.matchOnly != true)
     return Response(ViewEvaluator.evaluate(
         view: activeView,
         extraSearchText: request.extraText ?? "",

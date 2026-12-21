@@ -457,9 +457,21 @@ pub struct NoteEventContext {
     pub plugin_properties: HashMap<String, String>,
     pub body: Option<String>,
     pub diff: Option<String>,
+    pub archived_at_event: bool,
 }
 
 impl NoteEventContext {
+    fn resolved_properties(&self) -> HashMap<String, String> {
+        notes_peer::property_schema::resolve_note_properties(
+            self.body.as_deref().unwrap_or_default(),
+            &self.plugin_properties,
+            None,
+            &self.note_metadata,
+            &notes_peer::plugins::PluginRegistry::compiled(),
+        )
+        .values
+    }
+
     pub fn effective_logical_path(&self) -> String {
         self.logical_path
             .clone()
@@ -490,6 +502,9 @@ impl MatchDecision {
 }
 
 pub fn evaluate_hook(hook: &HookConfig, ctx: &NoteEventContext) -> MatchDecision {
+    if ctx.archived_at_event {
+        return MatchDecision::no("note is archived");
+    }
     if !hook.enabled {
         return MatchDecision::no("hook is disabled");
     }
@@ -562,15 +577,11 @@ pub fn evaluate_hook(hook: &HookConfig, ctx: &NoteEventContext) -> MatchDecision
         return MatchDecision::no("note path does not match configured path globs");
     }
     if !hook.frontmatter.is_empty() {
-        let mut properties = ctx.frontmatter.clone();
-        properties.retain(|key, _| {
-            !notes_peer::property_schema::is_history_property_key(&normalized_key(key))
-        });
-        properties.extend(
-            notes_peer::property_schema::history_property_values(&ctx.note_metadata)
-                .into_iter()
-                .map(|(key, value)| (key, Value::String(value))),
-        );
+        let properties = ctx
+            .resolved_properties()
+            .into_iter()
+            .map(|(key, value)| (key, Value::String(value)))
+            .collect();
         if !frontmatter_matches(&hook.frontmatter, &properties) {
             return MatchDecision::no("note properties do not match filter");
         }
@@ -736,14 +747,7 @@ fn build_search_engine_payload<'a>(
         markdown: ctx.body.clone().unwrap_or_default(),
         created_at_ms: ctx.note_metadata.created_at_ms,
         updated_at_ms: ctx.note_metadata.updated_at_ms,
-        properties: notes_peer::property_schema::resolve_note_properties(
-            ctx.body.as_deref().unwrap_or_default(),
-            &ctx.plugin_properties,
-            None,
-            &ctx.note_metadata,
-            &notes_peer::plugins::PluginRegistry::compiled(),
-        )
-        .values,
+        properties: ctx.resolved_properties(),
     };
     SearchEngineRequest {
         group_id: ctx.group_id.to_string(),
@@ -1588,6 +1592,7 @@ fn build_note_context(
             plugin_properties: HashMap::new(),
             body: None,
             diff: None,
+            archived_at_event: false,
         });
     };
 
@@ -1688,6 +1693,7 @@ fn build_note_context(
         plugin_properties,
         body: Some(text),
         diff,
+        archived_at_event: false,
     })
 }
 
@@ -1701,6 +1707,7 @@ struct KnownNoteState {
     last_markdown: String,
     last_saved_ms: Option<i64>,
     last_version: loro::VersionVector,
+    archived: bool,
 }
 
 pub(crate) fn has_non_agent_change_since(
@@ -1747,10 +1754,11 @@ fn last_saved_advanced(current: Option<i64>, previous: Option<i64>) -> bool {
 }
 
 fn snapshot_known_notes(
-    store: &CheckpointStore,
+    store: &mut CheckpointStore,
     local_endpoint: Option<EndpointId>,
 ) -> HashMap<Uuid, KnownNoteState> {
     let mut map = HashMap::new();
+    let files = store.file_catalog().ok();
     let Ok(true) = store.contains(CATALOG_ROOM) else {
         return map;
     };
@@ -1815,6 +1823,9 @@ fn snapshot_known_notes(
                 last_markdown: text,
                 last_saved_ms,
                 last_version,
+                archived: files
+                    .as_ref()
+                    .is_none_or(|files| files.is_archived(&entry.path)),
             },
         );
     }
@@ -2252,9 +2263,15 @@ fn spawn_group_hook_watcher_with_engine(
                             && hook.events.contains(&HookEvent::PluginUpdated);
                         let prepared = workspace.with_checkpoint(|store, _| {
                             let catalog = HookSearchCatalog::cached(&mut search_catalog, store)?;
+                            let seq = store.change_log().current_seq();
+                            if file_catalog.as_ref().is_none_or(|(captured, _)| *captured != seq) {
+                                file_catalog = Some((seq, store.file_catalog()?));
+                            }
+                            let Some((_, files)) = &file_catalog else { return Ok(None); };
                             let Some(ctx) = process_ready_note(
                                 store,
                                 catalog,
+                                files,
                                 group_id,
                                 current_group_name.clone(),
                                 &markdown_dir,
@@ -2268,21 +2285,6 @@ fn spawn_group_hook_watcher_with_engine(
                                 return Ok(None);
                             };
                             if !evaluate_hook(hook, &ctx).matched {
-                                return Ok(None);
-                            }
-                            let seq = store.change_log().current_seq();
-                            if file_catalog.as_ref().is_none_or(|(captured, _)| *captured != seq) {
-                                file_catalog = Some((seq, store.file_catalog()?));
-                            }
-                            let Some((_, files)) = &file_catalog else { return Ok(None); };
-                            let previous = if ctx.event == HookEvent::NoteDeleted {
-                                ctx.body.as_deref()
-                            } else {
-                                None
-                            };
-                            if files.is_archived_with_previous_content(
-                                &WorkspacePath::parse(&ctx.path)?, previous
-                            ) {
                                 return Ok(None);
                             }
                             let scope = hook.has_search_query().then(|| {
@@ -2510,6 +2512,7 @@ fn schedule_catalog_diff(
 fn process_ready_note(
     store: &CheckpointStore,
     catalog: &HookSearchCatalog,
+    files: &notes_peer::checkpoint::FileCatalog,
     group_id: Uuid,
     group_name: Option<String>,
     markdown_dir: &Path,
@@ -2551,6 +2554,8 @@ fn process_ready_note(
         ctx.is_local_device = !saw_remote;
         ctx.frontmatter = prev.frontmatter;
         ctx.note_metadata = prev.note_metadata;
+        ctx.archived_at_event =
+            prev.archived || files.is_archived(&WorkspacePath::parse(&ctx.path)?);
         ctx.plugin_properties = prev.plugin_properties;
         ctx.diff = unified_line_diff(&prev.last_markdown, "");
         ctx.body = Some(prev.last_markdown);
@@ -2589,6 +2594,7 @@ fn process_ready_note(
         !saw_remote,
         Some(&current_doc),
     )?;
+    ctx.archived_at_event = files.is_archived(&WorkspacePath::parse(&path)?);
     // For plugin.updated events, the change occurred in the sibling plugin/<uuid> room,
     // so do not inherit prose-room agent attribution or clobber known_notes prose state.
     if emit_plugin_updated {
@@ -2614,6 +2620,7 @@ fn process_ready_note(
         && !(emit_note_saved && last_saved_advanced(current_last_saved_ms, prev.last_saved_ms))
     {
         prev.last_version = current_version;
+        prev.archived = ctx.archived_at_event;
         return Ok(None);
     }
 
@@ -2634,6 +2641,7 @@ fn process_ready_note(
             last_markdown: ctx.body.clone().unwrap_or_default(),
             last_saved_ms: current_last_saved_ms,
             last_version: current_version,
+            archived: ctx.archived_at_event,
         },
     );
     Ok(Some(ctx))
@@ -2746,8 +2754,9 @@ mod tests {
                 Value::String("@tango-agy".into()),
             )]),
             plugin_properties: HashMap::new(),
-            body: Some("SECRET PRIVATE BODY".to_owned()),
+            body: Some("---\nworkflow: '@tango-agy'\n---\nSECRET PRIVATE BODY".to_owned()),
             diff: Some("@@ -1,1 +1,1 @@\n-old\n+SECRET PRIVATE DIFF\n".to_owned()),
+            archived_at_event: false,
         }
     }
 
@@ -2939,8 +2948,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
 
-        // Wait for debounce (1s) + script execution.
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        wait_for_test_lines(&log_file, 1).await?;
         let _ = stop_tx.send(true);
         let _ = handle.await;
 
@@ -4009,11 +4017,11 @@ esac
                 },
             )?;
         }
-        let mut known = snapshot_known_notes(&store, None);
+        let mut known = snapshot_known_notes(&mut store, None);
         assert!(known.contains_key(&loser));
         catalog.insert(&checkpoint.document, winner, &winning_path)?;
         store.save(CATALOG_ROOM, &checkpoint)?;
-        let known_snapshot = snapshot_known_notes(&store, None);
+        let known_snapshot = snapshot_known_notes(&mut store, None);
         assert_eq!(known_snapshot.len(), 1);
         assert!(known_snapshot.contains_key(&winner));
 
@@ -4021,9 +4029,11 @@ esac
         let mut cache = None;
         let mut process = |store: &mut CheckpointStore, note_uuid| -> Result<_> {
             let catalog = HookSearchCatalog::cached(&mut cache, store)?;
+            let files = store.file_catalog()?;
             let Some(ctx) = process_ready_note(
                 store,
                 catalog,
+                &files,
                 Uuid::nil(),
                 None,
                 dir.path(),
@@ -4059,9 +4069,11 @@ esac
         catalog.delete(&checkpoint.document, winner)?;
         store.save(CATALOG_ROOM, &checkpoint)?;
         let catalog = HookSearchCatalog::cached(&mut cache, &store)?;
+        let files = store.file_catalog()?;
         let deleted = process_ready_note(
             &store,
             catalog,
+            &files,
             Uuid::nil(),
             None,
             dir.path(),
@@ -4124,9 +4136,11 @@ esac
         let mut known = ws.with_checkpoint(|store, _| Ok(snapshot_known_notes(store, None)))?;
         let process = |known: &mut HashMap<Uuid, KnownNoteState>| {
             ws.with_checkpoint(|store, _| {
+                let files = store.file_catalog()?;
                 process_ready_note(
                     store,
                     &HookSearchCatalog::load(store)?,
+                    &files,
                     group_id,
                     Some("Personal".into()),
                     &md_dir,

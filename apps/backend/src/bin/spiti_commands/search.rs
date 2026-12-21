@@ -1,4 +1,5 @@
 use std::{
+    collections::{HashMap, HashSet},
     io::{Read, Write, stdin},
     path::Path,
     process::{Command, Stdio},
@@ -7,7 +8,9 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use notes_peer::{logical_path::PathResolver, workspace_path::WorkspacePath};
 use serde_json::{Value, json};
-use spiti_host::{cli_path::sanitize_search_result, control_socket::ControlRequest};
+use spiti_host::{
+    cli_path::sanitize_search_result, control_socket::ControlRequest, outline::DocumentOutline,
+};
 use uuid::Uuid;
 
 use super::{MAX_STDIN_BYTES, print_json, read_text, rpc};
@@ -152,15 +155,46 @@ pub(crate) async fn read_query(socket: &Path, group: Option<&str>, args: ReadArg
         .as_str()
         .context("captured note has no Markdown")?;
     if args.json {
-        print_json(&json!({
-            "group": evaluated.snapshot["group"],
-            "path": evaluated.resolver.logical_for_storage(&path).as_str(),
-            "note_id": note["noteId"],
-            "sha256": spiti_host::write_tx::sha256_hex(text),
-            "text": text,
-            "created_at_ms": note["createdAtMs"],
-            "updated_at_ms": note["updatedAtMs"],
-        }))?;
+        let active: HashSet<_> = evaluated.snapshot["catalogPaths"]
+            .as_array()
+            .context("missing active paths from the note snapshot")?
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let text_by_path: HashMap<_, _> = evaluated.snapshot["notes"]
+            .as_array()
+            .context("missing files from the note snapshot")?
+            .iter()
+            .filter_map(|row| Some((row["path"].as_str()?, row["text"].as_str()?)))
+            .collect();
+        let mut result =
+            DocumentOutline::parse_with_resolver(&path, text, Some(&evaluated.resolver))?
+                .to_read_json(
+                    0,
+                    &evaluated.resolver,
+                    &|path| active.contains(path.as_str()),
+                    &|path| {
+                        Ok(text_by_path
+                            .get(path.as_str())
+                            .map(|text| (*text).to_owned()))
+                    },
+                )?;
+        let captured_properties = note["properties"]
+            .as_object()
+            .context("missing note properties")?;
+        let registry = notes_peer::plugins::PluginRegistry::compiled();
+        if let Some(fields) = result.as_object_mut() {
+            fields.retain(|key, _| registry.property_owner(key).is_none());
+            for (key, value) in captured_properties {
+                if registry.property_owner(key).is_some() {
+                    fields.insert(key.clone(), value.clone());
+                }
+            }
+            fields.insert("note_id".into(), note["noteId"].clone());
+            fields.insert("created_at_ms".into(), note["createdAtMs"].clone());
+            fields.insert("updated_at_ms".into(), note["updatedAtMs"].clone());
+        }
+        print_json(&result)?;
     } else {
         print!("{text}");
     }

@@ -335,8 +335,7 @@ struct WorkspaceIndex {
         roster: HouseholdRoster? = nil,
         propertyRegistry: PropertyRegistry = .empty,
         isHiddenScope: ((String) -> Bool)? = nil,
-        pathCatalog: LogicalPathCatalog? = nil,
-        resolvedPropertiesForPath: (String) -> [String: String]? = { _ in nil }
+        pathCatalog: LogicalPathCatalog? = nil
     ) -> WorkspaceIndex {
         var cache = PageCache()
         return cache.build(
@@ -347,8 +346,7 @@ struct WorkspaceIndex {
             roster: roster,
             propertyRegistry: propertyRegistry,
             isHiddenScope: isHiddenScope,
-            pathCatalog: pathCatalog,
-            resolvedPropertiesForPath: resolvedPropertiesForPath
+            pathCatalog: pathCatalog
         )
     }
 
@@ -369,8 +367,7 @@ struct WorkspaceIndex {
             propertyRegistry: PropertyRegistry = .empty,
             isHiddenScope: ((String) -> Bool)? = nil,
             pathCatalog: LogicalPathCatalog? = nil,
-            archiveAncestors: [String: String]? = nil,
-            resolvedPropertiesForPath: (String) -> [String: String]? = { _ in nil }
+            archiveAncestors: [String: String]? = nil
         ) -> WorkspaceIndex {
             Self.buildCount &+= 1
             let currentCalendar = Calendar.current
@@ -389,13 +386,11 @@ struct WorkspaceIndex {
                 let source = textForPath(path)
                 let date = modifiedAtForPath(path)
                 let createdAt = createdAtForPath(path)
-                let resolvedProperties = resolvedPropertiesForPath(path)
                 let page: Page
                 if let cached = pages[path],
                    cached.source == source,
                    cached.summary.updatedAt == date,
-                   cached.summary.createdAt == createdAt,
-                   cached.resolvedProperties == resolvedProperties {
+                   cached.summary.createdAt == createdAt {
                     page = cached
                 } else {
                     pageBuildCount += 1
@@ -406,8 +401,7 @@ struct WorkspaceIndex {
                         updatedAt: date,
                         calendar: currentCalendar,
                         roster: roster,
-                        propertyRegistry: propertyRegistry,
-                        resolvedProperties: resolvedProperties
+                        propertyRegistry: propertyRegistry
                     )
                 }
                 livePages[path] = page
@@ -420,7 +414,6 @@ struct WorkspaceIndex {
 
     private struct Page {
         let source: String
-        let resolvedProperties: [String: String]?
         let summary: WorkspaceEntrySummary
         let userPropertyKeys: [(id: String, key: String)]
         let todo: (group: WorkspaceTodoPageGroup, fallbackNames: [UUID: String])?
@@ -433,11 +426,9 @@ struct WorkspaceIndex {
             updatedAt: Date,
             calendar: Calendar,
             roster: HouseholdRoster?,
-            propertyRegistry: PropertyRegistry,
-            resolvedProperties: [String: String]?
+            propertyRegistry: PropertyRegistry
         ) {
             self.source = source
-            self.resolvedProperties = resolvedProperties
             let document = NoteDocument(source)
             self.userPropertyKeys = document.userProperties.map { (id: $0.id, key: $0.key) }
             let body = document.body
@@ -470,8 +461,7 @@ struct WorkspaceIndex {
                 summary: summary,
                 document: document,
                 roster: roster,
-                propertyRegistry: propertyRegistry,
-                resolvedProperties: resolvedProperties
+                propertyRegistry: propertyRegistry
             )
             summary.memberEntityIDs = pageMetadata.memberEntityIDs
             summary.mentionedMemberIDs = pageMetadata.allMentionedMemberIDs

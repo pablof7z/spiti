@@ -823,6 +823,7 @@ class WorkspaceStore(
                             activeCount = entry.active.size,
                             lastSeenMs = entry.lastSeenMs.toLong().takeIf { it > 0L },
                             activeNames = entry.active.mapNotNull { it.name.trim().takeIf(String::isNotEmpty) }.distinct(),
+                            activePropertyValue = entry.activePropertyValue,
                         )
                     }
                     _uiState.update { it.copy(groupPresenceByPath = mapped) }
