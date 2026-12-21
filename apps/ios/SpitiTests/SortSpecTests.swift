@@ -145,10 +145,9 @@ final class SortSpecTests: XCTestCase {
         let viewEvalEnabled = ViewEvaluator.evaluate(
             view: view,
             context: ViewEvaluator.Context(
-                index: index,
+                index: index.withResolvedProperties(observations),
                 textForPath: { files[$0] ?? "" },
-                currentMemberID: nil,
-                resolvedPropertiesByPath: observations
+                currentMemberID: nil
             )
         )
         XCTAssertEqual(viewEvalEnabled.entries.map(\.title), ["Alpha", "Beta", "Gamma", "Work"])

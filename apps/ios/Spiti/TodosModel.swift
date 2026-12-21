@@ -147,7 +147,7 @@ struct WorkspaceTodoSnapshot: Equatable {
                 updatedAt: group.updatedAt,
                 lastPresence: sortContext.lastPresence(forPath: group.pagePath),
                 matchingCount: count,
-                resolvedProperties: sortContext.resolvedPropertiesByPath[group.pagePath],
+                resolvedProperties: sortContext.properties(for: group.pagePath),
                 roster: sortContext.roster
             )
         }

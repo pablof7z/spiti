@@ -419,11 +419,10 @@ final class KanbanTests: XCTestCase {
         )
 
         let context = ViewEvaluator.Context(
-            index: store.index,
+            index: store.index.withResolvedProperties(store.fixtureObservations()),
             textForPath: { store.text(for: $0) },
             currentMemberID: pabloID,
-            currentMemberNames: ["pablo"],
-            resolvedPropertiesByPath: store.fixtureObservations()
+            currentMemberNames: ["pablo"]
         )
         let colPablo = KanbanColumn(id: "pablo", title: "Pablo", filter: FilterGroup(children: [.rule(FilterRule(field: .property("assigned_to"), op: .inList, value: .stringList([ViewAssigneeToken.currentUser])))]))
         let colResearch = KanbanColumn(

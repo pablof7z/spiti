@@ -311,7 +311,8 @@ object ViewEvaluator {
                 dateRangeStartDay = if (item.kind == WorkspaceCalendarItemKind.DATE_RANGE) itemStartDay else entryRangeStartDay,
                 createdAtDay = createdAtDay,
                 updatedAtDay = updatedAtDay,
-                    fallbackPageText = null
+                    properties = item.frontmatterProperties,
+                fallbackPageText = null
             )
             if (evaluateGroup(group, target, context, typoCache)) {
                 matched.add(item)

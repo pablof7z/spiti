@@ -697,14 +697,18 @@ struct SortableItem: Sendable {
 struct ItemSortContext: Sendable {
     let presenceByPath: [String: NotePresenceInfo]
     let roster: HouseholdRoster?
-    let resolvedPropertiesByPath: [String: [String: PropertyObservation]]
+    private let resolvedPropertiesByPath: [String: [String: PropertyObservation]]
+    private let livePropertyKey: String?
+    private let livePropertyByPath: [String: PropertyObservation]?
 
     static let empty = ItemSortContext(roster: nil)
 
     init(
         presenceByPath: [String: NotePresenceInfo] = [:],
         roster: HouseholdRoster?,
-        resolvedPropertiesByPath: [String: [String: PropertyObservation]] = [:]
+        resolvedPropertiesByPath: [String: [String: PropertyObservation]] = [:],
+        livePropertyKey: String? = nil,
+        livePropertyByPath: [String: PropertyObservation]? = nil
     ) {
         var normalizedPresence: [String: NotePresenceInfo] = [:]
         normalizedPresence.reserveCapacity(presenceByPath.count)
@@ -714,6 +718,16 @@ struct ItemSortContext: Sendable {
         self.presenceByPath = normalizedPresence
         self.roster = roster
         self.resolvedPropertiesByPath = resolvedPropertiesByPath
+        self.livePropertyKey = livePropertyKey
+        self.livePropertyByPath = livePropertyByPath
+    }
+
+    func properties(for path: String) -> [String: PropertyObservation]? {
+        guard var properties = resolvedPropertiesByPath[path] else { return nil }
+        if let key = livePropertyKey, let live = livePropertyByPath {
+            properties[key] = live[path]
+        }
+        return properties
     }
 
     func lastPresence(forPath path: String) -> Date? {
@@ -729,7 +743,7 @@ struct ItemSortContext: Sendable {
             updatedAt: entry.updatedAt,
             lastPresence: presenceByPath[lowerPath]?.lastSeenAt,
             matchingCount: nil,
-            resolvedProperties: resolvedPropertiesByPath[entry.path],
+            resolvedProperties: properties(for: entry.path),
             roster: roster
         )
     }

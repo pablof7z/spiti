@@ -1,4 +1,5 @@
 import Foundation
+import NotesPeer
 
 enum PostingList {
     static func intersect(_ lhs: [Int32], _ rhs: [Int32]) -> [Int32] {
@@ -249,6 +250,7 @@ struct InvertedFacetTables {
         private var byTag: [String: [Int32]] = [:]
         private var byPropertyKey: [String: [Int32]] = [:]
         private var byPropertyKeyValue: [PropertyKeyValue: [Int32]] = [:]
+        private var nonTextPropertyIDs: [String: [Int32]] = [:]
         private var byStatus: [String: [Int32]] = [:]
         private var byMentionedMember: [UUID: [Int32]] = [:]
         private var byPathPrefix: [String: [Int32]] = [:]
@@ -266,9 +268,9 @@ struct InvertedFacetTables {
             byStatus[status, default: []].append(id)
         }
 
-        private mutating func addProperties(_ pairs: some Sequence<(key: String, value: String)>, id: Int32) {
-            for (rawKey, rawValue) in pairs {
-                let value = PropertyEqualityKey(rawValue)
+        private mutating func addProperties(_ pairs: some Sequence<(key: String, value: PropertyObservation)>, id: Int32) {
+            for (rawKey, observation) in pairs {
+                let value = PropertyEqualityKey(observation.raw)
                 guard !value.isEmpty else { continue }
                 let key = PropertySchema.normalizeKey(rawKey)
                 guard !key.isEmpty else { continue }
@@ -277,6 +279,12 @@ struct InvertedFacetTables {
                 // may normalize to the same posting, which should still contain the ID once.
                 if byPropertyKey[key]?.last != id {
                     byPropertyKey[key, default: []].append(id)
+                }
+                if observation.propertyType != .string {
+                    if nonTextPropertyIDs[key]?.last != id {
+                        nonTextPropertyIDs[key, default: []].append(id)
+                    }
+                    continue
                 }
                 let posting = PropertyKeyValue(key: key, value: value)
                 if byPropertyKeyValue[posting]?.last != id {
@@ -291,7 +299,7 @@ struct InvertedFacetTables {
             pathCatalog: LogicalPathCatalog,
             tags: some Collection<String>,
             deduplicateAndLowercaseTags: Bool = false,
-            properties: some Sequence<(key: String, value: String)>,
+            properties: some Sequence<(key: String, value: PropertyObservation)>,
             status: String? = nil,
             mentionedMemberIDs: Set<UUID>,
             createdAt: Date?,
@@ -331,6 +339,7 @@ struct InvertedFacetTables {
                 byTag: byTag,
                 byPropertyKey: byPropertyKey,
                 byPropertyKeyValue: byPropertyKeyValue,
+                nonTextPropertyIDs: nonTextPropertyIDs,
                 byStatus: byStatus,
                 byMentionedMember: byMentionedMember,
                 byPathPrefix: byPathPrefix,
@@ -401,7 +410,8 @@ struct WorkspaceSearchIndex {
         entriesByLowerPath: [String: WorkspaceEntrySummary],
         pathCatalog: LogicalPathCatalog,
         todos: WorkspaceTodoSnapshot,
-        calendar: WorkspaceCalendarSnapshot
+        calendar: WorkspaceCalendarSnapshot,
+        resolvedPropertiesByPath: [String: [String: PropertyObservation]]
     ) -> WorkspaceSearchIndex {
         let entryCount = entries.count
         var entryIDByLowerPath: [String: Int32] = [:]
@@ -457,7 +467,7 @@ struct WorkspaceSearchIndex {
                 pathCatalog: pathCatalog,
                 tags: entry.tags,
                 deduplicateAndLowercaseTags: true,
-                properties: entry.frontmatterProperties,
+                properties: resolvedPropertiesByPath[entry.path] ?? [:],
                 status: derivedStatus,
                 mentionedMemberIDs: entry.mentionedMemberIDs,
                 createdAt: entry.createdAt,
@@ -490,7 +500,8 @@ struct WorkspaceSearchIndex {
             var pageTags = Set<String>()
             var pageMentioned = Set<UUID>()
             // A positive candidate can match any one of the group's effective rows.
-            var possibleProperties: [String: Set<String>] = [:]
+            var possibleProperties: [(key: String, value: PropertyObservation)] = []
+            let pageProperties = resolvedPropertiesByPath[group.pagePath] ?? [:]
             var propertySourcePaths = Set<String?>()
             for item in group.allItems {
                 if item.isChecked { hasDone = true } else { hasOpen = true }
@@ -498,9 +509,9 @@ struct WorkspaceSearchIndex {
                 let metadata = group.filterMetadata(for: item, pathCatalog: pathCatalog) { entriesByLowerPath[$0] }
                 pageMentioned.formUnion(metadata.mentionedMemberIDs)
                 if propertySourcePaths.insert(metadata.propertySourcePath).inserted {
-                    for (key, value) in metadata.properties {
-                        possibleProperties[key, default: []].insert(value)
-                    }
+                    let linked = metadata.propertySourcePath.flatMap { resolvedPropertiesByPath[$0] } ?? [:]
+                    let effective = pageProperties.merging(linked) { _, override in override }
+                    possibleProperties.append(contentsOf: effective.map { (key: $0.key, value: $0.value) })
                 }
             }
             if hasOpen { todoFacetsBuilder.addStatus("open", id: gid) }
@@ -511,9 +522,7 @@ struct WorkspaceSearchIndex {
                 path: group.pagePath,
                 pathCatalog: pathCatalog,
                 tags: pageTags,
-                properties: possibleProperties.lazy.flatMap { key, values in
-                    values.lazy.map { (key: key, value: $0) }
-                },
+                properties: possibleProperties,
                 mentionedMemberIDs: pageMentioned,
                 createdAt: entry?.createdAt,
                 updatedAt: group.updatedAt
@@ -540,7 +549,7 @@ struct WorkspaceSearchIndex {
                 path: item.pagePath,
                 pathCatalog: pathCatalog,
                 tags: item.effectiveTags,
-                properties: item.frontmatterProperties,
+                properties: resolvedPropertiesByPath[item.pagePath] ?? [:],
                 status: nil,
                 mentionedMemberIDs: item.mentionedMemberIDs,
                 createdAt: entry?.createdAt,
@@ -751,7 +760,6 @@ extension WorkspaceSearchIndex {
         case .path:
             return planPathRule(op: rule.op, value: rule.value, tables: tables)
         case .property(let key):
-            guard context.resolvedPropertiesByPath.isEmpty else { return .unindexed }
             return planPropertyRule(key: key, op: rule.op, value: rule.value, tables: tables, context: context)
         case .status:
             return planStatusRule(op: rule.op, value: rule.value, tables: tables)
@@ -823,11 +831,8 @@ extension WorkspaceSearchIndex {
         tables: PlannerTables,
         context: ViewEvaluator.Context
     ) -> CandidatePlan {
-        if PropertySchema.isPluginComputedKey(key) {
-            return .unindexed
-        }
         let canonical = PropertySchema.normalizeKey(key)
-        guard !canonical.isEmpty else { return .unindexed }
+        guard !canonical.isEmpty, canonical != context.livePropertyKey else { return .unindexed }
         let keyMatches = tables.facets.byPropertyKey[canonical] ?? []
         switch op {
         case .exists:
@@ -839,10 +844,6 @@ extension WorkspaceSearchIndex {
             let presencePlan: CandidatePlan = isNegated ? .unindexed : .bounded(keyMatches)
             guard let operands = value.propertyTextEqualityOperands else { return presencePlan }
             guard !operands.isEmpty else { return .unindexed }
-            guard context.propertyRegistry.registeredType(forKey: canonical) == .string else {
-                // An inferred number can match a nonnumeric operand without textual equality.
-                return presencePlan
-            }
             var values: [PropertyEqualityKey] = []
             for operand in operands {
                 guard case .literal(let value) = operand else { return presencePlan }
@@ -853,7 +854,9 @@ extension WorkspaceSearchIndex {
                     tables.facets.byPropertyKeyValue[PropertyKeyValue(key: canonical, value: $0)]
                 })
             }
-            return isNegated ? tables.excludingPerItemMatches(valueMatches()) : .bounded(valueMatches())
+            let literalMatches = valueMatches()
+            if isNegated { return tables.excludingPerItemMatches(literalMatches) }
+            return .bounded(PostingList.union(literalMatches, tables.facets.nonTextPropertyIDs[canonical] ?? []))
         case .contains, .startsWith, .lessThan, .lessThanOrEqual, .greaterThan, .greaterThanOrEqual:
             if case .none = value { return .unindexed }
             if case .string(let s) = value, s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

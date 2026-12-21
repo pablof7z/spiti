@@ -294,7 +294,8 @@ private func evaluate(_ request: Request) throws -> Response {
         roster: roster,
         propertyRegistry: propertyRegistry,
         pathCatalog: catalog,
-        activePaths: Set(request.notes.map(\.path))
+        activePaths: Set(request.notes.map(\.path)),
+        resolvedPropertiesByPath: byPath.mapValues { $0.properties.mapValues(\.observation) }
     )
     var presenceByPath: [String: NotePresenceInfo] = [:]
     if let presence = request.presence {
@@ -312,8 +313,7 @@ private func evaluate(_ request: Request) throws -> Response {
         roster: roster,
         presenceByPath: presenceByPath,
         propertyRegistry: propertyRegistry,
-        now: request.nowMs.map(date(milliseconds:)) ?? Date(),
-        resolvedPropertiesByPath: byPath.mapValues { $0.properties.mapValues(\.observation) }
+        now: request.nowMs.map(date(milliseconds:)) ?? Date()
     )
     var activeView: WorkspaceView
     if let rawViewPath = request.viewPath?.trimmingCharacters(in: .whitespacesAndNewlines),

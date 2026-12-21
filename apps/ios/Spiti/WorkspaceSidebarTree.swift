@@ -1204,7 +1204,7 @@ enum WorkspaceSidebarTree {
                 updatedAt: node.updatedAt ?? entry?.updatedAt,
                 lastPresence: sortContext.lastPresence(forPath: node.notePath),
                 matchingCount: nil,
-                resolvedProperties: sortContext.resolvedPropertiesByPath[node.notePath],
+                resolvedProperties: sortContext.properties(for: node.notePath),
                 roster: sortContext.roster
             )
         }

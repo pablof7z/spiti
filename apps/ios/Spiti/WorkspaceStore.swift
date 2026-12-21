@@ -115,7 +115,11 @@ final class WorkspaceStore: ObservableObject {
     ) {
         let infoChanged = presenceByPath != infoByPath
         let activeChanged = activePresenceByPath != activeByPath
-        let propertiesChanged = activePresencePropertiesByPath != activePropertyByPath
+        let normalizedProperties = Dictionary(
+            activePropertyByPath.compactMap { path, observation in notePath(path).map { ($0, observation) } },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let propertiesChanged = activePresencePropertiesByPath != normalizedProperties
         guard infoChanged || activeChanged || propertiesChanged else { return }
         if infoChanged {
             presenceByPath = infoByPath
@@ -146,12 +150,8 @@ final class WorkspaceStore: ObservableObject {
             pathMetadata.replaceSource(.presence, byPath: presenceFieldsByPath)
         }
         if propertiesChanged {
-            let affected = Set(activePresencePropertiesByPath.keys).union(activePropertyByPath.keys)
-            activePresencePropertiesByPath = activePropertyByPath
-            for path in affected {
-                guard let storagePath = notePath(path), resolvedPropertyRows[storagePath] != nil else { continue }
-                resolvedPropertyRows[storagePath]?[PresenceMetadataField.active] = activePropertyByPath[path]
-            }
+            activePresencePropertiesByPath = normalizedProperties
+            pinnedViewSummariesTick += 1
         }
         groupPresenceTick += 1
     }
@@ -689,7 +689,9 @@ final class WorkspaceStore: ObservableObject {
         ItemSortContext(
             presenceByPath: presenceByPath,
             roster: roster,
-            resolvedPropertiesByPath: resolvedPropertyRows
+            resolvedPropertiesByPath: resolvedPropertyRows,
+            livePropertyKey: PresenceMetadataField.active,
+            livePropertyByPath: activePresencePropertiesByPath
         )
     }
 
@@ -1655,7 +1657,8 @@ final class WorkspaceStore: ObservableObject {
                 } : nil,
                 pathCatalog: pathCatalog,
                 archiveAncestors: archiveAncestors,
-                activePaths: activeFilePaths
+                activePaths: activeFilePaths,
+                resolvedPropertiesByPath: resolvedPropertyRows
             )
             cachedIndexTick = revisionTick
             cachedIndexAssetTick = assetRevisionTick
@@ -3439,7 +3442,8 @@ final class WorkspaceStore: ObservableObject {
             now: now,
             includeHidden: showHiddenPaths,
             isScopeHidden: { self.isHidden(scopePath: $0) },
-            resolvedPropertiesByPath: resolvedPropertyRows,
+            livePropertyKey: PresenceMetadataField.active,
+            livePropertyByPath: activePresencePropertiesByPath,
             unavailablePropertyKeys: unavailablePropertyKeys
         )
         return ViewEvaluator.evaluate(view: view, extraSearchText: extraSearchText, context: context)
@@ -3824,7 +3828,8 @@ final class WorkspaceStore: ObservableObject {
             propertyRegistry: propertyRegistry,
             includeHidden: showHiddenPaths,
             isScopeHidden: { self.isHidden(scopePath: $0) },
-            resolvedPropertiesByPath: resolvedPropertyRows,
+            livePropertyKey: PresenceMetadataField.active,
+            livePropertyByPath: activePresencePropertiesByPath,
             unavailablePropertyKeys: unavailablePropertyKeys
         )
         let summaries = pinnedViews.map { ViewEvaluator.sidebarSummary(for: $0, context: context) }

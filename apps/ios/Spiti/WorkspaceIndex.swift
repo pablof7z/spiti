@@ -1,4 +1,5 @@
 import Foundation
+import NotesPeer
 
 struct WorkspaceTagSummary: Equatable, Identifiable, Hashable {
     let tag: String
@@ -177,6 +178,7 @@ struct WorkspaceIndex {
     let summaryPropertyKeys: [String]
     let iconsByPath: [String: String]
     let pathCatalog: LogicalPathCatalog
+    let resolvedPropertiesByPath: [String: [String: PropertyObservation]]
     private let searchIndexBox: LazySearchIndexBox
     private let entriesByLowerPath: [String: WorkspaceEntrySummary]
 
@@ -212,9 +214,11 @@ struct WorkspaceIndex {
         calendar: WorkspaceCalendarSnapshot = .empty,
         allPropertyKeys: [String] = [],
         summaryPropertyKeys: [String] = [],
-        pathCatalog existingPathCatalog: LogicalPathCatalog? = nil
+        pathCatalog existingPathCatalog: LogicalPathCatalog? = nil,
+        resolvedPropertiesByPath: [String: [String: PropertyObservation]] = [:]
     ) {
         self.entries = entries
+        self.resolvedPropertiesByPath = resolvedPropertiesByPath
         self.allTags = allTags
         self.contactTags = contactTags
         self.todos = todos
@@ -237,9 +241,18 @@ struct WorkspaceIndex {
                 entriesByLowerPath: byLowerPath,
                 pathCatalog: catalog,
                 todos: todos,
-                calendar: calendar
+                calendar: calendar,
+                resolvedPropertiesByPath: resolvedPropertiesByPath
             )
         }
+    }
+
+    func withResolvedProperties(_ rows: [String: [String: PropertyObservation]]) -> WorkspaceIndex {
+        WorkspaceIndex(
+            entries: entries, allTags: allTags, contactTags: contactTags, todos: todos,
+            calendar: calendar, allPropertyKeys: allPropertyKeys, summaryPropertyKeys: summaryPropertyKeys,
+            pathCatalog: pathCatalog, resolvedPropertiesByPath: rows
+        )
     }
 
     var activeEntries: [WorkspaceEntrySummary] {
@@ -338,7 +351,8 @@ struct WorkspaceIndex {
         isHiddenScope: ((String) -> Bool)? = nil,
         pathCatalog: LogicalPathCatalog? = nil,
         archiveAncestors: [String: String] = [:],
-        activePaths: Set<String>? = nil
+        activePaths: Set<String>? = nil,
+        resolvedPropertiesByPath: [String: [String: PropertyObservation]] = [:]
     ) -> WorkspaceIndex {
         var cache = PageCache()
         return cache.build(
@@ -351,7 +365,8 @@ struct WorkspaceIndex {
             isHiddenScope: isHiddenScope,
             pathCatalog: pathCatalog,
             archiveAncestors: archiveAncestors,
-            activePaths: activePaths
+            activePaths: activePaths,
+            resolvedPropertiesByPath: resolvedPropertiesByPath
         )
     }
 
@@ -373,7 +388,8 @@ struct WorkspaceIndex {
             isHiddenScope: ((String) -> Bool)? = nil,
             pathCatalog: LogicalPathCatalog? = nil,
             archiveAncestors: [String: String] = [:],
-            activePaths: Set<String>? = nil
+            activePaths: Set<String>? = nil,
+            resolvedPropertiesByPath: [String: [String: PropertyObservation]] = [:]
         ) -> WorkspaceIndex {
             Self.buildCount &+= 1
             let currentCalendar = Calendar.current
@@ -414,7 +430,7 @@ struct WorkspaceIndex {
                 return page
             }
             pages = livePages
-            return WorkspaceIndex.assemble(ordered, isHiddenScope: isHiddenScope, pathCatalog: pathCatalog, archiveAncestors: archiveAncestors, activePaths: activePaths)
+            return WorkspaceIndex.assemble(ordered, isHiddenScope: isHiddenScope, pathCatalog: pathCatalog, archiveAncestors: archiveAncestors, activePaths: activePaths, resolvedPropertiesByPath: resolvedPropertiesByPath)
         }
     }
 
@@ -503,7 +519,8 @@ struct WorkspaceIndex {
         isHiddenScope: ((String) -> Bool)? = nil,
         pathCatalog existingPathCatalog: LogicalPathCatalog? = nil,
         archiveAncestors: [String: String],
-        activePaths: Set<String>?
+        activePaths: Set<String>?,
+        resolvedPropertiesByPath: [String: [String: PropertyObservation]]
     ) -> WorkspaceIndex {
         let pathCatalog = existingPathCatalog ?? LogicalPathCatalog(storagePaths: pages.map(\.summary.path))
         var resolvedEntries: [WorkspaceEntrySummary] = []
@@ -569,7 +586,8 @@ struct WorkspaceIndex {
             calendar: calendar,
             allPropertyKeys: allPropertyKeys,
             summaryPropertyKeys: allPropertyKeys,
-            pathCatalog: pathCatalog
+            pathCatalog: pathCatalog,
+            resolvedPropertiesByPath: resolvedPropertiesByPath
         )
     }
 

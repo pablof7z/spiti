@@ -126,7 +126,9 @@ enum ViewEvaluator {
         let calendar: Calendar
         let includeHidden: Bool
         let isScopeHidden: ((String) -> Bool)?
-        let resolvedPropertiesByPath: [String: [String: PropertyObservation]]
+        var resolvedPropertiesByPath: [String: [String: PropertyObservation]] { index.resolvedPropertiesByPath }
+        let livePropertyByPath: [String: PropertyObservation]?
+        let livePropertyKey: String?
         let unavailablePropertyKeys: Set<String>
 
         init(
@@ -142,7 +144,8 @@ enum ViewEvaluator {
             calendar: Calendar = .current,
             includeHidden: Bool = false,
             isScopeHidden: ((String) -> Bool)? = nil,
-            resolvedPropertiesByPath: [String: [String: PropertyObservation]] = [:],
+            livePropertyKey: String? = nil,
+            livePropertyByPath: [String: PropertyObservation]? = nil,
             unavailablePropertyKeys: Set<String> = []
         ) {
             self.index = index
@@ -166,7 +169,8 @@ enum ViewEvaluator {
             self.calendar = calendar
             self.includeHidden = includeHidden
             self.isScopeHidden = isScopeHidden
-            self.resolvedPropertiesByPath = resolvedPropertiesByPath
+            self.livePropertyKey = livePropertyKey
+            self.livePropertyByPath = livePropertyByPath
             self.unavailablePropertyKeys = unavailablePropertyKeys
         }
 
@@ -174,7 +178,9 @@ enum ViewEvaluator {
             ItemSortContext(
                 presenceByPath: presenceByPath,
                 roster: roster,
-                resolvedPropertiesByPath: resolvedPropertiesByPath
+                resolvedPropertiesByPath: resolvedPropertiesByPath,
+                livePropertyKey: livePropertyKey,
+                livePropertyByPath: livePropertyByPath
             )
         }
     }
@@ -1484,8 +1490,13 @@ enum ViewEvaluator {
     ) -> Bool {
         let normalizedKey = PropertySchema.normalizeKey(key)
         guard let resolved = context.resolvedPropertiesByPath[path] else { return false }
-        let observation = linkedPath.flatMap { context.resolvedPropertiesByPath[$0]?[normalizedKey] }
-            ?? resolved[normalizedKey]
+        let observation: PropertyObservation?
+        if normalizedKey == context.livePropertyKey, let live = context.livePropertyByPath {
+            observation = linkedPath.flatMap { live[$0] } ?? live[path]
+        } else {
+            observation = linkedPath.flatMap { context.resolvedPropertiesByPath[$0]?[normalizedKey] }
+                ?? resolved[normalizedKey]
+        }
         let actual = observation?.raw
         let trimmedActual = actual?.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasValue = !(trimmedActual?.isEmpty ?? true)
@@ -1687,7 +1698,7 @@ enum ViewEvaluator {
                 updatedAt: group.updatedAt,
                 lastPresence: sortContext.lastPresence(forPath: group.pagePath),
                 matchingCount: group.items.count,
-                resolvedProperties: sortContext.resolvedPropertiesByPath[group.pagePath],
+                resolvedProperties: sortContext.properties(for: group.pagePath),
                 roster: sortContext.roster
             )
         }
@@ -1708,7 +1719,7 @@ enum ViewEvaluator {
                 updatedAt: item.updatedAt,
                 lastPresence: sortContext.lastPresence(forPath: item.pagePath),
                 matchingCount: nil,
-                resolvedProperties: sortContext.resolvedPropertiesByPath[item.pagePath],
+                resolvedProperties: sortContext.properties(for: item.pagePath),
                 roster: sortContext.roster
             )
         }

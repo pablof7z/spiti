@@ -38,10 +38,9 @@ final class SearchIndexTests: XCTestCase {
             modifiedAtForPath: { _ in Date() }
         )
         let ctx = ViewEvaluator.Context(
-            index: index,
+            index: index.withResolvedProperties(index.fixtureObservations()),
             textForPath: { _ in md },
-            currentMemberID: bobID,
-            resolvedPropertiesByPath: index.fixtureObservations()
+            currentMemberID: bobID
         )
 
         // Single-quoted type: 'bug' matches both .type and .property("type")
@@ -105,12 +104,11 @@ final class SearchIndexTests: XCTestCase {
         var utcCal = Calendar(identifier: .gregorian)
         utcCal.timeZone = TimeZone(identifier: "UTC")!
         let ctx = ViewEvaluator.Context(
-            index: index,
+            index: index.withResolvedProperties(index.fixtureObservations()),
             textForPath: { files[$0] ?? "" },
             currentMemberID: aliceID,
             now: now,
-            calendar: utcCal,
-            resolvedPropertiesByPath: index.fixtureObservations()
+            calendar: utcCal
         )
 
         // 1. Notes view property:Assigned to == alice must include parent.md via child-linked todo
@@ -206,15 +204,14 @@ final class SearchIndexTests: XCTestCase {
         var textReadCount = 0
         let statusRegistry = PropertyRegistry(wireMap: ["status": "string"])
         let ctx = ViewEvaluator.Context(
-            index: index,
+            index: index.withResolvedProperties(index.fixtureObservations(registry: statusRegistry)),
             textForPath: { path in
                 textReadCount += 1
                 return bodies[path] ?? ""
             },
             currentMemberID: nil,
             propertyRegistry: statusRegistry,
-            now: now,
-            resolvedPropertiesByPath: index.fixtureObservations(registry: statusRegistry)
+            now: now
         )
 
         let view = WorkspaceView(

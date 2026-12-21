@@ -24,7 +24,7 @@ final class ViewQueryTests: XCTestCase {
         ]
         let read: (String) -> String = { texts[$0] ?? "" }
         let index = WorkspaceIndex.build(paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in .distantPast })
-        let context = ViewEvaluator.Context(index: index, textForPath: read, currentMemberID: nil, resolvedPropertiesByPath: index.fixtureObservations())
+        let context = ViewEvaluator.Context(index: index.withResolvedProperties(index.fixtureObservations()), textForPath: read, currentMemberID: nil)
         let local = FilterRule(field: .path, op: .startsWith, value: .string("./work"))
         let view = WorkspaceView(title: "Work", filter: FilterGroup(children: [.group(FilterGroup(children: [.rule(local)]))]))
         let prepared = try ViewEvaluator.prepare(view, directory: CanonicalLogicalPath("/projects/spiti"))
@@ -48,7 +48,7 @@ final class ViewQueryTests: XCTestCase {
         ]
         let read: (String) -> String = { texts[$0] ?? "" }
         let index = WorkspaceIndex.build(paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in now })
-        let context = ViewEvaluator.Context(index: index, textForPath: read, currentMemberID: nil, now: now, calendar: calendar, resolvedPropertiesByPath: index.fixtureObservations())
+        let context = ViewEvaluator.Context(index: index.withResolvedProperties(index.fixtureObservations()), textForPath: read, currentMemberID: nil, now: now, calendar: calendar)
         let cli = JSONDecoder()
         cli.userInfo[.requireCanonicalViewQuery] = true
         for preset in DateFilterPreset.allCases {
@@ -77,7 +77,7 @@ final class ViewQueryTests: XCTestCase {
         ]
         let read: (String) -> String = { texts[$0] ?? "" }
         let index = WorkspaceIndex.build(paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in now })
-        let context = ViewEvaluator.Context(index: index, textForPath: read, currentMemberID: nil, now: now, calendar: calendar, resolvedPropertiesByPath: index.fixtureObservations())
+        let context = ViewEvaluator.Context(index: index.withResolvedProperties(index.fixtureObservations()), textForPath: read, currentMemberID: nil, now: now, calendar: calendar)
         let cli = JSONDecoder()
         cli.userInfo[.requireCanonicalViewQuery] = true
 
@@ -143,12 +143,11 @@ final class ViewQueryTests: XCTestCase {
             roster: roster
         )
         let context = ViewEvaluator.Context(
-            index: index,
+            index: index.withResolvedProperties(index.fixtureObservations()),
             textForPath: read,
             currentMemberID: pabloID,
             roster: roster,
-            now: now,
-            resolvedPropertiesByPath: index.fixtureObservations()
+            now: now
         )
 
         let cli = JSONDecoder()
@@ -198,11 +197,10 @@ final class ViewQueryTests: XCTestCase {
             activePaths: Set(visibility.activePaths)
         )
         let context = ViewEvaluator.Context(
-            index: index,
+            index: index.withResolvedProperties(index.fixtureObservations()),
             textForPath: read,
             currentMemberID: nil,
-            now: now,
-            resolvedPropertiesByPath: index.fixtureObservations()
+            now: now
         )
 
         let cli = JSONDecoder()
@@ -250,12 +248,11 @@ final class ViewQueryTests: XCTestCase {
             propertyRegistry: registry
         )
         let context = ViewEvaluator.Context(
-            index: index,
+            index: index.withResolvedProperties(index.fixtureObservations(registry: registry)),
             textForPath: read,
             currentMemberID: nil,
             propertyRegistry: registry,
-            now: now,
-            resolvedPropertiesByPath: index.fixtureObservations(registry: registry)
+            now: now
         )
 
         let stateReady = FilterRule(field: .property("state"), op: .equals, value: .string("ready"))
@@ -280,7 +277,7 @@ final class ViewQueryTests: XCTestCase {
         }
 
         for selectiveRule in [stateReady, stateInReady, typeTask] {
-            let candidates = index.searchIndex.planTodoGroupCandidates(
+            let candidates = context.index.searchIndex.planTodoGroupCandidates(
                 group: FilterGroup(children: [.rule(selectiveRule)]),
                 context: context
             )
@@ -312,18 +309,17 @@ final class ViewQueryTests: XCTestCase {
             propertyRegistry: registry
         )
         let context = ViewEvaluator.Context(
-            index: index,
+            index: index.withResolvedProperties(index.fixtureObservations(registry: registry)),
             textForPath: read,
             currentMemberID: nil,
             propertyRegistry: registry,
-            now: now,
-            resolvedPropertiesByPath: index.fixtureObservations(registry: registry)
+            now: now
         )
 
         let stateEquals = FilterGroup(children: [.rule(FilterRule(field: .property("state"), op: .equals, value: .string("strasse")))])
         let todos = WorkspaceView(title: "Todos", filter: stateEquals, viewAs: .todos)
         XCTAssertEqual(ViewEvaluator.evaluate(view: todos, context: context).matchingCount, 2)
-        let groups = index.searchIndex.planTodoGroupCandidates(group: stateEquals, context: context)
+        let groups = context.index.searchIndex.planTodoGroupCandidates(group: stateEquals, context: context)
         XCTAssertEqual(groups.count, 1, "A group's two spellings should share a posting")
         let notes = WorkspaceView(title: "Notes", filter: stateEquals)
         XCTAssertEqual(ViewEvaluator.evaluate(view: notes, context: context).matchingNotePaths, ["street.md", "todo.md"])
@@ -351,7 +347,7 @@ final class ViewQueryTests: XCTestCase {
         ]
         let read: (String) -> String = { texts[$0] ?? "" }
         let index = WorkspaceIndex.build(paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in now })
-        let context = ViewEvaluator.Context(index: index, textForPath: read, currentMemberID: nil, now: now, resolvedPropertiesByPath: index.fixtureObservations())
+        let context = ViewEvaluator.Context(index: index.withResolvedProperties(index.fixtureObservations()), textForPath: read, currentMemberID: nil, now: now)
 
         let cases: [(ViewPresentation, FilterOperator, String, Set<String>)] = [
             (.todos, .equals, "todo", ["contact.md", "note.md"]),
@@ -380,8 +376,7 @@ final class ViewQueryTests: XCTestCase {
         let registry = PropertyRegistry(typesByNormalizedKey: ["owner": .string])
         let index = WorkspaceIndex.build(paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in now }, propertyRegistry: registry)
         let context = ViewEvaluator.Context(
-            index: index, textForPath: read, currentMemberID: id, currentMemberNames: ["Harper"], propertyRegistry: registry, now: now,
-            resolvedPropertiesByPath: index.fixtureObservations(registry: registry)
+            index: index.withResolvedProperties(index.fixtureObservations(registry: registry)), textForPath: read, currentMemberID: id, currentMemberNames: ["Harper"], propertyRegistry: registry, now: now
         )
 
         let cases: [(String, String, Set<String>)] = [
@@ -416,12 +411,11 @@ final class ViewQueryTests: XCTestCase {
             modifiedAtForPath: { _ in .distantPast }
         )
         let context = ViewEvaluator.Context(
-            index: index,
+            index: index.withResolvedProperties(properties),
             textForPath: text,
             currentMemberID: local,
             roster: roster,
-            currentMemberNames: ["Alex"],
-            resolvedPropertiesByPath: properties
+            currentMemberNames: ["Alex"]
         )
         let cases: [(String, Set<String>)] = [
             ("me", ["local.md"]),
@@ -462,12 +456,11 @@ final class ViewQueryTests: XCTestCase {
             "stale.md": NotePresenceInfo(activeCount: 0, lastSeenAt: now.addingTimeInterval(-900)),
         ]
         let context = ViewEvaluator.Context(
-            index: index,
+            index: index.withResolvedProperties(index.fixtureObservations()),
             textForPath: read,
             currentMemberID: nil,
             presenceByPath: presenceByPath,
-            now: now,
-            resolvedPropertiesByPath: index.fixtureObservations()
+            now: now
         )
 
         let cli = JSONDecoder()
