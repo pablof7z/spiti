@@ -337,12 +337,16 @@ pub fn move_note_tree(
         );
         note_mapping.insert(src_wp.as_str().to_owned(), new_note_path.clone());
 
+        let dest_wp = WorkspacePath::parse_normalized(&new_note_path)?;
+        let mut dest_paths = existing_note_paths.clone();
+        dest_paths.push(dest_wp.clone());
+        let dest_resolver = PathResolver::new(&dest_paths);
+        let new_companion = dest_resolver.companion_dir_for_storage(&dest_wp);
+        if !old_companion.is_empty() && !new_companion.is_empty() {
+            dir_mapping = Some((old_companion.clone(), new_companion.clone()));
+        }
+
         if !child_notes.is_empty() || !child_assets.is_empty() {
-            let dest_wp = WorkspacePath::parse_normalized(&new_note_path)?;
-            let mut dest_paths = existing_note_paths.clone();
-            dest_paths.push(dest_wp.clone());
-            let dest_resolver = PathResolver::new(&dest_paths);
-            let new_companion = dest_resolver.companion_dir_for_storage(&dest_wp);
             for child in child_notes {
                 let dst = format!("{new_companion}/{}", &child[old_companion.len() + 1..]);
                 note_mapping.insert(child, dst);
@@ -713,20 +717,26 @@ pub(crate) fn reconcile_deleted_layout_paths(
     folder: Option<&MarkdownRoot>,
     deleted_paths: &[String],
 ) -> Result<()> {
-    let delete_note_keys: HashSet<String> = deleted_paths
+    let raw_delete_keys: HashSet<String> = deleted_paths
         .iter()
         .filter_map(|raw| WorkspacePath::parse_normalized(raw).ok())
         .map(|wp| wp.comparison_key())
         .collect();
-    if delete_note_keys.is_empty() || !store.contains(SETTINGS_ROOM)? {
+    if raw_delete_keys.is_empty() || !store.contains(SETTINGS_ROOM)? {
         return Ok(());
     }
-    let remaining_note_keys: HashSet<_> = store
+    let remaining_note_keys: HashSet<String> = store
         .file_catalog()?
-        .editor_notes()
-        .map(|note| note.path.comparison_key())
-        .filter(|key| !delete_note_keys.contains(key))
+        .winning_claims()
+        .map(|entry| entry.path.comparison_key())
         .collect();
+    let delete_note_keys: HashSet<String> = raw_delete_keys
+        .into_iter()
+        .filter(|key| !remaining_note_keys.contains(key))
+        .collect();
+    if delete_note_keys.is_empty() {
+        return Ok(());
+    }
     reconcile_root_settings_layouts(store, folder, |root| {
         crate::layouts::reconcile_deleted_paths(root, &delete_note_keys, &remaining_note_keys)
     })

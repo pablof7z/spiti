@@ -1077,6 +1077,9 @@ struct WorkspaceSplitView: View {
     private var detailPane: some View {
         detailPaneNavigationStack {
             detailRootContent
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    outOfScopeBanner(for: selection)
+                }
         }
     }
     #endif

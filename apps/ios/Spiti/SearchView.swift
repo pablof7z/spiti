@@ -137,6 +137,27 @@ struct WorkspaceSearchView: View {
                 in: store.pathCatalog,
                 strictOnly: strictOnly
             )
+            let orderedKanbanBoard: KanbanBoardResult? = rawEvaluation.kanbanBoard.map { board in
+                let scopedBuckets = board.buckets.map { bucket in
+                    let scopedCards = layoutScope.applySearchOrdering(
+                        bucket.cards,
+                        pathOf: { $0.entry.path },
+                        in: store.pathCatalog,
+                        strictOnly: strictOnly
+                    )
+                    return KanbanColumnBucket(
+                        id: bucket.id,
+                        column: bucket.column,
+                        title: bucket.title,
+                        color: bucket.color,
+                        isCatchAll: bucket.isCatchAll,
+                        startsFolded: bucket.startsFolded,
+                        cards: scopedCards
+                    )
+                }
+                let totalVisible = scopedBuckets.reduce(0) { $0 + $1.cards.count }
+                return KanbanBoardResult(buckets: scopedBuckets, totalVisibleCount: totalVisible)
+            }
             let matchingPaths: Set<String> = strictOnly
                 ? Set(orderedEntries.map(\.path))
                 : rawEvaluation.matchingNotePaths
@@ -147,7 +168,7 @@ struct WorkspaceSearchView: View {
                 entries: orderedEntries,
                 todoGroups: orderedTodoGroups,
                 calendarItems: orderedCalendarItems,
-                kanbanBoard: rawEvaluation.kanbanBoard,
+                kanbanBoard: orderedKanbanBoard,
                 matchingNotePaths: matchingPaths,
                 matchingCount: matchingCount,
                 hasUnread: rawEvaluation.hasUnread
@@ -158,7 +179,9 @@ struct WorkspaceSearchView: View {
             filter: previewView.filter,
             viewAs: viewAs,
             searchQuery: query,
-            kanbanConfig: viewAs == .kanban ? kanbanConfig : nil
+            kanbanConfig: viewAs == .kanban ? kanbanConfig : nil,
+            layoutScope: layoutScope,
+            layoutSearchMode: layoutSearchMode
         )
         let resolved = stickyRetention.resolved(
             against: evaluation,

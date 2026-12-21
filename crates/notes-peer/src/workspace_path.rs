@@ -424,12 +424,26 @@ impl SettingsPath {
         if scope_key == "/" {
             return true;
         }
-        let Ok(note_scope) = Self::from_exact_scope_path(&note.companion_dir()) else {
-            return false;
+        let fold_scope = |dir: &str| -> String {
+            let trimmed = dir.trim_matches('/');
+            if trimmed.is_empty() {
+                "/".to_owned()
+            } else {
+                let folded: String = trimmed.case_fold().nfc().collect();
+                format!("/{folded}")
+            }
         };
-        let note_key = note_scope.scope_comparison_key();
-        note_key == scope_key
-            || note_key
+        let parent_key = fold_scope(note.parent_dir());
+        if parent_key == scope_key
+            || parent_key
+                .strip_prefix(&scope_key)
+                .is_some_and(|rest| rest.starts_with('/'))
+        {
+            return true;
+        }
+        let companion_key = fold_scope(&note.companion_dir());
+        companion_key == scope_key
+            || companion_key
                 .strip_prefix(&scope_key)
                 .is_some_and(|rest| rest.starts_with('/'))
     }

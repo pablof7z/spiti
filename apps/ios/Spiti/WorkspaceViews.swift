@@ -411,7 +411,14 @@ struct WorkspaceRootView: View {
                 initialAutoFocus: detached.autoFocus
             )
         } else {
-            controller = WorkspaceLayoutController(layoutStore: store.layoutStore)
+            let persistedLayoutID = store.layoutStore.loadActiveLayoutID()
+            let resolvedInitialLayoutID = store.layouts.contains(where: { $0.id == persistedLayoutID })
+                ? persistedLayoutID
+                : .default
+            controller = WorkspaceLayoutController(
+                layoutStore: store.layoutStore,
+                initialLayoutID: resolvedInitialLayoutID
+            )
         }
         controller.onPanesClosed = { [weak pool, weak store] ids in
             pool?.evict(paneIDs: ids)
@@ -861,7 +868,9 @@ struct WorkspaceRootView: View {
         .onChange(of: store.layouts) { _, updated in
             KeymapStore.shared.syncDynamicLayoutCommands(updated)
             if !updated.contains(where: { $0.id == layoutController.activeLayoutID }) {
-                selectLayout(.default)
+                _ = layoutController.deleteLayout(id: layoutController.activeLayoutID)
+                onActiveLayoutChanged?(layoutController.activeLayoutID)
+                sidebarSelection = layoutController.activeSelection
             }
         }
         .onChange(of: showingTreeSheet) { _, presented in
@@ -1331,6 +1340,8 @@ struct WorkspaceRootView: View {
                 selectedTags: $searchSelectedTags,
                 pendingFocus: $pendingSearchFocus,
                 activeScope: .home,
+                layoutScope: activeLayoutScope,
+                layoutName: activeLayoutDefinition.name,
                 onSelectPath: { selectedPath in
                     compactNavPath.append(.file(path: selectedPath, autoFocus: false))
                 },
@@ -1600,6 +1611,7 @@ struct WorkspaceRootView: View {
     private func performDeleteLayout(id layoutID: WorkspaceLayoutID) {
         guard !layoutID.isDefault else { return }
         _ = layoutController.deleteLayout(id: layoutID)
+        onActiveLayoutChanged?(layoutController.activeLayoutID)
         try? store.deleteLayout(id: layoutID)
         KeymapStore.shared.pruneOverride(for: .command(id: CommandID.switchLayout(id: layoutID)))
         KeymapStore.shared.syncDynamicLayoutCommands(store.layouts)
@@ -2502,13 +2514,17 @@ struct WorkspaceRootView: View {
         }
         for layout in store.layouts {
             let cmdID = CommandID.switchLayout(id: layout.id)
+            let rootTitles = layout.rootPaths.map { rootPath in
+                WorkspaceSidebarTree.node(forLogicalPath: rootPath, in: store.sidebarTree)?.title
+                    ?? WorkspacePath.displayName(forDirectory: CanonicalLogicalPath(rootPath).relativeDirectoryPath)
+            }
             addDispatched(
                 cmdID,
                 title: "Layout: Switch to \(layout.name)",
-                subtitle: layout.rootPaths.isEmpty ? "Full workspace" : layout.rootPaths.joined(separator: ", "),
+                subtitle: rootTitles.isEmpty ? "Full workspace" : rootTitles.joined(separator: ", "),
                 category: .navigation,
                 systemImage: "square.grid.2x2",
-                keywords: ["layout", "workspace", "switch", layout.name] + layout.rootPaths,
+                keywords: ["layout", "workspace", "switch", layout.name] + rootTitles + layout.rootPaths,
                 footerVerb: "switch"
             )
         }
@@ -3250,6 +3266,7 @@ struct WorkspaceDestinationRouter: View {
     var onOpenSearch: (() -> Void)? = nil
     var onOpenPluginSettings: (() -> Void)? = nil
     var onViewCreated: ((WorkspaceView) -> Void)? = nil
+    @Environment(\.activeWorkspaceLayoutID) private var activeWorkspaceLayoutID
 
     var body: some View {
         switch destination {
@@ -3295,6 +3312,8 @@ struct WorkspaceDestinationRouter: View {
             )
             .id(destination)
         case .search:
+            let layoutDef = store.layout(id: activeWorkspaceLayoutID)
+            let layoutScope = WorkspaceLayoutScope(layoutID: layoutDef.id, rootPaths: layoutDef.rootPaths)
             WorkspaceSearchView(
                 store: store,
                 sync: sync,
@@ -3302,6 +3321,8 @@ struct WorkspaceDestinationRouter: View {
                 selectedTags: searchSelectedTags,
                 pendingFocus: pendingSearchFocus,
                 activeScope: .home,
+                layoutScope: layoutScope,
+                layoutName: layoutDef.name,
                 onSelectPath: { selectedPath in
                     onNavigate(.file(path: selectedPath, autoFocus: false))
                 },

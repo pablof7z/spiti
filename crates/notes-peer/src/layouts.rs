@@ -504,6 +504,10 @@ pub fn reconcile_deleted_paths(
                     changed = true;
                 }
                 if let Some(JsonValue::Array(roots)) = obj.get_mut("root_paths") {
+                    let deleted_notes: Vec<WorkspacePath> = deleted_note_keys
+                        .iter()
+                        .filter_map(|key| WorkspacePath::parse_normalized(key).ok())
+                        .collect();
                     let remaining_notes: Vec<WorkspacePath> = remaining_note_keys
                         .iter()
                         .filter_map(|key| WorkspacePath::parse_normalized(key).ok())
@@ -518,6 +522,9 @@ pub fn reconcile_deleted_paths(
                         };
                         if root_scope.scope_path() == "/" {
                             return false;
+                        }
+                        if !deleted_notes.iter().any(|note| root_scope.contains_note(note)) {
+                            return true;
                         }
                         remaining_notes
                             .iter()

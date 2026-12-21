@@ -1369,13 +1369,13 @@ class WorkspaceStore(
                                 },
                                 emptyList(),
                             )
+                            val rootNode = SettingsNode().withDefaultViewsSeeded(true)
+                            notes.setPathSettings("/", rootNode.toJsonString())
                             for (view in ViewDocument.starterViews) {
                                 notes.setLayoutNotePinned(
                                     WorkspaceLayoutDefaults.DEFAULT_ID, view.id, true,
                                 )
                             }
-                            val rootNode = SettingsNode().withDefaultViewsSeeded(true)
-                            notes.setPathSettings("/", rootNode.toJsonString())
                             storageLayout.saveProfile(UserProfile(displayName = trimmedDisplay))
                         } catch (t: Throwable) {
                             runCatching { notes.close() }

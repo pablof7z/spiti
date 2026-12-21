@@ -1520,6 +1520,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         hoistRootPath: String? = nil,
         extraContentInsets: UIEdgeInsets = .zero
     ) {
+        let isMultiRootChanged = (isMultiRoot != self.isMultiRoot)
+        let emptyRootsChanged = (emptyRootsLayoutName != self.emptyRootsLayoutName)
         self.isMultiRoot = isMultiRoot
         self.emptyRootsLayoutName = emptyRootsLayoutName
         desiredExtraContentInsets = extraContentInsets
@@ -1552,7 +1554,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         let scrollRequested = (scrollToSelectionToken != currentScrollToSelectionToken)
         currentScrollToSelectionToken = scrollToSelectionToken
 
-        guard modeChanged || treeChanged || hoistChanged || pinnedChanged || expandedChanged || selectionChanged || unseenChanged || recentlyOpenedChanged || selectedFilterPathsChanged || scrollRequested else { return }
+        guard modeChanged || treeChanged || hoistChanged || pinnedChanged || expandedChanged || selectionChanged || unseenChanged || recentlyOpenedChanged || selectedFilterPathsChanged || scrollRequested || isMultiRootChanged || emptyRootsChanged else { return }
         let previousUnseenByNode = unseenKindByNodeID
         let previousUnseenLower = self.unseenPathsLower
         let previousSelectedFilterPathsLower = self.selectedFilterPathsLower

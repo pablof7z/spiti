@@ -1724,19 +1724,25 @@ struct ViewStickyRetention: Equatable {
         let viewAs: ViewPresentation
         let searchQuery: String
         let kanbanConfig: KanbanBoardConfig?
+        let layoutScope: WorkspaceLayoutScope
+        let layoutSearchMode: LayoutSearchScopeMode
 
         init(
             viewID: String,
             filter: FilterGroup,
             viewAs: ViewPresentation,
             searchQuery: String = "",
-            kanbanConfig: KanbanBoardConfig? = nil
+            kanbanConfig: KanbanBoardConfig? = nil,
+            layoutScope: WorkspaceLayoutScope = .fullVault,
+            layoutSearchMode: LayoutSearchScopeMode = .allBoosted
         ) {
             self.viewID = viewID
             self.filter = filter
             self.viewAs = viewAs
             self.searchQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
             self.kanbanConfig = viewAs == .kanban ? kanbanConfig : nil
+            self.layoutScope = layoutScope
+            self.layoutSearchMode = layoutSearchMode
         }
     }
 
