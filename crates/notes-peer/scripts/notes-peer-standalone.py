@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """Canonical M3-admitted entry point for standalone `notes-peer` builds and Cargo tests.
 
-Modes:
-  notes-peer-standalone.py [out_dir]             Build standalone NotesPeerFFI.xcframework
-  notes-peer-standalone.py --test [cargo args]   Run `cargo test -p notes-peer` in shared target dir
+Usage:
+  notes-peer-standalone.py [--dry-run] [out_dir]
+  notes-peer-standalone.py [--dry-run] --test [cargo test args...]
 
-Enforces M3 host build-slot admission (`tools/build_slot.py`) and 40 GiB warm /
-60 GiB cold disk headroom before Cargo starts.
+Enforces M3 host build-slot admission (`tools/build_slot.py`), target-dir `flock`,
+and 40 GiB warm / 60 GiB cold disk headroom before Cargo starts.
 """
 
 from __future__ import annotations
 
 import fcntl
+import math
 import os
 import pathlib
 import shutil
@@ -31,64 +32,182 @@ REQUIRED_WARM_XCFRAMEWORK_ARTIFACTS = (
     "aarch64-apple-ios-sim/release/libnotes_peer.a",
     "aarch64-apple-ios-macabi/release/libnotes_peer.a",
 )
+WARM_TEST_ARTIFACT_SUFFIXES = (".rlib", ".rmeta", ".dylib", ".a")
+
+
+def usage() -> str:
+    return (
+        "Usage:\n"
+        "  build-standalone-xcframework.sh [--dry-run] [out_dir]\n"
+        "  build-standalone-xcframework.sh [--dry-run] --test [cargo test args...]\n"
+    )
 
 
 def default_target_dir() -> pathlib.Path:
+    override = os.environ.get("NOTES_PEER_STANDALONE_CARGO_TARGET_DIR", "").strip()
+    if override:
+        return pathlib.Path(override).expanduser().resolve()
     if sys.platform == "darwin":
         base = pathlib.Path.home() / "Library" / "Caches" / "spiti-notes-peer-standalone-cargo-target"
     else:
-        xdg = os.environ.get("XDG_CACHE_HOME")
+        xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
         root = pathlib.Path(xdg) if xdg else (pathlib.Path.home() / ".cache")
         base = root / "spiti-notes-peer-standalone-cargo-target"
-    return pathlib.Path(
-        os.environ.get("NOTES_PEER_STANDALONE_CARGO_TARGET_DIR", str(base))
-    ).expanduser().resolve()
+    return base.expanduser().resolve()
+
+
+def existing_ancestor(path: pathlib.Path) -> pathlib.Path:
+    probe = path
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    return probe
+
+
+def parse_positive_gb(env_name: str, default_gb: float) -> float:
+    raw = os.environ.get(env_name)
+    if raw is None:
+        return default_gb
+    text = raw.strip()
+    if not text:
+        raise ValueError(f"{env_name} must be a positive number (got empty value)")
+    try:
+        val = float(text)
+    except ValueError as exc:
+        raise ValueError(f"{env_name} must be a positive number (got {raw!r})") from exc
+    if not math.isfinite(val) or val <= 0.0:
+        raise ValueError(f"{env_name} must be a finite positive number (got {raw!r})")
+    return val
 
 
 def available_free_bytes(path: pathlib.Path) -> int:
-    override = os.environ.get("SPITI_NOTES_PEER_TEST_FREE_BYTES")
-    if override is not None:
-        return max(0, int(override))
-    probe = path if path.exists() else path.parent
-    return shutil.disk_usage(probe).free
+    raw = os.environ.get("SPITI_NOTES_PEER_TEST_FREE_BYTES")
+    if raw is not None:
+        text = raw.strip()
+        if not text:
+            raise ValueError("SPITI_NOTES_PEER_TEST_FREE_BYTES must be a non-negative integer")
+        try:
+            val = int(text)
+        except ValueError as exc:
+            raise ValueError(
+                f"SPITI_NOTES_PEER_TEST_FREE_BYTES must be a non-negative integer (got {raw!r})"
+            ) from exc
+        if val < 0:
+            raise ValueError(
+                f"SPITI_NOTES_PEER_TEST_FREE_BYTES must be a non-negative integer (got {raw!r})"
+            )
+        return val
+    return shutil.disk_usage(existing_ancestor(path)).free
 
 
-def is_warm_target(target_dir: pathlib.Path, test_mode: bool) -> bool:
+def cargo_args_before_separator(test_args: list[str]) -> list[str]:
+    if "--" in test_args:
+        return test_args[: test_args.index("--")]
+    return test_args
+
+
+def test_args_require_cold_floor(test_args: list[str]) -> bool:
+    for tok in cargo_args_before_separator(test_args):
+        if tok in ("--release", "-r", "--profile", "--target"):
+            return True
+        if tok.startswith("--profile=") or tok.startswith("--target="):
+            return True
+    return False
+
+
+def test_args_override_target_dir(test_args: list[str]) -> bool:
+    for tok in cargo_args_before_separator(test_args):
+        if tok == "--target-dir" or tok.startswith("--target-dir="):
+            return True
+    return False
+
+
+def is_warm_target(target_dir: pathlib.Path, test_mode: bool, test_args: list[str]) -> bool:
     if test_mode:
-        return (target_dir / "debug" / "deps").is_dir()
+        if test_args_require_cold_floor(test_args):
+            return False
+        deps_dir = target_dir / "debug" / "deps"
+        if not deps_dir.is_dir():
+            return False
+        try:
+            for entry in os.scandir(deps_dir):
+                if (
+                    entry.is_file()
+                    and entry.name.endswith(WARM_TEST_ARTIFACT_SUFFIXES)
+                    and entry.stat().st_size > 0
+                ):
+                    return True
+        except OSError:
+            return False
+        return False
     for rel in REQUIRED_WARM_XCFRAMEWORK_ARTIFACTS:
         artifact = target_dir / rel
-        if not artifact.is_file() or artifact.stat().st_size <= 0:
+        try:
+            if not artifact.is_file() or artifact.stat().st_size <= 0:
+                return False
+        except OSError:
             return False
     return True
 
 
-def check_disk_admission(target_dir: pathlib.Path, test_mode: bool, m3: bool) -> int:
+def check_disk_admission(
+    target_dir: pathlib.Path, test_mode: bool, test_args: list[str], m3: bool
+) -> int:
     if os.environ.get("SPITI_NOTES_PEER_SKIP_DISK_CHECK", "").strip() in ("1", "true", "yes"):
         return 0
     if not m3:
         return 0
-    warm = is_warm_target(target_dir, test_mode)
-    required_gb = float(
-        os.environ.get("SPITI_NOTES_PEER_MIN_WARM_FREE_GB", "40")
-        if warm
-        else os.environ.get("SPITI_NOTES_PEER_MIN_COLD_FREE_GB", "60")
-    )
-    required_bytes = max(0, int(required_gb * (1024 ** 3)))
-    avail_bytes = available_free_bytes(target_dir)
+    try:
+        warm = is_warm_target(target_dir, test_mode, test_args)
+        required_gb = (
+            parse_positive_gb("SPITI_NOTES_PEER_MIN_WARM_FREE_GB", 40.0)
+            if warm
+            else parse_positive_gb("SPITI_NOTES_PEER_MIN_COLD_FREE_GB", 60.0)
+        )
+        required_bytes = int(required_gb * (1024 ** 3))
+        avail_bytes = available_free_bytes(target_dir)
+    except ValueError as err:
+        print(f"notes-peer-standalone: invalid admission config: {err}", file=sys.stderr, flush=True)
+        return 2
+
     if avail_bytes < required_bytes:
         kind = "warm" if warm else "cold"
         mode = "notes-peer Cargo test" if test_mode else "standalone NotesPeer XCFramework build"
         avail_gb = avail_bytes / (1024 ** 3)
         print(
             f"notes-peer-standalone: refusing {kind} {mode} on M3: "
-            f"{avail_gb:.1f} GiB free < {required_gb:g} GiB required on {target_dir.parent} "
+            f"{avail_gb:.1f} GiB free < {required_gb:g} GiB required on {existing_ancestor(target_dir)} "
             "(set SPITI_NOTES_PEER_SKIP_DISK_CHECK=1 to override).",
             file=sys.stderr,
             flush=True,
         )
         return 2
     return 0
+
+
+def parse_cli(argv: list[str]) -> tuple[bool, bool, pathlib.Path, list[str]]:
+    dry_run = False
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok in ("-h", "--help"):
+            print(usage(), end="")
+            raise SystemExit(0)
+        if tok == "--dry-run":
+            dry_run = True
+            i += 1
+            continue
+        if tok == "--test":
+            test_args = argv[i + 1 :]
+            if test_args_override_target_dir(test_args):
+                raise ValueError("--target-dir is not allowed under --test; use NOTES_PEER_STANDALONE_CARGO_TARGET_DIR")
+            return dry_run, True, ROOT / "build" / "notes-peer-standalone", test_args
+        if tok.startswith("-"):
+            raise ValueError(f"unknown option {tok!r}\n{usage()}")
+        # Positional out_dir for XCFramework build mode: reject trailing args (including --test).
+        if i + 1 < len(argv):
+            raise ValueError(f"unexpected argument {argv[i + 1]!r} after out_dir\n{usage()}")
+        return dry_run, False, pathlib.Path(tok).expanduser().resolve(), []
+    return dry_run, False, ROOT / "build" / "notes-peer-standalone", []
 
 
 def run_xcframework_build(out_dir: pathlib.Path, env: dict[str, str], dry_run: bool) -> int:
@@ -179,34 +298,19 @@ let package = Package(
 
 
 def main(argv: list[str], *, admitted: bool = False) -> int:
-    args = list(argv)
-    dry_run = False
-    if "--dry-run" in args:
-        dry_run = True
-        args.remove("--dry-run")
+    try:
+        dry_run, test_mode, out_dir, test_args = parse_cli(argv)
+    except ValueError as err:
+        print(f"notes-peer-standalone: {err}", file=sys.stderr, flush=True)
+        return 2
 
-    test_mode = False
-    test_args: list[str] = []
-    out_dir = ROOT / "build" / "notes-peer-standalone"
-
-    if args and args[0] == "--test":
-        test_mode = True
-        test_args = args[1:]
-    elif args:
-        out_dir = pathlib.Path(args[0]).expanduser().resolve()
-
-    brand_override = os.environ.get("SPITI_NOTES_PEER_TEST_CPU_BRAND")
+    brand_raw = os.environ.get("SPITI_NOTES_PEER_TEST_CPU_BRAND")
+    brand_override = brand_raw.strip() if brand_raw and brand_raw.strip() else None
     m3 = is_m3_host(brand_override)
 
-    target_dir = default_target_dir()
-    target_dir.parent.mkdir(parents=True, exist_ok=True)
-
-    # Check disk headroom BEFORE entering build-slot or starting Cargo.
-    rc = check_disk_admission(target_dir, test_mode, m3)
-    if rc != 0:
-        return rc
-
-    if m3 and not admitted and os.environ.get("SPITI_NOTES_PEER_SKIP_BUILD_SLOT", "").strip() not in ("1", "true", "yes"):
+    # Enter M3 host build-slot first (no env bypass) so waiters queue behind holders
+    # that may warm the cache or free space, and disk admission runs under the slot.
+    if m3 and not admitted:
         label = "NotesPeer Standalone Test" if test_mode else "NotesPeer Standalone XCFramework"
         return enter_build_slot(
             pathlib.Path(__file__).resolve(),
@@ -215,10 +319,24 @@ def main(argv: list[str], *, admitted: bool = False) -> int:
             argv,
         )
 
+    target_dir = default_target_dir()
+
+    # Check disk headroom BEFORE creating target_dir.parent on disk.
+    rc = check_disk_admission(target_dir, test_mode, test_args, m3)
+    if rc != 0:
+        return rc
+
+    target_dir.parent.mkdir(parents=True, exist_ok=True)
     lock_path = target_dir.parent / f"{target_dir.name}.lock"
     lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
+
+        # Re-check disk headroom & warm/cold status AFTER acquiring flock to prevent TOCTOU.
+        rc = check_disk_admission(target_dir, test_mode, test_args, m3)
+        if rc != 0:
+            return rc
+
         target_dir.mkdir(parents=True, exist_ok=True)
 
         env = os.environ.copy()
