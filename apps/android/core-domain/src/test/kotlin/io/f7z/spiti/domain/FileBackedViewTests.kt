@@ -228,6 +228,21 @@ class FileBackedViewTests {
     }
 
     @Test
+    fun `an archived shadowed readme leaves the sibling branch active`() {
+        val notes = mapOf(
+            "work.md" to "# Work\n",
+            "work/README.md" to "---\narchived: true\n---\n# Old overview\n#retired\n- [ ] Archived task\n",
+            "work/child.md" to "# Active child\n#live\n- [ ] Active task\n",
+        )
+        val index = WorkspaceIndex.build(notes.keys.toList(), notes::getValue)
+
+        assertEquals(true, index.entry("work/README.md")?.isArchived)
+        assertEquals(false, index.entry("work/child.md")?.isArchived)
+        assertEquals(listOf("work/child.md"), index.todos.sourceGroups.map { it.pagePath })
+        assertEquals(listOf("live"), index.allTags.map { it.tag })
+    }
+
+    @Test
     fun `retained view results drop files that become archived`() {
         val path = "note.md"
         val markdown = "---\ndate: 2026-12-21\n---\n# Note\n- [ ] Task\n"

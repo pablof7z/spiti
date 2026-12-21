@@ -84,6 +84,21 @@ pub struct NotePresenceSummary {
     pub last_name: String,
 }
 
+pub const ACTIVE_PRESENCE_PROPERTY_KEY: &str = "active_presence";
+
+impl NotePresenceSummary {
+    pub fn active_property_value(&self) -> Option<String> {
+        let mut seen = std::collections::HashSet::new();
+        let names = self
+            .active
+            .iter()
+            .map(|peer| peer.name.trim())
+            .filter(|name| !name.is_empty() && seen.insert(name.to_lowercase()))
+            .collect::<Vec<_>>();
+        (!names.is_empty()).then(|| names.join(", "))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct GroupSlotWire {
     room: String,

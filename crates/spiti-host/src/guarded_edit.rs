@@ -258,17 +258,34 @@ fn apply_property(
     };
     let (key, value, base, is_delete) = match &operation {
         PropertyAction::List | PropertyAction::Get { .. } => {
-            let (projected, unavailable) =
+            let (projected, unavailable, types) =
                 peer.checkpoint_note_properties(store, &note.room, &note.text, &note.document)?;
+            let read_value = |key: &str, raw: &str, yaml: &str| {
+                use notes_peer::property_schema::{
+                    FfiParsedPropertyValue, FfiPropertyType, parse_property_value_str,
+                };
+                let Some(kind) = types
+                    .get(&normalized_key(key))
+                    .and_then(|wire| FfiPropertyType::from_wire(wire))
+                else {
+                    return decode_yaml_scalar(yaml);
+                };
+                match parse_property_value_str(raw, kind) {
+                    FfiParsedPropertyValue::Number { value, .. } => serde_json::json!(value),
+                    FfiParsedPropertyValue::Boolean { value } => Value::Bool(value),
+                    _ => Value::String(raw.to_owned()),
+                }
+            };
             let mut projected_values = projected.values;
             let mut properties: Vec<_> = projected
                 .authored
                 .into_iter()
                 .map(|property| {
                     projected_values.remove(&normalized_key(&property.key));
+                    let value = read_value(&property.key, &property.value, &property.yaml);
                     Property {
                         key: property.key,
-                        value: decode_yaml_scalar(&property.yaml),
+                        value,
                         yaml: property.yaml,
                     }
                 })
@@ -276,7 +293,7 @@ fn apply_property(
             let mut computed = projected_values.into_iter().collect::<Vec<_>>();
             computed.sort_by(|(left, _), (right, _)| left.cmp(right));
             for (key, raw) in computed {
-                let value = decode_yaml_scalar(&raw);
+                let value = read_value(&key, &raw, &raw);
                 properties.push(Property {
                     key,
                     yaml: format_yaml_scalar(&value)?,

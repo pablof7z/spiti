@@ -561,8 +561,19 @@ pub fn evaluate_hook(hook: &HookConfig, ctx: &NoteEventContext) -> MatchDecision
     {
         return MatchDecision::no("note path does not match configured path globs");
     }
-    if !frontmatter_matches(&hook.frontmatter, &ctx.frontmatter) {
-        return MatchDecision::no("note frontmatter does not match filter");
+    if !hook.frontmatter.is_empty() {
+        let mut properties = ctx.frontmatter.clone();
+        properties.retain(|key, _| {
+            !notes_peer::property_schema::is_history_property_key(&normalized_key(key))
+        });
+        properties.extend(
+            notes_peer::property_schema::history_property_values(&ctx.note_metadata)
+                .into_iter()
+                .map(|(key, value)| (key, Value::String(value))),
+        );
+        if !frontmatter_matches(&hook.frontmatter, &properties) {
+            return MatchDecision::no("note properties do not match filter");
+        }
     }
     MatchDecision::yes()
 }
@@ -689,8 +700,10 @@ impl HookSearchCatalog {
             |room| store.contains(room),
             |room| store.load(room),
         )?;
-        let unavailable_property_keys =
+        let mut unavailable_property_keys =
             notes_peer::plugins::PluginRegistry::compiled().unavailable_note_properties(&enabled);
+        unavailable_property_keys
+            .push(notes_peer::presence::ACTIVE_PRESENCE_PROPERTY_KEY.to_owned());
         Ok(HookSearchScope {
             catalog_paths: catalog
                 .active_paths()
@@ -726,6 +739,7 @@ fn build_search_engine_payload<'a>(
         properties: notes_peer::property_schema::resolve_note_properties(
             ctx.body.as_deref().unwrap_or_default(),
             &ctx.plugin_properties,
+            None,
             &ctx.note_metadata,
             &notes_peer::plugins::PluginRegistry::compiled(),
         )
@@ -1682,6 +1696,8 @@ struct KnownNoteState {
     path: String,
     content_sha256: String,
     frontmatter: BTreeMap<String, Value>,
+    note_metadata: notes_peer::NoteMetadata,
+    plugin_properties: HashMap<String, String>,
     last_markdown: String,
     last_saved_ms: Option<i64>,
     last_version: loro::VersionVector,
@@ -1730,7 +1746,10 @@ fn last_saved_advanced(current: Option<i64>, previous: Option<i64>) -> bool {
     }
 }
 
-fn snapshot_known_notes(store: &CheckpointStore) -> HashMap<Uuid, KnownNoteState> {
+fn snapshot_known_notes(
+    store: &CheckpointStore,
+    local_endpoint: Option<EndpointId>,
+) -> HashMap<Uuid, KnownNoteState> {
     let mut map = HashMap::new();
     let Ok(true) = store.contains(CATALOG_ROOM) else {
         return map;
@@ -1741,22 +1760,45 @@ fn snapshot_known_notes(store: &CheckpointStore) -> HashMap<Uuid, KnownNoteState
     let Ok(catalog) = Catalog::load(&cat_cp.document) else {
         return map;
     };
+    let people = store
+        .load(PEOPLE_ROOM)
+        .ok()
+        .and_then(|cp| People::load(&cp.document).ok());
     for claims in catalog.claims().values() {
         let entry = &claims[0];
         let room = format!("note/{}", entry.document);
-        let (text, last_saved_ms, last_version) = if store.contains(&room).unwrap_or(false) {
-            store
-                .load(&room)
-                .map(|cp| {
-                    let text = cp.document.get_text("content").to_string();
-                    let saved = note_last_saved_ms(&cp.document);
-                    let vv = cp.document.oplog_vv();
-                    (text, saved, vv)
-                })
-                .unwrap_or_else(|_| (String::new(), None, loro::VersionVector::new()))
-        } else {
-            (String::new(), None, loro::VersionVector::new())
-        };
+        let (text, last_saved_ms, last_version, note_metadata) =
+            if store.contains(&room).unwrap_or(false) {
+                store
+                    .load(&room)
+                    .map(|cp| {
+                        let text = cp.document.get_text("content").to_string();
+                        let saved = note_last_saved_ms(&cp.document);
+                        let vv = cp.document.oplog_vv();
+                        let meta = notes_peer::extract_note_metadata(
+                            &cp.document,
+                            store.author(),
+                            local_endpoint,
+                            people.as_ref(),
+                        );
+                        (text, saved, vv, meta)
+                    })
+                    .unwrap_or_else(|_| {
+                        (
+                            String::new(),
+                            None,
+                            loro::VersionVector::new(),
+                            Default::default(),
+                        )
+                    })
+            } else {
+                (
+                    String::new(),
+                    None,
+                    loro::VersionVector::new(),
+                    Default::default(),
+                )
+            };
         let sha = sha256_hex(&text);
         let frontmatter = Frontmatter::parse(&text)
             .and_then(|fm| fm.properties_map())
@@ -1767,6 +1809,9 @@ fn snapshot_known_notes(store: &CheckpointStore) -> HashMap<Uuid, KnownNoteState
                 path: entry.path.as_str().to_owned(),
                 content_sha256: sha,
                 frontmatter,
+                note_metadata,
+                plugin_properties: extract_plugin_properties_from_store(store, entry.document)
+                    .unwrap_or_default(),
                 last_markdown: text,
                 last_saved_ms,
                 last_version,
@@ -2000,7 +2045,7 @@ fn spawn_group_hook_watcher_with_engine(
         let init = workspace.with_checkpoint(|store, _| {
             let change_log = store.change_log();
             let cursor = change_log.current_seq();
-            let known = snapshot_known_notes(store);
+            let known = snapshot_known_notes(store, Some(local_endpoint));
             Ok((change_log, cursor, known))
         });
         let (change_log, mut cursor, initial_known) = match init {
@@ -2039,7 +2084,7 @@ fn spawn_group_hook_watcher_with_engine(
                         .map(|(h, k)| (h.id, k))
                         .collect();
                     let fallback_known = workspace
-                        .with_checkpoint(|store, _| Ok(snapshot_known_notes(store)))
+                        .with_checkpoint(|store, _| Ok(snapshot_known_notes(store, Some(local_endpoint))))
                         .unwrap_or_default();
                     hook_known = hooks
                         .iter()
@@ -2504,6 +2549,8 @@ fn process_ready_note(
         )?;
         ctx.is_local_device = !saw_remote;
         ctx.frontmatter = prev.frontmatter;
+        ctx.note_metadata = prev.note_metadata;
+        ctx.plugin_properties = prev.plugin_properties;
         ctx.diff = unified_line_diff(&prev.last_markdown, "");
         ctx.body = Some(prev.last_markdown);
         return Ok(Some(ctx));
@@ -2581,6 +2628,8 @@ fn process_ready_note(
             path,
             content_sha256: new_sha,
             frontmatter: ctx.frontmatter.clone(),
+            note_metadata: ctx.note_metadata.clone(),
+            plugin_properties: ctx.plugin_properties.clone(),
             last_markdown: ctx.body.clone().unwrap_or_default(),
             last_saved_ms: current_last_saved_ms,
             last_version: current_version,
@@ -3962,11 +4011,11 @@ esac
                 },
             )?;
         }
-        let mut known = snapshot_known_notes(&store);
+        let mut known = snapshot_known_notes(&store, None);
         assert!(known.contains_key(&loser));
         catalog.insert(&checkpoint.document, winner, &winning_path)?;
         store.save(CATALOG_ROOM, &checkpoint)?;
-        let known_snapshot = snapshot_known_notes(&store);
+        let known_snapshot = snapshot_known_notes(&store, None);
         assert_eq!(known_snapshot.len(), 1);
         assert!(known_snapshot.contains_key(&winner));
 
@@ -4074,7 +4123,7 @@ esac
             Ok(())
         })?;
 
-        let mut known = ws.with_checkpoint(|store, _| Ok(snapshot_known_notes(store)))?;
+        let mut known = ws.with_checkpoint(|store, _| Ok(snapshot_known_notes(store, None)))?;
         let process = |known: &mut HashMap<Uuid, KnownNoteState>| {
             ws.with_checkpoint(|store, _| {
                 process_ready_note(

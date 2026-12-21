@@ -31,6 +31,7 @@ pub struct MarkdownProperty {
 }
 
 pub fn read_scalar_frontmatter(markdown: &str) -> (&str, Vec<MarkdownProperty>) {
+    let markdown = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
     let mut scalars = Vec::new();
     let body = if let Some(rest) = markdown
         .strip_prefix("---\n")

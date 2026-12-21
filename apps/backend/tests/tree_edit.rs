@@ -2121,3 +2121,26 @@ fn exact_replacement_can_target_a_note_created_earlier_in_the_batch() {
     assert_eq!(code, 0, "{error}");
     assert_eq!(markdown.trim_end(), "🌱 [burst] [cli anchor] tail");
 }
+
+#[test]
+fn property_get_uses_the_registered_type_with_bom_frontmatter() -> anyhow::Result<()> {
+    let daemon = TestDaemon::start();
+    let database = daemon
+        .state_dir
+        .join("groups")
+        .join(&daemon.group_id)
+        .join("workspace.sqlite");
+    let peer = notes_peer::LocalNotes::open(database.to_string_lossy().into_owned())?;
+    peer.set_property_type("serial".into(), Some("string".into()))?;
+    peer.save_note(
+        "specimen.md".into(),
+        "\u{feff}---\nserial: 42\n---\n# Specimen\n".into(),
+    )?;
+
+    let (code, output, error) =
+        daemon.run_spiti(&["prop", "get", "/specimen", "serial"], None, None);
+    assert_eq!(code, 0, "{error}");
+    let result: Value = serde_json::from_str(&output)?;
+    assert_eq!(result["properties"][0]["value"], "42");
+    Ok(())
+}

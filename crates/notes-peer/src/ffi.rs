@@ -96,6 +96,7 @@ pub struct PeerNoteEditSnapshot {
 
 struct PropertyReadContext {
     enabled_plugins: HashSet<String>,
+    presence: HashMap<String, crate::presence::NotePresenceSummary>,
     people: Option<People>,
 }
 
@@ -1890,7 +1891,7 @@ impl LocalNotes {
             None
         };
         let catalog = store.file_catalog()?;
-        let presence = Self::active_presence(&catalog, self.peer.presence.group_summaries());
+        let presence = Self::active_presence(&catalog, group.presence.values().cloned().collect());
         let view_definitions = view_path
             .map(|path| {
                 crate::view_definition::capture_view_definitions(path, |definition| {
@@ -1946,14 +1947,20 @@ impl LocalNotes {
         room: &str,
         markdown: &str,
         document: &loro::LoroDoc,
-    ) -> Result<(crate::property_schema::ResolvedNoteProperties, Vec<String>)> {
+    ) -> Result<(
+        crate::property_schema::ResolvedNoteProperties,
+        Vec<String>,
+        HashMap<String, String>,
+    )> {
         let context = self.property_read_context(store)?;
+        let types = Self::property_registry_locked(store)?;
         self.project_note_properties(store, &context, room, markdown, document)
             .map(|(properties, _)| {
                 (
                     properties,
                     self.plugin_registry()
                         .unavailable_note_properties(&context.enabled_plugins),
+                    types,
                 )
             })
     }
@@ -2020,6 +2027,13 @@ impl LocalNotes {
         let configured = crate::plugins::config::parse_group_config_from_map(&settings);
         Ok(PropertyReadContext {
             enabled_plugins: configured.enabled.into_iter().collect(),
+            presence: self
+                .peer
+                .presence
+                .group_summaries()
+                .into_iter()
+                .map(|summary| (summary.room.clone(), summary))
+                .collect(),
             people: GroupMobile::people(store)?,
         })
     }
@@ -2064,6 +2078,10 @@ impl LocalNotes {
         let properties = crate::property_schema::resolve_note_properties(
             markdown,
             &plugin_properties,
+            context
+                .presence
+                .get(room)
+                .and_then(|summary| summary.active_property_value()),
             &history,
             registry,
         );

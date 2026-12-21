@@ -1056,7 +1056,7 @@ private fun WorkspaceViewContent(
     )
 }
 
-private fun WorkspaceUiState.baseViewCandidates(excluding: String?): List<WorkspaceView> = fileViews.values
+private fun WorkspaceUiState.baseViewCandidates(excluding: String?): List<WorkspaceView> = allViews
     .filter { it.extendsPath.isNullOrBlank() && !it.id.equals(excluding, ignoreCase = true) }
     .sortedBy { it.title.lowercase() }
 

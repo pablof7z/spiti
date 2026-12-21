@@ -571,11 +571,12 @@ struct WorkspaceIndex {
                 summary.isHidden = isHiddenScope(scopePath)
             }
             resolvedEntries.append(summary)
+            guard !summary.isArchived else { continue }
 
             for prop in page.userPropertyKeys where propertyKeysByID[prop.id] == nil {
                 propertyKeysByID[prop.id] = prop.key
             }
-            if !summary.isArchived && !summary.isHidden {
+            if !summary.isHidden {
                 for tag in summary.tags {
                     globalTagCounts[tag, default: 0] += 1
                     if summary.isContact {

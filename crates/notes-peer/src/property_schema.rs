@@ -172,6 +172,7 @@ pub struct ResolvedNoteProperties {
 pub fn resolve_note_properties(
     markdown: &str,
     plugin_values: &HashMap<String, String>,
+    active_presence: Option<String>,
     history: &crate::history::NoteMetadata,
     registry: &crate::plugins::PluginRegistry,
 ) -> ResolvedNoteProperties {
@@ -179,6 +180,7 @@ pub fn resolve_note_properties(
     authored.retain(|property| {
         let key = normalize_property_key_str(&property.key);
         !is_history_property_key(&key)
+            && key != crate::presence::ACTIVE_PRESENCE_PROPERTY_KEY
             && !is_plugin_computed_property_key_str(&key)
             && registry.property_owner(&key).is_none()
     });
@@ -196,6 +198,18 @@ pub fn resolve_note_properties(
             .iter()
             .map(|(key, value)| (normalize_property_key_str(key), value.clone())),
     );
+    if let Some(active_presence) = active_presence {
+        values.insert(
+            crate::presence::ACTIVE_PRESENCE_PROPERTY_KEY.to_owned(),
+            active_presence,
+        );
+    }
+    values.extend(history_property_values(history));
+    ResolvedNoteProperties { values, authored }
+}
+
+pub fn history_property_values(history: &crate::history::NoteMetadata) -> HashMap<String, String> {
+    let mut values = HashMap::new();
     for (key, timestamp_ms) in [
         ("created_at", history.created_at_ms),
         ("updated_at", history.updated_at_ms),
@@ -215,7 +229,7 @@ pub fn resolve_note_properties(
             values.insert(key.to_owned(), format!("household-member:{id}"));
         }
     }
-    ResolvedNoteProperties { values, authored }
+    values
 }
 
 /// True for mechanical/read-only system frontmatter keys that are NOT user-typed properties.

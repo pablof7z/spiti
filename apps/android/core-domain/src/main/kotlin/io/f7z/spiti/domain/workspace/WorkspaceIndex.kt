@@ -489,16 +489,17 @@ class WorkspaceIndex(
             val propertyKeysById = linkedMapOf<String, String>()
             val builtInKeysById = linkedMapOf<String, String>()
 
+            val catalog = WorkspacePath.Catalog(pages.map { it.summary.path })
             val archivedFolders = linkedMapOf<String, String>()
             for (page in pages) {
                 val summary = page.summary
                 if (!summary.isDirectlyArchived) continue
-                val directory = WorkspacePath.companionDirectory(summary.path)
+                val directory = catalog.companionDirectory(summary.path)
                 if (directory.isNotEmpty()) archivedFolders.putIfAbsent(directory.lowercase(Locale.ROOT), summary.path)
             }
             val entries = pages.map { page ->
                 val summary = page.summary
-                var directory = WorkspacePath.parentDirectory(summary.path)
+                var directory = WorkspacePath.parentDirectory(catalog.companionDirectory(summary.path))
                 var ancestor: String? = null
                 while (directory.isNotEmpty() && archivedFolders.isNotEmpty()) {
                     val candidate = archivedFolders[directory.lowercase(Locale.ROOT)]
@@ -508,7 +509,8 @@ class WorkspaceIndex(
                 if (ancestor == null) summary else summary.copy(archivedAncestorPath = ancestor)
             }
 
-            for (page in pages) {
+            for ((position, page) in pages.withIndex()) {
+                if (entries[position].isArchived) continue
                 for ((id, key) in page.customPropertyKeys) {
                     if (id !in propertyKeysById) propertyKeysById[id] = key
                 }

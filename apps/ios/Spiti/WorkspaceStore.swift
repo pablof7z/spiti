@@ -131,7 +131,7 @@ final class WorkspaceStore: ObservableObject {
                 if !names.isEmpty {
                     presenceFieldsByPath[path] = [
                         PathMetadataField(
-                            key: "active_presence",
+                            key: PresenceMetadataField.active,
                             label: "Active",
                             value: .text(names.joined(separator: ", ")),
                             isReadOnly: true,
@@ -670,7 +670,7 @@ final class WorkspaceStore: ObservableObject {
     // MARK: - Folder Sort & Archived Visibility
 
     private var ownedPropertyKeys: Set<String> {
-        pluginHost.pluginOwnedPropertyKeys.union(HistoryMetadataField.allCases.map(\.rawValue))
+        pluginHost.pluginOwnedPropertyKeys.union(HistoryMetadataField.allCases.map(\.rawValue)).union([PresenceMetadataField.active])
     }
 
     var currentItemSortContext: ItemSortContext {

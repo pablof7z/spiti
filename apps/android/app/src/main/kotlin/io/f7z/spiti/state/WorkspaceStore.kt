@@ -237,7 +237,7 @@ data class WorkspaceUiState(
         get() = activeGroupId != null && syncStatus != SyncStatus.APPROVAL_REQUIRED
 
     val allViews: List<WorkspaceView>
-        get() = fileViews.values.toList()
+        get() = fileViews.values.filter { index.entry(it.id)?.isArchived != true }
 
     fun isPinned(path: String): Boolean = pinnedPaths.any { it.equals(path, ignoreCase = true) }
 
@@ -1133,7 +1133,7 @@ class WorkspaceStore(
         val root = LayeredSettingsResolver.rootSharedNode(decodedPathSettings).second
         val allFileViews = withContext(Dispatchers.Default) {
             builtIndex.entries.asSequence()
-                .filter { it.isView && !it.isArchived }
+                .filter { it.isView }
                 .mapNotNull { entry -> ViewDocument.parse(entry.path, notesMap[entry.path].orEmpty()) }
                 .associateBy { it.id.lowercase(Locale.ROOT) }
         }
@@ -1145,6 +1145,7 @@ class WorkspaceStore(
         val personalPins = root.pinnedPathsForPerson(personKey)
             ?: builtIndex.entries.filter { it.isPinned && !it.isArchived }.map { it.path }
         val pinnedViews = personalPins.mapNotNull { lookupFileView(it) }
+            .filter { builtIndex.entry(it.id)?.isArchived != true }
             .mapNotNull { view ->
                 ViewDocument.resolve(view) { lookupFileView(it, view.id) }
                     .resolvedView?.copy(isPinned = true)
