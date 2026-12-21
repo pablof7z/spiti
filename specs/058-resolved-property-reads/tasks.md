@@ -5,6 +5,6 @@
 - [x] T003 Resolve typed property reads from canonical providers and migrate consumers.
 - [x] T004 Bind queried CLI listing and immutable single-note selection to the Notes evaluator.
 - [x] T005 Add synthetic regressions for effective archive, creator identity, malformed/inherited Views and path reuse.
-- [ ] T006 Run required verification, architecture/native review, verification maintenance and delivery.
+- [x] T006 Run required verification, architecture/native review, verification maintenance and delivery.
 
 See the deployment receipts on the [work item](/projects/spiti/work/architecture/unified-resolved-property-reads).
