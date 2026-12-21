@@ -221,8 +221,8 @@ object ViewDocument {
             if (unknown.isNotEmpty()) throw SerializationException("Unknown View option: ${unknown.first()}")
             for (key in listOf("title", "icon", "extends")) wire.decode<String>(key)
         }
-        val legacyArchiveMode = wire.decode<String>(RETIRED_ARCHIVE_MODE)?.lowercase()
-        if (legacyArchiveMode != null && legacyArchiveMode != "include" && legacyArchiveMode != "exclude") {
+        val retiredMode = wire.decode<String>(RETIRED_ARCHIVE_MODE)?.lowercase()
+        if (retiredMode != null && retiredMode != "include" && retiredMode != "exclude") {
             throw SerializationException("This View uses an unsupported archived mode. Open archived notes by exact path.")
         }
         BlockPayload(

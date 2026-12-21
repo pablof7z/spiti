@@ -1790,8 +1790,8 @@ enum ViewDocument {
                 }
             }
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            if let legacyMode = try c.decodeIfPresent(String.self, forKey: .retiredArchiveMode),
-               !["include", "exclude"].contains(legacyMode.lowercased()) {
+            if let retiredMode = try c.decodeIfPresent(String.self, forKey: .retiredArchiveMode),
+               !["include", "exclude"].contains(retiredMode.lowercased()) {
                 throw ViewQueryError.invalid("This View uses an unsupported archived mode. Open archived notes by exact path.")
             }
             title = Self.trimmedNonEmpty(try c.decodeIfPresent(String.self, forKey: .title))
