@@ -265,7 +265,7 @@ fn pin_uses_live_settings_and_preserves_other_members_after_a_stale_read() {
     });
     peer.set_path_settings("/".into(), Some(original.to_string()))
         .unwrap();
-    let cached = peer.path_settings().unwrap();
+    let _cached = peer.path_settings().unwrap();
 
     // The open app still has the old snapshot while newly synced settings arrive.
     let received = json!({
@@ -302,7 +302,10 @@ fn pin_uses_live_settings_and_preserves_other_members_after_a_stale_read() {
     peer.set_layout_note_pinned("default".into(), "PROJECT.md".into(), false)
         .unwrap();
     let layouts = peer.person_layouts().unwrap();
-    assert_eq!(layouts[0].pinned_paths, vec!["views/todos.md", "shopping.md"]);
+    assert_eq!(
+        layouts[0].pinned_paths,
+        vec!["views/todos.md", "shopping.md"]
+    );
 }
 
 #[test]
@@ -387,7 +390,10 @@ fn person_layouts_upsert_delete_root_normalization_and_move_delete_reconciliatio
     let layouts = peer.person_layouts().unwrap();
     assert_eq!(layouts.len(), 2);
     assert_eq!(layouts[1].id, "mosaico");
-    assert_eq!(layouts[1].root_paths, vec!["/projects/mosaico", "/projects/fava"]);
+    assert_eq!(
+        layouts[1].root_paths,
+        vec!["/projects/mosaico", "/projects/fava"]
+    );
     assert_eq!(layouts[1].pinned_paths, vec!["projects/mosaico/README.md"]);
 
     // Moving directory remaps both root_paths and pinned_paths in SETTINGS_ROOM.
