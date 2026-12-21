@@ -2109,31 +2109,6 @@ enum ViewDocument {
         }
         return FilterGroup(id: "resolved-where", match: .all, children: children)
     }
-
-    /// Resolves a file-backed view note, applying 1-level `extends` if present.
-    static func resolve(
-        _ view: WorkspaceView,
-        lookupView: (String) -> WorkspaceView?
-    ) -> ViewResolution {
-        switch resolveBase(extendsPath: view.extendsPath, lookupView: lookupView) {
-        case .none:
-            return .resolved(view: view, basePath: nil)
-        case .unresolvedBase(let missingPath):
-            return .unresolvedBase(missingPath: missingPath)
-        case .chainedExtensionNotAllowed(let basePath):
-            return .chainedExtensionNotAllowed(basePath: basePath)
-        case .found(let base):
-            let merged = merge(
-                base: base,
-                override: BlockPayload(from: view),
-                id: view.id,
-                fallbackTitle: view.title,
-                fallbackIcon: view.icon,
-                inheritBaseIcon: false
-            )
-            return .resolved(view: merged, basePath: base.id)
-        }
-    }
 }
 
 /// Static satisfiability validator for Kanban column rules against a resolved view's `where` filter.

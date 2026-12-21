@@ -1314,7 +1314,7 @@ final class ViewsTests: XCTestCase {
         XCTAssertEqual(todosResult.matchingNotePaths, Set(["parent.md"]))
     }
 
-    func testViewParsingAndResolutionAreDeterministic() {
+    func testViewParsingAndResolutionAreDeterministic() throws {
         // 1. View note with no spiti-view code fence.
         let bareMarkdown = """
         ---
@@ -1363,14 +1363,16 @@ final class ViewsTests: XCTestCase {
         }
         ```
         """
-        let childA = ViewDocument.parse(path: "views/child.md", markdown: childMarkdown)!
-        let childB = ViewDocument.parse(path: "views/child.md", markdown: childMarkdown)!
-        let resolvedA = ViewDocument.resolve(childA) { path in
-            path == "views/all.md" ? ViewDocument.parse(path: path, markdown: noWhereMarkdown) : nil
+        func resolveChild() throws -> WorkspaceView {
+            try ViewDocument.executionView(
+                path: "views/child.md", markdown: childMarkdown, directory: CanonicalLogicalPath("/views")
+            ) { path in
+                guard path == "views/all.md" else { return nil }
+                return (path, noWhereMarkdown, CanonicalLogicalPath("/views"))
+            }
         }
-        let resolvedB = ViewDocument.resolve(childB) { path in
-            path == "views/all.md" ? ViewDocument.parse(path: path, markdown: noWhereMarkdown) : nil
-        }
+        let resolvedA = try resolveChild()
+        let resolvedB = try resolveChild()
         XCTAssertEqual(resolvedA, resolvedB)
 
         // 4. Legacy date preset expansion in `where` produces deterministic IDs.
