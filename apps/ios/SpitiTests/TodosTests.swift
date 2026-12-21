@@ -140,7 +140,11 @@ final class TodosTests: XCTestCase {
         let oldest = index.todos.sortGroups(index.todos.groups, by: .todoOldestFirst)
         XCTAssertEqual(oldest.map(\.pagePath), ["alpha.md", "beta.md", "gamma.md"])
 
-        let dueDate = index.todos.sortGroups(index.todos.groups, by: SortSpec(key: .property("due"), direction: .ascending))
+        let dueDate = index.todos.sortGroups(
+            index.todos.groups,
+            by: SortSpec(key: .property("due"), direction: .ascending),
+            sortContext: ItemSortContext(resolvedPropertiesByPath: index.fixtureObservations())
+        )
         XCTAssertEqual(dueDate.map(\.pagePath), ["beta.md", "alpha.md", "gamma.md"])
 
         let pageName = index.todos.sortGroups(index.todos.groups, by: .todoPageName)

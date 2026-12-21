@@ -455,7 +455,7 @@ cmd_drive() {
     archive-items)
       only_testing=(
         "-only-testing:SpitiTests/ArchiveItemsTests"
-        "-only-testing:SpitiTests/MarkdownReadParserTests"
+        "-only-testing:SpitiTests/NoteMarkdownTests"
       )
       ;;
     hidden-paths)

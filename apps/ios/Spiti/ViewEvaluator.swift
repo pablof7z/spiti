@@ -1572,15 +1572,19 @@ enum ViewEvaluator {
             }
             switch op {
             case .equals, .inList, .notEquals, .notInList:
-                guard let actualID = boundMember(trimmedActual), !wanted.isEmpty else { return false }
-                let members = wanted.compactMap { token in
+                guard !wanted.isEmpty else { return false }
+                let actualID = boundMember(trimmedActual)
+                let actualLabel = HouseholdMember.fallbackName(for: trimmedActual)
+                let matches = wanted.contains { token in
                     let lower = token.lowercased()
-                    if lower == ViewAssigneeToken.currentUser || lower == "me" { return context.currentMemberID }
-                    return boundMember(token)
+                    if lower == ViewAssigneeToken.currentUser || lower == "me" {
+                        if let actualID { return actualID == context.currentMemberID }
+                        return matchesCurrentUserPropertyValue(trimmedActual, context: context)
+                    }
+                    if let targetID = boundMember(token) { return actualID == targetID }
+                    return actualLabel.caseInsensitiveCompare(token) == .orderedSame
                 }
-                guard members.count == wanted.count else { return false }
-                let contains = members.contains(actualID)
-                return op == .equals || op == .inList ? contains : !contains
+                return op == .equals || op == .inList ? matches : !matches
             case .contains: return wanted.contains { trimmedActual.localizedCaseInsensitiveContains($0) }
             default: return true
             }
