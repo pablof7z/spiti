@@ -58,8 +58,8 @@ import io.f7z.spiti.ui.editor.PendingSubNote
 import io.f7z.spiti.ui.editor.PendingSubNoteEditorScreen
 import io.f7z.spiti.ui.editor.PromotedSubNoteResult
 import io.f7z.spiti.ui.editor.SegmentedNoteEditorScreen
-import io.f7z.spiti.ui.editor.bindInlineFilterPath
-import io.f7z.spiti.ui.editor.inlineFilterDirectory
+import io.f7z.spiti.state.bindWorkspaceFilterPath
+import io.f7z.spiti.state.workspaceFilterDirectory
 import io.f7z.spiti.ui.theme.SpitiTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -88,12 +88,12 @@ class EditorAndHistoryUiTest {
         val folder = LogicalPathResolver(paths, emptyList())
         val collision = LogicalPathResolver(paths + "Straße.md", emptyList())
 
-        assertEquals("/", inlineFilterDirectory("README.md", collision::logicalPathForStorage))
-        assertEquals("/", inlineFilterDirectory(host, folder::logicalPathForStorage))
-        val directory = inlineFilterDirectory(host, collision::logicalPathForStorage)
+        assertEquals("/", workspaceFilterDirectory("README.md", collision::logicalPathForStorage))
+        assertEquals("/", workspaceFilterDirectory(host, folder::logicalPathForStorage))
+        val directory = workspaceFilterDirectory(host, collision::logicalPathForStorage)
         assertEquals("/STRASSE", directory)
-        assertEquals("/STRASSE/work", bindInlineFilterPath("./work", directory))
-        assertEquals(null, bindInlineFilterPath("../../work", directory))
+        assertEquals("/STRASSE/work", bindWorkspaceFilterPath("./work", directory))
+        assertEquals(null, bindWorkspaceFilterPath("../../work", directory))
     }
 
     private val aliceId = "11111111-1111-1111-1111-111111111111"

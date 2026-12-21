@@ -29,6 +29,32 @@ class InlineViewDocumentTests {
     private val unchangedPath: (String, String?) -> String? = { path, _ -> path }
 
     @Test
+    fun `inherited relative paths bind at the source of each rule`() {
+        val basePath = "base/team.md"
+        val derivedPath = "other/project.md"
+        val catalog = WorkspacePath.Catalog(listOf(basePath, derivedPath))
+        fun note(path: String, payload: String) = checkNotNull(
+            ViewDocument.parseForExecution(path, "---\ntype: view\n---\n# View\n\n```spiti-view\n$payload\n```\n")
+        )
+        val base = note(basePath, """{"where":["path","under","./work"]}""")
+        val overlay = """{"extends":"../base/team","where":["path","under","./review"]}"""
+        val derived = note(derivedPath, overlay)
+        val bind: (String, String?) -> String? = { operand, directory ->
+            if (operand.startsWith("./")) directory?.let { "${it.trimEnd('/')}/${operand.removePrefix("./")}" }
+            else operand
+        }
+        val lookup: (String) -> WorkspaceView? = { path -> base.takeIf { it.id == path } }
+        val named = ViewDocument.resolveForExecution(derived, catalog, catalog::containingDirectory, bind, lookup)
+        val inline = ViewDocument.resolveInline(
+            checkNotNull(ViewDocument.parseBlockForExecution(overlay)), derivedPath, catalog, "/other", bind,
+            lookupView = lookup,
+        )
+        val expected = Json.parseToJsonElement("""{"all":[["path","under","/base/work"],["path","under","/other/review"]]}""")
+        assertEquals(expected, ViewQueryWire.encodeFilter(checkNotNull(named.resolvedView).filter))
+        assertEquals(expected, ViewQueryWire.encodeFilter(checkNotNull(inline.resolvedView).filter))
+    }
+
+    @Test
     fun `inline version inherits omitted settings and resolves a host relative base`() {
         val basePath = "plans/shared.md"
         val hostPath = "plans/agenda.md"
@@ -268,7 +294,7 @@ class InlineViewDocumentTests {
 
         val inline = checkNotNull(ViewDocument.parseBlock(fields))
         val resolvedInline = checkNotNull(
-            ViewDocument.resolveInline(inline, hostPath, catalog, "/plans", unchangedPath, lookup).resolvedView,
+            ViewDocument.resolveInline(inline, hostPath, catalog, "/plans", unchangedPath, lookupView = lookup).resolvedView,
         )
         val resolved = resolveFile(fileView)
         assertEquals(resolvedInline.viewAs, resolved.viewAs)

@@ -31,6 +31,7 @@ import io.f7z.spiti.domain.views.WorkspaceView
 import io.f7z.spiti.domain.views.ViewDocument
 import io.f7z.spiti.domain.views.ViewEvaluationResult
 import io.f7z.spiti.domain.views.ViewEvaluator
+import io.f7z.spiti.domain.views.ViewResolution
 import io.f7z.spiti.domain.views.ViewSidebarSummary
 import io.f7z.spiti.domain.views.SettingsNode
 import io.f7z.spiti.domain.views.SettingsPathTarget
@@ -79,6 +80,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import uniffi.notes_peer.logicalParentPath
+import uniffi.notes_peer.isExplicitRelativePath
+import uniffi.notes_peer.bindRelativeLogicalPath
 import uniffi.notes_peer.DevicePairingHost
 import uniffi.notes_peer.LocalNotes
 import uniffi.notes_peer.LogicalPathResolver
@@ -253,6 +257,13 @@ data class WorkspaceUiState(
 
     fun viewDefinitionForStorage(storagePath: String): WorkspaceView? =
         fileViews[storagePath.lowercase(Locale.ROOT)]
+
+    fun resolveViewForExecution(view: WorkspaceView): ViewResolution =
+        ViewDocument.resolveForExecution(
+            view, index.notePaths,
+            index.notePaths::containingDirectory,
+            ::bindWorkspaceFilterPath, ::viewDefinitionForStorage,
+        )
 
     fun resolvedAppearance(forNotePath: String? = destination.activeNotePath): AppearanceSettings {
         val scope = forNotePath?.let { LayeredSettingsResolver.scopePath(it) } ?: "/"
@@ -1164,8 +1175,12 @@ class WorkspaceStore(
         val pinnedViews = personalPins.mapNotNull { lookupFileView(it) }
             .filter { builtIndex.entry(it.id)?.isArchived != true }
             .mapNotNull { view ->
-                ViewDocument.resolve(view) { lookupFileView(it, view.id) }
-                    .resolvedView?.copy(isPinned = true)
+                ViewDocument.resolveForExecution(
+                    view, builtIndex.notePaths,
+                    builtIndex.notePaths::containingDirectory,
+                    ::bindWorkspaceFilterPath,
+                    { path -> allFileViews[path.lowercase(Locale.ROOT)] },
+                ).resolvedView?.copy(isPinned = true)
             }
             .distinctBy { it.id }
         val evalCtx = ViewEvaluator.Context(
@@ -3468,3 +3483,13 @@ private fun PeerRoster.toDomainRoster(): HouseholdRoster = HouseholdRoster(
         )
     },
 )
+
+internal fun workspaceFilterDirectory(hostPath: String, logicalPathForStorage: (String) -> String?): String? =
+    logicalPathForStorage(hostPath)?.let(::logicalParentPath)
+
+internal fun bindWorkspaceFilterPath(operand: String, directory: String?): String? =
+    when {
+        !isExplicitRelativePath(operand) -> operand
+        directory == null -> null
+        else -> bindRelativeLogicalPath(operand, directory)
+    }

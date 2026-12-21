@@ -8,7 +8,6 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import io.f7z.spiti.domain.views.WorkspaceView
-import io.f7z.spiti.domain.views.ViewDocument
 import io.f7z.spiti.domain.views.ViewEvaluator
 import io.f7z.spiti.domain.views.ViewPresentation
 import io.f7z.spiti.domain.views.toCalendarMirrorEvent
@@ -168,7 +167,7 @@ class DeviceCalendarMirror(
         state.viewDefinition(key.viewId) ?: state.allViews.firstOrNull { it.id == key.viewId }
 
     private fun resolve(key: CalendarMirrorKey, state: WorkspaceUiState, definition: WorkspaceView): WorkspaceView? =
-        ViewDocument.resolve(definition) { state.viewDefinition(it, definition.id) }.resolvedView
+        state.resolveViewForExecution(definition).resolvedView
 
     private fun removePending(key: CalendarMirrorKey) {
         if (!hasPermissions()) {

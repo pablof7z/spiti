@@ -17,6 +17,7 @@ sealed interface InlineWorkspaceBlock {
         context: ViewEvaluator.Context,
         directory: String?,
         bindPath: (operand: String, directory: String?) -> String?,
+        directoryForDefinition: (String) -> String? = context.index.notePaths::containingDirectory,
         lookupView: (String) -> WorkspaceView?,
     ): InlineWorkspaceContent {
         val catalog = context.index.notePaths
@@ -24,14 +25,14 @@ sealed interface InlineWorkspaceBlock {
         val resolution = when (this) {
             is View -> {
                 val definition = payload ?: return InlineWorkspaceContent.Unavailable(InlineWorkspaceIssue.InvalidView)
-                ViewDocument.resolveInline(definition, hostPath, catalog, directory, bindPath, lookupView)
+                ViewDocument.resolveInline(definition, hostPath, catalog, directory, bindPath, directoryForDefinition, lookupView)
             }
             is Column -> {
                 val column = spec ?: return InlineWorkspaceContent.Unavailable(InlineWorkspaceIssue.InvalidColumn)
                 val board = ViewDocument.resolvePath(column.path, hostPath, catalog, lookupView)
                     ?: return InlineWorkspaceContent.Unavailable(InlineWorkspaceIssue.MissingBoard)
                 boardPath = board.id
-                ViewDocument.resolve(board) { ViewDocument.resolvePath(it, board.id, catalog, lookupView) }
+                ViewDocument.resolveForExecution(board, catalog, directoryForDefinition, bindPath, lookupView)
             }
         }
         val view = when (resolution) {
@@ -57,7 +58,7 @@ sealed interface InlineWorkspaceBlock {
             is View -> {
                 val base = (resolution as ViewResolution.Resolved).basePath?.let(lookupView)
                 val fullPath = base?.id?.takeIf {
-                    payload?.filter?.isEmpty != false && view.filter == base.filter &&
+                    payload?.filter?.isEmpty != false &&
                         view.archived == base.archived && (payload?.sort == null || view.sort == base.sort) &&
                         view.viewAs == base.viewAs && view.todoLayout == base.todoLayout &&
                         view.notesLayout == base.notesLayout && view.calendarLayout == base.calendarLayout &&

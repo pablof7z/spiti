@@ -277,6 +277,7 @@ object ViewDocument {
         catalog: WorkspacePath.Catalog,
         directory: String?,
         bindPath: (operand: String, directory: String?) -> String?,
+        directoryForDefinition: (String) -> String? = catalog::containingDirectory,
         lookupView: (String) -> WorkspaceView?,
     ): ViewResolution {
         val defaultPresentation = payload.viewAs
@@ -289,30 +290,47 @@ object ViewDocument {
             isPinned = false,
             viewAs = defaultPresentation,
         )
-        val authored = resolveUsingBase(payload.extendsPath, { resolvePath(it, hostPath, catalog, lookupView) }) { base ->
-            val merged = payload.applyTo(base ?: defaults)
-            val limit = payload.limit?.coerceIn(1, 100)?.toLong()
-                ?: payload.sort?.limit ?: base?.sort?.limit ?: 10L
-            merged.copy(
-                id = id,
-                title = payload.title ?: base?.title ?: defaults.title,
-                icon = payload.icon ?: base?.icon,
-                extendsPath = base?.id,
-                isPinned = false,
-                showUnreadIndicator = false,
-                sort = merged.sort.copy(limit = limit),
-            )
-        }
-        if (authored !is ViewResolution.Resolved) return authored
         return try {
-            val filter = authored.view.filter.bindPathOperands { operand ->
-                bindPath(operand, directory) ?: throw InvalidPathOperand(operand)
+            val inline = payload.copy(filter = payload.filter?.let { bindFilter(it, directory, bindPath) })
+            resolveUsingBase(inline.extendsPath, { target ->
+                resolvePath(target, hostPath, catalog, lookupView)?.let { base ->
+                    base.copy(filter = bindFilter(base.filter, directoryForDefinition(base.id), bindPath))
+                }
+            }) { base ->
+                val merged = inline.applyTo(base ?: defaults)
+                val limit = payload.limit?.coerceIn(1, 100)?.toLong()
+                    ?: payload.sort?.limit ?: base?.sort?.limit ?: 10L
+                merged.copy(
+                    id = id,
+                    title = payload.title ?: base?.title ?: defaults.title,
+                    icon = payload.icon ?: base?.icon,
+                    extendsPath = base?.id,
+                    isPinned = false,
+                    showUnreadIndicator = false,
+                    sort = merged.sort.copy(limit = limit),
+                )
             }
-            authored.copy(view = authored.view.copy(filter = filter))
         } catch (error: InvalidPathOperand) {
             ViewResolution.InvalidFilterPath(error.operand)
         }
     }
+
+    fun resolveForExecution(
+        view: WorkspaceView,
+        catalog: WorkspacePath.Catalog,
+        directoryForDefinition: (String) -> String?,
+        bindPath: (String, String?) -> String?,
+        lookupView: (String) -> WorkspaceView?,
+    ): ViewResolution = try {
+        fun bound(definition: WorkspaceView): WorkspaceView =
+            definition.copy(filter = bindFilter(definition.filter, directoryForDefinition(definition.id), bindPath))
+        resolve(bound(view)) { target -> resolvePath(target, view.id, catalog, lookupView)?.let(::bound) }
+    } catch (error: InvalidPathOperand) {
+        ViewResolution.InvalidFilterPath(error.operand)
+    }
+
+    private fun bindFilter(filter: FilterGroup, directory: String?, bindPath: (String, String?) -> String?): FilterGroup =
+        filter.bindPathOperands { operand -> bindPath(operand, directory) ?: throw InvalidPathOperand(operand) }
 
     private class InvalidPathOperand(val operand: String) : Exception()
 

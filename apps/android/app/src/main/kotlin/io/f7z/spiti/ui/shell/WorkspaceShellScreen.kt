@@ -71,7 +71,6 @@ import io.f7z.spiti.domain.views.QuickActionSurface
 import io.f7z.spiti.domain.views.ResolvedQuickAction
 import io.f7z.spiti.domain.views.SettingsPathTarget
 import io.f7z.spiti.domain.views.WorkspaceView
-import io.f7z.spiti.domain.views.ViewDocument
 import io.f7z.spiti.domain.views.ViewResolution
 import io.f7z.spiti.domain.views.ViewEvaluator
 import io.f7z.spiti.domain.workspace.NoteChangeEntry
@@ -1022,7 +1021,7 @@ private fun WorkspaceViewContent(
         store.saveView(state.activeGroupId, draft, baseline, expectedSource)
     },
     resolve: (WorkspaceView) -> ViewResolution = { draft ->
-        val resolution = ViewDocument.resolve(draft) { state.viewDefinition(it, draft.id) }
+        val resolution = state.resolveViewForExecution(draft)
         val unavailable = resolution.resolvedView?.let { ViewEvaluator.unavailableProperty(it, state.index) }
         if (unavailable == null) resolution else ViewResolution.InvalidDefinition("Property ‘$unavailable’ is unavailable in this group.")
     },
