@@ -147,6 +147,9 @@ final class SpitiMacAppDelegate: UIResponder, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        MainActor.assumeIsolated {
+            MacKeyModifiers.installLiveMonitorIfNeeded()
+        }
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil &&
            !ProcessInfo.isBenchmarkIsolated {
             MainActor.assumeIsolated {
@@ -551,13 +554,7 @@ struct SpitiApp: App {
                 ))
                 #endif
             }()
-            SpitiCommands(
-                canOpenSettings: canOpenSettings,
-                joinedGroups: pool.groupRegistry.sortedGroups,
-                openGroupInNewWindow: { entry in
-                    openWindow(id: "workspace", value: entry.location)
-                }
-            )
+            SpitiCommands(canOpenSettings: canOpenSettings)
         }
 
         #if targetEnvironment(macCatalyst)

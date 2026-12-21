@@ -98,6 +98,7 @@ struct SidebarGroupSwitcherView: View {
     let onSwitchGroup: (JoinedGroupEntry) async throws -> Void
     let onOpenSettings: () -> Void
     var onWillSwitchGroup: (() -> Void)? = nil
+    var onOpenGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil
 
     @State private var isDropdownPresented = false
     @State private var isTriggerHovered = false
@@ -151,8 +152,23 @@ struct SidebarGroupSwitcherView: View {
                             activeLayoutID: activeLayoutID,
                             isCompactTouch: style == .compactDrawer,
                             isSwitching: isSwitching,
+                            supportsOpenInNewWindow: onOpenGroupInNewWindow != nil,
                             onSelectGroup: { entry in
                                 isDropdownPresented = false
+                                #if targetEnvironment(macCatalyst)
+                                let mods = MacKeyModifiers.currentHardwareModifiers()
+                                    .union(MacKeyModifiers.consumeCurrent())
+                                let disposition = WorkspaceNavigationPolicy.resolve(
+                                    support: .windowOnly,
+                                    surface: .sidebar,
+                                    modifiers: mods,
+                                    modifierMap: KeymapStore.shared.navigationModifiers
+                                )
+                                if disposition == .newWindow, let onOpenGroupInNewWindow {
+                                    onOpenGroupInNewWindow(entry)
+                                    return
+                                }
+                                #endif
                                 if entry.location == activeGroupLocation {
                                     if !activeLayoutID.isDefault {
                                         onSelectLayout?(.default)
@@ -295,6 +311,7 @@ private struct SidebarGroupSwitcherDropdownCard: View {
     let activeLayoutID: WorkspaceLayoutID
     let isCompactTouch: Bool
     let isSwitching: Bool
+    let supportsOpenInNewWindow: Bool
     let onSelectGroup: (JoinedGroupEntry) -> Void
     let onSelectDefaultLayout: () -> Void
     let onSelectLayout: (WorkspaceLayoutID) -> Void
@@ -302,8 +319,27 @@ private struct SidebarGroupSwitcherDropdownCard: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ObservedObject private var keymap = KeymapStore.shared
     @State private var hoveredRowID: String?
     @State private var isManageHovered = false
+
+    private var activeLiveModifiers: NavigationModifiers {
+        #if targetEnvironment(macCatalyst)
+        MacKeyModifiers.state.liveModifiers
+        #else
+        []
+        #endif
+    }
+
+    private var groupFeedforwardSuffix: String? {
+        guard supportsOpenInNewWindow else { return nil }
+        return WorkspaceNavigationPolicy.feedforwardSuffix(
+            for: .windowOnly,
+            surface: .sidebar,
+            modifiers: activeLiveModifiers,
+            modifierMap: keymap.navigationModifiers
+        )
+    }
 
     private static let cardFillColor = Color(uiColor: UIColor { traits in
         traits.userInterfaceStyle == .dark
@@ -492,7 +528,19 @@ private struct SidebarGroupSwitcherDropdownCard: View {
 
                 Spacer(minLength: 8)
 
-                if isChecked {
+                if let feedforward = groupFeedforwardSuffix {
+                    Text(feedforward)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(Color(uiColor: .tertiarySystemFill))
+                        )
+                        .fixedSize()
+                        .accessibilityIdentifier("group-switcher-row-feedforward-\(entry.location.storageIdentifier)")
+                } else if isChecked {
                     Image(systemName: "checkmark")
                         .font(.body.weight(.medium))
                         .foregroundStyle(Color(.label))

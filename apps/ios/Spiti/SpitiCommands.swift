@@ -770,8 +770,6 @@ private final class MacModifierTrackingGestureRecognizer: UIGestureRecognizer, U
 
 struct SpitiCommands: Commands {
     var canOpenSettings: Bool = false
-    var joinedGroups: [JoinedGroupEntry] = []
-    var openGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil
 
     @ObservedObject private var keymap = KeymapStore.shared
     @ObservedObject private var router = WorkspaceCommandRouter.shared
@@ -830,16 +828,6 @@ struct SpitiCommands: Commands {
                 router.dispatch(.command(id: CommandID.newWindow))
             }
             .hotkeyShortcut(shortcut(for: CommandID.newWindow))
-
-            if let openGroupInNewWindow, joinedGroups.count > 1 {
-                Menu("New Window for Group") {
-                    ForEach(joinedGroups) { entry in
-                        Button(entry.name) {
-                            openGroupInNewWindow(entry)
-                        }
-                    }
-                }
-            }
 
             Divider()
 

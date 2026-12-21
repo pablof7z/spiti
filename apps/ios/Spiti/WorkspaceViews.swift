@@ -787,7 +787,7 @@ struct WorkspaceRootView: View {
                     onOpenLauncher: {
                         launcherSession.open()
                     },
-                    onOpenEntry: openEntry,
+                    onOpenEntry: { openEntry($0) },
                     onCreateNote: createNewNote(inDirectory:),
                     onCreateContact: presentNewContact(inDirectory:),
                     onCreateView: presentNewView(inDirectory:),
@@ -1107,7 +1107,7 @@ struct WorkspaceRootView: View {
                 showingWorkspaceContactPicker: $showingWorkspaceContactPicker,
                 newViewTarget: $newViewTarget,
                 newViewErrorMessage: $newViewErrorMessage,
-                onOpenEntry: openEntry
+                onOpenEntry: { openEntry($0) }
             )
         )
         .sheet(isPresented: Binding(
@@ -1320,9 +1320,9 @@ struct WorkspaceRootView: View {
             layoutScope: activeLayoutScope,
             layoutName: activeLayoutDefinition.name,
             presentation: presentationBinding,
-            onOpenNote: { path in
+            onOpenNote: { path, disposition in
                 launcherSession.dismiss()
-                openEntry(path)
+                openEntry(path, disposition: disposition)
             },
             onCreateNote: { path in
                 launcherSession.dismiss()
@@ -1333,13 +1333,13 @@ struct WorkspaceRootView: View {
                     openNewDraft(draft)
                 }
             },
-            onOpenWebURL: { url in
+            onOpenWebURL: { url, disposition in
                 if usesSidebarNavigation {
                     launcherSession.dismiss()
-                    openInAppBrowser(url: url, fromLauncher: true)
+                    openInAppBrowser(url: url, disposition: disposition)
                 } else {
                     pendingLauncherAction = {
-                        openInAppBrowser(url: url, fromLauncher: true)
+                        openInAppBrowser(url: url, disposition: disposition)
                     }
                     launcherSession.dismiss()
                 }
@@ -1358,19 +1358,19 @@ struct WorkspaceRootView: View {
             resolveCommandForTarget: { target in
                 resolveLauncherCommand(for: target)
             },
-            onRunCommand: { command, typedTitle in
+            onRunCommand: { command, typedTitle, disposition in
                 if usesSidebarNavigation {
                     if case .launcherPreset = command.target {
-                        command.perform(typedTitle)
+                        command.perform(typedTitle, disposition)
                     } else {
                         launcherSession.dismiss()
-                        command.perform(typedTitle)
+                        command.perform(typedTitle, disposition)
                     }
                 } else if case .launcherPreset = command.target {
-                    command.perform(typedTitle)
+                    command.perform(typedTitle, disposition)
                 } else {
                     pendingLauncherAction = {
-                        command.perform(typedTitle)
+                        command.perform(typedTitle, disposition)
                     }
                     launcherSession.dismiss()
                 }
@@ -1498,6 +1498,7 @@ struct WorkspaceRootView: View {
             selection: target,
             surface: .note,
             modifiers: modifiers,
+            modifierMap: KeymapStore.shared.navigationModifiers,
             explicitDisposition: disposition?.openDisposition
         )
         WorkspaceNavigator.execute(
@@ -1553,6 +1554,7 @@ struct WorkspaceRootView: View {
             selection: target,
             surface: .note,
             modifiers: modifiers,
+            modifierMap: KeymapStore.shared.navigationModifiers,
             explicitDisposition: disposition?.openDisposition
         )
         WorkspaceNavigator.execute(
@@ -1880,33 +1882,41 @@ struct WorkspaceRootView: View {
         sidebarSelection = layoutController.activeSelection
     }
 
-    private func openEntry(_ selectedPath: String) {
+    private func openEntry(_ selectedPath: String, autoFocus: Bool = false, disposition: OpenDisposition? = nil) {
         let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(selectedPath)
             ? .home
             : .note(path: selectedPath)
         #if targetEnvironment(macCatalyst)
         if usesSidebarNavigation {
-            let modifiers = MacKeyModifiers.consumeCurrent()
-            let disposition = WorkspaceNavigationPolicy.resolve(
-                selection: target,
-                surface: .launcher,
-                modifiers: modifiers
-            )
-            if disposition != .currentPane {
+            let resolvedDisposition: OpenDisposition
+            if let disposition {
+                resolvedDisposition = disposition
+            } else {
+                let modifiers = MacKeyModifiers.consumeCurrent()
+                resolvedDisposition = WorkspaceNavigationPolicy.resolve(
+                    selection: target,
+                    surface: .launcher,
+                    modifiers: modifiers,
+                    modifierMap: KeymapStore.shared.navigationModifiers
+                )
+            }
+            if resolvedDisposition != .currentPane {
                 WorkspaceNavigator.execute(
                     selection: target,
-                    disposition: disposition,
+                    autoFocus: autoFocus,
+                    disposition: resolvedDisposition,
                     sourcePaneID: nil,
                     controller: layoutController,
                     availableSize: macSplitContainerSize,
                     openExternalURL: { openURL($0) },
                     openInNewWindow: { sel, focus in openTargetInDetachedWindow(sel, autoFocus: focus) }
                 )
+                sidebarSelection = layoutController.activeSelection
                 return
             }
         }
         #endif
-        pendingAutoFocusPath = nil
+        pendingAutoFocusPath = autoFocus ? selectedPath : nil
         splitDetailNavPath = []
         compactNavPath = []
         navigateSidebar(to: target)
@@ -1980,18 +1990,12 @@ struct WorkspaceRootView: View {
         #endif
     }
 
-    private func openInAppBrowser(url: URL, fromLauncher: Bool = false) {
+    private func openInAppBrowser(url: URL, disposition: OpenDisposition? = nil) {
         let targetURL = WorkspacePath.browserPaneURL(from: url.absoluteString) ?? WorkspacePath.blankBrowserURL
         let selection: WorkspaceSidebarSelection = .web(url: targetURL.absoluteString)
         #if targetEnvironment(macCatalyst)
-        if fromLauncher, usesSidebarNavigation {
-            let modifiers = MacKeyModifiers.consumeCurrent()
-            let disposition = WorkspaceNavigationPolicy.resolve(
-                selection: selection,
-                surface: .launcher,
-                modifiers: modifiers
-            )
-            let effectiveDisposition: OpenDisposition = disposition == .currentPane ? .newTab : disposition
+        let effectiveDisposition = disposition ?? .newTab
+        if usesSidebarNavigation {
             WorkspaceNavigator.execute(
                 selection: selection,
                 disposition: effectiveDisposition,
@@ -2398,7 +2402,7 @@ struct WorkspaceRootView: View {
                 boundTarget: target,
                 footerVerb: "run"
             )
-        ) { typedTitle in
+        ) { typedTitle, _ in
             executeAndOpenQuickAction(resolved, initialTitle: typedTitle)
         }
     }
@@ -2434,7 +2438,8 @@ struct WorkspaceRootView: View {
             acceptsTypedTitle: Bool = false,
             isDestructive: Bool = false,
             footerVerb: String = "run",
-            perform: @escaping @MainActor (String?) -> Void
+            dispositionSupport: DispositionSupport = .none,
+            perform: @escaping @MainActor (String?, OpenDisposition?) -> Void
         ) {
             commands.append(LauncherCommand(
                 descriptor: LauncherCommandDescriptor(
@@ -2448,7 +2453,8 @@ struct WorkspaceRootView: View {
                     acceptsTypedTitle: acceptsTypedTitle,
                     isDestructive: isDestructive,
                     boundTarget: target,
-                    footerVerb: footerVerb
+                    footerVerb: footerVerb,
+                    dispositionSupport: dispositionSupport
                 ),
                 perform: perform
             ))
@@ -2462,7 +2468,7 @@ struct WorkspaceRootView: View {
             toast: String,
             value: @escaping @MainActor () -> String
         ) {
-            add(id, title: title, category: .clipboard, systemImage: systemImage, keywords: keywords, footerVerb: "copy") { _ in
+            add(id, title: title, category: .clipboard, systemImage: systemImage, keywords: keywords, footerVerb: "copy") { _, _ in
                 UIPasteboard.general.string = value()
                 showCommandPaletteToast(toast)
             }
@@ -2480,17 +2486,17 @@ struct WorkspaceRootView: View {
         // 2. Scoped creation actions (when drilled into a path scope)
         if includeScopedCreation {
             add("create-note", title: "New Note", category: .create, systemImage: "square.and.pencil",
-                keywords: ["new", "create", "note", "page"], footerVerb: "create") { _ in
+                keywords: ["new", "create", "note", "page"], footerVerb: "create") { _, _ in
                 createNewNote(inDirectory: trimmedDir)
             }
             add("create-view", title: "New View", category: .create, systemImage: "rectangle.grid.1x2",
                 keywords: ["new", "create", "view", "kanban", "table", "list", "calendar"],
-                acceptsTypedTitle: true, footerVerb: "create") { typedTitle in
+                acceptsTypedTitle: true, footerVerb: "create") { typedTitle, _ in
                 newViewTarget = CreationDirectoryTarget(directory: trimmedDir, initialTitle: typedTitle ?? "")
             }
             add("create-contact", title: "New Contact", category: .create, systemImage: "person.crop.circle.badge.plus",
                 keywords: ["new", "create", "contact", "person", "people"],
-                acceptsTypedTitle: true, footerVerb: "create") { typedTitle in
+                acceptsTypedTitle: true, footerVerb: "create") { typedTitle, _ in
                 newContactTarget = CreationDirectoryTarget(directory: trimmedDir, initialTitle: typedTitle ?? "")
             }
             for hostCmd in store.pluginHost.launcherCommands() where hostCmd.command.acceptsPathInput {
@@ -2498,7 +2504,8 @@ struct WorkspaceRootView: View {
                 add(hostCmd.canonicalCommandID, title: pluginCmd.title,
                     category: .create, systemImage: pluginCmd.systemImage,
                     keywords: ["plugin", "mount", pluginCmd.title],
-                    acceptsTypedTitle: true, footerVerb: "mount") { typedTitle in
+                    acceptsTypedTitle: true, footerVerb: "mount",
+                    dispositionSupport: pluginCmd.dispositionSupport?.dispositionSupport ?? .none) { typedTitle, disposition in
                     let resolvedInput: String?
                     if let raw = typedTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
                         let scope = trimmedDir.isEmpty ? nil : CanonicalLogicalPath(scopePath)
@@ -2506,7 +2513,7 @@ struct WorkspaceRootView: View {
                     } else {
                         resolvedInput = nil
                     }
-                    runPluginLauncherCommand(hostCmd, input: resolvedInput)
+                    runPluginLauncherCommand(hostCmd, input: resolvedInput, disposition: disposition)
                 }
             }
         }
@@ -2529,54 +2536,15 @@ struct WorkspaceRootView: View {
                 add(CommandID.saveNote, target: .command(id: CommandID.saveNote), title: "Save Note",
                     category: .note, systemImage: "square.and.arrow.down",
                     keywords: ["save", "note", "flush", "sync", "hook"],
-                    footerVerb: "save") { _ in
+                    footerVerb: "save") { _, _ in
                     saveActiveNote()
                 }
-
             }
-
-            #if targetEnvironment(macCatalyst)
-            if !isActiveNote {
-                add("open-new-window", title: "Open in New Window", category: .window,
-                    systemImage: "macwindow.badge.plus",
-                    keywords: ["window", "detached", "new window", "open"], footerVerb: "open") { _ in
-                    openTargetInDetachedWindow(.note(path: notePath), autoFocus: false)
-                }
-                add("open-split-right", title: "Open in Split Right", category: .window,
-                    systemImage: "rectangle.split.2x1",
-                    keywords: ["split", "right", "vertical", "pane", "side by side", "open"], footerVerb: "open") { _ in
-                    WorkspaceNavigator.execute(
-                        selection: .note(path: notePath),
-                        autoFocus: false,
-                        disposition: .split(.right),
-                        sourcePaneID: nil,
-                        controller: layoutController,
-                        availableSize: macSplitContainerSize,
-                        openExternalURL: { openURL($0) },
-                        openInNewWindow: { sel, focus in openTargetInDetachedWindow(sel, autoFocus: focus) }
-                    )
-                }
-                add("open-new-tab", title: "Open in New Tab", category: .window,
-                    systemImage: "plus.square.on.square",
-                    keywords: ["tab", "new tab", "open"], footerVerb: "open") { _ in
-                    WorkspaceNavigator.execute(
-                        selection: .note(path: notePath),
-                        autoFocus: false,
-                        disposition: .newTab,
-                        sourcePaneID: nil,
-                        controller: layoutController,
-                        availableSize: macSplitContainerSize,
-                        openExternalURL: { openURL($0) },
-                        openInNewWindow: { sel, focus in openTargetInDetachedWindow(sel, autoFocus: focus) }
-                    )
-                }
-            }
-            #endif
 
             add("toggle-pin-note", title: pinned ? "Unpin Note" : "Pin Note", category: .note,
                 systemImage: pinned ? "pin.slash" : "pin",
                 keywords: ["pin", "unpin", "favorite", "sidebar"],
-                footerVerb: pinned ? "unpin" : "pin") { _ in
+                footerVerb: pinned ? "unpin" : "pin") { _, _ in
                 do {
                     try store.setPinned(!pinned, path: notePath, in: currentLayoutID)
                     showCommandPaletteToast(pinned ? "Note unpinned" : "Note pinned")
@@ -2587,7 +2555,7 @@ struct WorkspaceRootView: View {
 
             add("page-settings", title: "Page Settings", category: .note, systemImage: "slider.horizontal.3",
                 keywords: ["page", "settings", "properties", "quick actions", "icon", "appearance", "views", "versions", "history"],
-                footerVerb: "open") { _ in
+                footerVerb: "open") { _, _ in
                 commandPalettePageSettingsPath = notePath
             }
 
@@ -2606,7 +2574,7 @@ struct WorkspaceRootView: View {
                 add("archive-note", title: isArchived ? "Unarchive Note" : "Archive Note", category: .note,
                     systemImage: isArchived ? "tray.and.arrow.up" : "archivebox",
                     keywords: isArchived ? ["unarchive", "restore", "archive"] : ["archive", "hide", "done"],
-                    footerVerb: isArchived ? "unarchive" : "archive") { _ in
+                    footerVerb: isArchived ? "unarchive" : "archive") { _, _ in
                     do {
                         try store.setArchived(!isArchived, path: notePath)
                         showCommandPaletteToast(isArchived ? "Note unarchived" : "Note archived")
@@ -2618,7 +2586,7 @@ struct WorkspaceRootView: View {
 
             if !WorkspacePath.isRoot(notePath) {
                 add("delete-note", title: "Delete Note", category: .note, systemImage: "trash",
-                    keywords: ["delete", "remove", "trash"], isDestructive: true, footerVerb: "delete") { _ in
+                    keywords: ["delete", "remove", "trash"], isDestructive: true, footerVerb: "delete") { _, _ in
                     commandPaletteDeletePath = notePath
                 }
             }
@@ -2644,7 +2612,8 @@ struct WorkspaceRootView: View {
             keywords: [String],
             boundTarget: LauncherBoundTarget? = nil,
             footerVerb: String = "run",
-            perform: @escaping @MainActor () -> Void
+            dispositionSupport: DispositionSupport = .none,
+            perform: @escaping @MainActor (OpenDisposition?) -> Void
         ) {
             commands.append(LauncherCommand(
                 descriptor: LauncherCommandDescriptor(
@@ -2656,9 +2625,10 @@ struct WorkspaceRootView: View {
                     systemImage: systemImage,
                     keywords: keywords,
                     boundTarget: boundTarget,
-                    footerVerb: footerVerb
+                    footerVerb: footerVerb,
+                    dispositionSupport: dispositionSupport
                 )
-            ) { _ in perform() })
+            ) { _, disposition in perform(disposition) })
         }
 
         // Contextual active-note commands & quick actions
@@ -2683,13 +2653,13 @@ struct WorkspaceRootView: View {
         if canInsertDocumentBlockInScene {
             add(CommandID.insertInlineView, target: .command(id: CommandID.insertInlineView),
                    title: "Insert Inline View…", category: .note, systemImage: "list.bullet.rectangle",
-                   keywords: ["insert", "view", "filter", "embed"], footerVerb: "insert") {
+                   keywords: ["insert", "view", "filter", "embed"], footerVerb: "insert") { _ in
                 let request = DocumentBlockRequest(.inlineView)
                 documentBlockRequests.send(request)
             }
             add(CommandID.insertKanbanColumn, target: .command(id: CommandID.insertKanbanColumn),
                    title: "Insert Kanban Column", category: .note, systemImage: "rectangle.split.3x1",
-                   keywords: ["insert", "kanban", "column", "embed"], footerVerb: "insert") {
+                   keywords: ["insert", "kanban", "column", "embed"], footerVerb: "insert") { _ in
                 let request = DocumentBlockRequest(.kanbanColumn)
                 documentBlockRequests.send(request)
             }
@@ -2712,7 +2682,8 @@ struct WorkspaceRootView: View {
             systemImage: String,
             keywords: [String],
             boundTarget: LauncherBoundTarget? = nil,
-            footerVerb: String = "run"
+            footerVerb: String = "run",
+            dispositionSupport: DispositionSupport = .none
         ) {
             add(
                 id,
@@ -2722,9 +2693,10 @@ struct WorkspaceRootView: View {
                 systemImage: systemImage,
                 keywords: keywords,
                 boundTarget: boundTarget,
-                footerVerb: footerVerb
-            ) {
-                _ = dispatchCommandTarget(.command(id: id), input: nil)
+                footerVerb: footerVerb,
+                dispositionSupport: dispositionSupport
+            ) { disposition in
+                _ = dispatchCommandTarget(.command(id: id), input: nil, disposition: disposition)
             }
         }
 
@@ -2758,7 +2730,8 @@ struct WorkspaceRootView: View {
             footerVerb: "open")
 
         addDispatched(CommandID.goHome, title: "Go to Home", category: .navigation, systemImage: "house",
-            keywords: ["home", "root", "start"], footerVerb: "open")
+            keywords: ["home", "root", "start"], footerVerb: "open",
+            dispositionSupport: .allPaneTargets(default: .currentPane))
 
         addDispatched(CommandID.layoutNew, title: "Layout: New Layout…",
             subtitle: "Create a live workspace layout",
@@ -2798,8 +2771,9 @@ struct WorkspaceRootView: View {
             let target = LauncherRanker.pathTarget(forStoragePath: viewPath, pathCatalog: store.pathCatalog)
             add("view-\(viewPath)", target: target, title: "Open \(view.title)",
                 category: .views, systemImage: view.systemIcon,
-                keywords: ["view", view.title, view.viewAs.rawValue], footerVerb: "open") {
-                openEntry(viewPath)
+                keywords: ["view", view.title, view.viewAs.rawValue], footerVerb: "open",
+                dispositionSupport: .allPaneTargets(default: .currentPane)) { disposition in
+                openEntry(viewPath, disposition: disposition)
             }
         }
 
@@ -2837,7 +2811,12 @@ struct WorkspaceRootView: View {
             for entry in joinedGroups where entry.location != activeGroupLocation {
                 add("switch-group-\(entry.id)", title: "Switch Group: \(entry.name)",
                     subtitle: "Switch active workspace", category: .groups, systemImage: "person.2",
-                    keywords: ["group", "switch", "workspace", "household", entry.name], footerVerb: "switch") {
+                    keywords: ["group", "switch", "workspace", "household", entry.name], footerVerb: "switch",
+                    dispositionSupport: openGroupInNewWindow != nil ? .windowOnly : .none) { disposition in
+                    if disposition == .newWindow, let openGroupInNewWindow {
+                        openGroupInNewWindow(entry)
+                        return
+                    }
                     Task {
                         #if targetEnvironment(macCatalyst)
                         layoutController.flushAllPanes()
@@ -2855,9 +2834,11 @@ struct WorkspaceRootView: View {
         }
 
         if openBrowserTabAction != nil {
-            addDispatched(CommandID.newBrowserTab, title: "Open Browser Tab", subtitle: "Open a new in-app browser tab",
+            addDispatched(CommandID.newBrowserTab, title: "Open Browser", subtitle: "Open the in-app browser",
                 category: .navigation, systemImage: "globe",
-                keywords: ["browser", "web", "url", "tab", "open", "new", "safari", "http"])
+                keywords: ["browser", "web", "url", "tab", "open", "new", "safari", "http"],
+                footerVerb: "open",
+                dispositionSupport: .allPaneTargets(default: .newTab))
         }
 
         #if targetEnvironment(macCatalyst)
@@ -3024,8 +3005,10 @@ struct WorkspaceRootView: View {
                 category: cmd.acceptsPathInput ? .create : .navigation,
                 systemImage: cmd.systemImage,
                 keywords: ["plugin", cmd.title],
-                perform: {
-                    _ = dispatchCommandTarget(.command(id: hostCmd.canonicalCommandID), input: nil)
+                footerVerb: cmd.dispositionSupport != nil ? "open" : "run",
+                dispositionSupport: cmd.dispositionSupport?.dispositionSupport ?? .none,
+                perform: { disposition in
+                    _ = dispatchCommandTarget(.command(id: hostCmd.canonicalCommandID), input: nil, disposition: disposition)
                 }
             )
         }
@@ -3045,7 +3028,7 @@ struct WorkspaceRootView: View {
                 keywords: ["preset", "launcher", "meta", preset.spec.tab.title, preset.spec.query],
                 footerVerb: "open"
             )
-        ) { _ in
+        ) { _, _ in
             _ = dispatchCommandTarget(.launcherPreset(id: preset.id), input: nil)
         }
     }
@@ -3123,7 +3106,11 @@ struct WorkspaceRootView: View {
     }
 
     @discardableResult
-    private func dispatchCommandTarget(_ target: CommandTarget, input: String?) -> CommandDispatchResult {
+    private func dispatchCommandTarget(
+        _ target: CommandTarget,
+        input: String?,
+        disposition: OpenDisposition? = nil
+    ) -> CommandDispatchResult {
         switch target {
         case .command(let id):
             if id == CommandID.launcher {
@@ -3163,9 +3150,7 @@ struct WorkspaceRootView: View {
                 openSearch(tag: nil, focusField: true)
                 return .executed
             case CommandID.goHome:
-                splitDetailNavPath = []
-                compactNavPath = []
-                navigateSidebar(to: .home)
+                openEntry(WorkspacePath.rootStoragePath, disposition: disposition)
                 return .executed
             case CommandID.settings:
                 openSettings()
@@ -3202,8 +3187,8 @@ struct WorkspaceRootView: View {
                 action()
                 return .executed
             case CommandID.newBrowserTab:
-                guard let action = openBrowserTabAction else { return .unavailable(reason: "Browser tabs unavailable") }
-                action()
+                guard openBrowserTabAction != nil else { return .unavailable(reason: "Browser tabs unavailable") }
+                openInAppBrowser(url: WorkspacePath.blankBrowserURL, disposition: disposition)
                 return .executed
             case CommandID.previousTab:
                 guard let action = macPreviousTabAction else { return .unavailable(reason: "Tabs unavailable") }
@@ -3315,11 +3300,11 @@ struct WorkspaceRootView: View {
                     return .executed
                 }
                 if let hostCmd = store.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == id }) {
-                    runPluginLauncherCommand(hostCmd, input: input)
+                    runPluginLauncherCommand(hostCmd, input: input, disposition: disposition)
                     return .executed
                 }
                 if let cmd = buildGlobalLauncherCommands().first(where: { $0.target == target }) {
-                    cmd.perform(input)
+                    cmd.perform(input, disposition)
                     return .executed
                 }
                 let label = KeymapStore.shared.title(for: target)
@@ -3331,15 +3316,15 @@ struct WorkspaceRootView: View {
             switch store.resolveTarget(forLogicalPath: canonicalPath.rawValue) {
             case .note(let storagePath, let isArchived) where !isArchived:
                 launcherSession.dismiss()
-                openEntry(storagePath)
+                openEntry(storagePath, disposition: disposition)
                 return .executed
             case .root:
                 launcherSession.dismiss()
-                openEntry(WorkspacePath.rootStoragePath)
+                openEntry(WorkspacePath.rootStoragePath, disposition: disposition)
                 return .executed
             case .virtualPlugin(let logicalPath):
                 launcherSession.dismiss()
-                openEntry(logicalPath)
+                openEntry(logicalPath, disposition: disposition)
                 return .executed
             case .folder:
                 launcherSession.open(LauncherPresentationState(
@@ -3357,7 +3342,7 @@ struct WorkspaceRootView: View {
         case .scopedCommand, .quickAction:
             if let cmd = resolveLauncherCommand(for: target) {
                 launcherSession.dismiss()
-                cmd.perform(input)
+                cmd.perform(input, disposition)
                 return .executed
             }
             let label = KeymapStore.shared.title(for: target)

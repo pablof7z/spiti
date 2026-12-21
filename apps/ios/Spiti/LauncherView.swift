@@ -9,13 +9,13 @@ struct LauncherView: View {
     let layoutScope: WorkspaceLayoutScope
     let layoutName: String
     @Binding var presentation: LauncherPresentationState
-    let onOpenNote: (String) -> Void
+    let onOpenNote: (String, OpenDisposition?) -> Void
     let onCreateNote: (String) -> Void
-    let onOpenWebURL: (URL) -> Void
+    let onOpenWebURL: (URL, OpenDisposition?) -> Void
     let globalCommandsProvider: () -> [LauncherCommand]
     let scopedCommandsProvider: (_ scopeDirectory: String, _ scopeNotePath: String?) -> [LauncherCommand]
     let resolveCommandForTarget: (_ target: CommandTarget) -> LauncherCommand?
-    let onRunCommand: (LauncherCommand, _ typedTitle: String?) -> Void
+    let onRunCommand: (LauncherCommand, _ typedTitle: String?, _ disposition: OpenDisposition?) -> Void
     let onRunPromptCommand: (LauncherCommandPrompt, _ scopePath: CanonicalLogicalPath?, _ query: String) -> Void
     let onDismiss: () -> Void
 
@@ -53,13 +53,13 @@ struct LauncherView: View {
         layoutScope: WorkspaceLayoutScope = .fullVault,
         layoutName: String = "Default",
         presentation: Binding<LauncherPresentationState>,
-        onOpenNote: @escaping (String) -> Void,
+        onOpenNote: @escaping (String, OpenDisposition?) -> Void,
         onCreateNote: @escaping (String) -> Void,
-        onOpenWebURL: @escaping (URL) -> Void,
+        onOpenWebURL: @escaping (URL, OpenDisposition?) -> Void,
         globalCommandsProvider: @escaping () -> [LauncherCommand],
         scopedCommandsProvider: @escaping (_ scopeDirectory: String, _ scopeNotePath: String?) -> [LauncherCommand],
         resolveCommandForTarget: @escaping (_ target: CommandTarget) -> LauncherCommand?,
-        onRunCommand: @escaping (LauncherCommand, _ typedTitle: String?) -> Void,
+        onRunCommand: @escaping (LauncherCommand, _ typedTitle: String?, _ disposition: OpenDisposition?) -> Void,
         onRunPromptCommand: @escaping (LauncherCommandPrompt, _ scopePath: CanonicalLogicalPath?, _ query: String) -> Void,
         onDismiss: @escaping () -> Void
     ) {
@@ -117,6 +117,14 @@ struct LauncherView: View {
 
     private var showsKeyboardHints: Bool {
         DevicePlatform.supportsHotkeysUI
+    }
+
+    private var activeLiveModifiers: NavigationModifiers {
+        #if targetEnvironment(macCatalyst)
+        MacKeyModifiers.state.liveModifiers
+        #else
+        []
+        #endif
     }
 
     private var activeRankedItems: [LauncherItem] {
@@ -267,7 +275,7 @@ struct LauncherView: View {
                     keywords: ["preset", "meta", "save", "launcher", "command", "hotkey"],
                     footerVerb: "save"
                 )
-            ) { _ in
+            ) { _, _ in
                 beginSavePreset()
             }
 
@@ -496,6 +504,10 @@ struct LauncherView: View {
                 onBackspaceWhenEmpty: { popScopeLevel() },
                 onSubmit: { submitSelectedItem() },
                 onShiftSubmit: { submitTypedCreateIfPossible() },
+                onDispositionSubmit: { action in
+                    let mods = keymap.navigationModifiers.modifiers(for: action) ?? []
+                    submitSelectedItem(explicitModifiers: mods)
+                },
                 onLauncherCommand: { commandID in
                     handleLauncherScopedCommand(commandID)
                 },
@@ -650,10 +662,18 @@ struct LauncherView: View {
             } else {
                 let currentScope = activeScope
                 let isScoped = currentScope != nil
+                let liveMods = activeLiveModifiers
+                let navModifierMap = keymap.navigationModifiers
                 List {
                     ForEach(items) { item in
                         let isRecordingItem = (recordingTarget != nil && item.target == recordingTarget)
                         let relativeCrumbs = LauncherRanker.relativeBreadcrumbs(for: item, in: currentScope)
+                        let feedforward = WorkspaceNavigationPolicy.feedforwardSuffix(
+                            for: item.dispositionSupport,
+                            surface: .launcher,
+                            modifiers: liveMods,
+                            modifierMap: navModifierMap
+                        )
                         LauncherRowView(
                             item: item,
                             icon: resolvedIcon(for: item),
@@ -661,6 +681,7 @@ struct LauncherView: View {
                             breadcrumbs: resolvedBreadcrumbs(from: relativeCrumbs),
                             isScoped: isScoped,
                             showsKeyboardHints: showsKeyboardHints,
+                            feedforwardSuffix: feedforward,
                             shortcutText: showsKeyboardHints ? item.target.flatMap { keymap.displayString(for: $0) } : nil,
                             shortcutAccessibilityLabel: showsKeyboardHints ? item.target.flatMap { keymap.binding(for: $0)?.accessibilityLabel } : nil,
                             isRecordingHotkey: isRecordingItem,
@@ -785,6 +806,22 @@ struct LauncherView: View {
                         .foregroundStyle(recordingHint == nil ? Color.primary : Color.orange)
                         .fontWeight(.medium)
                         .accessibilityIdentifier("launcher-footer-recording")
+                } else if let activeItem,
+                          let suffix = WorkspaceNavigationPolicy.feedforwardSuffix(
+                              for: activeItem.dispositionSupport,
+                              surface: .launcher,
+                              modifiers: activeLiveModifiers,
+                              modifierMap: keymap.navigationModifiers
+                          ) {
+                    HStack(spacing: 5) {
+                        Text("\(activeLiveModifiers.displaySymbols)↩")
+                            .font(.caption.weight(.semibold).monospaced())
+                            .foregroundStyle(.primary)
+                        Text("\(activeItem.footerVerb.capitalized) \(suffix)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .accessibilityIdentifier("launcher-footer-feedforward")
                 }
 
                 Spacer(minLength: 8)
@@ -969,7 +1006,7 @@ struct LauncherView: View {
         onRunPromptCommand(prompt, presentation.spec.scopePath, presentation.spec.query)
     }
 
-    private func submitSelectedItem() {
+    private func submitSelectedItem(explicitModifiers: NavigationModifiers? = nil) {
         if let prompt = presentation.commandPrompt {
             submitPromptCommand(prompt)
             return
@@ -978,7 +1015,7 @@ struct LauncherView: View {
             submitTypedCreateIfPossible()
             return
         }
-        activate(item)
+        activate(item, explicitModifiers: explicitModifiers)
     }
 
     private func submitTypedCreateIfPossible() {
@@ -1011,7 +1048,7 @@ struct LauncherView: View {
         if let existing = store.paths.first(where: { $0.caseInsensitiveCompare(createPath) == .orderedSame }) {
             historyStore.recordUse(target: LauncherRanker.pathTarget(forStoragePath: existing, pathCatalog: store.pathCatalog))
             isSearchFocused = false
-            onOpenNote(existing)
+            onOpenNote(existing, nil)
         } else {
             clearMacKeyModifiers()
             isSearchFocused = false
@@ -1037,23 +1074,45 @@ struct LauncherView: View {
         refreshTabs(resetSelection: false)
     }
 
-    private func activate(_ item: LauncherItem) {
+    private func activate(_ item: LauncherItem, explicitModifiers: NavigationModifiers? = nil) {
+        let modifiers: NavigationModifiers
+        #if targetEnvironment(macCatalyst)
+        if let explicitModifiers {
+            MacKeyModifiers.clear()
+            modifiers = explicitModifiers
+        } else {
+            modifiers = MacKeyModifiers.consumeCurrent().union(MacKeyModifiers.currentHardwareModifiers())
+        }
+        #else
+        modifiers = []
+        #endif
+
+        let resolvedDisposition: OpenDisposition? = {
+            guard item.dispositionSupport != .none else { return nil }
+            return WorkspaceNavigationPolicy.resolve(
+                support: item.dispositionSupport,
+                surface: .launcher,
+                modifiers: modifiers,
+                modifierMap: keymap.navigationModifiers
+            )
+        }()
+
         switch item.kind {
         case .note(let path, _, _):
             historyStore.recordUse(target: LauncherRanker.pathTarget(forStoragePath: path, pathCatalog: store.pathCatalog))
             isSearchFocused = false
-            onOpenNote(path)
+            onOpenNote(path, resolvedDisposition)
         case .folder(let path):
             let dir = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             let logical = dir.isEmpty ? WorkspacePath.rootLogicalPath : "/\(dir)"
             if let existing = store.pathCatalog.resolveStoragePath(forLogical: logical) {
                 historyStore.recordUse(target: LauncherRanker.pathTarget(forStoragePath: existing, pathCatalog: store.pathCatalog))
                 isSearchFocused = false
-                onOpenNote(existing)
+                onOpenNote(existing, resolvedDisposition)
             } else if dir.isEmpty {
                 historyStore.recordUse(target: .path(.root))
                 isSearchFocused = false
-                onOpenNote(WorkspacePath.rootStoragePath)
+                onOpenNote(WorkspacePath.rootStoragePath, resolvedDisposition)
             } else {
                 clearMacKeyModifiers()
                 historyStore.recordUse(target: .logicalPath(dir))
@@ -1066,7 +1125,7 @@ struct LauncherView: View {
             onCreateNote(path)
         case .webURL(let url):
             isSearchFocused = false
-            onOpenWebURL(url)
+            onOpenWebURL(url, resolvedDisposition)
         case .command(let descriptor, let typedTitle):
             clearMacKeyModifiers()
             if descriptor.id == CommandID.launcherSavePreset {
@@ -1080,7 +1139,7 @@ struct LauncherView: View {
                 } else {
                     isSearchFocused = false
                 }
-                onRunCommand(cmd, typedTitle)
+                onRunCommand(cmd, typedTitle, resolvedDisposition)
             }
         }
     }
@@ -1203,6 +1262,7 @@ private struct LauncherRowView: View {
     let breadcrumbs: [LauncherResolvedBreadcrumb]
     let isScoped: Bool
     let showsKeyboardHints: Bool
+    let feedforwardSuffix: String?
     let shortcutText: String?
     let shortcutAccessibilityLabel: String?
     let isRecordingHotkey: Bool
@@ -1252,6 +1312,20 @@ private struct LauncherRowView: View {
                                 .font(.caption2)
                                 .foregroundStyle(.tertiary)
                                 .accessibilityLabel("Hidden")
+                        }
+
+                        if let feedforwardSuffix {
+                            Text(feedforwardSuffix)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(Color(uiColor: .tertiarySystemFill))
+                                )
+                                .fixedSize()
+                                .accessibilityIdentifier("launcher-row-feedforward-\(item.id)")
                         }
                     }
 
@@ -1499,6 +1573,7 @@ struct QuickOpenTextField: UIViewRepresentable {
     var onBackspaceWhenEmpty: (() -> Void)? = nil
     let onSubmit: () -> Void
     var onShiftSubmit: (() -> Void)? = nil
+    var onDispositionSubmit: ((NavigationModifierAction) -> Void)? = nil
     var onLauncherCommand: ((String) -> Void)? = nil
     var onSelectTab: ((LauncherTab) -> Void)? = nil
     let onCancel: () -> Void
@@ -1602,6 +1677,7 @@ struct QuickOpenTextField: UIViewRepresentable {
         func tabComplete() { parent.onTab?() }
         func backspaceWhenEmpty() { parent.onBackspaceWhenEmpty?() }
         func shiftSubmit() { parent.onShiftSubmit?() }
+        func dispositionSubmit(_ action: NavigationModifierAction) { parent.onDispositionSubmit?(action) }
         func launcherCommand(_ commandID: String) { parent.onLauncherCommand?(commandID) }
         func selectTab(_ tab: LauncherTab) { parent.onSelectTab?(tab) }
         func cancel() { parent.onCancel() }
@@ -1778,14 +1854,7 @@ struct QuickOpenTextField: UIViewRepresentable {
         @objc private func handleDispositionReturn(_ command: UIKeyCommand) {
             guard let raw = command.propertyList as? String,
                   let action = NavigationModifierAction(rawValue: raw) else { return }
-            #if targetEnvironment(macCatalyst)
-            MainActor.assumeIsolated {
-                if let mods = KeymapStore.shared.navigationModifiers.modifiers(for: action) {
-                    MacKeyModifiers.record(flags: mods.uiKeyModifierFlags)
-                }
-            }
-            #endif
-            handlers?.parent.onSubmit()
+            handlers?.dispositionSubmit(action)
         }
         @objc private func handleLauncherScopedCommand(_ command: UIKeyCommand) {
             guard let commandID = command.propertyList as? String else { return }

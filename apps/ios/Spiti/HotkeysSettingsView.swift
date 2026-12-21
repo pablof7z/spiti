@@ -76,6 +76,38 @@ struct HotkeysSettingsView: View {
         }
     }
 
+    #if targetEnvironment(macCatalyst)
+    private static let navigationModifierChordChoices: [NavigationModifiers?] = [
+        nil,
+        [.command],
+        [.shift],
+        [.option],
+        [.control],
+        [.command, .shift],
+        [.command, .option],
+        [.shift, .option],
+        [.control, .shift],
+        [.control, .option],
+    ]
+
+    private var filteredNavigationModifierActions: [NavigationModifierAction] {
+        guard isSearching else { return NavigationModifierAction.allCases }
+        let query = trimmedQuery
+        if "Navigation Modifiers".localizedCaseInsensitiveContains(query) {
+            return NavigationModifierAction.allCases
+        }
+        return NavigationModifierAction.allCases.filter { action in
+            if action.title.localizedCaseInsensitiveContains(query) { return true }
+            if action.feedforwardSuffix.localizedCaseInsensitiveContains(query) { return true }
+            if let mods = keymap.navigationModifiers.modifiers(for: action) {
+                if mods.displaySymbols.localizedCaseInsensitiveContains(query) { return true }
+                if mods.accessibilityNames.joined(separator: " ").localizedCaseInsensitiveContains(query) { return true }
+            }
+            return false
+        }
+    }
+    #endif
+
     private var visibleCategories: [HotkeyCategory] {
         keymap.availableCategories.filter { category in
             !filteredPrimaryBuiltIns(in: category).isEmpty ||
@@ -119,6 +151,26 @@ struct HotkeysSettingsView: View {
 
     var body: some View {
         List {
+            #if targetEnvironment(macCatalyst)
+            if !filteredNavigationModifierActions.isEmpty {
+                Section {
+                    ForEach(filteredNavigationModifierActions) { action in
+                        navigationModifierRow(for: action)
+                    }
+                    if keymap.hasCustomizedNavigationModifiers {
+                        Button("Reset Navigation Modifiers") {
+                            keymap.resetNavigationModifiers()
+                        }
+                        .accessibilityIdentifier("hotkeys-reset-navigation-modifiers")
+                    }
+                } header: {
+                    Text("Navigation Modifiers")
+                } footer: {
+                    Text("Hold a modifier while clicking links, notes, groups, or pressing Return in the Launcher to choose where they open.")
+                }
+            }
+            #endif
+
             if !filteredPresets.isEmpty {
                 Section("Saved Launcher Commands") {
                     ForEach(filteredPresets) { preset in
@@ -171,7 +223,12 @@ struct HotkeysSettingsView: View {
         }
         .listStyle(.insetGrouped)
         .overlay {
-            if visibleCategories.isEmpty && filteredCustomEntries.isEmpty && filteredPresets.isEmpty && isSearching {
+            #if targetEnvironment(macCatalyst)
+            let hasNavMatches = !filteredNavigationModifierActions.isEmpty
+            #else
+            let hasNavMatches = false
+            #endif
+            if !hasNavMatches && visibleCategories.isEmpty && filteredCustomEntries.isEmpty && filteredPresets.isEmpty && isSearching {
                 ContentUnavailableView.search(text: trimmedQuery)
             }
         }
@@ -277,6 +334,52 @@ struct HotkeysSettingsView: View {
     }
 
     // MARK: - Rows
+
+    #if targetEnvironment(macCatalyst)
+    @ViewBuilder
+    private func navigationModifierRow(for action: NavigationModifierAction) -> some View {
+        let current = keymap.navigationModifiers.modifiers(for: action)
+        let choices: [NavigationModifiers?] = {
+            if let current, !Self.navigationModifierChordChoices.contains(current) {
+                return Self.navigationModifierChordChoices + [current]
+            }
+            return Self.navigationModifierChordChoices
+        }()
+        let selection = Binding<NavigationModifiers?>(
+            get: { keymap.navigationModifiers.modifiers(for: action) },
+            set: { keymap.setNavigationModifiers($0, for: action) }
+        )
+
+        Picker(selection: selection) {
+            ForEach(choices, id: \.self) { choice in
+                if let choice {
+                    Text(choice.displaySymbols)
+                        .tag(Optional(choice))
+                } else {
+                    Text("None")
+                        .tag(Optional<NavigationModifiers>.none)
+                }
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(action.title)
+                    if current != action.defaultModifiers {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 6, height: 6)
+                            .accessibilityLabel("Customized")
+                    }
+                }
+                Text("Open \(action.feedforwardSuffix)")
+                    .font(.caption)
+                    .foregroundStyle(HighContrastTint.secondaryText)
+            }
+        }
+        .pickerStyle(.menu)
+        .accessibilityIdentifier("hotkey-nav-modifier-\(action.rawValue)")
+    }
+    #endif
 
     @ViewBuilder
     private func layoutCommandRow(for cmd: DynamicLayoutCommand) -> some View {

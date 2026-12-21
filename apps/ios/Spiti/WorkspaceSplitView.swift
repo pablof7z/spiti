@@ -606,7 +606,8 @@ struct WorkspaceSplitView: View {
                     activeLayoutID: resolvedActiveLayoutID,
                     onSelectLayout: onSelectLayout,
                     onSwitchGroup: onSwitchGroup,
-                    onOpenSettings: onShowSettings
+                    onOpenSettings: onShowSettings,
+                    onOpenGroupInNewWindow: onOpenGroupInNewWindow
                 )
                 .padding(.trailing, 52)
                 .overlay(alignment: .trailing) {
@@ -1093,6 +1094,7 @@ struct WorkspaceSplitView: View {
                 selection: target,
                 surface: .note,
                 modifiers: modifiers,
+                modifierMap: KeymapStore.shared.navigationModifiers,
                 explicitDisposition: disposition?.openDisposition
             )
             WorkspaceNavigator.execute(
@@ -1125,6 +1127,7 @@ struct WorkspaceSplitView: View {
                 selection: target,
                 surface: .note,
                 modifiers: modifiers,
+                modifierMap: KeymapStore.shared.navigationModifiers,
                 explicitDisposition: disposition?.openDisposition
             )
             WorkspaceNavigator.execute(
@@ -1612,7 +1615,8 @@ struct WorkspaceSplitView: View {
         let disposition = WorkspaceNavigationPolicy.resolve(
             selection: target,
             surface: .note,
-            modifiers: modifiers
+            modifiers: modifiers,
+            modifierMap: KeymapStore.shared.navigationModifiers
         )
         guard disposition != .currentPane else { return false }
         return WorkspaceNavigator.execute(

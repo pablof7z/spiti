@@ -1039,13 +1039,13 @@ final class LauncherTests: XCTestCase {
                 historyStore: store.launcherHistory,
                 activeFolder: nil,
                 presentation: binding,
-                onOpenNote: { _ in },
+                onOpenNote: { _, _ in },
                 onCreateNote: { _ in },
-                onOpenWebURL: { _ in },
+                onOpenWebURL: { _, _ in },
                 globalCommandsProvider: { [] },
                 scopedCommandsProvider: { _, _ in [] },
                 resolveCommandForTarget: { _ in nil },
-                onRunCommand: { _, _ in },
+                onRunCommand: { _, _, _ in },
                 onRunPromptCommand: { _, _, _ in },
                 onDismiss: {}
             )
