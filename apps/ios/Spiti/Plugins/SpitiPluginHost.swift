@@ -336,9 +336,18 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         guard let peer = store?.notes else {
             throw FfiPluginError.NotFound(detail: pluginID)
         }
-        return try await Task.detached(priority: .userInitiated) {
-            try peer.queryPlugin(pluginId: pluginID, queryId: queryID, paramsJson: paramsJSON)
-        }.value
+        // Run synchronous Rust FFI (which may long-poll via Thread::park) on a GCD
+        // global queue rather than Swift's cooperative thread pool to avoid starvation.
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let data = try peer.queryPlugin(pluginId: pluginID, queryId: queryID, paramsJson: paramsJSON)
+                    continuation.resume(returning: data)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
     }
 
     func appSettingsEntries() -> [PluginAppSettingsEntry] {
@@ -702,7 +711,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         let pluginSnapshot = store.pathMetadata.pluginPropertySnapshot()
         let isPluginOwned = pluginOwnedPropertyKeys.contains(targetCanonical)
         var bindings: [(logicalPath: String, value: String)] = []
-        for entry in store.index.entries {
+        for entry in store.linkMetadata.entries {
             let pluginValue = pluginSnapshot[entry.path.lowercased()]?[targetCanonical]
             let rawValue: String?
             if isPluginOwned {

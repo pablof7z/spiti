@@ -613,6 +613,93 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertGreaterThan(store.sidebarRevisionTick, afterDeleteSidebarTick)
     }
 
+    func testUpdatedAtSortedFolderSkipsSidebarRebuildWhenEditedNoteAlreadyFirst() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try WorkspaceStore(rootDirectory: root)
+        store.edit("work/older.md", text: "# Older\nBody.\n")
+        Thread.sleep(forTimeInterval: 0.01)
+        store.edit("work/active.md", text: "# Active\nBody.\n")
+
+        try store.setPersonalPathFolderSort(
+            SortSpec(clauses: [SortClause(key: .updatedAt, direction: .descending)]),
+            forScopePath: "/work"
+        )
+        // Warm cachedSidebarTree so `work/active.md` is at index 0.
+        let initialTree = store.sidebarTree
+        let workNode = try XCTUnwrap(initialTree.first(where: { $0.logicalPath == "/work" }))
+        XCTAssertEqual(workNode.children?.first?.notePath, "work/active.md")
+
+        let tickAfterWarm = store.sidebarRevisionTick
+        // Repeated plain-prose edits to the already-first note must NOT rebuild the sidebar.
+        store.edit("work/active.md", text: "# Active\nBody line 2.\n")
+        XCTAssertEqual(store.sidebarRevisionTick, tickAfterWarm)
+        store.edit("work/active.md", text: "# Active\nBody line 3.\n")
+        XCTAssertEqual(store.sidebarRevisionTick, tickAfterWarm)
+
+        // Editing the older sibling DOES change order, so it MUST bump sidebarRevisionTick.
+        Thread.sleep(forTimeInterval: 0.01)
+        store.edit("work/older.md", text: "# Older\nUpdated body.\n")
+        XCTAssertGreaterThan(store.sidebarRevisionTick, tickAfterWarm)
+
+        // After rebuilding, `work/older.md` is now first and further body edits stay cheap.
+        let updatedWorkNode = try XCTUnwrap(store.sidebarTree.first(where: { $0.logicalPath == "/work" }))
+        XCTAssertEqual(updatedWorkNode.children?.first?.notePath, "work/older.md")
+        let tickAfterReorder = store.sidebarRevisionTick
+        store.edit("work/older.md", text: "# Older\nUpdated body 2.\n")
+        XCTAssertEqual(store.sidebarRevisionTick, tickAfterReorder)
+    }
+
+    func testCustomPropertySortedFolderSkipsSidebarRebuildOnBodyOnlyEdit() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try WorkspaceStore(rootDirectory: root)
+        store.edit("work/a.md", text: "---\npriority: 1\n---\n# A\nBody.\n")
+        store.edit("work/b.md", text: "---\npriority: 2\n---\n# B\nBody.\n")
+        try store.setPersonalPathFolderSort(
+            SortSpec(clauses: [SortClause(key: .property("priority"), direction: .ascending)]),
+            forScopePath: "/work"
+        )
+        _ = store.sidebarTree
+        let tickBefore = store.sidebarRevisionTick
+
+        // Body-only edit cannot change custom frontmatter properties.
+        store.edit("work/a.md", text: "---\npriority: 1\n---\n# A\nMore prose.\n")
+        XCTAssertEqual(store.sidebarRevisionTick, tickBefore)
+
+        // Frontmatter property edit MUST bump sidebarRevisionTick.
+        store.edit("work/a.md", text: "---\npriority: 5\n---\n# A\nMore prose.\n")
+        XCTAssertGreaterThan(store.sidebarRevisionTick, tickBefore)
+    }
+
+    func testPlainProseEditDoesNotTriggerPluginComputedMetadataOrIndexRebuild() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try WorkspaceStore(rootDirectory: root)
+        store.edit("notes/agent.md", text: "---\nmosaico-agent: alpha\n---\n# Agent\nInitial.\n")
+        _ = store.index
+        let indexBuildsBefore = store.indexBuildCount
+
+        var callbackCount = 0
+        store.onWorkspaceIndexDidChange = {
+            callbackCount += 1
+            _ = store.pluginHost.noteBindings(propertyKey: "mosaico-agent")
+        }
+
+        // Plain-prose edit must NOT fire onWorkspaceIndexDidChange or rebuild store.index.
+        store.edit("notes/agent.md", text: "---\nmosaico-agent: alpha\n---\n# Agent\nTyping prose.\n")
+        XCTAssertEqual(callbackCount, 0)
+        XCTAssertEqual(store.indexBuildCount, indexBuildsBefore)
+
+        // Frontmatter change MUST fire onWorkspaceIndexDidChange, and noteBindings must still avoid store.index.
+        store.edit("notes/agent.md", text: "---\nmosaico-agent: beta\n---\n# Agent\nTyping prose.\n")
+        XCTAssertEqual(callbackCount, 1)
+        XCTAssertEqual(store.indexBuildCount, indexBuildsBefore)
+    }
+
     func testNoteSummaryCacheInvalidatesOnRevisionTick() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

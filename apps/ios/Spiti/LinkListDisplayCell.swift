@@ -114,7 +114,9 @@ final class SelfSizingLinkListCollectionView: UICollectionView {
         }
         if layoutChanged || dataChanged {
             resetMeasuredHeightTracking(clearCached: next.isEmpty)
-            collectionViewLayout.invalidateLayout()
+            if layoutChanged {
+                collectionViewLayout.invalidateLayout()
+            }
             setNeedsLayout()
             if previous.count != next.count || !reload.isEmpty || !reconfigure.isEmpty {
                 scheduleIntrinsicContentSizeInvalidation()

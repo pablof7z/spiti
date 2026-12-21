@@ -7,17 +7,17 @@ import UIKit
 @MainActor
 final class WorkspaceStore: ObservableObject {
     @Published private(set) var paths: [String] = []
-    @Published private(set) var revisionTick = 0 {
-        didSet {
-            guard oldValue != revisionTick else { return }
-            onWorkspaceIndexDidChange?()
-        }
-    }
+    @Published private(set) var revisionTick = 0
     var onWorkspaceIndexDidChange: (() -> Void)?
     private(set) var sidebarRevisionTick = 0
     private(set) var todosRevisionTick = 0
     private(set) var viewsDefinitionRevisionTick = 0
-    private(set) var linkMetadataTick = 0
+    private(set) var linkMetadataTick = 0 {
+        didSet {
+            guard oldValue != linkMetadataTick else { return }
+            onWorkspaceIndexDidChange?()
+        }
+    }
     private(set) var directoryTopologyRevision = 0
     private(set) var pinnedViewSummariesTick = 0
     @Published private(set) var pathMetadataTick: UInt64 = 0
@@ -1815,6 +1815,20 @@ final class WorkspaceStore: ObservableObject {
         return preview
     }
 
+    private func cachedSidebarSignature(forPath path: String) -> WorkspaceSidebarTree.SidebarSignature? {
+        guard let source = failedDrafts[path]?.markdown ?? markdown[path] else { return nil }
+        if let cached = sidebarSignatureByPath[path] {
+            return cached
+        }
+        let signature = WorkspaceSidebarTree.sidebarSignature(
+            forPath: path,
+            markdown: source,
+            pathCatalog: pathCatalog
+        )
+        sidebarSignatureByPath[path] = signature
+        return signature
+    }
+
     var sidebarTree: [WorkspaceSidebarNode] {
         if cachedSidebarTick != sidebarRevisionTick {
             let includeHidden = showHiddenPaths
@@ -1824,6 +1838,7 @@ final class WorkspaceStore: ObservableObject {
                 from: linkMetadata.entries,
                 pathCatalog: pathCatalog,
                 textForPath: { self.text(for: $0) },
+                signatureForPath: { self.cachedSidebarSignature(forPath: $0) },
                 includeHidden: includeHidden,
                 isHiddenDirectory: hasAnyHidden ? { dir in
                     self.isHidden(scopePath: "/\(dir)")
@@ -1851,6 +1866,86 @@ final class WorkspaceStore: ObservableObject {
 
     func bumpSidebarRevisionForPluginUpdate() {
         sidebarRevisionTick += 1
+    }
+
+    private func sidebarOrderWouldChangeForUpdatedAt(
+        ancestorScope: String,
+        writtenPath: String,
+        writtenScope: String,
+        sortSpec: SortSpec,
+        newUpdatedAt: Date
+    ) -> Bool {
+        guard cachedSidebarTick == sidebarRevisionTick else { return true }
+        guard let children = sidebarChildren(atScope: ancestorScope, in: cachedSidebarTree) else {
+            return true
+        }
+        guard children.count > 1 else { return false }
+
+        let writtenLower = writtenPath.lowercased()
+        let writtenScopeLower = writtenScope.lowercased()
+        guard let affectedIndex = children.firstIndex(where: { node in
+            if node.notePath.caseInsensitiveCompare(writtenPath) == .orderedSame {
+                return true
+            }
+            let dir = node.childDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !dir.isEmpty else { return false }
+            let dirScopeLower = "/\(dir.lowercased())"
+            return writtenScopeLower == dirScopeLower
+                || writtenScopeLower.hasPrefix("\(dirScopeLower)/")
+                || writtenLower.hasPrefix("\(dir.lowercased())/")
+        }) else {
+            return true
+        }
+
+        if let firstClause = sortSpec.clauses.first,
+           firstClause.key == .updatedAt,
+           firstClause.direction == .descending,
+           affectedIndex == 0 {
+            return false
+        }
+
+        let affectedID = children[affectedIndex].id
+        let sortContext = currentItemSortContext
+        let meta = linkMetadata
+        let resorted = ItemSorter.sort(children, by: sortSpec) { node in
+            let entry = meta.entry(forPath: node.notePath)
+            let updatedAt: Date? = node.id == affectedID
+                ? max(node.updatedAt ?? .distantPast, newUpdatedAt)
+                : (node.updatedAt ?? entry?.updatedAt)
+            return SortableItem(
+                title: node.title,
+                canonicalPath: node.notePath,
+                createdAt: node.createdAt ?? entry?.createdAt,
+                updatedAt: updatedAt,
+                lastPresence: sortContext.lastPresence(forPath: node.notePath),
+                matchingCount: nil,
+                properties: entry?.frontmatterProperties ?? [:],
+                pluginProperties: sortContext.pluginProperties(forPath: node.notePath),
+                propertyRegistry: sortContext.propertyRegistry,
+                roster: sortContext.roster
+            )
+        }
+        return resorted.map(\.id) != children.map(\.id)
+    }
+
+    private func sidebarChildren(
+        atScope scope: String,
+        in nodes: [WorkspaceSidebarNode]
+    ) -> [WorkspaceSidebarNode]? {
+        let normalized = LayeredSettingsResolver.normalizePath(scope)
+        if normalized == "/" {
+            return nodes
+        }
+        for node in nodes {
+            if node.logicalPath.caseInsensitiveCompare(normalized) == .orderedSame {
+                return node.children ?? []
+            }
+            if let children = node.children,
+               let found = sidebarChildren(atScope: normalized, in: children) {
+                return found
+            }
+        }
+        return nil
     }
 
     func readOnlyMetadataFields(for rawPath: String) -> [PathMetadataField] {
@@ -2688,10 +2783,23 @@ final class WorkspaceStore: ObservableObject {
             if !sidebarChanged {
                 let writtenScope = LayeredSettingsResolver.scopePath(forNotePath: path, in: pathCatalog)
                 let ancestors = LayeredSettingsResolver.ancestors(of: writtenScope).dropLast()
-                if ancestors.contains(where: {
-                    folderSort(forScopePath: $0).clauses.contains { $0.key == .updatedAt || $0.key.isCustomProperty }
-                }) {
-                    sidebarChanged = true
+                for ancestor in ancestors {
+                    let sortSpec = folderSort(forScopePath: ancestor)
+                    if frontmatterChanged && sortSpec.clauses.contains(where: { $0.key.isCustomProperty }) {
+                        sidebarChanged = true
+                        break
+                    }
+                    if sortSpec.clauses.contains(where: { $0.key == .updatedAt }),
+                       sidebarOrderWouldChangeForUpdatedAt(
+                           ancestorScope: ancestor,
+                           writtenPath: path,
+                           writtenScope: writtenScope,
+                           sortSpec: sortSpec,
+                           newUpdatedAt: now
+                       ) {
+                        sidebarChanged = true
+                        break
+                    }
                 }
             }
         }
