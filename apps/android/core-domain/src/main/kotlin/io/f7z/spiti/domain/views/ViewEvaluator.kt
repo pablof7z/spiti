@@ -49,7 +49,10 @@ object ViewEvaluator {
                     ?.takeIf { PropertySchema.normalizeKey(it) in unavailable }
             }
         }
-        return firstUnavailable(view.filter) ?: view.sort.clauses.firstNotNullOfOrNull { clause ->
+        val columnProperty = if (view.viewAs == ViewPresentation.KANBAN) {
+            view.effectiveKanbanConfig.columns.filterNot { it.isFallback }.firstNotNullOfOrNull { firstUnavailable(it.filter) }
+        } else null
+        return firstUnavailable(view.filter) ?: columnProperty ?: view.sort.clauses.firstNotNullOfOrNull { clause ->
             (clause.key as? SortKey.Property)?.key?.takeIf { PropertySchema.normalizeKey(it) in unavailable }
         }
     }

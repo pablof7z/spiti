@@ -103,6 +103,14 @@ def verify(cli: Path, engine: Path, root: Path) -> None:
         assert selected["title"] != replacement["title"]
         assert selected["title"] == original["title"]
         assert selected["content"] == original["content"]
+
+        spiti("edit", "/views/base", "--content-file", "-", "--prop", "type=view",
+              body='```spiti-view\n{"where":["type","=","view"]}\n```\n')
+        spiti("edit", "/views/derived", "--content-file", "-", "--prop", "type=view",
+              body='```spiti-view\n{"extends":"./base","sort":"-createdAt","limit":1}\n```\n')
+        spiti("edit", "/views/visible", "--content-file", "-", "--prop", "type=view",
+              body='```spiti-view\n{}\n```\n')
+        assert spiti("ls", "--view", "/views/derived") == "/views/visible"
     finally:
         if daemon.poll() is None:
             daemon.terminate()

@@ -578,11 +578,12 @@ pub fn evaluate_hook(hook: &HookConfig, ctx: &NoteEventContext) -> MatchDecision
             ctx.properties
                 .get(&normalized_key(key))
                 .is_some_and(|observation| {
-                    if required == "*" {
-                        !observation.raw.is_empty()
-                    } else {
-                        observation.raw == *required
-                    }
+                    observation.matches_constraint(required)
+                        || (observation.property_type == notes_peer::FfiPropertyType::EntityMember
+                            && ctx
+                                .search_roster
+                                .resolve_member_operand(hook.as_member.as_deref(), required)
+                                .is_some_and(|id| observation.matches_member(id)))
                 })
         });
         if !matches {
@@ -605,73 +606,51 @@ impl HookSearchScope {
     }
 }
 
-/// Hook View routing for a single catalog snapshot. Reading it never needs the search index.
+/// Hook path routing and admission from one file catalog generation.
 pub struct HookSearchCatalog {
-    generation: Option<(Vec<u8>, bool)>,
-    entries: BTreeMap<String, Vec<CatalogEntry>>,
-    path_keys: HashMap<Uuid, String>,
-    resolver: PathResolver,
+    generation: u64,
+    files: notes_peer::checkpoint::FileCatalog,
 }
 
 impl HookSearchCatalog {
-    pub fn load(store: &CheckpointStore) -> Result<Self> {
-        Self::load_snapshot(store, store.applied_version_and_pending(CATALOG_ROOM)?)
-    }
-
-    fn load_snapshot(store: &CheckpointStore, generation: Option<(Vec<u8>, bool)>) -> Result<Self> {
-        let checkpoint = store.load(CATALOG_ROOM)?;
-        let entries = Catalog::load(&checkpoint.document)?.claims();
-        let path_keys = entries
-            .iter()
-            .flat_map(|(key, claims)| {
-                claims
-                    .iter()
-                    .map(move |claim| (claim.document, key.clone()))
-            })
-            .collect();
-        let winning_paths = entries.values().map(|claims| &claims[0].path);
-        let resolver = PathResolver::new(winning_paths.clone());
+    pub fn load(store: &mut CheckpointStore) -> Result<Self> {
         Ok(Self {
-            generation,
-            entries,
-            path_keys,
-            resolver,
+            generation: store.change_log().current_seq(),
+            files: store.file_catalog()?,
         })
     }
 
-    fn cached<'a>(cache: &'a mut Option<Self>, store: &CheckpointStore) -> Result<&'a Self> {
-        let generation = store.applied_version_and_pending(CATALOG_ROOM)?;
-        let reusable = cache.as_ref().is_some_and(|catalog| {
-            catalog.generation == generation && !matches!(&generation, Some((_, true)))
-        });
-        if !reusable {
-            *cache = Some(Self::load_snapshot(store, generation)?);
+    fn cached<'a>(cache: &'a mut Option<Self>, store: &mut CheckpointStore) -> Result<&'a Self> {
+        let generation = store.change_log().current_seq();
+        if cache
+            .as_ref()
+            .is_none_or(|catalog| catalog.generation != generation)
+        {
+            *cache = Some(Self::load(store)?);
         }
         Ok(cache.as_ref().expect("catalog was just loaded or reused"))
-    }
-
-    fn winning_claim_for(&self, document: Uuid) -> Option<&CatalogEntry> {
-        let key = self.path_keys.get(&document)?;
-        self.winning_claim_at(key)
-    }
-
-    fn winning_claim_at(&self, key: &str) -> Option<&CatalogEntry> {
-        self.entries.get(key).map(|claims| &claims[0])
     }
 
     pub fn resolve_note_with_hint(
         &self,
         raw: &str,
     ) -> Result<(LogicalPath, Option<&CatalogEntry>, Option<LogicalPath>)> {
-        let (logical, storage, hint) = resolve_existing_with_hint(raw, &self.resolver)?;
-        let winner = storage.and_then(|path| self.winning_claim_at(&path.comparison_key()));
+        let resolver = self.files.resolver();
+        let (logical, storage, hint) = resolve_existing_with_hint(raw, resolver)?;
+        let winner = storage.and_then(|path| self.files.winning_claim_at(&path));
+        let hint = hint.filter(|path| {
+            resolver
+                .resolve_existing(path)
+                .is_some_and(|resolved| !self.files.is_archived(&resolved))
+        });
         Ok((logical, winner, hint))
     }
 
     fn logical_path(&self, path: &str) -> Option<String> {
         let storage = WorkspacePath::parse_normalized(path).ok()?;
         Some(
-            self.resolver
+            self.files
+                .resolver()
                 .logical_for_storage(&storage)
                 .as_str()
                 .to_owned(),
@@ -680,15 +659,15 @@ impl HookSearchCatalog {
 
     pub fn scope(
         &self,
-        store: &mut CheckpointStore,
+        store: &CheckpointStore,
         view_path: Option<&str>,
         target_path: &str,
         deleted_body: Option<&str>,
     ) -> Result<HookSearchScope> {
-        let catalog = store.file_catalog()?;
-        let target_archived = catalog
+        let archived = self
+            .files
             .is_archived_with_previous_content(&WorkspacePath::parse(target_path)?, deleted_body);
-        Self::make_search_scope(store, &catalog, view_path, target_archived)
+        Self::make_search_scope(store, &self.files, view_path, archived)
     }
 
     fn make_search_scope(
@@ -749,7 +728,15 @@ fn build_search_engine_payload<'a>(
         property_types: roster.property_types.clone(),
         unavailable_property_keys: ctx.unavailable_property_keys.clone(),
         match_only: Some(true),
-        notes: vec![note],
+        notes: if scope
+            .view_definitions
+            .iter()
+            .any(|definition| definition.path == ctx.path)
+        {
+            Vec::new()
+        } else {
+            vec![note]
+        },
         catalog_mappings: &scope.catalog_mappings,
         view_definitions: &scope.view_definitions,
         view: hook.where_clause.as_ref().map(|where_clause| {
@@ -1728,12 +1715,7 @@ fn snapshot_known_notes(
     let files = store.file_catalog()?;
     let projection = peer.property_read_context(store)?;
     let (_, _, unavailable_property_keys) = peer.captured_query_context(&projection);
-    if !store.contains(CATALOG_ROOM)? {
-        return Ok(map);
-    }
-    let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
-    for claims in catalog.claims().values() {
-        let entry = &claims[0];
+    for entry in files.winning_claims() {
         let room = format!("note/{}", entry.document);
         let (text, last_saved_ms, last_version, note_metadata, properties) =
             if store.contains(&room)? {
@@ -2198,7 +2180,6 @@ fn spawn_group_hook_watcher_with_engine(
                     // Reuse the catalog while draining ready hooks, without keeping the
                     // full snapshot resident while the watcher is idle.
                     let mut search_catalog = None;
-                    let mut file_catalog = None;
                     for ((note_uuid, hook_idx, _), pending_info) in ready {
                         let hook = &hooks[hook_idx];
                         let emit_note_saved = pending_info.is_explicit_save
@@ -2207,16 +2188,10 @@ fn spawn_group_hook_watcher_with_engine(
                             && hook.events.contains(&HookEvent::PluginUpdated);
                         let prepared = workspace.with_checkpoint(|store, _| {
                             let catalog = HookSearchCatalog::cached(&mut search_catalog, store)?;
-                            let seq = store.change_log().current_seq();
-                            if file_catalog.as_ref().is_none_or(|(captured, _)| *captured != seq) {
-                                file_catalog = Some((seq, store.file_catalog()?));
-                            }
-                            let Some((_, files)) = &file_catalog else { return Ok(None); };
                             let Some(ctx) = process_ready_note(
                                 &peer,
                                 store,
                                 catalog,
-                                files,
                                 group_id,
                                 current_group_name.clone(),
                                 &markdown_dir,
@@ -2233,7 +2208,7 @@ fn spawn_group_hook_watcher_with_engine(
                                 return Ok(None);
                             }
                             let scope = hook.has_search_query().then(|| {
-                                let scope = HookSearchCatalog::make_search_scope(store, files, hook.view_path.as_deref(), false)?;
+                                let scope = HookSearchCatalog::make_search_scope(store, &catalog.files, hook.view_path.as_deref(), false)?;
                                 Ok::<_, anyhow::Error>((scope, ctx.search_roster.clone()))
                             });
                             Ok(Some((ctx, scope)))
@@ -2457,7 +2432,6 @@ fn process_ready_note(
     peer: &LocalNotes,
     store: &CheckpointStore,
     catalog: &HookSearchCatalog,
-    files: &notes_peer::checkpoint::FileCatalog,
     group_id: Uuid,
     group_name: Option<String>,
     markdown_dir: &Path,
@@ -2468,7 +2442,8 @@ fn process_ready_note(
     emit_plugin_updated: bool,
     known_notes: &mut HashMap<Uuid, KnownNoteState>,
 ) -> Result<Option<NoteEventContext>> {
-    let catalog_path = match catalog.winning_claim_for(note_uuid) {
+    let files = &catalog.files;
+    let catalog_path = match files.winning_claim_for(note_uuid) {
         Some(winner) if winner.document == note_uuid => Some(winner.path.as_str().to_owned()),
         Some(_) => {
             // A live losing claim is neither an update to the winning note nor a deletion.
@@ -3421,7 +3396,7 @@ mod tests {
         let index_version = notes_peer::search_index::SEARCH_INDEX_VERSION_KEY;
         assert_eq!(store.setting(index_version)?, None);
         let mut cache = None;
-        let scope = HookSearchCatalog::cached(&mut cache, &store)?.scope(
+        let scope = HookSearchCatalog::cached(&mut cache, &mut store)?.scope(
             &mut store,
             Some(" /views/child/ "),
             "projects/spiti/a.md",
@@ -3433,7 +3408,7 @@ mod tests {
         assert_eq!(scope.view_definitions[0].path, "views/child.md");
         assert_eq!(scope.view_definitions[1].path, "views/base.md");
 
-        let self_scope = HookSearchCatalog::load(&store)?.scope(
+        let self_scope = HookSearchCatalog::load(&mut store)?.scope(
             &mut store,
             Some("views/child.MD"),
             "views/child.md",
@@ -3442,7 +3417,7 @@ mod tests {
         assert_eq!(self_scope.view_path.as_deref(), Some("views/child.md"));
         assert_eq!(self_scope.view_definitions.len(), 2);
         assert_eq!(self_scope.view_definitions[0].path, "views/child.md");
-        let repeated = HookSearchCatalog::cached(&mut cache, &store)?.scope(
+        let repeated = HookSearchCatalog::cached(&mut cache, &mut store)?.scope(
             &mut store,
             Some("/views/child"),
             "projects/spiti/a.md",
@@ -3471,7 +3446,7 @@ mod tests {
                 confirmed_coverage: None,
             },
         )?;
-        let refreshed = HookSearchCatalog::cached(&mut cache, &store)?.scope(
+        let refreshed = HookSearchCatalog::cached(&mut cache, &mut store)?.scope(
             &mut store,
             Some("/views/child"),
             "projects/spiti/a.md",
@@ -4005,12 +3980,10 @@ esac
         let mut cache = None;
         let mut process = |store: &mut CheckpointStore, note_uuid| -> Result<_> {
             let catalog = HookSearchCatalog::cached(&mut cache, store)?;
-            let files = store.file_catalog()?;
             let Some(ctx) = process_ready_note(
                 &peer,
                 store,
                 catalog,
-                &files,
                 Uuid::nil(),
                 None,
                 dir.path(),
@@ -4048,13 +4021,11 @@ esac
         // exercise the event itself because the deleted note was also the View.
         catalog.delete(&checkpoint.document, winner)?;
         store.save(CATALOG_ROOM, &checkpoint)?;
-        let catalog = HookSearchCatalog::cached(&mut cache, &store)?;
-        let files = store.file_catalog()?;
+        let catalog = HookSearchCatalog::cached(&mut cache, &mut store)?;
         let deleted = process_ready_note(
             &peer,
             &store,
             catalog,
-            &files,
             Uuid::nil(),
             None,
             dir.path(),
@@ -4117,12 +4088,11 @@ esac
         let mut known = ws.with_checkpoint(|store, _| snapshot_known_notes(&peer, store))?;
         let process = |known: &mut HashMap<Uuid, KnownNoteState>| {
             ws.with_checkpoint(|store, _| {
-                let files = store.file_catalog()?;
+                let catalog = HookSearchCatalog::load(store)?;
                 process_ready_note(
                     &peer,
                     store,
-                    &HookSearchCatalog::load(store)?,
-                    &files,
+                    &catalog,
                     group_id,
                     Some("Personal".into()),
                     &md_dir,

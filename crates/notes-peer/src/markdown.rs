@@ -45,7 +45,7 @@ pub fn read_scalar_frontmatter(markdown: &str) -> (&str, Vec<MarkdownProperty>) 
         let mut flow_close: Option<char> = None;
         for line in rest.split_inclusive('\n') {
             let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
-            if trimmed == "---" {
+            if matches!(trimmed, "---" | "...") {
                 closed_at = Some(cursor + line.len());
                 break;
             }

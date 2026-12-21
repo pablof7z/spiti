@@ -2039,10 +2039,17 @@ impl LocalNotes {
             })
             .transpose()?
             .unwrap_or_default();
+        let definition_paths: HashSet<_> = view_definitions
+            .iter()
+            .map(|view| view.path.as_str())
+            .collect();
         let mut notes = Vec::new();
         for entry in catalog.active() {
             let room = &entry.room;
-            let path = entry.path.as_str().to_owned();
+            let path = entry.path.as_str();
+            if definition_paths.contains(path) {
+                continue;
+            }
             if candidate_rooms
                 .as_ref()
                 .is_some_and(|rooms| !rooms.contains(room))
@@ -2055,7 +2062,7 @@ impl LocalNotes {
             let (properties, history) =
                 self.project_note_properties(&store, &group, room, &markdown, document)?;
             notes.push(SearchNote {
-                path,
+                path: path.to_owned(),
                 markdown,
                 created_at_ms: history.created_at_ms,
                 updated_at_ms: history.updated_at_ms,

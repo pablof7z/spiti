@@ -691,19 +691,21 @@ impl DocumentOutline {
     fn read_properties(&self, observations: &ReadProperties) -> BTreeMap<String, Value> {
         use notes_peer::property_schema::{PropertyProvider, normalize_property_key_str};
         let mut fields = BTreeMap::new();
-        // Keep authored YAML spelling and shape for fields admitted by the property reader.
-        for (key, yaml) in &self.properties {
+        // Map canonical keys back to their authored spelling. The owner supplied each value.
+        for key in self.properties.keys() {
             let canonical = normalize_property_key_str(key);
-            if observations
-                .get(&canonical)
-                .is_some_and(|property| property.provider == PropertyProvider::Authored)
+            if let Some(property) = observations.get(&canonical)
+                && property.provider == PropertyProvider::Authored
             {
-                fields.insert(key.clone(), yaml.clone());
+                fields.insert(key.clone(), property.json_scalar());
             }
         }
         for (key, observation) in observations {
-            if observation.provider != PropertyProvider::Authored {
-                fields.insert(key.clone(), Value::String(observation.raw.clone()));
+            if matches!(
+                observation.provider,
+                PropertyProvider::Plugin | PropertyProvider::Presence
+            ) {
+                fields.insert(key.clone(), observation.json_scalar());
             }
         }
         fields

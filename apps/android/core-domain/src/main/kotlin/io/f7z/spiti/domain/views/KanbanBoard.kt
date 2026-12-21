@@ -110,7 +110,7 @@ object KanbanBoard {
         val cards = placements.filter { (entry, _) -> pathKey(entry.path) !in parents }
             .groupBy({ (_, column) -> column.id }) { (entry, column) ->
                 val children = directChildren[pathKey(entry.path)].orEmpty().map { child ->
-                    KanbanChildCard(child, childPropertyValue(column.childPropertyKey, child, roster))
+                    KanbanChildCard(child, childPropertyValue(column.childPropertyKey, child, evalContext))
                 }
                 KanbanCardItem(entry, children)
             }
@@ -145,16 +145,12 @@ object KanbanBoard {
         }
     }
 
-    private fun childPropertyValue(key: String?, entry: WorkspaceEntrySummary, roster: HouseholdRoster?): String? {
-        val property = key?.trim()?.takeIf(String::isNotEmpty) ?: return null
-        val properties = entry.frontmatterProperties
-        if (isAssignee(property)) {
-            val raw = (properties["assigned to"] ?: properties.toSortedMap().entries.firstOrNull { isAssignee(it.key) }?.value)
-                ?.trim()?.takeIf(String::isNotEmpty) ?: return null
-            return roster?.memberForReference(raw)?.name ?: HouseholdMember.fallbackName(raw).trim().ifEmpty { raw }
-        }
-        return (properties[property] ?: properties.entries.firstOrNull { it.key.equals(property, ignoreCase = true) }?.value)
-            ?.trim()?.takeIf(String::isNotEmpty)
+    private fun childPropertyValue(key: String?, entry: WorkspaceEntrySummary, context: ViewEvaluator.Context): String? {
+        val property = key?.let(PropertySchema::normalizeKey)?.takeIf(String::isNotEmpty) ?: return null
+        val observation = context.metadata.resolvedProperties(entry.path)?.get(property) ?: return null
+        val raw = observation.raw.trim().takeIf(String::isNotEmpty) ?: return null
+        if (observation.type != PropertyType.ENTITY_MEMBER) return raw
+        return context.roster?.memberForReference(raw)?.name ?: HouseholdMember.fallbackName(raw).trim().ifEmpty { raw }
     }
 
     fun firstMatchingColumn(

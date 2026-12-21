@@ -258,19 +258,8 @@ fn apply_property(
     };
     let (key, value, base, is_delete) = match &operation {
         PropertyAction::List | PropertyAction::Get { .. } => {
-            use notes_peer::property_schema::{
-                FfiParsedPropertyValue, PropertyObservation, parse_property_value_str,
-            };
             let (projected, unavailable, _) =
                 peer.checkpoint_note_properties(store, &note.room, &note.text, &note.document)?;
-            let read_value = |observation: &PropertyObservation| match parse_property_value_str(
-                &observation.raw,
-                observation.property_type,
-            ) {
-                FfiParsedPropertyValue::Number { value, .. } => serde_json::json!(value),
-                FfiParsedPropertyValue::Boolean { value } => Value::Bool(value),
-                _ => Value::String(observation.raw.clone()),
-            };
             let mut projected_values = projected.values;
             let mut properties: Vec<_> = projected
                 .authored
@@ -279,7 +268,7 @@ fn apply_property(
                     let observation = projected_values.remove(&normalized_key(&property.key))?;
                     Some(Property {
                         key: property.key,
-                        value: read_value(&observation),
+                        value: observation.json_scalar(),
                         yaml: property.yaml,
                     })
                 })
@@ -287,7 +276,7 @@ fn apply_property(
             let mut computed = projected_values.into_iter().collect::<Vec<_>>();
             computed.sort_by(|(left, _), (right, _)| left.cmp(right));
             for (key, observation) in computed {
-                let value = read_value(&observation);
+                let value = observation.json_scalar();
                 properties.push(Property {
                     key,
                     yaml: format_yaml_scalar(&value)?,

@@ -453,8 +453,8 @@ final class KanbanTests: XCTestCase {
         )
         let wrongEntry = try XCTUnwrap(store.index.entries.first(where: { $0.path == "wrong_reviewer.md" }))
         let uuidEntry = try XCTUnwrap(store.index.entries.first(where: { $0.path == "uuid_reviewer.md" }))
-        XCTAssertNil(ViewEvaluator.firstMatchingColumn(for: wrongEntry, in: [reviewerCol], currentMemberID: pabloID, currentMemberNames: ["pablo"]))
-        XCTAssertEqual(ViewEvaluator.firstMatchingColumn(for: uuidEntry, in: [reviewerCol], currentMemberID: pabloID, currentMemberNames: ["pablo"])?.id, "reviewer")
+        XCTAssertNil(ViewEvaluator.firstMatchingColumn(for: wrongEntry, in: [reviewerCol], context: context))
+        XCTAssertEqual(ViewEvaluator.firstMatchingColumn(for: uuidEntry, in: [reviewerCol], context: context)?.id, "reviewer")
     }
 
     func testDuplicateAssigneeAliasCleanupReservedKeysAndDueClear() throws {

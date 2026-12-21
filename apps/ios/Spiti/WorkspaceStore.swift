@@ -3157,7 +3157,9 @@ final class WorkspaceStore: ObservableObject {
                 markdown: text(for: raw.id),
                 directory: pathCatalog.containingDirectory(forStorage: raw.id)
             ) { basePath in
-                guard let base = self.view(at: basePath) else { return nil }
+                guard let locator = try? WorkspacePath.bindFilterPath(
+                    basePath, directory: pathCatalog.containingDirectory(forStorage: raw.id)
+                ), let base = self.view(at: locator) else { return nil }
                 return (base.id, text(for: base.id), pathCatalog.containingDirectory(forStorage: base.id))
             }
             try ViewEvaluator.validate(view, registry: propertyRegistry, unavailable: unavailablePropertyKeys)

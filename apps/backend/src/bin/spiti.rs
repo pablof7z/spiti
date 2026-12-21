@@ -816,7 +816,7 @@ async fn run_hooks_test(cfg: &ResolvedConfig, args: HookTestArgs) -> Result<()> 
         None
     };
 
-    let catalog = HookSearchCatalog::load(&store)?;
+    let catalog = HookSearchCatalog::load(&mut store)?;
     let (logical_path, existing, hint) = catalog.resolve_note_with_hint(&raw_path)?;
     let (canonical_path, note_uuid) = match existing {
         Some(entry) => (entry.path.as_str().to_owned(), entry.document),

@@ -745,7 +745,7 @@ fn discovery_hides_archived_subtrees_but_exact_reads_still_open_them() -> Result
     fs::create_dir_all(notes.join("archive"))?;
     fs::write(
         notes.join("archive.md"),
-        "---\narchived: true\n---\n# Archive\n",
+        "---\narchived: true\n...\n# Archive\n",
     )?;
     fs::write(
         notes.join("archive/child.md"),
@@ -792,7 +792,7 @@ fn discovery_hides_archived_subtrees_but_exact_reads_still_open_them() -> Result
     assert_eq!(workspace.list_live_notes(Some("/archive"))?.1.len(), 2);
     fs::write(
         notes.join("archive.md"),
-        "---\narchived: true\n---\n# Archive\n",
+        "---\narchived: true\n...\n# Archive\n",
     )?;
     workspace.reconcile_files()?;
     {

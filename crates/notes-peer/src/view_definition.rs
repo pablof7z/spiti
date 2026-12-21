@@ -29,10 +29,26 @@ pub fn capture_view_definitions(
     read: impl Fn(&str) -> Result<Option<ViewDefinition>>,
 ) -> Result<Vec<ViewDefinition>> {
     let selected = read(raw)?.with_context(|| format!("View '{raw}' not found in group"))?;
-    let base = view_base_path(&selected.text)
-        .map(|path| read(&path))
-        .transpose()?
-        .flatten();
+    let base = if let Some(requested) = view_base_path(&selected.text) {
+        use crate::logical_path::{LogicalPath, is_explicit_relative_path};
+        let locator = if is_explicit_relative_path(&requested) {
+            LogicalPath::parse(&selected.directory)?
+                .resolve_relative(&requested)
+                .with_context(|| {
+                    format!("View '{}': invalid base path '{requested}'", selected.path)
+                })?
+                .as_str()
+                .to_owned()
+        } else {
+            requested.clone()
+        };
+        read(&locator)?.map(|mut definition| {
+            definition.requested_path = requested;
+            definition
+        })
+    } else {
+        None
+    };
     let mut definitions = vec![selected];
     definitions.extend(base);
     Ok(definitions)

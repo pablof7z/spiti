@@ -2031,7 +2031,7 @@ fn plugin_owned_properties_cli_roundtrip_and_move_lifecycle() {
         .expect("note_id must be present")
         .to_string();
     assert_eq!(read_json["status"], "in-progress");
-    assert_eq!(read_json["mosaico"], "true");
+    assert_eq!(read_json["mosaico"], true);
     assert_eq!(read_json["mosaico-agent"], "vale-700-agy");
 
     // Mutating ONLY a plugin-owned property leaves Markdown byte-for-byte identical.

@@ -215,6 +215,8 @@ pub struct FileCatalog {
     notes: Vec<CatalogNote>,
     by_path: HashMap<String, usize>,
     archived_roots: HashMap<String, WorkspacePath>,
+    winners: HashMap<String, crate::workspace::CatalogEntry>,
+    claim_paths: HashMap<uuid::Uuid, String>,
 }
 
 pub struct CatalogNote {
@@ -231,7 +233,6 @@ impl FileCatalog {
              FROM search_catalog sc
              LEFT JOIN room_checkpoint rc ON rc.room = sc.room
              LEFT JOIN search_note sn ON sn.room = sc.room
-             WHERE sc.room IN (SELECT MIN(room) FROM search_catalog GROUP BY path_lower)
              ORDER BY sc.room",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -249,9 +250,27 @@ impl FileCatalog {
         let mut paths = Vec::new();
         let mut notes = Vec::new();
         let mut direct_archives = Vec::new();
+        let mut winners = HashMap::new();
+        let mut claim_paths = HashMap::new();
         for row in rows {
             let (room, raw_path, exists, directly_archived, timestamps) = row?;
             let path = WorkspacePath::parse(&raw_path)?;
+            let room_id = room
+                .strip_prefix("note/")
+                .context("invalid note room in file catalog")?;
+            let document = uuid::Uuid::parse_str(room_id)?;
+            let key = path.comparison_key();
+            claim_paths.insert(document, key.clone());
+            if winners.contains_key(&key) {
+                continue;
+            }
+            winners.insert(
+                key,
+                crate::workspace::CatalogEntry {
+                    document,
+                    path: path.clone(),
+                },
+            );
             paths.push(path.clone());
             if exists {
                 let directly_archived = match directly_archived {
@@ -292,6 +311,8 @@ impl FileCatalog {
             notes,
             by_path,
             archived_roots: archive_roots,
+            winners,
+            claim_paths,
         })
     }
 
@@ -301,6 +322,25 @@ impl FileCatalog {
 
     pub fn resolver(&self) -> &PathResolver {
         &self.resolver
+    }
+
+    pub fn winning_claim_at(
+        &self,
+        path: &WorkspacePath,
+    ) -> Option<&crate::workspace::CatalogEntry> {
+        self.winners.get(&path.comparison_key())
+    }
+
+    /// Returns the winning claim at a document's path, including when that document lost.
+    pub fn winning_claim_for(
+        &self,
+        document: uuid::Uuid,
+    ) -> Option<&crate::workspace::CatalogEntry> {
+        self.winners.get(self.claim_paths.get(&document)?)
+    }
+
+    pub fn winning_claims(&self) -> impl Iterator<Item = &crate::workspace::CatalogEntry> {
+        self.winners.values()
     }
 
     pub fn exact(&self, path: &WorkspacePath) -> Option<&CatalogNote> {

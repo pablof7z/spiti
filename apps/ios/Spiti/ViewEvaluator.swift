@@ -260,6 +260,11 @@ enum ViewEvaluator {
         if let restriction {
             try validateOperands(restriction, registry: registry, unavailable: unavailable)
         }
+        if view.viewAs == .kanban {
+            for column in view.effectiveKanbanConfig.columns where !column.isFallback {
+                try validateOperands(column.filter, registry: registry, unavailable: unavailable)
+            }
+        }
         if usesSort {
             for clause in view.sort.clauses {
                 if case .property(let key) = clause.key, unavailable.contains(PropertySchema.normalizeKey(key)) {
@@ -558,16 +563,11 @@ enum ViewEvaluator {
         in entry: WorkspaceEntrySummary,
         context: Context
     ) -> String? {
-        let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return nil }
-
-        guard let raw = frontmatterPropertyValue(forKey: key, in: entry)?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty else {
-            return nil
-        }
-        let resolvedType = context.propertyRegistry.resolvedType(forKey: key, sampleRawValue: raw)
-        let parsed = PropertySchema.parseValue(raw, as: resolvedType)
+        let key = PropertySchema.normalizeKey(rawKey)
+        guard let observation = context.propertyRows.observation(for: key, path: entry.path) else { return nil }
+        let raw = observation.raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+        let parsed = PropertySchema.parseValue(raw, as: PropertyType(ffi: observation.propertyType))
         let formatted = PropertySchema.formattedSummaryValue(parsed, raw: raw, roster: context.roster)
         return formatted.isEmpty ? raw : formatted
     }
@@ -575,21 +575,12 @@ enum ViewEvaluator {
     static func firstMatchingColumn(
         for entry: WorkspaceEntrySummary,
         in columns: [KanbanColumn],
-        currentMemberID: UUID?,
-        currentMemberNames: Set<String> = [],
-        context: Context? = nil
+        context: Context
     ) -> KanbanColumn? {
-        let evalContext = context ?? Context(
-            index: WorkspaceIndex(entries: [entry], allTags: [], contactTags: []),
-            textForPath: { _ in "" },
-            currentMemberID: currentMemberID,
-            roster: nil,
-            currentMemberNames: currentMemberNames
-        )
         return firstMatchingColumnInternal(
             for: entry,
             in: columns,
-            context: evalContext,
+            context: context,
             todoGroupsByPath: [:],
             calendarPathsLower: [],
             typoCache: TypoQueryCache()
@@ -624,18 +615,6 @@ enum ViewEvaluator {
         return nil
     }
 
-    private static func frontmatterPropertyValue(
-        forKey key: String,
-        in entry: WorkspaceEntrySummary
-    ) -> String? {
-        let normalizedTarget = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        for (existingKey, value) in entry.frontmatterProperties {
-            if existingKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalizedTarget {
-                return value
-            }
-        }
-        return nil
-    }
 
     private static func makeEntryEvalTarget(
         entry: WorkspaceEntrySummary,
