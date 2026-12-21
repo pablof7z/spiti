@@ -9,6 +9,8 @@ Spiti+ is a native iOS 26 and Mac Catalyst collaborative household notes app (`a
 
 Read [`features/README.md`](./features/README.md) first, then follow the matching feature file as the verification recipe.
 
+Route routine iOS simulator tests to M1 with `~/.agents/skills/m1-simulator-tests/SKILL.md`. For local M3 review, use that skill’s “M3 interactive review” section and hold its single lease through shutdown and evidence capture. The iOS `drive` command resolves the shared iPhone by exact name on M3. Pass the current shared iPad UUID with `--simulator-id` to review iPad behavior. Local M3 XCTest disables parallel worker clones. Use M1 for cases that need another device or a clean simulator.
+
 ## Launch
 
 Spiti+ does not run a long-lived dev server; verification builds the app and test bundle against a dedicated derived data path (`/tmp/verify-spiti-dd`) and launches each run in isolated storage.
@@ -27,7 +29,7 @@ Spiti+ does not run a long-lived dev server; verification builds the app and tes
    ```sh
    .agents/skills/verify-spiti/scripts/verify-spiti.sh snapshot-db /path/to/workspace.sqlite
    ```
-4. **Ready signal:** `doctor` exits `0` (`Doctor passed: environment is ready to drive Spiti+.`), and for interactive simulator UI runs `xcodebuildmcp simulator build-and-run` / `tools/xcode-verify test` launches the app into the seeded workspace (root `Home` or the scenario's target note).
+4. **Ready signal:** `doctor` exits `0` (`Doctor passed: environment is ready to drive Spiti+.`), and for interactive simulator UI runs `tools/xcode-verify test` or a Debug app exported by `tools/xcode-verify` launches the app into the seeded workspace (root `Home` or the scenario's target note).
 5. **Teardown:** Run `.agents/skills/verify-spiti/scripts/verify-spiti.sh cleanup` after every run (pass or fail).
 
 ## Doctor

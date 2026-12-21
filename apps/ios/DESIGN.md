@@ -38,12 +38,15 @@ A document uses its nearest folder selection. An omitted setting inherits, and a
 
 ## Review a running build
 
-From the repository root, use a dedicated simulator for review. Choose an installed compact iPhone and use its UUID. Include an iPad for changes that affect layout or navigation there.
+Use the M1 iOS handoff in `~/.agents/skills/m1-simulator-tests/SKILL.md` for routine testing. Use the same skill’s “M3 interactive review” section for local review on M3. Hold the shared review lease from before boot or install through evidence capture and shutdown. Resolve `NOTES_SIMULATOR_ID` by the exact shared device name. Include the shared iPad for changes that affect its layout or navigation. Send checks that need a fresh or extra simulator to M1.
+
+For a local XCTest review on M3, set `NOTES_XCRESULT` to a fresh result path. Run from the repository root in the leased shell:
 
 ```sh
-xcodebuildmcp simulator list
-xcodebuildmcp simulator test --scheme SpitiUIReview --configuration Debug \
-  --simulator-id "$NOTES_SIMULATOR_ID" --derived-data-path build/notes-ui-review
+xcrun simctl list devices available
+tools/xcode-verify test -project apps/ios/Spiti.xcodeproj -scheme SpitiUIReview \
+  -configuration Debug -destination "platform=iOS Simulator,id=$NOTES_SIMULATOR_ID" \
+  -parallel-testing-enabled NO -resultBundlePath "$NOTES_XCRESULT"
 ```
 
 The review uses fresh local checkpoints and synthetic text. The standard tests exercise the workspace, linked notes, checklists, search, the welcome screen, and local save-failure recovery. The [phone-created groups checks](../../specs/008-phone-created-groups/quickstart.md) exercises the real invite and sync flows. Accessibility audits run on settled screens. The test saves screenshots in the printed `.xcresult`. Open the bundle in Xcode to inspect the screen captures and any audit findings, or export the attachments to an ignored directory. [Apple accessibility audits](https://developer.apple.com/documentation/accessibility/performing-accessibility-audits-for-your-app)
@@ -53,16 +56,15 @@ xcrun xcresulttool export attachments --path "$NOTES_XCRESULT" \
   --output-path build/notes-ui-review/attachments
 ```
 
-For a changed flow, run the app and use its normal entry point. Capture a before and after screenshot when changing an existing layout. Inspect the screenshots beside the relevant HIG or system app pattern, checking hierarchy, obvious next actions, and how much of the screen is available for the task.
+For a changed flow, launch the Debug app built with `tools/xcode-verify` using an [isolated synthetic workspace](../../.agents/skills/verify-spiti/SKILL.md#launch). Use the app’s normal entry point. Capture a before and after screenshot when changing an existing layout. Inspect the screenshots beside the relevant HIG or system app pattern, checking hierarchy, obvious next actions, and how much of the screen is available for the task.
 
 ```sh
-xcodebuildmcp simulator build-and-run --configuration Debug --simulator-id "$NOTES_SIMULATOR_ID"
 xcodebuildmcp simulator screenshot --simulator-id "$NOTES_SIMULATOR_ID"
 xcodebuildmcp ui-automation snapshot-ui --simulator-id "$NOTES_SIMULATOR_ID"
 xcodebuildmcp simulator-management set-appearance --simulator-id "$NOTES_SIMULATOR_ID" --mode dark
 xcrun simctl ui "$NOTES_SIMULATOR_ID" content_size accessibility-extra-extra-extra-large
 ```
 
-Recheck the changed flow in light and dark appearances and at a large accessibility text size. Rerun the automated review with those settings to capture the same screens. On a dedicated review simulator, restore the standard size with `xcrun simctl ui "$NOTES_SIMULATOR_ID" content_size large`. For changes involving navigation or input, exercise Back, dismissal, and the keyboard. For changed controls, check VoiceOver names, traversal, and activation.
+Recheck the changed flow in light and dark appearances and at a large accessibility text size. Rerun the automated review with those settings to capture the same screens. After reviewing, restore the standard size with `xcrun simctl ui "$NOTES_SIMULATOR_ID" content_size large`. For changes involving navigation or input, exercise Back, dismissal, and the keyboard. For changed controls, check VoiceOver names, traversal, and activation.
 
 For changes to how a household member performs a task, give a participant the goal and watch where they hesitate and whether they recognize success. Use an appropriate device for camera and permission flows. Use the verification guide for invite, pending, recovery, and confirmed sync behavior. Use only synthetic or explicitly approved data in captured evidence.
