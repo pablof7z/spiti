@@ -109,7 +109,25 @@ class WorkspaceIndex(
     val propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
     val resolvedPropertiesByPath: Map<String, Map<String, ObservedProperty>> = emptyMap(),
     val unavailablePropertyKeys: Set<String> = emptySet(),
+    private val sourceSearchIndex: WorkspaceSearchIndex? = null,
 ) {
+    fun withLiveProperties(
+        byPath: Map<String, Map<String, ObservedProperty>>,
+        availableKeys: Set<String>,
+    ): WorkspaceIndex {
+        if (byPath.isEmpty() && availableKeys.isEmpty()) return this
+        return WorkspaceIndex(
+            entries = entries, allTags = allTags, contactTags = contactTags,
+            todos = todos, calendar = calendar, allPropertyKeys = allPropertyKeys,
+            summaryPropertyKeys = summaryPropertyKeys, propertyRegistry = propertyRegistry,
+            resolvedPropertiesByPath = resolvedPropertiesByPath.mapValues { (path, captured) ->
+                captured + byPath[path].orEmpty()
+            },
+            unavailablePropertyKeys = unavailablePropertyKeys - availableKeys,
+            sourceSearchIndex = searchIndex,
+        )
+    }
+
     val iconsByPath: Map<String, String> = buildMap {
         for (summary in this@WorkspaceIndex.entries) {
             val ic = summary.icon ?: continue
@@ -129,7 +147,7 @@ class WorkspaceIndex(
         WorkspacePath.Catalog(entries.asSequence().map { it.path }.asIterable())
     }
 
-    val searchIndex: WorkspaceSearchIndex = WorkspaceSearchIndex.build(
+    val searchIndex: WorkspaceSearchIndex = sourceSearchIndex ?: WorkspaceSearchIndex.build(
         entries = entries,
         entriesByLowerPath = entriesByLowerPath,
         todos = todos,

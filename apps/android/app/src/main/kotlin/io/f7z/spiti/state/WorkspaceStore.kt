@@ -63,6 +63,7 @@ import io.f7z.spiti.peer.JoinedGroupEntry
 import io.f7z.spiti.peer.LocalStorageLayout
 import io.f7z.spiti.peer.UserProfile
 import io.f7z.spiti.peer.WorkspaceSyncCoordinator
+import io.f7z.spiti.pluginkit.PluginComputedPropertyKind
 import io.f7z.spiti.pluginkit.PluginGroupMember
 import io.f7z.spiti.pluginkit.PluginNoteMetadataField
 import io.f7z.spiti.pluginkit.SpitiLocalStore
@@ -182,6 +183,11 @@ data class PairingHostSession(
 
 data class EditorSaveIssue(val markdown: String, val message: String)
 
+data class LivePluginProperties(
+    val availableKeys: Set<String>,
+    val rows: Map<String, Map<String, ObservedProperty>>,
+)
+
 data class WorkspaceUiState(
     val isInitialized: Boolean = false,
     val isBusy: Boolean = false,
@@ -210,6 +216,8 @@ data class WorkspaceUiState(
     val fileViews: Map<String, WorkspaceView> = emptyMap(),
     val pinnedPaths: List<String> = emptyList(),
     val index: WorkspaceIndex = WorkspaceIndex(emptyList(), emptyList(), emptyList()),
+    val checkpointIndex: WorkspaceIndex? = null,
+    val livePluginProperties: Map<String, LivePluginProperties> = emptyMap(),
     val sidebarTree: List<WorkspaceSidebarNode> = emptyList(),
     val viewSummaries: List<ViewSidebarSummary> = emptyList(),
     val pinnedItems: List<WorkspaceEntrySummary> = emptyList(),
@@ -513,12 +521,39 @@ class WorkspaceStore(
                         }
                         if (mapped.isNotEmpty()) byStorage[storagePath] = mapped
                     }
+                    val descriptors = pluginHost.computedPropertyDescriptors(pluginId).associate { descriptor ->
+                        val type = when (descriptor.kind) {
+                            PluginComputedPropertyKind.BOOLEAN -> PropertyType.BOOLEAN
+                            PluginComputedPropertyKind.TEXT -> PropertyType.STRING
+                        }
+                        PropertySchema.canonicalPropertyKey(descriptor.key) to type
+                    }
+                    val groupId = _uiState.value.activeGroupId
                     _uiState.update { current ->
+                        if (current.activeGroupId != groupId) return@update current
+                        val live = if (descriptors.isEmpty()) {
+                            current.livePluginProperties - pluginId
+                        } else {
+                            val rows = byStorage.mapValues { (_, fields) ->
+                                fields.mapNotNull { field ->
+                                    val key = PropertySchema.canonicalPropertyKey(field.key)
+                                    val type = descriptors[key] ?: return@mapNotNull null
+                                    key to ObservedProperty(field.value.displayText(), type)
+                                }.toMap()
+                            }
+                            current.livePluginProperties + (pluginId to LivePluginProperties(descriptors.keys, rows))
+                        }
+                        val index = projectPluginProperties(current.checkpointIndex ?: current.index, live)
+                        val context = ViewEvaluator.Context(
+                            index, { current.notesMap[it].orEmpty() }, current.roster?.currentMember?.id,
+                            unseenPaths = current.unseenPaths, roster = current.roster,
+                            groupPresenceByPath = current.groupPresenceByPath,
+                        )
                         current.copy(
-                            pathMetadata = current.pathMetadata.replaceSource(
-                                PathMetadataSource.Plugin(pluginId),
-                                byStorage,
-                            ),
+                            pathMetadata = current.pathMetadata.replaceSource(PathMetadataSource.Plugin(pluginId), byStorage),
+                            livePluginProperties = live,
+                            index = index,
+                            viewSummaries = current.viewSummaries.map { ViewEvaluator.sidebarSummary(it.view, context) },
                         )
                     }
                 }
@@ -1163,8 +1198,11 @@ class WorkspaceStore(
                 ).resolvedView?.copy(isPinned = true)
             }
             .distinctBy { it.id }
+        val previousState = _uiState.value
+        val live = previousState.livePluginProperties.takeIf { previousState.activeGroupId == snapshotData.groupId }.orEmpty()
+        val projectedIndex = projectPluginProperties(builtIndex, live)
         val evalCtx = ViewEvaluator.Context(
-            index = builtIndex,
+            index = projectedIndex,
             textForPath = { notesMap[it] ?: "" },
             currentMemberId = snapshotData.roster?.currentMember?.id,
             unseenPaths = nextUnseen,
@@ -1188,6 +1226,16 @@ class WorkspaceStore(
         )
 
         _uiState.update { current ->
+            val currentLive = current.livePluginProperties.takeIf { current.activeGroupId == snapshotData.groupId }.orEmpty()
+            val index = if (currentLive == live) projectedIndex else projectPluginProperties(builtIndex, currentLive)
+            val summaries = if (currentLive == live) viewSummaries else {
+                val context = ViewEvaluator.Context(
+                    index, { notesMap[it].orEmpty() }, snapshotData.roster?.currentMember?.id,
+                    unseenPaths = nextUnseen, roster = snapshotData.roster,
+                    groupPresenceByPath = current.groupPresenceByPath,
+                )
+                pinnedViews.map { ViewEvaluator.sidebarSummary(it, context) }
+            }
             val nextStatus = snapshotData.syncSnapshot?.let { syncStatus(it.phase, pending) } ?: current.syncStatus
             val missingNote = current.destination is WorkspaceDestination.Note &&
                 current.destination.path !in notesMap &&
@@ -1229,9 +1277,11 @@ class WorkspaceStore(
                     view.copy(isPinned = personalPins.any { it.equals(view.id, ignoreCase = true) })
                 },
                 pinnedPaths = personalPins,
-                index = builtIndex,
+                index = index,
+                checkpointIndex = builtIndex,
+                livePluginProperties = currentLive,
                 sidebarTree = tree,
-                viewSummaries = viewSummaries,
+                viewSummaries = summaries,
                 pinnedItems = personalPins.mapNotNull(builtIndex::entry)
                     .filterNot { it.isView || it.isArchived },
                 linkedDevices = devices,
@@ -2787,6 +2837,21 @@ class WorkspaceStore(
                 setError("Couldn't move note.")
             }
         }
+    }
+
+    private fun projectPluginProperties(
+        index: WorkspaceIndex,
+        plugins: Map<String, LivePluginProperties>,
+    ): WorkspaceIndex {
+        val rows = mutableMapOf<String, MutableMap<String, ObservedProperty>>()
+        for (plugin in plugins.toSortedMap().values) {
+            for ((path, properties) in plugin.rows) {
+                val row = rows.getOrPut(path) { mutableMapOf() }
+                for ((key, value) in properties) row.putIfAbsent(key, value)
+            }
+        }
+        val available = plugins.values.flatMap { it.availableKeys }.toSet()
+        return index.withLiveProperties(rows, available)
     }
 
     private fun displayObservedProperty(observation: ObservedProperty): String {

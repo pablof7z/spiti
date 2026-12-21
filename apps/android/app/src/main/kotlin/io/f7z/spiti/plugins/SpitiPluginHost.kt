@@ -563,13 +563,20 @@ class SpitiPluginHost(
             runPluginHookSafely(emptyList()) { plugin.computedPropertyDescriptors }
         }
 
+    fun computedPropertyDescriptors(pluginId: String): List<PluginComputedPropertyDescriptor> =
+        enabledUIPlugins.filterIsInstance<PluginComputedPropertyProviding>()
+            .firstOrNull { it.pluginId == pluginId }
+            ?.let { plugin -> runPluginHookSafely(emptyList()) { plugin.computedPropertyDescriptors } }
+            .orEmpty()
+
     private fun syncComputedMetadataLifecycle(forceNotifyActive: Boolean) {
         for (plugin in uiPlugins.filterIsInstance<PluginComputedPropertyProviding>()) {
             val id = plugin.pluginId
             val isEnabled = isPluginEnabled(id) && adapter?.activePeer != null
             val wasActive = id in activeComputedMetadataPluginIds
+            val groupId = adapter?.activeGroupId
             val sink = PluginMetadataSink { byLogicalPath ->
-                if (!isPluginEnabled(id)) return@PluginMetadataSink
+                if (!isPluginEnabled(id) || adapter?.activeGroupId != groupId) return@PluginMetadataSink
                 adapter?.replacePluginMetadata(id, byLogicalPath)
             }
             if (isEnabled) {
