@@ -182,4 +182,75 @@ final class KeymapStoreTests: XCTestCase {
             "HotkeysSettingsView must render a native SwiftUI List (.insetGrouped -> UICollectionView)"
         )
     }
+
+    func testNavigationModifierMapPersistsAndResetsInKeymapStore() {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = KeymapStore(defaults: defaults, isMac: true)
+        XCTAssertEqual(store.navigationModifiers, .defaults)
+        XCTAssertFalse(store.hasCustomizedNavigationModifiers)
+        XCTAssertFalse(store.hasCustomizations)
+
+        store.setNavigationModifiers([.option], for: .splitBelow)
+        store.setNavigationModifiers([.shift], for: .newWindow) // steals .shift from .splitRight
+        XCTAssertTrue(store.hasCustomizedNavigationModifiers)
+        XCTAssertTrue(store.hasCustomizations)
+        XCTAssertEqual(store.navigationModifiers.modifiers(for: .splitBelow), [.option])
+        XCTAssertEqual(store.navigationModifiers.modifiers(for: .newWindow), [.shift])
+        XCTAssertNil(store.navigationModifiers.modifiers(for: .splitRight))
+
+        // Reload from UserDefaults
+        let reloaded = KeymapStore(defaults: defaults, isMac: true)
+        XCTAssertEqual(reloaded.navigationModifiers, store.navigationModifiers)
+
+        // Reset navigation modifiers restores defaults
+        reloaded.resetNavigationModifiers()
+        XCTAssertEqual(reloaded.navigationModifiers, .defaults)
+        XCTAssertFalse(reloaded.hasCustomizedNavigationModifiers)
+
+        // resetAll also resets navigation modifiers
+        reloaded.setNavigationModifiers([.control], for: .backgroundTab)
+        XCTAssertTrue(reloaded.hasCustomizations)
+        reloaded.resetAll()
+        XCTAssertEqual(reloaded.navigationModifiers, .defaults)
+        XCTAssertFalse(reloaded.hasCustomizations)
+    }
+
+    func testLauncherReservedKeysDeriveDynamicallyFromNavigationModifierMap() {
+        // Default Mac map binds `.shift` to `.splitRight`, so `.shiftSubmit` is omitted (zero collision)
+        let defaultMacEntries = LauncherReservedKeys.entries(isMac: true, modifierMap: .defaults)
+        XCTAssertFalse(defaultMacEntries.contains(where: { $0.action == .shiftSubmit }))
+        XCTAssertTrue(defaultMacEntries.contains(where: {
+            $0.action == .dispositionSubmit(.splitRight)
+                && $0.binding == HotkeyBinding(key: .returnKey, modifiers: [.shift])
+        }))
+        XCTAssertTrue(defaultMacEntries.contains(where: {
+            $0.action == .dispositionSubmit(.newWindow)
+                && $0.binding == HotkeyBinding(key: .returnKey, modifiers: [.command, .option])
+        }))
+        XCTAssertFalse(defaultMacEntries.contains(where: { $0.action == .dispositionSubmit(.splitBelow) }))
+
+        // Unbinding `.shift` re-enables `.shiftSubmit` (`⇧↩`) and binding `.control` to `.splitBelow` registers `⌃↩`
+        var customMap = NavigationModifierMap.defaults
+        customMap.set(nil, for: .splitRight)
+        customMap.set([.control], for: .splitBelow)
+
+        let customMacEntries = LauncherReservedKeys.entries(isMac: true, modifierMap: customMap)
+        XCTAssertTrue(customMacEntries.contains(where: {
+            $0.action == .shiftSubmit && $0.binding == HotkeyBinding(key: .returnKey, modifiers: [.shift])
+        }))
+        XCTAssertTrue(customMacEntries.contains(where: {
+            $0.action == .dispositionSubmit(.splitBelow)
+                && $0.binding == HotkeyBinding(key: .returnKey, modifiers: [.control])
+        }))
+
+        // Non-Mac keeps `.shiftSubmit` and omits Mac disposition Return chords
+        let iosEntries = LauncherReservedKeys.entries(isMac: false, modifierMap: .defaults)
+        XCTAssertTrue(iosEntries.contains(where: { $0.action == .shiftSubmit }))
+        XCTAssertFalse(iosEntries.contains(where: {
+            if case .dispositionSubmit = $0.action { return true }
+            return false
+        }))
+    }
 }

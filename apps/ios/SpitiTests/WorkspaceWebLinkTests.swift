@@ -150,6 +150,29 @@ final class WorkspaceWebLinkTests: XCTestCase {
             WebPaneNavigationPolicy.classify(url: jsURL, navigationType: .linkActivated, modifierFlags: []),
             .cancel
         )
+
+        // Custom modifier map and fallbackModifiers override defaults cleanly
+        var customMap = NavigationModifierMap.defaults
+        customMap.set([.option], for: .newWindow)
+        XCTAssertEqual(
+            WebPaneNavigationPolicy.classify(
+                url: httpsURL,
+                navigationType: .linkActivated,
+                modifierFlags: [.alternate],
+                modifierMap: customMap
+            ),
+            .openWeb(httpsURL, .newWindow)
+        )
+        XCTAssertEqual(
+            WebPaneNavigationPolicy.classify(
+                url: httpsURL,
+                navigationType: .linkActivated,
+                modifierFlags: [],
+                fallbackModifiers: [.command, .option],
+                modifierMap: .defaults
+            ),
+            .openWeb(httpsURL, .newWindow)
+        )
     }
 
     func testWebViewPoolIsLazyEvictsOnCloseAndEnforcesLRUCap() {
