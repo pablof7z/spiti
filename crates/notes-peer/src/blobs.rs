@@ -229,6 +229,9 @@ pub async fn serve_blob_connection(conn: Connection, store: LocalBlobStore) {
                     let _ = send.finish();
                     return;
                 }
+                if send.write_all(&[STATUS_NOT_FOUND]).await.is_err() {
+                    return;
+                }
                 let tmp = store.blobs_dir().join(format!(".tmp-{}", Uuid::new_v4()));
                 let ok = async {
                     let mut dst = File::create(&tmp)?;
@@ -396,8 +399,7 @@ pub async fn fetch_blob_from_peer(
 }
 
 /// Pushes a locally held blob to a remote peer over `BLOB_ALPN` (streaming disk-to-disk).
-/// The remote peer verifies the BLAKE3 digest and returns `STATUS_OK` immediately if it
-/// already holds the blob.
+/// The receiver reports whether the body is missing before the sender streams it.
 pub async fn push_blob_to_peer(
     conn: &Connection,
     store: &LocalBlobStore,
@@ -415,6 +417,13 @@ pub async fn push_blob_to_peer(
     header[1..33].copy_from_slice(&hash);
     header[33..41].copy_from_slice(&expected_len.to_be_bytes());
     timeout(STREAM_IO_TIMEOUT, send.write_all(&header)).await??;
+    let mut status = [0u8; 1];
+    timeout(STREAM_IO_TIMEOUT, recv.read_exact(&mut status)).await??;
+    match status[0] {
+        STATUS_OK => return Ok(true),
+        STATUS_NOT_FOUND => {}
+        _ => return Ok(false),
+    }
     let mut buf = vec![0u8; CHUNK_BYTES];
     loop {
         let n = file.read(&mut buf)?;
@@ -424,7 +433,90 @@ pub async fn push_blob_to_peer(
         timeout(STREAM_IO_TIMEOUT, send.write_all(&buf[..n])).await??;
     }
     send.finish()?;
-    let mut status = [0u8; 1];
     timeout(STREAM_IO_TIMEOUT, recv.read_exact(&mut status)).await??;
     Ok(status[0] == STATUS_OK)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::{BLOB_ALPN, PeerNetwork};
+    use anyhow::Context;
+    use iroh::SecretKey;
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn existing_blob_sends_no_payload_body() -> Result<()> {
+        let temp = tempdir()?;
+        let sender_store = LocalBlobStore::new(
+            temp.path().join("sender-blobs"),
+            temp.path().join("sender-attachments"),
+        );
+        let payload = vec![0x5a; 1024 * 1024];
+        let (hash, len) = sender_store.ingest_reader(&mut payload.as_slice())?;
+        let sender = PeerNetwork::Loopback.bind(SecretKey::generate(), 0).await?;
+        let receiver = PeerNetwork::Loopback.bind(SecretKey::generate(), 0).await?;
+        let accepted = async {
+            Ok::<_, anyhow::Error>(receiver.accept().await.context("receiver closed")?.await?)
+        };
+        let connect =
+            async { Ok::<_, anyhow::Error>(sender.connect(receiver.addr(), BLOB_ALPN).await?) };
+        let (outbound, inbound) = tokio::try_join!(connect, accepted)?;
+
+        let received_payload = tokio::spawn(async move {
+            let (mut response, mut request) = inbound.accept_bi().await?;
+            let mut header = [0u8; 41];
+            request.read_exact(&mut header).await?;
+            response.write_all(&[STATUS_OK]).await?;
+            response.finish()?;
+            let mut received = 0usize;
+            let mut buf = [0u8; CHUNK_BYTES];
+            loop {
+                match request.read(&mut buf).await {
+                    Ok(Some(n)) => received += n,
+                    Ok(None) | Err(_) => break,
+                }
+            }
+            Ok::<_, anyhow::Error>(received)
+        });
+
+        assert!(push_blob_to_peer(&outbound, &sender_store, hash, len).await?);
+        assert_eq!(received_payload.await??, 0);
+        sender.close().await;
+        receiver.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn missing_blob_streams_and_verifies_before_install() -> Result<()> {
+        let temp = tempdir()?;
+        let sender_store = LocalBlobStore::new(
+            temp.path().join("sender-blobs"),
+            temp.path().join("sender-attachments"),
+        );
+        let receiver_store = LocalBlobStore::new(
+            temp.path().join("receiver-blobs"),
+            temp.path().join("receiver-attachments"),
+        );
+        let payload = vec![0x3c; 512 * 1024];
+        let (hash, len) = sender_store.ingest_reader(&mut payload.as_slice())?;
+        let sender = PeerNetwork::Loopback.bind(SecretKey::generate(), 0).await?;
+        let receiver = PeerNetwork::Loopback.bind(SecretKey::generate(), 0).await?;
+        let accepted = async {
+            Ok::<_, anyhow::Error>(receiver.accept().await.context("receiver closed")?.await?)
+        };
+        let connect =
+            async { Ok::<_, anyhow::Error>(sender.connect(receiver.addr(), BLOB_ALPN).await?) };
+        let (outbound, inbound) = tokio::try_join!(connect, accepted)?;
+        let receiver_task = tokio::spawn(serve_blob_connection(inbound, receiver_store.clone()));
+
+        assert!(push_blob_to_peer(&outbound, &sender_store, hash, len).await?);
+        assert_eq!(fs::read(receiver_store.blob_path(&hash))?, payload);
+
+        drop(outbound);
+        sender.close().await;
+        receiver.close().await;
+        receiver_task.await?;
+        Ok(())
+    }
 }
