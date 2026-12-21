@@ -252,8 +252,8 @@ def exercise_search(cli, socket, group, daemon_flags):
     assert estimates["matchingNotePaths"] == [f"/{prefix}/utilities"], estimates
 
     for invalid, message in [
-        ({"viewAs": "todos", "filter": {}}, "Unknown query field 'filter'"),
-        ({"viewAs": "todos", "wher": {"all": []}}, "Unknown query field"),
+        ({"viewAs": "todos", "filter": {}}, "Unknown View option 'filter'"),
+        ({"viewAs": "todos", "wher": {"all": []}}, "Unknown View option"),
         ({"where": ["property:Inspection day", ">=", "next7Days"]}, "Expected a date"),
         ({"where": ["property:Inspection day", ">=", [7, "days", "forwards"]]}, "for a relative date"),
         ({"where": ["property:Inspection day", ">=", [7, "fortnights", "ago"]]}, "for a relative date"),
@@ -265,12 +265,12 @@ def exercise_search(cli, socket, group, daemon_flags):
         assert rejected.returncode != 0 and not rejected.stdout and message in rejected.stderr, (invalid, rejected)
 
     contacts = search(["--view", "-", "--text", "Niki"], json.dumps(
-        {"id": "contacts", "title": "Contacts", "viewAs": "contacts"}
+        {"title": "Contacts", "viewAs": "contacts"}
     ))
     assert [entry["path"] for entry in contacts["entries"]] == ["/contacts/plumber"], contacts
 
     matching_calendar = search(["--view", "-", "--text", "Utilities", "--time-zone", zone],
-                               json.dumps({"id": "calendar", "title": "Calendar", "viewAs": "calendar"}))
+                               json.dumps({"title": "Calendar", "viewAs": "calendar"}))
     assert matching_calendar["calendarItems"][0]["propertyType"] == "date", matching_calendar
     assert matching_calendar["calendarItems"][0]["startMs"] == int(
         dt.datetime.combine(upcoming, dt.time(), ZoneInfo(zone)).timestamp() * 1000
