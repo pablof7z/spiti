@@ -1,7 +1,8 @@
 use std::{
     fs::{self, File},
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use rustix::{
@@ -42,6 +43,7 @@ coverage/
 ";
 
 const MAX_IGNORE_FILE_BYTES: usize = 512 * 1024;
+static IGNORE_SEED_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// Returns the default global ignore file path (`~/.spiti/ignore`, or `SPITI_IGNORE_FILE` if set).
 pub fn default_global_ignore_path() -> Option<PathBuf> {
@@ -67,18 +69,31 @@ pub fn load_or_seed_global_ignore(path: Option<&Path>) -> String {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    // Best-effort atomic seed only if absent (never overwrite user edits).
-    if !path.exists() {
-        let _ = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .and_then(|mut file| {
-                use std::io::Write;
-                file.write_all(DEFAULT_IGNORE_CONTENT.as_bytes())
-            });
-    }
+    seed_global_ignore_atomically(path);
     fs::read_to_string(path).unwrap_or_else(|_| DEFAULT_IGNORE_CONTENT.to_owned())
+}
+
+/// Publishes complete default contents with create-only semantics. Writing the
+/// destination directly lets a concurrent opener observe an empty/partial file.
+fn seed_global_ignore_atomically(path: &Path) {
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    let sequence = IGNORE_SEED_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let temporary = parent.join(format!(
+        ".spiti-ignore-seed-{}-{sequence}",
+        std::process::id()
+    ));
+    let seeded = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .and_then(|mut file| file.write_all(DEFAULT_IGNORE_CONTENT.as_bytes()))
+        .and_then(|()| fs::hard_link(&temporary, path));
+    let _ = fs::remove_file(&temporary);
+    // An existing destination won the race; other errors are non-fatal because
+    // the caller falls back to in-memory defaults if the final read fails.
+    let _ = seeded;
 }
 
 #[derive(Clone, Debug)]
@@ -388,6 +403,7 @@ fn match_char_class(pat: &[char], ch: char) -> Option<(bool, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Barrier};
 
     #[test]
     fn default_rules_ignore_common_build_dirs_and_keep_notes() {
@@ -403,6 +419,28 @@ mod tests {
         // Directory-only rule `build/` does not ignore a regular file named `build`.
         assert!(!stack.is_ignored("build", false));
         assert!(stack.is_ignored("build", true));
+    }
+
+    #[test]
+    fn concurrent_first_openers_only_observe_complete_default_rules() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ignore");
+        let barrier = Arc::new(Barrier::new(24));
+        let readers = (0..24)
+            .map(|_| {
+                let path = path.clone();
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    load_or_seed_global_ignore(Some(&path))
+                })
+            })
+            .collect::<Vec<_>>();
+
+        for reader in readers {
+            assert_eq!(reader.join().unwrap(), DEFAULT_IGNORE_CONTENT);
+        }
+        assert_eq!(fs::read_to_string(path).unwrap(), DEFAULT_IGNORE_CONTENT);
     }
 
     #[test]

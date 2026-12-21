@@ -1377,10 +1377,7 @@ async fn selective_pairing_phase2_ack_failure_revokes_minted_peers_and_consumes_
 
     // Zero ghost peers remain on active group, inactive group, or inactive group's remote peer.
     assert_eq!(personal_host.linked_devices().unwrap().len(), 1);
-    assert_eq!(
-        linked_devices_at_state_path(family_path).unwrap().len(),
-        1
-    );
+    assert_eq!(linked_devices_at_state_path(family_path).unwrap().len(), 1);
     let daemon_roster = family_daemon.roster().unwrap().unwrap();
     let alice_on_daemon = daemon_roster
         .members
@@ -1503,15 +1500,9 @@ async fn selective_pairing_invalid_device_class_is_rejected_without_killing_host
         .create_group("Personal".into(), "Alice".into(), true)
         .unwrap();
 
-    let host = DevicePairingHost::start(
-        Some(personal.clone()),
-        vec![],
-        "Alice".into(),
-        None,
-        true,
-    )
-    .await
-    .unwrap();
+    let host = DevicePairingHost::start(Some(personal.clone()), vec![], "Alice".into(), None, true)
+        .await
+        .unwrap();
     let token = host.pairing_token();
     let invite = PairingInvite::decode(&token).unwrap();
     let host_task = tokio::spawn({

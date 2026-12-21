@@ -141,7 +141,9 @@ impl PathScope {
     pub fn matches_workspace_path(&self, path: &WorkspacePath, resolver: &PathResolver) -> bool {
         match &self.0 {
             PersistedScope::Unrestricted => true,
-            PersistedScope::Prefixes(_) => self.matches_logical(&resolver.logical_for_storage(path)),
+            PersistedScope::Prefixes(_) => {
+                self.matches_logical(&resolver.logical_for_storage(path))
+            }
         }
     }
 
@@ -242,7 +244,9 @@ impl EffectiveScope {
     pub fn matches_workspace_path(&self, path: &WorkspacePath, resolver: &PathResolver) -> bool {
         match &self.0 {
             IntersectedScope::Unrestricted => true,
-            IntersectedScope::Prefixes(_) => self.matches_logical(&resolver.logical_for_storage(path)),
+            IntersectedScope::Prefixes(_) => {
+                self.matches_logical(&resolver.logical_for_storage(path))
+            }
         }
     }
 
@@ -271,9 +275,17 @@ mod tests {
 
     #[test]
     fn parse_normalizes_deduplicates_prunes_and_sorts() {
-        assert!(PathScope::parse::<[&str; 0], _>([]).unwrap().is_unrestricted());
+        assert!(
+            PathScope::parse::<[&str; 0], _>([])
+                .unwrap()
+                .is_unrestricted()
+        );
         assert!(PathScope::parse(["/"]).unwrap().is_unrestricted());
-        assert!(PathScope::parse(["/journal", "///"]).unwrap().is_unrestricted());
+        assert!(
+            PathScope::parse(["/journal", "///"])
+                .unwrap()
+                .is_unrestricted()
+        );
         assert!(PathScope::parse([""]).is_err());
         assert!(PathScope::parse(["/", ""]).is_err());
 
@@ -296,7 +308,10 @@ mod tests {
         let unres = PathScope::unrestricted();
         let unres_json = serde_json::to_string(&unres).unwrap();
         assert_eq!(unres_json, "[]");
-        assert_eq!(serde_json::from_str::<PathScope>(&unres_json).unwrap(), unres);
+        assert_eq!(
+            serde_json::from_str::<PathScope>(&unres_json).unwrap(),
+            unres
+        );
     }
 
     #[test]
@@ -406,7 +421,9 @@ mod tests {
         assert!(!empty.matches_logical(&LogicalPath::parse("/journal").unwrap()));
         assert!(!empty.matches_logical(&LogicalPath::parse("/personal").unwrap()));
         assert!(!empty.matches_asset_path(&AssetPath::parse("journal/a.jpg").unwrap()));
-        assert!(!empty.matches_settings_path(&SettingsPath::parse("journal/.settings.json").unwrap()));
+        assert!(
+            !empty.matches_settings_path(&SettingsPath::parse("journal/.settings.json").unwrap())
+        );
     }
 
     #[test]

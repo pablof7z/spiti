@@ -5,6 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use notes_peer::spiti_plugin_api::PluginNoteStore;
 use notes_peer::{
     LocalNotes, PeerNoteDownload, PeerSyncPhase, PeerSyncSnapshot, WorkspaceError,
     checkpoint::CheckpointStore,
@@ -12,9 +13,10 @@ use notes_peer::{
         ffi::{FfiPluginError, FfiResolvedPath},
         note_data::{LoroPluginNoteStore, plugin_data_room},
     },
-    workspace::{ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, SETTINGS_ROOM, SettingsCatalog},
+    workspace::{
+        ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, SETTINGS_ROOM, SettingsCatalog,
+    },
 };
-use spiti_plugin_api::PluginNoteStore;
 use tempfile::tempdir;
 use tokio::time::timeout;
 use uuid::Uuid;
@@ -82,7 +84,10 @@ async fn full_and_scoped_peers_sync_in_scope_bidirectionally_and_exclude_out_of_
 
     // Notes: in-scope (including case-variant `/Journal/...`) and out-of-scope (root, sibling `/journal-old`, `/secret`).
     founder.save_note("README.md".into(), "# Home\nRoot note".into())?;
-    founder.save_note("Journal/2026-12-21.md".into(), "# Dec 21\nMorning walk".into())?;
+    founder.save_note(
+        "Journal/2026-12-21.md".into(),
+        "# Dec 21\nMorning walk".into(),
+    )?;
     founder.save_note("journal/2026-12-22.md".into(), "# Dec 22\nGym".into())?;
     founder.save_note(
         "journal-old/2025-01-01.md".into(),
@@ -115,12 +120,18 @@ async fn full_and_scoped_peers_sync_in_scope_bidirectionally_and_exclude_out_of_
 
     // Settings: root, in-scope `/journal`, sibling `/journal-old`, out-of-scope `/secret`.
     founder.set_path_settings("/".into(), Some(r#"{"appearanceFont":"root"}"#.into()))?;
-    founder.set_path_settings("/journal".into(), Some(r#"{"appearanceFont":"serif"}"#.into()))?;
+    founder.set_path_settings(
+        "/journal".into(),
+        Some(r#"{"appearanceFont":"serif"}"#.into()),
+    )?;
     founder.set_path_settings(
         "/journal-old".into(),
         Some(r#"{"appearanceFont":"mono"}"#.into()),
     )?;
-    founder.set_path_settings("/secret".into(), Some(r#"{"appearanceFont":"sans"}"#.into()))?;
+    founder.set_path_settings(
+        "/secret".into(),
+        Some(r#"{"appearanceFont":"sans"}"#.into()),
+    )?;
 
     // Plugin data on an in-scope note and an out-of-scope note.
     founder.set_plugin_enabled("pad".into(), true)?;
@@ -158,8 +169,7 @@ async fn full_and_scoped_peers_sync_in_scope_bidirectionally_and_exclude_out_of_
     assert!(scoped.sync_snapshot().is_initial_sync_complete);
 
     // Notes returned by LocalNotes::notes() include case-variant and exclude sibling + out-of-scope.
-    let mut scoped_note_paths: Vec<String> =
-        scoped.notes()?.into_iter().map(|n| n.path).collect();
+    let mut scoped_note_paths: Vec<String> = scoped.notes()?.into_iter().map(|n| n.path).collect();
     scoped_note_paths.sort();
     assert_eq!(
         scoped_note_paths,
@@ -230,11 +240,8 @@ async fn full_and_scoped_peers_sync_in_scope_bidirectionally_and_exclude_out_of_
     )?;
     {
         let raw_scoped = Mutex::new(CheckpointStore::open(&scoped_db)?);
-        let plugin_store = LoroPluginNoteStore::new(
-            &raw_scoped,
-            in_scope_id,
-            "/Journal/2026-12-21".to_owned(),
-        );
+        let plugin_store =
+            LoroPluginNoteStore::new(&raw_scoped, in_scope_id, "/Journal/2026-12-21".to_owned());
         plugin_store.upsert_entry("pad", "thread-2", r#"{"from":"scoped"}"#)?;
     }
 
@@ -246,11 +253,15 @@ async fn full_and_scoped_peers_sync_in_scope_bidirectionally_and_exclude_out_of_
         .map(|n| (n.path, n.markdown))
         .collect();
     assert_eq!(
-        founder_notes.get("Journal/2026-12-21.md").map(String::as_str),
+        founder_notes
+            .get("Journal/2026-12-21.md")
+            .map(String::as_str),
         Some("# Dec 21\nMorning walk + coffee")
     );
     assert_eq!(
-        founder_notes.get("journal/from-scoped.md").map(String::as_str),
+        founder_notes
+            .get("journal/from-scoped.md")
+            .map(String::as_str),
         Some("# From scoped")
     );
     assert_eq!(
@@ -290,7 +301,10 @@ async fn scoped_peer_enforces_own_scope_across_local_reads_and_writes() -> Resul
     let founder = LocalNotes::open(founder_db.to_string_lossy().into_owned())?;
     founder.create_group("Personal".into(), "Alex".into(), true)?;
     founder.save_note("README.md".into(), "# Home".into())?;
-    founder.save_note("journal/day1.md".into(), "# Day 1\n![pic](day1/shared.jpg)".into())?;
+    founder.save_note(
+        "journal/day1.md".into(),
+        "# Day 1\n![pic](day1/shared.jpg)".into(),
+    )?;
     founder.save_note(
         "secret/plan.md".into(),
         "# Secret\nAlso uses ![pic](../journal/day1/shared.jpg)".into(),
@@ -348,7 +362,10 @@ async fn scoped_peer_enforces_own_scope_across_local_reads_and_writes() -> Resul
     assert_eq!(scoped.local_asset_path("secret/private.jpg".into())?, None);
 
     let icons = scoped.folder_icon_assets()?;
-    assert_eq!(icons.get("journal").map(String::as_str), Some("journal/icon.png"));
+    assert_eq!(
+        icons.get("journal").map(String::as_str),
+        Some("journal/icon.png")
+    );
     assert!(!icons.contains_key("secret"));
 
     assert!(matches!(
@@ -486,7 +503,11 @@ async fn live_move_note_tree_into_scope_transfers_note_and_blob() -> Result<()> 
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(scoped.notes()?.is_empty());
     let moved_hash = asset_hash_for_path(&full_db, "archive/draft/pic.jpg")?;
-    assert!(!CheckpointStore::open(&scoped_db)?.blob_store().has_blob(&moved_hash));
+    assert!(
+        !CheckpointStore::open(&scoped_db)?
+            .blob_store()
+            .has_blob(&moved_hash)
+    );
 
     // Move `archive/draft.md` into `journal` while both peers stay live-connected.
     let outcome = full.move_note_tree("archive/draft.md".into(), None, false, "journal".into())?;
@@ -567,7 +588,10 @@ async fn live_set_path_scope_widening_triggers_catch_up_without_approval_require
     .await?;
     assert_eq!(initial.phase, PeerSyncPhase::Synced);
     assert_eq!(scoped.notes()?.len(), 1);
-    assert_eq!(scoped.local_asset_path("projects/alpha/spec.bin".into())?, None);
+    assert_eq!(
+        scoped.local_asset_path("projects/alpha/spec.bin".into())?,
+        None
+    );
 
     // Widen scope live without calling synchronize().
     scoped.set_path_scope(vec!["/journal".into(), "/projects".into()])?;
@@ -615,10 +639,7 @@ async fn live_set_path_scope_widening_triggers_catch_up_without_approval_require
     paths.sort();
     assert_eq!(
         paths,
-        vec![
-            "journal/day1.md".to_owned(),
-            "projects/alpha.md".to_owned(),
-        ]
+        vec!["journal/day1.md".to_owned(), "projects/alpha.md".to_owned(),]
     );
     let blob_path = scoped
         .local_asset_path("projects/alpha/spec.bin".into())?
@@ -637,7 +658,9 @@ async fn live_set_path_scope_widening_triggers_catch_up_without_approval_require
 async fn blob_server_rejects_unauthorized_get_and_put() -> Result<()> {
     use iroh::{Endpoint, RelayMode, SecretKey, endpoint::presets};
     use notes_peer::{
-        blobs::{BlobOp, LocalBlobStore, fetch_blob_from_peer, push_blob_to_peer, serve_blob_connection},
+        blobs::{
+            BlobOp, LocalBlobStore, fetch_blob_from_peer, push_blob_to_peer, serve_blob_connection,
+        },
         transport::BLOB_ALPN,
     };
 
@@ -695,7 +718,11 @@ async fn blob_server_rejects_unauthorized_get_and_put() -> Result<()> {
     assert!(client_blobs.has_blob(&allowed_hash));
 
     // Denied GET fails and never stores blob locally.
-    assert!(fetch_blob_from_peer(&conn, &client_blobs, denied_hash, denied_len).await.is_err());
+    assert!(
+        fetch_blob_from_peer(&conn, &client_blobs, denied_hash, denied_len)
+            .await
+            .is_err()
+    );
     assert!(!client_blobs.has_blob(&denied_hash));
 
     // Denied PUT returns Ok(false) (or error) and NEVER writes blob on server.
