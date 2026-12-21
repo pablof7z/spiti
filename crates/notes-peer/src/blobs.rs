@@ -2,15 +2,22 @@ use std::{
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use iroh::endpoint::Connection;
+use iroh::{EndpointId, endpoint::Connection};
 use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::workspace_path::AssetPath;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BlobOp {
+    Get,
+    Put,
+}
 
 const BLOB_OP_GET: u8 = 0x01;
 const BLOB_OP_PUT: u8 = 0x02;
@@ -192,12 +199,22 @@ pub fn hash_file_blake3(path: &Path) -> Result<([u8; 32], u64)> {
 
 /// Serves incoming `BLOB_ALPN` streams on an already-authorized peer connection.
 /// Streams blobs directly from disk in 64 KiB chunks with no size cap.
-pub async fn serve_blob_connection(conn: Connection, store: LocalBlobStore) {
+/// `authorize` gates both `BlobOp::Get` and `BlobOp::Put` per hash, and `on_blob_stored`
+/// is invoked whenever a new blob is persisted via `BlobOp::Put`.
+pub async fn serve_blob_connection(
+    conn: Connection,
+    store: LocalBlobStore,
+    authorize: Arc<dyn Fn(EndpointId, BlobOp, [u8; 32]) -> bool + Send + Sync>,
+    on_blob_stored: Arc<dyn Fn([u8; 32]) + Send + Sync>,
+) {
+    let remote = conn.remote_id();
     loop {
         let Ok((mut send, mut recv)) = conn.accept_bi().await else {
             break;
         };
         let store = store.clone();
+        let authorize = authorize.clone();
+        let on_blob_stored = on_blob_stored.clone();
         tokio::spawn(async move {
             let mut req = [0u8; 33];
             if timeout(STREAM_IO_TIMEOUT, recv.read_exact(&mut req))
@@ -211,6 +228,11 @@ pub async fn serve_blob_connection(conn: Connection, store: LocalBlobStore) {
             hash.copy_from_slice(&req[1..33]);
 
             if op == BLOB_OP_PUT {
+                if !authorize(remote, BlobOp::Put, hash) {
+                    let _ = send.write_all(&[STATUS_REJECTED]).await;
+                    let _ = send.finish();
+                    return;
+                }
                 let mut len_buf = [0u8; 8];
                 if timeout(STREAM_IO_TIMEOUT, recv.read_exact(&mut len_buf))
                     .await
@@ -253,18 +275,28 @@ pub async fn serve_blob_connection(conn: Connection, store: LocalBlobStore) {
                         "put blob hash mismatch"
                     );
                     let final_path = store.blob_path(&hash);
-                    if final_path.exists() {
+                    let stored_new = if final_path.exists() {
                         let _ = fs::remove_file(&tmp);
+                        false
                     } else {
                         fs::rename(&tmp, &final_path)?;
+                        true
+                    };
+                    Ok::<bool, anyhow::Error>(stored_new)
+                }
+                .await;
+                let ok = match ok {
+                    Ok(stored_new) => {
+                        if stored_new {
+                            on_blob_stored(hash);
+                        }
+                        true
                     }
-                    Ok::<(), anyhow::Error>(())
-                }
-                .await
-                .is_ok();
-                if !ok {
-                    let _ = fs::remove_file(&tmp);
-                }
+                    Err(_) => {
+                        let _ = fs::remove_file(&tmp);
+                        false
+                    }
+                };
                 let _ = send
                     .write_all(&[if ok { STATUS_OK } else { STATUS_REJECTED }])
                     .await;
@@ -273,6 +305,11 @@ pub async fn serve_blob_connection(conn: Connection, store: LocalBlobStore) {
             }
 
             if op != BLOB_OP_GET {
+                return;
+            }
+            if !authorize(remote, BlobOp::Get, hash) {
+                let _ = send.write_all(&[STATUS_REJECTED]).await;
+                let _ = send.finish();
                 return;
             }
             let path = store.blob_path(&hash);
@@ -341,6 +378,7 @@ pub async fn fetch_blob_from_peer(
     timeout(STREAM_IO_TIMEOUT, recv.read_exact(&mut status)).await??;
     match status[0] {
         STATUS_NOT_FOUND => return Ok(false),
+        STATUS_REJECTED => bail!("blob request rejected"),
         STATUS_OK => {}
         other => bail!("unexpected blob status byte: {other}"),
     }

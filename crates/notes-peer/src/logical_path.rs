@@ -160,12 +160,10 @@ impl LogicalPath {
         if ancestor.is_root() {
             return true;
         }
-        let key = self.comparison_key();
-        let ancestor_key = ancestor.comparison_key();
-        key == ancestor_key
-            || key
-                .strip_prefix(&ancestor_key)
-                .is_some_and(|rest| rest.starts_with('/'))
+        crate::workspace_path::folded_path_is_at_or_below(
+            &self.comparison_key(),
+            &ancestor.comparison_key(),
+        )
     }
 
     /// Canonical storage path used when creating a brand new note at this logical address.

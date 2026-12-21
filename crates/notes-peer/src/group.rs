@@ -12,7 +12,7 @@ use loro::{LoroDoc, LoroValue, ValueOrContainer};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::checkpoint::CheckpointStore;
+use crate::{checkpoint::CheckpointStore, path_scope::PathScope};
 
 pub const PEOPLE_ROOM: &str = ".household.json";
 const GROUP: &str = "group";
@@ -20,6 +20,7 @@ const IDENTITY: &str = "identity";
 const AUTO_HIDE_PROPERTIES: &str = "auto_hide_properties";
 const PEOPLE: &str = "people";
 const PEERS: &str = "peers";
+const PEER_SCOPES: &str = "peer_scopes";
 const AVATARS: &str = "avatars";
 const REVOKED_PEOPLE: &str = "revoked_people";
 const REVOKED_PEERS: &str = "revoked_peers";
@@ -27,6 +28,7 @@ const HIDDEN_PEOPLE: &str = "hidden_people";
 const MAX_INVITE: usize = 2048;
 pub const MAX_AVATAR_BYTES: usize = 128 * 1024;
 pub const DEFAULT_AUTO_HIDE_PROPERTIES: &[&str] = &["short-description", "description"];
+static UNRESTRICTED_SCOPE: PathScope = PathScope::unrestricted();
 
 pub fn default_auto_hide_properties() -> Vec<String> {
     DEFAULT_AUTO_HIDE_PROPERTIES
@@ -736,6 +738,30 @@ pub fn register_fork_author(store: &mut CheckpointStore, fork_peer_id: u64) -> R
     Ok(true)
 }
 
+/// Updates an active peer's persisted `PathScope` in `PEOPLE_ROOM`'s `peer_scopes` map.
+pub fn set_peer_path_scope(
+    store: &mut CheckpointStore,
+    peer: EndpointId,
+    scope: PathScope,
+) -> Result<()> {
+    ensure!(
+        store.contains(PEOPLE_ROOM)?,
+        "this device is not linked to a group"
+    );
+    let checkpoint = store.load(PEOPLE_ROOM)?;
+    let roster = People::load(&checkpoint.document)?;
+    ensure!(
+        roster.is_active_peer(&peer),
+        "only an active group member can update its path scope"
+    );
+    if roster.peer_scope(&peer) == &scope {
+        return Ok(());
+    }
+    People::put_peer_scope(&checkpoint.document, peer, &scope)?;
+    store.save(PEOPLE_ROOM, &checkpoint)?;
+    Ok(())
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Group {
     pub id: Uuid,
@@ -804,6 +830,7 @@ pub struct People {
     pub group: Group,
     pub people: BTreeMap<Uuid, GroupPerson>,
     pub peers: BTreeMap<EndpointId, GroupPeer>,
+    pub peer_scopes: BTreeMap<EndpointId, PathScope>,
     pub avatars: BTreeMap<Uuid, Vec<u8>>,
     pub auto_hide_properties: Vec<String>,
     pub revoked_people: BTreeSet<Uuid>,
@@ -847,6 +874,7 @@ impl People {
             auto_hide_properties,
         };
         let mut loaded = Self::from_file(group, file)?;
+        loaded.peer_scopes = load_peer_scopes(document)?;
         loaded.avatars = load_avatars(document, &loaded.people)?;
         loaded.revoked_people = load_revoked_people(document)?;
         loaded.revoked_peers = load_revoked_peers(document)?;
@@ -892,12 +920,19 @@ impl People {
             group,
             people,
             peers,
+            peer_scopes: BTreeMap::new(),
             avatars: BTreeMap::new(),
             auto_hide_properties,
             revoked_people: BTreeSet::new(),
             revoked_peers: BTreeSet::new(),
             hidden_people,
         })
+    }
+
+    pub fn peer_scope(&self, endpoint: &EndpointId) -> &PathScope {
+        self.peer_scopes
+            .get(endpoint)
+            .unwrap_or(&UNRESTRICTED_SCOPE)
     }
 
     pub fn is_active_person(&self, person_id: &Uuid) -> bool {
@@ -993,6 +1028,22 @@ impl People {
             );
         }
         write(document, PEERS, &peer.endpoint.to_string(), peer)
+    }
+
+    pub fn put_peer_scope(
+        document: &LoroDoc,
+        endpoint: EndpointId,
+        scope: &PathScope,
+    ) -> Result<()> {
+        let key = endpoint.to_string();
+        let map = document.get_map(PEER_SCOPES);
+        if scope.is_unrestricted() {
+            map.delete(&key)?;
+        } else {
+            map.insert(&key, serde_json::to_string(scope)?)?;
+        }
+        document.commit();
+        Ok(())
     }
 
     pub fn replace_file(&self, document: &LoroDoc, file: PeopleFile) -> Result<()> {
@@ -1224,6 +1275,28 @@ impl GroupRecord for GroupPeer {
     }
 }
 
+fn load_peer_scopes(document: &LoroDoc) -> Result<BTreeMap<EndpointId, PathScope>> {
+    let LoroValue::Map(records) = document.get_map(PEER_SCOPES).get_deep_value() else {
+        anyhow::bail!("invalid peer scopes table");
+    };
+    let mut scopes = BTreeMap::new();
+    for (key, value) in records.iter() {
+        let ep: EndpointId = key.parse()?;
+        ensure!(
+            ep.to_string() == *key,
+            "peer scope record has noncanonical key"
+        );
+        let LoroValue::String(raw) = value else {
+            anyhow::bail!("invalid peer scope record");
+        };
+        let scope: PathScope = serde_json::from_str(raw)?;
+        if !scope.is_unrestricted() {
+            scopes.insert(ep, scope);
+        }
+    }
+    Ok(scopes)
+}
+
 fn load_avatars(
     document: &LoroDoc,
     people: &BTreeMap<Uuid, GroupPerson>,
@@ -1446,5 +1519,42 @@ mod virtual_member_tests {
         )
         .unwrap();
         assert_eq!(readded_again.id, readded.id);
+    }
+
+    #[test]
+    fn set_peer_path_scope_persists_clears_and_validates_membership() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = CheckpointStore::open(&dir.path().join("state.sqlite")).unwrap();
+        let issuer = SecretKey::generate().public();
+        let outsider = SecretKey::generate().public();
+        let _group = create(&mut store, "Personal", issuer, "Pablo").unwrap();
+
+        // Default scope is unrestricted and omitted from `peer_scopes`.
+        let roster = People::load(&store.load(PEOPLE_ROOM).unwrap().document).unwrap();
+        assert!(roster.peer_scope(&issuer).is_unrestricted());
+        assert!(roster.peer_scopes.is_empty());
+
+        // Outsider cannot set a path scope.
+        assert!(
+            set_peer_path_scope(
+                &mut store,
+                outsider,
+                PathScope::parse(["/journal"]).unwrap(),
+            )
+            .is_err()
+        );
+
+        // Active peer sets restricted scope and reloads cleanly.
+        let scoped = PathScope::parse(["/journal", "/work/alpha"]).unwrap();
+        set_peer_path_scope(&mut store, issuer, scoped.clone()).unwrap();
+        let roster = People::load(&store.load(PEOPLE_ROOM).unwrap().document).unwrap();
+        assert_eq!(roster.peer_scope(&issuer), &scoped);
+        assert_eq!(roster.peer_scopes.get(&issuer), Some(&scoped));
+
+        // Resetting to unrestricted deletes the map entry cleanly.
+        set_peer_path_scope(&mut store, issuer, PathScope::unrestricted()).unwrap();
+        let roster = People::load(&store.load(PEOPLE_ROOM).unwrap().document).unwrap();
+        assert!(roster.peer_scope(&issuer).is_unrestricted());
+        assert!(roster.peer_scopes.is_empty());
     }
 }

@@ -81,6 +81,7 @@ rust_test(
         "local_directory",
         "logical_path",
         "multi_device",
+        "path_scope",
         "scaling_invariants",
         "settings",
         "unseen_metadata",

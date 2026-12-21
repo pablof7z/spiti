@@ -16,12 +16,15 @@ pub mod link_rewrite;
 pub mod logical_path;
 pub mod markdown;
 pub mod pairing;
+pub mod path_scope;
+pub use path_scope::{EffectiveScope, PathScope};
 pub use ffi::{
     LocalNotes, PeerAssetMeta, PeerAttachmentKind, PeerDevice, PeerInviteInfo, PeerNoteChange,
-    PeerNoteWrite, PeerRoster, PeerWorkspaceMoveResult, ResolvedWorkspaceLink, SearchNote,
-    SearchNoteSnapshot, WorkspaceError, inspect_invite, linked_devices_at_state_path,
+    PeerNoteDownload, PeerNoteWrite, PeerRoster, PeerWorkspaceMoveResult, ResolvedWorkspaceLink,
+    SearchNote, SearchNoteSnapshot, WorkspaceError, inspect_invite, linked_devices_at_state_path,
     remove_device_at_state_path,
 };
+pub use group_mobile::{PeerSyncPhase, PeerSyncSnapshot};
 pub use pairing::{
     DevicePairingHost, PairedGroupResult, PairingTransferResult, is_valid_pairing_token,
     pair_with_device,
