@@ -1906,9 +1906,7 @@ final class WorkspaceStore: ObservableObject {
                 updatedAt: updatedAt,
                 lastPresence: sortContext.lastPresence(forPath: node.notePath),
                 matchingCount: nil,
-                properties: entry?.frontmatterProperties ?? [:],
-                pluginProperties: sortContext.pluginProperties(forPath: node.notePath),
-                propertyRegistry: sortContext.propertyRegistry,
+                resolvedProperties: sortContext.properties(for: node.notePath),
                 roster: sortContext.roster
             )
         }
@@ -2648,6 +2646,7 @@ final class WorkspaceStore: ObservableObject {
         for note in refresh.notes {
             let path = note.path
             let text = note.markdown
+            let updatedAt = note.updatedAtMs > 0 ? Date(timeIntervalSince1970: Double(note.updatedAtMs) / 1_000) : nil
             let previousText = failedDrafts[path]?.markdown ?? markdown[path]
             let newSig = WorkspaceSidebarTree.sidebarSignature(
                 forPath: path,
@@ -2708,7 +2707,7 @@ final class WorkspaceStore: ObservableObject {
                         } else if roster != nil,
                                   (prevDoc.body.contains("@") || nextDoc.body.contains("@")) {
                             let placeholder = WorkspaceEntrySummary(
-                                path: path, title: "", preview: "", updatedAt: now,
+                                path: path, title: "", preview: "", updatedAt: updatedAt ?? .distantPast,
                                 tags: [],
                                 isContact: false, isView: false,
                                 directoryLabel: "", icon: nil, isPinned: false
@@ -2738,7 +2737,6 @@ final class WorkspaceStore: ObservableObject {
             markdown[path] = text
             resolvedPropertyRows[path] = note.resolvedProperties
             let createdAt = note.createdAtMs > 0 ? Date(timeIntervalSince1970: Double(note.createdAtMs) / 1_000) : nil
-            let updatedAt = note.updatedAtMs > 0 ? Date(timeIntervalSince1970: Double(note.updatedAtMs) / 1_000) : nil
             createdAtByPath[path] = createdAt
             modifiedAtByPath[path] = updatedAt
             pathMetadata.update(
@@ -2766,13 +2764,13 @@ final class WorkspaceStore: ObservableObject {
                         sidebarChanged = true
                         break
                     }
-                    if sortSpec.clauses.contains(where: { $0.key == .updatedAt }),
+                    if let updatedAt, sortSpec.clauses.contains(where: { $0.key == .updatedAt }),
                        sidebarOrderWouldChangeForUpdatedAt(
                            ancestorScope: ancestor,
                            writtenPath: path,
                            writtenScope: writtenScope,
                            sortSpec: sortSpec,
-                           newUpdatedAt: now
+                           newUpdatedAt: updatedAt
                        ) {
                         sidebarChanged = true
                         break

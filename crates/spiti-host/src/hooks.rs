@@ -15,7 +15,7 @@ use notes_peer::{
     LocalNotes,
     checkpoint::{CheckpointStore, RoomDelta},
     history::{extract_note_changes_with_limit, note_last_saved_ms, parse_agent_session_message},
-    logical_path::{LogicalPath, PathResolver},
+    logical_path::LogicalPath,
     view_definition::{ViewDefinition, capture_view_definitions},
     workspace::{CATALOG_ROOM, Catalog, CatalogEntry},
     workspace_path::WorkspacePath,
@@ -3239,7 +3239,7 @@ mod tests {
                     WorkspacePath::parse(&ctx.path).unwrap(),
                     WorkspacePath::parse("projects/spiti/ideas/hooks.md").unwrap(),
                 ];
-                let resolver = PathResolver::new(&paths);
+                let resolver = notes_peer::logical_path::PathResolver::new(&paths);
                 paths
                     .iter()
                     .map(|path| notes_peer::LogicalPathMapping::from_path(&resolver, path))

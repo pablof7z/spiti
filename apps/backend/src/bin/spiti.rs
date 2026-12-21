@@ -35,7 +35,6 @@ use spiti_host::{
         evaluate_hook, evaluate_search_query, execute_hook, read_hook_log,
     },
     outline::{ContentInput, ItemInput, NodePatch, OrderedPatches, ReplaceSpec},
-    search_engine::SearchRoster,
     write_tx::EditSession,
 };
 use tokio::{
