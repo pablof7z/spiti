@@ -1028,9 +1028,13 @@ struct WorkspaceSplitView: View {
            let notePath = paneSelection?.activeNotePath,
            !scope.contains(path: notePath, in: store.pathCatalog) {
             let suggested = scope.suggestedRootToAdd(forOutOfScopePath: notePath, in: store.pathCatalog)
+            let suggestedTitle: String? = suggested.map { rootPath in
+                WorkspaceSidebarTree.node(forLogicalPath: rootPath, in: store.sidebarTree)?.title
+                    ?? WorkspacePath.displayName(forDirectory: CanonicalLogicalPath(rootPath).relativeDirectoryPath)
+            }
             OutOfScopeBannerView(
                 layoutName: activeLayoutDefinition.name,
-                suggestedRootPath: suggested,
+                suggestedRootTitle: suggestedTitle,
                 onAddRoot: {
                     if let suggested {
                         onAddRootToLayout?(suggested, resolvedActiveLayoutID)

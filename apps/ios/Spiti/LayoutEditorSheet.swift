@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Native SwiftUI sheet for creating, editing, and deleting workspace layouts.
 /// Pairs an icon button (`PageIconButton` + `NoteIconEditor`) and auto-focused name field
-/// directly above an inline `WorkspaceSidebarOutlineView(mode: .pathMultiPicker, directoriesOnly: true)`
+/// directly above an inline `WorkspaceSidebarOutlineView(mode: .pathMultiPicker)`
 /// folder picker — no multi-section form chrome and no nested modal-on-modal picker sheet.
 struct LayoutEditorSheet: View {
     let existingLayout: WorkspaceLayoutDefinition?
@@ -26,7 +26,6 @@ struct LayoutEditorSheet: View {
         existingLayout: WorkspaceLayoutDefinition?,
         initialName: String? = nil,
         initialRootPaths: [String] = [],
-        defaultPinnedPaths: [String] = [],
         nextOrder: UInt32 = 1,
         sidebarTree: [WorkspaceSidebarNode],
         folderIconImage: ((String) -> UIImage?)? = nil,
@@ -35,7 +34,6 @@ struct LayoutEditorSheet: View {
         onDelete: ((WorkspaceLayoutID) -> Void)? = nil
     ) {
         self.existingLayout = existingLayout
-        self.defaultPinnedPaths = defaultPinnedPaths
         self.nextOrder = nextOrder
         self.sidebarTree = sidebarTree
         self.folderIconImage = folderIconImage
@@ -49,7 +47,6 @@ struct LayoutEditorSheet: View {
         _rootPaths = State(initialValue: existingLayout?.rootPaths ?? initialRootPaths)
     }
 
-    private let defaultPinnedPaths: [String]
     private let nextOrder: UInt32
 
     private var isDefaultLayout: Bool {
@@ -91,8 +88,8 @@ struct LayoutEditorSheet: View {
                     }
                     .accessibilityIdentifier("layout-editor-icon-button")
 
-                    TextField("Layout name", text: $name)
-                        .font(.title3.weight(.semibold))
+                    TextField("Untitled Layout", text: $name)
+                        .font(.title2.bold())
                         .focused($isNameFocused)
                         .disabled(isDefaultLayout)
                         .onSubmit {
@@ -135,7 +132,6 @@ struct LayoutEditorSheet: View {
                         selection: .constant(nil),
                         expandedNodeIDs: $pickerExpandedNodeIDs,
                         selectedFilterPaths: Set(rootPaths),
-                        directoriesOnly: true,
                         onToggleFilterPath: { logicalPath in
                             guard let normalized = WorkspaceLayoutScope.rootScopePath(from: logicalPath) else { return }
                             if let idx = rootPaths.firstIndex(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) {
@@ -232,7 +228,7 @@ struct LayoutEditorSheet: View {
                 name: trimmedName,
                 icon: resolvedIcon,
                 rootPaths: rootPaths,
-                pinnedPaths: defaultPinnedPaths
+                pinnedPaths: []
             )
         }
         onSave(definition)

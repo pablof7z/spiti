@@ -5,7 +5,7 @@ import UIKit
 /// current multi-root layout's configured roots. Backed by native UIKit `UIButton` and `UILabel` controls.
 struct OutOfScopeBannerView: UIViewRepresentable {
     let layoutName: String
-    let suggestedRootPath: String?
+    let suggestedRootTitle: String?
     let onAddRoot: () -> Void
     let onSwitchToDefault: () -> Void
 
@@ -21,14 +21,14 @@ struct OutOfScopeBannerView: UIViewRepresentable {
         view.switchDefaultButton.addAction(UIAction { _ in
             context.coordinator.onSwitchToDefault()
         }, for: .primaryActionTriggered)
-        view.configure(layoutName: layoutName, suggestedRootPath: suggestedRootPath)
+        view.configure(layoutName: layoutName, suggestedRootTitle: suggestedRootTitle)
         return view
     }
 
     func updateUIView(_ uiView: BannerContainerView, context: Context) {
         context.coordinator.onAddRoot = onAddRoot
         context.coordinator.onSwitchToDefault = onSwitchToDefault
-        uiView.configure(layoutName: layoutName, suggestedRootPath: suggestedRootPath)
+        uiView.configure(layoutName: layoutName, suggestedRootTitle: suggestedRootTitle)
     }
 
     final class Coordinator {
@@ -110,11 +110,11 @@ struct OutOfScopeBannerView: UIViewRepresentable {
             CGSize(width: UIView.noIntrinsicMetric, height: 44)
         }
 
-        func configure(layoutName: String, suggestedRootPath: String?) {
+        func configure(layoutName: String, suggestedRootTitle: String?) {
             titleLabel.text = "Outside \(layoutName) roots"
-            if let suggestedRootPath {
+            if let suggestedRootTitle {
                 var addConfig = addRootButton.configuration ?? .gray()
-                addConfig.title = "Add \(suggestedRootPath) as Root"
+                addConfig.title = "Add \(suggestedRootTitle) as Root"
                 addRootButton.configuration = addConfig
                 addRootButton.isHidden = false
             } else {

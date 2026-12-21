@@ -26,7 +26,6 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     @Binding var expandedNodeIDs: Set<String>
     var scrollToSelectionToken: Int = 0
     var selectedFilterPaths: Set<String> = []
-    var directoriesOnly: Bool = false
     var isMultiRoot: Bool = false
     var emptyRootsLayoutName: String? = nil
     var onAddRootsForEmptyLayout: (() -> Void)? = nil
@@ -99,7 +98,6 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             expandedNodeIDs: expandedNodeIDs,
             scrollToSelectionToken: scrollToSelectionToken,
             selectedFilterPaths: selectedFilterPaths,
-            directoriesOnly: directoriesOnly,
             isMultiRoot: isMultiRoot,
             emptyRootsLayoutName: emptyRootsLayoutName,
             hoistRootPath: hoistRootPath,
@@ -153,7 +151,6 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             expandedNodeIDs: expandedNodeIDs,
             scrollToSelectionToken: scrollToSelectionToken,
             selectedFilterPaths: selectedFilterPaths,
-            directoriesOnly: directoriesOnly,
             isMultiRoot: isMultiRoot,
             emptyRootsLayoutName: emptyRootsLayoutName,
             hoistRootPath: hoistRootPath,
@@ -1267,7 +1264,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     private var mode: WorkspaceSidebarMode = .fullSidebar
     private var showsTopSection: Bool { mode == .fullSidebar || mode == .compactDrawer }
     private var selectedFilterPathsLower: Set<String> = []
-    private var directoriesOnly: Bool = false
     private var isMultiRoot: Bool = false
     private var emptyRootsLayoutName: String? = nil
     var onAddRootsForEmptyLayout: (() -> Void)?
@@ -1519,13 +1515,11 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         expandedNodeIDs: Set<String>,
         scrollToSelectionToken: Int = 0,
         selectedFilterPaths: Set<String> = [],
-        directoriesOnly: Bool = false,
         isMultiRoot: Bool = false,
         emptyRootsLayoutName: String? = nil,
         hoistRootPath: String? = nil,
         extraContentInsets: UIEdgeInsets = .zero
     ) {
-        self.directoriesOnly = directoriesOnly
         self.isMultiRoot = isMultiRoot
         self.emptyRootsLayoutName = emptyRootsLayoutName
         desiredExtraContentInsets = extraContentInsets
@@ -3267,9 +3261,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         if mode == .pathMultiPicker {
             collectionView.deselectItem(at: indexPath, animated: false)
             if case .note(let id) = itemID, let node = nodeByID[id] {
-                if directoriesOnly && !node.isDirectory {
-                    return
-                }
                 UISelectionFeedbackGenerator().selectionChanged()
                 onToggleFilterPath?(node.logicalPath)
             }
@@ -3517,7 +3508,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                     }
                     actions.append(UIMenu(options: .displayInline, children: quickMenuItems))
                 }
-                if node.isDirectory,
+                if (node.isDirectory || !(node.children?.isEmpty ?? true)),
                    let scope = WorkspaceLayoutScope.rootScopePath(from: node.logicalPath) {
                     var layoutActions: [UIMenuElement] = []
                     if let layouts = self?.customLayoutsForMenu, !layouts.isEmpty, let onAdd = self?.onAddFolderToLayout {

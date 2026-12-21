@@ -813,16 +813,15 @@ struct WorkspaceRootView: View {
             }
         }
         .sheet(item: $layoutEditorPresentation) { presentation in
-            let defaultPins = store.layout(id: .default).pinnedPaths
-            let initialName: String? = presentation.initialRootPath.map {
-                WorkspacePath.displayName(forDirectory: CanonicalLogicalPath($0).relativeDirectoryPath)
+            let initialName: String? = presentation.initialRootPath.map { rootPath in
+                WorkspaceSidebarTree.node(forLogicalPath: rootPath, in: store.sidebarTree)?.title
+                    ?? WorkspacePath.displayName(forDirectory: CanonicalLogicalPath(rootPath).relativeDirectoryPath)
             }
             let initialRoots: [String] = presentation.initialRootPath.map { [$0] } ?? []
             LayoutEditorSheet(
                 existingLayout: presentation.existingLayout,
                 initialName: initialName,
                 initialRootPaths: initialRoots,
-                defaultPinnedPaths: defaultPins,
                 nextOrder: store.nextCustomLayoutOrder,
                 sidebarTree: store.sidebarTree,
                 folderIconImage: { store.folderIconImage(forDirectory: $0) },

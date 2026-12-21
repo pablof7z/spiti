@@ -192,7 +192,7 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
     func testOutOfScopeBannerMountsNativeButtons() {
         let view = OutOfScopeBannerView(
             layoutName: "Mosaico",
-            suggestedRootPath: "/projects/spiti",
+            suggestedRootTitle: "Spiti",
             onAddRoot: {},
             onSwitchToDefault: {}
         )
