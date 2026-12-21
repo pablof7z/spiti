@@ -184,7 +184,7 @@ struct PathSettingsSectionItem: Identifiable {
 /// Single host-owned overflow menu (`...`) shared by Notes, Views, and Plugin paths.
 /// Fixed menu groups:
 /// 1. Renderer / plugin transient contributions (e.g. Show Filter Bar, Contact Edit, plugin actions)
-/// 2. Host path actions gated by `PathCapabilities` (Properties, Pin/Unpin, Archive/Unarchive, Settings)
+/// 2. Host path actions gated by `PathCapabilities` (Properties, Settings, Delete)
 /// 3. Destructive actions gated by `PathCapabilities` (Delete)
 struct PathOverflowMenu<ViewContributions: View>: View {
     let target: PathShellTarget
@@ -272,16 +272,6 @@ struct PathOverflowMenu<ViewContributions: View>: View {
                     )
                 }
                 .accessibilityIdentifier("note-properties-toggle")
-            }
-
-            if capabilities.contains(.pin), let path = target.actionPath, let onTogglePinned {
-                let pinned = isPinned
-                Button {
-                    onTogglePinned(path, !pinned)
-                } label: {
-                    Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
-                }
-                .accessibilityIdentifier("note-pin-action")
             }
 
             if capabilities.contains(.settings), let onOpenSettings {

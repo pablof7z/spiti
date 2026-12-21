@@ -74,7 +74,8 @@ struct PathSettingsSheet: View {
     private var showsGeneralSection: Bool {
         let history = notePath.map { store.exists($0) && store.supportsChangeHistory } ?? false
         let archive = capabilities.contains(.archive) && notePath != nil
-        return history || archive || showsTitleProperties
+        let pin = capabilities.contains(.pin) && notePath != nil
+        return history || archive || pin || showsTitleProperties
     }
 
     private var showsAdvancedSection: Bool {
@@ -354,19 +355,29 @@ private struct PathGeneralChangesContentView: View {
                     .accessibilityIdentifier("note-changes")
                 }
             }
-            if let notePath, capabilities.contains(.archive) {
+            if let notePath, capabilities.contains(.pin) || capabilities.contains(.archive) {
                 Section {
-                    Toggle("Archived", isOn: Binding(
-                        get: { store.isDirectlyArchived(path: notePath) },
-                        set: { setArchived($0, path: notePath) }
-                    ))
-                    .toggleStyle(.switch)
-                    .accessibilityIdentifier("note-archive-action")
-                    if let ancestor = store.archivedAncestorPath(for: notePath) {
-                        Button("Show archived parent") {
-                            onOpenPath?(ancestor)
+                    if capabilities.contains(.pin) {
+                        Toggle("Pinned", isOn: Binding(
+                            get: { store.isPinned(path: notePath) },
+                            set: { setPinned($0, path: notePath) }
+                        ))
+                        .toggleStyle(.switch)
+                        .accessibilityIdentifier("note-pin-action")
+                    }
+                    if capabilities.contains(.archive) {
+                        Toggle("Archived", isOn: Binding(
+                            get: { store.isDirectlyArchived(path: notePath) },
+                            set: { setArchived($0, path: notePath) }
+                        ))
+                        .toggleStyle(.switch)
+                        .accessibilityIdentifier("note-archive-action")
+                        if let ancestor = store.archivedAncestorPath(for: notePath) {
+                            Button("Show archived parent") {
+                                onOpenPath?(ancestor)
+                            }
+                            .accessibilityIdentifier("note-open-archived-parent-action")
                         }
-                        .accessibilityIdentifier("note-open-archived-parent-action")
                     }
                 }
             }
@@ -383,13 +394,23 @@ private struct PathGeneralChangesContentView: View {
         .formStyle(.grouped)
         .navigationTitle("General")
         .navigationBarTitleDisplayMode(.inline)
-        .alert("Couldn't update archive", isPresented: Binding(
+        .alert("Couldn't update", isPresented: Binding(
             get: { failure != nil },
             set: { if !$0 { failure = nil } }
         )) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(failure ?? "")
+        }
+    }
+
+    private func setPinned(_ pinned: Bool, path: String) {
+        let shellTarget = PathActionPolicy.target(for: path, in: store)
+        guard PathActionPolicy.authorize(.pin, for: shellTarget, in: store) else { return }
+        do {
+            try sync.setPinned(pinned, path: path)
+        } catch {
+            failure = error.localizedDescription
         }
     }
 

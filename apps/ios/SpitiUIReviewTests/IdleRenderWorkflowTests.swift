@@ -61,13 +61,13 @@ final class IdleRenderWorkflowTests: XCTestCase {
         }
 
         noteActions.tap()
-        let pin = app.buttons["Pin"].firstMatch
-        XCTAssertTrue(pin.waitForExistence(timeout: 5), app.debugDescription)
+        let settings = app.buttons["note-settings-action"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 5), app.debugDescription)
         let menuWindow = try await recordIdleWindow("note-actions", in: app) {
-            pin.isHittable
+            settings.isHittable
         }
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.82)).tap()
-        XCTAssertTrue(pin.waitForNonExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 5), app.debugDescription)
         let peerEdit = noteText("The peer updated this note.", in: app)
         XCTAssertFalse(peerEdit.exists)
         let controlStart = Date().timeIntervalSince1970
