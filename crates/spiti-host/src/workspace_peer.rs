@@ -329,9 +329,9 @@ impl FolderWorkspace {
                         &text,
                         &checkpoint.document,
                     )?;
-                    let outline =
-                        DocumentOutline::parse_with_resolver(parsed, &text, Some(resolver))?;
-                    let rendered = outline.to_read_json(
+                    let rendered = DocumentOutline::render_captured_note(
+                        parsed,
+                        &text,
                         depth.unwrap_or(0),
                         resolver,
                         &properties.values,

@@ -1,14 +1,23 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env,
     ffi::OsStr,
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use notes_peer::{PeerRoster, SearchNote};
-use serde::Serialize;
+use notes_peer::{
+    LogicalPathMapping, PeerRoster, SearchNote, logical_path::PathResolver,
+    workspace_path::WorkspacePath,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::{
+    cli_path::sanitize_search_result,
+    control_socket::NoteListItem,
+    outline::{CapturedReadNote, DocumentOutline},
+};
 
 /// A member record passed to `spiti-search-engine` for `"me"` / `@mention` / `assigned` rules.
 #[derive(Clone, Debug, Default, Serialize)]
@@ -55,7 +64,7 @@ impl SearchRoster {
 }
 
 /// Note content as consumed by the evaluator. Storage metadata stays in notes-peer.
-#[derive(Clone, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SearchEngineNote {
     pub path: String,
@@ -75,6 +84,125 @@ impl From<SearchNote> for SearchEngineNote {
             updated_at_ms: note.updated_at_ms,
             properties: note.properties,
         }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NoteSelectionSnapshot {
+    group: Value,
+    notes: Vec<SearchEngineNote>,
+    catalog_mappings: Vec<LogicalPathMapping>,
+}
+
+#[derive(Deserialize)]
+struct SelectedPath {
+    path: String,
+}
+
+pub enum QueryRead {
+    Markdown(String),
+    Json(Value),
+}
+
+pub struct EvaluatedSearch {
+    pub group: Value,
+    result: Value,
+    resolver: PathResolver,
+    active_paths: HashSet<WorkspacePath>,
+    notes: HashMap<String, SearchEngineNote>,
+}
+
+impl EvaluatedSearch {
+    pub fn from_snapshot(snapshot: &Value, result: Value) -> Result<Self> {
+        let captured = NoteSelectionSnapshot::deserialize(snapshot)
+            .context("invalid captured notes from the peer")?;
+        let mappings = captured
+            .catalog_mappings
+            .into_iter()
+            .map(LogicalPathMapping::into_path_info)
+            .collect::<Result<Vec<_>>>()?;
+        let active_paths = mappings
+            .iter()
+            .map(|mapping| mapping.storage_path().clone())
+            .collect();
+        let notes = captured
+            .notes
+            .into_iter()
+            .map(|note| (note.path.clone(), note))
+            .collect();
+        Ok(Self {
+            group: captured.group,
+            result,
+            resolver: PathResolver::from_resolved_paths(mappings),
+            active_paths,
+            notes,
+        })
+    }
+
+    pub fn into_search_result(self) -> Value {
+        let mut result = self.result;
+        sanitize_search_result(&mut result, &self.resolver);
+        result["group"] = self.group;
+        result
+    }
+
+    fn selected_notes(&self) -> Result<Vec<&SearchEngineNote>> {
+        let paths = Vec::<SelectedPath>::deserialize(&self.result["entries"])
+            .context("search evaluator did not return note entries")?;
+        paths
+            .iter()
+            .map(|entry| {
+                self.notes
+                    .get(&entry.path)
+                    .context("search result has no captured note")
+            })
+            .collect()
+    }
+
+    pub fn list(&self) -> Result<Vec<NoteListItem>> {
+        self.selected_notes()?
+            .into_iter()
+            .map(|note| {
+                let path = WorkspacePath::parse(&note.path)?;
+                Ok(NoteListItem {
+                    path: self.resolver.logical_for_storage(&path).as_str().to_owned(),
+                    created_at_ms: note.created_at_ms,
+                    updated_at_ms: note.updated_at_ms,
+                })
+            })
+            .collect()
+    }
+
+    pub fn read(&self, structured: bool) -> Result<QueryRead> {
+        let matches = self.selected_notes()?;
+        ensure!(!matches.is_empty(), "no notes match the query");
+        ensure!(
+            matches.len() == 1,
+            "query matches multiple notes; narrow it or use --limit 1"
+        );
+        let captured = matches[0];
+        if !structured {
+            return Ok(QueryRead::Markdown(captured.markdown.clone()));
+        }
+        let path = WorkspacePath::parse(&captured.path)?;
+        let mut rendered = DocumentOutline::render_captured_note(
+            &path,
+            &captured.markdown,
+            0,
+            &self.resolver,
+            &captured.properties,
+            &|path| self.active_paths.contains(path),
+            &|path| {
+                Ok(self.notes.get(path.as_str()).map(|note| CapturedReadNote {
+                    markdown: note.markdown.clone(),
+                    properties: note.properties.clone(),
+                }))
+            },
+        )?;
+        rendered["created_at_ms"] = captured.created_at_ms.into();
+        rendered["updated_at_ms"] = captured.updated_at_ms.into();
+        Ok(QueryRead::Json(rendered))
     }
 }
 

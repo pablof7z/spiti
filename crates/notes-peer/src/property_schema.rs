@@ -204,7 +204,7 @@ pub struct ResolvedNoteProperties {
 pub fn resolve_note_properties(
     markdown: &str,
     plugin_values: &HashMap<String, String>,
-    active_presence: Option<PropertyObservation>,
+    presence: HashMap<String, PropertyObservation>,
     history: &crate::history::NoteMetadata,
     registry: &crate::plugins::PluginRegistry,
     property_types: &HashMap<String, String>,
@@ -257,12 +257,7 @@ pub fn resolve_note_properties(
     for (key, value) in history_property_values(history) {
         observe(&key, value, PropertyProvider::History);
     }
-    if let Some(observation) = active_presence {
-        values.insert(
-            crate::presence::ACTIVE_PRESENCE_PROPERTY_KEY.to_owned(),
-            observation,
-        );
-    }
+    values.extend(presence);
     ResolvedNoteProperties { values, authored }
 }
 

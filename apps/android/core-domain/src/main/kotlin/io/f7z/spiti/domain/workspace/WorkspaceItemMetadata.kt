@@ -4,7 +4,7 @@ import io.f7z.spiti.domain.markdown.PropertySchema
 import io.f7z.spiti.domain.markdown.PropertyRegistry
 import io.f7z.spiti.domain.markdown.PropertyType
 
-data class ObservedProperty(val raw: String, val type: PropertyType) {
+data class ObservedProperty(val raw: String, val type: PropertyType, val isPresence: Boolean = false) {
     companion object {
         internal fun draft(fields: Map<String, String>, registry: PropertyRegistry = PropertyRegistry.EMPTY): Map<String, ObservedProperty> =
             fields.filterKeys { !PropertySchema.isPluginComputedKey(it) }
@@ -17,7 +17,7 @@ data class NotePresenceSummary(
     val activeCount: Int = 0,
     val lastSeenMs: Long? = null,
     val activeNames: List<String> = emptyList(),
-    val activeProperty: ObservedProperty? = null,
+    val properties: Map<String, ObservedProperty> = emptyMap(),
 )
 
 class WorkspaceItemMetadata(
@@ -30,16 +30,7 @@ class WorkspaceItemMetadata(
 
     fun resolvedProperties(path: String): Map<String, ObservedProperty>? {
         val properties = resolvedPropertiesByPath[path] ?: return null
-        val presence = presenceFor(path) ?: return properties
-        val active = presence.activeProperty
-        return when {
-            active != null -> properties + (ACTIVE_PROPERTY_KEY to active)
-            ACTIVE_PROPERTY_KEY in properties -> properties - ACTIVE_PROPERTY_KEY
-            else -> properties
-        }
-    }
-
-    companion object {
-        private val ACTIVE_PROPERTY_KEY = PropertySchema.normalizeKey("active_presence")
+        val presence = presenceFor(path)?.properties.orEmpty()
+        return properties.filterValues { !it.isPresence } + presence
     }
 }

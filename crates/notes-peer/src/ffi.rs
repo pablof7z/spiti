@@ -36,7 +36,7 @@ use crate::{
 pub struct PeerNotePresence {
     pub path: String,
     pub active: Vec<PeerPresence>,
-    pub active_property: Option<crate::property_schema::PropertyObservation>,
+    pub properties: HashMap<String, crate::property_schema::PropertyObservation>,
     pub last_seen_ms: u64,
     pub last_endpoint: String,
     pub last_presentity: Presentity,
@@ -1927,7 +1927,7 @@ impl LocalNotes {
                 let path = notes.get(summary.room.as_str())?.as_str().to_owned();
                 Some(PeerNotePresence {
                     path,
-                    active_property: summary.active_property(),
+                    properties: summary.properties(),
                     active: summary.active,
                     last_seen_ms: summary.last_seen_ms,
                     last_endpoint: summary.last_endpoint,
@@ -2244,7 +2244,8 @@ impl LocalNotes {
             context
                 .presence
                 .get(room)
-                .and_then(|summary| summary.active_property()),
+                .map(|summary| summary.properties())
+                .unwrap_or_default(),
             &history,
             registry,
             &context.property_types,

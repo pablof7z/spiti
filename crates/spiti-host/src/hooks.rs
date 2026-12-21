@@ -2577,6 +2577,70 @@ mod tests {
         assert!(glob_matches("**.md", "a/b/readme.md"));
     }
 
+    fn sample_hook(id: &str, command: Vec<String>) -> HookConfig {
+        HookConfig {
+            id: id.to_owned(),
+            enabled: true,
+            group: Some("personal".to_owned()),
+            events: vec![HookEvent::NoteUpdated],
+            paths: vec!["projects/**/*.md".to_owned()],
+            frontmatter: BTreeMap::from([("workflow".to_owned(), "*".to_owned())]),
+            where_clause: None,
+            view_as: None,
+            view_path: None,
+            time_zone: None,
+            as_member: None,
+            ignore_local: true,
+            ignore_agent_edits: true,
+            debounce_secs: 0,
+            timeout_secs: 5,
+            command,
+            include_body: false,
+            include_diff: false,
+        }
+    }
+
+    fn sample_ctx(is_local: bool, agent_session_id: Option<&str>) -> NoteEventContext {
+        NoteEventContext {
+            event: HookEvent::NoteUpdated,
+            group_id: Uuid::nil(),
+            group_name: Some("Personal".to_owned()),
+            group_slug: Some("personal".to_owned()),
+            note_id: None,
+            path: "projects/spiti/ideas/hooks.md".to_owned(),
+            logical_path: None,
+            file_path: PathBuf::from("/tmp/projects/spiti/ideas/hooks.md"),
+            note_metadata: Default::default(),
+            timestamp_ms: 1_797_360_000_000,
+            content_sha256: Some("abc123".to_owned()),
+            author_id: Some("person-1".to_owned()),
+            author_name: Some("Pablo".to_owned()),
+            agent_session_id: agent_session_id.map(str::to_owned),
+            is_local_device: is_local,
+            edit_origin: EditOrigin::Unknown,
+            added_lines: 2,
+            removed_lines: 0,
+            frontmatter: BTreeMap::from([(
+                "workflow".to_owned(),
+                Value::String("@tango-agy".into()),
+            )]),
+            properties: notes_peer::property_schema::resolve_note_properties(
+                "---\nworkflow: '@tango-agy'\n---\nSECRET PRIVATE BODY",
+                &HashMap::new(),
+                HashMap::new(),
+                &Default::default(),
+                notes_peer::plugins::PluginRegistry::compiled(),
+                &HashMap::new(),
+            )
+            .values,
+            unavailable_property_keys: Vec::new(),
+            search_roster: Default::default(),
+            body: Some("---\nworkflow: '@tango-agy'\n---\nSECRET PRIVATE BODY".to_owned()),
+            diff: Some("@@ -1,1 +1,1 @@\n-old\n+SECRET PRIVATE DIFF\n".to_owned()),
+            archived_at_event: false,
+        }
+    }
+
     #[test]
     fn loop_prevention_blocks_local_and_agent_edits_by_default() {
         let hook = sample_hook("mosaico", vec!["/usr/bin/true".into()]);

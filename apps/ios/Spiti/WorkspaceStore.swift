@@ -106,17 +106,17 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var presenceByPath: [String: NotePresenceInfo] = [:]
     @Published private(set) var activePresenceByPath: [String: [PeerPresence]] = [:]
     @Published private(set) var groupPresenceTick = 0
-    private var activePresencePropertiesByPath: [String: PropertyObservation] = [:]
+    private var activePresencePropertiesByPath: [String: [String: PropertyObservation]] = [:]
 
     func updateGroupPresence(
         infoByPath: [String: NotePresenceInfo],
         activeByPath: [String: [PeerPresence]],
-        activePropertyByPath: [String: PropertyObservation] = [:]
+        propertiesByPath: [String: [String: PropertyObservation]] = [:]
     ) {
         let infoChanged = presenceByPath != infoByPath
         let activeChanged = activePresenceByPath != activeByPath
         let normalizedProperties = Dictionary(
-            activePropertyByPath.compactMap { path, observation in notePath(path).map { ($0, observation) } },
+            propertiesByPath.compactMap { path, observation in notePath(path).map { ($0, observation) } },
             uniquingKeysWith: { first, _ in first }
         )
         let propertiesChanged = activePresencePropertiesByPath != normalizedProperties
@@ -130,15 +130,17 @@ final class WorkspaceStore: ObservableObject {
         }
         if propertiesChanged {
             activePresencePropertiesByPath = normalizedProperties
-            let fieldsByPath = normalizedProperties.mapValues { observation in [
-                PathMetadataField(
-                    key: PresenceMetadataField.active,
-                    label: "Active",
-                    value: .text(observation.raw),
-                    isReadOnly: true,
-                    source: .presence
-                )
-            ] }
+            let fieldsByPath = normalizedProperties.mapValues { properties in
+                properties.sorted(by: { $0.key < $1.key }).map { key, observation in
+                    PathMetadataField(
+                        key: key,
+                        label: "Active",
+                        value: .text(observation.raw),
+                        isReadOnly: true,
+                        source: .presence
+                    )
+                }
+            }
             pathMetadata.replaceSource(.presence, byPath: fieldsByPath)
             pinnedViewSummariesTick += 1
         }
@@ -679,8 +681,7 @@ final class WorkspaceStore: ObservableObject {
             presenceByPath: presenceByPath,
             roster: roster,
             resolvedPropertiesByPath: resolvedPropertyRows,
-            livePropertyKey: PresenceMetadataField.active,
-            livePropertyByPath: activePresencePropertiesByPath
+            livePropertiesByPath: activePresencePropertiesByPath
         )
     }
 
@@ -3531,8 +3532,7 @@ final class WorkspaceStore: ObservableObject {
             now: now,
             includeHidden: showHiddenPaths,
             isScopeHidden: { self.isHidden(scopePath: $0) },
-            livePropertyKey: PresenceMetadataField.active,
-            livePropertyByPath: activePresencePropertiesByPath,
+            livePropertiesByPath: activePresencePropertiesByPath,
             unavailablePropertyKeys: unavailablePropertyKeys
         )
         return ViewEvaluator.evaluate(view: view, extraSearchText: extraSearchText, context: context)
@@ -3917,8 +3917,7 @@ final class WorkspaceStore: ObservableObject {
             propertyRegistry: propertyRegistry,
             includeHidden: showHiddenPaths,
             isScopeHidden: { self.isHidden(scopePath: $0) },
-            livePropertyKey: PresenceMetadataField.active,
-            livePropertyByPath: activePresencePropertiesByPath,
+            livePropertiesByPath: activePresencePropertiesByPath,
             unavailablePropertyKeys: unavailablePropertyKeys
         )
         let summaries = pinnedViews.map { ViewEvaluator.sidebarSummary(for: $0, context: context) }

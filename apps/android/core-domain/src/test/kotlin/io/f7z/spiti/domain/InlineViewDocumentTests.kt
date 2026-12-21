@@ -58,7 +58,7 @@ class InlineViewDocumentTests {
             ---
             # Shared checklist
             ```spiti-view
-            {"sort":["-property:priority","title"],"archived":"only","viewAs":"todos","todoLayout":"grouped",
+            {"sort":["-property:priority","title"],"archived":"include","viewAs":"todos","todoLayout":"grouped",
              "where":{"any":[["path","under","plans"],["path","under","kitchen"]]}}
             ```
         """.trimIndent()))

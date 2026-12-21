@@ -80,6 +80,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import uniffi.notes_peer.PropertyProvider
 import uniffi.notes_peer.logicalParentPath
 import uniffi.notes_peer.isExplicitRelativePath
 import uniffi.notes_peer.bindRelativeLogicalPath
@@ -838,12 +839,28 @@ class WorkspaceStore(
                             activeCount = entry.active.size,
                             lastSeenMs = entry.lastSeenMs.toLong().takeIf { it > 0L },
                             activeNames = entry.active.mapNotNull { it.name.trim().takeIf(String::isNotEmpty) }.distinct(),
-                            activeProperty = entry.activeProperty?.let { property ->
-                                ObservedProperty(property.raw, checkNotNull(PropertyType.fromWireName(propertyTypeToWire(property.propertyType))))
+                            properties = entry.properties.mapValues { (_, property) ->
+                                ObservedProperty(property.raw, checkNotNull(PropertyType.fromWireName(propertyTypeToWire(property.propertyType))), isPresence = true)
                             },
                         )
                     }
-                    _uiState.update { it.copy(groupPresenceByPath = mapped) }
+                    val fieldsByPath = entries.associate { entry ->
+                        entry.path to entry.properties.map { (key, property) ->
+                            PathMetadataField(
+                                key = key,
+                                label = "Active",
+                                value = PathMetadataValue.Text(property.raw),
+                                isReadOnly = true,
+                                source = PathMetadataSource.Presence,
+                            )
+                        }
+                    }
+                    _uiState.update {
+                        it.copy(
+                            groupPresenceByPath = mapped,
+                            pathMetadata = it.pathMetadata.replaceSource(PathMetadataSource.Presence, fieldsByPath),
+                        )
+                    }
                 }
             }
         }
@@ -972,33 +989,7 @@ class WorkspaceStore(
             )
         }
         val deduped = roster?.deduplicatedPresence(inputs) ?: inputs
-        val activePath = openPathForPresence
-        val presenceByPath = if (activePath != null && deduped.isNotEmpty()) {
-            val names = deduped.mapNotNull { it.name.trim().takeIf(String::isNotEmpty) }.distinct()
-            if (names.isNotEmpty()) {
-                mapOf(
-                    activePath to listOf(
-                        PathMetadataField(
-                            key = "active_presence",
-                            label = "Active",
-                            value = PathMetadataValue.Text(names.joinToString(", ")),
-                            isReadOnly = true,
-                            source = PathMetadataSource.Presence,
-                        )
-                    )
-                )
-            } else {
-                emptyMap()
-            }
-        } else {
-            emptyMap()
-        }
-        _uiState.update {
-            it.copy(
-                collaborators = deduped,
-                pathMetadata = it.pathMetadata.replaceSource(PathMetadataSource.Presence, presenceByPath),
-            )
-        }
+        _uiState.update { it.copy(collaborators = deduped) }
     }
 
     private suspend fun reloadActiveStateLocked(
@@ -1120,7 +1111,11 @@ class WorkspaceStore(
                 propertyRegistry = snapshotData.propertyRegistry,
                 resolvedPropertiesByPath = snapshotData.savedNotes.associate { note ->
                     note.path to note.resolvedProperties.mapValues { (_, property) ->
-                        ObservedProperty(property.raw, checkNotNull(PropertyType.fromWireName(propertyTypeToWire(property.propertyType))))
+                        ObservedProperty(
+                            property.raw,
+                            checkNotNull(PropertyType.fromWireName(propertyTypeToWire(property.propertyType))),
+                            isPresence = property.provider == PropertyProvider.PRESENCE,
+                        )
                     }
                 },
                 archiveAncestors = snapshotData.fileVisibility.archiveAncestors,

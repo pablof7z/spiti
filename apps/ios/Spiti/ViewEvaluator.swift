@@ -142,8 +142,7 @@ enum ViewEvaluator {
             calendar: Calendar = .current,
             includeHidden: Bool = false,
             isScopeHidden: ((String) -> Bool)? = nil,
-            livePropertyKey: String? = nil,
-            livePropertyByPath: [String: PropertyObservation]? = nil,
+            livePropertiesByPath: [String: [String: PropertyObservation]]? = nil,
             unavailablePropertyKeys: Set<String> = []
         ) {
             self.index = index
@@ -168,7 +167,7 @@ enum ViewEvaluator {
             self.includeHidden = includeHidden
             self.isScopeHidden = isScopeHidden
             self.propertyRows = QueryPropertyRows(
-                rows: index.resolvedPropertiesByPath, liveKey: livePropertyKey, liveValues: livePropertyByPath
+                rows: index.resolvedPropertiesByPath, liveValues: livePropertiesByPath
             )
             self.unavailablePropertyKeys = unavailablePropertyKeys
         }
@@ -178,8 +177,7 @@ enum ViewEvaluator {
                 presenceByPath: presenceByPath,
                 roster: roster,
                 resolvedPropertiesByPath: propertyRows.rows,
-                livePropertyKey: propertyRows.liveKey,
-                livePropertyByPath: propertyRows.liveValues
+                livePropertiesByPath: propertyRows.liveValues
             )
         }
     }

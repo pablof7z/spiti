@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     sync::Mutex,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -87,7 +87,9 @@ pub struct NotePresenceSummary {
 pub const ACTIVE_PRESENCE_PROPERTY_KEY: &str = "active_presence";
 
 impl NotePresenceSummary {
-    pub fn active_property(&self) -> Option<crate::property_schema::PropertyObservation> {
+    pub(crate) fn properties(
+        &self,
+    ) -> HashMap<String, crate::property_schema::PropertyObservation> {
         use crate::property_schema::{FfiPropertyType, PropertyObservation, PropertyProvider};
         let mut seen = std::collections::HashSet::new();
         let names = self
@@ -96,11 +98,17 @@ impl NotePresenceSummary {
             .map(|peer| peer.name.trim())
             .filter(|name| !name.is_empty() && seen.insert(name.to_lowercase()))
             .collect::<Vec<_>>();
-        (!names.is_empty()).then(|| PropertyObservation {
-            raw: names.join(", "),
-            property_type: FfiPropertyType::String,
-            provider: PropertyProvider::Presence,
-        })
+        if names.is_empty() {
+            return HashMap::new();
+        }
+        HashMap::from([(
+            ACTIVE_PRESENCE_PROPERTY_KEY.to_owned(),
+            PropertyObservation {
+                raw: names.join(", "),
+                property_type: FfiPropertyType::String,
+                provider: PropertyProvider::Presence,
+            },
+        )])
     }
 }
 

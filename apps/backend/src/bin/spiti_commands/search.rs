@@ -1,17 +1,14 @@
 use std::{
-    collections::{HashMap, HashSet},
     io::{Read, Write, stdin},
     path::Path,
     process::{Command, Stdio},
 };
 
 use anyhow::{Context, Result, ensure};
-use notes_peer::{logical_path::PathResolver, workspace_path::WorkspacePath};
 use serde_json::{Value, json};
 use spiti_host::{
-    cli_path::sanitize_search_result,
     control_socket::ControlRequest,
-    outline::{CapturedReadNote, DocumentOutline},
+    search_engine::{EvaluatedSearch, QueryRead},
 };
 use uuid::Uuid;
 
@@ -37,10 +34,7 @@ pub(crate) async fn search(socket: &Path, selector: Option<&str>, args: SearchAr
         },
     )
     .await?;
-    let mut result = evaluated.result;
-    sanitize_search_result(&mut result, &evaluated.resolver);
-    result["group"] = evaluated.snapshot["group"].clone();
-    print_json(&result)
+    print_json(&evaluated.into_search_result())
 }
 
 struct Query {
@@ -83,35 +77,6 @@ impl Query {
     }
 }
 
-/// Carries the captured notes alongside the evaluation so result projection never
-/// reads a note at a path that may since have moved or been reused.
-struct Evaluation {
-    snapshot: Value,
-    result: Value,
-    resolver: PathResolver,
-}
-
-impl Evaluation {
-    fn entries(&self) -> Result<&[Value]> {
-        self.result["entries"]
-            .as_array()
-            .map(Vec::as_slice)
-            .context("search evaluator did not return note entries")
-    }
-
-    fn captured_note(&self, entry: &Value) -> Result<(&Value, WorkspacePath)> {
-        let raw_path = entry["path"].as_str().context("missing result path")?;
-        let notes = self.snapshot["notes"]
-            .as_array()
-            .context("peer response did not contain note snapshots")?;
-        let note = notes
-            .iter()
-            .find(|note| note["path"].as_str() == Some(raw_path))
-            .context("ordered result did not have a captured note")?;
-        Ok((note, WorkspacePath::parse(raw_path)?))
-    }
-}
-
 pub(crate) async fn list_query(socket: &Path, group: Option<&str>, args: ListArgs) -> Result<()> {
     let evaluated = evaluate(
         socket,
@@ -119,22 +84,13 @@ pub(crate) async fn list_query(socket: &Path, group: Option<&str>, args: ListArg
         Query::notes(args.query, args.prefix.as_deref())?,
     )
     .await?;
-    let mut notes = Vec::new();
-    for entry in evaluated.entries()? {
-        let (note, path) = evaluated.captured_note(entry)?;
-        let logical = evaluated.resolver.logical_for_storage(&path);
-        if args.json {
-            notes.push(json!({
-                "path": logical.as_str(),
-                "created_at_ms": note["createdAtMs"],
-                "updated_at_ms": note["updatedAtMs"],
-            }));
-        } else {
-            println!("{logical}");
-        }
-    }
+    let notes = evaluated.list()?;
     if args.json {
-        print_json(&json!({"version": 1, "group": evaluated.snapshot["group"], "notes": notes}))?;
+        print_json(&json!({"version": 1, "group": evaluated.group, "notes": notes}))?;
+    } else {
+        for note in notes {
+            println!("{}", note.path);
+        }
     }
     Ok(())
 }
@@ -146,70 +102,14 @@ pub(crate) async fn read_query(socket: &Path, group: Option<&str>, args: ReadArg
     );
     ensure!(args.depth.is_none(), "--depth requires an exact note path");
     let evaluated = evaluate(socket, group, Query::notes(args.query, None)?).await?;
-    let entries = evaluated.entries()?;
-    ensure!(!entries.is_empty(), "no notes match the query");
-    ensure!(
-        entries.len() == 1,
-        "query matches multiple notes; narrow it or use --limit 1"
-    );
-    let (note, path) = evaluated.captured_note(&entries[0])?;
-    let text = note["text"]
-        .as_str()
-        .context("captured note has no Markdown")?;
-    if args.json {
-        let active: HashSet<_> = evaluated.snapshot["catalogMappings"]
-            .as_array()
-            .context("missing active paths from the note snapshot")?
-            .iter()
-            .filter_map(|mapping| mapping["storagePath"].as_str())
-            .collect();
-        let rows_by_path: HashMap<_, _> = evaluated.snapshot["notes"]
-            .as_array()
-            .context("missing files from the note snapshot")?
-            .iter()
-            .filter_map(|row| row["path"].as_str().map(|path| (path, row)))
-            .collect();
-        let captured = captured_read_note(note)?;
-        let mut result = DocumentOutline::parse_with_resolver(
-            &path,
-            &captured.markdown,
-            Some(&evaluated.resolver),
-        )?
-        .to_read_json(
-            0,
-            &evaluated.resolver,
-            &captured.properties,
-            &|path| active.contains(path.as_str()),
-            &|path| {
-                rows_by_path
-                    .get(path.as_str())
-                    .map(|row| captured_read_note(row))
-                    .transpose()
-            },
-        )?;
-        if let Some(fields) = result.as_object_mut() {
-            fields.insert("created_at_ms".into(), note["createdAtMs"].clone());
-            fields.insert("updated_at_ms".into(), note["updatedAtMs"].clone());
-        }
-        print_json(&result)?;
-    } else {
-        print!("{text}");
+    match evaluated.read(args.json)? {
+        QueryRead::Json(note) => print_json(&note)?,
+        QueryRead::Markdown(text) => print!("{text}"),
     }
     Ok(())
 }
 
-fn captured_read_note(note: &Value) -> Result<CapturedReadNote> {
-    Ok(CapturedReadNote {
-        markdown: note["text"]
-            .as_str()
-            .context("missing captured Markdown")?
-            .to_owned(),
-        properties: serde_json::from_value(note["properties"].clone())
-            .context("invalid captured note properties")?,
-    })
-}
-
-async fn evaluate(socket: &Path, group: Option<&str>, query: Query) -> Result<Evaluation> {
+async fn evaluate(socket: &Path, group: Option<&str>, query: Query) -> Result<EvaluatedSearch> {
     ensure!(
         query.view.is_some()
             || query.view_path.is_some()
@@ -235,14 +135,6 @@ async fn evaluate(socket: &Path, group: Option<&str>, query: Query) -> Result<Ev
         },
     )
     .await?;
-    let mappings: Vec<notes_peer::LogicalPathMapping> =
-        serde_json::from_value(snapshot["catalogMappings"].clone())
-            .context("peer search snapshot is missing canonical path mappings")?;
-    let paths = mappings
-        .into_iter()
-        .map(notes_peer::LogicalPathMapping::into_path_info)
-        .collect::<Result<Vec<_>>>()?;
-    let resolver = PathResolver::from_resolved_paths(paths);
     snapshot["view"] = query.view.unwrap_or(Value::Null);
     snapshot["extraText"] = serde_json::to_value(query.text)?;
     snapshot["timeZone"] = serde_json::to_value(query.time_zone)?;
@@ -264,12 +156,9 @@ async fn evaluate(socket: &Path, group: Option<&str>, query: Query) -> Result<Ev
     let output = child.wait_with_output()?;
     ensure!(output.status.success(), "Spiti search evaluator failed");
     write.context("send query to search evaluator")?;
-    Ok(Evaluation {
-        snapshot,
-        resolver,
-        result: serde_json::from_slice(&output.stdout)
-            .context("invalid data from search evaluator")?,
-    })
+    let result =
+        serde_json::from_slice(&output.stdout).context("invalid data from search evaluator")?;
+    EvaluatedSearch::from_snapshot(&snapshot, result)
 }
 
 fn read_view(path: &str) -> Result<Value> {

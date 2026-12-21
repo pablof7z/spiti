@@ -604,8 +604,24 @@ impl DocumentOutline {
         })
     }
 
+    pub(crate) fn render_captured_note<F>(
+        path: &WorkspacePath,
+        markdown: &str,
+        depth: u32,
+        resolver: &PathResolver,
+        properties: &ReadProperties,
+        is_active: &impl Fn(&WorkspacePath) -> bool,
+        read_child: &F,
+    ) -> Result<Value>
+    where
+        F: Fn(&WorkspacePath) -> Result<Option<CapturedReadNote>>,
+    {
+        Self::parse_with_resolver(path, markdown, Some(resolver))?
+            .to_read_json(depth, resolver, properties, is_active, read_child)
+    }
+
     /// Renders this outline into the hashless JSON object returned by `spiti read --json`.
-    pub fn to_read_json<F>(
+    fn to_read_json<F>(
         &self,
         depth: u32,
         resolver: &PathResolver,

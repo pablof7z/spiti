@@ -38,10 +38,6 @@ enum PathMetadataSource: Hashable, Comparable {
     }
 }
 
-enum PresenceMetadataField {
-    static let active = "active_presence"
-}
-
 enum WorkspaceDateDisplay {
     static let relativeThreshold: TimeInterval = 7 * 24 * 60 * 60
 

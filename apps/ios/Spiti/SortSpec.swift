@@ -696,19 +696,20 @@ struct SortableItem: Sendable {
 /// Stable checkpoint rows with an optional live property projection from the peer.
 struct QueryPropertyRows: Sendable {
     let rows: [String: [String: PropertyObservation]]
-    let liveKey: String?
-    let liveValues: [String: PropertyObservation]?
+    let liveValues: [String: [String: PropertyObservation]]?
 
     func observation(for key: String, path: String) -> PropertyObservation? {
         guard let row = rows[path] else { return nil }
-        if key == liveKey, let liveValues { return liveValues[path] }
-        return row[key]
+        guard let liveValues else { return row[key] }
+        if let observed = liveValues[path]?[key] { return observed }
+        return row[key].flatMap { $0.provider == .presence ? nil : $0 }
     }
 
     func row(for path: String) -> [String: PropertyObservation]? {
-        guard var row = rows[path] else { return nil }
-        if let key = liveKey { row[key] = observation(for: key, path: path) }
-        return row
+        guard let row = rows[path] else { return nil }
+        guard let liveValues else { return row }
+        let stable = row.filter { $0.value.provider != .presence }
+        return stable.merging(liveValues[path] ?? [:], uniquingKeysWith: { _, current in current })
     }
 }
 
@@ -724,8 +725,7 @@ struct ItemSortContext: Sendable {
         presenceByPath: [String: NotePresenceInfo] = [:],
         roster: HouseholdRoster?,
         resolvedPropertiesByPath: [String: [String: PropertyObservation]] = [:],
-        livePropertyKey: String? = nil,
-        livePropertyByPath: [String: PropertyObservation]? = nil
+        livePropertiesByPath: [String: [String: PropertyObservation]]? = nil
     ) {
         var normalizedPresence: [String: NotePresenceInfo] = [:]
         normalizedPresence.reserveCapacity(presenceByPath.count)
@@ -735,7 +735,7 @@ struct ItemSortContext: Sendable {
         self.presenceByPath = normalizedPresence
         self.roster = roster
         self.propertyRows = QueryPropertyRows(
-            rows: resolvedPropertiesByPath, liveKey: livePropertyKey, liveValues: livePropertyByPath
+            rows: resolvedPropertiesByPath, liveValues: livePropertiesByPath
         )
     }
 
