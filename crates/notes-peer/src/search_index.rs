@@ -39,7 +39,8 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
              has_open_todo INTEGER NOT NULL CHECK (has_open_todo IN (0, 1)),
              has_done_todo INTEGER NOT NULL CHECK (has_done_todo IN (0, 1)),
              created_at_ms INTEGER NOT NULL DEFAULT 0,
-             updated_at_ms INTEGER NOT NULL
+             updated_at_ms INTEGER NOT NULL,
+             created_by TEXT NOT NULL DEFAULT ''
          ) STRICT;
          CREATE INDEX IF NOT EXISTS idx_search_note_active
              ON search_note (has_document, is_archived);
@@ -81,6 +82,19 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
     if !has_created_at_ms {
         db.execute(
             "ALTER TABLE search_note ADD COLUMN created_at_ms INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+        db.execute("DELETE FROM search_note", [])?;
+    }
+    let has_created_by: bool = db
+        .prepare("PRAGMA table_info(search_note)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<std::result::Result<Vec<_>, _>>()?
+        .iter()
+        .any(|col| col == "created_by");
+    if !has_created_by {
+        db.execute(
+            "ALTER TABLE search_note ADD COLUMN created_by TEXT NOT NULL DEFAULT ''",
             [],
         )?;
         db.execute("DELETE FROM search_note", [])?;
@@ -530,7 +544,23 @@ pub(crate) fn sync_catalog_in_tx(tx: &Transaction<'_>, catalog_doc: &LoroDoc) ->
             .get(&room)
             .is_some_and(|(old_path, old_key)| old_path == path.as_str() && old_key == &path_key);
         if !unchanged {
+            let was_existing = existing.contains_key(&room);
             upsert_cat.execute(params![room, path.as_str(), path_key])?;
+            if was_existing {
+                // In-place move/rename: drop stale note/tag/prefix/frontmatter rows so
+                // commit_with_source backfills `search_note` at the new path in the same SQLite
+                // transaction, while preserving plugin-owned `search_property` rows.
+                tx.prepare_cached("DELETE FROM search_note WHERE room = ?1")?
+                    .execute([&room])?;
+                tx.prepare_cached("DELETE FROM search_tag WHERE room = ?1")?
+                    .execute([&room])?;
+                tx.prepare_cached("DELETE FROM search_path_prefix WHERE room = ?1")?
+                    .execute([&room])?;
+                tx.prepare_cached(
+                    "DELETE FROM search_property WHERE room = ?1 AND source = 'frontmatter'",
+                )?
+                .execute([&room])?;
+            }
         }
     }
     Ok(())
@@ -571,13 +601,17 @@ pub(crate) fn index_note_in_tx(
     };
     let created_at_ms = crate::history::note_created_at_ms(document);
     let updated_at_ms = crate::history::note_updated_at_ms(document);
+    let created_by = match document.get_map("note").get("created_by") {
+        Some(loro::ValueOrContainer::Value(LoroValue::String(s))) => s.trim().to_owned(),
+        _ => String::new(),
+    };
 
     tx.prepare_cached(
         "INSERT INTO search_note (
              room, path, path_lower, has_document, is_directly_archived, is_archived,
              is_contact, is_view, has_todo, has_open_todo, has_done_todo,
-             created_at_ms, updated_at_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+             created_at_ms, updated_at_ms, created_by
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
          ON CONFLICT(room) DO UPDATE SET
              path = excluded.path,
              path_lower = excluded.path_lower,
@@ -590,7 +624,8 @@ pub(crate) fn index_note_in_tx(
              has_open_todo = excluded.has_open_todo,
              has_done_todo = excluded.has_done_todo,
              created_at_ms = excluded.created_at_ms,
-             updated_at_ms = excluded.updated_at_ms",
+             updated_at_ms = excluded.updated_at_ms,
+             created_by = excluded.created_by",
     )?
     .execute(params![
         room,
@@ -606,6 +641,7 @@ pub(crate) fn index_note_in_tx(
         i64::from(meta.has_done_todo),
         created_at_ms,
         updated_at_ms,
+        created_by,
     ])?;
 
     tx.prepare_cached("DELETE FROM search_tag WHERE room = ?1")?

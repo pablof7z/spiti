@@ -1012,6 +1012,7 @@ async fn apply_tree_changes(
         let mut blocked: Vec<TreeEditResult> = Vec::new();
         let mut touched_for_baseline_check: Vec<(WorkspacePath, &'static str, bool)> = Vec::new();
         let mut pending_add_to: Vec<(WorkspacePath, Vec<String>)> = Vec::new();
+        let mut all_moved_pairs: Vec<(WorkspacePath, WorkspacePath)> = Vec::new();
         let mut pending_plugin_props: Vec<(WorkspacePath, String, String, Value)> = Vec::new();
         let mut forced_checked_targets: Vec<(WorkspacePath, bool)> = Vec::new();
         let mut allowed_broken_link_notes: HashSet<String> = HashSet::new();
@@ -1189,6 +1190,7 @@ async fn apply_tree_changes(
                                         pending_add_to
                                             .push((dst_storage.clone(), patch.add_to.clone()));
                                     }
+                                    all_moved_pairs.extend(outcome.moved_pairs);
                                 }
                                 Err(err_result) => blocked.push(err_result),
                             }
@@ -1687,6 +1689,16 @@ async fn apply_tree_changes(
             .as_ref()
             .zip(photo)
             .map(|(path, p)| (path, p.bytes.as_slice()));
+        let verified_agent_npub = session
+            .and_then(|s| s.agent_proof.as_ref())
+            .map(|proof| {
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                proof.verify(now_ms)
+            })
+            .transpose()?;
         let committed = commit_staged_writes(
             store,
             files,
@@ -1694,6 +1706,8 @@ async fn apply_tree_changes(
             commit_message.as_deref(),
             effective_baseline_session_id,
             attachment,
+            &all_moved_pairs,
+            verified_agent_npub.as_deref(),
         )?;
         if !overlay.moved_assets.is_empty() {
             notes_peer::workspace_ops::relocate_assets(store, Some(files), &overlay.moved_assets)?;
@@ -2704,6 +2718,16 @@ pub async fn apply_move(
                 ));
             }
 
+            let verified_agent_npub = session
+                .and_then(|s| s.agent_proof.as_ref())
+                .map(|proof| {
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as i64)
+                        .unwrap_or(0);
+                    proof.verify(now_ms)
+                })
+                .transpose()?;
             let _ = commit_staged_writes(
                 store,
                 files,
@@ -2711,6 +2735,8 @@ pub async fn apply_move(
                 commit_message.as_deref(),
                 effective_baseline_session_id,
                 None,
+                &staged_outcome.moved_pairs,
+                verified_agent_npub.as_deref(),
             )?;
             let primary = staged_outcome
                 .moved_pairs
@@ -2737,4 +2763,164 @@ pub async fn apply_move(
         peer.nudge_sync();
     }
     Ok(response)
+}
+
+#[cfg(test)]
+mod nostr_agent_tests {
+    use super::*;
+    use notes_peer::nostr_identity::{NostrKeypair, SignedAgentProof};
+    use std::sync::Arc;
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn agent_cli_edits_and_filtered_list_attribute_distinctly_from_host_user() -> Result<()> {
+        let dir = tempdir()?;
+        let state = dir.path().join("workspace.sqlite");
+        let notes_dir = dir.path().join("markdown");
+        std::fs::create_dir_all(&notes_dir)?;
+
+        let pablo_kp = NostrKeypair::generate();
+        let agent_a_kp = NostrKeypair::generate();
+
+        let mac_app = notes_peer::LocalNotes::open(state.to_string_lossy().into_owned())?;
+        mac_app.create_group_with_nostr("Throwaway", "Pablo", &pablo_kp.nsec(), true)?;
+        mac_app.add_nostr_member(&agent_a_kp.npub(), "Agent A", None, true)?;
+        let (shared_store, live_peer) =
+            notes_peer::LocalNotes::attach_live_peer(&state, None).expect("attach live peer");
+
+        let ws = Arc::new(FolderWorkspace::from_shared_store(
+            shared_store,
+            &state,
+            &notes_dir,
+        )?);
+        let peer = Arc::new(live_peer);
+        let edit_lock = Arc::new(tokio::sync::Mutex::new(()));
+
+        // 1. Human (Pablo) creates a note via spiti-host (no AGENT_NSEC)
+        let pablo_patches = OrderedPatches(vec![(
+            "/pablo-note".into(),
+            NodePatch {
+                content: Some(ContentInput::Markdown("# Pablo Note\nhello\n".into())),
+                ..Default::default()
+            },
+        )]);
+        apply_tree_edit(
+            &ws,
+            &peer,
+            &edit_lock,
+            pablo_patches,
+            false,
+            &Default::default(),
+            None,
+            None,
+        )
+        .await?;
+
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+
+        // 2. Agent A creates a newer note via spiti-host with SignedAgentProof
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let agent_session = EditSession {
+            id: "agent:a".into(),
+            title: Some("Agent A".into()),
+            agent_proof: Some(SignedAgentProof::sign(&agent_a_kp, now_ms)),
+        };
+        let agent_patches = OrderedPatches(vec![(
+            "/agent-note".into(),
+            NodePatch {
+                content: Some(ContentInput::Markdown(
+                    "# Agent Note\nfrom agent A\n".into(),
+                )),
+                ..Default::default()
+            },
+        )]);
+        apply_tree_edit(
+            &ws,
+            &peer,
+            &edit_lock,
+            agent_patches,
+            false,
+            &Default::default(),
+            Some(&agent_session),
+            None,
+        )
+        .await?;
+
+        // Verify Agent A's note is attributed to Agent A (NOT Pablo!) in created_by, updated_by, and note_changes
+        let all_notes = mac_app.notes()?;
+        let pablo_note = all_notes
+            .iter()
+            .find(|n| n.path == "pablo-note.md")
+            .expect("pablo-note");
+        let agent_note = all_notes
+            .iter()
+            .find(|n| n.path == "agent-note.md")
+            .expect("agent-note");
+        assert_eq!(
+            pablo_note.created_by_id.as_deref(),
+            Some(pablo_kp.npub().as_str())
+        );
+        assert_eq!(
+            agent_note.created_by_id.as_deref(),
+            Some(agent_a_kp.npub().as_str())
+        );
+        assert_eq!(
+            agent_note.updated_by_id.as_deref(),
+            Some(agent_a_kp.npub().as_str())
+        );
+        assert_eq!(agent_note.updated_by_name.as_deref(), Some("Agent A"));
+        assert!(
+            !agent_note.remote_version.is_empty(),
+            "Agent A edit must NOT be suppressed as Pablo's own edit"
+        );
+
+        // 3. `spiti ls --created-by me --sort=-createdAt --limit 1` returns Pablo's note (ignoring Agent A's newer note!)
+        let (_, my_latest) =
+            ws.list_live_notes_filtered(None, Some("me"), Some("-createdAt"), Some(1))?;
+        assert_eq!(my_latest.len(), 1);
+        assert_eq!(my_latest[0].path, "/pablo-note");
+        assert_eq!(
+            my_latest[0].created_by.as_deref(),
+            Some(pablo_kp.npub().as_str())
+        );
+
+        let (_, agent_latest) = ws.list_live_notes_filtered(
+            None,
+            Some(&agent_a_kp.npub()),
+            Some("-createdAt"),
+            Some(1),
+        )?;
+        assert_eq!(agent_latest.len(), 1);
+        assert_eq!(agent_latest[0].path, "/agent-note");
+
+        // 4. `spiti mv` preserves UUID and original `created_by`
+        let orig_agent_uuid = agent_note.note_id.clone();
+        apply_move(
+            &ws,
+            &peer,
+            &edit_lock,
+            "/agent-note",
+            "/archive/agent-note",
+            false,
+            &Default::default(),
+            None,
+            None,
+        )
+        .await?;
+        let moved = mac_app
+            .notes()?
+            .into_iter()
+            .find(|n| n.path == "archive/agent-note.md")
+            .expect("moved agent note");
+        assert_eq!(moved.note_id, orig_agent_uuid);
+        assert_eq!(
+            moved.created_by_id.as_deref(),
+            Some(agent_a_kp.npub().as_str())
+        );
+
+        Ok(())
+    }
 }

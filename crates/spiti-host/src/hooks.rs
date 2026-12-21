@@ -535,7 +535,7 @@ pub fn evaluate_hook(hook: &HookConfig, ctx: &NoteEventContext) -> MatchDecision
             if hook.ignore_agent_edits {
                 return MatchDecision::no("agent edit ignored (ignore_agent_edits=true)");
             }
-            if hook.ignore_local {
+            if hook.ignore_local && ctx.is_local_device {
                 return MatchDecision::no("local device edit ignored (ignore_local=true)");
             }
         }
@@ -1688,6 +1688,11 @@ fn build_note_context(
         .as_deref()
         .and_then(|prev| unified_line_diff(prev, &text));
 
+    let is_agent_author = people
+        .as_ref()
+        .zip(author_id.as_deref())
+        .is_some_and(|(roster, id)| roster.is_agent_npub(id));
+
     Ok(NoteEventContext {
         event,
         group_id,
@@ -1703,7 +1708,11 @@ fn build_note_context(
         author_name,
         agent_session_id,
         is_local_device,
-        edit_origin: EditOrigin::Unknown,
+        edit_origin: if is_agent_author {
+            EditOrigin::CliAgent
+        } else {
+            EditOrigin::Unknown
+        },
         added_lines,
         removed_lines,
         frontmatter,
@@ -1727,6 +1736,7 @@ struct KnownNoteState {
 pub(crate) fn has_non_agent_change_since(
     doc: &loro::LoroDoc,
     prev_version: Option<&loro::VersionVector>,
+    people: Option<&notes_peer::group::People>,
 ) -> bool {
     let tips: Vec<loro::ID> = doc.oplog_frontiers().iter().collect();
     if tips.is_empty() {
@@ -1742,7 +1752,13 @@ pub(crate) fn has_non_agent_change_since(
             return std::ops::ControlFlow::Continue(());
         }
         let (agent_id, _) = parse_agent_session_message(Some(meta.message()));
-        if agent_id.is_none() {
+        let is_agent_peer = people.is_some_and(|p| {
+            matches!(
+                p.author_for_peer_id(meta.id.peer),
+                Some(notes_peer::group::PeerAuthor::Nostr(member)) if member.is_agent
+            )
+        });
+        if agent_id.is_none() && !is_agent_peer {
             saw_human = true;
             return std::ops::ControlFlow::Break(());
         }
@@ -2657,10 +2673,24 @@ fn process_ready_note(
                 ctx.agent_session_id = None;
                 ctx.is_local_device = !saw_remote;
             }
-            if ctx.agent_session_id.is_some()
-                && has_non_agent_change_since(plugin_doc, prev_plugin_version.as_ref())
+            let is_plugin_agent = people
+                .as_ref()
+                .zip(ctx.author_id.as_deref())
+                .is_some_and(|(roster, id)| roster.is_agent_npub(id));
+            if is_plugin_agent {
+                ctx.edit_origin = EditOrigin::CliAgent;
+            }
+            if (ctx.agent_session_id.is_some() || ctx.edit_origin == EditOrigin::CliAgent)
+                && has_non_agent_change_since(
+                    plugin_doc,
+                    prev_plugin_version.as_ref(),
+                    people.as_ref(),
+                )
             {
                 ctx.agent_session_id = None;
+                if ctx.edit_origin == EditOrigin::CliAgent {
+                    ctx.edit_origin = EditOrigin::Unknown;
+                }
             }
         }
         ctx.added_lines = 0;
@@ -2679,13 +2709,31 @@ fn process_ready_note(
     } else {
         // If any commit in either changed room since the hook's last known version came from a
         // human, do not let a trailing agent edit inside the same debounce window suppress it.
-        let human_in_note = has_non_agent_change_since(&current_doc, prev_version.as_ref());
+        let people_for_batch = if store.contains(PEOPLE_ROOM)? {
+            People::load(&store.load(PEOPLE_ROOM)?.document).ok()
+        } else {
+            None
+        };
+        let human_in_note = has_non_agent_change_since(
+            &current_doc,
+            prev_version.as_ref(),
+            people_for_batch.as_ref(),
+        );
         let human_in_plugin = plugin_advanced
-            && current_plugin_doc
-                .as_ref()
-                .is_some_and(|pd| has_non_agent_change_since(pd, prev_plugin_version.as_ref()));
-        if ctx.agent_session_id.is_some() && (human_in_note || human_in_plugin) {
+            && current_plugin_doc.as_ref().is_some_and(|pd| {
+                has_non_agent_change_since(
+                    pd,
+                    prev_plugin_version.as_ref(),
+                    people_for_batch.as_ref(),
+                )
+            });
+        if (ctx.agent_session_id.is_some() || ctx.edit_origin == EditOrigin::CliAgent)
+            && (human_in_note || human_in_plugin)
+        {
             ctx.agent_session_id = None;
+            if ctx.edit_origin == EditOrigin::CliAgent {
+                ctx.edit_origin = EditOrigin::Unknown;
+            }
         }
         ctx.is_local_device = !saw_remote;
         if emit_note_saved && let Some(ts) = current_last_saved_ms {

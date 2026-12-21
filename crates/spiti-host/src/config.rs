@@ -159,9 +159,13 @@ pub fn validate_hooks(hooks: &[HookConfig]) -> Result<()> {
             );
         }
         if let Some(as_member) = &hook.as_member {
-            Uuid::parse_str(as_member.trim()).with_context(|| {
-                format!("hook '{id}' as_member '{as_member}' must be a valid UUID")
-            })?;
+            let trimmed = as_member.trim();
+            let valid = notes_peer::nostr_identity::is_valid_npub(trimmed)
+                || Uuid::parse_str(trimmed).is_ok();
+            ensure!(
+                valid,
+                "hook '{id}' as_member '{as_member}' must be a valid npub or UUID"
+            );
         }
     }
     Ok(())

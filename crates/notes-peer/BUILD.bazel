@@ -80,6 +80,7 @@ rust_test(
         "local_directory",
         "logical_path",
         "multi_device",
+        "nostr_identity_e2e",
         "scaling_invariants",
         "settings",
         "unseen_metadata",

@@ -294,6 +294,9 @@ async fn probe_default_workspace_paths(
     let req = ControlRequest::List {
         group: Some(group_id.hyphenated().to_string()),
         prefix: None,
+        created_by: None,
+        sort: None,
+        limit: None,
     };
     if let Ok(value) = rpc(socket, &req).await
         && let Some(notes) = value.get("notes").and_then(|v| v.as_array())

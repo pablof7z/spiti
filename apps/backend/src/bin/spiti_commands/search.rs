@@ -48,7 +48,7 @@ pub(crate) async fn search(socket: &Path, selector: Option<&str>, args: SearchAr
             } else {
                 None
             },
-            member_id: member_id.map(|id| id.to_string()),
+            member_id: member_id.clone(),
         },
     )
     .await?;

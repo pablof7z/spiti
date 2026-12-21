@@ -74,6 +74,12 @@ pub enum ControlRequest {
         group: Option<String>,
         #[serde(default)]
         prefix: Option<String>,
+        #[serde(default)]
+        created_by: Option<String>,
+        #[serde(default)]
+        sort: Option<String>,
+        #[serde(default)]
+        limit: Option<usize>,
     },
     Read {
         #[serde(default)]
@@ -203,6 +209,8 @@ pub struct NoteListItem {
     pub path: String,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -725,7 +733,13 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                 },
             }
         }
-        ControlRequest::List { group, prefix } => {
+        ControlRequest::List {
+            group,
+            prefix,
+            created_by,
+            sort,
+            limit,
+        } => {
             let entry = match manager.resolve(group.as_deref()).await {
                 Ok(entry) => entry,
                 Err(err) => {
@@ -738,8 +752,15 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
             };
             let workspace = entry.workspace.clone();
             let group_label = manager.group_label(&entry).await;
-            match tokio::task::spawn_blocking(move || workspace.list_live_notes(prefix.as_deref()))
-                .await
+            match tokio::task::spawn_blocking(move || {
+                workspace.list_live_notes_filtered(
+                    prefix.as_deref(),
+                    created_by.as_deref(),
+                    sort.as_deref(),
+                    limit,
+                )
+            })
+            .await
             {
                 Ok(Ok((_group_id, notes))) => ControlResponse::Ok {
                     ok: true,

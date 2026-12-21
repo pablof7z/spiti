@@ -352,92 +352,116 @@ impl WatcherState {
                 && moved_into_watch.contains(&uuid)
                 && !direct_room_ids.contains(&uuid);
 
-            let (timestamp_ms, author_id, author_name, agent_session_id, is_local_device) =
-                if !note_advanced && plugin_advanced {
-                    if let Some(plugin_doc) = current_plugin_doc.as_ref() {
-                        let (ts, aid, aname, mut sid, is_local) = if let Some(attr) =
-                            latest_commit_attribution(
-                                plugin_doc,
-                                store.author(),
-                                self.local_endpoint,
-                                people.as_ref(),
-                            ) {
-                            (
-                                if attr.timestamp_ms > 0 {
-                                    attr.timestamp_ms
-                                } else {
-                                    now_epoch_ms()
-                                },
-                                attr.author_id,
-                                attr.author_name,
-                                attr.agent_session_id,
-                                !saw_remote && attr.is_local_device,
-                            )
-                        } else {
-                            (now_epoch_ms(), None, None, None, !saw_remote)
-                        };
-                        if sid.is_some()
-                            && has_non_agent_change_since(plugin_doc, prev_plugin_version.as_ref())
-                        {
-                            sid = None;
-                        }
-                        (ts, aid, aname, sid, is_local)
-                    } else {
-                        (now_epoch_ms(), None, None, None, !saw_remote)
-                    }
-                } else if (!note_advanced && (path_changed || props_changed))
-                    || catalog_only_move_in
-                {
-                    (
-                        now_epoch_ms(),
-                        None,
-                        None,
-                        if path_changed || catalog_only_move_in {
-                            catalog_agent_session.clone()
-                        } else {
-                            None
-                        },
-                        !catalog_remote,
-                    )
-                } else {
-                    let latest = extract_note_changes_with_limit(
-                        &doc,
-                        store.author(),
-                        self.local_endpoint,
-                        people.as_ref(),
-                        1,
-                    )
-                    .ok()
-                    .and_then(|mut list| list.pop());
-
-                    let (ts, aid, aname, mut sid, is_local) = if let Some(change) = latest {
+            let (
+                timestamp_ms,
+                author_id,
+                author_name,
+                agent_session_id,
+                is_local_device,
+                is_agent_author,
+            ) = if !note_advanced && plugin_advanced {
+                if let Some(plugin_doc) = current_plugin_doc.as_ref() {
+                    let (ts, aid, aname, mut sid, is_local) = if let Some(attr) =
+                        latest_commit_attribution(
+                            plugin_doc,
+                            store.author(),
+                            self.local_endpoint,
+                            people.as_ref(),
+                        ) {
                         (
-                            if change.timestamp_ms > 0 {
-                                change.timestamp_ms
+                            if attr.timestamp_ms > 0 {
+                                attr.timestamp_ms
                             } else {
                                 now_epoch_ms()
                             },
-                            change.author_id,
-                            change.author_name,
-                            change.agent_session_id,
-                            !saw_remote && change.is_local_device,
+                            attr.author_id,
+                            attr.author_name,
+                            attr.agent_session_id,
+                            !saw_remote && attr.is_local_device,
                         )
                     } else {
                         (now_epoch_ms(), None, None, None, !saw_remote)
                     };
-
-                    // If any commit in either changed room since our last seen version came from
-                    // a human, do not let a trailing agent edit suppress the human edit.
-                    let human_in_note = has_non_agent_change_since(&doc, prev_version.as_ref());
-                    let human_in_plugin = plugin_advanced
-                        && current_plugin_doc.as_ref().is_some_and(|pd| {
-                            has_non_agent_change_since(pd, prev_plugin_version.as_ref())
-                        });
-                    if sid.is_some() && (human_in_note || human_in_plugin) {
+                    let mut is_agent_author = people
+                        .as_ref()
+                        .zip(aid.as_deref())
+                        .is_some_and(|(roster, id)| roster.is_agent_npub(id));
+                    if (sid.is_some() || is_agent_author)
+                        && has_non_agent_change_since(
+                            plugin_doc,
+                            prev_plugin_version.as_ref(),
+                            people.as_ref(),
+                        )
+                    {
                         sid = None;
+                        is_agent_author = false;
                     }
-                    (ts, aid, aname, sid, is_local)
+                    (ts, aid, aname, sid, is_local, is_agent_author)
+                } else {
+                    (now_epoch_ms(), None, None, None, !saw_remote, false)
+                }
+            } else if (!note_advanced && (path_changed || props_changed)) || catalog_only_move_in {
+                (
+                    now_epoch_ms(),
+                    None,
+                    None,
+                    if path_changed || catalog_only_move_in {
+                        catalog_agent_session.clone()
+                    } else {
+                        None
+                    },
+                    !catalog_remote,
+                    false,
+                )
+            } else {
+                let latest = extract_note_changes_with_limit(
+                    &doc,
+                    store.author(),
+                    self.local_endpoint,
+                    people.as_ref(),
+                    1,
+                )
+                .ok()
+                .and_then(|mut list| list.pop());
+
+                let (ts, aid, aname, mut sid, is_local) = if let Some(change) = latest {
+                    (
+                        if change.timestamp_ms > 0 {
+                            change.timestamp_ms
+                        } else {
+                            now_epoch_ms()
+                        },
+                        change.author_id,
+                        change.author_name,
+                        change.agent_session_id,
+                        !saw_remote && change.is_local_device,
+                    )
+                } else {
+                    (now_epoch_ms(), None, None, None, !saw_remote)
                 };
+
+                // If any commit in either changed room since our last seen version came from
+                // a human, do not let a trailing agent edit suppress the human edit.
+                let mut is_agent_author = people
+                    .as_ref()
+                    .zip(aid.as_deref())
+                    .is_some_and(|(roster, id)| roster.is_agent_npub(id));
+                let human_in_note =
+                    has_non_agent_change_since(&doc, prev_version.as_ref(), people.as_ref());
+                let human_in_plugin = plugin_advanced
+                    && current_plugin_doc.as_ref().is_some_and(|pd| {
+                        has_non_agent_change_since(
+                            pd,
+                            prev_plugin_version.as_ref(),
+                            people.as_ref(),
+                        )
+                    });
+                if (sid.is_some() || is_agent_author) && (human_in_note || human_in_plugin) {
+                    sid = None;
+                    is_agent_author = false;
+                }
+                (ts, aid, aname, sid, is_local, is_agent_author)
+            };
 
             self.known_notes.insert(
                 uuid,
@@ -450,7 +474,7 @@ impl WatcherState {
                 },
             );
 
-            if self.ignore_agent_edits && agent_session_id.is_some() {
+            if self.ignore_agent_edits && (agent_session_id.is_some() || is_agent_author) {
                 continue;
             }
 

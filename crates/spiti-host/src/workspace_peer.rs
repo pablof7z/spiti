@@ -167,20 +167,61 @@ impl FolderWorkspace {
         &self,
         prefix: Option<&str>,
     ) -> Result<(Option<String>, Vec<crate::control_socket::NoteListItem>)> {
+        self.list_live_notes_filtered(prefix, None, None, None)
+    }
+
+    pub fn list_live_notes_filtered(
+        &self,
+        prefix: Option<&str>,
+        created_by: Option<&str>,
+        sort: Option<&str>,
+        limit: Option<usize>,
+    ) -> Result<(Option<String>, Vec<crate::control_socket::NoteListItem>)> {
         let mut reader = self
             .reader
             .lock()
             .map_err(|_| anyhow::anyhow!("could not open folder reader"))?;
         reader.with_read_transaction(|tx| {
-            let group_id = if tx.contains(PEOPLE_ROOM)? {
-                Some(
-                    People::load(&tx.load(PEOPLE_ROOM)?.document)?
-                        .group
-                        .id
-                        .to_string(),
-                )
+            let people = if tx.contains(PEOPLE_ROOM)? {
+                Some(People::load(&tx.load(PEOPLE_ROOM)?.document)?)
             } else {
                 None
+            };
+            let group_id = people.as_ref().map(|p| p.group.id.to_string());
+            let resolved_creator_filter: Option<String> = match created_by.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw) if raw.eq_ignore_ascii_case("me") => {
+                    let store = self
+                        .store
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("could not open folder checkpoints"))?;
+                    let local_npub = store
+                        .setting("nostr_nsec")?
+                        .and_then(|bytes| std::str::from_utf8(&bytes).ok().map(str::to_owned))
+                        .and_then(|s| notes_peer::nostr_identity::NostrKeypair::from_nsec(&s).ok())
+                        .map(|kp| kp.npub());
+                    let resolved = local_npub.or_else(|| {
+                        let author = store.author();
+                        people.as_ref().and_then(|p| match p.author_for_peer_id(author) {
+                            Some(notes_peer::group::PeerAuthor::Nostr(m)) => Some(m.npub.clone()),
+                            Some(notes_peer::group::PeerAuthor::Person(person)) => {
+                                Some(person.id.to_string())
+                            }
+                            _ => None,
+                        })
+                    });
+                    if resolved.is_none() {
+                        return Ok((group_id, Vec::new()));
+                    }
+                    resolved
+                }
+                Some(raw) => Some(
+                    notes_peer::nostr_identity::normalize_npub(raw).unwrap_or_else(|| {
+                        uuid::Uuid::parse_str(raw)
+                            .map(|u| u.to_string())
+                            .unwrap_or_else(|_| raw.to_owned())
+                    }),
+                ),
+                None => None,
             };
             // Build PathResolver over ALL active catalog entries (even those without a local
             // checkpoint yet) so advertised logical paths match `read_note_by_logical_path`.
@@ -194,7 +235,7 @@ impl FolderWorkspace {
                 .collect();
             let resolver = PathResolver::new(&all_paths);
 
-            let indexed = tx.list_indexed_notes()?;
+            let indexed = tx.list_indexed_notes_with_creator()?;
             if indexed.is_empty() {
                 return Ok((group_id, Vec::new()));
             }
@@ -203,7 +244,7 @@ impl FolderWorkspace {
                 None => None,
             };
             let mut items = Vec::with_capacity(indexed.len());
-            for (room, raw_path, maybe_timestamps) in indexed {
+            for (room, raw_path, maybe_timestamps, maybe_created_by) in indexed {
                 let Ok(path) = WorkspacePath::parse(&raw_path) else {
                     continue;
                 };
@@ -212,23 +253,74 @@ impl FolderWorkspace {
                 {
                     continue;
                 }
-                let (created_at_ms, updated_at_ms) = match maybe_timestamps {
-                    Some(ts) => ts,
-                    None => {
+                let (created_at_ms, updated_at_ms, created_by) = match (maybe_timestamps, maybe_created_by) {
+                    (Some((c, u)), Some(creator)) => (c, u, Some(creator)),
+                    (Some((c, u)), None) => {
+                        let creator = if resolved_creator_filter.is_some() {
+                            let cp = tx.load(&room)?;
+                            notes_peer::extract_note_metadata(&cp.document, 0, None, people.as_ref())
+                                .created_by_id
+                        } else {
+                            None
+                        };
+                        (c, u, creator)
+                    }
+                    (None, existing_creator) => {
                         let cp = tx.load(&room)?;
+                        let meta = notes_peer::extract_note_metadata(
+                            &cp.document,
+                            0,
+                            None,
+                            people.as_ref(),
+                        );
                         (
-                            notes_peer::note_created_at_ms(&cp.document),
-                            notes_peer::note_updated_at_ms(&cp.document),
+                            meta.created_at_ms,
+                            meta.updated_at_ms,
+                            existing_creator.or(meta.created_by_id),
                         )
                     }
                 };
+                if let Some(ref want) = resolved_creator_filter
+                    && created_by.as_deref() != Some(want.as_str())
+                {
+                    continue;
+                }
                 items.push(crate::control_socket::NoteListItem {
                     path: resolver.logical_for_storage(&path).as_str().to_owned(),
                     created_at_ms,
                     updated_at_ms,
+                    created_by,
                 });
             }
-            items.sort_by(|a, b| a.path.cmp(&b.path));
+            match sort.map(str::trim).unwrap_or("path") {
+                "-createdAt" | "-created_at" => items.sort_by(|a, b| {
+                    b.created_at_ms
+                        .cmp(&a.created_at_ms)
+                        .then_with(|| a.path.cmp(&b.path))
+                }),
+                "createdAt" | "created_at" => items.sort_by(|a, b| {
+                    a.created_at_ms
+                        .cmp(&b.created_at_ms)
+                        .then_with(|| a.path.cmp(&b.path))
+                }),
+                "-updatedAt" | "-updated_at" => items.sort_by(|a, b| {
+                    b.updated_at_ms
+                        .cmp(&a.updated_at_ms)
+                        .then_with(|| a.path.cmp(&b.path))
+                }),
+                "updatedAt" | "updated_at" => items.sort_by(|a, b| {
+                    a.updated_at_ms
+                        .cmp(&b.updated_at_ms)
+                        .then_with(|| a.path.cmp(&b.path))
+                }),
+                "path" => items.sort_by(|a, b| a.path.cmp(&b.path)),
+                other => anyhow::bail!(
+                    "unsupported --sort value '{other}' (expected path, createdAt, -createdAt, updatedAt, or -updatedAt)"
+                ),
+            }
+            if let Some(max) = limit {
+                items.truncate(max);
+            }
             Ok((group_id, items))
         })
     }

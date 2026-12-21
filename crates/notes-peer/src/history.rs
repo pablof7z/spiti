@@ -8,7 +8,15 @@ use crate::group::{PeerAuthor, People};
 
 pub const RESTORE_COMMIT_MESSAGE: &str = "restore";
 pub const USER_SAVE_COMMIT_MESSAGE: &str = "user-save";
+pub const METADATA_BACKFILL_COMMIT_MESSAGE: &str = "metadata-backfill";
 pub const AGENT_SESSION_PREFIX: &str = "agent-session:";
+
+pub fn is_non_content_commit_message(msg: Option<&str>) -> bool {
+    matches!(
+        msg,
+        Some(USER_SAVE_COMMIT_MESSAGE) | Some(METADATA_BACKFILL_COMMIT_MESSAGE)
+    )
+}
 
 pub fn note_last_saved_ms(doc: &LoroDoc) -> Option<i64> {
     match doc.get_map("note").get("last_saved_ms") {
@@ -47,10 +55,42 @@ pub fn note_created_at_ms(doc: &LoroDoc) -> i64 {
     extract_note_metadata(doc, 0, None, None).created_at_ms
 }
 
+/// Returns the `VersionVector` covering only real content commits, excluding non-content
+/// metadata commits (`USER_SAVE_COMMIT_MESSAGE`, `METADATA_BACKFILL_COMMIT_MESSAGE`) so
+/// background `created_by` backfills and explicit-save markers never trigger false unseen dots.
+pub fn content_oplog_vv(doc: &LoroDoc) -> loro::VersionVector {
+    let tips: Vec<ID> = doc.oplog_frontiers().iter().collect();
+    if tips.is_empty() {
+        return loro::VersionVector::default();
+    }
+    let mut vv = loro::VersionVector::default();
+    let _ = doc.travel_change_ancestors(&tips, &mut |meta| {
+        if !is_non_content_commit_message(Some(meta.message())) {
+            let end = meta.id.counter.saturating_add(meta.len as i32);
+            let entry = vv.entry(meta.id.peer).or_insert(0);
+            if end > *entry {
+                *entry = end;
+            }
+        }
+        ControlFlow::Continue(())
+    });
+    vv
+}
+
 pub fn extract_note_metadata(
     doc: &LoroDoc,
     local_author: u64,
     local_endpoint: Option<EndpointId>,
+    people: Option<&People>,
+) -> NoteMetadata {
+    extract_note_metadata_with_local_npub(doc, local_author, local_endpoint, None, people)
+}
+
+pub fn extract_note_metadata_with_local_npub(
+    doc: &LoroDoc,
+    local_author: u64,
+    local_endpoint: Option<EndpointId>,
+    local_npub: Option<&str>,
     people: Option<&People>,
 ) -> NoteMetadata {
     let map_updated_at_ms = match doc.get_map("note").get("updated_at_ms") {
@@ -59,6 +99,12 @@ pub fn extract_note_metadata(
     };
     let map_created_at_ms = match doc.get_map("note").get("created_at_ms") {
         Some(ValueOrContainer::Value(LoroValue::I64(ts))) if ts > 0 => Some(ts),
+        _ => None,
+    };
+    let map_created_by = match doc.get_map("note").get("created_by") {
+        Some(ValueOrContainer::Value(LoroValue::String(s))) if !s.trim().is_empty() => {
+            Some(s.trim().to_owned())
+        }
         _ => None,
     };
 
@@ -89,7 +135,7 @@ pub fn extract_note_metadata(
             if last_any_commit.is_none_or(|prev| (end_entry.0, end_entry.1) > (prev.0, prev.1)) {
                 last_any_commit = Some(end_entry);
             }
-            if meta.message.as_deref() != Some(USER_SAVE_COMMIT_MESSAGE)
+            if !is_non_content_commit_message(meta.message.as_deref())
                 && last_content_commit
                     .is_none_or(|prev| (end_entry.0, end_entry.1) > (prev.0, prev.1))
             {
@@ -112,16 +158,23 @@ pub fn extract_note_metadata(
         .or(earliest_ts_ms)
         .unwrap_or(updated_at_ms);
 
-    let (created_by_id, created_by_name) = match first_commit {
-        Some((_, peer_id, _)) => {
-            let (id, name, _) = resolve_author_opt(peer_id, local_author, local_endpoint, people);
-            (id, name)
+    let (created_by_id, created_by_name) = if let Some(creator_id) = map_created_by {
+        let name = resolve_member_name(&creator_id, people);
+        (Some(creator_id), name)
+    } else {
+        match first_commit {
+            Some((_, peer_id, _)) => {
+                let (id, name, _) =
+                    resolve_author_opt(peer_id, local_author, local_endpoint, local_npub, people);
+                (id, name)
+            }
+            None => (None, None),
         }
-        None => (None, None),
     };
     let (updated_by_id, updated_by_name) = match last_commit {
         Some((_, peer_id, _)) => {
-            let (id, name, _) = resolve_author_opt(peer_id, local_author, local_endpoint, people);
+            let (id, name, _) =
+                resolve_author_opt(peer_id, local_author, local_endpoint, local_npub, people);
             (id, name)
         }
         None => (None, None),
@@ -180,7 +233,7 @@ pub fn latest_commit_attribution(
     });
     let (_, peer_id, timestamp, agent_session_id) = best?;
     let (author_id, author_name, is_local_device) =
-        resolve_author_opt(peer_id, local_author, Some(local_endpoint), people);
+        resolve_author_opt(peer_id, local_author, Some(local_endpoint), None, people);
     Some(CommitAttribution {
         timestamp_ms: if timestamp > 0 {
             timestamp.saturating_mul(1000)
@@ -486,24 +539,41 @@ pub fn extract_note_changes_with_limit(
     Ok(changes)
 }
 
+fn resolve_member_name(member_id: &str, people: Option<&People>) -> Option<String> {
+    let people = people?;
+    if let Some(member) = people.nostr_members.get(member_id) {
+        return Some(member.name.clone());
+    }
+    if let Ok(uuid) = uuid::Uuid::parse_str(member_id)
+        && let Some(person) = people.people.get(&uuid)
+    {
+        return Some(person.name.clone());
+    }
+    None
+}
+
 fn resolve_author(
     peer_id: u64,
     local_author: u64,
     local_endpoint: EndpointId,
     people: Option<&People>,
 ) -> (Option<String>, Option<String>, bool) {
-    resolve_author_opt(peer_id, local_author, Some(local_endpoint), people)
+    resolve_author_opt(peer_id, local_author, Some(local_endpoint), None, people)
 }
 
 fn resolve_author_opt(
     peer_id: u64,
     local_author: u64,
     local_endpoint: Option<EndpointId>,
+    local_npub: Option<&str>,
     people: Option<&People>,
 ) -> (Option<String>, Option<String>, bool) {
     if let Some(people) = people {
         if let Some(author) = people.author_for_peer_id(peer_id) {
             return match author {
+                PeerAuthor::Nostr(member) => {
+                    (Some(member.npub.clone()), Some(member.name.clone()), false)
+                }
                 PeerAuthor::Person(person) => (
                     Some(person.id.to_string()),
                     Some(person.name.clone()),
@@ -514,18 +584,30 @@ fn resolve_author_opt(
         }
         if peer_id == local_author
             && let Some(endpoint) = local_endpoint
-            && let Some(person) = people
+        {
+            if let Some(npub) = people.npub_for_endpoint(&endpoint)
+                && let Some(member) = people.nostr_members.get(npub)
+            {
+                return (Some(member.npub.clone()), Some(member.name.clone()), false);
+            }
+            if let Some(person) = people
                 .peers
                 .get(&endpoint)
                 .and_then(|peer| peer.person)
                 .and_then(|id| people.people.get(&id))
-        {
-            return (
-                Some(person.id.to_string()),
-                Some(person.name.clone()),
-                false,
-            );
+            {
+                return (
+                    Some(person.id.to_string()),
+                    Some(person.name.clone()),
+                    false,
+                );
+            }
         }
+    }
+    if peer_id == local_author
+        && let Some(npub) = local_npub
+    {
+        return (Some(npub.to_owned()), None, false);
     }
     (None, None, false)
 }
@@ -676,6 +758,10 @@ mod tests {
             revoked_people: BTreeSet::new(),
             revoked_peers: BTreeSet::new(),
             hidden_people: BTreeSet::new(),
+            nostr_members: BTreeMap::new(),
+            nostr_member_active: BTreeMap::new(),
+            nostr_peers: BTreeMap::new(),
+            nostr_loro_peers: BTreeMap::new(),
         }
     }
 

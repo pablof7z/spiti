@@ -112,6 +112,15 @@ where
     E: Fn(&str) -> Option<String>,
     A: FnOnce() -> Option<Harness>,
 {
+    let agent_proof = trimmed_var(&env_get, "AGENT_NSEC")
+        .and_then(|nsec| notes_peer::nostr_identity::NostrKeypair::from_nsec(&nsec).ok())
+        .map(|kp| {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            notes_peer::nostr_identity::SignedAgentProof::sign(&kp, now_ms)
+        });
     let explicit_title = trimmed_var(&env_get, "SPITI_SESSION_TITLE");
 
     // 0. Hook subprocess loopback marker always takes precedence so hook write-backs
@@ -123,6 +132,7 @@ where
             attribution: Some(EditSession {
                 id,
                 title: explicit_title,
+                agent_proof,
             }),
         });
     }
@@ -134,6 +144,7 @@ where
             attribution: Some(EditSession {
                 id,
                 title: explicit_title,
+                agent_proof,
             }),
         });
     }
@@ -162,7 +173,20 @@ where
             mosaico_id.as_deref(),
             &native_matches,
             explicit_title,
+            agent_proof,
         );
+    }
+
+    if let Some(proof) = agent_proof {
+        let id = format!("agent:{}", proof.npub);
+        return Some(ResolvedCliSession {
+            baseline_session_id: id.clone(),
+            attribution: Some(EditSession {
+                id,
+                title: explicit_title,
+                agent_proof: Some(proof),
+            }),
+        });
     }
 
     // 3. Interactive terminal/multiplexer fallback (read-baseline ONLY; never attributed as Agent).
@@ -178,6 +202,7 @@ fn resolve_agent_session(
     mosaico_id: Option<&str>,
     native_matches: &[(Harness, String)],
     title: Option<String>,
+    agent_proof: Option<notes_peer::nostr_identity::SignedAgentProof>,
 ) -> Option<ResolvedCliSession> {
     let find_native = |target: Harness| -> Option<&str> {
         native_matches
@@ -189,7 +214,11 @@ fn resolve_agent_session(
     let make_agent = |id: String| -> ResolvedCliSession {
         ResolvedCliSession {
             baseline_session_id: id.clone(),
-            attribution: Some(EditSession { id, title }),
+            attribution: Some(EditSession {
+                id,
+                title,
+                agent_proof,
+            }),
         }
     };
 
@@ -457,6 +486,7 @@ mod tests {
             Some(EditSession {
                 id: "custom:session-1".into(),
                 title: Some("Kitchen research".into()),
+                agent_proof: None,
             })
         );
     }
@@ -492,6 +522,7 @@ mod tests {
             Some(EditSession {
                 id: "agy-cd7b5453-918d-41a4-b9f8-cc85445b81e4".into(),
                 title: None,
+                agent_proof: None,
             })
         );
     }

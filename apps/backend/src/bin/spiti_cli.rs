@@ -16,7 +16,6 @@ use spiti_host::{
     config::{HookEvent, ResolvedConfig},
     force::ForceOption,
 };
-use uuid::Uuid;
 
 const ROOT_GROUP_NOTES: usize = 1;
 const ROOT_GROUP_GROUPS: usize = 2;
@@ -581,6 +580,18 @@ pub(crate) struct ListArgs {
     #[arg(value_name = "PREFIX")]
     pub(crate) prefix: Option<String>,
 
+    /// Filter notes by creator (`me` or `npub1...`)
+    #[arg(long = "created-by", value_name = "CREATOR")]
+    pub(crate) created_by: Option<String>,
+
+    /// Sort order (`path`, `createdAt`, `-createdAt`, `updatedAt`, `-updatedAt`)
+    #[arg(long, value_name = "ORDER")]
+    pub(crate) sort: Option<String>,
+
+    /// Limit the number of returned notes
+    #[arg(long, value_name = "N")]
+    pub(crate) limit: Option<usize>,
+
     /// Emit machine-readable JSON instead of one path per line
     #[arg(long)]
     pub(crate) json: bool,
@@ -1020,9 +1031,9 @@ pub(crate) struct SearchArgs {
     #[arg(long, value_name = "FILE_OR_PATH")]
     pub(crate) view: Option<String>,
 
-    /// Evaluate member-relative filters (e.g. `me`) as this member UUID
-    #[arg(long = "as-member", value_name = "UUID")]
-    pub(crate) as_member: Option<Uuid>,
+    /// Evaluate member-relative filters (e.g. `me`) as this member npub or UUID
+    #[arg(long = "as-member", value_name = "MEMBER_ID")]
+    pub(crate) as_member: Option<String>,
 
     /// IANA time zone for date filters (e.g. `Europe/Madrid`)
     #[arg(long = "time-zone", value_name = "IANA_ZONE")]

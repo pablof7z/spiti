@@ -25,7 +25,7 @@ use crate::{
     presence::{PeerPresence, PresenceActivity, Presentity},
     workspace::{
         ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, CatalogEntry, SETTINGS_ROOM,
-        SettingsCatalog, SettingsEntry, remote_version_token,
+        SettingsCatalog, SettingsEntry,
     },
     workspace_ops,
     workspace_path::{AssetPath, AttachmentKind, SettingsPath, WorkspacePath},
@@ -946,7 +946,9 @@ impl LocalNotes {
     }
 
     /// Reads the current member's synced workspace layouts from root `.settings.json`.
-    pub fn person_layouts(&self) -> Result<Vec<crate::layouts::WorkspaceLayoutRecord>, WorkspaceError> {
+    pub fn person_layouts(
+        &self,
+    ) -> Result<Vec<crate::layouts::WorkspaceLayoutRecord>, WorkspaceError> {
         let root_path = SettingsPath::from_scope_path("/").map_err(|_| WorkspaceError::Read)?;
         let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
         let people = GroupMobile::people(&store).map_err(|_| WorkspaceError::Read)?;
@@ -955,7 +957,9 @@ impl LocalNotes {
             .contains(SETTINGS_ROOM)
             .map_err(|_| WorkspaceError::Read)?
         {
-            let catalog_doc = store.load(SETTINGS_ROOM).map_err(|_| WorkspaceError::Read)?;
+            let catalog_doc = store
+                .load(SETTINGS_ROOM)
+                .map_err(|_| WorkspaceError::Read)?;
             let catalog =
                 SettingsCatalog::load(&catalog_doc.document).map_err(|_| WorkspaceError::Read)?;
             let key = root_path.comparison_key();
@@ -1012,8 +1016,14 @@ impl LocalNotes {
         self.update_path_settings(root_path, |store, entries, people| {
             let person_key = self.current_person_key(people)?;
             let mut root = Self::read_settings_claims(store, entries, true)?;
-            crate::layouts::set_layout_note_pinned(&mut root, &person_key, &layout_id, &path, pinned)
-                .map_err(|_| WorkspaceError::Save)?;
+            crate::layouts::set_layout_note_pinned(
+                &mut root,
+                &person_key,
+                &layout_id,
+                &path,
+                pinned,
+            )
+            .map_err(|_| WorkspaceError::Save)?;
             Ok(Some(root))
         })?;
         self.notify_local_data_changed();
@@ -1046,6 +1056,46 @@ impl LocalNotes {
         let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
         let roster = GroupMobile::people(&store).map_err(|_| WorkspaceError::Read)?;
         Ok(roster.map(|roster| {
+            if roster.is_nostr_group() {
+                let current_member_id = roster
+                    .npub_for_endpoint(&self.peer.endpoint_id())
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        crate::group_mobile::load_store_nostr_keypair(&store).map(|k| k.npub())
+                    });
+                let mut endpoints_by_npub =
+                    std::collections::BTreeMap::<String, Vec<String>>::new();
+                for (endpoint, npub) in &roster.nostr_peers {
+                    if roster.is_active_npub(npub) {
+                        endpoints_by_npub
+                            .entry(npub.clone())
+                            .or_default()
+                            .push(endpoint.to_string());
+                    }
+                }
+                let active_map = &roster.nostr_member_active;
+                let members = roster
+                    .nostr_members
+                    .into_values()
+                    .map(|member| {
+                        let active = active_map.get(&member.npub).copied().unwrap_or(false);
+                        let endpoints = endpoints_by_npub.remove(&member.npub).unwrap_or_default();
+                        PeerPerson {
+                            id: member.npub,
+                            name: member.name,
+                            detail: member.detail,
+                            active,
+                            hidden: false,
+                            avatar: None,
+                            endpoints,
+                        }
+                    })
+                    .collect();
+                return PeerRoster {
+                    current_member_id,
+                    members,
+                };
+            }
             let current_member_id = roster
                 .peers
                 .get(&self.peer.endpoint_id())
@@ -1113,6 +1163,18 @@ impl LocalNotes {
     }
 
     pub fn remove_member(&self, person_id: String) -> Result<(), WorkspaceError> {
+        if crate::nostr_identity::is_valid_npub(&person_id) {
+            let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+            let caller_npub =
+                crate::group_mobile::load_store_nostr_keypair(&store).map(|k| k.npub());
+            return group::remove_member_npub(
+                &mut store,
+                Some(self.peer.endpoint_id()),
+                caller_npub.as_deref(),
+                &person_id,
+            )
+            .map_err(|_| WorkspaceError::Save);
+        }
         let uuid = Uuid::parse_str(&person_id).map_err(|_| WorkspaceError::Save)?;
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
         self.peer
@@ -1745,9 +1807,172 @@ impl LocalNotes {
         group::issue_named_once(&mut store, self.peer.endpoint_id(), name)?.encode()
     }
 
+    /// Configures this workspace store with a plain-text Nostr `nsec` and returns its `npub`.
+    pub fn set_nostr_nsec(&self, nsec: &str) -> Result<String> {
+        let kp = crate::nostr_identity::NostrKeypair::from_nsec(nsec)?;
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not lock store"))?;
+        crate::group_mobile::save_store_nostr_nsec(&mut store, &kp.nsec())?;
+        Ok(kp.npub())
+    }
+
+    /// Returns this store's configured `npub`, if any.
+    pub fn nostr_npub(&self) -> Result<Option<String>> {
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not lock store"))?;
+        Ok(crate::group_mobile::load_store_nostr_keypair(&store).map(|k| k.npub()))
+    }
+
+    /// Creates a new Nostr-identity group owned by `nsec` (plain-text) with zero `FolderPeer`s.
+    pub fn create_group_with_nostr(
+        &self,
+        name: &str,
+        display_name: &str,
+        nsec: &str,
+        local_fixture: bool,
+    ) -> Result<group::Group> {
+        let kp = crate::nostr_identity::NostrKeypair::from_nsec(nsec)?;
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not lock store"))?;
+        crate::group_mobile::save_store_nostr_nsec(&mut store, &kp.nsec())?;
+        if local_fixture {
+            store.set_setting(crate::group_mobile::LOCAL_FIXTURE, b"1")?;
+        }
+        group::create_with_nostr(
+            &mut store,
+            name,
+            self.peer.endpoint_id(),
+            &kp.npub(),
+            display_name,
+        )
+    }
+
+    /// Adds or re-admits a Nostr member (`npub`) to the group.
+    pub fn add_nostr_member(
+        &self,
+        target_npub: &str,
+        name: &str,
+        detail: Option<&str>,
+        is_agent: bool,
+    ) -> Result<group::NostrMember> {
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not lock store"))?;
+        let caller_npub = crate::group_mobile::load_store_nostr_keypair(&store).map(|k| k.npub());
+        group::add_member_npub(
+            &mut store,
+            Some(self.peer.endpoint_id()),
+            caller_npub.as_deref(),
+            target_npub,
+            name,
+            detail,
+            is_agent,
+        )
+    }
+
+    /// Removes (deactivates) a Nostr member (`npub`) while preserving their profile for history.
+    pub fn remove_nostr_member(&self, target_npub: &str) -> Result<()> {
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not lock store"))?;
+        let caller_npub = crate::group_mobile::load_store_nostr_keypair(&store).map(|k| k.npub());
+        group::remove_member_npub(
+            &mut store,
+            Some(self.peer.endpoint_id()),
+            caller_npub.as_deref(),
+            target_npub,
+        )
+    }
+
+    /// Joins an existing Nostr-identity group over Iroh using `SignedJoinAuth` + 2-pass `PEOPLE_ROOM`.
+    pub async fn join_group_with_nostr(
+        &self,
+        group_id: Uuid,
+        nsec: &str,
+        contact: iroh::EndpointAddr,
+        local_fixture: bool,
+    ) -> Result<()> {
+        let kp = crate::nostr_identity::NostrKeypair::from_nsec(nsec)?;
+        self.peer
+            .join_with_nostr(&self.store, group_id, &kp, contact, local_fixture)
+            .await
+    }
+
+    /// Safely backfills `created_by` on historical notes missing it, using a metadata-only
+    /// commit message ignored alongside `USER_SAVE_COMMIT_MESSAGE` so `updated_by` and unseen
+    /// indicators are never clobbered.
+    pub fn backfill_created_by(&self, fallback_npub: &str) -> Result<u32> {
+        let canonical = crate::nostr_identity::normalize_npub(fallback_npub)
+            .ok_or_else(|| anyhow::anyhow!("invalid fallback npub"))?;
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not lock store"))?;
+        if !store.contains(CATALOG_ROOM)? {
+            return Ok(0);
+        }
+        let people = GroupMobile::people(&store)?;
+        let local_author = store.author();
+        let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+        let mut updated = 0u32;
+        for entry in catalog.entries() {
+            let room = format!("note/{}", entry.document);
+            if !store.has_document(&room)? {
+                continue;
+            }
+            let cp = store.load(&room)?;
+            let existing = match cp.document.get_map("note").get("created_by") {
+                Some(loro::ValueOrContainer::Value(loro::LoroValue::String(s)))
+                    if !s.trim().is_empty() =>
+                {
+                    Some(s)
+                }
+                _ => None,
+            };
+            if existing.is_none() {
+                // Only stamp `fallback_npub` when the note's original creator cannot already be
+                // resolved to a known `npub` from history, so we never overwrite another member's
+                // historical notes.
+                let meta = crate::history::extract_note_metadata(
+                    &cp.document,
+                    local_author,
+                    Some(self.peer.endpoint_id()),
+                    people.as_ref(),
+                );
+                let creator_to_stamp = meta
+                    .created_by_id
+                    .as_deref()
+                    .and_then(crate::nostr_identity::normalize_npub)
+                    .unwrap_or_else(|| canonical.clone());
+                cp.document
+                    .get_map("note")
+                    .insert("created_by", creator_to_stamp)?;
+                cp.document
+                    .set_next_commit_message(crate::history::METADATA_BACKFILL_COMMIT_MESSAGE);
+                cp.document.commit();
+                store.save(&room, &cp)?;
+                updated += 1;
+            }
+        }
+        Ok(updated)
+    }
+
     /// Start accepting peer connections and wait for the public relay.
     pub async fn wait_for_relay(&self) -> Result<()> {
         self.peer.wait_for_relay(self.store.clone()).await
+    }
+
+    /// Returns the currently bound local Iroh `EndpointAddr` (for loopback fixtures & link QRs).
+    pub async fn local_endpoint_addr(&self) -> Option<iroh::EndpointAddr> {
+        self.peer.local_endpoint_addr().await
     }
 
     pub fn from_store(store: Arc<Mutex<CheckpointStore>>) -> Result<Self> {
@@ -1848,24 +2073,31 @@ impl LocalNotes {
             .as_ref()
             .and_then(|roster| roster.peers.get(&self.peer.endpoint_id()))
             .and_then(|peer| peer.person);
+        let local_npub = people
+            .as_ref()
+            .and_then(|roster| roster.npub_for_endpoint(&self.peer.endpoint_id()))
+            .map(str::to_owned)
+            .or_else(|| crate::group_mobile::load_store_nostr_keypair(&store).map(|k| k.npub()));
         let mut available = Vec::new();
         for entry in catalog.entries() {
             let room = format!("note/{}", entry.document);
             if store.has_document(&room)? {
                 let checkpoint = store.load(&room)?;
-                let meta = crate::history::extract_note_metadata(
+                let meta = crate::history::extract_note_metadata_with_local_npub(
                     &checkpoint.document,
                     local_author,
                     Some(self.peer.endpoint_id()),
+                    local_npub.as_deref(),
                     people.as_ref(),
                 );
                 let markdown = checkpoint.document.get_text("content").to_string();
-                let vv = checkpoint.document.oplog_vv();
-                let remote_version = remote_version_token(
+                let vv = crate::history::content_oplog_vv(&checkpoint.document);
+                let remote_version = crate::workspace::remote_version_token_with_npub(
                     &vv,
                     local_author,
                     &local_fork_authors,
                     current_member_id,
+                    local_npub.as_deref(),
                     people.as_ref(),
                 );
                 let content_hash = blake3::hash(markdown.as_bytes()).to_hex().to_string();
@@ -2551,6 +2783,17 @@ impl LocalNotes {
                 let note_map = checkpoint.document.get_map("note");
                 note_map.insert("created", true)?;
                 note_map.insert("created_at_ms", preserved_created_at_ms.unwrap_or(now_ms))?;
+                let creator_npub = crate::group_mobile::load_store_nostr_keypair(&store)
+                    .map(|k| k.npub())
+                    .or_else(|| {
+                        GroupMobile::people(&store).ok().flatten().and_then(|p| {
+                            p.npub_for_endpoint(&self.peer.endpoint_id())
+                                .map(str::to_owned)
+                        })
+                    });
+                if let Some(npub) = creator_npub {
+                    note_map.insert("created_by", npub)?;
+                }
             }
             checkpoint
                 .document

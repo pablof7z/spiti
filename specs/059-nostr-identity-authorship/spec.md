@@ -1,0 +1,21 @@
+# Feature Specification: Nostr Identity and Zero-Unknown Authorship
+
+**Feature Branch**: `059-nostr-identity-authorship`
+**Created**: 2026-12-21
+**Status**: Ready for Implementation
+**Spiti+ Focal Note**: `/projects/spiti/work/sync/nostr-identity-and-device-linking`
+
+## Summary
+Replace per-group random member UUIDs and anonymous `FolderPeer`s with Nostr identities (`nsec`/`npub`) across `notes-peer`, `spiti-host`, `apps/backend`, `apps/ios`, `apps/android`, and `apps/household-agent` so every peer, human, and agent edit has unambiguous authorship with KISS onboarding, single-QR device linking, single-QR person invites, and in-place note moves.
+
+## Settled Requirements
+- **FR-001 (Unified plain-text `nsec`)**: First launch generates a plain-text `nsec` in the app data directory (migrating any existing `SpitiLocalStore.Keys.nostrNsec` once so there is one unified `nsec`). Every install has an `npub` from second zero, including local-only workspaces.
+- **FR-002 (Single-QR device linking)**: Linking Device B to Device A transfers `{ nsec, groups: [{ group_id, contact_endpoints: [{ endpoint_id, relay, loopback }] }] }`. Device B keeps per-database random `loro_peer_id`s and per-group `EndpointId`s. Single-device revocation is explicitly out of scope.
+- **FR-003 (Zero `FolderPeer`)**: Remove `issue_folder_invite` and `PeerAuthor::FolderPeer`. Every peer in a group maps to a concrete `npub`.
+- **FR-004 (Plain LWW `PEOPLE_ROOM`)**: Store `members[npub]` (profile metadata + `is_agent: bool`, never deleted on removal), `member_active[npub] -> bool` (separate top-level LWW register), `peers[endpoint_id] -> npub`, and `loro_peers[loro_peer_id] -> npub`. Drop monotonic revocation tombstones so removing sets `active = false` and re-adding sets `active = true`. Any active `npub` can add or remove any other `npub`.
+- **FR-005 (One-way QR person invite & per-group endpoints)**: Keep per-group `EndpointId`s for normal sync and `BLOB_ALPN`. "Show my QR" opens a temporary Iroh inbox displaying `{ npub, inbox_endpoint_id, relay, loopback }`; inviter adds `npub` and pushes `{ group_id, group_name, contact_endpoints }`; invitee taps Join to create the local group and dial `contact_endpoints`.
+- **FR-006 (Signed handshake & 2-pass `PEOPLE_ROOM` sync)**: Sign `JoinRequest.auth` with `nsec` binding `(group_id, client_endpoint_id, client_loro_peer_id, npub)` so newly linked/joined peers are admitted before their `EndpointId` is in `PEOPLE_ROOM`. Run a 2-pass `PEOPLE_ROOM` exchange before `CATALOG_ROOM`, `note/*`, or `BLOB_ALPN`. Push `PEOPLE_ROOM` ahead of dirty `note/*` after mid-session forks.
+- **FR-007 (Note `created_by` & safe backfill)**: Stamp `created_by = author_npub` on `doc.get_map("note")` at note creation. Backfill commits carry `METADATA_BACKFILL_COMMIT_MESSAGE`, ignored alongside `USER_SAVE_COMMIT_MESSAGE` in `extract_note_metadata` and `remote_version_token`.
+- **FR-008 (In-place `Catalog::paths[uuid]` moves)**: Allow `Catalog::paths[uuid]` to update in place across all move/conflict writers (`move_note_tree`, `spiti mv`, `save_notes_inner`, `resolve_catalog_conflicts_in_doc`). Run a remote-move reconciliation pass in `FolderProjection` before `reconcile_note_batch` (with APFS two-step case-only rename, external-edit merge before unlink, and `job.path == entry.path` deletion guard). Update `search_index::sync_catalog_in_tx` on active room path changes and carry explicit `moved_from` / `doc_id` bindings in `tree_edit.rs` / `write_tx.rs`.
+- **FR-009 (Per-agent attribution)**: External Mac disk edits attribute to the logged-in user's `npub` (registering all ephemeral fork `peer_id`s). Agent CLI edits via `spiti-host` allocate a persisted random `u64` `loro_peer_id` per `(host_db, agent_npub)`, verify `AGENT_NSEC` + `member_active`, disable cross-actor commit merge, and register `loro_peers[agent_loro_peer_id] = agent_npub` in `PEOPLE_ROOM`. `hooks.rs` and `watch.rs` honor `is_agent` for `ignore_agent_edits`.
+- **FR-010 (CLI `spiti ls` & cross-client `npub` IDs)**: Add `--created-by <me|npub>`, `--sort`, `--limit` to `spiti ls` backed by `search_note.created_by`. Migrate member/author ID parsers across Rust, `search-engine`, iOS, Android, and `household-agent` from `UUID` to opaque `String` (`npub`, preserving legacy UUID compatibility).

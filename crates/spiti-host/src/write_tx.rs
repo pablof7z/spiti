@@ -21,6 +21,8 @@ pub struct EditSession {
     pub id: String,
     #[serde(default)]
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_proof: Option<notes_peer::nostr_identity::SignedAgentProof>,
 }
 
 pub fn sha256_hex(text: &str) -> String {
@@ -343,6 +345,8 @@ pub(crate) fn commit_staged_writes(
     commit_message: Option<&str>,
     session_id: Option<&str>,
     attachment: Option<(&AssetPath, &[u8])>,
+    moved_pairs: &[(WorkspacePath, WorkspacePath)],
+    actor_npub: Option<&str>,
 ) -> Result<Vec<CommittedWrite>> {
     if writes.is_empty() && attachment.is_none() {
         return Ok(Vec::new());
@@ -362,6 +366,39 @@ pub(crate) fn commit_staged_writes(
             prepare_blob_asset(store, path, hash, byte_len)
         })
         .transpose()?;
+    let canonical_actor_npub = actor_npub
+        .map(|raw| {
+            notes_peer::nostr_identity::normalize_npub(raw)
+                .ok_or_else(|| anyhow::anyhow!("invalid agent npub"))
+        })
+        .transpose()?;
+    let actor_loro_peer_id = if let Some(ref npub) = canonical_actor_npub {
+        if store.contains(notes_peer::group::PEOPLE_ROOM)? {
+            let roster = notes_peer::group::People::load(
+                &store.load(notes_peer::group::PEOPLE_ROOM)?.document,
+            )?;
+            if roster.is_nostr_group() {
+                ensure!(
+                    roster.is_active_npub(npub),
+                    "agent npub is not an active member of this group"
+                );
+            }
+        }
+        let peer_id = store.agent_loro_peer_id(npub)?;
+        let _ = notes_peer::group::register_loro_peer_for_npub(store, peer_id, npub)?;
+        Some(peer_id)
+    } else {
+        None
+    };
+    let default_creator_npub = if canonical_actor_npub.is_some() {
+        canonical_actor_npub.clone()
+    } else {
+        store
+            .setting("nostr_nsec")?
+            .and_then(|bytes| std::str::from_utf8(&bytes).ok().map(str::to_owned))
+            .and_then(|s| notes_peer::nostr_identity::NostrKeypair::from_nsec(&s).ok())
+            .map(|kp| kp.npub())
+    };
     let ts = now_ms();
     let catalog_doc = store.load(CATALOG_ROOM)?;
     let catalog = Catalog::load(&catalog_doc.document)?;
@@ -372,6 +409,26 @@ pub(crate) fn commit_staged_writes(
     let mut results: Vec<CommittedWrite> = Vec::new();
     let mut disk_deletes: Vec<(WorkspacePath, Option<blake3::Hash>)> = Vec::new();
     let mut tombstoned_docs: HashSet<Uuid> = HashSet::new();
+    let mut moved_old_keys: HashSet<String> = HashSet::new();
+    let mut moved_doc_by_new_key: HashMap<String, Uuid> = HashMap::new();
+    for (old_p, new_p) in moved_pairs {
+        let old_key = old_p.comparison_key();
+        if let Some(doc_id) = claims
+            .get(&old_key)
+            .and_then(|entries| entries.first())
+            .map(|e| e.document)
+        {
+            catalog.move_path(&catalog_doc.document, doc_id, new_p, commit_message)?;
+            moved_old_keys.insert(old_key);
+            moved_doc_by_new_key.insert(new_p.comparison_key(), doc_id);
+            let old_room = format!("note/{doc_id}");
+            let old_expected = store
+                .projection(&old_room)?
+                .and_then(|p| p.expected)
+                .and_then(|hex| blake3::Hash::from_hex(&hex).ok());
+            disk_deletes.push((old_p.clone(), old_expected));
+        }
+    }
     let mut deleted_created_by_key: HashMap<String, i64> = HashMap::new();
     let mut deleted_created_by_hash: HashMap<String, Vec<i64>> = HashMap::new();
     let mut all_deleted_created: Vec<i64> = Vec::new();
@@ -384,6 +441,9 @@ pub(crate) fn commit_staged_writes(
     // different casing) tombstone the old UUID before inserting the new UUID.
     for write in writes.iter().filter(|w| w.current.is_none()) {
         let key = write.path.comparison_key();
+        if moved_old_keys.contains(&key) {
+            continue;
+        }
         let existing_doc_id = claims
             .get(&key)
             .and_then(|entries| entries.first())
@@ -463,75 +523,60 @@ pub(crate) fn commit_staged_writes(
             .and_then(|entries| entries.first())
             .filter(|e| !tombstoned_docs.contains(&e.document));
 
-        let (doc_id, is_create, preserved_created_at_ms) = match existing_entry {
-            Some(entry) if entry.path == *write.path => (entry.document, false, None),
-            Some(entry) => {
-                // Case-only path change without an explicit delete entry: tombstone old UUID
-                // so Catalog::validate_successor is preserved.
-                let old_room = format!("note/{}", entry.document);
-                let preserved = store
-                    .load(&old_room)
-                    .ok()
-                    .map(|cp| notes_peer::note_created_at_ms(&cp.document))
-                    .filter(|c| *c > 0);
-                catalog.delete_with_message(
-                    &catalog_doc.document,
-                    entry.document,
-                    commit_message,
-                )?;
-                tombstoned_docs.insert(entry.document);
-                let old_expected = store
-                    .projection(&old_room)?
-                    .and_then(|p| p.expected)
-                    .and_then(|hex| blake3::Hash::from_hex(&hex).ok());
-                projections.push(FileProjection {
-                    room: old_room,
-                    path: entry.path.as_str().to_owned(),
-                    job: Uuid::new_v4(),
-                    expected: None,
-                    expected_version: Vec::new(),
-                    pending: false,
-                });
-                disk_deletes.push((entry.path.clone(), old_expected));
-                let id = Uuid::new_v4();
-                catalog.insert_with_message(
-                    &catalog_doc.document,
-                    id,
-                    write.path,
-                    commit_message,
-                )?;
-                moved_plugin_pairs.push((entry.document, id));
-                (id, true, preserved)
-            }
-            None => {
-                let content_hash = sha256_hex(new_text);
-                let preserved = deleted_created_by_key
-                    .remove(&key)
-                    .or_else(|| {
-                        deleted_created_by_hash
-                            .get_mut(&content_hash)
-                            .and_then(|list| (!list.is_empty()).then(|| list.remove(0)))
-                    })
-                    .or(single_move_created_at_ms);
-                let moved_from_doc = deleted_doc_by_key
-                    .remove(&key)
-                    .or_else(|| {
-                        deleted_doc_by_hash
-                            .get_mut(&content_hash)
-                            .and_then(|list| (!list.is_empty()).then(|| list.remove(0)))
-                    })
-                    .or(single_move_doc_id);
-                let id = Uuid::new_v4();
-                catalog.insert_with_message(
-                    &catalog_doc.document,
-                    id,
-                    write.path,
-                    commit_message,
-                )?;
-                if let Some(old_id) = moved_from_doc {
-                    moved_plugin_pairs.push((old_id, id));
+        let (doc_id, is_create, path_changed, preserved_created_at_ms) = if let Some(&moved_id) =
+            moved_doc_by_new_key.get(&key)
+        {
+            (moved_id, false, true, None)
+        } else {
+            match existing_entry {
+                Some(entry) if entry.path == *write.path => (entry.document, false, false, None),
+                Some(entry) => {
+                    // Case-only path change without an explicit delete entry: update path in place
+                    // so UUID, history, created_by, and plugin data stay attached.
+                    let old_room = format!("note/{}", entry.document);
+                    catalog.move_path(
+                        &catalog_doc.document,
+                        entry.document,
+                        write.path,
+                        commit_message,
+                    )?;
+                    let old_expected = store
+                        .projection(&old_room)?
+                        .and_then(|p| p.expected)
+                        .and_then(|hex| blake3::Hash::from_hex(&hex).ok());
+                    disk_deletes.push((entry.path.clone(), old_expected));
+                    (entry.document, false, true, None)
                 }
-                (id, true, preserved)
+                None => {
+                    let content_hash = sha256_hex(new_text);
+                    let preserved = deleted_created_by_key
+                        .remove(&key)
+                        .or_else(|| {
+                            deleted_created_by_hash
+                                .get_mut(&content_hash)
+                                .and_then(|list| (!list.is_empty()).then(|| list.remove(0)))
+                        })
+                        .or(single_move_created_at_ms);
+                    let moved_from_doc = deleted_doc_by_key
+                        .remove(&key)
+                        .or_else(|| {
+                            deleted_doc_by_hash
+                                .get_mut(&content_hash)
+                                .and_then(|list| (!list.is_empty()).then(|| list.remove(0)))
+                        })
+                        .or(single_move_doc_id);
+                    let id = Uuid::new_v4();
+                    catalog.insert_with_message(
+                        &catalog_doc.document,
+                        id,
+                        write.path,
+                        commit_message,
+                    )?;
+                    if let Some(old_id) = moved_from_doc {
+                        moved_plugin_pairs.push((old_id, id));
+                    }
+                    (id, true, false, preserved)
+                }
             }
         };
         let room = format!("note/{doc_id}");
@@ -540,10 +585,15 @@ pub(crate) fn commit_staged_writes(
             previous.as_ref().is_none_or(|job| !job.pending),
             "earlier Markdown projection must recover before accepting another write"
         );
-        let note_cp = store.load(&room)?;
+        let note_cp = if let Some(peer_id) = actor_loro_peer_id {
+            store.load_with_author(&room, peer_id, 0)?
+        } else {
+            store.load(&room)?
+        };
         let is_empty_doc = note_cp.document.oplog_vv().is_empty();
         let text_container = note_cp.document.get_text("content");
         let existing_text = text_container.to_string();
+        let pure_move = !is_empty_doc && path_changed && existing_text == new_text;
         if existing_text != new_text {
             if write.edits.is_empty() || is_create {
                 text_container.update(new_text, Default::default())?;
@@ -566,19 +616,24 @@ pub(crate) fn commit_staged_writes(
                 );
             }
         }
-        let meta = note_cp.document.get_map("note");
-        if is_empty_doc {
-            meta.insert("created", true)?;
-            meta.insert(
-                "created_at_ms",
-                LoroValue::I64(preserved_created_at_ms.unwrap_or(ts)),
-            )?;
+        if !pure_move {
+            let meta = note_cp.document.get_map("note");
+            if is_empty_doc {
+                meta.insert("created", true)?;
+                meta.insert(
+                    "created_at_ms",
+                    LoroValue::I64(preserved_created_at_ms.unwrap_or(ts)),
+                )?;
+                if let Some(ref creator) = default_creator_npub {
+                    meta.insert("created_by", creator.clone())?;
+                }
+            }
+            meta.insert("updated_at_ms", LoroValue::I64(ts))?;
+            if let Some(msg) = commit_message {
+                note_cp.document.set_next_commit_message(msg);
+            }
+            note_cp.document.commit();
         }
-        meta.insert("updated_at_ms", LoroValue::I64(ts))?;
-        if let Some(msg) = commit_message {
-            note_cp.document.set_next_commit_message(msg);
-        }
-        note_cp.document.commit();
         let change_id = note_cp
             .document
             .oplog_frontiers()
@@ -594,7 +649,11 @@ pub(crate) fn commit_staged_writes(
                 || VersionVector::default().encode(),
                 |job| job.expected_version.clone(),
             ),
-            expected: previous.and_then(|job| job.expected),
+            expected: if path_changed {
+                None
+            } else {
+                previous.and_then(|job| job.expected)
+            },
             pending: true,
         });
         owned_checkpoints.push((room, note_cp));

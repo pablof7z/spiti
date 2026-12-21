@@ -19,6 +19,7 @@ pub mod link_rewrite;
 pub mod linked_checklist;
 pub mod logical_path;
 pub mod markdown;
+pub mod nostr_identity;
 pub mod pairing;
 pub use ffi::{
     LocalNotes, PeerAssetMeta, PeerAttachmentKind, PeerConditionalSaveResult, PeerDevice,
@@ -28,8 +29,9 @@ pub use ffi::{
     remove_device_at_state_path, set_checked_property,
 };
 pub use pairing::{
-    DevicePairingHost, PairedGroupResult, PairingTransferResult, is_valid_pairing_token,
-    pair_with_device,
+    DevicePairingHost, NostrEndpointHint, NostrGroupBootstrap, NostrInviteInbox, NostrInviteQr,
+    NostrLinkGroup, NostrLinkPayload, PairedGroupResult, PairingTransferResult,
+    is_valid_pairing_token, pair_with_device, push_nostr_group_invite,
 };
 pub mod plugins;
 pub mod presence;

@@ -1232,11 +1232,28 @@ async fn run_watch(socket: &Path, group: Option<String>, args: WatchArgs) -> Res
 }
 
 async fn run_list(socket: &Path, group: Option<String>, args: ListArgs) -> Result<()> {
+    let resolved_created_by = match args.created_by.as_deref() {
+        Some(raw) if raw.eq_ignore_ascii_case("me") => {
+            if let Ok(nsec) = std::env::var("AGENT_NSEC")
+                && !nsec.trim().is_empty()
+            {
+                let kp = notes_peer::nostr_identity::NostrKeypair::from_nsec(&nsec)
+                    .map_err(|err| anyhow::anyhow!("invalid AGENT_NSEC: {err}"))?;
+                Some(kp.npub())
+            } else {
+                Some("me".to_owned())
+            }
+        }
+        other => other.map(str::to_owned),
+    };
     let resp = rpc_call(
         socket,
         &ControlRequest::List {
             group,
             prefix: args.prefix,
+            created_by: resolved_created_by,
+            sort: args.sort,
+            limit: args.limit,
         },
     )
     .await?;

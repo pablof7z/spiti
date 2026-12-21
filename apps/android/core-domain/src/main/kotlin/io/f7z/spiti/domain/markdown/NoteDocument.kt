@@ -19,9 +19,16 @@ private val UUID_PATTERN: Pattern = Pattern.compile(
     "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
 
+private val NPUB_PATTERN: Pattern = Pattern.compile(
+    "^npub1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}$",
+    Pattern.CASE_INSENSITIVE
+)
+
 internal fun normalizeUuidOrNull(raw: String?): String? {
     val trimmed = raw?.trim() ?: return null
-    if (!UUID_PATTERN.matcher(trimmed).matches()) return null
+    if (!UUID_PATTERN.matcher(trimmed).matches() && !NPUB_PATTERN.matcher(trimmed).matches()) {
+        return null
+    }
     return trimmed.lowercase(Locale.ROOT)
 }
 
@@ -144,7 +151,7 @@ data class RosterLookup(
 object MemberReference {
     private const val MARKER = "](household-member:"
     private val MENTION_PATTERN: Pattern = Pattern.compile(
-        """\[@([^\[\]\r\n]+)\]\(household-member:([0-9a-fA-F-]{36})\)"""
+        """\[@([^\[\]\r\n]+)\]\(household-member:([0-9a-fA-F-]{36}|[nN][pP][uU][bB]1[qpzry9x8gf2tvdw0s3jn54khce6mua7lQPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58})\)"""
     )
 
     fun parseUuid(raw: String?): String? = normalizeUuidOrNull(raw)

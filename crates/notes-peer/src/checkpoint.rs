@@ -258,6 +258,39 @@ impl<'a> CheckpointReadTx<'a> {
             .map_err(Into::into)
     }
 
+    /// Returns `(room, path, Option<(created_at_ms, updated_at_ms)>, Option<created_by>)` for all
+    /// live catalog notes that have a local checkpoint in deterministic lowest-UUID order.
+    pub fn list_indexed_notes_with_creator(
+        &self,
+    ) -> Result<Vec<(String, String, Option<(i64, i64)>, Option<String>)>> {
+        let mut stmt = self.tx.prepare_cached(
+            "SELECT sc.room, sc.path, sn.created_at_ms, sn.updated_at_ms, sn.created_by
+             FROM search_catalog sc
+             JOIN room_checkpoint rc ON rc.room = sc.room
+             LEFT JOIN search_note sn ON sn.room = sc.room
+             ORDER BY sc.room ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let created_at_ms = row.get::<_, Option<i64>>(2)?;
+            let updated_at_ms = row.get::<_, Option<i64>>(3)?;
+            let created_by = row
+                .get::<_, Option<String>>(4)?
+                .filter(|s| !s.trim().is_empty());
+            let timestamps = match (created_at_ms, updated_at_ms) {
+                (Some(c), Some(u)) if c > 0 => Some((c, u)),
+                _ => None,
+            };
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                timestamps,
+                created_by,
+            ))
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
     pub fn load_session_baseline_with_ts(
         &self,
         session_id: &str,
@@ -468,6 +501,10 @@ impl CheckpointStore {
                  peer_id BLOB NOT NULL CHECK (length(peer_id) = 8)
              ) STRICT;
              INSERT OR IGNORE INTO local_author VALUES (1, randomblob(8));
+             CREATE TABLE IF NOT EXISTS agent_loro_author (
+                 npub TEXT PRIMARY KEY NOT NULL,
+                 peer_id BLOB NOT NULL CHECK (length(peer_id) = 8)
+             ) STRICT;
              CREATE TABLE IF NOT EXISTS peer_setting (
                  name TEXT PRIMARY KEY NOT NULL,
                  value BLOB NOT NULL
@@ -524,6 +561,42 @@ impl CheckpointStore {
 
     pub fn author(&self) -> u64 {
         self.author
+    }
+
+    /// Returns a persisted, random `u64` Loro `peer_id` scoped to `(this DB, agent_npub)`.
+    /// Never derived by hashing `npub` so an agent running on multiple hosts cannot collide on `UsedOpID`.
+    pub fn agent_loro_peer_id(&self, agent_npub: &str) -> Result<u64> {
+        let canonical =
+            crate::nostr_identity::normalize_npub(agent_npub).context("invalid agent npub")?;
+        self.db.execute(
+            "INSERT OR IGNORE INTO agent_loro_author (npub, peer_id) VALUES (?1, randomblob(8))",
+            [&canonical],
+        )?;
+        let bytes: Vec<u8> = self.db.query_row(
+            "SELECT peer_id FROM agent_loro_author WHERE npub = ?1",
+            [&canonical],
+            |row| row.get(0),
+        )?;
+        Ok(u64::from_be_bytes(
+            bytes
+                .try_into()
+                .ok()
+                .context("invalid agent Loro peer ID")?,
+        ) & i64::MAX as u64)
+    }
+
+    /// Loads a room checkpoint configured with an explicit Loro `peer_id` and change-merge
+    /// interval (used for per-agent attribution on a shared `spiti-host` store).
+    pub fn load_with_author(
+        &self,
+        room: &str,
+        author: u64,
+        merge_interval_secs: i64,
+    ) -> Result<RoomCheckpoint> {
+        let cp = self.load(room)?;
+        cp.document.set_peer_id(author)?;
+        cp.document.set_change_merge_interval(merge_interval_secs);
+        Ok(cp)
     }
 
     pub(crate) fn access_changes(&self) -> watch::Receiver<()> {
