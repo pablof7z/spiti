@@ -16,6 +16,7 @@
 ## Spiti+ for Android
 
 - Run all Android test builds, JVM tests, emulator and device tests, and USB deployments on the M1 laptop. Use the Android section of `~/.agents/skills/m1-simulator-tests/SKILL.md` for the tested SSH, Gradle, emulator, and Daylight workflow.
+- Use `~/Work/household` as the Git anchor on M1. Put disposable Android worktrees and native and Gradle build output outside the mirrored `~/Work` tree. Copy test reports, screenshots, and delivery artifacts to the retained evidence location before removing the worktree.
 - Run `python3 apps/android/scripts/check-android-guardrails.py` locally before committing Android changes. Rebuild `libnotes_peer.so` and the Kotlin bindings on M1 with `apps/android/scripts/build-notes-peer.sh` whenever `crates/notes-peer` changes.
 - Push the revision to this repository's `origin` and fetch it on M1 before testing. Use synthetic data for UI and cross-client tests. Include the commit, target device and Android API, and results when reporting verification.
 
