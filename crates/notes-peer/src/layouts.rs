@@ -59,11 +59,7 @@ pub fn normalize_layout_icon(raw: Option<&str>) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
-fn normalize_root_paths_inner(
-    id: &str,
-    raw_paths: &[String],
-    strict: bool,
-) -> Option<Vec<String>> {
+fn normalize_root_paths_inner(id: &str, raw_paths: &[String], strict: bool) -> Option<Vec<String>> {
     if id == DEFAULT_LAYOUT_ID {
         return Some(Vec::new());
     }
@@ -145,8 +141,13 @@ fn parse_layout_entry(id: &str, obj: &JsonMap<String, JsonValue>) -> Option<Work
         .get("name")
         .and_then(|v| v.as_str())
         .unwrap_or(DEFAULT_LAYOUT_NAME);
-    let name = normalize_layout_name(&id, raw_name)
-        .unwrap_or_else(|| if id == DEFAULT_LAYOUT_ID { DEFAULT_LAYOUT_NAME.to_owned() } else { id.clone() });
+    let name = normalize_layout_name(&id, raw_name).unwrap_or_else(|| {
+        if id == DEFAULT_LAYOUT_ID {
+            DEFAULT_LAYOUT_NAME.to_owned()
+        } else {
+            id.clone()
+        }
+    });
     let icon = normalize_layout_icon(obj.get("icon").and_then(|v| v.as_str()));
     let raw_roots: Vec<String> = obj
         .get("root_paths")
@@ -307,7 +308,11 @@ pub fn upsert_person_layout(
     let icon = normalize_layout_icon(raw.icon.as_deref());
     let root_paths = normalize_root_paths(&id, &raw.root_paths).ok_or(())?;
     let pinned_paths = normalize_pinned_paths(&raw.pinned_paths);
-    let order = if id == DEFAULT_LAYOUT_ID { 0 } else { raw.order.max(1) };
+    let order = if id == DEFAULT_LAYOUT_ID {
+        0
+    } else {
+        raw.order.max(1)
+    };
 
     let normalized = WorkspaceLayoutRecord {
         id: id.clone(),

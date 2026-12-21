@@ -2681,8 +2681,9 @@ class WorkspaceStore(
                 val targetBlock = MarkdownBlocks.parse(doc.body).firstOrNull { block ->
                     block.isChecklist && block.rawRange.start == lineLocation
                 }
-                val linkedTargetPath = if (path != null && targetBlock?.linkTarget != null) {
-                    state.index.notePaths.existingLink(targetBlock.linkTarget, path)
+                val linkTarget = targetBlock?.linkTarget
+                val linkedTargetPath = if (path != null && linkTarget != null) {
+                    state.index.notePaths.existingLink(linkTarget, path)
                         ?.takeIf { !it.equals(path, ignoreCase = true) && state.notesMap.containsKey(it) }
                 } else {
                     null

@@ -447,14 +447,11 @@ impl SettingsPath {
         if src_segments.is_empty() || self_segments.len() <= src_segments.len() {
             return None;
         }
-        let prefix_matches = self_segments
-            .iter()
-            .zip(src_segments.iter())
-            .all(|(a, b)| {
-                let a_fold: String = a.case_fold().nfc().collect();
-                let b_fold: String = b.case_fold().nfc().collect();
-                a_fold == b_fold
-            });
+        let prefix_matches = self_segments.iter().zip(src_segments.iter()).all(|(a, b)| {
+            let a_fold: String = a.case_fold().nfc().collect();
+            let b_fold: String = b.case_fold().nfc().collect();
+            a_fold == b_fold
+        });
         if !prefix_matches {
             return None;
         }
