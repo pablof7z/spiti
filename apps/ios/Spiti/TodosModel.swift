@@ -582,7 +582,7 @@ struct WorkspacePageFilterMetadata {
         }
 
         var frontmatterProperties: [String: String] = [:]
-        for prop in resolvedProperties == nil ? document.searchableScalarProperties : [] {
+        for prop in document.searchableScalarProperties {
             let key = PropertySchema.normalizeKey(prop.key)
             let val = prop.value.trimmingCharacters(in: .whitespacesAndNewlines)
             if !key.isEmpty && !val.isEmpty {
