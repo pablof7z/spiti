@@ -35,3 +35,12 @@ plugins:
     android_class: io.f7z.spiti.plugin.pad.PadUIPlugin
     platforms: [macos, ios, android, daemon]
     test_only: false
+
+  - id: terminal
+    swift_package: plugins/terminal/SpitiTerminalPlugin
+    swift_module: SpitiTerminalPlugin
+    swift_class: TerminalUIPlugin
+    swift_process_state_class: ProcessState
+    swift_tests: plugins/terminal/SpitiTerminalPlugin/Tests/SpitiTerminalPluginTests
+    platforms: [macos]
+    test_only: false

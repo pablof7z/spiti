@@ -48,6 +48,8 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     private let uiPlugins: [any SpitiUIPlugin]
     private weak var store: WorkspaceStore?
     private var openPathHandler: ((String) -> Void)?
+    var openPluginPaneHandler: ((PluginPaneDescriptor, PluginPaneOpenDisposition) -> Void)?
+    var updatePluginPaneHandler: ((UUID, String?, String?) -> Void)?
     private var lastSyncedPeerID: ObjectIdentifier?
     private var localConfigObserver: NSObjectProtocol?
     private var activeComputedMetadataPluginIDs: Set<String> = []
@@ -393,6 +395,37 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             }
         }
         return nil
+    }
+
+    func makePaneView(paneID: UUID, descriptor: PluginPaneDescriptor, isActive: Bool) -> AnyView? {
+        guard let plugin = enabledUIPlugins.first(where: { $0.pluginID == descriptor.pluginID }),
+              let provider = plugin as? any PluginPaneProviding else {
+            return nil
+        }
+        return provider.makePaneView(paneID: paneID, descriptor: descriptor, isActive: isActive, context: self)
+    }
+
+    func makePaneToolbar(paneID: UUID, descriptor: PluginPaneDescriptor, maxWidth: CGFloat) -> AnyView? {
+        guard let plugin = enabledUIPlugins.first(where: { $0.pluginID == descriptor.pluginID }),
+              let provider = plugin as? any PluginPaneProviding else {
+            return nil
+        }
+        return provider.makePaneToolbar(paneID: paneID, descriptor: descriptor, maxWidth: maxWidth, context: self)
+    }
+
+    func duplicateDescriptorForSplit(sourcePaneID: UUID, descriptor: PluginPaneDescriptor) -> PluginPaneDescriptor? {
+        guard let plugin = enabledUIPlugins.first(where: { $0.pluginID == descriptor.pluginID }),
+              let provider = plugin as? any PluginPaneProviding else {
+            return nil
+        }
+        return provider.duplicateDescriptorForSplit(sourcePaneID: sourcePaneID, descriptor: descriptor, context: self)
+    }
+
+    func notifyPanesClosed(_ paneIDs: [UUID]) {
+        guard !paneIDs.isEmpty else { return }
+        for plugin in uiPlugins {
+            (plugin as? any PluginPaneProviding)?.onPanesClosed(paneIDs)
+        }
     }
 
     func makeFencedBlockView(language: String, source: String, noteLogicalPath: String) -> AnyView? {
@@ -757,8 +790,25 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         }
     }
 
+    func noteBody(for logicalPath: String) -> String? {
+        guard let store,
+              let storagePath = store.pathCatalog.resolveStoragePath(forLogical: logicalPath),
+              store.exists(storagePath) else {
+            return nil
+        }
+        return store.text(for: storagePath)
+    }
+
     func openPath(_ logicalPath: String) {
         openPathHandler?(logicalPath)
+    }
+
+    func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginPaneOpenDisposition) {
+        openPluginPaneHandler?(descriptor, disposition)
+    }
+
+    func updatePluginPane(paneID: UUID, title: String?, payloadJSON: String?) {
+        updatePluginPaneHandler?(paneID, title, payloadJSON)
     }
 
     var groupMembers: [PluginGroupMember] {

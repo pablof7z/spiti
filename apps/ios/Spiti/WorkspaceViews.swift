@@ -405,8 +405,12 @@ struct WorkspaceRootView: View {
         } else {
             controller = WorkspaceLayoutController(layoutStore: store.layoutStore)
         }
-        controller.onPanesClosed = { [weak pool] ids in
+        controller.onPanesClosed = { [weak pool, weak store] ids in
             pool?.evict(paneIDs: ids)
+            store?.pluginHost.notifyPanesClosed(ids)
+        }
+        controller.onDuplicatePluginPaneForSplit = { [weak store] paneID, descriptor in
+            store?.pluginHost.duplicateDescriptorForSplit(sourcePaneID: paneID, descriptor: descriptor)
         }
         self._webViewPool = StateObject(wrappedValue: pool)
         self._layoutController = StateObject(wrappedValue: controller)
@@ -555,7 +559,7 @@ struct WorkspaceRootView: View {
             return store.pathCatalog.companionDirectory(forStorage: path)
         case .newDraft(let draft):
             return draft.directory
-        case .home, .search, .web, .whatsNew, .pendingUpdates:
+        case .home, .search, .web, .pluginPane, .whatsNew, .pendingUpdates:
             return ""
         }
     }
@@ -1303,6 +1307,13 @@ struct WorkspaceRootView: View {
             #else
             EmptyView()
             #endif
+        case .pluginPane(let descriptor):
+            UnavailablePluginView(
+                pluginID: descriptor.pluginID,
+                logicalPath: descriptor.title,
+                reason: .notCompiled,
+                onOpenPluginSettings: openSettings
+            )
         case .whatsNew, .pendingUpdates:
             EmptyView()
         }
@@ -1795,7 +1806,7 @@ struct WorkspaceRootView: View {
                 return store.exists(WorkspacePath.rootStoragePath) ? WorkspacePath.rootStoragePath : nil
             case .note(let path):
                 return store.exists(path) ? path : nil
-            case .newDraft, .search, .web, .whatsNew, .pendingUpdates:
+            case .newDraft, .search, .web, .pluginPane, .whatsNew, .pendingUpdates:
                 return nil
             }
         }
@@ -1821,7 +1832,7 @@ struct WorkspaceRootView: View {
             return store.exists(WorkspacePath.rootStoragePath) ? WorkspacePath.rootStoragePath : nil
         case .note(let path):
             return store.exists(path) ? path : nil
-        case .newDraft, .search, .web, .whatsNew, .pendingUpdates:
+        case .newDraft, .search, .web, .pluginPane, .whatsNew, .pendingUpdates:
             return nil
         }
     }
