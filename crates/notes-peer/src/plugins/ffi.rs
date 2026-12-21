@@ -509,7 +509,13 @@ impl LocalNotes {
                 detail: e.to_string(),
             }
         })?;
-        let config = parse_group_config_from_map(&settings_map);
+        let mut config = parse_group_config_from_map(&settings_map);
+        if !own_scope.is_unrestricted() {
+            config.mounts.retain(|binding| match &binding.matcher {
+                MountMatcher::Exact(lp) => own_scope.matches_logical(lp),
+                MountMatcher::Pattern(pat) => own_scope.matches_mount_pattern(pat),
+            });
+        }
         let catalog_doc =
             store
                 .load(CATALOG_ROOM)
@@ -629,6 +635,12 @@ impl LocalNotes {
             .collect()
     }
 
+    /// Returns group plugin configuration visible within this peer's `PathScope`.
+    ///
+    /// Note: Root `.settings.json` (which stores group-wide `plugins.enabled` alongside
+    /// `pinned_by_person` and root mounts) is intentionally excluded from restricted peers,
+    /// so `enabled` is empty on path-scoped peers and out-of-scope exact/pattern mounts are
+    /// filtered out.
     pub fn plugin_group_config(&self) -> Result<FfiPluginGroupConfig, FfiPluginError> {
         let store = self
             .store_lock()
@@ -652,7 +664,7 @@ impl LocalNotes {
                 .into_values()
                 .filter(|(_, binding)| match &binding.matcher {
                     MountMatcher::Exact(lp) => own_scope.matches_logical(lp),
-                    MountMatcher::Pattern(_) => true,
+                    MountMatcher::Pattern(pat) => own_scope.matches_mount_pattern(pat),
                 })
                 .map(|(scope, binding)| {
                     let mut binding = FfiMountBinding::from(binding);
@@ -1053,6 +1065,10 @@ impl LocalNotes {
 
     /// Returns all persisted plugin-owned note properties across active notes in this group
     /// for currently enabled plugins.
+    ///
+    /// On path-scoped peers, root `.settings.json` (which holds `plugins.enabled`) is
+    /// intentionally not replicated, so plugin note reads/actions stay disabled while in-scope
+    /// `plugin/<note_id>` sidecar rooms still replicate cleanly for round-trip fidelity.
     pub fn read_all_plugin_note_properties(
         &self,
     ) -> Result<Vec<FfiPluginNoteProperty>, FfiPluginError> {

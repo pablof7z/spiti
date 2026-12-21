@@ -2,6 +2,8 @@
 
 use anyhow::Result;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use unicode_casefold::UnicodeCaseFold;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::{
     logical_path::{LogicalPath, PathResolver},
@@ -159,6 +161,38 @@ impl PathScope {
                 prefixes.iter().any(|prefix| path.is_at_or_below(prefix))
             }
         }
+    }
+
+    /// Whether a validated mount pattern (e.g. `"/projects/*/agents"` or `"/secret/*"`)
+    /// can match any logical path covered by this scope.
+    pub fn matches_mount_pattern(&self, pattern: &str) -> bool {
+        let PersistedScope::Prefixes(prefixes) = &self.0 else {
+            return true;
+        };
+        let folded_pattern: String = pattern
+            .trim()
+            .trim_start_matches('/')
+            .case_fold()
+            .nfc()
+            .collect();
+        let pat_segs: Vec<&str> = folded_pattern
+            .split('/')
+            .filter(|seg| !seg.is_empty())
+            .collect();
+        if pat_segs.is_empty() {
+            return false;
+        }
+        prefixes.iter().any(|prefix| {
+            let folded_prefix = prefix.comparison_key();
+            let prefix_segs = folded_prefix
+                .trim_start_matches('/')
+                .split('/')
+                .filter(|seg| !seg.is_empty());
+            pat_segs
+                .iter()
+                .zip(prefix_segs)
+                .all(|(pat_seg, prefix_seg)| *pat_seg == "*" || *pat_seg == prefix_seg)
+        })
     }
 }
 
@@ -373,5 +407,32 @@ mod tests {
         assert!(!empty.matches_logical(&LogicalPath::parse("/personal").unwrap()));
         assert!(!empty.matches_asset_path(&AssetPath::parse("journal/a.jpg").unwrap()));
         assert!(!empty.matches_settings_path(&SettingsPath::parse("journal/.settings.json").unwrap()));
+    }
+
+    #[test]
+    fn mount_pattern_matching_filters_disjoint_static_prefixes() {
+        let journal = PathScope::parse(["/journal"]).unwrap();
+        assert!(journal.matches_mount_pattern("/journal/*"));
+        assert!(journal.matches_mount_pattern("/Journal/2026/*"));
+        assert!(journal.matches_mount_pattern("/*/agents"));
+        assert!(!journal.matches_mount_pattern("/secret/*"));
+        assert!(!journal.matches_mount_pattern("/journal-old/*"));
+        assert!(!journal.matches_mount_pattern("/projects/*/agents"));
+
+        let nested = PathScope::parse(["/projects/spiti"]).unwrap();
+        assert!(nested.matches_mount_pattern("/projects/*/agents"));
+        assert!(nested.matches_mount_pattern("/projects/spiti/*"));
+        assert!(nested.matches_mount_pattern("/projects/*"));
+        assert!(!nested.matches_mount_pattern("/projects/other/*"));
+        assert!(!nested.matches_mount_pattern("/*/other"));
+
+        let deep = PathScope::parse(["/projects/spiti/notes"]).unwrap();
+        assert!(!deep.matches_mount_pattern("/projects/*/agents"));
+        assert!(deep.matches_mount_pattern("/projects/*/notes"));
+
+        let unicode = PathScope::parse(["/cafe\u{0301}"]).unwrap();
+        assert!(unicode.matches_mount_pattern("/CAF\u{00c9}/*"));
+
+        assert!(PathScope::unrestricted().matches_mount_pattern("/secret/*"));
     }
 }
