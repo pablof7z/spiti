@@ -1288,8 +1288,18 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(scrollToFind(due, in: app, maxSwipes: 5))
         due.tap()
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
-        menu.tap()
-        app.buttons["Delete"].firstMatch.tap()
+        if !app.buttons["note-settings-action"].firstMatch.exists {
+            menu.tap()
+        }
+        let settings = app.buttons["note-settings-action"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 5), app.debugDescription)
+        settings.tap()
+        let general = app.buttons["path-settings-general-row"].firstMatch
+        XCTAssertTrue(general.waitForExistence(timeout: 5), app.debugDescription)
+        general.tap()
+        let delete = app.buttons["note-delete-action"].firstMatch
+        XCTAssertTrue(delete.waitForExistence(timeout: 5), app.debugDescription)
+        delete.tap()
         app.buttons["Delete Note"].firstMatch.tap()
         XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["widget-due-3.md"].exists)
