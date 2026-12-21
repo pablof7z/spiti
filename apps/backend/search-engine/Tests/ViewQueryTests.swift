@@ -171,6 +171,28 @@ final class ViewQueryTests: XCTestCase {
         XCTAssertEqual(ViewEvaluator.evaluate(view: neqView, context: context).matchingNotePaths, Set(["review.md", "email.md"]))
     }
 
+    func testNostrMemberMentionsUseTheSameIdentityForTokensAndLinks() throws {
+        let npub = "npub10xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqpkge6d"
+        let id = try XCTUnwrap(PropertySchema.memberID(npub))
+        let member = HouseholdMember(id: id, name: "Member", detail: nil, active: true)
+        let roster = HouseholdRoster(currentMemberID: id, members: [member])
+        let texts = [
+            "mention.md": "# Mention\n[@Member](household-member:\(npub))",
+            "other.md": "# Other note",
+        ]
+        let read: (String) -> String = { texts[$0] ?? "" }
+        let index = WorkspaceIndex.build(
+            paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in .distantPast },
+            roster: roster
+        )
+        let context = ViewEvaluator.Context(index: index, textForPath: read, currentMemberID: id, roster: roster)
+        for operand in ["me", npub] {
+            let rule = FilterRule(field: .mentions, op: .equals, value: .string(operand))
+            let view = WorkspaceView(title: "Mentions", filter: FilterGroup(children: [.rule(rule)]))
+            XCTAssertEqual(ViewEvaluator.evaluate(view: view, context: context).matchingNotePaths, ["mention.md"])
+        }
+    }
+
     func testCanonicalArchivedModesAndRecursiveInheritance() throws {
         let now = Date()
         let texts = [
