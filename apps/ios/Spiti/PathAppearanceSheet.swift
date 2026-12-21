@@ -75,7 +75,8 @@ struct PathSettingsSheet: View {
         let history = notePath.map { store.exists($0) && store.supportsChangeHistory } ?? false
         let archive = capabilities.contains(.archive) && notePath != nil
         let pin = capabilities.contains(.pin) && notePath != nil
-        return history || archive || pin || showsTitleProperties
+        let delete = capabilities.contains(.delete) && notePath != nil
+        return history || archive || pin || delete || showsTitleProperties
     }
 
     private var showsAdvancedSection: Bool {
@@ -322,7 +323,7 @@ struct PathSettingsSheet: View {
     }
 }
 
-/// Host General section: changes, archive, and the keys shown under document titles.
+/// Host General section: changes, pin, archive, subtitle keys, and delete.
 private struct PathGeneralChangesContentView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
@@ -334,7 +335,9 @@ private struct PathGeneralChangesContentView: View {
     let onRestoredVersion: () -> Void
     let onOpenPath: ((String) -> Void)?
 
+    @Environment(\.dismiss) private var dismiss
     @State private var failure: String?
+    @State private var confirmDelete = false
 
     var body: some View {
         Form {
@@ -390,8 +393,29 @@ private struct PathGeneralChangesContentView: View {
                     Text("Keys included in the subtitle for notes in this folder.")
                 }
             }
+            if let notePath, capabilities.contains(.delete) {
+                Section {
+                    Button("Delete", role: .destructive) {
+                        confirmDelete = true
+                    }
+                    .accessibilityIdentifier("note-delete-action")
+                }
+            }
         }
         .formStyle(.grouped)
+        .confirmationDialog(
+            "Delete this note?",
+            isPresented: $confirmDelete,
+            titleVisibility: .visible
+        ) {
+            Button("Delete Note", role: .destructive) {
+                if let notePath {
+                    deleteNote(notePath)
+                }
+            }
+        } message: {
+            Text("Linked notes will stay in the workspace.")
+        }
         .navigationTitle("General")
         .navigationBarTitleDisplayMode(.inline)
         .alert("Couldn't update", isPresented: Binding(
@@ -409,6 +433,17 @@ private struct PathGeneralChangesContentView: View {
         guard PathActionPolicy.authorize(.pin, for: shellTarget, in: store) else { return }
         do {
             try sync.setPinned(pinned, path: path)
+        } catch {
+            failure = error.localizedDescription
+        }
+    }
+
+    private func deleteNote(_ path: String) {
+        let shellTarget = PathActionPolicy.target(for: path, in: store)
+        guard PathActionPolicy.authorize(.delete, for: shellTarget, in: store) else { return }
+        do {
+            try store.softDelete(path)
+            dismiss()
         } catch {
             failure = error.localizedDescription
         }
