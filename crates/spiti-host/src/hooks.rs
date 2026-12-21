@@ -4211,6 +4211,48 @@ esac
     }
 
     #[test]
+    fn deleted_descendant_rechecks_surviving_archive_ancestors() -> Result<()> {
+        let dir = tempdir()?;
+        let root = dir.path().join("notes");
+        fs::create_dir_all(&root)?;
+        let workspace = FolderWorkspace::open(&dir.path().join("workspace.sqlite"), &root)?;
+        let peer = workspace.peer()?;
+        let child = WorkspacePath::parse("project/child.md")?;
+        peer.save_note("project/README.md".into(), "# Project".into())?;
+        peer.save_note(child.as_str().into(), "# Child".into())?;
+        let (uuid, mut known) = workspace.with_checkpoint(|store, _| {
+            let uuid = store.file_catalog()?.winning_claim_at(&child).unwrap().document;
+            Ok((uuid, snapshot_known_notes(&peer, store)?))
+        })?;
+        assert!(!known[&uuid].archived);
+
+        peer.save_note(
+            "project/README.md".into(),
+            "---\narchived: true\n---\n# Project".into(),
+        )?;
+        peer.delete_notes_with_assets(vec![child.as_str().into()])?;
+        workspace.with_checkpoint(|store, _| {
+            let catalog = HookSearchCatalog::load(store)?;
+            let ctx = process_ready_note(
+                &peer,
+                store,
+                &catalog,
+                Uuid::nil(),
+                None,
+                &root,
+                iroh::SecretKey::from_bytes(&[1; 32]).public(),
+                uuid,
+                false,
+                false,
+                &mut known,
+            )?
+            .expect("deletion should retain the previous observation");
+            assert!(ctx.archived_at_event);
+            Ok(())
+        })
+    }
+
+    #[test]
     fn process_ready_note_does_not_swallow_human_edit_followed_by_agent_edit_in_same_window()
     -> Result<()> {
         let dir = tempdir()?;
