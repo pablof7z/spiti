@@ -385,6 +385,7 @@ class WorkspaceStore(
     var localFixture: Boolean = false
         private set
 
+    @Volatile
     private var activeNotes: LocalNotes? = null
     private var activeCoordinator: WorkspaceSyncCoordinator? = null
     private var activeGroupDir: String? = null
@@ -500,10 +501,14 @@ class WorkspaceStore(
                 }
 
                 override fun replacePluginMetadata(
+                    groupId: String?,
+                    peer: LocalNotes?,
                     pluginId: String,
                     byLogicalPath: Map<String, List<PluginNoteMetadataField>>,
                 ) {
-                    val resolver = currentPathResolver()
+                    val snapshot = _uiState.value
+                    if (snapshot.activeGroupId != groupId || activeNotes !== peer) return
+                    val resolver = LogicalPathResolver(existingStoragePaths = snapshot.notesMap.keys.sorted())
                     val byStorage = LinkedHashMap<String, List<PathMetadataField>>()
                     for ((lp, fields) in byLogicalPath) {
                         val storagePath = runCatching { resolver.resolveLogicalNotePath(lp) }.getOrNull() ?: continue
@@ -528,9 +533,8 @@ class WorkspaceStore(
                         }
                         PropertySchema.canonicalPropertyKey(descriptor.key) to type
                     }
-                    val groupId = _uiState.value.activeGroupId
                     _uiState.update { current ->
-                        if (current.activeGroupId != groupId) return@update current
+                        if (current.activeGroupId != groupId || activeNotes !== peer) return@update current
                         val live = if (descriptors.isEmpty()) {
                             current.livePluginProperties - pluginId
                         } else {
@@ -735,6 +739,8 @@ class WorkspaceStore(
         if (warm?.snapshot != null) {
             _uiState.update { current ->
                 warm.snapshot.copy(
+                    index = warm.snapshot.checkpointIndex ?: warm.snapshot.index,
+                    livePluginProperties = emptyMap(),
                     isBusy = current.isBusy,
                     localSettings = current.localSettings,
                     joinedGroups = current.joinedGroups,
