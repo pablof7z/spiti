@@ -249,7 +249,7 @@ class FileBackedViewTests {
             paths = notes.keys.toList(), textForPath = notes::getValue, modifiedAtMsForPath = { 0L },
             resolvedPropertiesByPath = projection,
             archiveAncestors = mapOf("archive/child.md" to "archive.md"),
-            activePaths = setOf("assigned.md", "mentioned.md", "views/query.md"),
+            activePaths = setOf("note.md"),
         )
         val filter = ViewQueryWire.decodeFilter(Json.parseToJsonElement(
             """{"all":[["property:priority","=","confirmed"],["property:rank",">","10"]]}""",

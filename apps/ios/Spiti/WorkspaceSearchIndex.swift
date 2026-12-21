@@ -833,7 +833,7 @@ extension WorkspaceSearchIndex {
         context: ViewEvaluator.Context
     ) -> CandidatePlan {
         let canonical = PropertySchema.normalizeKey(key)
-        guard !canonical.isEmpty, canonical != context.livePropertyKey else { return .unindexed }
+        guard !canonical.isEmpty, canonical != context.propertyRows.liveKey else { return .unindexed }
         let keyMatches = tables.facets.byPropertyKey[canonical] ?? []
         switch op {
         case .exists:

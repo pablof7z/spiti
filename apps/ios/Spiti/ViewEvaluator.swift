@@ -126,9 +126,7 @@ enum ViewEvaluator {
         let calendar: Calendar
         let includeHidden: Bool
         let isScopeHidden: ((String) -> Bool)?
-        var resolvedPropertiesByPath: [String: [String: PropertyObservation]] { index.resolvedPropertiesByPath }
-        let livePropertyByPath: [String: PropertyObservation]?
-        let livePropertyKey: String?
+        let propertyRows: QueryPropertyRows
         let unavailablePropertyKeys: Set<String>
 
         init(
@@ -169,8 +167,9 @@ enum ViewEvaluator {
             self.calendar = calendar
             self.includeHidden = includeHidden
             self.isScopeHidden = isScopeHidden
-            self.livePropertyKey = livePropertyKey
-            self.livePropertyByPath = livePropertyByPath
+            self.propertyRows = QueryPropertyRows(
+                rows: index.resolvedPropertiesByPath, liveKey: livePropertyKey, liveValues: livePropertyByPath
+            )
             self.unavailablePropertyKeys = unavailablePropertyKeys
         }
 
@@ -178,9 +177,9 @@ enum ViewEvaluator {
             ItemSortContext(
                 presenceByPath: presenceByPath,
                 roster: roster,
-                resolvedPropertiesByPath: resolvedPropertiesByPath,
-                livePropertyKey: livePropertyKey,
-                livePropertyByPath: livePropertyByPath
+                resolvedPropertiesByPath: propertyRows.rows,
+                livePropertyKey: propertyRows.liveKey,
+                livePropertyByPath: propertyRows.liveValues
             )
         }
     }
@@ -1489,14 +1488,9 @@ enum ViewEvaluator {
         context: Context
     ) -> Bool {
         let normalizedKey = PropertySchema.normalizeKey(key)
-        guard let resolved = context.resolvedPropertiesByPath[path] else { return false }
-        let observation: PropertyObservation?
-        if normalizedKey == context.livePropertyKey, let live = context.livePropertyByPath {
-            observation = linkedPath.flatMap { live[$0] } ?? live[path]
-        } else {
-            observation = linkedPath.flatMap { context.resolvedPropertiesByPath[$0]?[normalizedKey] }
-                ?? resolved[normalizedKey]
-        }
+        guard context.propertyRows.rows[path] != nil else { return false }
+        let observation = linkedPath.flatMap { context.propertyRows.observation(for: normalizedKey, path: $0) }
+            ?? context.propertyRows.observation(for: normalizedKey, path: path)
         let actual = observation?.raw
         let trimmedActual = actual?.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasValue = !(trimmedActual?.isEmpty ?? true)

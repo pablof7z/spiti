@@ -127,30 +127,19 @@ final class WorkspaceStore: ObservableObject {
         }
         if activeChanged {
             activePresenceByPath = activeByPath
-            var presenceFieldsByPath: [String: [PathMetadataField]] = [:]
-            for (path, peers) in activeByPath where !peers.isEmpty {
-                var seenNames = Set<String>()
-                let names = peers.compactMap { peer -> String? in
-                    let trimmed = peer.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty, seenNames.insert(trimmed.lowercased()).inserted else { return nil }
-                    return trimmed
-                }
-                if !names.isEmpty {
-                    presenceFieldsByPath[path] = [
-                        PathMetadataField(
-                            key: PresenceMetadataField.active,
-                            label: "Active",
-                            value: .text(names.joined(separator: ", ")),
-                            isReadOnly: true,
-                            source: .presence
-                        )
-                    ]
-                }
-            }
-            pathMetadata.replaceSource(.presence, byPath: presenceFieldsByPath)
         }
         if propertiesChanged {
             activePresencePropertiesByPath = normalizedProperties
+            let fieldsByPath = normalizedProperties.mapValues { observation in [
+                PathMetadataField(
+                    key: PresenceMetadataField.active,
+                    label: "Active",
+                    value: .text(observation.raw),
+                    isReadOnly: true,
+                    source: .presence
+                )
+            ] }
+            pathMetadata.replaceSource(.presence, byPath: fieldsByPath)
             pinnedViewSummariesTick += 1
         }
         groupPresenceTick += 1

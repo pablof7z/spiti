@@ -693,13 +693,30 @@ struct SortableItem: Sendable {
     }
 }
 
+/// Stable checkpoint rows with an optional live property projection from the peer.
+struct QueryPropertyRows: Sendable {
+    let rows: [String: [String: PropertyObservation]]
+    let liveKey: String?
+    let liveValues: [String: PropertyObservation]?
+
+    func observation(for key: String, path: String) -> PropertyObservation? {
+        guard let row = rows[path] else { return nil }
+        if key == liveKey, let liveValues { return liveValues[path] }
+        return row[key]
+    }
+
+    func row(for path: String) -> [String: PropertyObservation]? {
+        guard var row = rows[path] else { return nil }
+        if let key = liveKey { row[key] = observation(for: key, path: path) }
+        return row
+    }
+}
+
 /// External metadata sources needed when sorting items by plugin-computed, presence, or typed property keys.
 struct ItemSortContext: Sendable {
     let presenceByPath: [String: NotePresenceInfo]
     let roster: HouseholdRoster?
-    private let resolvedPropertiesByPath: [String: [String: PropertyObservation]]
-    private let livePropertyKey: String?
-    private let livePropertyByPath: [String: PropertyObservation]?
+    private let propertyRows: QueryPropertyRows
 
     static let empty = ItemSortContext(roster: nil)
 
@@ -717,17 +734,13 @@ struct ItemSortContext: Sendable {
         }
         self.presenceByPath = normalizedPresence
         self.roster = roster
-        self.resolvedPropertiesByPath = resolvedPropertiesByPath
-        self.livePropertyKey = livePropertyKey
-        self.livePropertyByPath = livePropertyByPath
+        self.propertyRows = QueryPropertyRows(
+            rows: resolvedPropertiesByPath, liveKey: livePropertyKey, liveValues: livePropertyByPath
+        )
     }
 
     func properties(for path: String) -> [String: PropertyObservation]? {
-        guard var properties = resolvedPropertiesByPath[path] else { return nil }
-        if let key = livePropertyKey, let live = livePropertyByPath {
-            properties[key] = live[path]
-        }
-        return properties
+        propertyRows.row(for: path)
     }
 
     func lastPresence(forPath path: String) -> Date? {
