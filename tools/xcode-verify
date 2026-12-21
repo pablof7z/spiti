@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Managed local Xcode verification and delivery build wrapper for Spiti+.
 
-Serializes concurrent local `xcodebuild` runs via an OS `flock` build queue,
+On M3, admits heavy runs through the host build-slot coordinator before taking
+the local Xcode output lock. The local lock serializes Xcode and artifact export,
 caps parallel compiler jobs so interactive apps stay responsive, disables
 throwaway index-store writes, shares SPM checkouts, prunes unretained internal
 `Logs/` after each run, and reuses a single bounded warm DerivedData slot for
@@ -75,6 +76,7 @@ def usage() -> str:
         "  SPITI_XCODE_VERIFY_SKIP_DISK_CHECK=1   Bypass M3 cold-start admission check.\n"
         "\n"
         "Notes:\n"
+        "  - Heavy builds and tests on M3 require ~/.local/bin/build-slot.\n"
         "  - Do not pass -derivedDataPath (managed automatically).\n"
         "  - A targeted test run requires a passed test for every -only-testing selector.\n"
         "  - Pass -resultBundlePath <retained-path> to keep .xcresult output outside the warm slot.\n"
@@ -106,7 +108,7 @@ def is_inspection_invocation(xcode_args: list[str]) -> bool:
     return any(arg in INSPECTION_FLAGS for arg in xcode_args)
 
 
-def is_m3_admission_enabled() -> bool:
+def is_m3_disk_admission_enabled(m3_host: bool) -> bool:
     if os.environ.get("SPITI_XCODE_VERIFY_SKIP_DISK_CHECK", "").strip() in ("1", "true", "yes"):
         return False
     force = os.environ.get("SPITI_XCODE_VERIFY_ADMISSION_FORCE", "").strip()
@@ -114,6 +116,10 @@ def is_m3_admission_enabled() -> bool:
         return False
     if force in ("1", "true", "yes"):
         return True
+    return m3_host
+
+
+def is_m3_host() -> bool:
     brand = os.environ.get("SPITI_XCODE_VERIFY_TEST_CPU_BRAND")
     if brand is None:
         if sys.platform != "darwin":
@@ -534,7 +540,34 @@ def check_selected_tests(result_bundle: pathlib.Path, selectors: list[str]) -> b
     return not missing
 
 
-def main(argv: list[str]) -> int:
+def enter_build_slot(argv: list[str]) -> int:
+    coordinator = os.environ.get("SPITI_XCODE_VERIFY_TEST_BUILD_SLOT") or str(
+        pathlib.Path.home() / ".local" / "bin" / "build-slot"
+    )
+    script = pathlib.Path(__file__).resolve()
+    # The coordinator supervises the whole worker, including result checks,
+    # export, and cleanup. The admitted worker is not a second CLI entry point.
+    worker = (
+        "import runpy, sys; "
+        "sys.path.insert(0, sys.argv[1]); "
+        "raise SystemExit(runpy.run_path(sys.argv[2])['main'](sys.argv[3:], admitted=True))"
+    )
+    try:
+        os.execv(
+            coordinator,
+            [coordinator, "run", "--label", "Household Xcode", "--",
+             sys.executable, "-c", worker, str(script.parent), str(script), *argv],
+        )
+    except OSError as exc:
+        print(
+            f"tools/xcode-verify: could not start build-slot at {coordinator}: {exc.strerror}. "
+            "Install the M3 build coordinator before running heavy Xcode commands.",
+            file=sys.stderr,
+        )
+        return 2
+
+
+def main(argv: list[str], *, admitted: bool = False) -> int:
     if not argv or (len(argv) == 1 and argv[0] in ("-h", "--help")):
         print(usage(), end="")
         return 0 if argv else 2
@@ -577,6 +610,11 @@ def main(argv: list[str]) -> int:
             file=sys.stderr,
         )
         return 2
+
+    inspection = is_inspection_invocation(xcode_args)
+    m3_host = is_m3_host()
+    if m3_host and not inspection and not admitted:
+        return enter_build_slot(argv)
 
     try:
         cache_dir = resolve_cache_dir()
@@ -649,7 +687,7 @@ def main(argv: list[str]) -> int:
         )
         will_reset = clean_requested or oversize_reset
 
-        if not is_inspection_invocation(xcode_args) and is_m3_admission_enabled():
+        if not inspection and is_m3_disk_admission_enabled(m3_host):
             target_slice = infer_target_slice(xcode_args)
             warm = (not will_reset) and is_warm_slice(slot_dd, target_slice)
             if not warm:
@@ -689,7 +727,7 @@ def main(argv: list[str]) -> int:
         slot_dd.mkdir(parents=True, exist_ok=True)
         spm_dir.mkdir(parents=True, exist_ok=True)
 
-        if not is_inspection_invocation(xcode_args):
+        if not inspection:
             maybe_invalidate_explicit_module_caches(slot_dd, xcode_args)
 
         if selectors and result_bundle is None:
