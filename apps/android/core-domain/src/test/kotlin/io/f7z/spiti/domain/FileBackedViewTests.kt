@@ -246,7 +246,7 @@ class FileBackedViewTests {
         assertEquals(setOf("assigned.md", "mentioned.md"), paths())
         assertEquals(setOf("assigned.md"), paths("""["assigned","in",["current_user"]]"""))
         assertEquals(setOf("mentioned.md"), paths("""["mentions","in",["current_user"]]"""))
-        assertEquals(setOf("archive.md", "archive/child.md"), paths(archive = ArchiveFilterMode.ONLY))
+        assertEquals(emptySet(), paths(archive = ArchiveFilterMode.ONLY))
         assertEquals(setOf("views/query.md"), paths("""["type","=","view"]"""))
         assertEquals("archive.md", index.entry("archive/child.md")?.archivedAncestorPath)
     }

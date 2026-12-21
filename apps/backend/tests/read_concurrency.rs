@@ -724,3 +724,75 @@ fn probe_empty_notes_and_read_json_depth() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn discovery_hides_archived_subtrees_but_exact_reads_still_open_them() -> Result<()> {
+    let fixture = tempdir()?;
+    let notes = fixture.path().join("notes");
+    fs::create_dir_all(notes.join("archive"))?;
+    fs::write(
+        notes.join("archive.md"),
+        "---\narchived: true\n---\n# Archive\n",
+    )?;
+    fs::write(
+        notes.join("archive/child.md"),
+        "# Archived child\n\nPrivate fixture body.\n",
+    )?;
+    fs::write(
+        notes.join("live.md"),
+        "# Live\n\n- [Linked fixture](archive/child.md)\n",
+    )?;
+    let database = fixture.path().join("workspace.sqlite");
+    let workspace = FolderWorkspace::open(&database, &notes)?;
+    workspace.reconcile_files()?;
+
+    let (_, listed) = workspace.list_live_notes(None)?;
+    assert_eq!(
+        listed
+            .iter()
+            .map(|note| note.path.as_str())
+            .collect::<Vec<_>>(),
+        ["/live"]
+    );
+    assert!(workspace.list_live_notes(Some("/archive"))?.1.is_empty());
+
+    let exact = workspace.read_note_by_logical_path("/archive/child", None, None, false)?;
+    assert!(matches!(exact, ReadNoteOutcome::Found { text, .. }
+        if text.contains("Private fixture body")));
+
+    let expanded = workspace.read_note_by_logical_path("/live", None, Some(2), true)?;
+    assert!(
+        matches!(expanded, ReadNoteOutcome::Found { structured: Some(body), .. }
+        if !serde_json::Value::Object(body.clone()).to_string().contains("Private fixture body")
+            && !serde_json::Value::Object(body.clone()).to_string().contains("Linked fixture"))
+    );
+
+    fs::write(notes.join("archive.md"), "# Restored\n")?;
+    workspace.reconcile_files()?;
+    assert_eq!(workspace.list_live_notes(Some("/archive"))?.1.len(), 2);
+    fs::write(
+        notes.join("archive.md"),
+        "---\narchived: true\n---\n# Archive\n",
+    )?;
+    workspace.reconcile_files()?;
+    {
+        let mut store = CheckpointStore::open(&database)?;
+        let checkpoint = store.load(CATALOG_ROOM)?;
+        let catalog = Catalog::load(&checkpoint.document)?;
+        let archived_parent = catalog
+            .entries()
+            .find(|entry| entry.path.as_str() == "archive.md")
+            .expect("catalog contains the archived parent");
+        catalog.delete(&checkpoint.document, archived_parent.document)?;
+        store.save(CATALOG_ROOM, &checkpoint)?;
+    }
+    let (_, after_parent_removal) = workspace.list_live_notes(None)?;
+    assert_eq!(
+        after_parent_removal
+            .iter()
+            .map(|note| note.path.as_str())
+            .collect::<Vec<_>>(),
+        ["/archive/child", "/live"],
+    );
+    Ok(())
+}

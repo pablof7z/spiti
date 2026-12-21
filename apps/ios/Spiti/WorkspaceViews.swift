@@ -3949,7 +3949,6 @@ struct WorkspaceDocumentScreen: View {
             return store.directoryCards(
                 forDocumentPath: activePath,
                 includeHidden: store.showHiddenPaths,
-                includeArchived: store.isShowingArchived(forNotePath: activePath),
                 sort: store.folderSort(forNotePath: activePath)
             )
         }()
@@ -4485,7 +4484,6 @@ struct WorkspaceDocumentScreen: View {
             },
             folderSort: store.folderSort(forNotePath: effectivePath),
             collapseWindow: store.folderCollapseWindow(forNotePath: effectivePath),
-            showArchived: store.isShowingArchived(forNotePath: effectivePath),
             onChangeFolderSort: { newSort in
                 performNoteAction {
                     let noteTitle = store.linkMetadataEntry(forPath: effectivePath)?.title
@@ -4519,10 +4517,6 @@ struct WorkspaceDocumentScreen: View {
                         try store.setPersonalPathFolderCollapseWindow(newWindow, forScopePath: target.scopePath)
                     }
                 }
-            },
-            onToggleShowArchived: {
-                let scope = LayeredSettingsResolver.scopePath(forNotePath: effectivePath, in: store.pathCatalog)
-                store.toggleShowArchived(forScopePath: scope)
             },
             onTapImage: { target, alt in
                 let resolved = store.resolveAssetPath(target, relativeTo: effectivePath) ?? target

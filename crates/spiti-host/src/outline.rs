@@ -605,7 +605,13 @@ impl DocumentOutline {
     }
 
     /// Renders this outline into the hashless JSON object returned by `spiti read --json`.
-    pub fn to_read_json<F>(&self, depth: u32, read_child: &F) -> Result<Value>
+    pub fn to_read_json<F>(
+        &self,
+        depth: u32,
+        resolver: &PathResolver,
+        is_active: &impl Fn(&WorkspacePath) -> bool,
+        read_child: &F,
+    ) -> Result<Value>
     where
         F: Fn(&WorkspacePath) -> Result<Option<String>>,
     {
@@ -613,7 +619,7 @@ impl DocumentOutline {
         obj.insert("ok".into(), Value::Bool(true));
         obj.insert(
             "path".into(),
-            Value::String(canonical_tree_path(&self.path)),
+            Value::String(canonical_tree_path_with_resolver(&self.path, resolver)),
         );
         if let Some(title) = &self.title {
             obj.insert("title".into(), Value::String(title.clone()));
@@ -642,7 +648,11 @@ impl DocumentOutline {
                     sec_obj.insert("id".into(), Value::String(sec.id.clone()));
                     let mut items_json = Vec::new();
                     for item in &sec.items {
-                        items_json.push(item_to_read_json(item, depth, read_child)?);
+                        if let Some(item) =
+                            item_to_read_json(item, depth, resolver, is_active, read_child)?
+                        {
+                            items_json.push(item);
+                        }
                     }
                     sec_obj.insert("items".into(), Value::Array(items_json));
                     content.push(Value::Object(sec_obj));
@@ -654,10 +664,23 @@ impl DocumentOutline {
     }
 }
 
-fn item_to_read_json<F>(item: &ParsedItem, depth: u32, read_child: &F) -> Result<Value>
+fn item_to_read_json<F>(
+    item: &ParsedItem,
+    depth: u32,
+    resolver: &PathResolver,
+    is_active: &impl Fn(&WorkspacePath) -> bool,
+    read_child: &F,
+) -> Result<Option<Value>>
 where
     F: Fn(&WorkspacePath) -> Result<Option<String>>,
 {
+    if item
+        .resolved_path
+        .as_ref()
+        .is_some_and(|path| !is_active(path))
+    {
+        return Ok(None);
+    }
     let mut obj = Map::new();
     obj.insert("id".into(), Value::String(item.id.clone()));
     let mut display_title = item.title.clone();
@@ -680,14 +703,16 @@ where
             _ => None,
         };
         if let Some((actual_child_path, child_md)) = loaded_child
-            && let Ok(child_outline) = DocumentOutline::parse(&actual_child_path, &child_md)
+            && let Ok(child_outline) =
+                DocumentOutline::parse_with_resolver(&actual_child_path, &child_md, Some(resolver))
         {
             if let Some(h1) = &child_outline.title {
                 display_title = h1.clone();
             }
             child_props = child_outline.properties.clone();
             if depth > 0 {
-                let nested = child_outline.to_read_json(depth - 1, read_child)?;
+                let nested =
+                    child_outline.to_read_json(depth - 1, resolver, is_active, read_child)?;
                 if let Some(c) = nested.get("content") {
                     child_content = Some(c.clone());
                 }
@@ -713,11 +738,13 @@ where
     if !item.children.is_empty() {
         let mut kids = Vec::new();
         for kid in &item.children {
-            kids.push(item_to_read_json(kid, depth, read_child)?);
+            if let Some(kid) = item_to_read_json(kid, depth, resolver, is_active, read_child)? {
+                kids.push(kid);
+            }
         }
         obj.insert("children".into(), Value::Array(kids));
     }
-    Ok(Value::Object(obj))
+    Ok(Some(Value::Object(obj)))
 }
 
 fn parse_item_tree(

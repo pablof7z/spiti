@@ -5,7 +5,7 @@ private struct Note: Decodable {
     let text: String
     let createdAtMs: Int64?
     let updatedAtMs: Int64
-    let pluginProperties: [String: String]?
+    let properties: [String: String]
 }
 
 private struct MemberInput: Decodable {
@@ -22,17 +22,34 @@ private struct PresenceInput: Decodable {
     let lastSeenMs: Int64
 }
 
+private struct NoteQueryOverlay: Decodable {
+    let filter: FilterGroup
+    let sort: [SortClause]
+    let limit: Int?
+}
+
+private struct ViewDefinition: Decodable {
+    let path: String
+    let requestedPath: String
+    let directory: CanonicalLogicalPath
+    let text: String
+}
+
 private struct Request: Decodable {
+    let noteQuery: NoteQueryOverlay?
     let view: WorkspaceView?
     let viewPath: String?
     let extraText: String?
     let notes: [Note]
     let catalogPaths: [String]
+    let viewDefinitions: [ViewDefinition]?
     let memberId: UUID?
     let members: [MemberInput]?
     let presence: [PresenceInput]?
     let propertyTypes: [String: String]?
     let pluginOwnedPropertyKeys: [String]?
+    let unavailablePropertyKeys: [String]?
+    let matchOnly: Bool?
     let timeZone: String?
     let nowMs: Int64?
 }
@@ -242,7 +259,8 @@ private func evaluate(_ request: Request) throws -> Response {
         } },
         roster: roster,
         propertyRegistry: propertyRegistry,
-        pathCatalog: LogicalPathCatalog(storagePaths: request.catalogPaths)
+        pathCatalog: LogicalPathCatalog(storagePaths: request.catalogPaths),
+        resolvedPropertiesForPath: { byPath[$0]?.properties }
     )
     var presenceByPath: [String: NotePresenceInfo] = [:]
     if let presence = request.presence {
@@ -253,53 +271,70 @@ private func evaluate(_ request: Request) throws -> Response {
             )
         }
     }
-    var pluginPropertiesByPath: [String: [String: String]] = [:]
-    for note in request.notes {
-        if let props = note.pluginProperties, !props.isEmpty {
-            pluginPropertiesByPath[note.path] = props
-        }
-    }
     let context = ViewEvaluator.Context(
         index: index,
         textForPath: textForPath,
         currentMemberID: request.memberId,
         roster: roster,
         presenceByPath: presenceByPath,
-        pluginPropertiesByPath: pluginPropertiesByPath,
-        pluginOwnedPropertyKeys: Set(request.pluginOwnedPropertyKeys ?? []),
+        ownedPropertyKeys: Set(request.pluginOwnedPropertyKeys ?? []),
+        propertiesAreResolved: true,
         propertyRegistry: propertyRegistry,
         now: request.nowMs.map(date(milliseconds:)) ?? Date()
     )
-    let activeView: WorkspaceView
+    var activeView: WorkspaceView
     if let rawViewPath = request.viewPath?.trimmingCharacters(in: .whitespacesAndNewlines),
        !rawViewPath.isEmpty {
-        let lookupView: (String) -> WorkspaceView? = { target in
-            let resolvedStorage = byPath[target]?.path
-                ?? byPath.values.first(where: { $0.path.caseInsensitiveCompare(target) == .orderedSame })?.path
-                ?? index.pathCatalog.resolveStoragePath(forLogical: target)
-            guard let resolvedStorage, let note = byPath[resolvedStorage]
-                    ?? byPath.values.first(where: { $0.path.caseInsensitiveCompare(resolvedStorage) == .orderedSame }) else {
-                return nil
-            }
-            return ViewDocument.parse(path: note.path, markdown: note.text)
+        let lookup: (String) -> (path: String, markdown: String, directory: CanonicalLogicalPath)? = { target in
+            guard let definition = request.viewDefinitions?.first(where: {
+                $0.path.caseInsensitiveCompare(target) == .orderedSame
+                    || $0.requestedPath.caseInsensitiveCompare(target) == .orderedSame
+            }) else { return nil }
+            return (definition.path, definition.text, definition.directory)
         }
-        guard let parsed = lookupView(rawViewPath) else {
+        guard let definition = lookup(rawViewPath) else {
             throw RequestError.missingViewNote(rawViewPath)
         }
-        switch ViewDocument.resolve(parsed, lookupView: lookupView) {
-        case .resolved(let resolved, _):
-            activeView = resolved
-        case .unresolvedBase(let missing):
-            throw RequestError.invalidViewResolution("View '\(rawViewPath)' extends missing base '\(missing)'")
-        case .chainedExtensionNotAllowed(let basePath):
-            throw RequestError.invalidViewResolution("View '\(rawViewPath)' cannot extend '\(basePath)' because only one level of extension is supported")
-        }
+        activeView = try ViewDocument.executionView(
+            path: definition.path,
+            markdown: definition.markdown,
+            directory: definition.directory,
+            lookup: lookup
+        )
     } else {
-        activeView = request.view ?? WorkspaceView(id: "__cli_search__", title: "Search")
+        activeView = try ViewEvaluator.prepare(
+            request.view ?? WorkspaceView(id: "__cli_search__", title: "Search"), directory: nil
+        )
+    }
+    var restriction: FilterGroup?
+    if let overlay = request.noteQuery {
+        guard activeView.viewAs == .notes else {
+            throw RequestError.invalidViewResolution("Path listing and query reads require a Notes View.")
+        }
+        if request.view == nil && request.viewPath == nil {
+            activeView.filter = try ViewEvaluator.prepare(overlay.filter, directory: nil)
+        } else {
+            restriction = try ViewEvaluator.prepare(overlay.filter, directory: nil)
+        }
+        let clauses = overlay.sort.isEmpty ? activeView.sort.clauses : overlay.sort
+        activeView.sort = SortSpec(clauses: clauses, limit: overlay.limit ?? activeView.sort.limit)
+    }
+    let unavailable = Set(request.unavailablePropertyKeys ?? [])
+    try ViewEvaluator.validateOperands(activeView.filter, registry: propertyRegistry, unavailable: unavailable)
+    if let restriction {
+        try ViewEvaluator.validateOperands(restriction, registry: propertyRegistry, unavailable: unavailable)
+    }
+    if request.matchOnly != true {
+        for clause in activeView.sort.clauses {
+            if case .property(let key) = clause.key, unavailable.contains(PropertySchema.normalizeKey(key)) {
+                throw ViewQueryError.invalid("Property '\(key)' is unavailable in this group.")
+            }
+        }
     }
     return Response(ViewEvaluator.evaluate(
         view: activeView,
         extraSearchText: request.extraText ?? "",
+        restricting: restriction,
         context: context
     ), paths: index.pathCatalog)
 }

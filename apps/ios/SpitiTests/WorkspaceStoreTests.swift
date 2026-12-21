@@ -1141,7 +1141,7 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertGreaterThan(store.directoryTopologyRevision, lastTopology)
         lastTopology = store.directoryTopologyRevision
 
-        // showHiddenPaths, per-path hidden, folder sort, folder collapse window, showArchived all bump directoryTopologyRevision.
+        // showHiddenPaths, per-path hidden, folder sort, folder collapse window all bump directoryTopologyRevision.
         store.toggleShowHiddenPaths()
         XCTAssertGreaterThan(store.directoryTopologyRevision, lastTopology)
         lastTopology = store.directoryTopologyRevision
@@ -1158,10 +1158,6 @@ final class WorkspaceStoreTests: XCTestCase {
         lastTopology = store.directoryTopologyRevision
 
         try store.setPersonalPathFolderCollapseWindow(.oneWeek, forScopePath: "/projects/spiti")
-        XCTAssertGreaterThan(store.directoryTopologyRevision, lastTopology)
-        lastTopology = store.directoryTopologyRevision
-
-        store.setShowArchived(true, forScopePath: "/projects/spiti")
         XCTAssertGreaterThan(store.directoryTopologyRevision, lastTopology)
         lastTopology = store.directoryTopologyRevision
 

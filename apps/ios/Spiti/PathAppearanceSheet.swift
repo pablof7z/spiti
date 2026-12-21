@@ -339,7 +339,7 @@ private struct PathGeneralChangesContentView: View {
 }
 
 extension PathSettingsSectionItem {
-    /// Sidebar Sort / Collapse / Show Archived section contributed only for folder targets.
+    /// Sidebar Sort / Collapse section contributed only for folder targets.
     /// Returns `nil` for leaf notes so per-folder sidebar sort controls never appear on leaf note settings.
     @MainActor
     static func folderSidebarSortSection(
@@ -635,11 +635,9 @@ struct PathAdvancedContentView: View {
 struct FolderSortMenuButton: View {
     let sort: SortSpec
     var collapseWindow: FolderCollapseWindow = .default
-    let showArchived: Bool
     var propertyOptions: [CustomSortKeyOption] = []
     let onSelectSort: (SortSpec) -> Void
     var onSelectCollapseWindow: ((FolderCollapseWindow) -> Void)? = nil
-    let onToggleShowArchived: () -> Void
 
     var body: some View {
         Menu {
@@ -700,36 +698,20 @@ struct FolderSortMenuButton: View {
                 }
             }
 
-            Divider()
-
-            Button {
-                onToggleShowArchived()
-            } label: {
-                if showArchived {
-                    Label("Archived", systemImage: "checkmark")
-                } else {
-                    Text("Archived")
-                }
-            }
         } label: {
             HStack(spacing: 2) {
                 Image(systemName: sort.primary.key.systemImage)
                     .font(.system(size: 11, weight: .regular))
                 Image(systemName: sort.direction.systemImage)
                     .font(.system(size: 9, weight: .medium))
-                if showArchived {
-                    Image(systemName: "archivebox")
-                        .font(.system(size: 10, weight: .regular))
-                        .padding(.leading, 2)
-                }
             }
-            .foregroundStyle(showArchived ? Color.secondary : Color(.tertiaryLabel))
+            .foregroundStyle(Color(.tertiaryLabel))
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(showArchived ? "Sort: \(sort.accessibilityDescription), showing archived" : "Sort: \(sort.accessibilityDescription)")
+        .accessibilityLabel("Sort: \(sort.accessibilityDescription)")
         .accessibilityIdentifier("folder-sort-menu")
     }
 }
@@ -748,10 +730,6 @@ struct PathSortContentView: View {
 
     private var currentCollapseWindow: FolderCollapseWindow {
         store.folderCollapseWindow(forScopePath: target.scopePath)
-    }
-
-    private var showArchived: Bool {
-        store.isShowingArchived(forScopePath: target.scopePath)
     }
 
     private var canEditShared: Bool {
@@ -845,25 +823,6 @@ struct PathSortContentView: View {
                 Text("Collapse Inactive")
             } footer: {
                 Text("When a folder has more than 5 items, hides inactive items in the sidebar behind a subtle expand row.")
-            }
-
-            Section {
-                Toggle(isOn: Binding(
-                    get: { showArchived },
-                    set: { newValue in
-                        store.setShowArchived(newValue, forScopePath: target.scopePath)
-                    }
-                )) {
-                    HStack(spacing: 12) {
-                        SettingsIconBadge(systemImage: "archivebox.fill", color: .gray, size: 24)
-                        Text("Show Archived")
-                            .foregroundStyle(.primary)
-                    }
-                }
-                .toggleStyle(.switch)
-                .accessibilityIdentifier("path-sort-show-archived-toggle")
-            } footer: {
-                Text("Temporarily reveals archived items in this folder's sidebar.")
             }
 
             if let errorMessage {

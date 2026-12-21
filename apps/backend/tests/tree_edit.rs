@@ -813,7 +813,7 @@ fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_
     assert_eq!(dup_readme_json["title"], "Dup Readme");
 
     // 7. Bare `--force` is rejected with scoped edit/apply force options.
-    let (code, _, bare_err) = d.run_spiti(&["apply", "--force"], Some("{}"), Some("s-readme"));
+    let (code, _, bare_err) = d.run_spiti(&["apply", "--force"], None, Some("s-readme"));
     assert_eq!(code, 2);
     assert!(bare_err.contains("skip-read-check"), "got: {bare_err}");
     assert!(

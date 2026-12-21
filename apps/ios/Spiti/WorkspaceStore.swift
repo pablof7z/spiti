@@ -77,7 +77,6 @@ final class WorkspaceStore: ObservableObject {
             revisionTick += 1
         }
     }
-    @Published private(set) var showArchivedFolderPaths: Set<String> = []
     @Published private(set) var recentSearches: [RecentSearchEntry] = []
     @Published private(set) var pendingPaths: Set<String> = []
     @Published private(set) var unseenPaths: Set<String> = []
@@ -227,7 +226,6 @@ final class WorkspaceStore: ObservableObject {
     private struct DirectoryCardsCacheKey: Hashable {
         let documentLowerPath: String
         let includeHidden: Bool
-        let includeArchived: Bool
         let sort: SortSpec?
     }
 
@@ -671,9 +669,14 @@ final class WorkspaceStore: ObservableObject {
 
     // MARK: - Folder Sort & Archived Visibility
 
+    private var ownedPropertyKeys: Set<String> {
+        pluginHost.pluginOwnedPropertyKeys.union(HistoryMetadataField.allCases.map(\.rawValue))
+    }
+
     var currentItemSortContext: ItemSortContext {
         ItemSortContext(
-            pluginPropertiesByPath: pathMetadata.pluginPropertySnapshot(),
+            computedPropertiesByPath: pathMetadata.computedPropertySnapshot(),
+            ownedPropertyKeys: ownedPropertyKeys,
             presenceByPath: presenceByPath,
             propertyRegistry: propertyRegistry,
             roster: roster
@@ -780,35 +783,6 @@ final class WorkspaceStore: ObservableObject {
             }
         }
         return false
-    }
-
-    func isShowingArchived(forScopePath scopePath: String) -> Bool {
-        let normalized = LayeredSettingsResolver.normalizePath(scopePath).lowercased()
-        return showArchivedFolderPaths.contains(normalized)
-    }
-
-    func isShowingArchived(forNotePath notePath: String) -> Bool {
-        let scope = LayeredSettingsResolver.scopePath(forNotePath: notePath, in: pathCatalog)
-        return isShowingArchived(forScopePath: scope)
-    }
-
-    func setShowArchived(_ show: Bool, forScopePath scopePath: String) {
-        let normalized = LayeredSettingsResolver.normalizePath(scopePath).lowercased()
-        let changed: Bool
-        if show {
-            changed = showArchivedFolderPaths.insert(normalized).inserted
-        } else {
-            changed = showArchivedFolderPaths.remove(normalized) != nil
-        }
-        if changed {
-            sidebarRevisionTick += 1
-            linkMetadataTick += 1
-            directoryTopologyRevision += 1
-        }
-    }
-
-    func toggleShowArchived(forScopePath scopePath: String) {
-        setShowArchived(!isShowingArchived(forScopePath: scopePath), forScopePath: scopePath)
     }
 
     // MARK: - Path Quick Actions
@@ -1114,7 +1088,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private nonisolated static func fetchReloadSnapshot(notes: LocalNotes) throws -> ReloadSnapshot {
-        let saved = try notes.notes()
+        let saved = try notes.localEditorSnapshot()
         let remoteRoster = try notes.roster().map { replica in
             HouseholdRoster(currentMemberID: replica.currentMemberId.flatMap(UUID.init(uuidString:)),
                             members: replica.members.compactMap { person in
@@ -1465,7 +1439,7 @@ final class WorkspaceStore: ObservableObject {
     func copyNotesForOfflineUse(to local: WorkspaceStore) throws {
         let localNotes = local.notes
         let drafts = failedDrafts.mapValues(\.markdown)
-        let saved = try notes.notes()
+        let saved = try notes.localEditorSnapshot()
         for note in saved {
             try localNotes.saveNote(path: note.path, markdown: drafts[note.path] ?? note.markdown)
         }
@@ -1724,7 +1698,6 @@ final class WorkspaceStore: ObservableObject {
         forDocumentPath documentPath: String,
         excludingLinkedStoragePaths linkedPaths: Set<String> = [],
         includeHidden: Bool = false,
-        includeArchived: Bool = false,
         sort: SortSpec? = nil
     ) -> [WorkspaceEntrySummary] {
         let cacheKey = currentLinkMetadataCacheKey
@@ -1735,7 +1708,6 @@ final class WorkspaceStore: ObservableObject {
         let entryKey = DirectoryCardsCacheKey(
             documentLowerPath: documentPath.lowercased(),
             includeHidden: includeHidden,
-            includeArchived: includeArchived,
             sort: sort
         )
         let meta = linkMetadata
@@ -1750,7 +1722,6 @@ final class WorkspaceStore: ObservableObject {
                 forDocumentPath: documentPath,
                 excludingLinkedStoragePaths: [],
                 includeHidden: includeHidden,
-                includeArchived: includeArchived,
                 sort: sort,
                 sortContext: currentItemSortContext
             )
@@ -1819,7 +1790,6 @@ final class WorkspaceStore: ObservableObject {
         if cachedSidebarTick != sidebarRevisionTick {
             let includeHidden = showHiddenPaths
             let hasAnyHidden = hasAnyHiddenPaths
-            let showArchivedDirs = showArchivedFolderPaths
             let baseTree = WorkspaceSidebarTree.build(
                 from: linkMetadata.entries,
                 pathCatalog: pathCatalog,
@@ -1832,8 +1802,7 @@ final class WorkspaceStore: ObservableObject {
                     let scope = dir.isEmpty ? "/" : "/\(dir)"
                     return self.folderSort(forScopePath: scope)
                 },
-                sortContext: currentItemSortContext,
-                showArchivedDirectories: showArchivedDirs
+                sortContext: currentItemSortContext
             )
             cachedSidebarTree = WorkspaceSidebarTree.insertingPluginMounts(
                 pluginHost.mountPoints,
@@ -2963,7 +2932,7 @@ final class WorkspaceStore: ObservableObject {
 
         localWriteGeneration &+= 1
         try? reload()
-        if let savedAfter = try? notes.notes() {
+        if let savedAfter = try? notes.localEditorSnapshot() {
             let fingerprintsAfter = savedAfter.map {
                 SeenNoteFingerprint(
                     noteID: $0.noteId,
@@ -3420,8 +3389,8 @@ final class WorkspaceStore: ObservableObject {
             currentMemberNames: currentMemberMatchNames,
             unseenPaths: unseenPaths,
             presenceByPath: presenceByPath,
-            pluginPropertiesByPath: pathMetadata.pluginPropertySnapshot(),
-            pluginOwnedPropertyKeys: pluginHost.pluginOwnedPropertyKeys,
+            computedPropertiesByPath: pathMetadata.computedPropertySnapshot(),
+            ownedPropertyKeys: ownedPropertyKeys,
             propertyRegistry: propertyRegistry,
             now: now,
             includeHidden: showHiddenPaths,
@@ -3806,8 +3775,8 @@ final class WorkspaceStore: ObservableObject {
             currentMemberNames: currentMemberMatchNames,
             unseenPaths: key.unseenPaths,
             presenceByPath: presenceByPath,
-            pluginPropertiesByPath: pathMetadata.pluginPropertySnapshot(),
-            pluginOwnedPropertyKeys: pluginHost.pluginOwnedPropertyKeys,
+            computedPropertiesByPath: pathMetadata.computedPropertySnapshot(),
+            ownedPropertyKeys: ownedPropertyKeys,
             propertyRegistry: propertyRegistry,
             includeHidden: showHiddenPaths,
             isScopeHidden: { self.isHidden(scopePath: $0) }

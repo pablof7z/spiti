@@ -5,7 +5,6 @@ import NotesPeer
 struct LinkListDisplayOptions: Equatable {
     var folderSort: SortSpec = .defaultFolder
     var collapseWindow: FolderCollapseWindow = .default
-    var showArchived: Bool = false
     /// Note-level capability (true when the host note exposes folder sort controls).
     var allowsFolderSortControls: Bool = false
 }
@@ -47,8 +46,7 @@ enum LinkListDisplayProjection {
             guard let store else { return false }
             return !store.directoryCards(
                 forDocumentPath: parentPath,
-                includeHidden: store.showHiddenPaths,
-                includeArchived: true
+                includeHidden: store.showHiddenPaths
             ).isEmpty
         }()
 
@@ -57,7 +55,7 @@ enum LinkListDisplayProjection {
                   let resolved = store.linkedNoteSummary(item.target, from: parentPath) else {
                 return true
             }
-            return options.showArchived || !resolved.isArchived
+            return !resolved.isArchived
         }
 
         let sorted: [SegmentedLinkListItem]
@@ -74,7 +72,8 @@ enum LinkListDisplayProjection {
                     lastPresence: sortContext.lastPresence(forPath: itemPath),
                     matchingCount: nil,
                     properties: resolved?.frontmatterProperties ?? [:],
-                    pluginProperties: sortContext.pluginProperties(forPath: itemPath),
+                    computedProperties: sortContext.computedProperties(forPath: itemPath),
+                    ownedPropertyKeys: sortContext.ownedPropertyKeys,
                     propertyRegistry: sortContext.propertyRegistry,
                     roster: sortContext.roster
                 )

@@ -17,7 +17,6 @@ struct WorkspaceSearchView: View {
     @State private var compactFilterEditor: CompactFilterEditor?
     @State private var showingSaveViewSheet = false
     @State private var filterGroup = FilterGroup()
-    @State private var archivedFilter: ArchiveFilterMode = .exclude
     @State private var sort = SortSpec.defaultRecent
     @State private var viewAs = ViewPresentation.notes
     @State private var notesLayout = NotesViewLayout.list
@@ -79,7 +78,6 @@ struct WorkspaceSearchView: View {
     private var hasActiveSearch: Bool {
         !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !filterGroup.isEmpty
-            || archivedFilter != .exclude
             || viewAs != .notes
             || notesLayout != .list
             || todoLayout != .nested
@@ -88,10 +86,7 @@ struct WorkspaceSearchView: View {
     }
 
     private var englishSummary: String {
-        let base = ViewRuleFormatter.englishSummary(for: filterGroup, query: query, roster: store.roster)
-        guard archivedFilter != .exclude else { return base }
-        if base.isEmpty { return archivedFilter.label }
-        return "\(base) (\(archivedFilter.label.lowercased()))"
+        ViewRuleFormatter.englishSummary(for: filterGroup, query: query, roster: store.roster)
     }
 
     var body: some View {
@@ -101,7 +96,6 @@ struct WorkspaceSearchView: View {
             id: "__search_preview__",
             title: "Search",
             filter: composedFilterGroup(),
-            archived: archivedFilter,
             sort: sort,
             viewAs: viewAs,
             notesLayout: notesLayout,
@@ -160,7 +154,7 @@ struct WorkspaceSearchView: View {
                 } label: {
                     Label(
                         "Filters",
-                        systemImage: (filterGroup.isEmpty && archivedFilter == .exclude)
+                        systemImage: filterGroup.isEmpty
                             ? "line.3.horizontal.decrease.circle"
                             : "line.3.horizontal.decrease.circle.fill"
                     )
@@ -170,7 +164,6 @@ struct WorkspaceSearchView: View {
                     FilterBuilderPopover(
                         store: store,
                         filter: $filterGroup,
-                        archived: $archivedFilter,
                         onFilterChanged: { recordCurrentSearchIfMeaningful() }
                     )
                 }
@@ -211,7 +204,6 @@ struct WorkspaceSearchView: View {
             item: $compactFilterEditor,
             store: store,
             filter: $filterGroup,
-            archived: $archivedFilter,
             onFilterChanged: recordCurrentSearchIfMeaningful
         )
         .sheet(isPresented: $showingSaveViewSheet) {
@@ -220,7 +212,6 @@ struct WorkspaceSearchView: View {
                 var view = WorkspaceView(
                     title: title,
                     filter: composedFilterGroup(includingTextQuery: query),
-                    archived: archivedFilter,
                     sort: sort,
                     viewAs: viewAs,
                     notesLayout: notesLayout,
@@ -253,11 +244,9 @@ struct WorkspaceSearchView: View {
                 store: store,
                 config: kanbanConfig,
                 viewFilter: filterGroup,
-                archived: archivedFilter,
                 initialSelection: kanbanEditorInitialSelection,
-                onSaveFilter: { updatedFilter, updatedArchived in
+                onSaveFilter: { updatedFilter in
                     filterGroup = updatedFilter
-                    archivedFilter = updatedArchived
                 }
             ) { updatedConfig in
                 kanbanConfig = updatedConfig
@@ -407,14 +396,12 @@ struct WorkspaceSearchView: View {
         resolved: ViewStickyRetention.Resolved
     ) -> some View {
         VStack(spacing: 0) {
-            if (!filterGroup.isEmpty || archivedFilter != .exclude) && viewAs != .notes && viewAs != .kanban {
+            if !filterGroup.isEmpty && viewAs != .notes && viewAs != .kanban {
                 ActiveFilterPillsBar(
                     store: store,
                     filter: $filterGroup,
-                    archived: $archivedFilter,
                     openCompactCriterion: { compactFilterEditor = .criterion($0) },
                     openCompactGroup: { compactFilterEditor = .group($0) },
-                    openCompactArchived: { compactFilterEditor = .archived },
                     onFilterChanged: { recordCurrentSearchIfMeaningful() }
                 )
                 .padding(.horizontal, 16)
@@ -478,15 +465,13 @@ struct WorkspaceSearchView: View {
                         showingFilterPopover = true
                     }
                 },
-                showsFilterBar: !filterGroup.isEmpty || archivedFilter != .exclude
+                showsFilterBar: !filterGroup.isEmpty
             ) {
                 ActiveFilterPillsBar(
                     store: store,
                     filter: $filterGroup,
-                    archived: $archivedFilter,
                     openCompactCriterion: { compactFilterEditor = .criterion($0) },
                     openCompactGroup: { compactFilterEditor = .group($0) },
-                    openCompactArchived: { compactFilterEditor = .archived },
                     onFilterChanged: { recordCurrentSearchIfMeaningful() }
                 )
             }

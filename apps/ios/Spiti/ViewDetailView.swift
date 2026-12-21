@@ -229,12 +229,10 @@ struct ViewDetailView: View {
                     initialSelection: kanbanEditorInitialSelection,
                     draftKanbanConfig: draftKanbanConfigBinding,
                     viewFilter: activeView.filter,
-                    archived: activeView.archived,
                     alertTitle: kanbanAlertTitle,
                     alertMessage: $kanbanAlertMessage,
-                    onSaveBoardFilters: { updatedFilter, updatedArchived in
+                    onSaveBoardFilters: { updatedFilter in
                         draftView.filter = updatedFilter
-                        draftView.archived = updatedArchived
                     },
                     onSaveKanbanConfig: { updatedConfig in
                         applyAndPersistKanbanConfig(updatedConfig, original: original)
@@ -244,7 +242,6 @@ struct ViewDetailView: View {
                     item: $compactFilterEditor,
                     store: store,
                     filter: $draftView.filter,
-                    archived: $draftView.archived,
                     onFilterChanged: showFilterPillsIfNeeded
                 )
                 .onAppear {
@@ -446,10 +443,8 @@ struct ViewDetailView: View {
                     ActiveFilterPillsBar(
                         store: store,
                         filter: $draftView.filter,
-                        archived: $draftView.archived,
                         openCompactCriterion: { compactFilterEditor = .criterion($0) },
-                        openCompactGroup: { compactFilterEditor = .group($0) },
-                        openCompactArchived: { compactFilterEditor = .archived }
+                        openCompactGroup: { compactFilterEditor = .group($0) }
                     )
                     Spacer(minLength: 4)
                     Button("Done") {
@@ -519,7 +514,6 @@ struct ViewDetailView: View {
                     FilterBuilderPopover(
                         store: store,
                         filter: $draftView.filter,
-                        archived: $draftView.archived,
                         onFilterChanged: showFilterPillsIfNeeded
                     )
                 }
@@ -854,7 +848,6 @@ struct ViewDetailView: View {
                 ViewFiltersSettingsContentView(
                     store: store,
                     filter: $draftView.filter,
-                    archived: $draftView.archived,
                     navigationPath: navPath,
                     onFilterChanged: {
                         showFilterPillsIfNeeded()
@@ -968,10 +961,8 @@ struct ViewDetailView: View {
             ActiveFilterPillsBar(
                 store: store,
                 filter: $draftView.filter,
-                archived: $draftView.archived,
                 openCompactCriterion: { compactFilterEditor = .criterion($0) },
-                openCompactGroup: { compactFilterEditor = .group($0) },
-                openCompactArchived: { compactFilterEditor = .archived }
+                openCompactGroup: { compactFilterEditor = .group($0) }
             )
         }
     }
@@ -1407,10 +1398,9 @@ private struct ViewKanbanPresentationModifier: ViewModifier {
     let initialSelection: KanbanEditorSelection?
     @Binding var draftKanbanConfig: KanbanBoardConfig
     let viewFilter: FilterGroup
-    let archived: ArchiveFilterMode
     let alertTitle: String
     @Binding var alertMessage: String?
-    let onSaveBoardFilters: (FilterGroup, ArchiveFilterMode) -> Void
+    let onSaveBoardFilters: (FilterGroup) -> Void
     let onSaveKanbanConfig: (KanbanBoardConfig) -> Void
 
     func body(content: Content) -> some View {
@@ -1420,7 +1410,6 @@ private struct ViewKanbanPresentationModifier: ViewModifier {
                     store: store,
                     config: draftKanbanConfig,
                     viewFilter: viewFilter,
-                    archived: archived,
                     initialSelection: initialSelection,
                     onSaveFilter: onSaveBoardFilters
                 ) { updatedConfig in
@@ -1576,14 +1565,6 @@ extension PathSettingsSectionItem {
                 try? sync.saveViewNote(copy, at: path)
             }
         )
-        let archivedBinding = Binding<ArchiveFilterMode>(
-            get: { (store.view(at: path) ?? rawInitial).archived },
-            set: { updated in
-                var copy = store.view(at: path) ?? rawInitial
-                copy.archived = updated
-                try? sync.saveViewNote(copy, at: path)
-            }
-        )
 
         var sections: [PathSettingsSectionItem] = [
             PathSettingsSectionItem(
@@ -1616,7 +1597,6 @@ extension PathSettingsSectionItem {
                 ViewFiltersSettingsContentView(
                     store: store,
                     filter: filterBinding,
-                    archived: archivedBinding,
                     navigationPath: navPath
                 )
             }

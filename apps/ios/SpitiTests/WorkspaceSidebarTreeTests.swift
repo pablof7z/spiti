@@ -1016,8 +1016,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             from: index.entries,
             pathCatalog: index.pathCatalog,
             textForPath: { files[$0] ?? "" },
-            sortForDirectory: { dir in dir.lowercased() == "work" ? createdDesc : .defaultFolder },
-            showArchivedDirectories: []
+            sortForDirectory: { dir in dir.lowercased() == "work" ? createdDesc : .defaultFolder }
         )
         let workChildrenNoArch = try XCTUnwrap(sidebarWithoutArchived.first?.children)
         XCTAssertEqual(workChildrenNoArch.map(\.title), ["Zeta", "Alpha"])
@@ -1025,29 +1024,10 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         let cardsWithoutArchived = index.directoryCards(
             forDocumentPath: "work/README.md",
             excludingLinkedInBody: nil,
-            includeArchived: false,
             sort: createdDesc
         )
         XCTAssertEqual(cardsWithoutArchived.map(\.title), workChildrenNoArch.map(\.title))
 
-        let sidebarWithArchived = WorkspaceSidebarTree.build(
-            from: index.entries,
-            pathCatalog: index.pathCatalog,
-            textForPath: { files[$0] ?? "" },
-            sortForDirectory: { dir in dir.lowercased() == "work" ? createdDesc : .defaultFolder },
-            showArchivedDirectories: ["/work"]
-        )
-        let workChildrenWithArch = try XCTUnwrap(sidebarWithArchived.first?.children)
-        XCTAssertEqual(workChildrenWithArch.map(\.title), ["Zeta", "Old", "Alpha"])
-        XCTAssertEqual(workChildrenWithArch.map(\.isArchived), [false, true, false])
-
-        let cardsWithArchived = index.directoryCards(
-            forDocumentPath: "work/README.md",
-            excludingLinkedInBody: nil,
-            includeArchived: true,
-            sort: createdDesc
-        )
-        XCTAssertEqual(cardsWithArchived.map(\.title), workChildrenWithArch.map(\.title))
     }
 
     func testSidebarCollapsesInactiveSiblingsWhenMoreThanFiveSiblings() {
@@ -1747,13 +1727,11 @@ final class FolderSortRegressionTests: XCTestCase {
             from: index.entries,
             pathCatalog: index.pathCatalog,
             textForPath: { files[$0] ?? "" },
-            sortForDirectory: { dir in dir.isEmpty ? createdAsc : .defaultFolder },
-            showArchivedDirectories: ["/"]
+            sortForDirectory: { dir in dir.isEmpty ? createdAsc : .defaultFolder }
         )
         let cards = index.directoryCards(
             forDocumentPath: "README.md",
             excludingLinkedInBody: nil,
-            includeArchived: true,
             sort: createdAsc
         )
 
@@ -1815,7 +1793,7 @@ final class FolderSortRegressionTests: XCTestCase {
         )
     }
 
-    func testSynthesizedDirectoryIncludesArchivedItemsInUnifiedLinkList() throws {
+    func testSynthesizedDirectoryOmitsArchivedItemsFromUnifiedLinkList() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("reg-synth-archived-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -1826,7 +1804,6 @@ final class FolderSortRegressionTests: XCTestCase {
 
         store.edit("work/sub/active.md", text: "# Active Note\n")
         store.edit("work/sub/archived-note.md", text: "---\narchived: true\n---\n# Archived Note\n")
-        store.setShowArchived(true, forScopePath: "/work/sub")
 
         let screen = NavigationStack {
             WorkspaceDocumentScreen(

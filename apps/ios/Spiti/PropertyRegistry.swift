@@ -113,6 +113,20 @@ enum PropertySchema {
         isPluginComputedPropertyKey(raw: raw)
     }
 
+    static func resolvedScalar(
+        forKey key: String,
+        authored: [String: String],
+        computed: [String: String],
+        ownedKeys: Set<String>,
+        isComplete: Bool = false
+    ) -> String? {
+        let canonical = normalizeKey(key)
+        if isComplete { return authored[canonical] }
+        if let value = computed[canonical] { return value }
+        guard !ownedKeys.contains(canonical), !isPluginComputedKey(canonical) else { return nil }
+        return authored[canonical]
+    }
+
     static func inferType(fromRawValue rawValue: String) -> PropertyType {
         PropertyType(ffi: inferPropertyType(rawValue: rawValue))
     }
@@ -177,6 +191,10 @@ enum PropertySchema {
             }
             return .mismatch(raw: rawValue)
         case .datetime(let isoDate, let hour, let minute, let second, let raw):
+            if let absolute = (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(raw))
+                ?? (try? Date.ISO8601FormatStyle().parse(raw)) {
+                return .datetime(isoDate: isoDate, date: absolute, raw: raw)
+            }
             if let base = NoteDocument.parseISODate(isoDate, calendar: calendar),
                let full = calendar.date(
                    bySettingHour: Int(hour),

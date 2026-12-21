@@ -161,19 +161,18 @@ final class ArchiveItemsTests: XCTestCase {
         let kanbanExclude = ViewEvaluator.evaluate(view: WorkspaceView(title: "Board", viewAs: .kanban), context: context)
         XCTAssertTrue(kanbanExclude.entries.allSatisfy { !$0.isArchived })
 
-        // ViewEvaluator: .include and .only
+        // Older View settings cannot widen active discovery.
         let notesInclude = ViewEvaluator.evaluate(view: WorkspaceView(title: "All", archived: .include, viewAs: .notes), context: context)
-        XCTAssertTrue(notesInclude.entries.contains(where: { $0.path == "projects/old/task.md" }))
+        XCTAssertFalse(notesInclude.entries.contains(where: { $0.path == "projects/old/task.md" }))
         XCTAssertTrue(notesInclude.entries.contains(where: { $0.path == "active/note.md" }))
 
         let notesOnly = ViewEvaluator.evaluate(view: WorkspaceView(title: "Archived", archived: .only, viewAs: .notes), context: context)
-        XCTAssertFalse(notesOnly.entries.isEmpty)
-        XCTAssertTrue(notesOnly.entries.allSatisfy(\.isArchived))
+        XCTAssertTrue(notesOnly.entries.isEmpty)
 
         let todosOnly = ViewEvaluator.evaluate(view: WorkspaceView(title: "Archived Todos", archived: .only, viewAs: .todos), context: context)
-        XCTAssertEqual(todosOnly.todoGroups.map(\.pagePath), ["projects/old/task.md"])
+        XCTAssertTrue(todosOnly.todoGroups.isEmpty)
 
-        // Explicit property:archived rule opts in even when archived == .exclude
+        // Property filters only operate over eligible files.
         let propQuery = WorkspaceView(
             title: "Prop",
             filter: FilterGroup(children: [.rule(FilterRule(field: .property("archived"), op: .equals, value: .string("true")))]),
@@ -181,7 +180,7 @@ final class ArchiveItemsTests: XCTestCase {
             viewAs: .notes
         )
         let propResult = ViewEvaluator.evaluate(view: propQuery, context: context)
-        XCTAssertEqual(propResult.entries.map(\.path), ["projects/old/README.md"])
+        XCTAssertTrue(propResult.entries.isEmpty)
     }
 
     // MARK: - WorkspaceView JSON Backwards Compatibility & ArchiveFilterMode
@@ -466,47 +465,6 @@ final class ArchiveItemsTests: XCTestCase {
         )
     }
 
-    @MainActor
-    func testFilterBuilderPopoverArchivedPickerRuntimeUIKitHierarchy() throws {
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("archive-filter-test-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tmp) }
-        let store = try WorkspaceStore(rootDirectory: tmp)
-        var filter = FilterGroup()
-        var archived: ArchiveFilterMode = .exclude
-        let popover = FilterBuilderPopover(
-            store: store,
-            filter: Binding(get: { filter }, set: { filter = $0 }),
-            archived: Binding(get: { archived }, set: { archived = $0 })
-        )
-        let (window, host) = mountInWindow(popover)
-        defer { window.isHidden = true }
-
-        let views = allDescendants(of: host.view)
-        XCTAssertTrue(
-            views.contains(where: { $0 is UICollectionView || $0 is UITableView }),
-            "Expected real UICollectionView/UITableView backing FilterBuilderPopover List"
-        )
-        XCTAssertFalse(
-            views.contains(where: { $0 is UISegmentedControl }),
-            "Archived should be a regular filter item in FilterBuilderPopover, not a separate top segmented control"
-        )
-
-        let archivedEditor = NavigationStack {
-            ArchivedFilterCriterionView(
-                archived: Binding(get: { archived }, set: { archived = $0 }),
-                isStandalone: true
-            )
-        }
-        let (archivedWindow, archivedHost) = mountInWindow(archivedEditor)
-        defer { archivedWindow.isHidden = true }
-        let archivedViews = allDescendants(of: archivedHost.view)
-        XCTAssertTrue(
-            archivedViews.contains(where: { $0 is UICollectionView || $0 is UITableView }),
-            "Expected real UICollectionView/UITableView backing ArchivedFilterCriterionView List"
-        )
-    }
-
     // MARK: - Interrogate Regression Tests
 
     func testStickyRetentionResetKeyChangesWhenArchiveModeChanges() {
@@ -518,7 +476,7 @@ final class ArchiveItemsTests: XCTestCase {
         XCTAssertNotEqual(onlyKey, includeKey)
     }
 
-    func testTodoOutlineDoesNotLeakArchivedParentAndCalendarAppendsArchivedLabel() {
+    func testTodoOutlineAndCalendarExcludeArchivedParents() {
         let todayISO = NoteDocument.formatISODate(Date())
         let files: [String: String] = [
             "old.md": "---\narchived: true\ndate: \(todayISO)\n---\n# Old Parent\n\n- [ ] [Active Child](active.md)\n",
@@ -532,6 +490,6 @@ final class ArchiveItemsTests: XCTestCase {
         XCTAssertFalse(outline.sections.contains(where: { $0.page.pagePath == "old.md" }), "Archived parent checklist must not leak into default Todos outline")
 
         let calOnly = ViewEvaluator.evaluate(view: WorkspaceView(title: "Cal", archived: .only, viewAs: .calendar), context: ctx)
-        XCTAssertEqual(calOnly.calendarItems.first?.title, "Old Parent (Archived)")
+        XCTAssertTrue(calOnly.calendarItems.isEmpty)
     }
 }

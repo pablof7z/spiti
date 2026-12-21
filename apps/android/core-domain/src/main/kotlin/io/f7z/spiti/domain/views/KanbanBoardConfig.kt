@@ -19,11 +19,7 @@ enum class ArchiveFilterMode {
             ONLY -> "Archived only"
         }
 
-    fun matches(isArchived: Boolean): Boolean = when (this) {
-        EXCLUDE -> !isArchived
-        INCLUDE -> true
-        ONLY -> isArchived
-    }
+
 }
 
 @Serializable

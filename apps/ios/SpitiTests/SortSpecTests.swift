@@ -121,7 +121,7 @@ final class SortSpecTests: XCTestCase {
 
         // Plugin enabled: alpha has unanswered questions -> floats to top; beta & gamma fall back to updatedAt desc
         let enabledCtx = ItemSortContext(
-            pluginPropertiesByPath: ["work/alpha.md": ["mosaico:unanswered-questions": "true"]],
+            computedPropertiesByPath: ["work/alpha.md": ["mosaico:unanswered-questions": "true"]],
             propertyRegistry: .empty,
             roster: nil
         )
@@ -145,7 +145,7 @@ final class SortSpecTests: XCTestCase {
                 index: index,
                 textForPath: { files[$0] ?? "" },
                 currentMemberID: nil,
-                pluginPropertiesByPath: ["work/alpha.md": ["mosaico:unanswered-questions": "true"]]
+                computedPropertiesByPath: ["work/alpha.md": ["mosaico:unanswered-questions": "true"]]
             )
         )
         XCTAssertEqual(viewEvalEnabled.entries.map(\.title), ["Alpha", "Beta", "Gamma", "Work"])

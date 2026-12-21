@@ -145,6 +145,79 @@ pub fn is_plugin_computed_property_key_str(raw: &str) -> bool {
     }
 }
 
+/// History properties take precedence even when attribution is missing.
+pub fn is_history_property_key(key: &str) -> bool {
+    matches!(
+        key,
+        "created at"
+            | "created_at"
+            | "created-at"
+            | "created by"
+            | "created_by"
+            | "created-by"
+            | "updated at"
+            | "updated_at"
+            | "updated-at"
+            | "updated by"
+            | "updated_by"
+            | "updated-by"
+    )
+}
+
+pub struct ResolvedNoteProperties {
+    pub values: HashMap<String, String>,
+    pub authored: Vec<crate::markdown::MarkdownProperty>,
+}
+
+pub fn resolve_note_properties(
+    markdown: &str,
+    plugin_values: &HashMap<String, String>,
+    history: &crate::history::NoteMetadata,
+    registry: &crate::plugins::PluginRegistry,
+) -> ResolvedNoteProperties {
+    let (_, mut authored) = crate::markdown::read_scalar_frontmatter(markdown);
+    authored.retain(|property| {
+        let key = normalize_property_key_str(&property.key);
+        !is_history_property_key(&key)
+            && !is_plugin_computed_property_key_str(&key)
+            && registry.property_owner(&key).is_none()
+    });
+    let mut values: HashMap<_, _> = authored
+        .iter()
+        .map(|property| {
+            (
+                normalize_property_key_str(&property.key),
+                property.value.clone(),
+            )
+        })
+        .collect();
+    values.extend(
+        plugin_values
+            .iter()
+            .map(|(key, value)| (normalize_property_key_str(key), value.clone())),
+    );
+    for (key, timestamp_ms) in [
+        ("created_at", history.created_at_ms),
+        ("updated_at", history.updated_at_ms),
+    ] {
+        if timestamp_ms > 0
+            && let Some(date) = chrono::DateTime::from_timestamp_millis(timestamp_ms)
+        {
+            let value = date.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            values.insert(key.to_owned(), value);
+        }
+    }
+    for (key, member) in [
+        ("created_by", history.created_by_id.as_deref()),
+        ("updated_by", history.updated_by_id.as_deref()),
+    ] {
+        if let Some(id) = member {
+            values.insert(key.to_owned(), format!("household-member:{id}"));
+        }
+    }
+    ResolvedNoteProperties { values, authored }
+}
+
 /// True for mechanical/read-only system frontmatter keys that are NOT user-typed properties.
 /// Note: `type` is intentionally NOT a system key — it stays an ordinary editable user property.
 #[uniffi::export]
@@ -160,25 +233,8 @@ pub fn is_system_property_key_str(raw: &str) -> bool {
     if is_plugin_computed_property_key_str(&key) {
         return true;
     }
-    matches!(
-        key.as_str(),
-        "icon"
-            | "pinned"
-            | "archived"
-            | "views"
-            | "created at"
-            | "created_at"
-            | "created-at"
-            | "created by"
-            | "created_by"
-            | "created-by"
-            | "updated at"
-            | "updated_at"
-            | "updated-at"
-            | "updated by"
-            | "updated_by"
-            | "updated-by"
-    )
+    is_history_property_key(&key)
+        || matches!(key.as_str(), "icon" | "pinned" | "archived" | "views")
 }
 
 #[uniffi::export]

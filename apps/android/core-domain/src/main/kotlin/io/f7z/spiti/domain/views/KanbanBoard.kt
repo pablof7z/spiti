@@ -415,7 +415,6 @@ object KanbanBoard {
         val body = listOf("# $title", description, tags.joinToString(" ") { "#$it" })
             .filter { it.isNotBlank() }.joinToString("\n\n", postfix = "\n")
         var markdown = body
-        if (view.archived == ArchiveFilterMode.ONLY) markdown = NoteDocument(markdown).settingArchived(true)
         for (rule in branch) {
             val document = NoteDocument(markdown)
             val value = rule.value.listValue.singleOrNull()?.trim()?.takeUnless(String::isEmpty)

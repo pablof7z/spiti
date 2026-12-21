@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -12,7 +12,13 @@ use rusqlite::{
 };
 use tokio::sync::watch;
 
-use crate::{group::PEOPLE_ROOM, search_index, workspace::CATALOG_ROOM};
+use crate::{
+    group::PEOPLE_ROOM,
+    logical_path::{LogicalPath, PathResolver},
+    search_index,
+    workspace::CATALOG_ROOM,
+    workspace_path::WorkspacePath,
+};
 
 const MAX_CHANGE_LOG: usize = 256;
 
@@ -201,6 +207,139 @@ fn search_catalog_entries_from_conn(db: &Connection) -> Result<Vec<(String, Stri
         .map_err(Into::into)
 }
 
+/// Canonical lookup and active discovery over the same file catalog observation.
+/// An archived file remains available to exact lookups but is absent from discovery.
+pub struct FileCatalog {
+    resolver: PathResolver,
+    paths: Vec<WorkspacePath>,
+    notes: Vec<CatalogNote>,
+    by_path: HashMap<String, usize>,
+    archived_roots: HashSet<String>,
+}
+
+pub struct CatalogNote {
+    pub room: String,
+    pub path: WorkspacePath,
+    pub timestamps: Option<(i64, i64)>,
+}
+
+impl FileCatalog {
+    fn capture(db: &Connection, author: u64) -> Result<Self> {
+        let mut stmt = db.prepare_cached(
+            "SELECT sc.room, sc.path, rc.room IS NOT NULL, sn.is_directly_archived,
+                    sn.created_at_ms, sn.updated_at_ms
+             FROM search_catalog sc
+             LEFT JOIN room_checkpoint rc ON rc.room = sc.room
+             LEFT JOIN search_note sn ON sn.room = sc.room
+             WHERE sc.room IN (SELECT MIN(room) FROM search_catalog GROUP BY path_lower)
+             ORDER BY sc.room",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, bool>(2)?,
+                row.get::<_, Option<bool>>(3)?,
+                row.get::<_, Option<i64>>(4)?
+                    .zip(row.get::<_, Option<i64>>(5)?)
+                    .filter(|(created, _)| *created > 0),
+            ))
+        })?;
+
+        let mut paths = Vec::new();
+        let mut notes = Vec::new();
+        let mut direct_archives = Vec::new();
+        for row in rows {
+            let (room, raw_path, exists, directly_archived, timestamps) = row?;
+            let path = WorkspacePath::parse(&raw_path)?;
+            paths.push(path.clone());
+            if exists {
+                let directly_archived = match directly_archived {
+                    Some(value) => value,
+                    None => {
+                        let checkpoint = load_room_from_conn(db, author, &room)?;
+                        let markdown = checkpoint.document.get_text("content").to_string();
+                        search_index::note_is_directly_archived(&markdown)
+                    }
+                };
+                if directly_archived {
+                    direct_archives.push(path.clone());
+                }
+                notes.push(CatalogNote {
+                    room,
+                    path,
+                    timestamps,
+                });
+            }
+        }
+
+        let resolver = PathResolver::new(&paths);
+        let archive_roots: HashSet<_> = direct_archives
+            .iter()
+            .map(|path| resolver.logical_for_storage(path))
+            .filter(|path| path.parent().is_some())
+            .map(|path| path.comparison_key())
+            .collect();
+        let by_path = notes
+            .iter()
+            .enumerate()
+            .map(|(index, note)| (note.path.comparison_key(), index))
+            .collect();
+        Ok(Self {
+            resolver,
+            paths,
+            notes,
+            by_path,
+            archived_roots: archive_roots,
+        })
+    }
+
+    pub fn active_paths(&self) -> impl Iterator<Item = &WorkspacePath> {
+        self.paths.iter().filter(|path| !self.is_archived(path))
+    }
+
+    pub fn resolver(&self) -> &PathResolver {
+        &self.resolver
+    }
+
+    pub fn exact(&self, path: &WorkspacePath) -> Option<&CatalogNote> {
+        self.by_path
+            .get(&path.comparison_key())
+            .map(|index| &self.notes[*index])
+    }
+
+    pub fn is_archived(&self, path: &WorkspacePath) -> bool {
+        self.is_archived_with_previous_content(path, None)
+    }
+
+    pub fn is_archived_with_previous_content(
+        &self,
+        path: &WorkspacePath,
+        previous: Option<&str>,
+    ) -> bool {
+        let logical = self.resolver.logical_for_storage(path);
+        if logical.parent().is_some()
+            && previous.is_some_and(|markdown| search_index::note_is_directly_archived(markdown))
+        {
+            return true;
+        }
+        let mut ancestor = Some(logical);
+        while let Some(candidate) = ancestor {
+            if self.archived_roots.contains(&candidate.comparison_key()) {
+                return true;
+            }
+            ancestor = candidate.parent();
+        }
+        false
+    }
+
+    pub fn active(&self) -> impl Iterator<Item = &CatalogNote> {
+        self.notes
+            .iter()
+            .filter(|note| !self.is_archived(&note.path))
+    }
+}
+
 /// Active SQLite WAL read transaction on a `CheckpointReader`, guaranteeing
 /// all queries within the transaction observe one atomic committed snapshot.
 pub struct CheckpointReadTx<'a> {
@@ -230,32 +369,8 @@ impl<'a> CheckpointReadTx<'a> {
         search_catalog_entries_from_conn(self.tx)
     }
 
-    /// Returns `(room, path, Option<(created_at_ms, updated_at_ms)>)` for all live catalog notes
-    /// that have a local checkpoint in deterministic lowest-UUID order (`ORDER BY sc.room ASC`).
-    /// Timestamps are `None` only if `search_note` has not indexed that room yet.
-    pub fn list_indexed_notes(&self) -> Result<Vec<(String, String, Option<(i64, i64)>)>> {
-        let mut stmt = self.tx.prepare_cached(
-            "SELECT sc.room, sc.path, sn.created_at_ms, sn.updated_at_ms
-             FROM search_catalog sc
-             JOIN room_checkpoint rc ON rc.room = sc.room
-             LEFT JOIN search_note sn ON sn.room = sc.room
-             ORDER BY sc.room ASC",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            let created_at_ms = row.get::<_, Option<i64>>(2)?;
-            let updated_at_ms = row.get::<_, Option<i64>>(3)?;
-            let timestamps = match (created_at_ms, updated_at_ms) {
-                (Some(c), Some(u)) if c > 0 => Some((c, u)),
-                _ => None,
-            };
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                timestamps,
-            ))
-        })?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(Into::into)
+    pub fn file_catalog(&self) -> Result<FileCatalog> {
+        FileCatalog::capture(self.tx, self.author)
     }
 
     pub fn load_session_baseline_with_ts(
@@ -1036,6 +1151,40 @@ impl CheckpointStore {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn file_catalog(&mut self) -> Result<FileCatalog> {
+        self.ensure_search_index_populated()?;
+        FileCatalog::capture(&self.db, self.author)
+    }
+
+    pub fn read_view_definition(
+        &self,
+        catalog: &FileCatalog,
+        raw: &str,
+    ) -> Result<Option<crate::view_definition::ViewDefinition>> {
+        use crate::view_definition::ViewDefinition;
+        let logical = LogicalPath::parse(raw)?;
+        let Some(entry) = catalog
+            .resolver()
+            .resolve_existing(&logical)
+            .or_else(|| WorkspacePath::parse(logical.inner()).ok())
+            .and_then(|path| catalog.exact(&path))
+        else {
+            return Ok(None);
+        };
+        let document = self.load(&entry.room)?.document;
+        let directory = catalog
+            .resolver()
+            .logical_for_storage(&entry.path)
+            .parent()
+            .unwrap_or_else(LogicalPath::root);
+        Ok(Some(ViewDefinition {
+            path: entry.path.as_str().to_owned(),
+            requested_path: raw.trim().to_owned(),
+            directory: directory.as_str().to_owned(),
+            text: document.get_text("content").to_string(),
+        }))
     }
 
     /// Returns the winning room and storage path for each active canonical path.

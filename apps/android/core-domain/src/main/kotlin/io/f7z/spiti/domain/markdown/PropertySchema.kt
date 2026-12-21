@@ -94,20 +94,8 @@ data class PropertyRegistry(
 }
 
 object PropertySchema {
-    private val SYSTEM_KEYS = setOf(
-        "icon",
-        "pinned",
-        "archived",
-        "views",
-        "created_at",
-        "created at",
-        "created_by",
-        "created by",
-        "updated_at",
-        "updated at",
-        "updated_by",
-        "updated by"
-    )
+    private val HISTORY_KEYS = setOf("created at", "created by", "updated at", "updated by")
+    private val SYSTEM_KEYS = HISTORY_KEYS + setOf("icon", "pinned", "archived", "views")
 
     private val MEMBER_MARKDOWN_REGEX = Regex(
         """^\[\s*@?([^\]]*)\s*\]\(\s*(?:household-member|member):([0-9a-fA-F-]{36})\s*\)$"""
@@ -150,10 +138,12 @@ object PropertySchema {
     }
 
     fun valueFromFields(key: String, frontmatter: Map<String, String>, computed: () -> Map<String, String>): String? {
-        val values = if (isPluginComputedKey(key)) computed() else frontmatter
         val canonical = indexKey(key)
-        return values[canonical] ?: values[key.trim().lowercase(Locale.ROOT)]
-            ?: values.entries.firstOrNull { indexKey(it.key) == canonical }?.value
+        val rawKey = key.trim().lowercase(Locale.ROOT)
+        fun find(fields: Map<String, String>) = fields[canonical] ?: fields[rawKey]
+            ?: fields.entries.firstOrNull { indexKey(it.key) == canonical }?.value
+        return find(computed())
+            ?: if (isPluginComputedKey(key) || normalizeKey(key) in HISTORY_KEYS) null else find(frontmatter)
     }
 
     fun isSystemKey(key: String): Boolean {

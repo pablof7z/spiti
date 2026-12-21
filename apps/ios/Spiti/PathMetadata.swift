@@ -165,30 +165,39 @@ struct PathMetadataStore: Equatable {
         return changed
     }
 
-    /// Snapshot of plugin-computed metadata fields keyed by lowercased storage path ->
-    /// canonical property key -> display text. Only `.plugin(_)` sources are included.
+    func computedPropertySnapshot() -> [String: [String: String]] {
+        propertySnapshot { $0 != .frontmatter }
+    }
+
     func pluginPropertySnapshot() -> [String: [String: String]] {
+        propertySnapshot { source in
+            if case .plugin = source { return true }
+            return false
+        }
+    }
+
+    private func propertySnapshot(
+        includes: (PathMetadataSource) -> Bool
+    ) -> [String: [String: String]] {
         var snapshot: [String: [String: String]] = [:]
         for (path, bySource) in slicesByPath {
-            let pluginSources = bySource.keys.filter {
-                if case .plugin = $0 { return true }
-                return false
-            }.sorted()
-            guard !pluginSources.isEmpty else { continue }
-            var fieldsByKey: [String: String] = [:]
-            for source in pluginSources {
-                guard let sourceFields = bySource[source] else { continue }
-                for field in sourceFields {
-                    let canonical = WorkspaceSearchIndex.canonicalPropertyKey(field.key)
-                    guard !canonical.isEmpty, fieldsByKey[canonical] == nil else { continue }
-                    let text = field.value.displayText().trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !text.isEmpty {
-                        fieldsByKey[canonical] = text
+            var fields: [String: String] = [:]
+            for source in bySource.keys.filter(includes).sorted() {
+                for field in bySource[source, default: []] {
+                    let key = PropertySchema.normalizeKey(field.key)
+                    guard !key.isEmpty, fields[key] == nil else { continue }
+                    switch field.value {
+                    case .date(let date):
+                        fields[key] = date.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+                    case .person(let id, _):
+                        if let id { fields[key] = HouseholdMember.memberDestination(for: id) }
+                    case .text(let value):
+                        fields[key] = value
                     }
                 }
             }
-            if !fieldsByKey.isEmpty {
-                snapshot[path.lowercased()] = fieldsByKey
+            if !fields.isEmpty {
+                snapshot[path.lowercased()] = fields
             }
         }
         return snapshot

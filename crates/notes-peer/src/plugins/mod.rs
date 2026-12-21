@@ -115,6 +115,19 @@ impl PluginRegistry {
         keys
     }
 
+    pub fn unavailable_note_properties(
+        &self,
+        enabled: &std::collections::HashSet<String>,
+    ) -> Vec<String> {
+        self.owned_property_keys()
+            .into_iter()
+            .filter(|key| {
+                self.property_owner(key)
+                    .is_some_and(|plugin| !enabled.contains(plugin))
+            })
+            .collect()
+    }
+
     /// Returns the owning `plugin_id` if `raw_key` (after lowercase normalization) is owned by a plugin.
     pub fn property_owner(&self, raw_key: &str) -> Option<&'static str> {
         let canonical = normalize_property_key_str(raw_key);

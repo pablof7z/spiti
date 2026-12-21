@@ -148,7 +148,8 @@ struct WorkspaceTodoSnapshot: Equatable {
                 lastPresence: sortContext.lastPresence(forPath: group.pagePath),
                 matchingCount: count,
                 properties: entry?.frontmatterProperties ?? group.frontmatterProperties,
-                pluginProperties: sortContext.pluginProperties(forPath: group.pagePath),
+                computedProperties: sortContext.computedProperties(forPath: group.pagePath),
+                ownedPropertyKeys: sortContext.ownedPropertyKeys,
                 propertyRegistry: sortContext.propertyRegistry,
                 roster: sortContext.roster
             )
@@ -535,7 +536,8 @@ struct WorkspacePageFilterMetadata {
         summary: WorkspaceEntrySummary,
         document: NoteDocument,
         roster: HouseholdRoster? = nil,
-        propertyRegistry: PropertyRegistry = .empty
+        propertyRegistry: PropertyRegistry = .empty,
+        resolvedProperties: [String: String]? = nil
     ) -> WorkspacePageFilterMetadata {
         let blocks = MarkdownBlocks.parse(document.body)
 
@@ -581,7 +583,7 @@ struct WorkspacePageFilterMetadata {
         }
 
         var frontmatterProperties: [String: String] = [:]
-        for prop in document.searchableScalarProperties {
+        for prop in resolvedProperties == nil ? document.searchableScalarProperties : [] {
             let key = PropertySchema.normalizeKey(prop.key)
             let val = prop.value.trimmingCharacters(in: .whitespacesAndNewlines)
             if !key.isEmpty && !val.isEmpty {
@@ -610,7 +612,7 @@ struct WorkspacePageFilterMetadata {
             bodyMentionedFallbackNames: bodyMentionedNames,
             fallbackNames: fallbackNames,
             topLevelFolder: topLevelFolder(for: summary.path),
-            frontmatterProperties: frontmatterProperties
+            frontmatterProperties: resolvedProperties ?? frontmatterProperties
         )
     }
 

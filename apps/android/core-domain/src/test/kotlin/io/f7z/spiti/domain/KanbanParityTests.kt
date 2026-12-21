@@ -106,8 +106,9 @@ class KanbanParityTests {
         val archivedBoard = checkNotNull(ViewEvaluator.evaluate(archiveView,
             context = ViewEvaluator.Context(archiveIndex, archivedNotes::getValue, memberId),
         ).kanbanBoard)
-        assertEquals("true", archivedBoard.buckets.flatMap { it.cards }.single { it.entry.path == "foo.md" }
-            .children.single { it.entry.path == "foo/bar.md" }.propertyValue)
+        assertFalse(archivedBoard.buckets.flatMap { it.cards }.any { card ->
+            card.entry.path == "foo/bar.md" || card.children.any { it.entry.path == "foo/bar.md" }
+        })
         val serialized = ViewDocument.serialize(view)
         assertTrue("Expected FilterGroup wire key 'filter'", serialized.contains("\"filter\""))
         assertFalse("Must not emit removed 'rules' key", serialized.contains("\"rules\""))

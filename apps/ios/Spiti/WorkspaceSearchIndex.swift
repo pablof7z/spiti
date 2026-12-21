@@ -348,7 +348,6 @@ struct WorkspaceSearchIndex {
 
     let allEntryIDs: [Int32]
     let activeEntryIDs: [Int32]
-    let archivedEntryIDs: [Int32]
     let contactEntryIDs: [Int32]
     let viewEntryIDs: [Int32]
     let nonContactNonViewEntryIDs: [Int32]
@@ -359,7 +358,6 @@ struct WorkspaceSearchIndex {
     // Todo-group inverted indexes (indexed by position in `todos.sourceGroups`).
     let allTodoGroupIDs: [Int32]
     let todoGroupsActive: [Int32]
-    let todoGroupsArchived: [Int32]
     let todoGroupsContact: [Int32]
     let todoGroupsCalendar: [Int32]
     let todoGroupFacets: InvertedFacetTables
@@ -367,7 +365,6 @@ struct WorkspaceSearchIndex {
     // Calendar-item inverted indexes (indexed by position in `calendar.items`).
     let allCalendarItemIDs: [Int32]
     let calItemsActive: [Int32]
-    let calItemsArchived: [Int32]
     let calItemsContact: [Int32]
     let calendarItemFacets: InvertedFacetTables
 
@@ -430,7 +427,6 @@ struct WorkspaceSearchIndex {
         var allEntryIDs: [Int32] = []
         allEntryIDs.reserveCapacity(entryCount)
         var activeEntryIDs: [Int32] = []
-        var archivedEntryIDs: [Int32] = []
         var contactEntryIDs: [Int32] = []
         var viewEntryIDs: [Int32] = []
         var nonContactNonViewEntryIDs: [Int32] = []
@@ -441,11 +437,7 @@ struct WorkspaceSearchIndex {
         for (rawIdx, entry) in entries.enumerated() {
             let docID = Int32(rawIdx)
             allEntryIDs.append(docID)
-            if entry.isArchived {
-                archivedEntryIDs.append(docID)
-            } else {
-                activeEntryIDs.append(docID)
-            }
+            if !(entry.isArchived) { activeEntryIDs.append(docID) }
             if entry.isContact { contactEntryIDs.append(docID) }
             if entry.isView { viewEntryIDs.append(docID) }
             if !entry.isContact && !entry.isView { nonContactNonViewEntryIDs.append(docID) }
@@ -478,7 +470,6 @@ struct WorkspaceSearchIndex {
         var allTodoGroupIDs: [Int32] = []
         allTodoGroupIDs.reserveCapacity(todoCount)
         var todoGroupsActive: [Int32] = []
-        var todoGroupsArchived: [Int32] = []
         var todoGroupsContact: [Int32] = []
         var todoGroupsCalendar: [Int32] = []
         var todoFacetsBuilder = InvertedFacetTables.Builder(capacity: todoCount)
@@ -488,11 +479,7 @@ struct WorkspaceSearchIndex {
             allTodoGroupIDs.append(gid)
             let lowerPath = group.pagePath.lowercased()
             let entry = entriesByLowerPath[lowerPath]
-            if entry?.isArchived ?? false {
-                todoGroupsArchived.append(gid)
-            } else {
-                todoGroupsActive.append(gid)
-            }
+            if !(entry?.isArchived ?? false) { todoGroupsActive.append(gid) }
             if group.isContact { todoGroupsContact.append(gid) }
             if calendarLowerPaths.contains(lowerPath) {
                 todoGroupsCalendar.append(gid)
@@ -538,7 +525,6 @@ struct WorkspaceSearchIndex {
         var allCalendarItemIDs: [Int32] = []
         allCalendarItemIDs.reserveCapacity(calCount)
         var calItemsActive: [Int32] = []
-        var calItemsArchived: [Int32] = []
         var calItemsContact: [Int32] = []
         var calFacetsBuilder = InvertedFacetTables.Builder(capacity: calCount)
 
@@ -546,11 +532,7 @@ struct WorkspaceSearchIndex {
             let cid = Int32(rawIdx)
             allCalendarItemIDs.append(cid)
             let entry = entriesByLowerPath[item.pagePath.lowercased()]
-            if entry?.isArchived ?? false {
-                calItemsArchived.append(cid)
-            } else {
-                calItemsActive.append(cid)
-            }
+            if !(entry?.isArchived ?? false) { calItemsActive.append(cid) }
             if item.isContact { calItemsContact.append(cid) }
 
             calFacetsBuilder.add(
@@ -572,7 +554,6 @@ struct WorkspaceSearchIndex {
             calendarLowerPaths: calendarLowerPaths,
             allEntryIDs: allEntryIDs,
             activeEntryIDs: activeEntryIDs,
-            archivedEntryIDs: archivedEntryIDs,
             contactEntryIDs: contactEntryIDs,
             viewEntryIDs: viewEntryIDs,
             nonContactNonViewEntryIDs: nonContactNonViewEntryIDs,
@@ -581,13 +562,11 @@ struct WorkspaceSearchIndex {
             entryFacets: entryFacetsBuilder.build(),
             allTodoGroupIDs: allTodoGroupIDs,
             todoGroupsActive: todoGroupsActive,
-            todoGroupsArchived: todoGroupsArchived,
             todoGroupsContact: todoGroupsContact,
             todoGroupsCalendar: todoGroupsCalendar,
             todoGroupFacets: todoFacetsBuilder.build(),
             allCalendarItemIDs: allCalendarItemIDs,
             calItemsActive: calItemsActive,
-            calItemsArchived: calItemsArchived,
             calItemsContact: calItemsContact,
             calendarItemFacets: calFacetsBuilder.build()
         )
@@ -621,17 +600,11 @@ extension WorkspaceSearchIndex {
 
     func planEntryCandidates(
         group: FilterGroup,
-        archived: ArchiveFilterMode,
         contactsOnlyDefault: Bool,
         includeViewNotes: Bool,
         context: ViewEvaluator.Context
     ) -> [Int32] {
-        var universe: [Int32]
-        switch archived {
-        case .exclude: universe = activeEntryIDs
-        case .include: universe = allEntryIDs
-        case .only: universe = archivedEntryIDs
-        }
+        var universe = activeEntryIDs
         if contactsOnlyDefault {
             universe = PostingList.intersect(universe, contactEntryIDs)
         }
@@ -654,15 +627,9 @@ extension WorkspaceSearchIndex {
 
     func planTodoGroupCandidates(
         group: FilterGroup,
-        archived: ArchiveFilterMode,
         context: ViewEvaluator.Context
     ) -> [Int32] {
-        let universe: [Int32]
-        switch archived {
-        case .exclude: universe = todoGroupsActive
-        case .include: universe = allTodoGroupIDs
-        case .only: universe = todoGroupsArchived
-        }
+        let universe = todoGroupsActive
         guard !universe.isEmpty else { return [] }
         let tables = PlannerTables(
             universe: universe,
@@ -679,15 +646,9 @@ extension WorkspaceSearchIndex {
 
     func planCalendarItemCandidates(
         group: FilterGroup,
-        archived: ArchiveFilterMode,
         context: ViewEvaluator.Context
     ) -> [Int32] {
-        let universe: [Int32]
-        switch archived {
-        case .exclude: universe = calItemsActive
-        case .include: universe = allCalendarItemIDs
-        case .only: universe = calItemsArchived
-        }
+        let universe = calItemsActive
         guard !universe.isEmpty else { return [] }
         let tables = PlannerTables(
             universe: universe,

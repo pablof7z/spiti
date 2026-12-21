@@ -1,5 +1,6 @@
 package io.f7z.spiti.domain.workspace
 
+import io.f7z.spiti.domain.markdown.PropertySchema
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -166,14 +167,18 @@ data class PathMetadataStore(
         return result
     }
 
-    fun pluginProperties(path: String): Map<String, String> =
-        pluginFields(slicesByPath[path].orEmpty()).asReversed().mapNotNull { field ->
-            val text = (field.value as? PathMetadataValue.Text)?.value ?: return@mapNotNull null
-            field.key.trim().lowercase(Locale.ROOT) to text
+    fun computedProperties(path: String): Map<String, String> =
+        fields(path).filter { it.source != PathMetadataSource.Frontmatter }.mapNotNull { field ->
+            val value = when (val value = field.value) {
+                is PathMetadataValue.Date -> DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(
+                    Instant.ofEpochMilli(value.epochMs).truncatedTo(java.time.temporal.ChronoUnit.SECONDS)
+                        .atOffset(java.time.ZoneOffset.UTC),
+                )
+                is PathMetadataValue.Person -> value.id?.let { "household-member:$it" }
+                is PathMetadataValue.Text -> value.value
+            } ?: return@mapNotNull null
+            PropertySchema.indexKey(field.key) to value
         }.toMap()
-
-    private fun pluginFields(slices: Map<PathMetadataSource, List<PathMetadataField>>): List<PathMetadataField> =
-        slices.keys.filterIsInstance<PathMetadataSource.Plugin>().sorted().flatMap { slices[it].orEmpty() }
 
     fun readOnlyFields(path: String): List<PathMetadataField> =
         fields(path).filter { it.isReadOnly }

@@ -282,24 +282,13 @@ enum WorkspaceSidebarTree {
         includeHidden: Bool = false,
         isHiddenDirectory: ((String) -> Bool)? = nil,
         sortForDirectory: ((String) -> SortSpec)? = nil,
-        sortContext: ItemSortContext = .empty,
-        showArchivedDirectories: Set<String> = []
+        sortContext: ItemSortContext = .empty
     ) -> [WorkspaceSidebarNode] {
         let catalog = pathCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
         let entryByLowerPath = Dictionary(entries.map { ($0.path.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
         let root = FolderBucket(segment: "", fullDirPath: "")
         var contactPaths: Set<String> = []
-        let normalizedShowArchived = Set(showArchivedDirectories.map {
-            LayeredSettingsResolver.normalizePath($0).lowercased()
-        })
-
-        for entry in entries {
-            if entry.isArchived {
-                guard !normalizedShowArchived.isEmpty else { continue }
-                let entryLogical = catalog.logicalPath(forStorage: entry.path)
-                let parentScope = parentScopePath(ofLogicalPath: entryLogical).lowercased()
-                guard normalizedShowArchived.contains(parentScope) else { continue }
-            }
+        for entry in entries where !entry.isArchived {
             if !includeHidden && entry.isHidden { continue }
             if entry.isContact {
                 contactPaths.insert(entry.path.lowercased())
@@ -349,12 +338,6 @@ enum WorkspaceSidebarTree {
             entryByLowerPath: entryByLowerPath,
             sortContext: sortContext
         )
-    }
-
-    private static func parentScopePath(ofLogicalPath logicalPath: String) -> String {
-        let parts = logicalPath.split(separator: "/").map(String.init)
-        guard parts.count > 1 else { return "/" }
-        return "/" + parts.dropLast().joined(separator: "/")
     }
 
     /// Inserts materialized plugin mount points and any lazily loaded virtual children into the
@@ -1222,7 +1205,8 @@ enum WorkspaceSidebarTree {
                 lastPresence: sortContext.lastPresence(forPath: node.notePath),
                 matchingCount: nil,
                 properties: entry?.frontmatterProperties ?? [:],
-                pluginProperties: sortContext.pluginProperties(forPath: node.notePath),
+                computedProperties: sortContext.computedProperties(forPath: node.notePath),
+                ownedPropertyKeys: sortContext.ownedPropertyKeys,
                 propertyRegistry: sortContext.propertyRegistry,
                 roster: sortContext.roster
             )

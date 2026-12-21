@@ -16,7 +16,7 @@ class WorkspaceItemMetadata(
 
     fun presenceFor(path: String): NotePresenceSummary? = presenceByPath[WorkspacePath.presenceKey(path)]
 
-    fun computedProperties(path: String): Map<String, String> = metadata.pluginProperties(path)
+    fun computedProperties(path: String): Map<String, String> = metadata.computedProperties(path)
 
     fun propertyValue(path: String, key: String, frontmatter: Map<String, String>): String? =
         PropertySchema.valueFromFields(key, frontmatter) { computedProperties(path) }

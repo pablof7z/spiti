@@ -8,6 +8,8 @@
 
 **Input**: User description: "Archive items non-destructively via `archived: true` in frontmatter, applied recursively to everything under an item's path, skipped by default from listings, search, and filters unless explicitly included, with an Archive swipe action alongside Remove on link list rows, hand-written links left intact in Markdown source, `(Archived)` shown on archived item titles, and ancestor archive always winning over descendants."
 
+> Spec 058 updates workspace discovery. Archived notes and inherited descendants are visible through exact path reads. Collection queries always start with active results. Earlier archive filter decisions in the implementation notes record the original design.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Archive and Unarchive an Item Recursively (Priority: P1)
@@ -46,7 +48,7 @@ While browsing a hub note such as `Projects` that contains a hand-written list o
 
 ### User Story 3 - Skip Archived Items Across Listings, Search, and Filters by Default (Priority: P1)
 
-Once an item (or its ancestor) is archived, it stops creating noise across everyday workspace views. Archived items and their nested descendants are automatically omitted from the sidebar tree, Search, Views (Notes, Todos, Calendar, Contacts, and Kanban), Quick Open, link autocomplete, Pinned/Recent/Due-soon lists, Contacts, tag counts, automatic companion-folder listings, unread indicators, and CLI search—unless a filter explicitly requests archived items.
+Once an item (or its ancestor) is archived, it stops creating noise across everyday workspace views. Archived items and their nested descendants are automatically omitted from the sidebar tree, Search, Views (Notes, Todos, Calendar, Contacts, and Kanban), Quick Open, link autocomplete, Pinned/Recent/Due-soon lists, Contacts, tag counts, automatic companion-folder listings, unread indicators, and CLI search.
 
 **Why this priority**: Hiding archived items consistently across every active surface is the primary user value; any leaking surface (such as overdue tasks or calendar dates from an archived project) undermines trust in archiving.
 
@@ -54,26 +56,21 @@ Once an item (or its ancestor) is archived, it stops creating noise across every
 
 **Acceptance Scenarios**:
 
-1. **Given** an archived project subtree containing notes, open todos, dated calendar items, contacts, pinned notes, and hashtags, **When** a user views the Sidebar, Search, Views (Notes, Todos, Calendar, Contacts, Kanban), Quick Open, link autocomplete, or Pinned/Recent/Due-soon lists without an archive filter, **Then** none of the archived items or their descendants appear and archived items do not contribute to tag counts or unread dots.
+1. **Given** an archived project subtree containing notes, open todos, dated calendar items, contacts, pinned notes, and hashtags, **When** a user views the Sidebar, Search, Views (Notes, Todos, Calendar, Contacts, Kanban), Quick Open, link autocomplete, or Pinned/Recent/Due-soon lists **Then** none of the archived items or their descendants appear and archived items do not contribute to tag counts or unread dots.
 2. **Given** an archived note inside a parent folder, **When** a user views the parent note's automatic folder listing (unlinked child cards), **Then** the archived child is omitted.
-3. **Given** an archived item matching a text query, **When** a user or automation runs CLI search without an explicit archive filter, **Then** the archived item is excluded from the results.
+3. **Given** an archived item matching a text query, **When** a user or automation runs CLI search, **Then** the archived item is excluded from the results.
 
 ---
 
-### User Story 4 - Explicitly Find, Identify, and Unarchive Archived Items (Priority: P2)
+### User Story 4 - Open and Restore an Archived Note (Priority: P2)
 
-When a household member needs to look up past decisions, reference an old project, or restore something they archived, they open Search or a View and explicitly choose to include archived items (or show only archived items). Archived items appear with `(Archived)` clearly appended to their title. Opening an archived item keeps it readable and provides an easy way to unarchive it—or, if it is archived through an ancestor, tells the user which ancestor is archived so they can unarchive from there.
-
-**Why this priority**: Non-destructive archiving is only useful if users can reliably recover and inspect archived records on demand.
-
-**Independent Test**: Can be fully tested by enabling "Include archived" or "Only archived" in Search and in a View (and in CLI search), verifying archived items appear with `(Archived)` in their displayed title, opening both a directly archived note and an ancestor-archived child note, and unarchiving the directly archived note.
+A household member opens a known archived path to read or restore it. The title indicates `(Archived)`. The note actions let them unarchive it or open the outermost archived ancestor.
 
 **Acceptance Scenarios**:
 
-1. **Given** both active and archived items match a search query, **When** the user sets the archive filter to "Include archived", **Then** both active and archived matching items appear, and archived items show `(Archived)` on their title.
-2. **Given** both active and archived items exist, **When** the user sets the archive filter to "Only archived" (in Search, a View, or CLI search), **Then** only directly or recursively archived items matching the remaining rules are returned.
-3. **Given** a user opens a directly archived note (via Search, a direct link, or an already-open tab), **When** viewing the note, **Then** its displayed title includes `(Archived)` and the user can unarchive it directly from the note's actions.
-4. **Given** a user opens a child note whose ancestor is archived (while the child itself does not have `archived: true`), **When** viewing the child note, **Then** its displayed title includes `(Archived)` and the UI indicates it is archived via its ancestor with a direct way to open that ancestor to unarchive it.
+1. **Given** a directly archived note, **When** the user opens its exact path, **Then** they can read its body and unarchive it from note actions.
+2. **Given** an inherited archived note, **When** the user opens its exact path, **Then** they can read its body and navigate to the archived ancestor.
+3. **Given** an archived note with archived descendants, **When** the user reads it with recursive expansion, **Then** only the explicit anchor qualifies for archived access.
 
 ---
 
@@ -97,12 +94,12 @@ When a household member needs to look up past decisions, reference an old projec
 - **FR-003**: Ancestor archive state MUST always take precedence over descendants; a descendant inside an archived path subtree MUST remain effectively archived even if the descendant sets `archived: false`.
 - **FR-004**: Sibling paths sharing only a string prefix (e.g., `projects/gym.md` vs. `projects/gym-2.md`) MUST NOT inherit each other's archive state.
 - **FR-005**: The workspace root note (`README.md`) MUST NOT be archivable; UI actions MUST omit or disable archiving for root `README.md`, and any manual `archived: true` on root `README.md` MUST be ignored.
-- **FR-006**: By default (when no explicit archive filter is active), effectively archived items MUST be excluded from all everyday workspace listings, search, and filter surfaces: Sidebar tree (and its unread indicators), Search, Views (Notes, Todos, Calendar, Contacts, Kanban), Quick Open, link autocomplete, Pinned items, Recent items, Due-soon items, Contacts, tag counts, automatic companion-folder listings, and CLI search.
+- **FR-006**: Effectively archived items MUST be excluded from all everyday workspace listings, search, and filter surfaces: Sidebar tree (and its unread indicators), Search, Views (Notes, Todos, Calendar, Contacts, Kanban), Quick Open, link autocomplete, Pinned items, Recent items, Due-soon items, Contacts, tag counts, automatic companion-folder listings, and CLI search.
 - **FR-007**: In read-view Markdown link lists (such as `Projects`), links whose resolved workspace target is effectively archived MUST be hidden by default while leaving the underlying Markdown link line untouched in the parent note's source.
 - **FR-008**: Trailing swipe actions on workspace link rows in read-view Markdown link lists MUST include an `Archive` action alongside `Remove` (for archivable workspace targets). Tapping `Archive` MUST set `archived: true` on the linked target note without deleting the target file or editing the parent note's Markdown source.
 - **FR-009**: Users MUST be able to archive and unarchive directly archived notes from note-level actions (note menu and properties) without manually editing raw YAML.
-- **FR-010**: Search, Views, and CLI search MUST support an explicit archive filter with three modes: exclude archived (default), include archived, and only archived.
-- **FR-011**: Wherever an effectively archived item's title is displayed in the app (including note headers, Search/View results when archived items are included, and open tabs/panes), the displayed title MUST indicate `(Archived)`.
+- **FR-010**: Collection discovery MUST exclude archived paths before applying any search or View rules.
+- **FR-011**: Wherever an effectively archived item's title is displayed in the app (including note headers and open tabs), the displayed title MUST indicate `(Archived)`.
 - **FR-012**: Opening an archived item directly MUST keep its content readable. If directly archived, the user MUST be able to unarchive it in place; if archived only via an ancestor, the view MUST indicate the archived ancestor so the user can open and unarchive that ancestor.
 - **FR-013**: Unarchiving a directly archived item MUST remove `archived: true` from its frontmatter and immediately restore the item and its non-archived descendants across all listings, search, filters, and read-view link lists.
 - **FR-014**: Permissions and data boundaries MUST match existing household note editing: only authorized household members who can edit a note may archive or unarchive it, no external services are involved, and all changes remain reversible in synced Markdown.
@@ -110,7 +107,6 @@ When a household member needs to look up past decisions, reference an old projec
 ### Key Entities
 
 - **Archived State (Direct vs. Inherited)**: Whether a workspace item is active, directly archived (`archived: true` in its own frontmatter), or inherited-archived (an ancestor along its path subtree is directly archived, identifying the nearest archived ancestor).
-- **Archive Filter Mode**: Explicit query-level selection governing archived visibility—`exclude` (default), `include` (active and archived together), or `only` (archived items only).
 
 ## Success Criteria *(mandatory)*
 
@@ -119,12 +115,11 @@ When a household member needs to look up past decisions, reference an old projec
 - **SC-001**: Archiving a parent item with nested notes, tasks, calendar dates, and contacts removes 100% of the parent and its descendants from all default listings, search, filters, and CLI search immediately, without modifying any child file.
 - **SC-002**: Unarchiving that parent item restores 100% of the parent and its descendants to their original listings, link lists, search results, and views with zero broken links or lost content.
 - **SC-003**: A user can archive a project row from a link list in a single swipe-and-tap gesture (matching the effort of `Remove`), while leaving the parent note's Markdown source unchanged.
-- **SC-004**: Users can locate any archived item on demand via Search, Views, or CLI search by selecting "Include archived" or "Only archived", with 100% of displayed archived items clearly labeled `(Archived)` on their title.
+- **SC-004**: An exact read of an archived note preserves its content. The native note title indicates `(Archived)`.
 - **SC-005**: Workspace browsing, search, and sidebar refresh performance remain responsive with no noticeable lag when toggling archive state on folders containing dozens of nested items.
 
 ## Assumptions
 
-- `spiti list` in the CLI remains a raw file-path listing in v1; archive filtering in the CLI applies to `spiti search`, which shares the same query semantics as the app.
+- `spiti ls` and `spiti search` both discover active notes. `spiti read PATH` can open a known archived path.
 - Archiving is a shared household workspace state stored in synced Markdown frontmatter rather than a per-device or per-user private mute.
-- No separate inline "Show archived" toggle is added to the Sidebar or individual read-view link lists in v1; Search and Views (with the archive filter) serve as the discovery path for archived items, keeping the UI simple (KISS).
 - Existing hidden-property display rules continue to work cleanly with `archived` (e.g., `archived` is surfaced cleanly in properties and `(Archived)` in the title without cluttering ordinary active notes).

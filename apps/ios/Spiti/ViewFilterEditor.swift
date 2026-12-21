@@ -389,7 +389,6 @@ enum FilterBuilderCategory: String, CaseIterable, Identifiable {
     case presence
     case lastPresence
     case text
-    case archived
 
     var id: String { rawValue }
 
@@ -406,7 +405,7 @@ enum FilterBuilderCategory: String, CaseIterable, Identifiable {
         case .presence: return .presence
         case .lastPresence: return .lastPresence
         case .text: return .text
-        case .archived: return nil
+
         }
     }
 
@@ -423,7 +422,7 @@ enum FilterBuilderCategory: String, CaseIterable, Identifiable {
         case .presence: return "Active presence"
         case .lastPresence: return "Last presence"
         case .text: return "Contains text"
-        case .archived: return "Archived"
+
         }
     }
 
@@ -440,7 +439,7 @@ enum FilterBuilderCategory: String, CaseIterable, Identifiable {
         case .presence: return "person.wave.2"
         case .lastPresence: return "clock.badge.checkmark"
         case .text: return "text.magnifyingglass"
-        case .archived: return "archivebox"
+
         }
     }
 }
@@ -450,33 +449,17 @@ enum FilterBuilderCategory: String, CaseIterable, Identifiable {
 struct ActiveFilterPillsBar: View {
     @ObservedObject var store: WorkspaceStore
     @Binding var filter: FilterGroup
-    var archived: Binding<ArchiveFilterMode>? = nil
     let openCompactCriterion: (FilterRule) -> Void
     var openCompactGroup: ((String) -> Void)? = nil
-    var openCompactArchived: (() -> Void)? = nil
     var onFilterChanged: (() -> Void)? = nil
 
     private var visibleNodes: [FilterNode] {
         filter.visibleEditorNodes
     }
 
-    private var activeArchivedMode: ArchiveFilterMode? {
-        guard let mode = archived?.wrappedValue, mode != .exclude else { return nil }
-        return mode
-    }
-
     var body: some View {
-        if !visibleNodes.isEmpty || activeArchivedMode != nil {
+        if !visibleNodes.isEmpty {
             TagFlowLayout(spacing: 6) {
-                if let archivedBinding = archived, let archivedMode = activeArchivedMode {
-                    ArchivedFilterPill(
-                        archived: archivedBinding,
-                        mode: archivedMode,
-                        openCompactArchived: openCompactArchived,
-                        onFilterChanged: onFilterChanged
-                    )
-                }
-
                 ForEach(Array(visibleNodes.enumerated()), id: \.element.id) { position, node in
                     if position > 0 {
                         Button {
@@ -514,62 +497,6 @@ struct ActiveFilterPillsBar: View {
                     }
                 }
             }
-        }
-    }
-}
-
-private struct ArchivedFilterPill: View {
-    @Binding var archived: ArchiveFilterMode
-    let mode: ArchiveFilterMode
-    var openCompactArchived: (() -> Void)? = nil
-    var onFilterChanged: (() -> Void)? = nil
-
-    @State private var isEditingPopover = false
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Button {
-                if horizontalSizeClass == .compact, let openCompactArchived {
-                    openCompactArchived()
-                } else {
-                    isEditingPopover = true
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "archivebox")
-                        .font(.caption2)
-                    Text(mode.label)
-                        .font(.subheadline)
-                        .lineLimit(1)
-                }
-                .foregroundStyle(Color.primary)
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                archived = .exclude
-                onFilterChanged?()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(2)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Remove \(mode.label) filter")
-        }
-        .padding(.leading, 10)
-        .padding(.trailing, 7)
-        .padding(.vertical, 5)
-        .background(Color(.secondarySystemFill), in: Capsule())
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("filter-archived-pill")
-        .popover(isPresented: $isEditingPopover) {
-            StandaloneArchivedFilterEditor(
-                archived: $archived,
-                onFilterChanged: onFilterChanged
-            )
         }
     }
 }
@@ -976,14 +903,13 @@ enum CompactFilterEditor: Identifiable {
     case builder
     case criterion(FilterRule)
     case group(String)
-    case archived
 
     var id: String {
         switch self {
         case .builder: "builder"
         case .criterion(let rule): "criterion-\(rule.id)"
         case .group(let groupID): "group-\(groupID)"
-        case .archived: "archived"
+
         }
     }
 }
@@ -994,13 +920,12 @@ extension View {
         item: Binding<CompactFilterEditor?>,
         store: WorkspaceStore,
         filter: Binding<FilterGroup>,
-        archived: Binding<ArchiveFilterMode>? = nil,
         onFilterChanged: (() -> Void)? = nil
     ) -> some View {
         sheet(item: item) { editor in
             switch editor {
             case .builder:
-                FilterBuilderPopover(store: store, filter: filter, archived: archived, onFilterChanged: onFilterChanged)
+                FilterBuilderPopover(store: store, filter: filter, onFilterChanged: onFilterChanged)
             case .criterion(let rule):
                 StandaloneFilterCriterionEditor(
                     store: store,
@@ -1017,33 +942,8 @@ extension View {
                     }
                 )
                 FilterBuilderPopover(store: store, filter: groupBinding, onFilterChanged: onFilterChanged)
-            case .archived:
-                if let archived {
-                    StandaloneArchivedFilterEditor(
-                        archived: archived,
-                        onFilterChanged: onFilterChanged
-                    )
-                }
             }
         }
-    }
-}
-
-private struct StandaloneArchivedFilterEditor: View {
-    @Binding var archived: ArchiveFilterMode
-    var onFilterChanged: (() -> Void)? = nil
-
-    var body: some View {
-        NavigationStack {
-            ArchivedFilterCriterionView(
-                archived: $archived,
-                isStandalone: true,
-                onFilterChanged: onFilterChanged
-            )
-        }
-        .frame(minWidth: 320, idealWidth: 360, minHeight: 280, idealHeight: 340)
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
     }
 }
 
@@ -1081,7 +981,6 @@ extension EnvironmentValues {
 struct FilterBuilderPopover: View {
     @ObservedObject var store: WorkspaceStore
     @Binding var filter: FilterGroup
-    var archived: Binding<ArchiveFilterMode>? = nil
     var permitsRelativePaths = false
     var onFilterChanged: (() -> Void)? = nil
 
@@ -1092,7 +991,6 @@ struct FilterBuilderPopover: View {
             FilterGroupBuilderList(
                 store: store,
                 filter: $filter,
-                archived: archived,
                 navigationPath: $navigationPath,
                 title: "Filters",
                 isRoot: true,
@@ -1111,14 +1009,12 @@ enum FilterBuilderCriterion: Hashable {
     case propertyKeyPicker
     case existing(FilterRule)
     case group(String)
-    case archived
 
     static func destination(for category: FilterBuilderCategory) -> FilterBuilderCriterion {
         switch category {
         case .properties:
             return .propertyKeyPicker
-        case .archived:
-            return .archived
+
         default:
             return .new(category.field ?? .text)
         }
@@ -1130,37 +1026,13 @@ enum FilterBuilderCriterion: Hashable {
 struct FilterBuilderActiveRows: View {
     @ObservedObject var store: WorkspaceStore
     @Binding var filter: FilterGroup
-    var archived: Binding<ArchiveFilterMode>? = nil
-    var isRoot: Bool = true
     var onFilterChanged: (() -> Void)? = nil
 
     private var visibleNodes: [FilterNode] {
         filter.visibleEditorNodes
     }
 
-    private var activeArchivedMode: ArchiveFilterMode? {
-        guard isRoot, let archivedMode = archived?.wrappedValue, archivedMode != .exclude else { return nil }
-        return archivedMode
-    }
-
     var body: some View {
-        if let archivedMode = activeArchivedMode {
-            NavigationLink(value: FilterBuilderCriterion.archived) {
-                Text(archivedMode.label)
-                    .foregroundStyle(Color.primary)
-                    .lineLimit(2)
-            }
-            .accessibilityIdentifier("filter-active-archived")
-            .swipeActions(edge: .trailing) {
-                Button(role: .destructive) {
-                    archived?.wrappedValue = .exclude
-                    onFilterChanged?()
-                } label: {
-                    Label("Remove", systemImage: "trash")
-                }
-            }
-        }
-
         ForEach(visibleNodes) { node in
             switch node {
             case .rule(let rule):
@@ -1219,16 +1091,8 @@ struct FilterBuilderActiveRows: View {
 
 /// Shared "Add Filter" category rows rendered by both `FilterGroupBuilderList` and `KanbanColumnRuleEditorView`.
 struct FilterBuilderCategoryRows: View {
-    var includeArchived: Bool = false
-
-    private var availableCategories: [FilterBuilderCategory] {
-        FilterBuilderCategory.allCases.filter { category in
-            category != .archived || includeArchived
-        }
-    }
-
     var body: some View {
-        ForEach(availableCategories) { category in
+        ForEach(FilterBuilderCategory.allCases) { category in
             NavigationLink(value: FilterBuilderCriterion.destination(for: category)) {
                 Label(category.title, systemImage: category.systemImage)
                     .foregroundStyle(.primary)
@@ -1244,7 +1108,6 @@ extension View {
     func filterBuilderNavigationDestinations(
         store: WorkspaceStore,
         filter: Binding<FilterGroup>,
-        archived: Binding<ArchiveFilterMode>? = nil,
         navigationPath: Binding<NavigationPath>? = nil,
         onFilterChanged: (() -> Void)? = nil
     ) -> some View {
@@ -1293,14 +1156,6 @@ extension View {
                         onFilterChanged: onFilterChanged
                     )
                 }
-            case .archived:
-                if let archivedBinding = archived {
-                    ArchivedFilterCriterionView(
-                        archived: archivedBinding,
-                        isStandalone: false,
-                        onFilterChanged: onFilterChanged
-                    )
-                }
             }
         }
     }
@@ -1310,7 +1165,6 @@ extension View {
 struct ViewFiltersSettingsContentView: View {
     @ObservedObject var store: WorkspaceStore
     @Binding var filter: FilterGroup
-    var archived: Binding<ArchiveFilterMode>? = nil
     @Binding var navigationPath: NavigationPath
     var onFilterChanged: (() -> Void)? = nil
 
@@ -1318,7 +1172,6 @@ struct ViewFiltersSettingsContentView: View {
         FilterGroupBuilderList(
             store: store,
             filter: $filter,
-            archived: archived,
             navigationPath: $navigationPath,
             title: "Filters",
             isRoot: true,
@@ -1331,7 +1184,6 @@ struct ViewFiltersSettingsContentView: View {
 private struct FilterGroupBuilderList: View {
     @ObservedObject var store: WorkspaceStore
     @Binding var filter: FilterGroup
-    var archived: Binding<ArchiveFilterMode>? = nil
     @Binding var navigationPath: NavigationPath
     let title: String
     let isRoot: Bool
@@ -1344,13 +1196,8 @@ private struct FilterGroupBuilderList: View {
         filter.visibleEditorNodes
     }
 
-    private var activeArchivedMode: ArchiveFilterMode? {
-        guard isRoot, let archivedMode = archived?.wrappedValue, archivedMode != .exclude else { return nil }
-        return archivedMode
-    }
-
     private var hasActiveFilters: Bool {
-        !visibleNodes.isEmpty || activeArchivedMode != nil
+        !visibleNodes.isEmpty
     }
 
     var body: some View {
@@ -1360,17 +1207,13 @@ private struct FilterGroupBuilderList: View {
                     FilterBuilderActiveRows(
                         store: store,
                         filter: $filter,
-                        archived: archived,
-                        isRoot: isRoot,
                         onFilterChanged: onFilterChanged
                     )
                 }
             }
 
             Section(hasActiveFilters ? "Add Filter" : "Filter By") {
-                FilterBuilderCategoryRows(
-                    includeArchived: isRoot && archived != nil
-                )
+                FilterBuilderCategoryRows()
             }
         }
         .listStyle(.insetGrouped)
@@ -1378,7 +1221,6 @@ private struct FilterGroupBuilderList: View {
         .filterBuilderNavigationDestinations(
             store: store,
             filter: $filter,
-            archived: archived,
             navigationPath: $navigationPath,
             onFilterChanged: onFilterChanged
         )
@@ -1389,9 +1231,6 @@ private struct FilterGroupBuilderList: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Clear") {
                         filter.children.removeAll()
-                        if isRoot {
-                            archived?.wrappedValue = .exclude
-                        }
                         onFilterChanged?()
                     }
                     .accessibilityIdentifier("filter-builder-clear")
@@ -1405,59 +1244,6 @@ private struct FilterGroupBuilderList: View {
                     .buttonStyle(.glassProminent)
                     .tint(Color.spitiAccent)
                     .accessibilityIdentifier("filter-builder-done")
-                }
-            }
-        }
-    }
-}
-
-/// Criterion picker for the `Archived` filter mode, presented inside `FilterBuilderPopover`
-/// or standalone when editing the archived filter pill.
-struct ArchivedFilterCriterionView: View {
-    @Binding var archived: ArchiveFilterMode
-    var isStandalone: Bool = false
-    var onFilterChanged: (() -> Void)? = nil
-
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        List {
-            Section {
-                ForEach(ArchiveFilterMode.allCases) { mode in
-                    Button {
-                        archived = mode
-                        onFilterChanged?()
-                    } label: {
-                        HStack {
-                            Text(mode.label)
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            if archived == mode {
-                                Image(systemName: "checkmark")
-                                    .foregroundStyle(.primary)
-                                    .fontWeight(.semibold)
-                                    .accessibilityHidden(true)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(archived == mode ? .isSelected : [])
-                    .accessibilityIdentifier("criterion-archived-\(mode.rawValue)")
-                }
-            }
-        }
-        .listStyle(.insetGrouped)
-        .accessibilityIdentifier("filter-archived-list")
-        .navigationTitle("Archived")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if isStandalone {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                        .buttonStyle(.glassProminent)
-                        .tint(Color.spitiAccent)
-                        .accessibilityIdentifier("criterion-done-button")
                 }
             }
         }

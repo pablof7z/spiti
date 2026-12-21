@@ -323,7 +323,8 @@ struct WorkspaceIndex {
         roster: HouseholdRoster? = nil,
         propertyRegistry: PropertyRegistry = .empty,
         isHiddenScope: ((String) -> Bool)? = nil,
-        pathCatalog: LogicalPathCatalog? = nil
+        pathCatalog: LogicalPathCatalog? = nil,
+        resolvedPropertiesForPath: (String) -> [String: String]? = { _ in nil }
     ) -> WorkspaceIndex {
         var cache = PageCache()
         return cache.build(
@@ -334,7 +335,8 @@ struct WorkspaceIndex {
             roster: roster,
             propertyRegistry: propertyRegistry,
             isHiddenScope: isHiddenScope,
-            pathCatalog: pathCatalog
+            pathCatalog: pathCatalog,
+            resolvedPropertiesForPath: resolvedPropertiesForPath
         )
     }
 
@@ -354,7 +356,8 @@ struct WorkspaceIndex {
             roster: HouseholdRoster? = nil,
             propertyRegistry: PropertyRegistry = .empty,
             isHiddenScope: ((String) -> Bool)? = nil,
-            pathCatalog: LogicalPathCatalog? = nil
+            pathCatalog: LogicalPathCatalog? = nil,
+            resolvedPropertiesForPath: (String) -> [String: String]? = { _ in nil }
         ) -> WorkspaceIndex {
             Self.buildCount &+= 1
             let currentCalendar = Calendar.current
@@ -373,11 +376,13 @@ struct WorkspaceIndex {
                 let source = textForPath(path)
                 let date = modifiedAtForPath(path)
                 let createdAt = createdAtForPath(path)
+                let resolvedProperties = resolvedPropertiesForPath(path)
                 let page: Page
                 if let cached = pages[path],
                    cached.source == source,
                    cached.summary.updatedAt == date,
-                   cached.summary.createdAt == createdAt {
+                   cached.summary.createdAt == createdAt,
+                   cached.resolvedProperties == resolvedProperties {
                     page = cached
                 } else {
                     pageBuildCount += 1
@@ -388,7 +393,8 @@ struct WorkspaceIndex {
                         updatedAt: date,
                         calendar: currentCalendar,
                         roster: roster,
-                        propertyRegistry: propertyRegistry
+                        propertyRegistry: propertyRegistry,
+                        resolvedProperties: resolvedProperties
                     )
                 }
                 livePages[path] = page
@@ -401,6 +407,7 @@ struct WorkspaceIndex {
 
     private struct Page {
         let source: String
+        let resolvedProperties: [String: String]?
         let summary: WorkspaceEntrySummary
         let userPropertyKeys: [(id: String, key: String)]
         let todo: (group: WorkspaceTodoPageGroup, fallbackNames: [UUID: String])?
@@ -413,9 +420,11 @@ struct WorkspaceIndex {
             updatedAt: Date,
             calendar: Calendar,
             roster: HouseholdRoster?,
-            propertyRegistry: PropertyRegistry
+            propertyRegistry: PropertyRegistry,
+            resolvedProperties: [String: String]?
         ) {
             self.source = source
+            self.resolvedProperties = resolvedProperties
             let document = NoteDocument(source)
             self.userPropertyKeys = document.userProperties.map { (id: $0.id, key: $0.key) }
             let body = document.body
@@ -448,7 +457,8 @@ struct WorkspaceIndex {
                 summary: summary,
                 document: document,
                 roster: roster,
-                propertyRegistry: propertyRegistry
+                propertyRegistry: propertyRegistry,
+                resolvedProperties: resolvedProperties
             )
             summary.memberEntityIDs = pageMetadata.memberEntityIDs
             summary.mentionedMemberIDs = pageMetadata.allMentionedMemberIDs
@@ -673,7 +683,6 @@ struct WorkspaceIndex {
         forDocumentPath documentPath: String,
         excludingLinkedInBody body: String? = nil,
         includeHidden: Bool = false,
-        includeArchived: Bool = false,
         sort: SortSpec? = nil,
         sortContext: ItemSortContext = .empty
     ) -> [WorkspaceEntrySummary] {
@@ -687,7 +696,6 @@ struct WorkspaceIndex {
             forDocumentPath: documentPath,
             excludingLinkedStoragePaths: linkedPaths,
             includeHidden: includeHidden,
-            includeArchived: includeArchived,
             sort: sort,
             sortContext: sortContext
         )
@@ -723,7 +731,6 @@ struct WorkspaceIndex {
         forDocumentPath documentPath: String,
         excludingLinkedStoragePaths linkedPaths: Set<String> = [],
         includeHidden: Bool = false,
-        includeArchived: Bool = false,
         sort: SortSpec? = nil,
         sortContext: ItemSortContext = .empty
     ) -> [WorkspaceEntrySummary] {
@@ -737,8 +744,7 @@ struct WorkspaceIndex {
         var results: [WorkspaceEntrySummary] = []
         var implicitSubdirs: [String: (segment: String, createdAt: Date?, updatedAt: Date, allHidden: Bool)] = [:]
 
-        for entry in entries {
-            guard includeArchived || !entry.isArchived else { continue }
+        for entry in entries where !entry.isArchived {
             guard includeHidden || !entry.isHidden else { continue }
             guard entry.path.caseInsensitiveCompare(documentPath) != .orderedSame else { continue }
             guard !entry.isContact else { continue }
@@ -761,9 +767,6 @@ struct WorkspaceIndex {
                 }
                 results.append(entry)
             } else {
-                // Archived descendants inside an implicit subdirectory belong to that subdirectory,
-                // matching WorkspaceSidebarTree.build (which only reveals direct archived children).
-                guard !entry.isArchived else { continue }
                 let segment = logicalParts[dirParts.count]
                 let lowerSegment = segment.lowercased()
                 if let existing = implicitSubdirs[lowerSegment] {

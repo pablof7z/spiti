@@ -1111,7 +1111,6 @@ struct InlineViewBlockEditorSheet: View {
                 FilterBuilderPopover(
                     store: store,
                     filter: $filter,
-                    archived: $archived,
                     permitsRelativePaths: true,
                     onFilterChanged: { syncRawJSONFromForm() }
                 )

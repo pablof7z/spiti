@@ -1,4 +1,5 @@
 import Foundation
+import NotesPeer
 
 enum ViewPresentation: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case notes
@@ -1957,24 +1958,7 @@ enum ViewDocument {
     }
 
     static func extractViewBlockJSON(from body: String) -> String? {
-        let lines = body.components(separatedBy: "\n")
-        var inside = false
-        var collected: [String] = []
-        for rawLine in lines {
-            let line = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : rawLine
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if !inside {
-                if trimmed == "```\(fenceLanguage)" || trimmed == "``` \(fenceLanguage)" {
-                    inside = true
-                }
-            } else {
-                if trimmed == "```" {
-                    return collected.joined(separator: "\n")
-                }
-                collected.append(line)
-            }
-        }
-        return nil
+        readFencedMarkdownBody(markdown: body, language: fenceLanguage)
     }
 
     static func parse(path: String, markdown: String) -> WorkspaceView? {
@@ -1991,6 +1975,68 @@ enum ViewDocument {
             return WorkspaceView(id: path, title: title, icon: icon, filter: FilterGroup(id: "where"))
         }
 
+        return materialize(payload, path: path, title: title, icon: icon)
+    }
+
+    /// Execution keeps absent overrides distinct from presentation defaults and rejects
+    /// malformed definitions. The editor's parse path can still open them for repair.
+    static func executionView(
+        path: String,
+        markdown: String,
+        directory: CanonicalLogicalPath,
+        lookup: (String) -> (path: String, markdown: String, directory: CanonicalLogicalPath)?
+    ) throws -> WorkspaceView {
+        let (decoded, title, icon) = try executionDefinition(path: path, markdown: markdown)
+        var payload = decoded
+        if let filter = payload.filter {
+            payload.filter = try ViewEvaluator.prepare(filter, directory: directory)
+        }
+        guard let basePath = payload.extendsPath else {
+            return materialize(payload, path: path, title: title, icon: icon)
+        }
+        guard let base = lookup(basePath) else {
+            throw ViewQueryError.invalid("View '\(path)' extends missing View '\(basePath)'.")
+        }
+        let (basePayload, baseTitle, baseIcon) = try executionDefinition(path: base.path, markdown: base.markdown)
+        guard basePayload.extendsPath == nil else {
+            throw ViewQueryError.invalid("View '\(path)' cannot extend '\(basePath)' because it already extends a View.")
+        }
+        let baseView = try ViewEvaluator.prepare(
+            materialize(basePayload, path: base.path, title: baseTitle, icon: baseIcon),
+            directory: base.directory
+        )
+        return merge(
+            base: baseView,
+            override: payload,
+            id: path,
+            fallbackTitle: title,
+            fallbackIcon: icon,
+            inheritBaseIcon: false
+        )
+    }
+
+    private static func executionDefinition(
+        path: String,
+        markdown: String
+    ) throws -> (BlockPayload, String, String?) {
+        let document = NoteDocument(markdown)
+        guard document.isView, let json = extractViewBlockJSON(from: document.body) else {
+            throw ViewQueryError.invalid("View '\(path)' does not contain a spiti-view definition.")
+        }
+        let decoder = JSONDecoder()
+        decoder.userInfo[.requireCanonicalViewQuery] = true
+        let payload = try decoder.decode(BlockPayload.self, from: Data(json.utf8))
+        let summary = NoteSummary(text: document.body, pending: false, blocked: false, showsApproval: false)
+        let title = summary.isUntitled ? WorkspacePath.displayName(for: path) : summary.title
+        return (payload, title, document.rawIconProperty)
+    }
+
+    private static func materialize(
+        _ payload: BlockPayload,
+        path: String,
+        title: String,
+        icon: String?
+    ) -> WorkspaceView {
         let trimmedExtends = payload.extendsPath?.trimmingCharacters(in: .whitespacesAndNewlines)
         return WorkspaceView(
             id: path,
@@ -2840,7 +2886,7 @@ extension Decoder {
     var queryNodeID: String { codingPath.map(\.stringValue).joined(separator: "/") }
 }
 
-private struct ViewQueryKey: CodingKey {
+struct ViewQueryKey: CodingKey {
     let stringValue: String
     var intValue: Int? { nil }
     init(stringValue: String) { self.stringValue = stringValue }

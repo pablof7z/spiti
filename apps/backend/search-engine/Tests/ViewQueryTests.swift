@@ -202,18 +202,18 @@ final class ViewQueryTests: XCTestCase {
             Set(["active.md", "projects/old-2.md"])
         )
 
-        // Include returns both active and archived.
+        // Persisted include settings cannot widen active discovery.
         let includeView = try cli.decode(WorkspaceView.self, from: Data(#"{"viewAs":"notes","archived":"include","where":["text","contains","hello"]}"#.utf8))
         XCTAssertEqual(
             ViewEvaluator.evaluate(view: includeView, context: context).matchingNotePaths,
-            Set(["active.md", "projects/old/readme.md", "projects/old/child.md", "projects/old-2.md"])
+            Set(["active.md", "projects/old-2.md"])
         )
 
-        // Only returns archived items (direct and inherited) with (Archived) displayTitle.
+        // Intersecting active candidates with an archived-only filter yields no results.
         let onlyView = try cli.decode(WorkspaceView.self, from: Data(#"{"viewAs":"notes","archived":"only"}"#.utf8))
         let onlyResult = ViewEvaluator.evaluate(view: onlyView, context: context)
-        XCTAssertEqual(onlyResult.matchingNotePaths, Set(["projects/old/readme.md", "projects/old/child.md"]))
-        XCTAssertTrue(onlyResult.entries.allSatisfy { $0.displayTitle.hasSuffix(" (Archived)") })
+        XCTAssertTrue(onlyResult.matchingNotePaths.isEmpty)
+        XCTAssertTrue(onlyResult.entries.isEmpty)
 
         // Invalid archived value fails canonical decode.
         XCTAssertThrowsError(try cli.decode(WorkspaceView.self, from: Data(#"{"viewAs":"notes","archived":"invalid"}"#.utf8)))
@@ -268,7 +268,6 @@ final class ViewQueryTests: XCTestCase {
         for selectiveRule in [stateReady, stateInReady, typeTask] {
             let candidates = index.searchIndex.planTodoGroupCandidates(
                 group: FilterGroup(children: [.rule(selectiveRule)]),
-                archived: .exclude,
                 context: context
             )
             XCTAssertEqual(candidates.count, 2, "\(selectiveRule.field) \(selectiveRule.op) should skip the unrelated Todo page")
@@ -309,7 +308,7 @@ final class ViewQueryTests: XCTestCase {
         let stateEquals = FilterGroup(children: [.rule(FilterRule(field: .property("state"), op: .equals, value: .string("strasse")))])
         let todos = WorkspaceView(title: "Todos", filter: stateEquals, viewAs: .todos)
         XCTAssertEqual(ViewEvaluator.evaluate(view: todos, context: context).matchingCount, 2)
-        let groups = index.searchIndex.planTodoGroupCandidates(group: stateEquals, archived: .exclude, context: context)
+        let groups = index.searchIndex.planTodoGroupCandidates(group: stateEquals, context: context)
         XCTAssertEqual(groups.count, 1, "A group's two spellings should share a posting")
         let notes = WorkspaceView(title: "Notes", filter: stateEquals)
         XCTAssertEqual(ViewEvaluator.evaluate(view: notes, context: context).matchingNotePaths, ["street.md", "todo.md"])
@@ -372,13 +371,61 @@ final class ViewQueryTests: XCTestCase {
         let cases: [(String, String, Set<String>)] = [
             ("owner", "CURRENT_USER", ["member.md"]),
             ("owner", literalID, ["literal.md"]),
-            ("estimate", "ready", ["number.md"]),
+            ("estimate", "5", ["number.md"]),
+            ("estimate", "ready", []),
         ]
         for (key, operand, paths) in cases {
             let rule = FilterRule(field: .property(key), op: .equals, value: .string(operand))
             let view = WorkspaceView(title: "Property filter", filter: FilterGroup(children: [.rule(rule)]))
             XCTAssertEqual(ViewEvaluator.evaluate(view: view, context: context).matchingNotePaths, paths, "\(key) = \(operand)")
         }
+    }
+
+    func testResolvedCreatorMatchesCurrentMemberByIdentity() throws {
+        let local = try XCTUnwrap(UUID(uuidString: "11111111-2222-3333-4444-555555555555"))
+        let other = try XCTUnwrap(UUID(uuidString: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"))
+        let roster = HouseholdRoster(currentMemberID: local, members: [
+            HouseholdMember(id: local, name: "Alex", detail: "Local", active: true),
+            HouseholdMember(id: other, name: "Alex", detail: "Remote", active: true)
+        ])
+        let text = { (_: String) in "---\ncreated_by: Alex\n---\n# Note\n" }
+        let properties = [
+            "local.md": ["created_by": HouseholdMember.memberDestination(for: local)],
+            "other.md": ["created_by": HouseholdMember.memberDestination(for: other)],
+            "unknown.md": [:]
+        ]
+        let index = WorkspaceIndex.build(
+            paths: properties.keys.sorted(),
+            textForPath: text,
+            modifiedAtForPath: { _ in .distantPast },
+            resolvedPropertiesForPath: { properties[$0] }
+        )
+        let context = ViewEvaluator.Context(
+            index: index,
+            textForPath: text,
+            currentMemberID: local,
+            roster: roster,
+            currentMemberNames: ["Alex"],
+            ownedPropertyKeys: ["created_by"],
+            propertiesAreResolved: true
+        )
+        let cases: [(String, Set<String>)] = [
+            ("me", ["local.md"]),
+            (other.uuidString, ["other.md"]),
+            ("Alex", []),
+            ("Alex (Remote)", ["other.md"])
+        ]
+        for (operand, expected) in cases {
+            let rule = FilterRule(field: .property("created_by"), op: .equals, value: .string(operand))
+            let view = WorkspaceView(title: "Creator", filter: FilterGroup(children: [.rule(rule)]))
+            XCTAssertEqual(ViewEvaluator.evaluate(view: view, context: context).matchingNotePaths, expected, operand)
+        }
+    }
+
+    func testCanonicalSortRejectsMisspelledLimits() {
+        let decoder = JSONDecoder()
+        decoder.userInfo[.requireCanonicalViewQuery] = true
+        XCTAssertThrowsError(try decoder.decode(SortSpec.self, from: Data(#"{"by":"-createdAt","limt":1}"#.utf8)))
     }
 
     func testPresenceAndLastPresenceFilters() throws {

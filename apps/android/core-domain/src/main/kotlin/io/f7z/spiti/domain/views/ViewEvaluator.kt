@@ -3,6 +3,9 @@ package io.f7z.spiti.domain.views
 import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.markdown.MemberReference
 import io.f7z.spiti.domain.markdown.NoteDocument
+import io.f7z.spiti.domain.markdown.ParsedPropertyValue
+import io.f7z.spiti.domain.markdown.PropertySchema
+import io.f7z.spiti.domain.markdown.PropertyType
 import io.f7z.spiti.domain.workspace.PathMetadataStore
 import io.f7z.spiti.domain.workspace.NotePresenceSummary
 import io.f7z.spiti.domain.workspace.WorkspaceItemMetadata
@@ -61,6 +64,7 @@ object ViewEvaluator {
         extraSearchText: String = "",
         context: Context
     ): ViewEvaluationResult {
+        if (view.archived == ArchiveFilterMode.ONLY) return ViewEvaluationResult.EMPTY
         var effectiveGroup = view.filter
         val trimmedExtra = extraSearchText.trim()
         if (trimmedExtra.isNotEmpty()) {
@@ -83,13 +87,11 @@ object ViewEvaluator {
             }
         }
 
-        val effectiveArchived = effectiveArchiveMode(view.archived, effectiveGroup)
-
         return when (view.viewAs) {
-            ViewPresentation.TODOS -> evaluateTodos(effectiveGroup, effectiveArchived, view.sort, context)
-            ViewPresentation.CALENDAR -> evaluateCalendar(effectiveGroup, effectiveArchived, view.sort, context)
+            ViewPresentation.TODOS -> evaluateTodos(effectiveGroup, view.sort, context)
+            ViewPresentation.CALENDAR -> evaluateCalendar(effectiveGroup, view.sort, context)
             ViewPresentation.KANBAN -> {
-                val base = evaluateEntries(effectiveGroup, effectiveArchived, view.sort, false, context)
+                val base = evaluateEntries(effectiveGroup, view.sort, false, context)
                 val board = KanbanBoard.bucket(
                     base.entries,
                     view.effectiveKanbanConfig,
@@ -115,26 +117,10 @@ object ViewEvaluator {
             }
             ViewPresentation.CONTACTS, ViewPresentation.NOTES -> evaluateEntries(
                 group = effectiveGroup,
-                archived = effectiveArchived,
                 sort = view.sort,
                 contactsOnlyDefault = view.viewAs == ViewPresentation.CONTACTS,
                 context = context
             )
-        }
-    }
-
-    private fun effectiveArchiveMode(declared: ArchiveFilterMode, group: FilterGroup): ArchiveFilterMode {
-        if (declared == ArchiveFilterMode.EXCLUDE && explicitlyQueriesArchivedProperty(group)) {
-            return ArchiveFilterMode.INCLUDE
-        }
-        return declared
-    }
-
-    private fun explicitlyQueriesArchivedProperty(group: FilterGroup): Boolean = group.children.any { node ->
-        when (node) {
-            is FilterNode.Rule -> node.rule.field is FilterField.Property &&
-                node.rule.field.key.trim().lowercase(Locale.ROOT) == "archived"
-            is FilterNode.Group -> explicitlyQueriesArchivedProperty(node.group)
         }
     }
 
@@ -186,7 +172,6 @@ object ViewEvaluator {
 
     private fun evaluateTodos(
         group: FilterGroup,
-        archived: ArchiveFilterMode,
         sort: SortSpec,
         context: Context
     ): ViewEvaluationResult {
@@ -195,13 +180,12 @@ object ViewEvaluator {
         var totalMatchingItems = 0
 
         val needsPageText = containsTextRule(group)
-        val candidateGroupIds = context.index.searchIndex.planTodoGroupCandidates(group, archived, context)
+        val candidateGroupIds = context.index.searchIndex.planTodoGroupCandidates(group, context)
         val sourceGroups = context.index.todos.sourceGroups
         val typoCache = HashMap<String, TypoQuery?>()
         for (gid in candidateGroupIds) {
             val pageGroup = sourceGroups[gid]
             val entry = context.index.entry(pageGroup.pagePath)
-            if (!archived.matches(entry?.isArchived == true)) continue
             val createdAtDay = entry?.createdAt?.atZone(context.zoneId)?.toLocalDate()
             val updatedAtDay = Instant.ofEpochMilli(pageGroup.updatedAtMs).atZone(context.zoneId).toLocalDate()
             val calendarDate = entry?.calendarDate
@@ -275,20 +259,18 @@ object ViewEvaluator {
 
     private fun evaluateCalendar(
         group: FilterGroup,
-        archived: ArchiveFilterMode,
         sort: SortSpec,
         context: Context
     ): ViewEvaluationResult {
         val matched = mutableListOf<WorkspaceCalendarItem>()
         val matchingPaths = mutableSetOf<String>()
 
-        val candidateItemIds = context.index.searchIndex.planCalendarItemCandidates(group, archived, context)
+        val candidateItemIds = context.index.searchIndex.planCalendarItemCandidates(group, context)
         val allCalendarItems = context.index.calendar.items
         val typoCache = HashMap<String, TypoQuery?>()
         for (cid in candidateItemIds) {
             val item = allCalendarItems[cid]
             val entry = context.index.entry(item.pagePath)
-            if (!archived.matches(entry?.isArchived == true)) continue
             val createdAtDay = entry?.createdAt?.atZone(context.zoneId)?.toLocalDate()
             val updatedAtDay = Instant.ofEpochMilli(item.updatedAtMs).atZone(context.zoneId).toLocalDate()
             val itemStartDay = Instant.ofEpochMilli(item.startEpochMs).atZone(context.zoneId).toLocalDate()
@@ -336,7 +318,6 @@ object ViewEvaluator {
 
     private fun evaluateEntries(
         group: FilterGroup,
-        archived: ArchiveFilterMode,
         sort: SortSpec,
         contactsOnlyDefault: Boolean,
         context: Context
@@ -346,7 +327,7 @@ object ViewEvaluator {
         val calendarPathsLower = searchIndex.calendarLowerPaths
         val shouldUnionTodos = !contactsOnlyDefault && !group.isEmpty && !containsNegatedRule(group)
         val todoMatchedPaths = if (shouldUnionTodos) {
-            evaluateTodos(group, archived, sort, context).matchingNotePaths
+            evaluateTodos(group, sort, context).matchingNotePaths
         } else {
             emptySet()
         }
@@ -357,7 +338,6 @@ object ViewEvaluator {
         val includeViews = explicitlyQueriesViews(group)
         var candidateIds = searchIndex.planEntryCandidates(
             group = group,
-            archived = archived,
             contactsOnlyDefault = contactsOnlyDefault,
             includeViewNotes = includeViews,
             context = context,
@@ -372,7 +352,7 @@ object ViewEvaluator {
         val typoCache = HashMap<String, TypoQuery?>()
         for (docId in candidateIds) {
             val entry = entries[docId]
-            if (!archived.matches(entry.isArchived) || (entry.isView && !includeViews)) continue
+            if (entry.isView && !includeViews) continue
             if (contactsOnlyDefault && !entry.isContact) continue
             val lowerPath = entry.path.lowercase(Locale.ROOT)
             if (lowerPath in todoMatchedPaths) {
@@ -569,6 +549,7 @@ object ViewEvaluator {
         }
         FilterField.Text -> evaluateTextRule(rule.op, rule.value, target, context, typoCache)
         is FilterField.Property -> evaluatePropertyRule(
+            rule.field.key,
             rule.op,
             rule.value,
             context.metadata.propertyValue(target.path, rule.field.key, target.properties),
@@ -787,6 +768,7 @@ object ViewEvaluator {
     }
 
     private fun evaluatePropertyRule(
+        key: String,
         op: FilterOperator,
         value: FilterValue,
         actual: String?,
@@ -796,6 +778,36 @@ object ViewEvaluator {
             FilterOperator.EXISTS -> return !actual.isNullOrEmpty()
             FilterOperator.IS_EMPTY -> return actual.isNullOrEmpty()
             else -> {}
+        }
+        if (actual != null
+            && context.index.propertyRegistry.resolvedType(key, actual) == PropertyType.ENTITY_MEMBER
+            && op in setOf(FilterOperator.EQUALS, FilterOperator.NOT_EQUALS, FilterOperator.IN_LIST, FilterOperator.NOT_IN_LIST)
+        ) {
+            val parsed = PropertySchema.parseValue(actual, PropertyType.ENTITY_MEMBER, context.zoneId)
+            val actualId = (parsed as? ParsedPropertyValue.EntityMember)?.memberId?.toString()
+            if (actualId != null) {
+                val roster = context.roster
+                val memberIds = value.listValue.mapNotNull { raw ->
+                    val token = raw.trim()
+                    when {
+                        token.equals("me", ignoreCase = true) ||
+                            token.equals(ViewAssigneeToken.CURRENT_USER, ignoreCase = true) -> context.currentMemberId
+                        else -> MemberReference.parseUuid(token)
+                            ?: (PropertySchema.parseValue(token, PropertyType.ENTITY_MEMBER, context.zoneId)
+                                as? ParsedPropertyValue.EntityMember)?.memberId?.toString()
+                            ?: roster?.members?.singleOrNull {
+                                it.name.equals(token, ignoreCase = true)
+                                    || it.choiceLabel(roster).equals(token, ignoreCase = true)
+                            }?.id
+                    }
+                }
+                if (memberIds.size != value.listValue.size) return false
+                val matched = memberIds.any { actualId.equals(it, ignoreCase = true) }
+                return when (op) {
+                    FilterOperator.NOT_EQUALS, FilterOperator.NOT_IN_LIST -> !matched
+                    else -> matched
+                }
+            }
         }
         val isDateComparison = value is FilterValue.DateVal ||
             op == FilterOperator.LESS_THAN || op == FilterOperator.LESS_THAN_OR_EQUAL ||

@@ -66,22 +66,24 @@ impl SearchRoster {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SearchEngineNote {
     pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note_id: Option<String>,
     #[serde(rename = "text")]
     pub markdown: String,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub plugin_properties: HashMap<String, String>,
+    pub properties: HashMap<String, String>,
 }
 
 impl From<SearchNote> for SearchEngineNote {
     fn from(note: SearchNote) -> Self {
         Self {
             path: note.path,
+            note_id: Some(note.note_id),
             markdown: note.markdown,
             created_at_ms: note.created_at_ms,
             updated_at_ms: note.updated_at_ms,
-            plugin_properties: note.plugin_properties,
+            properties: note.properties,
         }
     }
 }
@@ -99,7 +101,13 @@ pub(crate) struct SearchEngineRequest<'a> {
     pub property_types: HashMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugin_owned_property_keys: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unavailable_property_keys: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_only: Option<bool>,
     pub notes: Vec<SearchEngineNote>,
+    #[serde(skip_serializing_if = "<[notes_peer::view_definition::ViewDefinition]>::is_empty")]
+    pub view_definitions: &'a [notes_peer::view_definition::ViewDefinition],
     pub catalog_paths: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view: Option<Value>,
@@ -107,6 +115,7 @@ pub(crate) struct SearchEngineRequest<'a> {
     pub view_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time_zone: Option<&'a str>,
+    pub now_ms: i64,
 }
 
 /// Resolves the `spiti-search-engine` executable path, checking `SPITI_SEARCH_ENGINE`

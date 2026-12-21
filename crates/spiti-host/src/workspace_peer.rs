@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -77,7 +76,7 @@ impl FolderWorkspace {
             let mut guard = store
                 .lock()
                 .map_err(|_| anyhow::anyhow!("shared CheckpointStore mutex poisoned"))?;
-            let _ = guard.ensure_search_index_populated();
+            guard.ensure_search_index_populated()?;
             MarkdownRoot::open_for_store(notes, &guard)?
         };
         let reader = CheckpointReader::open(state)?;
@@ -182,40 +181,24 @@ impl FolderWorkspace {
             } else {
                 None
             };
-            // Build PathResolver over ALL active catalog entries (even those without a local
-            // checkpoint yet) so advertised logical paths match `read_note_by_logical_path`.
-            let catalog_entries = tx.search_catalog_entries()?;
-            if catalog_entries.is_empty() {
-                return Ok((group_id, Vec::new()));
-            }
-            let all_paths: Vec<WorkspacePath> = catalog_entries
-                .into_iter()
-                .filter_map(|(_, raw)| WorkspacePath::parse(&raw).ok())
-                .collect();
-            let resolver = PathResolver::new(&all_paths);
-
-            let indexed = tx.list_indexed_notes()?;
-            if indexed.is_empty() {
-                return Ok((group_id, Vec::new()));
-            }
+            let catalog = tx.file_catalog()?;
+            let resolver = catalog.resolver();
             let parsed_prefix = match prefix.map(str::trim).filter(|p| !p.is_empty()) {
                 Some(raw) => Some(LogicalPath::parse(raw)?),
                 None => None,
             };
-            let mut items = Vec::with_capacity(indexed.len());
-            for (room, raw_path, maybe_timestamps) in indexed {
-                let Ok(path) = WorkspacePath::parse(&raw_path) else {
-                    continue;
-                };
+            let mut items = Vec::new();
+            for entry in catalog.active() {
+                let path = &entry.path;
                 if let Some(ref pfx) = parsed_prefix
-                    && !resolver.logical_for_storage(&path).is_at_or_below(pfx)
+                    && !resolver.logical_for_storage(path).is_at_or_below(pfx)
                 {
                     continue;
                 }
-                let (created_at_ms, updated_at_ms) = match maybe_timestamps {
+                let (created_at_ms, updated_at_ms) = match entry.timestamps {
                     Some(ts) => ts,
                     None => {
-                        let cp = tx.load(&room)?;
+                        let cp = tx.load(&entry.room)?;
                         (
                             notes_peer::note_created_at_ms(&cp.document),
                             notes_peer::note_updated_at_ms(&cp.document),
@@ -223,7 +206,7 @@ impl FolderWorkspace {
                     }
                 };
                 items.push(crate::control_socket::NoteListItem {
-                    path: resolver.logical_for_storage(&path).as_str().to_owned(),
+                    path: resolver.logical_for_storage(path).as_str().to_owned(),
                     created_at_ms,
                     updated_at_ms,
                 });
@@ -291,35 +274,27 @@ impl FolderWorkspace {
                 .lock()
                 .map_err(|_| anyhow::anyhow!("could not open folder reader"))?;
             reader.with_read_transaction(|tx| {
-                // `search_catalog_entries` is ordered by `room ASC` (lowest UUID first).
-                let entries = tx.search_catalog_entries()?;
-                let mut all_paths = Vec::with_capacity(entries.len());
-                let mut room_by_key = HashMap::with_capacity(entries.len());
-                for (room, raw) in entries {
-                    if let Ok(ws_path) = WorkspacePath::parse(&raw) {
-                        // Keep the lowest-UUID winner on concurrent catalog conflicts.
-                        room_by_key.entry(ws_path.comparison_key()).or_insert(room);
-                        all_paths.push(ws_path);
+                let catalog = tx.file_catalog()?;
+                let resolver = catalog.resolver();
+                let (logical, existing, hint) = match resolve_existing_with_hint(raw_path, resolver)
+                {
+                    Ok(v) => v,
+                    Err(err) => {
+                        return Ok((ReadNoteOutcome::InvalidPath(err.to_string()), None));
                     }
-                }
-                let resolver = PathResolver::new(&all_paths);
-                let (logical, existing, hint) =
-                    match resolve_existing_with_hint(raw_path, &resolver) {
-                        Ok(v) => v,
-                        Err(err) => {
-                            return Ok((ReadNoteOutcome::InvalidPath(err.to_string()), None));
-                        }
-                    };
-                let Some(parsed) = existing else {
+                };
+                let found = existing.as_ref().and_then(|path| catalog.exact(path));
+                let Some(entry) = found else {
+                    let hint = hint.filter(|path| {
+                        resolver
+                            .resolve_existing(path)
+                            .is_some_and(|resolved| !catalog.is_archived(&resolved))
+                    });
                     return Ok((ReadNoteOutcome::Missing { logical, hint }, None));
                 };
-                let Some(room) = room_by_key.get(&parsed.comparison_key()).cloned() else {
-                    return Ok((ReadNoteOutcome::Missing { logical, hint }, None));
-                };
-                if !tx.contains(&room)? {
-                    return Ok((ReadNoteOutcome::Missing { logical, hint }, None));
-                }
-                let (checkpoint, applied_version) = tx.load_with_version(&room)?;
+                let parsed = &entry.path;
+                let room = &entry.room;
+                let (checkpoint, applied_version) = tx.load_with_version(room)?;
                 let text = checkpoint.document.get_text("content").to_string();
                 let created_at_ms = notes_peer::note_created_at_ms(&checkpoint.document);
                 let updated_at_ms = notes_peer::note_updated_at_ms(&checkpoint.document);
@@ -342,23 +317,26 @@ impl FolderWorkspace {
                     None
                 };
 
-                let display_path = canonical_tree_path_with_resolver(&parsed, &resolver);
+                let display_path = canonical_tree_path_with_resolver(parsed, resolver);
                 let note_id = room.strip_prefix("note/").unwrap_or(&room).to_string();
                 let mut structured_map = if structured {
-                    DocumentOutline::parse_with_resolver(&parsed, &text, Some(&resolver))
+                    DocumentOutline::parse_with_resolver(parsed, &text, Some(resolver))
                         .and_then(|outline| {
-                            outline.to_read_json(depth.unwrap_or(0), &|child_path| {
-                                let Some(child_room) =
-                                    room_by_key.get(&child_path.comparison_key())
-                                else {
-                                    return Ok(None);
-                                };
-                                if !tx.contains(child_room)? {
-                                    return Ok(None);
-                                }
-                                let cp = tx.load(child_room)?;
-                                Ok(Some(cp.document.get_text("content").to_string()))
-                            })
+                            outline.to_read_json(
+                                depth.unwrap_or(0),
+                                resolver,
+                                &|path| !catalog.is_archived(path),
+                                &|child_path| {
+                                    let Some(child) = catalog.exact(child_path) else {
+                                        return Ok(None);
+                                    };
+                                    if catalog.is_archived(child_path) {
+                                        return Ok(None);
+                                    }
+                                    let cp = tx.load(&child.room)?;
+                                    Ok(Some(cp.document.get_text("content").to_string()))
+                                },
+                            )
                         })
                         .ok()
                         .and_then(|val| match val {

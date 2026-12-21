@@ -91,12 +91,20 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Ls(args) => {
             let socket_path = args.socket.resolve_socket_path()?;
             let group = args.group.resolved();
-            run_list(&socket_path, group, args).await
+            if args.query.is_empty() {
+                run_list(&socket_path, group, args).await
+            } else {
+                spiti_commands::list_query(&socket_path, group.as_deref(), args).await
+            }
         }
         Command::Read(args) => {
             let socket_path = args.socket.resolve_socket_path()?;
             let group = args.group.resolved();
-            run_read(&socket_path, group, args).await
+            if args.query.is_empty() {
+                run_read(&socket_path, group, args).await
+            } else {
+                spiti_commands::read_query(&socket_path, group.as_deref(), args).await
+            }
         }
         Command::Edit(args) => {
             let socket_path = args.socket.resolve_socket_path()?;
@@ -801,7 +809,7 @@ async fn run_hooks_test(cfg: &ResolvedConfig, args: HookTestArgs) -> Result<()> 
         .endpoint_id()
         .parse()
         .context("parse local endpoint id")?;
-    let store = CheckpointStore::open(&db_path)?;
+    let mut store = CheckpointStore::open(&db_path)?;
     let group_name = if store.contains(PEOPLE_ROOM)? {
         Some(People::load(&store.load(PEOPLE_ROOM)?.document)?.group.name)
     } else {
@@ -836,11 +844,15 @@ async fn run_hooks_test(cfg: &ResolvedConfig, args: HookTestArgs) -> Result<()> 
     )?;
     let mut decision = evaluate_hook(&hook, &ctx);
     let mut search_error: Option<String> = None;
-    if decision.matched && hook.has_search_query() {
-        let roster = SearchRoster::from_peer(&peer);
-        let scope = catalog.scope(&store, hook.view_path.as_deref(), &ctx.path);
+    if decision.matched {
+        let scope = catalog.scope(&mut store, hook.view_path.as_deref(), &ctx.path, None);
         let search_outcome = match scope {
-            Ok(scope) => evaluate_search_query(&hook, &ctx, &roster, scope).await,
+            Ok(scope) if scope.is_archived() => Ok(false),
+            Ok(scope) if hook.has_search_query() => {
+                let roster = SearchRoster::from_peer(&peer);
+                evaluate_search_query(&hook, &ctx, &roster, scope).await
+            }
+            Ok(_) => Ok(true),
             Err(err) => Err(err),
         };
         match search_outcome {
@@ -1258,7 +1270,7 @@ async fn run_read(socket: &Path, group: Option<String>, args: ReadArgs) -> Resul
         socket,
         &ControlRequest::Read {
             group,
-            path: args.path,
+            path: args.path.context("specify a note path or a Notes query")?,
             depth: args.depth,
             session_id,
             structured: as_json,

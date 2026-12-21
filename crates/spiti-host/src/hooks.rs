@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use iroh::EndpointId;
 use notes_peer::{
     LocalNotes,
@@ -17,6 +17,7 @@ use notes_peer::{
     group::{PEOPLE_ROOM, People},
     history::{extract_note_changes_with_limit, note_last_saved_ms, parse_agent_session_message},
     logical_path::{LogicalPath, PathResolver},
+    view_definition::{ViewDefinition, capture_view_definitions},
     workspace::{CATALOG_ROOM, Catalog, CatalogEntry},
     workspace_path::WorkspacePath,
 };
@@ -442,6 +443,7 @@ pub struct NoteEventContext {
     pub path: String,
     pub logical_path: Option<String>,
     pub file_path: PathBuf,
+    pub note_metadata: notes_peer::NoteMetadata,
     pub timestamp_ms: i64,
     pub content_sha256: Option<String>,
     pub author_id: Option<String>,
@@ -566,9 +568,17 @@ pub fn evaluate_hook(hook: &HookConfig, ctx: &NoteEventContext) -> MatchDecision
 }
 
 pub struct HookSearchScope {
-    catalog_paths: Arc<[String]>,
+    catalog_paths: Vec<String>,
     view_path: Option<String>,
-    extra_notes: Vec<SearchEngineNote>,
+    view_definitions: Vec<ViewDefinition>,
+    unavailable_property_keys: Vec<String>,
+    target_archived: bool,
+}
+
+impl HookSearchScope {
+    pub fn is_archived(&self) -> bool {
+        self.target_archived
+    }
 }
 
 /// Hook View routing for a single catalog snapshot. Reading it never needs the search index.
@@ -576,7 +586,6 @@ pub struct HookSearchCatalog {
     generation: Option<(Vec<u8>, bool)>,
     entries: BTreeMap<String, Vec<CatalogEntry>>,
     path_keys: HashMap<Uuid, String>,
-    paths: Arc<[String]>,
     resolver: PathResolver,
 }
 
@@ -598,12 +607,10 @@ impl HookSearchCatalog {
             .collect();
         let winning_paths = entries.values().map(|claims| &claims[0].path);
         let resolver = PathResolver::new(winning_paths.clone());
-        let paths = winning_paths.map(|path| path.as_str().to_owned()).collect();
         Ok(Self {
             generation,
             entries,
             path_keys,
-            paths,
             resolver,
         })
     }
@@ -647,94 +654,54 @@ impl HookSearchCatalog {
         )
     }
 
-    /// Loads only the selected View and its base. The event body is supplied separately.
     pub fn scope(
         &self,
-        store: &CheckpointStore,
+        store: &mut CheckpointStore,
         view_path: Option<&str>,
         target_path: &str,
+        deleted_body: Option<&str>,
     ) -> Result<HookSearchScope> {
-        let mut scope = HookSearchScope {
-            catalog_paths: Arc::clone(&self.paths),
-            view_path: None,
-            extra_notes: Vec::new(),
-        };
-        let Some(view_path) = view_path else {
-            return Ok(scope);
-        };
-        let view_note = self.load_view(store, view_path, "view note")?;
-        let target_key = WorkspacePath::parse(target_path)?.comparison_key();
-        let view_key = WorkspacePath::parse(&view_note.path)?.comparison_key();
-        let base_note = extract_spiti_view_extends(&view_note.markdown)
-            .map(|path| self.load_view(store, &path, "base view note"))
-            .transpose()?;
-        scope.view_path = Some(view_note.path.clone());
-        if view_key != target_key {
-            scope.extra_notes.push(view_note);
-        }
-        if let Some(base_note) = base_note {
-            let base_key = WorkspacePath::parse(&base_note.path)?.comparison_key();
-            if base_key != target_key && base_key != view_key {
-                scope.extra_notes.push(base_note);
-            }
-        }
-        Ok(scope)
+        let catalog = store.file_catalog()?;
+        let target_archived = catalog
+            .is_archived_with_previous_content(&WorkspacePath::parse(target_path)?, deleted_body);
+        Self::make_search_scope(store, &catalog, view_path, target_archived)
     }
 
-    fn load_view(
-        &self,
+    fn make_search_scope(
         store: &CheckpointStore,
-        raw: &str,
-        label: &str,
-    ) -> Result<SearchEngineNote> {
-        let logical = LogicalPath::parse(raw)?;
-        // Hook config accepts a logical path or a stored Markdown filename.
-        let storage = self
-            .resolver
-            .resolve_existing(&logical)
-            .or_else(|| WorkspacePath::parse(logical.inner()).ok());
-        let entry = storage
-            .and_then(|path| self.winning_claim_at(&path.comparison_key()))
-            .with_context(|| format!("{label} '{logical}' not found in group"))?;
-        let room = format!("note/{}", entry.document);
-        ensure!(
-            store.contains(&room)?,
-            "{label} '{logical}' content room missing"
-        );
-        let document = store.load(&room)?.document;
-        let timestamp = now_epoch_ms();
-        Ok(SearchEngineNote {
-            path: entry.path.as_str().to_owned(),
-            markdown: document.get_text("content").to_string(),
-            created_at_ms: timestamp,
-            updated_at_ms: timestamp,
-            plugin_properties: HashMap::new(),
+        catalog: &notes_peer::checkpoint::FileCatalog,
+        view_path: Option<&str>,
+        target_archived: bool,
+    ) -> Result<HookSearchScope> {
+        let view_definitions = if target_archived {
+            Vec::new()
+        } else {
+            view_path
+                .map(|path| {
+                    capture_view_definitions(path, |definition| {
+                        store.read_view_definition(catalog, definition)
+                    })
+                })
+                .transpose()?
+                .unwrap_or_default()
+        };
+        let enabled = notes_peer::plugins::config::enabled_plugins_with(
+            |room| store.contains(room),
+            |room| store.load(room),
+        )?;
+        let unavailable_property_keys =
+            notes_peer::plugins::PluginRegistry::compiled().unavailable_note_properties(&enabled);
+        Ok(HookSearchScope {
+            catalog_paths: catalog
+                .active_paths()
+                .map(|path| path.as_str().to_owned())
+                .collect(),
+            view_path: view_definitions.first().map(|view| view.path.clone()),
+            view_definitions,
+            unavailable_property_keys,
+            target_archived,
         })
     }
-}
-
-fn extract_spiti_view_extends(markdown: &str) -> Option<String> {
-    let mut in_fence = false;
-    let mut json_buf = String::new();
-    for line in markdown.lines() {
-        let trimmed = line.trim();
-        if !in_fence {
-            if trimmed == "```spiti-view" {
-                in_fence = true;
-            }
-        } else if trimmed == "```" {
-            break;
-        } else {
-            json_buf.push_str(line);
-            json_buf.push('\n');
-        }
-    }
-    let val: serde_json::Value = serde_json::from_str(&json_buf).ok()?;
-    val.get("extends")?
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
 }
 
 fn build_search_engine_payload<'a>(
@@ -750,15 +717,20 @@ fn build_search_engine_payload<'a>(
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .or_else(|| roster.current_member_id.clone());
-    let mut notes = Vec::with_capacity(scope.extra_notes.len() + 1);
-    notes.push(SearchEngineNote {
+    let note = SearchEngineNote {
         path: ctx.path.clone(),
+        note_id: None,
         markdown: ctx.body.clone().unwrap_or_default(),
-        created_at_ms: ctx.timestamp_ms,
-        updated_at_ms: ctx.timestamp_ms,
-        plugin_properties: ctx.plugin_properties.clone(),
-    });
-    notes.extend(scope.extra_notes.iter().cloned());
+        created_at_ms: ctx.note_metadata.created_at_ms,
+        updated_at_ms: ctx.note_metadata.updated_at_ms,
+        properties: notes_peer::property_schema::resolve_note_properties(
+            ctx.body.as_deref().unwrap_or_default(),
+            &ctx.plugin_properties,
+            &ctx.note_metadata,
+            &notes_peer::plugins::PluginRegistry::compiled(),
+        )
+        .values,
+    };
     SearchEngineRequest {
         group_id: ctx.group_id.to_string(),
         member_id,
@@ -767,8 +739,11 @@ fn build_search_engine_payload<'a>(
         property_types: roster.property_types.clone(),
         plugin_owned_property_keys: notes_peer::plugins::PluginRegistry::compiled()
             .owned_property_keys(),
-        notes,
+        unavailable_property_keys: scope.unavailable_property_keys.clone(),
+        match_only: Some(true),
+        notes: vec![note],
         catalog_paths: &scope.catalog_paths,
+        view_definitions: &scope.view_definitions,
         view: hook.where_clause.as_ref().map(|where_clause| {
             serde_json::json!({
                 "viewAs": hook.view_as.as_deref().unwrap_or("notes"),
@@ -777,6 +752,7 @@ fn build_search_engine_payload<'a>(
         }),
         view_path: scope.view_path.clone(),
         time_zone: hook.time_zone.as_deref(),
+        now_ms: ctx.timestamp_ms,
     }
 }
 
@@ -800,6 +776,9 @@ pub async fn evaluate_search_query_with_engine(
     roster: &SearchRoster,
     scope: HookSearchScope,
 ) -> Result<bool> {
+    if scope.target_archived {
+        return Ok(false);
+    }
     let payload = build_search_engine_payload(hook, ctx, roster, &scope);
     let input_bytes =
         serde_json::to_vec(&payload).context("serialize spiti-search-engine payload")?;
@@ -1177,7 +1156,7 @@ fn truncate_utf8(input: &str, max_bytes: usize) -> String {
     format!("{}...", &input[..end])
 }
 
-fn now_epoch_ms() -> i64 {
+pub(crate) fn now_epoch_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -1582,6 +1561,7 @@ fn build_note_context(
             logical_path,
             file_path,
             timestamp_ms: now_epoch_ms(),
+            note_metadata: Default::default(),
             content_sha256: None,
             author_id: None,
             author_name: None,
@@ -1615,6 +1595,12 @@ fn build_note_context(
     } else {
         None
     };
+    let note_metadata = notes_peer::extract_note_metadata(
+        document,
+        store.author(),
+        Some(local_endpoint),
+        people.as_ref(),
+    );
     let latest = extract_note_changes_with_limit(
         document,
         store.author(),
@@ -1675,6 +1661,7 @@ fn build_note_context(
         logical_path,
         file_path,
         timestamp_ms,
+        note_metadata,
         content_sha256,
         author_id,
         author_name,
@@ -2211,6 +2198,7 @@ fn spawn_group_hook_watcher_with_engine(
                     // Reuse the catalog while draining ready hooks, without keeping the
                     // full snapshot resident while the watcher is idle.
                     let mut search_catalog = None;
+                    let mut file_catalog = None;
                     for ((note_uuid, hook_idx, _), pending_info) in ready {
                         let hook = &hooks[hook_idx];
                         let emit_note_saved = pending_info.is_explicit_save
@@ -2237,8 +2225,23 @@ fn spawn_group_hook_watcher_with_engine(
                             if !evaluate_hook(hook, &ctx).matched {
                                 return Ok(None);
                             }
+                            let seq = store.change_log().current_seq();
+                            if file_catalog.as_ref().is_none_or(|(captured, _)| *captured != seq) {
+                                file_catalog = Some((seq, store.file_catalog()?));
+                            }
+                            let Some((_, files)) = &file_catalog else { return Ok(None); };
+                            let previous = if ctx.event == HookEvent::NoteDeleted {
+                                ctx.body.as_deref()
+                            } else {
+                                None
+                            };
+                            if files.is_archived_with_previous_content(
+                                &WorkspacePath::parse(&ctx.path)?, previous
+                            ) {
+                                return Ok(None);
+                            }
                             let scope = hook.has_search_query().then(|| {
-                                catalog.scope(store, hook.view_path.as_deref(), &ctx.path)
+                                HookSearchCatalog::make_search_scope(store, files, hook.view_path.as_deref(), false)
                             });
                             Ok(Some((ctx, scope)))
                         });
@@ -2678,6 +2681,7 @@ mod tests {
             path: "projects/spiti/ideas/hooks.md".to_owned(),
             logical_path: None,
             file_path: PathBuf::from("/tmp/projects/spiti/ideas/hooks.md"),
+            note_metadata: Default::default(),
             timestamp_ms: 1_797_360_000_000,
             content_sha256: Some("abc123".to_owned()),
             author_id: Some("person-1".to_owned()),
@@ -3177,15 +3181,10 @@ mod tests {
         );
 
         // Wait for slow_hook's 2s debounce to elapse and verify it fires.
-        tokio::time::sleep(Duration::from_millis(2000)).await;
+        let result = wait_for_test_lines(&slow_file, 1).await?;
         let _ = stop_tx.send(true);
         let _ = handle.await;
-
-        assert!(
-            slow_file.exists(),
-            "2s debounce hook must fire after its own debounce window"
-        );
-        assert_eq!(fs::read_to_string(&slow_file)?.lines().count(), 1);
+        assert_eq!(result.lines().count(), 1);
         Ok(())
     }
 
@@ -3245,9 +3244,11 @@ mod tests {
         ctx.path = "projects/spiti/ideas/hooks/README.md".into();
         ctx.logical_path = Some("/projects/spiti/ideas/hooks/README".into());
         let scope = || HookSearchScope {
-            catalog_paths: vec![ctx.path.clone(), "projects/spiti/ideas/hooks.md".into()].into(),
+            catalog_paths: vec![ctx.path.clone(), "projects/spiti/ideas/hooks.md".into()],
             view_path: None,
-            extra_notes: Vec::new(),
+            view_definitions: Vec::new(),
+            unavailable_property_keys: Vec::new(),
+            target_archived: false,
         };
         let matched = evaluate_search_query_with_engine(
             &mock_engine,
@@ -3290,7 +3291,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn evaluate_search_query_view_path_includes_view_note_in_notes() -> Result<()> {
+    async fn evaluate_search_query_keeps_view_definition_out_of_notes() -> Result<()> {
         let dir = tempdir()?;
         let captured_path = dir.path().join("view_input.json");
         let mock_engine = dir.path().join("mock-view-engine.sh");
@@ -3305,20 +3306,19 @@ mod tests {
         let mut hook = sample_hook("view-path-hook", vec!["/usr/bin/true".into()]);
         hook.view_path = Some(" /views/work-board ".into());
 
-        let view_note = SearchEngineNote {
+        let view_note = ViewDefinition {
             path: "views/work-board.md".into(),
-            markdown:
-                "---\ntype: view\n---\n```json\n{\"where\":[\"status\",\"=\",\"open\"]}\n```\n"
-                    .into(),
-            created_at_ms: 1_797_360_000_000,
-            updated_at_ms: 1_797_360_000_000,
-            plugin_properties: HashMap::new(),
+            requested_path: "/views/work-board".into(),
+            directory: "/views".into(),
+            text: "```spiti-view\n{}\n```\n".into(),
         };
         let ctx = sample_ctx(false, None);
         let scope = HookSearchScope {
-            catalog_paths: vec![ctx.path.clone(), view_note.path.clone()].into(),
+            catalog_paths: vec![ctx.path.clone()],
             view_path: Some(view_note.path.clone()),
-            extra_notes: vec![view_note],
+            view_definitions: vec![view_note],
+            unavailable_property_keys: Vec::new(),
+            target_archived: false,
         };
         let matched = evaluate_search_query_with_engine(
             &mock_engine,
@@ -3334,9 +3334,9 @@ mod tests {
         assert!(sent["view"].is_null());
         assert_eq!(sent["viewPath"], "views/work-board.md");
         let notes = sent["notes"].as_array().unwrap();
-        assert_eq!(notes.len(), 2);
+        assert_eq!(notes.len(), 1);
         assert_eq!(notes[0]["path"], "projects/spiti/ideas/hooks.md");
-        assert_eq!(notes[1]["path"], "views/work-board.md");
+        assert_eq!(sent["viewDefinitions"][0]["path"], "views/work-board.md");
         Ok(())
     }
 
@@ -3396,30 +3396,33 @@ mod tests {
         assert_eq!(store.setting(index_version)?, None);
         let mut cache = None;
         let scope = HookSearchCatalog::cached(&mut cache, &store)?.scope(
-            &store,
+            &mut store,
             Some(" /views/child/ "),
             "projects/spiti/a.md",
+            None,
         )?;
         assert_eq!(scope.view_path.as_deref(), Some("views/child.md"));
         assert_eq!(scope.catalog_paths.len(), 2);
-        assert_eq!(scope.extra_notes.len(), 2);
-        assert_eq!(scope.extra_notes[0].path, "views/child.md");
-        assert_eq!(scope.extra_notes[1].path, "views/base.md");
+        assert_eq!(scope.view_definitions.len(), 2);
+        assert_eq!(scope.view_definitions[0].path, "views/child.md");
+        assert_eq!(scope.view_definitions[1].path, "views/base.md");
 
         let self_scope = HookSearchCatalog::load(&store)?.scope(
-            &store,
+            &mut store,
             Some("views/child.MD"),
             "views/child.md",
+            None,
         )?;
         assert_eq!(self_scope.view_path.as_deref(), Some("views/child.md"));
-        assert_eq!(self_scope.extra_notes.len(), 1);
-        assert_eq!(self_scope.extra_notes[0].path, "views/base.md");
+        assert_eq!(self_scope.view_definitions.len(), 2);
+        assert_eq!(self_scope.view_definitions[0].path, "views/child.md");
         let repeated = HookSearchCatalog::cached(&mut cache, &store)?.scope(
-            &store,
+            &mut store,
             Some("/views/child"),
             "projects/spiti/a.md",
+            None,
         )?;
-        assert!(Arc::ptr_eq(&scope.catalog_paths, &repeated.catalog_paths));
+        assert_eq!(scope.catalog_paths, repeated.catalog_paths);
 
         let replacement = Uuid::new_v4();
         let checkpoint = store.load(CATALOG_ROOM)?;
@@ -3443,14 +3446,14 @@ mod tests {
             },
         )?;
         let refreshed = HookSearchCatalog::cached(&mut cache, &store)?.scope(
-            &store,
+            &mut store,
             Some("/views/child"),
             "projects/spiti/a.md",
+            None,
         )?;
-        assert!(!Arc::ptr_eq(&scope.catalog_paths, &refreshed.catalog_paths));
-        assert_eq!(refreshed.extra_notes.len(), 1);
-        assert_eq!(refreshed.extra_notes[0].markdown, replacement_body);
-        assert_eq!(store.setting(index_version)?, None);
+        assert_eq!(refreshed.view_definitions.len(), 1);
+        assert_eq!(refreshed.view_definitions[0].text, replacement_body);
+        assert!(store.setting(index_version)?.is_some());
         Ok(())
     }
 
@@ -3889,9 +3892,7 @@ esac
             Ok(())
         })?;
 
-        tokio::time::sleep(Duration::from_millis(400)).await;
-
-        let raw = fs::read_to_string(&payloads_file)?;
+        let raw = wait_for_test_lines(&payloads_file, 1).await?;
         let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
         assert_eq!(
             lines.len(),
@@ -3918,11 +3919,9 @@ esac
             Ok(())
         })?;
 
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        let raw_after = wait_for_test_lines(&payloads_file, 2).await?;
         let _ = stop_tx.send(true);
         let _ = handle.await;
-
-        let raw_after = fs::read_to_string(&payloads_file)?;
         let lines_after: Vec<&str> = raw_after.lines().filter(|l| !l.trim().is_empty()).collect();
         assert_eq!(
             lines_after.len(),
@@ -3973,7 +3972,7 @@ esac
 
         let endpoint = iroh::SecretKey::from_bytes(&[1; 32]).public();
         let mut cache = None;
-        let mut process = |store: &CheckpointStore, note_uuid| -> Result<_> {
+        let mut process = |store: &mut CheckpointStore, note_uuid| -> Result<_> {
             let catalog = HookSearchCatalog::cached(&mut cache, store)?;
             let Some(ctx) = process_ready_note(
                 store,
@@ -3991,23 +3990,23 @@ esac
             else {
                 return Ok(None);
             };
-            let scope = catalog.scope(store, Some("/views/shared"), &ctx.path)?;
+            let scope = catalog.scope(store, Some("/views/shared"), &ctx.path, None)?;
             Ok(Some((ctx, scope)))
         };
-        assert!(process(&store, loser)?.is_none());
-        let (ctx, scope) = process(&store, winner)?.expect("winner should dispatch");
+        assert!(process(&mut store, loser)?.is_none());
+        let (ctx, scope) = process(&mut store, winner)?.expect("winner should dispatch");
         assert_eq!(ctx.event, HookEvent::NoteCreated);
         assert_eq!(ctx.path, winning_path.as_str());
         assert_eq!(ctx.effective_logical_path(), "/views/shared");
         assert_eq!(ctx.body.as_deref(), Some(winning_body));
         assert_eq!(scope.view_path.as_deref(), Some(winning_path.as_str()));
-        assert!(scope.extra_notes.is_empty());
-        assert_eq!(scope.catalog_paths.as_ref(), &[winning_path.as_str()]);
+        assert_eq!(scope.view_definitions.len(), 1);
+        assert_eq!(scope.catalog_paths, &[winning_path.as_str()]);
 
         let catalog = Catalog::load(&checkpoint.document)?;
         catalog.delete(&checkpoint.document, loser)?;
         store.save(CATALOG_ROOM, &checkpoint)?;
-        assert!(process(&store, loser)?.is_none());
+        assert!(process(&mut store, loser)?.is_none());
         // The configured View must remain resolvable for the deletion path. Here we
         // exercise the event itself because the deleted note was also the View.
         catalog.delete(&checkpoint.document, winner)?;

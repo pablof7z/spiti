@@ -989,7 +989,7 @@ class WorkspaceStore(
         fallbackGroupName: String,
     ) {
         val snapshotData = withContext(Dispatchers.IO) {
-            val savedNotes = notes.notes()
+            val savedNotes = notes.localEditorSnapshot()
             val savedAssets = runCatching { notes.listAssets() }.getOrDefault(emptyList())
             val folderIcons = runCatching { notes.folderIconAssets() }.getOrDefault(emptyMap())
             val localAssetPaths = HashMap<String, String>(savedAssets.size)
@@ -2369,7 +2369,7 @@ class WorkspaceStore(
                 val normalized = WorkspacePath.normalize(candidate) ?: error("Invalid note path")
                 if (peer.createNoteIfAbsent(normalized, markdown)) return@withContext normalized
                 knownPaths.add(normalized)
-                knownPaths.addAll(peer.notes().map { it.path })
+                knownPaths.addAll(peer.localEditorSnapshot().map { it.path })
             }
             error("Couldn't find an unused name for the new note.")
         }
@@ -2743,7 +2743,7 @@ class WorkspaceStore(
                             destDir = destDir,
                         )
                         notes.nudgeSync()
-                        moved to notes.notes()
+                        moved to notes.localEditorSnapshot()
                     }
                     val pathMapping = moveResult.noteMapping
                     val byLowerAfter = afterNotes.associateBy { it.path.lowercase(Locale.ROOT) }

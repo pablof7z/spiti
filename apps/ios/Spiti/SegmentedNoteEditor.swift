@@ -58,10 +58,8 @@ struct SegmentedNoteEditor: View {
     var onArchiveLink: ((String) -> Void)? = nil
     var folderSort: SortSpec = .defaultFolder
     var collapseWindow: FolderCollapseWindow = .default
-    var showArchived: Bool = false
     var onChangeFolderSort: ((SortSpec) -> Void)? = nil
     var onChangeCollapseWindow: ((FolderCollapseWindow) -> Void)? = nil
-    var onToggleShowArchived: (() -> Void)? = nil
     let onTapImage: (String, String) -> Void
     let onTapAttachmentFile: (URL) -> Void
     let onAttach: (EditorAttachmentAction) -> Void
@@ -263,7 +261,6 @@ struct SegmentedNoteEditor: View {
         session.syncLinkListDisplayOptions(LinkListDisplayOptions(
             folderSort: folderSort,
             collapseWindow: collapseWindow,
-            showArchived: showArchived,
             allowsFolderSortControls: onChangeFolderSort != nil
         ))
         session.liveMarkers = liveMarkers
@@ -718,10 +715,8 @@ struct SegmentedNoteEditor: View {
                                     selectedRowIDs: selectedRowIDs,
                                     folderSort: folderSort,
                                     collapseWindow: collapseWindow,
-                                    showArchived: showArchived,
                                     onChangeFolderSort: onChangeFolderSort,
                                     onChangeCollapseWindow: onChangeCollapseWindow,
-                                    onToggleShowArchived: onToggleShowArchived,
                                     onToggleExpanded: {
                                         session.toggleLinkListExpanded(blockID: blockID)
                                     },
@@ -1576,7 +1571,6 @@ struct SegmentedNoteEditor: View {
             session.syncLinkListDisplayOptions(LinkListDisplayOptions(
                 folderSort: folderSort,
                 collapseWindow: collapseWindow,
-                showArchived: showArchived,
                 allowsFolderSortControls: onChangeFolderSort != nil
             ))
         }
@@ -1584,15 +1578,6 @@ struct SegmentedNoteEditor: View {
             session.syncLinkListDisplayOptions(LinkListDisplayOptions(
                 folderSort: folderSort,
                 collapseWindow: collapseWindow,
-                showArchived: showArchived,
-                allowsFolderSortControls: onChangeFolderSort != nil
-            ))
-        }
-        .onChange(of: showArchived) { _, _ in
-            session.syncLinkListDisplayOptions(LinkListDisplayOptions(
-                folderSort: folderSort,
-                collapseWindow: collapseWindow,
-                showArchived: showArchived,
                 allowsFolderSortControls: onChangeFolderSort != nil
             ))
         }

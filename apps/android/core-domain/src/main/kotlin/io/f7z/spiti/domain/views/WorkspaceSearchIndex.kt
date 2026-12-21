@@ -255,7 +255,6 @@ class WorkspaceSearchIndex internal constructor(
     internal val calendarLowerPaths: Set<String>,
     private val allEntryIds: IntArray,
     private val activeEntryIds: IntArray,
-    private val archivedEntryIds: IntArray,
     private val contactEntryIds: IntArray,
     private val viewEntryIds: IntArray,
     private val nonContactNonViewEntryIds: IntArray,
@@ -277,7 +276,6 @@ class WorkspaceSearchIndex internal constructor(
     private val updatedAtIndex: DayBucketIndex,
     private val allTodoGroupIds: IntArray,
     private val todoGroupsActive: IntArray,
-    private val todoGroupsArchived: IntArray,
     private val todoGroupsContact: IntArray,
     private val todoGroupsCalendar: IntArray,
     private val todoGroupsByStatus: Map<String, IntArray>,
@@ -294,7 +292,6 @@ class WorkspaceSearchIndex internal constructor(
     private val todoGroupsUpdatedAt: DayBucketIndex,
     private val allCalendarItemIds: IntArray,
     private val calItemsActive: IntArray,
-    private val calItemsArchived: IntArray,
     private val calItemsContact: IntArray,
     private val calItemsByTag: Map<String, IntArray>,
     private val calItemsByPropertyKey: Map<String, IntArray>,
@@ -341,16 +338,11 @@ class WorkspaceSearchIndex internal constructor(
 
     internal fun planEntryCandidates(
         group: FilterGroup,
-        archived: ArchiveFilterMode,
         contactsOnlyDefault: Boolean,
         includeViewNotes: Boolean,
         context: ViewEvaluator.Context,
     ): IntArray {
-        var universe = when (archived) {
-            ArchiveFilterMode.EXCLUDE -> activeEntryIds
-            ArchiveFilterMode.INCLUDE -> allEntryIds
-            ArchiveFilterMode.ONLY -> archivedEntryIds
-        }
+        var universe = activeEntryIds
         if (contactsOnlyDefault) {
             universe = PostingList.intersect(universe, contactEntryIds)
         }
@@ -386,14 +378,9 @@ class WorkspaceSearchIndex internal constructor(
 
     internal fun planTodoGroupCandidates(
         group: FilterGroup,
-        archived: ArchiveFilterMode,
         context: ViewEvaluator.Context,
     ): IntArray {
-        val universe = when (archived) {
-            ArchiveFilterMode.EXCLUDE -> todoGroupsActive
-            ArchiveFilterMode.INCLUDE -> allTodoGroupIds
-            ArchiveFilterMode.ONLY -> todoGroupsArchived
-        }
+        val universe = todoGroupsActive
         if (universe.isEmpty()) return PostingList.EMPTY
         val tables = PlannerTables(
             universe = universe,
@@ -423,14 +410,9 @@ class WorkspaceSearchIndex internal constructor(
 
     internal fun planCalendarItemCandidates(
         group: FilterGroup,
-        archived: ArchiveFilterMode,
         context: ViewEvaluator.Context,
     ): IntArray {
-        val universe = when (archived) {
-            ArchiveFilterMode.EXCLUDE -> calItemsActive
-            ArchiveFilterMode.INCLUDE -> allCalendarItemIds
-            ArchiveFilterMode.ONLY -> calItemsArchived
-        }
+        val universe = calItemsActive
         if (universe.isEmpty()) return PostingList.EMPTY
         val tables = PlannerTables(
             universe = universe,
@@ -845,7 +827,6 @@ class WorkspaceSearchIndex internal constructor(
 
             val allEntryIds = IntArray(entries.size) { it }
             val activeEntries = IntBuf()
-            val archivedEntries = IntBuf()
             val contactEntries = IntBuf()
             val viewEntries = IntBuf()
             val nonContactNonViewEntries = IntBuf()
@@ -870,7 +851,7 @@ class WorkspaceSearchIndex internal constructor(
 
             for (i in entries.indices) {
                 val entry = entries[i]
-                if (entry.isArchived) archivedEntries.add(i) else activeEntries.add(i)
+                if (!(entry.isArchived)) activeEntries.add(i)
                 if (entry.isContact) contactEntries.add(i)
                 if (entry.isView) viewEntries.add(i)
                 if (!entry.isContact && !entry.isView) nonContactNonViewEntries.add(i)
@@ -927,7 +908,6 @@ class WorkspaceSearchIndex internal constructor(
             // Todo groups
             val allTodoGroupIds = IntArray(todos.sourceGroups.size) { it }
             val todoGroupsActive = IntBuf()
-            val todoGroupsArchived = IntBuf()
             val todoGroupsContact = IntBuf()
             val todoGroupsCalendar = IntBuf()
             val todoGroupsByStatus = HashMap<String, IntBuf>()
@@ -946,7 +926,7 @@ class WorkspaceSearchIndex internal constructor(
             for (i in todos.sourceGroups.indices) {
                 val g = todos.sourceGroups[i]
                 val entry = entriesByLowerPath[g.pagePath.lowercase(Locale.ROOT)]
-                if (entry?.isArchived == true) todoGroupsArchived.add(i) else todoGroupsActive.add(i)
+                if (!(entry?.isArchived == true)) todoGroupsActive.add(i)
                 if (g.isContact) todoGroupsContact.add(i)
                 if (g.dueDate != null || entry?.calendarDate != null || entry?.dateRangeStartMs != null) {
                     todoGroupsCalendar.add(i)
@@ -996,7 +976,6 @@ class WorkspaceSearchIndex internal constructor(
             // Calendar items
             val allCalendarItemIds = IntArray(calendar.items.size) { it }
             val calItemsActive = IntBuf()
-            val calItemsArchived = IntBuf()
             val calItemsContact = IntBuf()
             val calItemsByTag = HashMap<String, IntBuf>()
             val calItemsByPropertyKey = HashMap<String, IntBuf>()
@@ -1014,7 +993,7 @@ class WorkspaceSearchIndex internal constructor(
             for (i in calendar.items.indices) {
                 val item = calendar.items[i]
                 val entry = entriesByLowerPath[item.pagePath.lowercase(Locale.ROOT)]
-                if (entry?.isArchived == true) calItemsArchived.add(i) else calItemsActive.add(i)
+                if (!(entry?.isArchived == true)) calItemsActive.add(i)
                 if (item.isContact) calItemsContact.add(i)
                 for (t in item.effectiveTags) calItemsByTag.getOrPut(t) { IntBuf() }.add(i)
                 val fmStatus = item.frontmatterProperties["status"]?.lowercase(Locale.ROOT).orEmpty()
@@ -1055,7 +1034,6 @@ class WorkspaceSearchIndex internal constructor(
                 calendarLowerPaths = calendarLowerPaths,
                 allEntryIds = allEntryIds,
                 activeEntryIds = activeEntries.toIntArray(),
-                archivedEntryIds = archivedEntries.toIntArray(),
                 contactEntryIds = contactEntries.toIntArray(),
                 viewEntryIds = viewEntries.toIntArray(),
                 nonContactNonViewEntryIds = nonContactNonViewEntries.toIntArray(),
@@ -1077,7 +1055,6 @@ class WorkspaceSearchIndex internal constructor(
                 updatedAtIndex = DayBucketIndex.build(updatedPairs),
                 allTodoGroupIds = allTodoGroupIds,
                 todoGroupsActive = todoGroupsActive.toIntArray(),
-                todoGroupsArchived = todoGroupsArchived.toIntArray(),
                 todoGroupsContact = todoGroupsContact.toIntArray(),
                 todoGroupsCalendar = todoGroupsCalendar.toIntArray(),
                 todoGroupsByStatus = todoGroupsByStatus.freeze(),
@@ -1094,7 +1071,6 @@ class WorkspaceSearchIndex internal constructor(
                 todoGroupsUpdatedAt = DayBucketIndex.build(todoUpdatedPairs),
                 allCalendarItemIds = allCalendarItemIds,
                 calItemsActive = calItemsActive.toIntArray(),
-                calItemsArchived = calItemsArchived.toIntArray(),
                 calItemsContact = calItemsContact.toIntArray(),
                 calItemsByTag = calItemsByTag.freeze(),
                 calItemsByPropertyKey = calItemsByPropertyKey.freeze(),
