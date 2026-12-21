@@ -716,6 +716,7 @@ struct ItemSortContext: Sendable {
     let presenceByPath: [String: NotePresenceInfo]
     let propertyRegistry: PropertyRegistry
     let roster: HouseholdRoster?
+    let resolvedPropertiesByPath: [String: [String: String]]
 
     static let empty = ItemSortContext(propertyRegistry: .empty, roster: nil)
 
@@ -725,7 +726,8 @@ struct ItemSortContext: Sendable {
         propertiesAreResolved: Bool = false,
         presenceByPath: [String: NotePresenceInfo] = [:],
         propertyRegistry: PropertyRegistry,
-        roster: HouseholdRoster?
+        roster: HouseholdRoster?,
+        resolvedPropertiesByPath: [String: [String: String]] = [:]
     ) {
         var normalizedPlugins: [String: [String: String]] = [:]
         normalizedPlugins.reserveCapacity(computedPropertiesByPath.count)
@@ -744,6 +746,7 @@ struct ItemSortContext: Sendable {
         self.presenceByPath = normalizedPresence
         self.propertyRegistry = propertyRegistry
         self.roster = roster
+        self.resolvedPropertiesByPath = resolvedPropertiesByPath
     }
 
     func computedProperties(forPath path: String) -> [String: String] {
@@ -752,6 +755,14 @@ struct ItemSortContext: Sendable {
 
     func lastPresence(forPath path: String) -> Date? {
         presenceByPath[path.lowercased()]?.lastSeenAt
+    }
+
+    func properties(forPath path: String, authored: [String: String]) -> [String: String] {
+        resolvedPropertiesByPath[path] ?? authored
+    }
+
+    func hasResolvedProperties(forPath path: String) -> Bool {
+        propertiesAreResolved || resolvedPropertiesByPath[path] != nil
     }
 
     func sortableItem(for entry: WorkspaceEntrySummary) -> SortableItem {
@@ -763,10 +774,10 @@ struct ItemSortContext: Sendable {
             updatedAt: entry.updatedAt,
             lastPresence: presenceByPath[lowerPath]?.lastSeenAt,
             matchingCount: nil,
-            properties: entry.frontmatterProperties,
+            properties: properties(forPath: entry.path, authored: entry.frontmatterProperties),
             computedProperties: computedPropertiesByPath[lowerPath] ?? [:],
             ownedPropertyKeys: ownedPropertyKeys,
-            propertiesAreResolved: propertiesAreResolved,
+            propertiesAreResolved: hasResolvedProperties(forPath: entry.path),
             propertyRegistry: propertyRegistry,
             roster: roster
         )

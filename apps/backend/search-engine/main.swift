@@ -285,7 +285,7 @@ private func evaluate(_ request: Request) throws -> Response {
     var activeView: WorkspaceView
     if let rawViewPath = request.viewPath?.trimmingCharacters(in: .whitespacesAndNewlines),
        !rawViewPath.isEmpty {
-        let lookup: (String) -> (path: String, markdown: String, directory: CanonicalLogicalPath)? = { target in
+        let lookup: (String) -> (path: String, markdown: String, directory: CanonicalLogicalPath?)? = { target in
             guard let definition = request.viewDefinitions?.first(where: {
                 $0.path.caseInsensitiveCompare(target) == .orderedSame
                     || $0.requestedPath.caseInsensitiveCompare(target) == .orderedSame

@@ -78,6 +78,16 @@ pub struct PeerNote {
     pub remote_version: String,
     pub content_hash: String,
     pub edit_base: Arc<PeerNoteEditBase>,
+    pub resolved_properties: HashMap<String, String>,
+    pub archived_ancestor_path: Option<String>,
+}
+
+#[derive(uniffi::Record)]
+pub struct PeerWorkspaceSnapshot {
+    pub notes: Vec<PeerNote>,
+    pub roster: Option<PeerRoster>,
+    pub property_types: HashMap<String, String>,
+    pub unavailable_property_keys: Vec<String>,
 }
 
 /// The snapshot an editor used to produce an edit. The note ID prevents a
@@ -1288,8 +1298,11 @@ impl LocalNotes {
         (|| -> Result<_> {
             let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
             let catalog = store.file_catalog()?;
+            let context = self.property_read_context(&store)?;
             self.read_notes_from_rooms(
                 &store,
+                &context,
+                &catalog,
                 catalog
                     .active()
                     .map(|note| (note.room.as_str(), &note.path)),
@@ -1298,21 +1311,65 @@ impl LocalNotes {
         .map_err(|_| WorkspaceError::Read)
     }
 
-    /// The local editor cache consumes the replication inventory to support exact archived opens.
-    /// Use notes() for discovery.
-    pub fn local_editor_snapshot(&self) -> Result<Vec<PeerNote>, WorkspaceError> {
+    /// Captures the editor's exact-open inventory and the admitted discovery paths together.
+    pub fn local_editor_snapshot(&self) -> Result<PeerWorkspaceSnapshot, WorkspaceError> {
         (|| -> Result<_> {
-            let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+            let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+            let context = self.property_read_context(&store)?;
+            let files = store.file_catalog()?;
             let checkpoint = store.load(CATALOG_ROOM)?;
             let catalog = Catalog::load(&checkpoint.document)?;
             let rooms: Vec<_> = catalog
                 .entries()
                 .map(|entry| (format!("note/{}", entry.document), entry.path))
                 .collect();
-            self.read_notes_from_rooms(
+            let notes = self.read_notes_from_rooms(
                 &store,
+                &context,
+                &files,
                 rooms.iter().map(|(room, path)| (room.as_str(), path)),
-            )
+            )?;
+            Ok(PeerWorkspaceSnapshot {
+                notes,
+                roster: self.roster_from_people(context.people.as_ref()),
+                property_types: Self::property_registry_locked(&store)?,
+                unavailable_property_keys: self
+                    .plugin_registry()
+                    .unavailable_note_properties(&context.enabled_plugins),
+            })
+        })()
+        .map_err(|_| WorkspaceError::Read)
+    }
+
+    pub fn file_archive_ancestors(&self) -> Result<HashMap<String, String>, WorkspaceError> {
+        (|| -> Result<_> {
+            let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+            let files = store.file_catalog()?;
+            Ok(files.archive_ancestors())
+        })()
+        .map_err(|_| WorkspaceError::Read)
+    }
+
+    pub fn resolved_properties_at(
+        &self,
+        path: String,
+    ) -> Result<HashMap<String, String>, WorkspaceError> {
+        (|| -> Result<_> {
+            let path = WorkspacePath::parse(&path)?;
+            let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+            let entry = editor_note_entry(&store, &path)?;
+            let room = format!("note/{}", entry.document);
+            let checkpoint = store.load(&room)?;
+            let markdown = checkpoint.document.get_text("content").to_string();
+            let context = self.property_read_context(&store)?;
+            let (resolved, _) = self.project_note_properties(
+                &store,
+                &context,
+                &room,
+                &markdown,
+                &checkpoint.document,
+            )?;
+            Ok(resolved.values)
         })()
         .map_err(|_| WorkspaceError::Read)
     }
@@ -1803,13 +1860,14 @@ impl LocalNotes {
     fn read_notes_from_rooms<'a>(
         &self,
         store: &CheckpointStore,
+        context: &PropertyReadContext,
+        files: &crate::checkpoint::FileCatalog,
         rooms: impl IntoIterator<Item = (&'a str, &'a WorkspacePath)>,
     ) -> Result<Vec<PeerNote>> {
         let local_author = store.author();
         let local_fork_authors = store.local_fork_authors()?;
-        let people = GroupMobile::people(store)?;
+        let people = context.people.as_ref();
         let current_member_id = people
-            .as_ref()
             .and_then(|roster| roster.peers.get(&self.peer.endpoint_id()))
             .and_then(|peer| peer.person);
         let mut available = Vec::new();
@@ -1818,20 +1876,21 @@ impl LocalNotes {
                 let note_id =
                     Uuid::parse_str(room.strip_prefix("note/").context("invalid note room")?)?;
                 let checkpoint = store.load(room)?;
-                let meta = crate::history::extract_note_metadata(
-                    &checkpoint.document,
-                    local_author,
-                    Some(self.peer.endpoint_id()),
-                    people.as_ref(),
-                );
                 let markdown = checkpoint.document.get_text("content").to_string();
+                let (properties, meta) = self.project_note_properties(
+                    store,
+                    context,
+                    room,
+                    &markdown,
+                    &checkpoint.document,
+                )?;
                 let vv = checkpoint.document.oplog_vv();
                 let remote_version = remote_version_token(
                     &vv,
                     local_author,
                     &local_fork_authors,
                     current_member_id,
-                    people.as_ref(),
+                    people,
                 );
                 let content_hash = blake3::hash(markdown.as_bytes()).to_hex().to_string();
                 available.push(PeerNote {
@@ -1854,6 +1913,10 @@ impl LocalNotes {
                         note_id,
                         version: vv,
                     }),
+                    resolved_properties: properties.values,
+                    archived_ancestor_path: files
+                        .archive_ancestor(path)
+                        .map(|ancestor| ancestor.as_str().to_owned()),
                 });
             }
         }

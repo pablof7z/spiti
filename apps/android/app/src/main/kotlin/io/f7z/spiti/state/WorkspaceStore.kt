@@ -989,7 +989,7 @@ class WorkspaceStore(
         fallbackGroupName: String,
     ) {
         val snapshotData = withContext(Dispatchers.IO) {
-            val savedNotes = notes.localEditorSnapshot()
+            val workspace = notes.localEditorSnapshot()
             val savedAssets = runCatching { notes.listAssets() }.getOrDefault(emptyList())
             val folderIcons = runCatching { notes.folderIconAssets() }.getOrDefault(emptyMap())
             val localAssetPaths = HashMap<String, String>(savedAssets.size)
@@ -998,20 +998,21 @@ class WorkspaceStore(
                     localAssetPaths[asset.path.lowercase(Locale.ROOT)] = localPath
                 }
             }
-            val roster = notes.roster()?.toDomainRoster()
+            val roster = workspace.roster?.toDomainRoster()
             val groupId = notes.groupId() ?: fallbackGroupId
             val groupName = notes.groupName() ?: fallbackGroupName
             val autoHide = runCatching { notes.autoHideProperties() }
                 .getOrDefault(DEFAULT_AUTO_HIDE_KEYS)
             val rawPathSettings = runCatching { notes.pathSettings() }.getOrDefault(emptyMap())
-            val propertyRegistry = PropertyRegistry.fromWireMap(runCatching { notes.propertyRegistry() }.getOrDefault(emptyMap()))
+            val propertyRegistry = PropertyRegistry.fromWireMap(workspace.propertyTypes)
             val syncSnap = runCatching { notes.syncSnapshot() }.getOrNull()
             val profile = storageLayout.loadProfile()
             val avatar = storageLayout.loadProfileAvatar()
             val localSettings = localSettingsStore.load()
             val registry = storageLayout.loadGroupRegistry()
             LoadedWorkspaceSnapshot(
-                savedNotes = savedNotes,
+                savedNotes = workspace.notes,
+                unavailablePropertyKeys = workspace.unavailablePropertyKeys.toSet(),
                 savedAssets = savedAssets,
                 localAssetPaths = localAssetPaths,
                 folderIcons = folderIcons,
@@ -1098,6 +1099,9 @@ class WorkspaceStore(
                 modifiedAtMsForPath = { updatedAtMap[it] ?: 0L },
                 createdAtMsForPath = { createdAtMap[it] ?: 0L },
                 propertyRegistry = snapshotData.propertyRegistry,
+                resolvedPropertiesByPath = snapshotData.savedNotes.associate { it.path to it.resolvedProperties },
+                archiveAncestors = snapshotData.savedNotes.mapNotNull { note -> note.archivedAncestorPath?.let { note.path to it } }.toMap(),
+                unavailablePropertyKeys = snapshotData.unavailablePropertyKeys,
             )
             val nodes = WorkspaceSidebarTree.build(
                 entries = index.entries.filterNot { it.isView || it.isArchived },
@@ -3420,6 +3424,7 @@ class WorkspaceStore(
 
 private data class LoadedWorkspaceSnapshot(
     val savedNotes: List<PeerNote>,
+    val unavailablePropertyKeys: Set<String>,
     val savedAssets: List<PeerAssetMeta>,
     val localAssetPaths: Map<String, String>,
     val folderIcons: Map<String, String>,

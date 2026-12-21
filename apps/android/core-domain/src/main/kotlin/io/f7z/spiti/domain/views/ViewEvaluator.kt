@@ -40,6 +40,21 @@ data class ViewEvaluationResult(
 }
 
 object ViewEvaluator {
+    fun unavailableProperty(view: WorkspaceView, index: WorkspaceIndex): String? {
+        val unavailable = index.unavailablePropertyKeys
+        if (unavailable.isEmpty()) return null
+        fun firstUnavailable(group: FilterGroup): String? = group.children.firstNotNullOfOrNull { node ->
+            when (node) {
+                is FilterNode.Group -> firstUnavailable(node.group)
+                is FilterNode.Rule -> (node.rule.field as? FilterField.Property)?.key
+                    ?.takeIf { PropertySchema.normalizeKey(it) in unavailable }
+            }
+        }
+        return firstUnavailable(view.filter) ?: view.sort.clauses.firstNotNullOfOrNull { clause ->
+            (clause.key as? SortKey.Property)?.key?.takeIf { PropertySchema.normalizeKey(it) in unavailable }
+        }
+    }
+
     class Context(
         val index: WorkspaceIndex,
         val textForPath: (String) -> String,
@@ -53,7 +68,7 @@ object ViewEvaluator {
         pathMetadata: PathMetadataStore = PathMetadataStore(),
     ) {
         val unseenPaths: Set<String> = unseenPaths.map { it.lowercase(Locale.ROOT) }.toSet()
-        val metadata = WorkspaceItemMetadata(groupPresenceByPath, pathMetadata)
+        val metadata = WorkspaceItemMetadata(groupPresenceByPath, pathMetadata, index.resolvedPropertiesByPath)
         val itemSortContext = ItemSortContext(metadata, zoneId, index.propertyRegistry, roster)
 
         val today: LocalDate get() = now.atZone(zoneId).toLocalDate()
@@ -64,7 +79,9 @@ object ViewEvaluator {
         extraSearchText: String = "",
         context: Context
     ): ViewEvaluationResult {
-        if (view.archived == ArchiveFilterMode.ONLY) return ViewEvaluationResult.EMPTY
+        if (view.archived == ArchiveFilterMode.ONLY || unavailableProperty(view, context.index) != null) {
+            return ViewEvaluationResult.EMPTY
+        }
         var effectiveGroup = view.filter
         val trimmedExtra = extraSearchText.trim()
         if (trimmedExtra.isNotEmpty()) {

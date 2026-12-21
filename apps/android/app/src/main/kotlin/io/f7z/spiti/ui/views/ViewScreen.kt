@@ -287,6 +287,10 @@ internal fun BrokenViewContent(
             title = "Nested View Extension"
             description = "“${resolution.basePath}” already extends another view. Only one level of extension is supported."
         }
+        is ViewResolution.InvalidDefinition -> {
+            title = "Invalid View"
+            description = resolution.message
+        }
         else -> {
             title = "View Removed"
             description = "This view is no longer available."

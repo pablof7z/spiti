@@ -367,6 +367,12 @@ struct ViewDetailView: View {
                 title: "Nested View Extension",
                 message: "“\(basePath)” already extends another view. Only one level of extension is supported."
             )
+        } else if case .invalidDefinition(let message) = currentResolution() {
+            ContentUnavailableView {
+                Label("Invalid View", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(message)
+            }
         } else {
             ContentUnavailableView {
                 Label("View Removed", systemImage: "line.3.horizontal.decrease.circle")

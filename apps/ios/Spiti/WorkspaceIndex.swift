@@ -369,6 +369,7 @@ struct WorkspaceIndex {
             propertyRegistry: PropertyRegistry = .empty,
             isHiddenScope: ((String) -> Bool)? = nil,
             pathCatalog: LogicalPathCatalog? = nil,
+            archiveAncestors: [String: String]? = nil,
             resolvedPropertiesForPath: (String) -> [String: String]? = { _ in nil }
         ) -> WorkspaceIndex {
             Self.buildCount &+= 1
@@ -413,7 +414,7 @@ struct WorkspaceIndex {
                 return page
             }
             pages = livePages
-            return WorkspaceIndex.assemble(ordered, isHiddenScope: isHiddenScope, pathCatalog: pathCatalog)
+            return WorkspaceIndex.assemble(ordered, isHiddenScope: isHiddenScope, pathCatalog: pathCatalog, archiveAncestors: archiveAncestors)
         }
     }
 
@@ -540,14 +541,15 @@ struct WorkspaceIndex {
     private static func assemble(
         _ pages: [Page],
         isHiddenScope: ((String) -> Bool)? = nil,
-        pathCatalog existingPathCatalog: LogicalPathCatalog? = nil
+        pathCatalog existingPathCatalog: LogicalPathCatalog? = nil,
+        archiveAncestors: [String: String]? = nil
     ) -> WorkspaceIndex {
         let pathCatalog = existingPathCatalog ?? LogicalPathCatalog(storagePaths: pages.map(\.summary.path))
         // Pass 1: collect companion directories of all directly archived non-root notes.
-        let archivedDirsByLowerPrefix = archivedCompanionDirs(
+        let archivedDirsByLowerPrefix = archiveAncestors == nil ? archivedCompanionDirs(
             fromDirectlyArchivedPaths: pages.compactMap { $0.summary.isDirectlyArchived ? $0.summary.path : nil },
             pathCatalog: pathCatalog
-        )
+        ) : [:]
 
         // Pass 2: resolve outermost archived ancestor per entry and build derived aggregates.
         var resolvedEntries: [WorkspaceEntrySummary] = []
@@ -562,7 +564,7 @@ struct WorkspaceIndex {
 
         for page in pages {
             var summary = page.summary
-            summary.archivedAncestorPath = archivedAncestorPath(
+            summary.archivedAncestorPath = archiveAncestors?[summary.path] ?? archivedAncestorPath(
                 for: summary.path,
                 archivedDirsByLowerPrefix: archivedDirsByLowerPrefix
             )
@@ -1109,7 +1111,8 @@ struct WorkspaceLinkMetadataIndex {
             modifiedAtForPath: (String) -> Date,
             createdAtForPath: (String) -> Date?,
             isHiddenScope: ((String) -> Bool)?,
-            pathCatalog: LogicalPathCatalog
+            pathCatalog: LogicalPathCatalog,
+            archiveAncestors: [String: String]? = nil
         ) -> WorkspaceLinkMetadataIndex {
             var nextCache: [String: CachedMetadata] = [:]
             nextCache.reserveCapacity(paths.count)
@@ -1177,15 +1180,15 @@ struct WorkspaceLinkMetadataIndex {
 
             cachedByPath = nextCache
 
-            let archivedDirsByLowerPrefix = WorkspaceIndex.archivedCompanionDirs(
+            let archivedDirsByLowerPrefix = archiveAncestors == nil ? WorkspaceIndex.archivedCompanionDirs(
                 fromDirectlyArchivedPaths: directlyArchivedPaths,
                 pathCatalog: pathCatalog
-            )
+            ) : [:]
 
             var resolvedEntries: [WorkspaceEntrySummary] = []
             resolvedEntries.reserveCapacity(rawSummaries.count)
             for var summary in rawSummaries {
-                summary.archivedAncestorPath = WorkspaceIndex.archivedAncestorPath(
+                summary.archivedAncestorPath = archiveAncestors?[summary.path] ?? WorkspaceIndex.archivedAncestorPath(
                     for: summary.path,
                     archivedDirsByLowerPrefix: archivedDirsByLowerPrefix
                 )

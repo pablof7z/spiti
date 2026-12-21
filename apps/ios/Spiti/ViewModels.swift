@@ -1712,6 +1712,7 @@ enum ViewResolution: Equatable {
     case resolved(view: WorkspaceView, basePath: String?)
     case unresolvedBase(missingPath: String)
     case chainedExtensionNotAllowed(basePath: String)
+    case invalidDefinition(String)
 
     var resolvedView: WorkspaceView? {
         if case .resolved(let view, _) = self { return view }
@@ -1983,28 +1984,28 @@ enum ViewDocument {
     static func executionView(
         path: String,
         markdown: String,
-        directory: CanonicalLogicalPath,
-        lookup: (String) -> (path: String, markdown: String, directory: CanonicalLogicalPath)?
+        directory: CanonicalLogicalPath?,
+        lookup: (String) -> (path: String, markdown: String, directory: CanonicalLogicalPath?)?
     ) throws -> WorkspaceView {
         let (decoded, title, icon) = try executionDefinition(path: path, markdown: markdown)
         var payload = decoded
-        if let filter = payload.filter {
+        if let directory, let filter = payload.filter {
             payload.filter = try ViewEvaluator.prepare(filter, directory: directory)
         }
         guard let basePath = payload.extendsPath else {
             return materialize(payload, path: path, title: title, icon: icon)
         }
         guard let base = lookup(basePath) else {
-            throw ViewQueryError.invalid("View '\(path)' extends missing View '\(basePath)'.")
+            throw ViewQueryError.missingBase(view: path, base: basePath)
         }
         let (basePayload, baseTitle, baseIcon) = try executionDefinition(path: base.path, markdown: base.markdown)
         guard basePayload.extendsPath == nil else {
-            throw ViewQueryError.invalid("View '\(path)' cannot extend '\(basePath)' because it already extends a View.")
+            throw ViewQueryError.chainedBase(view: path, base: base.path)
         }
-        let baseView = try ViewEvaluator.prepare(
-            materialize(basePayload, path: base.path, title: baseTitle, icon: baseIcon),
-            directory: base.directory
-        )
+        var baseView = materialize(basePayload, path: base.path, title: baseTitle, icon: baseIcon)
+        if let directory = base.directory {
+            baseView = try ViewEvaluator.prepare(baseView, directory: directory)
+        }
         return merge(
             base: baseView,
             override: payload,
@@ -2895,10 +2896,16 @@ struct ViewQueryKey: CodingKey {
 
 enum ViewQueryError: LocalizedError {
     case invalid(String)
+    case missingBase(view: String, base: String)
+    case chainedBase(view: String, base: String)
 
     var errorDescription: String? {
         switch self {
         case .invalid(let message): return message
+        case .missingBase(let view, let base):
+            return "View '\(view)' extends missing View '\(base)'."
+        case .chainedBase(let view, let base):
+            return "View '\(view)' cannot extend '\(base)' because it already extends a View."
         }
     }
 }

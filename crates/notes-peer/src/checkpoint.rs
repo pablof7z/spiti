@@ -214,7 +214,7 @@ pub struct FileCatalog {
     paths: Vec<WorkspacePath>,
     notes: Vec<CatalogNote>,
     by_path: HashMap<String, usize>,
-    archived_roots: HashSet<String>,
+    archived_roots: HashMap<String, WorkspacePath>,
 }
 
 pub struct CatalogNote {
@@ -274,11 +274,12 @@ impl FileCatalog {
         }
 
         let resolver = PathResolver::new(&paths);
-        let archive_roots: HashSet<_> = direct_archives
-            .iter()
-            .map(|path| resolver.logical_for_storage(path))
-            .filter(|path| path.parent().is_some())
-            .map(|path| path.comparison_key())
+        let archive_roots = direct_archives
+            .into_iter()
+            .filter_map(|path| {
+                let logical = resolver.logical_for_storage(&path);
+                logical.parent().map(|_| (logical.comparison_key(), path))
+            })
             .collect();
         let by_path = notes
             .iter()
@@ -312,6 +313,28 @@ impl FileCatalog {
         self.is_archived_with_previous_content(path, None)
     }
 
+    pub fn archive_ancestor(&self, path: &WorkspacePath) -> Option<&WorkspacePath> {
+        let mut ancestor = self.resolver.logical_for_storage(path).parent();
+        let mut archived = None;
+        while let Some(candidate) = ancestor {
+            if let Some(path) = self.archived_roots.get(&candidate.comparison_key()) {
+                archived = Some(path);
+            }
+            ancestor = candidate.parent();
+        }
+        archived
+    }
+
+    pub fn archive_ancestors(&self) -> HashMap<String, String> {
+        self.paths
+            .iter()
+            .filter_map(|path| {
+                self.archive_ancestor(path)
+                    .map(|ancestor| (path.as_str().to_owned(), ancestor.as_str().to_owned()))
+            })
+            .collect()
+    }
+
     pub fn is_archived_with_previous_content(
         &self,
         path: &WorkspacePath,
@@ -325,7 +348,10 @@ impl FileCatalog {
         }
         let mut ancestor = Some(logical);
         while let Some(candidate) = ancestor {
-            if self.archived_roots.contains(&candidate.comparison_key()) {
+            if self
+                .archived_roots
+                .contains_key(&candidate.comparison_key())
+            {
                 return true;
             }
             ancestor = candidate.parent();

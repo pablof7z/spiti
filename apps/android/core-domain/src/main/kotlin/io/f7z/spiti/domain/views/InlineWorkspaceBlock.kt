@@ -48,6 +48,10 @@ sealed interface InlineWorkspaceBlock {
                 InlineWorkspaceIssue.InvalidFilterPath(resolution.operand),
                 boardPath,
             )
+            is ViewResolution.InvalidDefinition -> return InlineWorkspaceContent.Unavailable(
+                InlineWorkspaceIssue.InvalidView,
+                boardPath,
+            )
         }
         return when (this) {
             is View -> {

@@ -11,6 +11,7 @@ data class NotePresenceSummary(
 class WorkspaceItemMetadata(
     presenceByPath: Map<String, NotePresenceSummary>,
     private val metadata: PathMetadataStore,
+    private val resolvedPropertiesByPath: Map<String, Map<String, String>> = emptyMap(),
 ) {
     private val presenceByPath = presenceByPath.mapKeys { (path, _) -> WorkspacePath.presenceKey(path) }
 
@@ -18,6 +19,15 @@ class WorkspaceItemMetadata(
 
     fun computedProperties(path: String): Map<String, String> = metadata.computedProperties(path)
 
-    fun propertyValue(path: String, key: String, frontmatter: Map<String, String>): String? =
-        PropertySchema.valueFromFields(key, frontmatter) { computedProperties(path) }
+    fun resolvedProperties(path: String): Map<String, String>? {
+        val properties = resolvedPropertiesByPath[path] ?: return null
+        val active = presenceFor(path)?.activeNames?.takeIf { it.isNotEmpty() }?.joinToString(", ")
+        return if (active == null) properties - "active_presence" else properties + ("active_presence" to active)
+    }
+
+    fun propertyValue(path: String, key: String, frontmatter: Map<String, String>): String? {
+        val resolved = resolvedProperties(path)
+        return if (resolved != null) resolved[PropertySchema.normalizeKey(key)]
+        else PropertySchema.valueFromFields(key, frontmatter) { computedProperties(path) }
+    }
 }

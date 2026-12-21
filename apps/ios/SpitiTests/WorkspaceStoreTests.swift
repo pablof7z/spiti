@@ -1209,6 +1209,21 @@ final class WorkspaceStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testStoredViewRejectsInvalidRuleInsteadOfReturningEveryNote() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("spiti-invalid-view-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("note.md", text: "# Ordinary note\n")
+        store.edit("views/broken.md", text: "---\ntype: view\n---\n# Broken\n\n```spiti-view\n{\"where\":[\"text\",\"contains\"]}\n```\n")
+
+        guard case .invalidDefinition = store.resolveView(at: "views/broken.md") else {
+            return XCTFail("Expected the stored View to reject a rule with no operand")
+        }
+        XCTAssertNotNil(store.view(at: "views/broken.md"))
+    }
+
+    @MainActor
     func testArchiveStatusCacheUpdatesAcrossBodyEditsAndArchiveToggle() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("spiti-archive-cache-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

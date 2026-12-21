@@ -24,6 +24,7 @@ data class SortableItem(
     val pluginProperties: Map<String, String> = emptyMap(),
     val propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
     val roster: HouseholdRoster? = null,
+    val resolvedProperties: Map<String, String>? = null,
 )
 
 class ItemSortContext(
@@ -38,7 +39,8 @@ class ItemSortContext(
         zone: ZoneId = ZoneId.systemDefault(),
         propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
         roster: HouseholdRoster? = null,
-    ) : this(WorkspaceItemMetadata(presenceByPath, metadata), zone, propertyRegistry, roster)
+        resolvedPropertiesByPath: Map<String, Map<String, String>> = emptyMap(),
+    ) : this(WorkspaceItemMetadata(presenceByPath, metadata, resolvedPropertiesByPath), zone, propertyRegistry, roster)
 
     fun forEntry(entry: WorkspaceEntrySummary): SortableItem = forPath(
         title = entry.title,
@@ -67,6 +69,7 @@ class ItemSortContext(
             pluginProperties = metadata.computedProperties(path),
             propertyRegistry = propertyRegistry,
             roster = roster,
+            resolvedProperties = metadata.resolvedProperties(path),
         )
     }
 }
@@ -120,14 +123,15 @@ object ItemSorter {
         SortKey.LastPresence -> item.lastPresence?.let { Value.Date(it) }
         SortKey.MatchingCount -> item.matchingCount?.toDouble()?.let { Value.Number(it) }
         is SortKey.Property -> {
-            val raw = PropertySchema.valueFromFields(key.key, item.properties) { item.pluginProperties }
+            val resolved = item.resolvedProperties
+            val raw = if (resolved != null) resolved[PropertySchema.normalizeKey(key.key)]
+                else PropertySchema.valueFromFields(key.key, item.properties) { item.pluginProperties }
             raw?.trim()?.takeIf { it.isNotEmpty() }?.let { parse(it, key.key, item, zone) }
         }
     }
 
     private fun parse(raw: String, key: String, item: SortableItem, zone: ZoneId): Value {
-        val type = if (PropertySchema.isPluginComputedKey(key)) PropertySchema.inferType(raw)
-            else item.propertyRegistry.resolvedType(key, raw)
+        val type = item.propertyRegistry.resolvedType(key, raw)
         return when (val parsed = PropertySchema.parseValue(raw, type, zone)) {
             is ParsedPropertyValue.DateValue -> Value.Date(parsed.date.atStartOfDay(zone).toInstant())
             is ParsedPropertyValue.DateTimeValue -> Value.Date(Instant.ofEpochMilli(parsed.epochMs))

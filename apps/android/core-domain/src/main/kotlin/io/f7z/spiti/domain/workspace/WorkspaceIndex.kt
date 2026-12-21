@@ -106,6 +106,8 @@ class WorkspaceIndex(
     val allPropertyKeys: List<String> = emptyList(),
     val summaryPropertyKeys: List<String> = emptyList(),
     val propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
+    val resolvedPropertiesByPath: Map<String, Map<String, String>> = emptyMap(),
+    val unavailablePropertyKeys: Set<String> = emptySet(),
 ) {
     val iconsByPath: Map<String, String> = buildMap {
         for (summary in this@WorkspaceIndex.entries) {
@@ -359,6 +361,9 @@ class WorkspaceIndex(
             createdAtMsForPath: (String) -> Long = { 0L },
             zoneId: ZoneId = ZoneId.systemDefault(),
             propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
+            resolvedPropertiesByPath: Map<String, Map<String, String>> = emptyMap(),
+            archiveAncestors: Map<String, String>? = null,
+            unavailablePropertyKeys: Set<String> = emptySet(),
         ): WorkspaceIndex {
             if (cachedZone != zoneId) {
                 pages.clear()
@@ -386,7 +391,7 @@ class WorkspaceIndex(
             }
             pages.clear()
             pages.putAll(livePages)
-            return assemble(ordered, propertyRegistry)
+            return assemble(ordered, propertyRegistry, resolvedPropertiesByPath, archiveAncestors, unavailablePropertyKeys)
         }
     }
 
@@ -463,7 +468,7 @@ class WorkspaceIndex(
                 assignedMemberIds = setOfNotNull(pageMetadata.assignedToMemberId),
                 mentionedMemberIds = pageMetadata.bodyMentionedMemberIds,
                 isView = document.isView,
-                isDirectlyArchived = document.isArchived,
+                isDirectlyArchived = document.isArchived && !path.equals(WorkspacePath.ROOT_README, ignoreCase = true),
                 checklistPreview = twoLinePreview(previewBody, omittingTitle = explicitTitle)
             )
 
@@ -479,7 +484,13 @@ class WorkspaceIndex(
             )
         }
 
-        private fun assemble(pages: List<Page>, propertyRegistry: PropertyRegistry): WorkspaceIndex {
+        private fun assemble(
+            pages: List<Page>,
+            propertyRegistry: PropertyRegistry,
+            resolvedPropertiesByPath: Map<String, Map<String, String>>,
+            archiveAncestors: Map<String, String>?,
+            unavailablePropertyKeys: Set<String>,
+        ): WorkspaceIndex {
             val globalTagCounts = mutableMapOf<String, Int>()
             val contactTagCounts = mutableMapOf<String, Int>()
             val todoGroups = mutableListOf<WorkspaceTodoPageGroup>()
@@ -491,7 +502,7 @@ class WorkspaceIndex(
 
             val catalog = WorkspacePath.Catalog(pages.map { it.summary.path })
             val archivedFolders = linkedMapOf<String, String>()
-            for (page in pages) {
+            for (page in if (archiveAncestors == null) pages else emptyList()) {
                 val summary = page.summary
                 if (!summary.isDirectlyArchived) continue
                 val directory = catalog.companionDirectory(summary.path)
@@ -500,7 +511,7 @@ class WorkspaceIndex(
             val entries = pages.map { page ->
                 val summary = page.summary
                 var directory = WorkspacePath.parentDirectory(catalog.companionDirectory(summary.path))
-                var ancestor: String? = null
+                var ancestor = archiveAncestors?.get(summary.path)
                 while (directory.isNotEmpty() && archivedFolders.isNotEmpty()) {
                     val candidate = archivedFolders[directory.lowercase(Locale.ROOT)]
                     if (candidate != null && !candidate.equals(summary.path, ignoreCase = true)) ancestor = candidate
@@ -556,6 +567,8 @@ class WorkspaceIndex(
                 allPropertyKeys = allPropertyKeys,
                 summaryPropertyKeys = summaryPropertyKeys,
                 propertyRegistry = propertyRegistry,
+                resolvedPropertiesByPath = resolvedPropertiesByPath,
+                unavailablePropertyKeys = unavailablePropertyKeys,
             )
         }
 

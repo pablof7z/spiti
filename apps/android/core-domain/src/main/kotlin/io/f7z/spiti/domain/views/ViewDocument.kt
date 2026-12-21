@@ -24,6 +24,7 @@ sealed interface ViewResolution {
     data class UnresolvedBase(val missingPath: String) : ViewResolution
     data class ChainedExtensionNotAllowed(val basePath: String) : ViewResolution
     data class InvalidFilterPath(val operand: String) : ViewResolution
+    data class InvalidDefinition(val message: String) : ViewResolution
 }
 
 object ViewDocument {
@@ -240,7 +241,7 @@ object ViewDocument {
             id = path, title = title, icon = icon, isPinned = false,
             filter = FilterGroup(id = "where"), authoredOptions = emptySet(),
         )
-        val payload = extractViewBlockJSON(doc.body)?.let(::parseBlock) ?: return defaults
+        val payload = extractViewBlockJSON(doc.body)?.let(::parseBlock) ?: return null
         return payload.applyTo(defaults).copy(
             extendsPath = payload.extendsPath,
             authoredOptions = payload.authoredOptions,

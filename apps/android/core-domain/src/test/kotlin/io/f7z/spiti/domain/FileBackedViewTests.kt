@@ -228,6 +228,30 @@ class FileBackedViewTests {
     }
 
     @Test
+    fun `missing rule operand rejects a stored view`() {
+        val source = "---\ntype: view\n---\n# Broken\n\n```spiti-view\n{\"where\":[\"text\",\"contains\"]}\n```\n"
+        assertNull(ViewDocument.parse("views/broken.md", source))
+    }
+
+    @Test
+    fun `view uses the checkpoint property and archive observations`() {
+        val notes = mapOf(
+            "note.md" to "---\npriority: guessed\n---\n# Note\n",
+            "archive/child.md" to "# Child\n",
+        )
+        val projection = notes.keys.associateWith { mapOf("priority" to "confirmed") }
+        val index = WorkspaceIndex.PageCache().build(
+            paths = notes.keys.toList(), textForPath = notes::getValue, modifiedAtMsForPath = { 0L },
+            resolvedPropertiesByPath = projection,
+            archiveAncestors = mapOf("archive/child.md" to "archive.md"),
+        )
+        val filter = ViewQueryWire.decodeFilter(Json.parseToJsonElement("""["property:priority","=","confirmed"]"""))
+        val context = ViewEvaluator.Context(index, notes::getValue, null)
+        val view = WorkspaceView(title = "Confirmed", filter = filter)
+        assertEquals(setOf("note.md"), ViewEvaluator.evaluate(view, context = context).matchingNotePaths)
+    }
+
+    @Test
     fun `an archived shadowed readme leaves the sibling branch active`() {
         val notes = mapOf(
             "work.md" to "# Work\n",

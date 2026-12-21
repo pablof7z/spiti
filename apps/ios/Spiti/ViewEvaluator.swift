@@ -128,6 +128,8 @@ enum ViewEvaluator {
         let calendar: Calendar
         let includeHidden: Bool
         let isScopeHidden: ((String) -> Bool)?
+        let resolvedPropertiesByPath: [String: [String: String]]
+        let unavailablePropertyKeys: Set<String>
 
         init(
             index: WorkspaceIndex,
@@ -144,7 +146,9 @@ enum ViewEvaluator {
             now: Date = Date(),
             calendar: Calendar = .current,
             includeHidden: Bool = false,
-            isScopeHidden: ((String) -> Bool)? = nil
+            isScopeHidden: ((String) -> Bool)? = nil,
+            resolvedPropertiesByPath: [String: [String: String]] = [:],
+            unavailablePropertyKeys: Set<String> = []
         ) {
             self.index = index
             self.textForPath = textForPath
@@ -175,6 +179,8 @@ enum ViewEvaluator {
             self.calendar = calendar
             self.includeHidden = includeHidden
             self.isScopeHidden = isScopeHidden
+            self.resolvedPropertiesByPath = resolvedPropertiesByPath
+            self.unavailablePropertyKeys = unavailablePropertyKeys
         }
 
         var itemSortContext: ItemSortContext {
@@ -184,7 +190,8 @@ enum ViewEvaluator {
                 propertiesAreResolved: propertiesAreResolved,
                 presenceByPath: presenceByPath,
                 propertyRegistry: propertyRegistry,
-                roster: roster
+                roster: roster,
+                resolvedPropertiesByPath: resolvedPropertiesByPath
             )
         }
     }
@@ -260,7 +267,8 @@ enum ViewEvaluator {
         restricting restriction: FilterGroup? = nil,
         context: Context
     ) -> ViewEvaluationResult {
-        guard view.archived != .only else { return .empty }
+        guard view.archived != .only,
+              (try? validateOperands(view.filter, registry: context.propertyRegistry, unavailable: context.unavailablePropertyKeys)) != nil else { return .empty }
         var effectiveGroup = restriction.map { ViewDocument.conjoin(view.filter, $0) } ?? view.filter
         let trimmedExtra = extraSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedExtra.isEmpty {
@@ -1473,12 +1481,13 @@ enum ViewEvaluator {
         context: Context
     ) -> Bool {
         let normalizedKey = PropertySchema.normalizeKey(key)
+        let resolved = context.resolvedPropertiesByPath[path]
         let actual = PropertySchema.resolvedScalar(
             forKey: normalizedKey,
-            authored: properties,
+            authored: resolved ?? properties,
             computed: context.computedPropertiesByPath[path.lowercased()] ?? [:],
             ownedKeys: context.ownedPropertyKeys,
-            isComplete: context.propertiesAreResolved
+            isComplete: context.propertiesAreResolved || resolved != nil
         )
         let trimmedActual = actual?.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasValue = !(trimmedActual?.isEmpty ?? true)
@@ -1679,10 +1688,10 @@ enum ViewEvaluator {
                 updatedAt: group.updatedAt,
                 lastPresence: sortContext.lastPresence(forPath: group.pagePath),
                 matchingCount: group.items.count,
-                properties: entry?.frontmatterProperties ?? [:],
+                properties: sortContext.properties(forPath: group.pagePath, authored: entry?.frontmatterProperties ?? [:]),
                 computedProperties: sortContext.computedProperties(forPath: group.pagePath),
                 ownedPropertyKeys: sortContext.ownedPropertyKeys,
-                propertiesAreResolved: sortContext.propertiesAreResolved,
+                propertiesAreResolved: sortContext.hasResolvedProperties(forPath: group.pagePath),
                 propertyRegistry: sortContext.propertyRegistry,
                 roster: sortContext.roster
             )
@@ -1704,10 +1713,10 @@ enum ViewEvaluator {
                 updatedAt: item.updatedAt,
                 lastPresence: sortContext.lastPresence(forPath: item.pagePath),
                 matchingCount: nil,
-                properties: entry?.frontmatterProperties ?? [:],
+                properties: sortContext.properties(forPath: item.pagePath, authored: entry?.frontmatterProperties ?? [:]),
                 computedProperties: sortContext.computedProperties(forPath: item.pagePath),
                 ownedPropertyKeys: sortContext.ownedPropertyKeys,
-                propertiesAreResolved: sortContext.propertiesAreResolved,
+                propertiesAreResolved: sortContext.hasResolvedProperties(forPath: item.pagePath),
                 propertyRegistry: sortContext.propertyRegistry,
                 roster: sortContext.roster
             )

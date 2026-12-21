@@ -119,6 +119,7 @@ final class WorkspaceStore: ObservableObject {
             pinnedViewSummariesTick += 1
         }
         if activeChanged {
+            let affected = Set(activePresenceByPath.keys).union(activeByPath.keys)
             activePresenceByPath = activeByPath
             var presenceFieldsByPath: [String: [PathMetadataField]] = [:]
             for (path, peers) in activeByPath where !peers.isEmpty {
@@ -141,6 +142,14 @@ final class WorkspaceStore: ObservableObject {
                 }
             }
             pathMetadata.replaceSource(.presence, byPath: presenceFieldsByPath)
+            for path in affected {
+                guard let storagePath = notePath(path), resolvedPropertyRows[storagePath] != nil else { continue }
+                if case .text(let names)? = presenceFieldsByPath[path]?.first?.value {
+                    resolvedPropertyRows[storagePath]?[PresenceMetadataField.active] = names
+                } else {
+                    resolvedPropertyRows[storagePath]?.removeValue(forKey: PresenceMetadataField.active)
+                }
+            }
         }
         groupPresenceTick += 1
     }
@@ -269,6 +278,10 @@ final class WorkspaceStore: ObservableObject {
     private var noteSummaryCache: [NoteSummaryCacheKey: NoteSummary] = [:]
     private var parsedViewCacheRevisionTick = -1
     private var parsedViewCache: [String: WorkspaceView?] = [:]
+    private var resolvedViewCache: [String: ViewResolution] = [:]
+    private var resolvedPropertyRows: [String: [String: String]] = [:]
+    private var unavailablePropertyKeys: Set<String> = []
+    private var archiveAncestors: [String: String] = [:]
     private var cachedViewSidebarSummariesKey: ViewSidebarSummariesCacheKey?
     private var cachedViewSidebarSummaries: [ViewSidebarSummary] = []
     #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
@@ -679,7 +692,8 @@ final class WorkspaceStore: ObservableObject {
             ownedPropertyKeys: ownedPropertyKeys,
             presenceByPath: presenceByPath,
             propertyRegistry: propertyRegistry,
-            roster: roster
+            roster: roster,
+            resolvedPropertiesByPath: resolvedPropertyRows
         )
     }
 
@@ -1075,6 +1089,7 @@ final class WorkspaceStore: ObservableObject {
 
     private struct ReloadSnapshot: Sendable {
         let saved: [PeerNote]
+        let unavailablePropertyKeys: Set<String>
         let remoteRoster: HouseholdRoster?
         let remoteGroupID: UUID?
         let groupName: String?
@@ -1088,8 +1103,8 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private nonisolated static func fetchReloadSnapshot(notes: LocalNotes) throws -> ReloadSnapshot {
-        let saved = try notes.localEditorSnapshot()
-        let remoteRoster = try notes.roster().map { replica in
+        let workspace = try notes.localEditorSnapshot()
+        let remoteRoster = workspace.roster.map { replica in
             HouseholdRoster(currentMemberID: replica.currentMemberId.flatMap(UUID.init(uuidString:)),
                             members: replica.members.compactMap { person in
                 guard let id = UUID(uuidString: person.id) else { return nil }
@@ -1114,12 +1129,13 @@ final class WorkspaceStore: ObservableObject {
                 decodedPathSettings[path] = node
             }
         }
-        let decodedPropertyRegistry = PropertyRegistry(wireMap: (try? notes.propertyRegistry()) ?? [:])
+        let decodedPropertyRegistry = PropertyRegistry(wireMap: workspace.propertyTypes)
         let peerAssets = try? notes.listAssets()
         let folderIcons = (try? notes.folderIconAssets()) ?? [:]
         let syncSnapshot = notes.syncSnapshot()
         return ReloadSnapshot(
-            saved: saved,
+            saved: workspace.notes,
+            unavailablePropertyKeys: Set(workspace.unavailablePropertyKeys),
             remoteRoster: remoteRoster,
             remoteGroupID: remoteGroupID,
             groupName: name,
@@ -1179,6 +1195,13 @@ final class WorkspaceStore: ObservableObject {
 
     private func applyReloadSnapshot(_ snapshot: ReloadSnapshot) {
         let saved = snapshot.saved
+        let propertyRows = Dictionary(saved.map { ($0.path, $0.resolvedProperties) }, uniquingKeysWith: { first, _ in first })
+        let nextAncestors = Dictionary(saved.compactMap { note in note.archivedAncestorPath.map { (note.path, $0) } }, uniquingKeysWith: { first, _ in first })
+        let archiveScopeChanged = archiveAncestors != nextAncestors
+        archiveAncestors = nextAncestors
+        let resolvedPropertiesChanged = resolvedPropertyRows != propertyRows || unavailablePropertyKeys != snapshot.unavailablePropertyKeys
+        resolvedPropertyRows = propertyRows
+        unavailablePropertyKeys = snapshot.unavailablePropertyKeys
         let previous = markdown
         let files = Dictionary(saved.map { ($0.path, $0.markdown) }, uniquingKeysWith: { first, _ in first })
         editorSnapshots = Dictionary(saved.map { note in
@@ -1267,7 +1290,7 @@ final class WorkspaceStore: ObservableObject {
         let sortCollapseSettingsChanged = (folderSortAndCollapseSignature != previousSortCollapseSig)
         let changed = (previous != files)
         updateFiles(files, createdAt: createdDates, modifiedAt: dates)
-        if hiddenSettingsChanged || propertyRegistryChanged {
+        if hiddenSettingsChanged || propertyRegistryChanged || resolvedPropertiesChanged || archiveScopeChanged {
             sidebarRevisionTick += 1
             todosRevisionTick += 1
             viewsDefinitionRevisionTick += 1
@@ -1439,7 +1462,7 @@ final class WorkspaceStore: ObservableObject {
     func copyNotesForOfflineUse(to local: WorkspaceStore) throws {
         let localNotes = local.notes
         let drafts = failedDrafts.mapValues(\.markdown)
-        let saved = try notes.localEditorSnapshot()
+        let saved = try notes.localEditorSnapshot().notes
         for note in saved {
             try localNotes.saveNote(path: note.path, markdown: drafts[note.path] ?? note.markdown)
         }
@@ -1631,7 +1654,9 @@ final class WorkspaceStore: ObservableObject {
                 isHiddenScope: hasAnyHidden ? { scopePath in
                     currentHiddenSignature.isHidden(scopePath: scopePath)
                 } : nil,
-                pathCatalog: pathCatalog
+                pathCatalog: pathCatalog,
+                archiveAncestors: archiveAncestors,
+                resolvedPropertiesForPath: { self.failedDrafts[$0] == nil ? self.resolvedPropertyRows[$0] : nil }
             )
             cachedIndexTick = revisionTick
             cachedIndexAssetTick = assetRevisionTick
@@ -1669,7 +1694,8 @@ final class WorkspaceStore: ObservableObject {
             isHiddenScope: hasAnyHidden ? { scopePath in
                 hiddenSignature.isHidden(scopePath: scopePath)
             } : nil,
-            pathCatalog: pathCatalog
+            pathCatalog: pathCatalog,
+            archiveAncestors: archiveAncestors
         )
         cachedLinkMetadataKey = key
         return cachedLinkMetadata
@@ -2617,6 +2643,7 @@ final class WorkspaceStore: ObservableObject {
             }
             sidebarSignatureByPath[path] = newSig
             markdown[path] = text
+            resolvedPropertyRows[path] = try? notes.resolvedPropertiesAt(path: path)
             let isNewPath = (createdAtByPath[path] == nil)
             if isNewPath {
                 createdAtByPath[path] = now
@@ -2673,6 +2700,7 @@ final class WorkspaceStore: ObservableObject {
             sidebarRevisionTick += 1
         }
         if topologyChanged {
+            if let nextAncestors = try? notes.fileArchiveAncestors() { archiveAncestors = nextAncestors }
             directoryTopologyRevision += 1
         }
         if sidebarChanged || frontmatterChanged {
@@ -2932,7 +2960,7 @@ final class WorkspaceStore: ObservableObject {
 
         localWriteGeneration &+= 1
         try? reload()
-        if let savedAfter = try? notes.localEditorSnapshot() {
+        if let savedAfter = try? notes.localEditorSnapshot().notes {
             let fingerprintsAfter = savedAfter.map {
                 SeenNoteFingerprint(
                     noteID: $0.noteId,
@@ -3126,6 +3154,7 @@ final class WorkspaceStore: ObservableObject {
         if parsedViewCacheRevisionTick != viewsDefinitionRevisionTick {
             parsedViewCacheRevisionTick = viewsDefinitionRevisionTick
             parsedViewCache.removeAll(keepingCapacity: true)
+            resolvedViewCache.removeAll(keepingCapacity: true)
         }
         if let cached = parsedViewCache[normalized] {
             return cached
@@ -3137,9 +3166,24 @@ final class WorkspaceStore: ObservableObject {
 
     func resolveView(at path: String) -> ViewResolution? {
         guard let raw = view(at: path) else { return nil }
-        return ViewDocument.resolve(raw) { [weak self] basePath in
-            self?.view(at: basePath)
+        if let resolved = resolvedViewCache[raw.id] { return resolved }
+        let resolved: ViewResolution
+        do {
+            let view = try ViewDocument.executionView(path: raw.id, markdown: text(for: raw.id), directory: nil) { basePath in
+                guard let base = self.view(at: basePath) else { return nil }
+                return (base.id, text(for: base.id), nil)
+            }
+            try ViewEvaluator.validateOperands(view.filter, registry: propertyRegistry, unavailable: unavailablePropertyKeys)
+            resolved = .resolved(view: view, basePath: view.extendsPath)
+        } catch ViewQueryError.missingBase(_, let base) {
+            resolved = .unresolvedBase(missingPath: base)
+        } catch ViewQueryError.chainedBase(_, let base) {
+            resolved = .chainedExtensionNotAllowed(basePath: base)
+        } catch {
+            resolved = .invalidDefinition(error.localizedDescription)
         }
+        resolvedViewCache[raw.id] = resolved
+        return resolved
     }
 
     var pinnedPaths: [String] {
@@ -3394,7 +3438,9 @@ final class WorkspaceStore: ObservableObject {
             propertyRegistry: propertyRegistry,
             now: now,
             includeHidden: showHiddenPaths,
-            isScopeHidden: { self.isHidden(scopePath: $0) }
+            isScopeHidden: { self.isHidden(scopePath: $0) },
+            resolvedPropertiesByPath: resolvedPropertyRows,
+            unavailablePropertyKeys: unavailablePropertyKeys
         )
         return ViewEvaluator.evaluate(view: view, extraSearchText: extraSearchText, context: context)
     }
@@ -3779,7 +3825,9 @@ final class WorkspaceStore: ObservableObject {
             ownedPropertyKeys: ownedPropertyKeys,
             propertyRegistry: propertyRegistry,
             includeHidden: showHiddenPaths,
-            isScopeHidden: { self.isHidden(scopePath: $0) }
+            isScopeHidden: { self.isHidden(scopePath: $0) },
+            resolvedPropertiesByPath: resolvedPropertyRows,
+            unavailablePropertyKeys: unavailablePropertyKeys
         )
         let summaries = pinnedViews.map { ViewEvaluator.sidebarSummary(for: $0, context: context) }
         let dict: [String: ViewSidebarSummary] = Dictionary(uniqueKeysWithValues: summaries.map { ($0.view.id.lowercased(), $0) })

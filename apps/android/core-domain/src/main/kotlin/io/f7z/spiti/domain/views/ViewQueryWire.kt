@@ -61,7 +61,26 @@ object ViewQueryWire {
         val rawOperator = tuple[1].requiredString("operator")
         val op = operators[rawOperator] ?: FilterOperator.entries.firstOrNull { it.rawValue == rawOperator }
             ?: throw SerializationException("Unknown operator: $rawOperator")
+        val membership = op == FilterOperator.IN_LIST || op == FilterOperator.NOT_IN_LIST
+        val comparison = op == FilterOperator.LESS_THAN || op == FilterOperator.LESS_THAN_OR_EQUAL ||
+            op == FilterOperator.GREATER_THAN || op == FilterOperator.GREATER_THAN_OR_EQUAL
+        val allowed = op in field.allowedOperators ||
+            (membership && (field == FilterField.Type || field == FilterField.Status || field is FilterField.Property)) ||
+            (comparison && field is FilterField.Property) || (field.isDateField && op == FilterOperator.NOT_EQUALS)
+        if (!allowed) throw SerializationException("Operator $rawOperator does not apply to $rawField")
+        if (op.requiresValue != (tuple.size == 3)) {
+            throw SerializationException("Invalid operand for $rawField $rawOperator")
+        }
         val value = tuple.getOrNull(2)?.let { decodeValue(field, op, it) } ?: FilterValue.None
+        when (value) {
+            is FilterValue.StringList -> if (!membership || value.values.isEmpty() || value.values.any(String::isBlank)) {
+                throw SerializationException("Expected a non-empty list for $rawField $rawOperator")
+            }
+            is FilterValue.Str -> if (membership || value.value.isBlank()) {
+                throw SerializationException("Expected a non-empty value for $rawField $rawOperator")
+            }
+            else -> Unit
+        }
         return FilterNode.Rule(FilterRule(id, field, op, value))
     }
 
