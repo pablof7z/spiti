@@ -2055,7 +2055,7 @@ fn plugin_owned_properties_cli_roundtrip_and_move_lifecycle() {
     let (code, stdout, _) = d.run_spiti(&["read", "/work/beta", "--json"], None, Some("s1"));
     assert_eq!(code, 0);
     let moved_json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(moved_json["mosaico"], "true");
+    assert_eq!(moved_json["mosaico"], true);
     assert_eq!(moved_json["mosaico-agent"], "flint-138-agy");
 
     // A fresh note created at the old path inherits nothing.

@@ -423,7 +423,7 @@ final class KanbanTests: XCTestCase {
         )
 
         let context = ViewEvaluator.Context(
-            index: store.index.withResolvedProperties(store.fixtureObservations()),
+            index: store.index.withResolvedProperties(store.index.fixtureObservations()),
             textForPath: { store.text(for: $0) },
             currentMemberID: pabloID,
             currentMemberNames: ["pablo"]
