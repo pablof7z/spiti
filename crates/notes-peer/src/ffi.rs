@@ -708,6 +708,13 @@ pub fn logical_path_for_storage(
 }
 
 #[uniffi::export]
+pub fn logical_path_comparison_key(path: String) -> Option<String> {
+    LogicalPath::parse(&path)
+        .ok()
+        .map(|logical| logical.comparison_key())
+}
+
+#[uniffi::export]
 pub fn resolve_logical_note_path(
     logical_path: String,
     existing_storage_paths: Vec<String>,

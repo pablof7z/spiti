@@ -426,6 +426,7 @@ pub struct NoteEventContext {
     pub properties: HashMap<String, notes_peer::property_schema::PropertyObservation>,
     pub unavailable_property_keys: Vec<String>,
     pub search_roster: Arc<SearchRoster>,
+    related_notes: Vec<SearchEngineNote>,
     pub body: Option<String>,
     pub diff: Option<String>,
     pub archived_at_event: bool,
@@ -698,15 +699,16 @@ fn build_search_engine_payload<'a>(
         property_types: roster.property_types.clone(),
         unavailable_property_keys: ctx.unavailable_property_keys.clone(),
         match_only: Some(true),
-        notes: if scope
-            .view_definitions
-            .iter()
-            .any(|definition| definition.path == ctx.path)
-        {
-            Vec::new()
-        } else {
-            vec![note]
-        },
+        match_path: Some(ctx.path.clone()),
+        notes: std::iter::once(note)
+            .chain(ctx.related_notes.iter().cloned())
+            .filter(|note| {
+                !scope
+                    .view_definitions
+                    .iter()
+                    .any(|definition| definition.path == note.path)
+            })
+            .collect(),
         catalog_mappings: &scope.catalog_mappings,
         view_definitions: &scope.view_definitions,
         view: hook_query(hook),
@@ -1454,6 +1456,7 @@ pub fn build_note_context_from_store(
     build_note_context(
         peer,
         store,
+        &catalog.files,
         group_id,
         group_name,
         markdown_dir,
@@ -1471,6 +1474,7 @@ pub fn build_note_context_from_store(
 fn build_note_context(
     peer: &LocalNotes,
     store: &CheckpointStore,
+    files: &notes_peer::checkpoint::FileCatalog,
     group_id: Uuid,
     group_name: Option<String>,
     markdown_dir: &Path,
@@ -1516,6 +1520,7 @@ fn build_note_context(
             properties: HashMap::new(),
             unavailable_property_keys,
             search_roster,
+            related_notes: Vec::new(),
             body: None,
             diff: None,
             archived_at_event: false,
@@ -1528,6 +1533,8 @@ fn build_note_context(
     let (observed, note_metadata) =
         peer.project_note_properties(store, &projection, &room, &text, document)?;
     let frontmatter = hook_frontmatter(&observed.values);
+    let linked_notes = capture_linked_query_notes(peer, store, files, &projection, &path, &text)?;
+
     let latest = extract_note_changes_with_limit(
         document,
         store.author(),
@@ -1600,10 +1607,51 @@ fn build_note_context(
         properties: observed.values,
         unavailable_property_keys,
         search_roster,
+        related_notes: linked_notes,
         body: Some(text),
         diff,
         archived_at_event: false,
     })
+}
+
+fn capture_linked_query_notes(
+    peer: &LocalNotes,
+    store: &CheckpointStore,
+    catalog: &notes_peer::checkpoint::FileCatalog,
+    projection: &notes_peer::PropertyReadContext,
+    parent_path: &str,
+    markdown: &str,
+) -> Result<Vec<SearchEngineNote>> {
+    let source = WorkspacePath::parse(parent_path)?;
+    let mut seen = HashSet::from([source.comparison_key()]);
+    let mut notes = Vec::new();
+    for link in notes_peer::link_rewrite::extract_internal_links(markdown) {
+        let Some(path) = catalog
+            .resolver()
+            .resolve_note_link(&link.target_path, &source)
+        else {
+            continue;
+        };
+        let Some(candidate) = catalog.exact(&path) else {
+            continue;
+        };
+        if catalog.is_archived(&candidate.path) || !seen.insert(candidate.path.comparison_key()) {
+            continue;
+        }
+        let checkpoint = store.load(&candidate.room)?;
+        let document = &checkpoint.document;
+        let markdown = document.get_text("content").to_string();
+        let (properties, history) =
+            peer.project_note_properties(store, projection, &candidate.room, &markdown, document)?;
+        notes.push(SearchEngineNote {
+            path: candidate.path.as_str().to_owned(),
+            markdown,
+            properties: properties.values,
+            created_at_ms: history.created_at_ms,
+            updated_at_ms: history.updated_at_ms,
+        });
+    }
+    Ok(notes)
 }
 
 fn hook_frontmatter(
@@ -2434,6 +2482,7 @@ fn process_ready_note(
         let mut ctx = build_note_context(
             peer,
             store,
+            files,
             group_id,
             group_name,
             markdown_dir,
@@ -2453,6 +2502,17 @@ fn process_ready_note(
         ctx.properties = prev.properties;
         ctx.unavailable_property_keys = prev.unavailable_property_keys;
         ctx.search_roster = prev.search_roster;
+        if !ctx.archived_at_event {
+            let projection = peer.property_read_context(store)?;
+            ctx.related_notes = capture_linked_query_notes(
+                peer,
+                store,
+                files,
+                &projection,
+                &ctx.path,
+                &prev.last_markdown,
+            )?;
+        }
         ctx.diff = unified_line_diff(&prev.last_markdown, "");
         ctx.body = Some(prev.last_markdown);
         return Ok(Some(ctx));
@@ -2480,6 +2540,7 @@ fn process_ready_note(
     let mut ctx = build_note_context(
         peer,
         store,
+        files,
         group_id,
         group_name,
         markdown_dir,
@@ -2635,6 +2696,7 @@ mod tests {
             .values,
             unavailable_property_keys: Vec::new(),
             search_roster: Default::default(),
+            related_notes: Vec::new(),
             body: Some("---\nworkflow: '@tango-agy'\n---\nSECRET PRIVATE BODY".to_owned()),
             diff: Some("@@ -1,1 +1,1 @@\n-old\n+SECRET PRIVATE DIFF\n".to_owned()),
             archived_at_event: false,

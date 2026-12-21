@@ -128,6 +128,7 @@ enum ViewEvaluator {
         let isScopeHidden: ((String) -> Bool)?
         let propertyRows: QueryPropertyRows
         let unavailablePropertyKeys: Set<String>
+        let candidatePath: String?
 
         init(
             index: WorkspaceIndex,
@@ -143,7 +144,8 @@ enum ViewEvaluator {
             includeHidden: Bool = false,
             isScopeHidden: ((String) -> Bool)? = nil,
             livePropertiesByPath: [String: [String: PropertyObservation]]? = nil,
-            unavailablePropertyKeys: Set<String> = []
+            unavailablePropertyKeys: Set<String> = [],
+            candidatePath: String? = nil
         ) {
             self.index = index
             self.textForPath = textForPath
@@ -170,6 +172,7 @@ enum ViewEvaluator {
                 rows: index.resolvedPropertiesByPath, liveValues: livePropertiesByPath
             )
             self.unavailablePropertyKeys = unavailablePropertyKeys
+            self.candidatePath = candidatePath
         }
 
         var itemSortContext: ItemSortContext {
@@ -680,10 +683,10 @@ enum ViewEvaluator {
 
         let candidateLogical: String
         if let catalog {
-            candidateLogical = catalog.logicalPath(forStorage: candidatePath).lowercased()
+            candidateLogical = WorkspaceSearchIndex.pathComparisonKey(catalog.logicalPath(forStorage: candidatePath))
         } else {
             let single = LogicalPathCatalog(storagePaths: [candidatePath])
-            candidateLogical = single.logicalPath(forStorage: candidatePath).lowercased()
+            candidateLogical = WorkspaceSearchIndex.pathComparisonKey(single.logicalPath(forStorage: candidatePath))
         }
 
         if candidateLogical == logicalPrefix { return maxDepth == nil }
@@ -717,6 +720,7 @@ enum ViewEvaluator {
         let typoCache = TypoQueryCache()
         for gid in candidateGroupIDs {
             let pageGroup = sourceGroups[Int(gid)]
+            guard context.candidatePath.map({ $0 == pageGroup.pagePath }) ?? true else { continue }
             let entry = context.index.entry(forPath: pageGroup.pagePath)
             guard includeHidden || !(entry?.isHidden ?? false) else { continue }
             let createdAt = entry?.createdAt
@@ -834,6 +838,7 @@ enum ViewEvaluator {
         let typoCache = TypoQueryCache()
         for cid in candidateItemIDs {
             let item = allCalendarItems[Int(cid)]
+            guard context.candidatePath.map({ $0 == item.pagePath }) ?? true else { continue }
             let entry = context.index.entry(forPath: item.pagePath)
             guard includeHidden || !(entry?.isHidden ?? false) else { continue }
             let target = EvalTarget(
@@ -914,6 +919,7 @@ enum ViewEvaluator {
         let typoCache = TypoQueryCache()
         for docID in candidateIDs {
             let entry = entries[Int(docID)]
+            guard context.candidatePath.map({ $0 == entry.path }) ?? true else { continue }
             if !includeHidden && entry.isHidden {
                 continue
             }

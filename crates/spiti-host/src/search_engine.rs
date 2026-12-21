@@ -64,7 +64,7 @@ impl SearchRoster {
 }
 
 /// Note content as consumed by the evaluator. Storage metadata stays in notes-peer.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SearchEngineNote {
     pub path: String,
@@ -221,6 +221,8 @@ pub(crate) struct SearchEngineRequest<'a> {
     pub unavailable_property_keys: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub match_only: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_path: Option<String>,
     pub notes: Vec<SearchEngineNote>,
     #[serde(skip_serializing_if = "<[notes_peer::view_definition::ViewDefinition]>::is_empty")]
     pub view_definitions: &'a [notes_peer::view_definition::ViewDefinition],

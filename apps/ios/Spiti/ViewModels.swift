@@ -142,7 +142,7 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.childPropertyKey = Self.normalizedChildPropertyKey(childPropertyKey)
     }
 
-    private enum CodingKeys: String, CodingKey {
+    private enum CodingKeys: String, CodingKey, CaseIterable {
         case id
         case title
         case color
@@ -153,6 +153,7 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
     }
 
     init(from decoder: Decoder) throws {
+        try decoder.rejectUnknownViewFields(CodingKeys.allCases.map(\.stringValue))
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         title = try c.decode(String.self, forKey: .title)
@@ -362,13 +363,14 @@ struct KanbanBoardConfig: Codable, Equatable, Hashable, Sendable {
         self.openTarget = openTarget
     }
 
-    private enum CodingKeys: String, CodingKey {
+    private enum CodingKeys: String, CodingKey, CaseIterable {
         case columns
         case childNotes
         case openTarget
     }
 
     init(from decoder: Decoder) throws {
+        try decoder.rejectUnknownViewFields(CodingKeys.allCases.map(\.stringValue))
         let c = try decoder.container(keyedBy: CodingKeys.self)
         columns = try c.decode([KanbanColumn].self, forKey: .columns)
         childNotes = try c.decodeIfPresent(KanbanChildNotesMode.self, forKey: .childNotes) ?? .separate
@@ -1782,13 +1784,9 @@ enum ViewDocument {
         }
 
         init(from decoder: Decoder) throws {
-            if decoder.requiresCanonicalViewQuery {
-                let wire = try decoder.container(keyedBy: ViewQueryKey.self)
-                let allowed = Set(CodingKeys.allCases.map(\.stringValue))
-                if let unknown = wire.allKeys.first(where: { !allowed.contains($0.stringValue) }) {
-                    throw ViewQueryError.invalid("Unknown View option '\(unknown.stringValue)'.")
-                }
-            }
+            let allowsRetiredArchiveOption = decoder.userInfo[.allowRetiredViewOptions] as? Bool == true
+            let keys = CodingKeys.allCases.filter { allowsRetiredArchiveOption || $0 != .retiredArchiveMode }
+            try decoder.rejectUnknownViewFields(keys.map(\.stringValue))
             let c = try decoder.container(keyedBy: CodingKeys.self)
             if let retiredMode = try c.decodeIfPresent(String.self, forKey: .retiredArchiveMode),
                !["include", "exclude"].contains(retiredMode.lowercased()) {
@@ -2012,7 +2010,16 @@ enum ViewDocument {
     static func decodeExecutionPayload(_ data: Data) throws -> BlockPayload {
         let decoder = JSONDecoder()
         decoder.userInfo[.requireCanonicalViewQuery] = true
+        decoder.userInfo[.allowRetiredViewOptions] = true
         return try decoder.decode(BlockPayload.self, from: data)
+    }
+
+    static func executionQuery(_ payload: BlockPayload) throws -> WorkspaceView {
+        guard payload.extendsPath == nil else {
+            throw ViewQueryError.invalid("A query file cannot extend a View. Use --view with the workspace View path.")
+        }
+        let view = materialize(payload, path: "__cli_search__", title: payload.title ?? "Search", icon: payload.icon)
+        return try ViewEvaluator.prepare(view, directory: nil)
     }
 
     private static func materialize(
@@ -2860,10 +2867,19 @@ enum ViewRuleFormatter {
 
 extension CodingUserInfoKey {
     static let requireCanonicalViewQuery = CodingUserInfoKey(rawValue: "requireCanonicalViewQuery")!
+    static let allowRetiredViewOptions = CodingUserInfoKey(rawValue: "allowRetiredViewOptions")!
 }
 
 extension Decoder {
     var requiresCanonicalViewQuery: Bool { userInfo[.requireCanonicalViewQuery] as? Bool == true }
+
+    func rejectUnknownViewFields(_ allowed: [String]) throws {
+        guard requiresCanonicalViewQuery else { return }
+        let wire = try container(keyedBy: ViewQueryKey.self)
+        if let key = wire.allKeys.first(where: { !allowed.contains($0.stringValue) }) {
+            throw ViewQueryError.invalid("Unknown View option '\(key.stringValue)'.")
+        }
+    }
 
     // Rule IDs drive the editor, not query evaluation. Positions keep those IDs
     // stable when a synced view is decoded again without storing them in the query.

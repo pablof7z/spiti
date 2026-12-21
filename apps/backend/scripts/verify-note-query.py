@@ -73,7 +73,7 @@ def verify(cli: Path, engine: Path, root: Path) -> None:
         assert spiti("read", "/archive/child") == "# Child"
         assert spiti("read", "--created-by", "me", "--sort=-createdAt", "--limit", "1") == original_body
         assert spiti("ls", "--view", "/archive/derived") == "/original"
-        spiti("search", "--view", "-", body='{"archived":"include"}', expect_error="Unknown query field")
+        spiti("search", "--view", "-", body='{"archived":"include"}', expect_error="Unknown View option")
         spiti("edit", "/archive/only", "--content-file", "-", "--prop", "type=view",
               body='```spiti-view\n{"archived":"only"}\n```\n')
         spiti("ls", "--view", "/archive/only", expect_error="unsupported archived mode")
@@ -121,6 +121,15 @@ def verify(cli: Path, engine: Path, root: Path) -> None:
         selected = json.loads(spiti("read", "--json", "--where", '["path","=","/collision-host"]'))
         assert selected["content"] == exact["content"], (selected, exact)
         assert "Active second suffix" not in json.dumps(selected), selected
+        spiti("edit", "/Straße", "--content-file", "-", body="# Street\n")
+        assert spiti("ls", "/STRASSE", "--limit", "1") == spiti("ls", "/STRASSE") == "/Straße"
+        query = '{"sort":"-createdAt","limit":1}'
+        assert len(spiti("ls", "--query", "-", body=query).splitlines()) == 1
+        spiti("ls", "--query", "-", body='{"extends":"/missing"}', expect_error="cannot extend")
+        spiti("edit", "/plus-checklist", "--content-file", "-", body="# Todo\n\n+ [ ] Item\n")
+        plus = json.loads(spiti("search", "--view", "-", body='{"viewAs":"notes","where":["type","=","todo"]}'))
+        assert "/plus-checklist" in plus["matchingNotePaths"], plus
+
     finally:
         if daemon.poll() is None:
             daemon.terminate()

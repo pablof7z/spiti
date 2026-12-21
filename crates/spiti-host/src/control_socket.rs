@@ -682,6 +682,7 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                         property_types: roster.property_types,
                         unavailable_property_keys: search_notes.unavailable_property_keys,
                         match_only: None,
+                        match_path: None,
                         notes: search_notes.notes.into_iter().map(Into::into).collect(),
                         catalog_mappings: &search_notes.catalog_mappings,
                         view_definitions: &search_notes.view_definitions,

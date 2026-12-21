@@ -31,6 +31,8 @@ def exercise(cli, engine):
             ]}},
             {**hook, "id": "marked-view", "view_path": "views/marked-readme.md"},
             {**hook, "id": "typed-hook", "frontmatter": {"created_by": "me", "Estimate": "5.0"}},
+            {**hook, "id": "linked-todo-hook", "view_as": "todos",
+             "where": ["property:priority", "=", "7"]},
         ]}), encoding="utf-8")
         daemon_flags = ["--config", config, "--state-dir", state, "--socket", socket]
         group = run([local_cli, "group", "create", "Search fixture", "--display-name", "CLI fixture", *daemon_flags]).stdout.strip()
@@ -76,6 +78,8 @@ def exercise_search(cli, socket, group, daemon_flags):
     }
     readme_query = json.dumps({"viewAs": "notes", "where": ["tags", "in", ["#marked"]]})
     patches = {
+        "/linked-task-owner": note("# Checklist\n\n- [ ] [Task](linked-priority.md)\n"),
+        "/linked-priority": note("# Priority source\n", priority=7),
         f"/{prefix}/movers": note(
             "# Movers\n\n- [ ] Call moving company #option1\n- [x] Already booked #option1\n"
             "- [ ] Excluded task #option1 #option3\n",
@@ -167,6 +171,12 @@ def exercise_search(cli, socket, group, daemon_flags):
             "--group", group, *daemon_flags,
         ]).stdout)
         assert filtered["matched"] is should_match, filtered
+
+    linked_hook = json.loads(run([
+        cli, "hook", "test", "linked-todo-hook", "--path", "/linked-task-owner", "--dry-run", "--json",
+        "--group", group, *daemon_flags,
+    ]).stdout)
+    assert linked_hook["matched"], linked_hook
 
     board_result = search(["--view", "/views/work-board"])
     projection = board_result["kanbanBoard"]

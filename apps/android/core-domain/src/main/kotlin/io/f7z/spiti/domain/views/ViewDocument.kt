@@ -235,7 +235,7 @@ object ViewDocument {
             notesLayout = wire.decode<NotesViewLayout>("notesLayout"),
             todoLayout = wire.decode<TodoViewLayout>("todoLayout"),
             calendarLayout = wire.decode<CalendarViewLayout>("calendarLayout"),
-            kanbanConfig = wire.decodeKanban(),
+            kanbanConfig = wire.decodeKanban(strict),
             showMatchingCount = wire.decode<Boolean>("showMatchingCount"),
             showUnreadIndicator = wire.decode<Boolean>("showUnreadIndicator"),
             limit = wire.decode<Int>("limit"),
@@ -485,11 +485,21 @@ object ViewDocument {
         return ViewResolution.Resolved(merge(base), base.id)
     }
 
-    private fun JsonObject.decodeKanban(): KanbanBoardConfig? {
-        val data = this["kanbanConfig"]?.takeUnless { it == JsonNull } as? JsonObject ?: return null
+    private val kanbanConfigKeys = setOf("columns", "childNotes", "openTarget")
+    private val kanbanColumnKeys = setOf("id", "title", "color", "startsFolded", "isFallback", "filter", "childPropertyKey")
+
+    private fun JsonObject.decodeKanban(strict: Boolean): KanbanBoardConfig? {
+        val config = this["kanbanConfig"]?.takeUnless { it == JsonNull } ?: return null
+        val data = config as? JsonObject ?: throw SerializationException("Expected Kanban configuration")
+        if (strict && data.keys.any { it !in kanbanConfigKeys }) {
+            throw SerializationException("Unknown Kanban configuration option")
+        }
         val rawColumns = data["columns"] as? JsonArray ?: throw SerializationException("Expected Kanban columns")
         val columns = rawColumns.map { rawColumn ->
             val raw = rawColumn as? JsonObject ?: throw SerializationException("Expected a Kanban column")
+            if (strict && raw.keys.any { it !in kanbanColumnKeys }) {
+                throw SerializationException("Unknown Kanban column option")
+            }
             val fallback = raw.flexibleBoolean("isFallback")
             val id = raw.string("id") ?: throw SerializationException("Expected Kanban column id")
             val title = raw.string("title") ?: ""
@@ -522,11 +532,10 @@ object ViewDocument {
     private fun encodeKanban(config: KanbanBoardConfig, previous: JsonObject?): JsonObject {
         val previousColumns = (previous?.get("columns") as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
             .associateBy { it.string("id") }
-        val knownColumnKeys = setOf("id", "title", "color", "startsFolded", "isFallback", "filter", "childPropertyKey")
         val columns = config.columns.map { column ->
             val childPropertyKey = column.childPropertyKey?.trim()?.takeIf(String::isNotEmpty)
             JsonObject(buildMap {
-                previousColumns[column.id]?.filterKeys { it !in knownColumnKeys }?.let { putAll(it) }
+                previousColumns[column.id]?.filterKeys { it !in kanbanColumnKeys }?.let { putAll(it) }
                 put("id", JsonPrimitive(column.id))
                 put("title", JsonPrimitive(column.title))
                 put("color", wireJson.encodeToJsonElement(column.color))
@@ -541,7 +550,7 @@ object ViewDocument {
                 }
             })
         }
-        val knownConfigKeys = setOf("columns", "childNotes", "openTarget", "showMaybeColumn", "maybeStartsFolded")
+        val knownConfigKeys = kanbanConfigKeys + setOf("showMaybeColumn", "maybeStartsFolded")
         return JsonObject(buildMap {
             previous?.filterKeys { it !in knownConfigKeys }?.let { putAll(it) }
             put("columns", JsonArray(columns))

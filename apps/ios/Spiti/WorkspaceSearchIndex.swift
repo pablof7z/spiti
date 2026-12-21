@@ -384,10 +384,8 @@ struct WorkspaceSearchIndex {
     }
 
     static func pathPrefixKeys(for rawPath: String, pathCatalog: LogicalPathCatalog) -> [String] {
-        let logical = pathCatalog.logicalPath(forStorage: rawPath)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            .lowercased()
-        guard !logical.isEmpty else { return [] }
+        let logical = pathComparisonKey(pathCatalog.logicalPath(forStorage: rawPath))
+        guard logical != "/" else { return [] }
         let parts = logical.split(separator: "/")
         var keys: [String] = []
         keys.reserveCapacity(parts.count)
@@ -399,12 +397,13 @@ struct WorkspaceSearchIndex {
         return keys
     }
 
+    static func pathComparisonKey(_ path: String) -> String {
+        logicalPathComparisonKey(path: path) ?? path
+    }
+
     static func normalizedPathPrefixQuery(_ rawPrefix: String) -> String {
-        let trimmed = rawPrefix
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            .lowercased()
-        return trimmed.isEmpty ? "" : "/\(trimmed)"
+        let key = pathComparisonKey(rawPrefix.trimmingCharacters(in: .whitespacesAndNewlines))
+        return key == "/" ? "" : key
     }
 
     static func build(

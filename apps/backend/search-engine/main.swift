@@ -59,7 +59,7 @@ private struct ViewDefinition: Decodable {
 
 private struct Request: Decodable {
     let noteQuery: NoteQueryOverlay?
-    let view: WorkspaceView?
+    let view: ViewDocument.BlockPayload?
     let viewPath: String?
     let extraText: String?
     let notes: [Note]
@@ -71,6 +71,7 @@ private struct Request: Decodable {
     let propertyTypes: [String: String]?
     let unavailablePropertyKeys: [String]?
     let matchOnly: Bool?
+    let matchPath: String?
     let timeZone: String?
     let nowMs: Int64?
 }
@@ -319,7 +320,8 @@ private func evaluate(_ request: Request) throws -> Response {
         roster: roster,
         presenceByPath: presenceByPath,
         propertyRegistry: propertyRegistry,
-        now: request.nowMs.map(date(milliseconds:)) ?? Date()
+        now: request.nowMs.map(date(milliseconds:)) ?? Date(),
+        candidatePath: request.matchPath
     )
     var activeView: WorkspaceView
     if let rawViewPath = request.viewPath?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -341,13 +343,11 @@ private func evaluate(_ request: Request) throws -> Response {
             lookup: lookup
         )
     } else {
-        activeView = try ViewEvaluator.prepare(
-            request.view ?? WorkspaceView(id: "__cli_search__", title: "Search"), directory: nil
-        )
+        activeView = try ViewDocument.executionQuery(request.view ?? ViewDocument.BlockPayload())
     }
     var restriction: FilterGroup?
     if request.viewPath != nil, let inline = request.view {
-        restriction = try ViewEvaluator.prepare(inline.filter, directory: nil)
+        restriction = try ViewDocument.executionQuery(inline).filter
     }
     if let overlay = request.noteQuery {
         guard activeView.viewAs == .notes else {

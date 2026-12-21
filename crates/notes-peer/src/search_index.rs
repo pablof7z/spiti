@@ -731,10 +731,8 @@ pub fn query_candidate_rooms(
                             sql_wheres.push("sn.is_view = 1".to_owned());
                             narrowed_by_index = true;
                         }
-                        "todo" | "todos" => {
-                            sql_wheres.push("sn.has_todo = 1".to_owned());
-                            narrowed_by_index = true;
-                        }
+                        // Checklist syntax is evaluated by the View engine.
+                        "todo" | "todos" => {}
                         "note" | "notes" => {
                             sql_wheres.push("sn.is_contact = 0 AND sn.is_view = 0".to_owned());
                             narrowed_by_index = true;
@@ -753,25 +751,6 @@ pub fn query_candidate_rooms(
                         }
                         _ => {}
                     }
-                }
-            }
-            "status"
-                if matches!(
-                    clause.op.as_str(),
-                    "!=" | "notEquals" | "not in" | "notInList"
-                ) =>
-            {
-                // `FilterField.status` is strictly checklist/todo completion state (`open`/`done`).
-                // Only exclude notes whose checklist todos are all done (never touch frontmatter `status:`).
-                let vals: Vec<String> = clause
-                    .values
-                    .iter()
-                    .map(|v| v.trim().to_lowercase())
-                    .filter(|v| !v.is_empty())
-                    .collect();
-                if vals.len() == 1 && vals[0] == "done" {
-                    sql_wheres.push("NOT (sn.has_todo = 1 AND sn.has_open_todo = 0)".to_owned());
-                    narrowed_by_index = true;
                 }
             }
             f if f.starts_with("property:") => {
