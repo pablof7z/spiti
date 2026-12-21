@@ -96,6 +96,10 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
+      - name: Smoke-test build wrappers with macOS system Python
+        run: |
+          SPITI_BAZEL_BIN=/usr/bin/true /usr/bin/python3 tools/bazelw info
+          /usr/bin/python3 tools/xcode-verify --help
       - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-ios-macabi
       - run: apps/ios/scripts/build-notes-peer.sh
       - run: xcodebuild -project apps/ios/Spiti.xcodeproj -scheme Spiti -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build-for-testing
