@@ -706,25 +706,22 @@ pub struct CapturedReadNote {
 impl DocumentOutline {
     fn read_properties(&self, observations: &ReadProperties) -> BTreeMap<String, Value> {
         use notes_peer::property_schema::{PropertyProvider, normalize_property_key_str};
-        let mut fields = BTreeMap::new();
-        // Map canonical keys back to their authored spelling. The owner supplied each value.
-        for key in self.properties.keys() {
-            let canonical = normalize_property_key_str(key);
-            if let Some(property) = observations.get(&canonical)
-                && property.provider == PropertyProvider::Authored
-            {
-                fields.insert(key.clone(), property.json_scalar());
-            }
-        }
-        for (key, observation) in observations {
-            if matches!(
-                observation.provider,
-                PropertyProvider::Plugin | PropertyProvider::Presence
-            ) {
-                fields.insert(key.clone(), observation.json_scalar());
-            }
-        }
-        fields
+        let authored_labels: BTreeMap<_, _> = self
+            .properties
+            .keys()
+            .map(|key| (normalize_property_key_str(key), key))
+            .collect();
+        observations
+            .iter()
+            .map(|(key, observation)| {
+                let label = if observation.provider == PropertyProvider::Authored {
+                    authored_labels.get(key).copied().unwrap_or(key)
+                } else {
+                    key
+                };
+                (label.clone(), observation.json_scalar())
+            })
+            .collect()
     }
 }
 

@@ -348,10 +348,18 @@ final class KanbanTests: XCTestCase {
         let (window, host) = mountInWindow(detail)
         defer { window.isHidden = true }
 
-        var visited = Set<ObjectIdentifier>()
-        let labels = collectAccessibilityElements(in: host.view!, visited: &visited).compactMap(\.accessibilityLabel)
-        XCTAssertTrue(labels.contains { $0.contains("Invalid View") }, "Accessibility labels: \(labels)")
-        XCTAssertTrue(labels.contains { $0.contains(message) }, "Accessibility labels: \(labels)")
+        var views = [try XCTUnwrap(host.view)]
+        var native: UIContentUnavailableView?
+        while let view = views.popLast() {
+            if let unavailable = view as? UIContentUnavailableView {
+                native = unavailable
+                break
+            }
+            views.append(contentsOf: view.subviews)
+        }
+        let configuration = try XCTUnwrap(native).configuration
+        XCTAssertEqual(configuration.text, "Invalid View")
+        XCTAssertEqual(configuration.secondaryText, message)
     }
 
     func testCompactBoardSectionHeadersMountInteractiveExpandCollapseButtons() throws {

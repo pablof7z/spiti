@@ -2584,7 +2584,7 @@ mod tests {
             group: Some("personal".to_owned()),
             events: vec![HookEvent::NoteUpdated],
             paths: vec!["projects/**/*.md".to_owned()],
-            frontmatter: BTreeMap::from([("workflow".to_owned(), "*".to_owned())]),
+            frontmatter: BTreeMap::new(),
             where_clause: None,
             view_as: None,
             view_path: None,

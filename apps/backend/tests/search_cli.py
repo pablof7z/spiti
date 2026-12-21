@@ -30,6 +30,7 @@ def exercise(cli, engine):
                 ["path", "under", "/nest/README"], ["tags", "in", ["#marked"]],
             ]}},
             {**hook, "id": "marked-view", "view_path": "views/marked-readme.md"},
+            {**hook, "id": "typed-hook", "frontmatter": {"created_by": "me", "Estimate": "5.0"}},
         ]}), encoding="utf-8")
         daemon_flags = ["--config", config, "--state-dir", state, "--socket", socket]
         group = run([local_cli, "group", "create", "Search fixture", "--display-name", "CLI fixture", *daemon_flags]).stdout.strip()
@@ -159,6 +160,13 @@ def exercise_search(cli, socket, group, daemon_flags):
         ]).stdout)
         assert filtered["matched"], filtered
         assert filtered["payload"]["path"] == "/nest/README", filtered
+
+    for path, should_match in [("utilities", True), ("overdue", False)]:
+        filtered = json.loads(run([
+            cli, "hook", "test", "typed-hook", "--path", f"/{prefix}/{path}", "--dry-run", "--json",
+            "--group", group, *daemon_flags,
+        ]).stdout)
+        assert filtered["matched"] is should_match, filtered
 
     board_result = search(["--view", "/views/work-board"])
     projection = board_result["kanbanBoard"]

@@ -354,8 +354,11 @@ struct ViewDetailView: View {
                 } message: {
                     Text(appleCalendarErrorMessage ?? "")
                 }
+        } else if case .invalidDefinition(let message) = resolution {
+            InvalidViewMessage(message: message)
+                .navigationTitle("View")
         } else if let diagnostic = viewDiagnostic(for: resolution) {
-            brokenBaseView(title: diagnostic.title, message: diagnostic.message, canRepairBase: diagnostic.canRepairBase)
+            brokenBaseView(title: diagnostic.title, message: diagnostic.message)
         } else {
             ContentUnavailableView {
                 Label("View Removed", systemImage: "line.3.horizontal.decrease.circle")
@@ -370,21 +373,19 @@ struct ViewDetailView: View {
         }
     }
 
-    private func viewDiagnostic(for resolution: ViewResolution?) -> (title: String, message: String, canRepairBase: Bool)? {
+    private func viewDiagnostic(for resolution: ViewResolution?) -> (title: String, message: String)? {
         switch resolution {
         case .unresolvedBase(let missingPath):
-            return ("Base View Not Found", "This view extends “\(missingPath)”, which no longer exists.", true)
+            return ("Base View Not Found", "This view extends “\(missingPath)”, which no longer exists.")
         case .chainedExtensionNotAllowed(let basePath):
-            return ("Nested View Extension", "“\(basePath)” already extends another view. Only one level of extension is supported.", true)
-        case .invalidDefinition(let message):
-            return ("Invalid View", message, false)
-        case .resolved, nil:
+            return ("Nested View Extension", "“\(basePath)” already extends another view. Only one level of extension is supported.")
+        case .invalidDefinition, .resolved, nil:
             return nil
         }
     }
 
     @ViewBuilder
-    private func brokenBaseView(title: String, message: String, canRepairBase: Bool) -> some View {
+    private func brokenBaseView(title: String, message: String) -> some View {
         let candidates = store.allViews.filter {
             $0.extendsPath == nil && $0.id.lowercased() != path.lowercased()
         }
@@ -393,7 +394,7 @@ struct ViewDetailView: View {
         } description: {
             Text(message)
         } actions: {
-            if canRepairBase && !candidates.isEmpty {
+            if !candidates.isEmpty {
                 Menu("Choose Base View…") {
                     ForEach(candidates) { candidate in
                         Button(candidate.title) {
@@ -404,14 +405,32 @@ struct ViewDetailView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(Color.spitiAccent)
             }
-            if canRepairBase {
-                Button("Detach from Base View") {
-                    try? replaceExtendsBase(with: nil)
-                }
-                .buttonStyle(.bordered)
+            Button("Detach from Base View") {
+                try? replaceExtendsBase(with: nil)
             }
+            .buttonStyle(.bordered)
         }
         .navigationTitle("View")
+    }
+
+    private struct InvalidViewMessage: UIViewRepresentable {
+        let message: String
+
+        private var configuration: UIContentUnavailableConfiguration {
+            let configuration = UIContentUnavailableConfiguration.empty()
+            configuration.image = UIImage(systemName: "exclamationmark.triangle")
+            configuration.text = "Invalid View"
+            configuration.secondaryText = message
+            return configuration
+        }
+
+        func makeUIView(context: Context) -> UIContentUnavailableView {
+            UIContentUnavailableView(configuration: configuration)
+        }
+
+        func updateUIView(_ view: UIContentUnavailableView, context: Context) {
+            view.configuration = configuration
+        }
     }
 
     @ViewBuilder
