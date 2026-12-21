@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import SpitiPluginKit
 
 enum SplitAxis: String, Codable, Equatable, Hashable, Sendable {
     /// Side-by-side panes separated by a vertical divider (iTerm2 `⌘D`).
@@ -20,6 +21,7 @@ extension WorkspaceSidebarSelection: Codable, Sendable {
         case kind
         case path
         case url
+        case pluginPane
     }
 
     var externalWebURL: URL? {
@@ -40,6 +42,8 @@ extension WorkspaceSidebarSelection: Codable, Sendable {
                 return .web(url: valid.absoluteString)
             }
             return .home
+        case .pluginPane(let descriptor):
+            return .pluginPane(descriptor)
         }
     }
 
@@ -61,6 +65,9 @@ extension WorkspaceSidebarSelection: Codable, Sendable {
             } else {
                 self = .home
             }
+        case "pluginPane":
+            let descriptor = try container.decode(PluginPaneDescriptor.self, forKey: .pluginPane)
+            self = .pluginPane(descriptor)
         default:
             // Unknown pane kinds degrade cleanly to .home instead of discarding the window layout.
             self = .home
@@ -80,6 +87,9 @@ extension WorkspaceSidebarSelection: Codable, Sendable {
         case .web(let url):
             try container.encode("web", forKey: .kind)
             try container.encode(url, forKey: .url)
+        case .pluginPane(let descriptor):
+            try container.encode("pluginPane", forKey: .kind)
+            try container.encode(descriptor, forKey: .pluginPane)
         }
     }
 }
@@ -206,6 +216,9 @@ struct WorkspacePaneState: Equatable, Identifiable {
                 return WorkspacePath.displayHost(for: url)
             }
             return urlString
+        case .pluginPane(let descriptor):
+            let trimmed = descriptor.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? descriptor.pluginID.capitalized : trimmed
         case .whatsNew:
             return "What’s New"
         case .pendingUpdates:

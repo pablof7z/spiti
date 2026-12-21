@@ -17,6 +17,8 @@ packages:
     path: ../../plugins/mosaico/ios
   SpitiPadPlugin:
     path: ../../plugins/pad/SpitiPadPlugin
+  SpitiTerminalPlugin:
+    path: ../../plugins/terminal/SpitiTerminalPlugin
 configs:
   Debug: debug
   Release: release
@@ -50,6 +52,9 @@ targets:
         product: SpitiMosaicoPlugin
       - package: SpitiPadPlugin
         product: SpitiPadPlugin
+      - package: SpitiTerminalPlugin
+        product: SpitiTerminalPlugin
+        platformFilter: macOS
     info:
       path: Spiti/Info.plist
       properties:
@@ -120,6 +125,7 @@ targets:
     sources:
       - path: SpitiTests
       - path: ../../plugins/mosaico/ios/Tests/SpitiMosaicoPluginTests
+      - path: ../../plugins/terminal/SpitiTerminalPlugin/Tests/SpitiTerminalPluginTests
     dependencies:
       - target: Spiti
       - package: NotesPeer
@@ -132,6 +138,9 @@ targets:
         product: SpitiMosaicoPlugin
       - package: SpitiPadPlugin
         product: SpitiPadPlugin
+      - package: SpitiTerminalPlugin
+        product: SpitiTerminalPlugin
+        platformFilter: macOS
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

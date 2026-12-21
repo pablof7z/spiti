@@ -1475,7 +1475,7 @@ struct WorkspaceSidebarHoistState: Equatable {
             switch selection {
             case .home:
                 reset()
-            case .search, .newDraft, .web, .whatsNew, .pendingUpdates, .none:
+            case .search, .newDraft, .web, .pluginPane, .whatsNew, .pendingUpdates, .none:
                 return
             case .note(let path):
                 if WorkspacePath.isRoot(path) {
