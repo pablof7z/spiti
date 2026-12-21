@@ -1362,7 +1362,7 @@ private struct InlineTypedPropertyRow: View {
     }
 }
 
-private final class FullHeightPropertyUITextField: UITextField {
+final class FullHeightPropertyUITextField: UITextField {
     var shouldBecomeFirstResponderOnWindow = false
     var handlesArrowNavigation = false
     var onMoveUp: (() -> Void)?
@@ -1410,7 +1410,7 @@ private final class FullHeightPropertyUITextField: UITextField {
     }
 }
 
-private struct InlinePropertyTextField: UIViewRepresentable {
+struct InlinePropertyTextField: UIViewRepresentable {
     let placeholder: String
     @Binding var text: String
     @Binding var isFocused: Bool

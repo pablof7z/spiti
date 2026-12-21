@@ -4588,6 +4588,10 @@ struct WorkspaceDocumentScreen: View {
             contributedSections: PathSettingsSectionItem.noteSections(store: store, sync: sync, target: target),
             onRestoredVersion: {
                 showsPageSettings = false
+            },
+            onOpenPath: { ancestor in
+                showsPageSettings = false
+                onNavigate(.file(path: ancestor, autoFocus: false))
             }
         )
     }
