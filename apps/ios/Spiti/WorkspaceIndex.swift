@@ -241,6 +241,18 @@ struct WorkspaceIndex {
         }
     }
 
+    var activeEntries: [WorkspaceEntrySummary] {
+        searchIndex.activeEntryIDs.map { entries[Int($0)] }
+    }
+
+    var activeTodoGroups: [WorkspaceTodoPageGroup] {
+        searchIndex.todoGroupsActive.map { todos.sourceGroups[Int($0)] }
+    }
+
+    var activeCalendarItems: [WorkspaceCalendarItem] {
+        searchIndex.calItemsActive.map { calendar.items[Int($0)] }
+    }
+
     func entry(forPath path: String) -> WorkspaceEntrySummary? {
         entriesByLowerPath[path.lowercased()]
     }

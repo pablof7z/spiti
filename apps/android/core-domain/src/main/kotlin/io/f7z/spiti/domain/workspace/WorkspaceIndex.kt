@@ -6,6 +6,7 @@ import io.f7z.spiti.domain.markdown.MarkdownBlockKind
 import io.f7z.spiti.domain.markdown.MarkdownBlocks
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.markdown.WorkspaceHashtags
+import io.f7z.spiti.domain.views.WorkspaceCalendarItem
 import io.f7z.spiti.domain.views.ItemSortContext
 import io.f7z.spiti.domain.views.ItemSorter
 import io.f7z.spiti.domain.views.SortSpec
@@ -135,6 +136,16 @@ class WorkspaceIndex(
 
     fun entry(forPath: String): WorkspaceEntrySummary? =
         entriesByLowerPath[forPath.lowercase(Locale.ROOT)]
+
+    val activeEntries: List<WorkspaceEntrySummary> by lazy { entries.filterNot { it.isArchived } }
+
+    val activeTodoGroups: List<WorkspaceTodoPageGroup> by lazy {
+        todos.sourceGroups.filter { entry(it.pagePath)?.isArchived == false }
+    }
+
+    val activeCalendarItems: List<WorkspaceCalendarItem> by lazy {
+        calendar.items.filter { entry(it.pagePath)?.isArchived == false }
+    }
 
     fun isContact(path: String): Boolean =
         entry(path)?.isContact == true

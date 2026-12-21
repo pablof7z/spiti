@@ -1,5 +1,6 @@
 package io.f7z.spiti.domain
 
+import io.f7z.spiti.domain.views.ViewStickyRetention
 import io.f7z.spiti.domain.markdown.MarkdownFence
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.views.ArchiveFilterMode
@@ -224,6 +225,25 @@ class FileBackedViewTests {
         assertEquals(setOf("work/child/readme.md", "personal/child.md"), paths("in", 1))
         assertEquals(setOf("work/child/readme.md", "work/child/deep.md", "personal/child.md"), paths("in", 2))
         assertEquals(setOf("work/readme.md", "work/child/deep.md", "workshop/child.md"), paths("not in", 1))
+    }
+
+    @Test
+    fun `retained view results drop files that become archived`() {
+        val path = "note.md"
+        val markdown = "---\ndate: 2026-12-21\n---\n# Note\n- [ ] Task\n"
+        val active = WorkspaceIndex.build(listOf(path), { markdown })
+        val archivedMarkdown = NoteDocument(markdown).settingArchived(true)
+        val archived = WorkspaceIndex.build(listOf(path), { archivedMarkdown })
+        for (presentation in listOf(ViewPresentation.NOTES, ViewPresentation.TODOS, ViewPresentation.CALENDAR)) {
+            val view = WorkspaceView(title = "View", viewAs = presentation)
+            val retention = ViewStickyRetention()
+            val key = ViewStickyRetention.ResetKey(view.id, view.filter, view.viewAs)
+            val before = ViewEvaluator.evaluate(view, context = ViewEvaluator.Context(active, { markdown }, null))
+            assertTrue(before.matchingNotePaths.contains(path))
+            retention.sync(before, key, active)
+            val after = ViewEvaluator.evaluate(view, context = ViewEvaluator.Context(archived, { archivedMarkdown }, null))
+            assertTrue(retention.resolved(after, key, view, archived).isEmpty(presentation))
+        }
     }
 
     @Test

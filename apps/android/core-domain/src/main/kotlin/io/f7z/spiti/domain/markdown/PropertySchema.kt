@@ -105,7 +105,7 @@ object PropertySchema {
         RegexOption.IGNORE_CASE
     )
     private val ISO_DATE_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
-    private val ISO_DATETIME_REGEX = Regex("""^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})?$""")
+    private val ISO_DATETIME_REGEX = Regex("""^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})?$""")
 
     fun normalizeKey(key: String): String {
         val trimmed = key.trim().lowercase(Locale.ROOT)

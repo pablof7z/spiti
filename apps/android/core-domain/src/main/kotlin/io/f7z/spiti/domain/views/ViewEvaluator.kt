@@ -974,7 +974,7 @@ class ViewStickyRetention {
         }
         seenTodos = reconciledTodos
 
-        val existingEntryPaths = index.entries.map { it.path.lowercase(Locale.ROOT) }.toSet()
+        val existingEntryPaths = index.activeEntries.map { it.path.lowercase(Locale.ROOT) }.toSet()
         seenEntryPaths = seenEntryPaths.intersect(existingEntryPaths) + liveEntryPaths
 
         val reconciledCalendar = reconcileCalendarItems(index).toMutableList()
@@ -1021,7 +1021,7 @@ class ViewStickyRetention {
         } else {
             val groups = mutableListOf<WorkspaceTodoPageGroup>()
             val staleGroupPaths = mutableSetOf<String>()
-            for (pageGroup in index.todos.sourceGroups) {
+            for (pageGroup in index.activeTodoGroups) {
                 val liveItems = pageGroup.allItems.filter { it.id in liveTodoIds }
                 val staleItems = pageGroup.allItems.filter { it.id in nonMatchingTodoIds }
                 if (liveItems.isEmpty() && staleItems.isEmpty()) continue
@@ -1062,7 +1062,7 @@ class ViewStickyRetention {
             resolvedEntries = evaluation.entries
             nonMatchingEntryPaths = emptySet()
         } else {
-            val surviving = index.entries.filter { it.path.lowercase(Locale.ROOT) in candidateStaleEntryPaths }
+            val surviving = index.activeEntries.filter { it.path.lowercase(Locale.ROOT) in candidateStaleEntryPaths }
             if (surviving.isEmpty()) {
                 resolvedEntries = evaluation.entries
                 nonMatchingEntryPaths = emptySet()
@@ -1081,7 +1081,7 @@ class ViewStickyRetention {
             resolvedCalendarItems = evaluation.calendarItems
             nonMatchingCalendarIds = emptySet()
         } else {
-            val surviving = index.calendar.items.filter { it.id in candidateStaleCalendarIds }
+            val surviving = index.activeCalendarItems.filter { it.id in candidateStaleCalendarIds }
             if (surviving.isEmpty()) {
                 resolvedCalendarItems = evaluation.calendarItems
                 nonMatchingCalendarIds = emptySet()
@@ -1109,7 +1109,7 @@ class ViewStickyRetention {
     }
 
     private fun pageTodoSignatures(index: WorkspaceIndex): Map<String, List<PageTodoSignature>> =
-        index.todos.sourceGroups.associate { group ->
+        index.activeTodoGroups.associate { group ->
             group.pagePath.lowercase(Locale.ROOT) to group.allItems.map {
                 PageTodoSignature(id = it.id, displayText = it.displayText)
             }
@@ -1117,7 +1117,7 @@ class ViewStickyRetention {
 
     private fun reconcileTodos(index: WorkspaceIndex): List<RetainedTodo> {
         if (seenTodos.isEmpty()) return emptyList()
-        val currentByPage = index.todos.sourceGroups.associate {
+        val currentByPage = index.activeTodoGroups.associate {
             it.pagePath.lowercase(Locale.ROOT) to it.allItems
         }
         val claimedIds = mutableSetOf<String>()
@@ -1165,7 +1165,7 @@ class ViewStickyRetention {
 
     private fun reconcileCalendarItems(index: WorkspaceIndex): List<RetainedCalendarItem> {
         if (seenCalendarItems.isEmpty()) return emptyList()
-        val currentItems = index.calendar.items
+        val currentItems = index.activeCalendarItems
         val claimedIds = mutableSetOf<String>()
         val matched = mutableMapOf<Int, RetainedCalendarItem>()
 

@@ -1832,7 +1832,7 @@ struct ViewStickyRetention: Equatable {
         seenTodos = reconciledTodos
 
         // Entries: prune deleted notes before unioning live matches
-        let existingEntryPaths = Set(index.entries.lazy.filter { !$0.isArchived }.map { $0.path.lowercased() })
+        let existingEntryPaths = Set(index.activeEntries.lazy.map { $0.path.lowercased() })
         seenEntryPaths = seenEntryPaths.intersection(existingEntryPaths).union(liveEntryPaths)
 
         // Calendar: reconcile (handles property-kind changes like due -> date and prunes deletions), then union live matches
@@ -1923,7 +1923,7 @@ struct ViewStickyRetention: Equatable {
             resolvedEntries = evaluation.entries
             nonMatchingEntryPaths = []
         } else {
-            let surviving = index.entries.filter { !$0.isArchived && candidateStaleEntryPaths.contains($0.path.lowercased()) }
+            let surviving = index.activeEntries.filter { candidateStaleEntryPaths.contains($0.path.lowercased()) }
             if surviving.isEmpty {
                 resolvedEntries = evaluation.entries
                 nonMatchingEntryPaths = []
@@ -1985,7 +1985,7 @@ struct ViewStickyRetention: Equatable {
     private func reconcileTodos(against index: WorkspaceIndex) -> [RetainedTodo] {
         guard !seenTodos.isEmpty else { return [] }
         var currentByPage: [String: [WorkspaceTodoItem]] = [:]
-        for group in index.todos.sourceGroups where index.entry(forPath: group.pagePath)?.isArchived == false {
+        for group in index.activeTodoGroups {
             currentByPage[group.pagePath.lowercased()] = group.allItems
         }
 
@@ -2049,7 +2049,7 @@ struct ViewStickyRetention: Equatable {
 
     private func reconcileCalendarItems(against index: WorkspaceIndex) -> [RetainedCalendarItem] {
         guard !seenCalendarItems.isEmpty else { return [] }
-        let currentItems = index.calendar.items.filter { index.entry(forPath: $0.pagePath)?.isArchived == false }
+        let currentItems = index.activeCalendarItems
         var claimedIDs = Set<String>()
         var matched: [Int: RetainedCalendarItem] = [:]
 

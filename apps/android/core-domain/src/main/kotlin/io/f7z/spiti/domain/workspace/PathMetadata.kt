@@ -170,10 +170,7 @@ data class PathMetadataStore(
     fun computedProperties(path: String): Map<String, String> =
         fields(path).filter { it.source != PathMetadataSource.Frontmatter }.mapNotNull { field ->
             val value = when (val value = field.value) {
-                is PathMetadataValue.Date -> DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(
-                    Instant.ofEpochMilli(value.epochMs).truncatedTo(java.time.temporal.ChronoUnit.SECONDS)
-                        .atOffset(java.time.ZoneOffset.UTC),
-                )
+                is PathMetadataValue.Date -> Instant.ofEpochMilli(value.epochMs).toString()
                 is PathMetadataValue.Person -> value.id?.let { "household-member:$it" }
                 is PathMetadataValue.Text -> value.value
             } ?: return@mapNotNull null
