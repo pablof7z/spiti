@@ -525,7 +525,9 @@ def check_selected_tests(result_bundle: pathlib.Path, selectors: list[str]) -> b
     return not missing
 
 
-def main(argv: list[str], *, admitted: bool = False) -> int:
+def main(
+    argv: list[str], *, admitted: bool = False, host_is_m3: bool | None = None
+) -> int:
     if not argv or (len(argv) == 1 and argv[0] in ("-h", "--help")):
         print(usage(), end="")
         return 0 if argv else 2
@@ -570,7 +572,9 @@ def main(argv: list[str], *, admitted: bool = False) -> int:
         return 2
 
     inspection = is_inspection_invocation(xcode_args)
-    m3_host = is_m3_host(os.environ.get("SPITI_XCODE_VERIFY_TEST_CPU_BRAND"))
+    # Production always classifies the physical host. Tests inject the
+    # classification through the Python entry point, never the environment.
+    m3_host = is_m3_host(None) if host_is_m3 is None else host_is_m3
     if m3_host and not inspection and not admitted:
         return enter_build_slot(
             pathlib.Path(__file__).resolve(), "Household Xcode",

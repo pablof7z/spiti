@@ -16,10 +16,14 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
+
+from tools.run_test_wrapper import load_wrapper
 
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 BAZELW = REPO_ROOT / "tools" / "bazelw"
+RUN_TEST_WRAPPER = REPO_ROOT / "tools" / "run_test_wrapper.py"
 CANONICAL_HOUSEHOLD = pathlib.Path("/Users/pablofernandez/Work/household")
 
 
@@ -71,9 +75,17 @@ def make_fake_workspace(base: pathlib.Path, name: str) -> pathlib.Path:
     ws = base / name
     tools_dir = ws / "tools"
     tools_dir.mkdir(parents=True)
-    dst = tools_dir / "bazelw"
-    shutil.copy2(BAZELW, dst)
+    real = tools_dir / "bazelw-real"
+    shutil.copy2(BAZELW, real)
     shutil.copy2(BAZELW.with_name("build_slot.py"), tools_dir)
+    dst = tools_dir / "bazelw"
+    dst.write_text(
+        f"""#!/usr/bin/env python3
+import os, sys
+os.execv(sys.executable, [sys.executable, {str(RUN_TEST_WRAPPER)!r}, {str(real)!r}, *sys.argv[1:]])
+""",
+        encoding="utf-8",
+    )
     dst.chmod(dst.stat().st_mode | stat.S_IXUSR)
     return ws
 
@@ -107,13 +119,29 @@ class BazelwAdmissionTests(unittest.TestCase):
         env["SPITI_BAZEL_MIN_COLD_FREE_GB"] = "60"
         env.pop("SPITI_BAZEL_SKIP_DISK_CHECK", None)
         env.pop("SPITI_BAZEL_TEST_FREE_BYTES", None)
-        env["SPITI_BAZEL_TEST_CPU_BRAND"] = "Test host"
+        env["SPITI_TEST_HOST_IS_M3"] = "0"
         env["SPITI_BAZEL_TEST_BUILD_SLOT"] = str(self.fake_slot)
         env["BUILD_SLOT_STATE_DIR"] = str(self.root / "global-slot")
         env["CC"] = "/usr/bin/cc"
         env["SDKROOT"] = str(self.root / "fake-sdk")
         env.update(extra)
         return env
+
+    def test_cpu_brand_environment_cannot_bypass_m3_detection(self) -> None:
+        module = load_wrapper(BAZELW, "_bazelw_cpu_bypass_test")
+        with (
+            mock.patch.dict(
+                os.environ, {"SPITI_BAZEL_TEST_CPU_BRAND": "Apple M1 Pro"}, clear=False
+            ),
+            mock.patch.object(module, "is_m3_host", return_value=True) as detect,
+            mock.patch.object(module, "enter_build_slot", return_value=73) as enter,
+        ):
+            returncode = module.main(["build", "//..."])
+
+        self.assertEqual(returncode, 73)
+        detect.assert_called_once_with(None)
+        enter.assert_called_once()
+        self.assertNotIn("SPITI_BAZEL_TEST_CPU_BRAND", BAZELW.read_text())
 
     def test_cold_missing_output_base_rejected_below_reserve(self) -> None:
         rec = self.root / "rec.json"
@@ -222,7 +250,7 @@ class BazelwAdmissionTests(unittest.TestCase):
                 env=self.base_env(
                     FAKE_BAZEL_RECORD=str(rec),
                     SPITI_BAZEL_TEST_FREE_BYTES=str(5 * 1024**3),
-                    SPITI_BAZEL_TEST_CPU_BRAND="Apple M3 Max",
+                    SPITI_TEST_HOST_IS_M3="1",
                     SPITI_BAZEL_TEST_BUILD_SLOT=str(self.root / "missing-slot"),
                 ),
                 capture_output=True,
@@ -236,7 +264,7 @@ class BazelwAdmissionTests(unittest.TestCase):
         env = self.base_env(
             FAKE_BAZEL_RECORD=str(rec),
             SPITI_BAZEL_TEST_FREE_BYTES=str(5 * 1024**3),
-            SPITI_BAZEL_TEST_CPU_BRAND="Apple M1 Pro",
+            SPITI_TEST_HOST_IS_M3="0",
         )
         env.pop("SPITI_BAZEL_ADMISSION_FORCE", None)
         res = subprocess.run(
@@ -256,7 +284,7 @@ class BazelwAdmissionTests(unittest.TestCase):
                     [str(self.ws / "tools/bazelw"), "--server_jvm_out", "info", command],
                     env=self.base_env(
                         FAKE_BAZEL_RECORD=str(record),
-                        SPITI_BAZEL_TEST_CPU_BRAND="Apple M3 Max",
+                        SPITI_TEST_HOST_IS_M3="1",
                         SPITI_BAZEL_TEST_BUILD_SLOT=str(self.root / "missing-slot"),
                         SPITI_BAZEL_SKIP_DISK_CHECK="1",
                     ),
@@ -291,10 +319,11 @@ else:
         slot = os.environ.get("SPITI_TEST_INSTALLED_BUILD_SLOT", str(self.fake_slot))
         xcode_env = self.base_env(
             SPITI_XCODEBUILD_BIN=str(fake_xcode),
-            SPITI_XCODE_VERIFY_TEST_CPU_BRAND="Apple M3 Max",
+            SPITI_TEST_HOST_IS_M3="1",
             SPITI_XCODE_VERIFY_TEST_BUILD_SLOT=slot,
             SPITI_XCODE_VERIFY_CACHE_DIR=str(self.root / "xcode-cache"),
-            SPITI_XCODE_VERIFY_ADMISSION_FORCE="0",
+            SPITI_XCODE_VERIFY_ADMISSION_FORCE="1",
+            SPITI_XCODE_VERIFY_TEST_FREE_BYTES=str(100 * 1024**3),
             FAKE_XCODE_READY=str(ready),
             FAKE_XCODE_RELEASE=str(release),
         )
@@ -303,7 +332,7 @@ else:
         output_base = self.root / "output-base"
         argv = [f"--output_base={output_base}", "run", "//:example", "--", "value with spaces"]
         bazel_env = self.base_env(
-            SPITI_BAZEL_TEST_CPU_BRAND="Apple M3 Max",
+            SPITI_TEST_HOST_IS_M3="1",
             SPITI_BAZEL_TEST_BUILD_SLOT=slot,
             SPITI_BAZEL_TEST_FREE_BYTES="0",
             FAKE_BAZEL_RECORD=str(record),
@@ -311,7 +340,10 @@ else:
             FAKE_BAZEL_EXIT="17",
         )
         log = self.root / "bazel.stderr"
-        xcode = subprocess.Popen([str(BAZELW.with_name("xcode-verify")), "build"], env=xcode_env)
+        xcode = subprocess.Popen(
+            [sys.executable, str(RUN_TEST_WRAPPER), str(BAZELW.with_name("xcode-verify")), "build"],
+            env=xcode_env,
+        )
         bazel = None
         try:
             self.wait_for(lambda: ready.exists() or xcode.poll() is not None, "Xcode to start")
@@ -363,13 +395,13 @@ else:
         fake_bazel = self.root / "fake-bazel-sigpipe"
         fake_bazel.write_text('#!/bin/sh\nkill -PIPE "$$"\nexit 91\n', encoding="utf-8")
         fake_bazel.chmod(0o755)
-        for brand in ("Apple M1 Pro", "Apple M3 Max"):
-            with self.subTest(brand=brand):
+        for host_is_m3 in ("0", "1"):
+            with self.subTest(host_is_m3=host_is_m3):
                 result = subprocess.run(
                     [str(self.ws / "tools/bazelw"), "run", "//:example"],
                     env=self.base_env(
                         SPITI_BAZEL_BIN=str(fake_bazel),
-                        SPITI_BAZEL_TEST_CPU_BRAND=brand,
+                        SPITI_TEST_HOST_IS_M3=host_is_m3,
                         SPITI_BAZEL_SKIP_DISK_CHECK="1",
                     ),
                     capture_output=True,
