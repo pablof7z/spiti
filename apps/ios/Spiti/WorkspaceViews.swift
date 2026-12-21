@@ -113,6 +113,7 @@ private struct WorkspaceCreationSheetsModifier: ViewModifier {
     @Binding var newViewTarget: CreationDirectoryTarget?
     @Binding var newViewErrorMessage: String?
     let onOpenEntry: (String) -> Void
+    @Environment(\.activeWorkspaceLayoutID) private var activeWorkspaceLayoutID
 
     func body(content: Content) -> some View {
         content
@@ -161,7 +162,8 @@ private struct WorkspaceCreationSheetsModifier: ViewModifier {
                         let createdPath = try store.createViewNote(
                             view,
                             folder: target.directory,
-                            pinForMe: pinToSidebar
+                            pinForMe: pinToSidebar,
+                            pinLayoutID: activeWorkspaceLayoutID
                         )
                         onOpenEntry(createdPath)
                     } catch {
@@ -353,6 +355,8 @@ struct WorkspaceRootView: View {
     var openAddDevice: (() -> Void)? = nil
     var openGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil
     var windowSceneID: String? = nil
+    var onActiveLayoutChanged: ((WorkspaceLayoutID) -> Void)? = nil
+    var tryFocusOtherWindowOwningLayout: ((WorkspaceLayoutID) -> Bool)? = nil
     @Binding var pendingDeepLink: SpitiNoteDeepLink?
     var onDeepLinkNoteMissing: (() -> Void)? = nil
     var showsSidebar: Bool = true
@@ -372,6 +376,8 @@ struct WorkspaceRootView: View {
         openAddDevice: (() -> Void)? = nil,
         openGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil,
         windowSceneID: String? = nil,
+        onActiveLayoutChanged: ((WorkspaceLayoutID) -> Void)? = nil,
+        tryFocusOtherWindowOwningLayout: ((WorkspaceLayoutID) -> Bool)? = nil,
         pendingDeepLink: Binding<SpitiNoteDeepLink?> = .constant(nil),
         onDeepLinkNoteMissing: (() -> Void)? = nil,
         showsSidebar: Bool = true,
@@ -387,6 +393,8 @@ struct WorkspaceRootView: View {
         self.openAddDevice = openAddDevice
         self.openGroupInNewWindow = openGroupInNewWindow
         self.windowSceneID = windowSceneID
+        self.onActiveLayoutChanged = onActiveLayoutChanged
+        self.tryFocusOtherWindowOwningLayout = tryFocusOtherWindowOwningLayout
         self._pendingDeepLink = pendingDeepLink
         self.onDeepLinkNoteMissing = onDeepLinkNoteMissing
         self.showsSidebar = showsSidebar
@@ -416,8 +424,18 @@ struct WorkspaceRootView: View {
         self._layoutController = StateObject(wrappedValue: controller)
         self._sidebarSelection = State(initialValue: controller.activeSelection)
         #else
+        let layoutStore = WorkspaceLayoutStore(rootDirectory: store.rootDirectory)
+        let initialLayoutID = layoutStore.loadActiveLayoutID()
+        let resolvedInitialLayoutID = store.layouts.contains(where: { $0.id == initialLayoutID })
+            ? initialLayoutID
+            : .default
         self._webViewPool = StateObject(wrappedValue: pool)
-        self._layoutController = StateObject(wrappedValue: WorkspaceLayoutController(layoutStore: nil))
+        self._layoutController = StateObject(
+            wrappedValue: WorkspaceLayoutController(
+                layoutStore: layoutStore,
+                initialLayoutID: resolvedInitialLayoutID
+            )
+        )
         #endif
     }
 
@@ -434,6 +452,8 @@ struct WorkspaceRootView: View {
     @State private var macPaneFrames: [UUID: CGRect] = [:]
     @State private var macSplitContainerSize: CGSize = .zero
 
+    @State private var layoutEditorPresentation: LayoutEditorPresentation? = nil
+    @State private var pendingDeleteLayoutID: WorkspaceLayoutID? = nil
     @State private var showingTreeSheet = false
     @State private var compactSidebarFocusPath: String? = nil
     @State private var compactNavPath: [WorkspaceDestination] = []
@@ -675,11 +695,22 @@ struct WorkspaceRootView: View {
                     showsSidebar: showsSidebar,
                     windowSceneID: windowSceneID,
                     iosWebPaneID: iosRootWebPaneID,
-                    onOpenInNewWindow: macOpenInNewWindowHandler
+                    onOpenInNewWindow: macOpenInNewWindowHandler,
+                    activeLayoutID: layoutController.activeLayoutID,
+                    onSelectLayout: { selectLayout($0) },
+                    onCreateLayout: { presentNewLayoutSheet(initialRootPath: nil) },
+                    onEditLayout: { layoutEditorPresentation = LayoutEditorPresentation(existingLayout: $0, initialRootPath: nil) },
+                    onAddRootToLayout: { rootPath, layoutID in
+                        try? store.addRootPath(rootPath, to: layoutID)
+                    },
+                    onOpenFolderInNewLayout: { rootPath in
+                        presentNewLayoutSheet(initialRootPath: rootPath)
+                    }
                 )
                 .environment(\.workspaceWebViewPool, webViewPool)
                 .environment(\.documentBlockRequests, documentBlockRequests)
                 .environment(\.activeEditorTarget, activeEditorTarget)
+                .environment(\.activeWorkspaceLayoutID, layoutController.activeLayoutID)
                 #if targetEnvironment(macCatalyst)
                 .environment(\.workspaceWindowSceneID, windowSceneID)
                 #endif
@@ -689,6 +720,7 @@ struct WorkspaceRootView: View {
                         .environment(\.workspaceWebViewPool, webViewPool)
                         .environment(\.documentBlockRequests, documentBlockRequests)
                         .environment(\.activeEditorTarget, activeEditorTarget)
+                        .environment(\.activeWorkspaceLayoutID, layoutController.activeLayoutID)
                         .environment(\.workspaceRunQuickAction, { resolved in
                             executeAndOpenQuickAction(resolved)
                         })
@@ -759,9 +791,78 @@ struct WorkspaceRootView: View {
                         onOpenSettings: {
                             showingTreeSheet = false
                             openSettings()
+                        },
+                        activeLayoutID: layoutController.activeLayoutID,
+                        onSelectLayout: { layoutID in
+                            showingTreeSheet = false
+                            selectLayout(layoutID)
+                        },
+                        onCreateLayout: {
+                            showingTreeSheet = false
+                            presentNewLayoutSheet(initialRootPath: nil)
+                        },
+                        onEditLayout: { layout in
+                            showingTreeSheet = false
+                            layoutEditorPresentation = LayoutEditorPresentation(existingLayout: layout, initialRootPath: nil)
+                        },
+                        onSwitchToDefaultLayout: {
+                            selectLayout(.default)
                         }
                     )
                 }
+            }
+        }
+        .sheet(item: $layoutEditorPresentation) { presentation in
+            let defaultPins = store.layout(id: .default).pinnedPaths
+            let initialName: String? = presentation.initialRootPath.map {
+                WorkspacePath.displayName(forDirectory: CanonicalLogicalPath($0).relativeDirectoryPath)
+            }
+            let initialRoots: [String] = presentation.initialRootPath.map { [$0] } ?? []
+            LayoutEditorSheet(
+                existingLayout: presentation.existingLayout,
+                initialName: initialName,
+                initialRootPaths: initialRoots,
+                defaultPinnedPaths: defaultPins,
+                nextOrder: store.nextCustomLayoutOrder,
+                sidebarTree: store.sidebarTree,
+                folderIconImage: { store.folderIconImage(forDirectory: $0) },
+                noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
+                onSave: { definition in
+                    saveLayoutDefinition(definition, switchAfterCreate: presentation.existingLayout == nil)
+                },
+                onDelete: presentation.existingLayout.map { _ in
+                    { id in performDeleteLayout(id: id) }
+                }
+            )
+        }
+        .confirmationDialog(
+            "Delete Current Layout?",
+            isPresented: Binding(
+                get: { pendingDeleteLayoutID != nil },
+                set: { if !$0 { pendingDeleteLayoutID = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Delete Layout", role: .destructive) {
+                if let id = pendingDeleteLayoutID {
+                    pendingDeleteLayoutID = nil
+                    performDeleteLayout(id: id)
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                pendingDeleteLayoutID = nil
+            }
+        } message: {
+            Text("Closes its saved tabs and panes on this device and removes this layout.")
+        }
+        .onAppear {
+            KeymapStore.shared.syncDynamicLayoutCommands(store.layouts)
+            onActiveLayoutChanged?(layoutController.activeLayoutID)
+        }
+        .onChange(of: store.layouts) { _, updated in
+            KeymapStore.shared.syncDynamicLayoutCommands(updated)
+            if !updated.contains(where: { $0.id == layoutController.activeLayoutID }) {
+                selectLayout(.default)
             }
         }
         .onChange(of: showingTreeSheet) { _, presented in
@@ -1073,6 +1174,15 @@ struct WorkspaceRootView: View {
         }
     }
 
+    private var activeLayoutDefinition: WorkspaceLayoutDefinition {
+        store.layout(id: layoutController.activeLayoutID)
+    }
+
+    private var activeLayoutScope: WorkspaceLayoutScope {
+        let def = activeLayoutDefinition
+        return WorkspaceLayoutScope(layoutID: def.id, rootPaths: def.rootPaths)
+    }
+
     @ViewBuilder
     private func launcherContent() -> some View {
         LauncherPresentationHost(session: launcherSession) { presentationBinding in
@@ -1081,6 +1191,8 @@ struct WorkspaceRootView: View {
             pinStore: store.launcherPins,
             historyStore: store.launcherHistory,
             activeFolder: activeQuickOpenFolder,
+            layoutScope: activeLayoutScope,
+            layoutName: activeLayoutDefinition.name,
             presentation: presentationBinding,
             onOpenNote: { path in
                 launcherSession.dismiss()
@@ -1438,6 +1550,61 @@ struct WorkspaceRootView: View {
         } else {
             navigateSidebar(to: target)
         }
+    }
+
+    private struct LayoutEditorPresentation: Identifiable {
+        let id = UUID()
+        let existingLayout: WorkspaceLayoutDefinition?
+        let initialRootPath: String?
+    }
+
+    private func presentNewLayoutSheet(initialRootPath: String?) {
+        layoutEditorPresentation = LayoutEditorPresentation(
+            existingLayout: nil,
+            initialRootPath: initialRootPath
+        )
+    }
+
+    private func selectLayout(_ targetLayoutID: WorkspaceLayoutID) {
+        let resolvedTarget = store.layouts.contains(where: { $0.id == targetLayoutID })
+            ? targetLayoutID
+            : .default
+        if resolvedTarget != layoutController.activeLayoutID,
+           tryFocusOtherWindowOwningLayout?(resolvedTarget) == true {
+            return
+        }
+        let fallbackSelection: WorkspaceSidebarSelection = {
+            let def = store.layout(id: resolvedTarget)
+            if let firstRoot = def.rootPaths.first,
+               let storagePath = store.pathCatalog.resolveStoragePath(forLogical: firstRoot) {
+                return .note(path: storagePath)
+            }
+            return .home
+        }()
+        layoutController.switchLayout(to: resolvedTarget, fallbackSelection: fallbackSelection)
+        onActiveLayoutChanged?(layoutController.activeLayoutID)
+        sidebarSelection = layoutController.activeSelection
+    }
+
+    private func saveLayoutDefinition(_ definition: WorkspaceLayoutDefinition, switchAfterCreate: Bool) {
+        do {
+            try store.upsertLayout(definition)
+            KeymapStore.shared.syncDynamicLayoutCommands(store.layouts)
+            if switchAfterCreate {
+                selectLayout(definition.id)
+            }
+        } catch {
+            commandPaletteAlertMessage = "Couldn’t save layout: \(error.localizedDescription)"
+        }
+    }
+
+    private func performDeleteLayout(id layoutID: WorkspaceLayoutID) {
+        guard !layoutID.isDefault else { return }
+        _ = layoutController.deleteLayout(id: layoutID)
+        try? store.deleteLayout(id: layoutID)
+        KeymapStore.shared.pruneOverride(for: .command(id: CommandID.switchLayout(id: layoutID)))
+        KeymapStore.shared.syncDynamicLayoutCommands(store.layouts)
+        sidebarSelection = layoutController.activeSelection
     }
 
     private func openEntry(_ selectedPath: String) {
@@ -2082,7 +2249,8 @@ struct WorkspaceRootView: View {
                 for: notePath,
                 mirrorFolderURL: store.markdownFolderURL
             )
-            let pinned = store.isPinned(path: notePath)
+            let currentLayoutID = layoutController.activeLayoutID
+            let pinned = store.isPinned(path: notePath, in: currentLayoutID)
 
             if isActiveNote {
                 add(CommandID.saveNote, target: .command(id: CommandID.saveNote), title: "Save Note",
@@ -2137,7 +2305,7 @@ struct WorkspaceRootView: View {
                 keywords: ["pin", "unpin", "favorite", "sidebar"],
                 footerVerb: pinned ? "unpin" : "pin") { _ in
                 do {
-                    try sync.setPinned(!pinned, path: notePath)
+                    try sync.setPinned(!pinned, path: notePath, in: currentLayoutID)
                     showCommandPaletteToast(pinned ? "Note unpinned" : "Note pinned")
                 } catch {
                     commandPaletteAlertMessage = error.localizedDescription
@@ -2318,6 +2486,33 @@ struct WorkspaceRootView: View {
 
         addDispatched(CommandID.goHome, title: "Go to Home", category: .navigation, systemImage: "house",
             keywords: ["home", "root", "start"], footerVerb: "open")
+
+        addDispatched(CommandID.layoutNew, title: "Layout: New Layout…",
+            subtitle: "Create a live workspace layout",
+            category: .navigation, systemImage: "square.grid.2x2.fill",
+            keywords: ["layout", "workspace", "space", "new", "create"], footerVerb: "create")
+        addDispatched(CommandID.layoutEditCurrent, title: "Layout: Edit Current Layout…",
+            subtitle: "Rename, change icon, or edit workspace roots",
+            category: .navigation, systemImage: "slider.horizontal.3",
+            keywords: ["layout", "workspace", "roots", "edit"], footerVerb: "open")
+        if !layoutController.activeLayoutID.isDefault {
+            addDispatched(CommandID.layoutDeleteCurrent, title: "Layout: Delete Current Layout…",
+                subtitle: "Remove \(store.layout(id: layoutController.activeLayoutID).name)",
+                category: .navigation, systemImage: "trash",
+                keywords: ["layout", "workspace", "delete", "remove"], footerVerb: "run")
+        }
+        for layout in store.layouts {
+            let cmdID = CommandID.switchLayout(id: layout.id)
+            addDispatched(
+                cmdID,
+                title: "Layout: Switch to \(layout.name)",
+                subtitle: layout.rootPaths.isEmpty ? "Full workspace" : layout.rootPaths.joined(separator: ", "),
+                category: .navigation,
+                systemImage: "square.grid.2x2",
+                keywords: ["layout", "workspace", "switch", layout.name] + layout.rootPaths,
+                footerVerb: "switch"
+            )
+        }
 
         // Views: keyed by canonical logical path so running them doesn't create duplicate
         // command rows alongside the view's own note entry; filtered out when paths are already shown.
@@ -2835,7 +3030,30 @@ struct WorkspaceRootView: View {
                 #else
                 return .unavailable(reason: "Editor toolbar toggle is only available on Mac")
                 #endif
+            case CommandID.layoutNew:
+                launcherSession.dismiss()
+                presentNewLayoutSheet(initialRootPath: nil)
+                return .executed
+            case CommandID.layoutEditCurrent:
+                launcherSession.dismiss()
+                layoutEditorPresentation = LayoutEditorPresentation(
+                    existingLayout: store.layout(id: layoutController.activeLayoutID),
+                    initialRootPath: nil
+                )
+                return .executed
+            case CommandID.layoutDeleteCurrent:
+                guard !layoutController.activeLayoutID.isDefault else {
+                    return .unavailable(reason: "Default layout cannot be deleted")
+                }
+                launcherSession.dismiss()
+                pendingDeleteLayoutID = layoutController.activeLayoutID
+                return .executed
             default:
+                if let targetLayoutID = CommandID.layoutID(forSwitchCommand: id) {
+                    launcherSession.dismiss()
+                    selectLayout(targetLayoutID)
+                    return .executed
+                }
                 if let editorAction = CommandID.editorAction(for: id) {
                     if activeEditorTarget.perform(editorAction) {
                         return .executed
@@ -3333,6 +3551,7 @@ struct WorkspaceDocumentScreen: View {
     @Environment(\.workspaceConsumeAutoFocus) private var consumeAutoFocus
 
     @Environment(\.openURL) private var openURL
+    @Environment(\.activeWorkspaceLayoutID) private var activeWorkspaceLayoutID
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceOpenInNewWindow) private var openInNewWindow
     @Environment(\.workspaceOpenWebLink) private var openWebLink
@@ -4044,7 +4263,7 @@ struct WorkspaceDocumentScreen: View {
                     : .note(path: path, hasSavedDocument: hasSavedDocument)
                 overflowTarget = shellTarget
                 overflowCapabilities = PathActionPolicy.capabilities(for: shellTarget, in: store)
-                isPinned = store.isPinned(path: path)
+                isPinned = store.isPinned(path: path, in: activeWorkspaceLayoutID)
                 isDirectlyArchived = store.isDirectlyArchived(path: path)
                 archivedAncestorPath = store.archivedAncestorPath(for: path)
                 showsContactEdit = documentIsContact && !isDraft && !isEditing
@@ -4120,7 +4339,7 @@ struct WorkspaceDocumentScreen: View {
                 let capturedTarget = PathActionPolicy.target(for: capturedPath, in: store)
                 guard PathActionPolicy.authorize(.pin, for: capturedTarget, in: store) else { return }
                 performNoteAction {
-                    try sync.setPinned(nextPinned, path: capturedPath)
+                    try sync.setPinned(nextPinned, path: capturedPath, in: activeWorkspaceLayoutID)
                 }
             }
             toolbarActions.onSetArchived = { capturedPath, archived in

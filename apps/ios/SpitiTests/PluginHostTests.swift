@@ -876,7 +876,7 @@ final class PluginHostTests: XCTestCase {
             viewAs: .notes
         )
         try store.saveViewNote(view, at: viewPath)
-        try store.setPinned(true, path: viewPath)
+        try store.setPinned(true, path: viewPath, in: .default)
 
         let initialSummary = try XCTUnwrap(
             store.sidebarPinnedViewSummariesByPath[viewPath.lowercased()]

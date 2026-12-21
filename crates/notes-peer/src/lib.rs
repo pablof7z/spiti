@@ -8,6 +8,8 @@ pub mod group;
 mod group_mobile;
 pub mod history;
 pub mod ignore_rules;
+pub mod layouts;
+pub use layouts::WorkspaceLayoutRecord;
 pub use history::{
     NoteMetadata, USER_SAVE_COMMIT_MESSAGE, extract_note_metadata, note_created_at_ms,
     note_last_saved_ms, note_updated_at_ms,

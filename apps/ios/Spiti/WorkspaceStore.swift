@@ -56,6 +56,7 @@ final class WorkspaceStore: ObservableObject {
             cachedHiddenSettingsSignature = nil
         }
     }
+    @Published private(set) var layouts: [WorkspaceLayoutDefinition] = [.makeDefault()]
     @Published private(set) var localSettings: LocalSettingsDocument = LocalSettingsDocument() {
         didSet {
             cachedResolvedQuickActions.removeAll()
@@ -253,8 +254,8 @@ final class WorkspaceStore: ObservableObject {
     private var cachedRootNoteIconTick = -1
     private var cachedRootNoteIcon: String?
     private var cachedPinnedEntriesTick = -1
-    private var cachedPinnedEntriesPaths: [String] = []
-    private var cachedPinnedEntries: [WorkspaceEntrySummary] = []
+    private var cachedPinnedEntriesPathsByLayout: [WorkspaceLayoutID: [String]] = [:]
+    private var cachedPinnedEntriesByLayout: [WorkspaceLayoutID: [WorkspaceEntrySummary]] = [:]
     private var cachedActiveUnseenTick = -1
     private var cachedActiveUnseenSidebarTick = -1
     private var cachedActiveUnseenSource: Set<String> = []
@@ -1106,6 +1107,7 @@ final class WorkspaceStore: ObservableObject {
         let groupName: String?
         let hiddenProperties: [String]
         let decodedPathSettings: [String: SettingsNode]
+        let personLayouts: [WorkspaceLayoutDefinition]
         let folderTitleRules: [String: [String]]
         let propertyRegistry: PropertyRegistry
         let peerAssets: [PeerAssetMeta]?
@@ -1140,6 +1142,23 @@ final class WorkspaceStore: ObservableObject {
                 decodedPathSettings[path] = node
             }
         }
+        let rawLayouts = (try? notes.personLayouts()) ?? []
+        let mappedLayouts: [WorkspaceLayoutDefinition] = {
+            let converted = rawLayouts.map { rec in
+                WorkspaceLayoutDefinition(
+                    id: WorkspaceLayoutID(rawValue: rec.id),
+                    order: rec.order,
+                    name: rec.name,
+                    icon: rec.icon,
+                    rootPaths: rec.rootPaths,
+                    pinnedPaths: rec.pinnedPaths
+                )
+            }
+            if converted.contains(where: { $0.id.isDefault }) {
+                return converted
+            }
+            return [.makeDefault()] + converted
+        }()
         let decodedPropertyRegistry = PropertyRegistry(wireMap: (try? notes.propertyRegistry()) ?? [:])
         let peerAssets = try? notes.listAssets()
         let folderIcons = (try? notes.folderIconAssets()) ?? [:]
@@ -1151,6 +1170,7 @@ final class WorkspaceStore: ObservableObject {
             groupName: name,
             hiddenProperties: hiddenProperties,
             decodedPathSettings: decodedPathSettings,
+            personLayouts: mappedLayouts,
             folderTitleRules: folderTitlePropertyRules(settings: rawPathSettings),
             propertyRegistry: decodedPropertyRegistry,
             peerAssets: peerAssets,
@@ -1281,6 +1301,10 @@ final class WorkspaceStore: ObservableObject {
             folderTitleRules = snapshot.folderTitleRules
             sharedPathSettings = snapshot.decodedPathSettings
             quickActionsRevisionTick += 1
+            pathSettingsChanged = true
+        }
+        if layouts != snapshot.personLayouts {
+            layouts = snapshot.personLayouts
             pathSettingsChanged = true
         }
         let latestLocal = localSettingsStore.load()
@@ -3281,8 +3305,50 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
-    var pinnedPaths: [String] {
-        let rawPaths = LayeredSettingsResolver.pinnedPaths(for: currentPinPersonKey, in: sharedPathSettings) ?? []
+    func layout(id: WorkspaceLayoutID) -> WorkspaceLayoutDefinition {
+        layouts.first(where: { $0.id == id })
+            ?? layouts.first(where: { $0.id.isDefault })
+            ?? .makeDefault()
+    }
+
+    var nextCustomLayoutOrder: UInt32 {
+        (layouts.map(\.order).max() ?? 0) + 1
+    }
+
+    func upsertLayout(_ definition: WorkspaceLayoutDefinition) throws {
+        let record = WorkspaceLayoutRecord(
+            id: definition.id.rawValue,
+            order: definition.order,
+            name: definition.name,
+            icon: definition.icon,
+            rootPaths: definition.rootPaths,
+            pinnedPaths: definition.pinnedPaths
+        )
+        try notes.upsertPersonLayout(layout: record)
+        try reload()
+    }
+
+    func deleteLayout(id: WorkspaceLayoutID) throws {
+        guard !id.isDefault else { return }
+        try notes.deletePersonLayout(layoutId: id.rawValue)
+        try reload()
+    }
+
+    func addRootPath(_ rawScopePath: String, to layoutID: WorkspaceLayoutID) throws {
+        guard !layoutID.isDefault,
+              let normalized = WorkspaceLayoutScope.rootScopePath(from: rawScopePath) else {
+            return
+        }
+        var target = layout(id: layoutID)
+        guard !target.rootPaths.contains(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) else {
+            return
+        }
+        target.rootPaths.append(normalized)
+        try upsertLayout(target)
+    }
+
+    func pinnedPaths(for layoutID: WorkspaceLayoutID) -> [String] {
+        let rawPaths = layout(id: layoutID).pinnedPaths
         var seen = Set<String>()
         var result: [String] = []
         for raw in rawPaths {
@@ -3290,6 +3356,19 @@ final class WorkspaceStore: ObservableObject {
             let lower = canonical.lowercased()
             if seen.insert(lower).inserted {
                 result.append(canonical)
+            }
+        }
+        return result
+    }
+
+    private var allPinnedPathsAcrossLayouts: [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for layout in layouts {
+            for path in pinnedPaths(for: layout.id) {
+                if seen.insert(path.lowercased()).inserted {
+                    result.append(path)
+                }
             }
         }
         return result
@@ -3303,32 +3382,39 @@ final class WorkspaceStore: ObservableObject {
         return cachedRootNoteIcon
     }
 
-    var pinnedEntries: [WorkspaceEntrySummary] {
-        let currentPinned = pinnedPaths
-        if cachedPinnedEntriesTick != sidebarRevisionTick || cachedPinnedEntriesPaths != currentPinned {
-            cachedPinnedEntries = currentPinned.compactMap { path in
-                guard let entry = linkMetadataEntry(forPath: path), !entry.isArchived else { return nil }
-                return entry
-            }
+    func pinnedEntries(for layoutID: WorkspaceLayoutID) -> [WorkspaceEntrySummary] {
+        if cachedPinnedEntriesTick != sidebarRevisionTick {
+            cachedPinnedEntriesPathsByLayout.removeAll()
+            cachedPinnedEntriesByLayout.removeAll()
             cachedPinnedEntriesTick = sidebarRevisionTick
-            cachedPinnedEntriesPaths = currentPinned
         }
-        return cachedPinnedEntries
+        let currentPinned = pinnedPaths(for: layoutID)
+        if cachedPinnedEntriesPathsByLayout[layoutID] == currentPinned,
+           let cached = cachedPinnedEntriesByLayout[layoutID] {
+            return cached
+        }
+        let entries = currentPinned.compactMap { path -> WorkspaceEntrySummary? in
+            guard let entry = linkMetadataEntry(forPath: path), !entry.isArchived else { return nil }
+            return entry
+        }
+        cachedPinnedEntriesPathsByLayout[layoutID] = currentPinned
+        cachedPinnedEntriesByLayout[layoutID] = entries
+        return entries
     }
 
-    func isPinned(path: String) -> Bool {
+    func isPinned(path: String, in layoutID: WorkspaceLayoutID) -> Bool {
         let lower = path.lowercased()
-        return pinnedPaths.contains { $0.lowercased() == lower }
+        return pinnedPaths(for: layoutID).contains { $0.lowercased() == lower }
     }
 
-    func setPinned(_ pinned: Bool, path rawPath: String) throws {
+    func setPinned(_ pinned: Bool, path rawPath: String, in layoutID: WorkspaceLayoutID) throws {
         guard let canonical = notePath(rawPath) ?? (exists(rawPath) ? rawPath : nil) else { return }
-        try notes.setNotePinned(path: canonical, pinned: pinned, initialPaths: pinnedPaths)
+        try notes.setLayoutNotePinned(layoutId: layoutID.rawValue, path: canonical, pinned: pinned)
         try reload()
     }
 
     private func hasPinnedViewDependingOnBodyOrUpdatedAt() -> Bool {
-        for pinnedPath in pinnedPaths {
+        for pinnedPath in allPinnedPathsAcrossLayouts {
             guard isViewNote(pinnedPath),
                   let resolved = resolveView(at: pinnedPath)?.resolvedView else { continue }
             if resolved.filter.dependsOnBodyOrUpdatedAt {
@@ -3412,7 +3498,8 @@ final class WorkspaceStore: ObservableObject {
     func createViewNote(
         _ view: WorkspaceView,
         folder: String = "views",
-        pinForMe: Bool = false
+        pinForMe: Bool = false,
+        pinLayoutID: WorkspaceLayoutID = .default
     ) throws -> String {
         let baseSlug = WorkspacePath.slugify(view.title.isEmpty ? "view" : view.title)
         let cleanFolder = folder.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
@@ -3425,16 +3512,13 @@ final class WorkspaceStore: ObservableObject {
         }
         try saveViewNote(view, at: candidate)
         if pinForMe {
-            try? setPinned(true, path: candidate)
+            try? setPinned(true, path: candidate, in: pinLayoutID)
         }
         return candidate
     }
 
     func deleteViewNote(at rawPath: String) throws {
         guard let path = notePath(rawPath) else { return }
-        if isPinned(path: path) {
-            try? setPinned(false, path: path)
-        }
         try notes.applyWorkspaceChanges(writes: [], deletes: [path])
         try reload()
     }
@@ -3850,7 +3934,7 @@ final class WorkspaceStore: ObservableObject {
             let updated = self.pinnedViewSummariesByPath
             if self.debouncedPinnedViewSummariesDict != updated {
                 self.debouncedPinnedViewSummariesDict = updated
-                self.debouncedPinnedViewSummariesPaths = self.pinnedPaths
+                self.debouncedPinnedViewSummariesPaths = self.allPinnedPathsAcrossLayouts
                 self.objectWillChange.send()
             }
         }
@@ -3859,7 +3943,7 @@ final class WorkspaceStore: ObservableObject {
     /// Sidebar-facing pinned view summaries that avoid synchronous re-evaluation during active
     /// typing (deferring body-only updates until typing settles).
     var sidebarPinnedViewSummariesByPath: [String: ViewSidebarSummary] {
-        let currentPinned = pinnedPaths
+        let currentPinned = allPinnedPathsAcrossLayouts
         if pendingPinnedViewSummariesTask != nil,
            let cached = debouncedPinnedViewSummariesDict,
            debouncedPinnedViewSummariesPaths == currentPinned {
@@ -3872,7 +3956,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     var pinnedViewSummariesByPath: [String: ViewSidebarSummary] {
-        let currentPinned = pinnedPaths
+        let currentPinned = allPinnedPathsAcrossLayouts
         let fastKey = PinnedViewSummariesFastKey(
             pinnedViewSummariesTick: pinnedViewSummariesTick,
             pinnedPaths: currentPinned,

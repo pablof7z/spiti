@@ -93,6 +93,8 @@ final class WorkspacePool: ObservableObject {
     private var inFlightLoads: [WorkspaceLocation: Task<WorkspaceSession, Error>] = [:]
     private var windowLocations: [UUID: WorkspaceLocation] = [:]
     private var windowActiveStates: [UUID: Bool] = [:]
+    private var windowSceneIDs: [UUID: String] = [:]
+    private var activeLayoutByWindow: [UUID: WorkspaceLayoutID] = [:]
     private var detachedWindowIDs: Set<UUID> = []
     private var prewarmTask: Task<Void, Never>?
     private var memoryWarningObserver: NSObjectProtocol?
@@ -329,12 +331,17 @@ final class WorkspacePool: ObservableObject {
         _ windowID: UUID,
         location: WorkspaceLocation,
         isActive: Bool,
-        isDetached: Bool = false
+        isDetached: Bool = false,
+        windowSceneID: String? = nil
     ) {
         windowLocations[windowID] = location
         windowActiveStates[windowID] = isActive
+        if let windowSceneID, !windowSceneID.isEmpty {
+            windowSceneIDs[windowID] = windowSceneID
+        }
         if isDetached {
             detachedWindowIDs.insert(windowID)
+            activeLayoutByWindow.removeValue(forKey: windowID)
         } else {
             detachedWindowIDs.remove(windowID)
         }
@@ -343,6 +350,47 @@ final class WorkspacePool: ObservableObject {
             focusedLocation = location
         }
         reconcileSyncActivity()
+    }
+
+    func setWindowActiveLayout(_ layoutID: WorkspaceLayoutID, for windowID: UUID) {
+        guard !detachedWindowIDs.contains(windowID) else { return }
+        activeLayoutByWindow[windowID] = layoutID
+    }
+
+    func windowOwning(
+        layoutID: WorkspaceLayoutID,
+        in location: WorkspaceLocation,
+        excluding windowID: UUID
+    ) -> UUID? {
+        for (otherWindowID, otherLayoutID) in activeLayoutByWindow
+        where otherWindowID != windowID
+            && !detachedWindowIDs.contains(otherWindowID)
+            && otherLayoutID == layoutID
+            && windowLocations[otherWindowID] == location {
+            return otherWindowID
+        }
+        return nil
+    }
+
+    @discardableResult
+    func focusWindow(_ windowID: UUID) -> Bool {
+        #if targetEnvironment(macCatalyst)
+        guard let targetSceneID = windowSceneIDs[windowID] else { return false }
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene,
+                  windowScene.session.persistentIdentifier == targetSceneID else {
+                continue
+            }
+            UIApplication.shared.requestSceneSessionActivation(
+                windowScene.session,
+                userActivity: nil,
+                options: nil,
+                errorHandler: nil
+            )
+            return true
+        }
+        #endif
+        return false
     }
 
     func setWindowActive(_ windowID: UUID, isActive: Bool) {
@@ -365,6 +413,8 @@ final class WorkspacePool: ObservableObject {
     func unregisterWindow(_ windowID: UUID) {
         windowLocations.removeValue(forKey: windowID)
         windowActiveStates.removeValue(forKey: windowID)
+        windowSceneIDs.removeValue(forKey: windowID)
+        activeLayoutByWindow.removeValue(forKey: windowID)
         detachedWindowIDs.remove(windowID)
         if focusedWindowID == windowID {
             if let nextActive = windowActiveStates.first(where: { $0.value })?.key ?? windowLocations.keys.first {

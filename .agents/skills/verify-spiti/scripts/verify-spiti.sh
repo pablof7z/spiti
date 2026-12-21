@@ -440,6 +440,12 @@ cmd_drive() {
         "-only-testing:SpitiTests/SegmentedEditorTests/testSidebarRevisionTickSkipsPlainBodyEditsAndBumpsOnStructuralChanges"
       )
       ;;
+    workspace-layouts)
+      only_testing=(
+        "-only-testing:SpitiTests/WorkspaceLayoutTests"
+        "-only-testing:SpitiTests/LayoutNativeUIHierarchyTests"
+      )
+      ;;
     command-palette)
       only_testing=(
         "-only-testing:SpitiTests/LauncherTests"

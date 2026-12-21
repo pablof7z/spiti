@@ -7,11 +7,14 @@ struct WorkspaceSearchView: View {
     @Binding var selectedTags: Set<String>
     @Binding var pendingFocus: Bool
     let activeScope: WorkspaceScope
+    var layoutScope: WorkspaceLayoutScope = .fullVault
+    var layoutName: String = "Default"
     let onSelectPath: (String) -> Void
     let onOpenTreeSheet: (() -> Void)?
     let scopeHeaderTitle: (title: String, isFilenameFallback: Bool)?
     var onViewCreated: ((WorkspaceView) -> Void)? = nil
 
+    @State private var layoutSearchMode: LayoutSearchScopeMode = .allBoosted
     @State private var isSearchFieldPresented = false
     @State private var showingFilterPopover = false
     @State private var compactFilterEditor: CompactFilterEditor?
@@ -32,6 +35,7 @@ struct WorkspaceSearchView: View {
     @State private var saveErrorMessage: String?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
+    @Environment(\.activeWorkspaceLayoutID) private var activeWorkspaceLayoutID
 
     init(
         store: WorkspaceStore,
@@ -40,6 +44,8 @@ struct WorkspaceSearchView: View {
         selectedTags: Binding<Set<String>>,
         pendingFocus: Binding<Bool> = .constant(false),
         activeScope: WorkspaceScope = .home,
+        layoutScope: WorkspaceLayoutScope = .fullVault,
+        layoutName: String = "Default",
         onSelectPath: @escaping (String) -> Void,
         onOpenTreeSheet: (() -> Void)? = nil,
         scopeHeaderTitle: (title: String, isFilenameFallback: Bool)? = nil,
@@ -51,6 +57,8 @@ struct WorkspaceSearchView: View {
         self._selectedTags = selectedTags
         self._pendingFocus = pendingFocus
         self.activeScope = activeScope
+        self.layoutScope = layoutScope
+        self.layoutName = layoutName
         self.onSelectPath = onSelectPath
         self.onOpenTreeSheet = onOpenTreeSheet
         self.scopeHeaderTitle = scopeHeaderTitle
@@ -109,9 +117,48 @@ struct WorkspaceSearchView: View {
             calendarLayout: calendarLayout,
             kanbanConfig: viewAs == .kanban ? kanbanConfig : nil
         )
-        let evaluation = hasActiveSearch
+        let rawEvaluation = hasActiveSearch
             ? store.evaluateView(previewView, extraSearchText: query)
             : .empty
+        let evaluation: ViewEvaluationResult = {
+            guard hasActiveSearch, !layoutScope.isFullVault else {
+                return rawEvaluation
+            }
+            let strictOnly = (layoutSearchMode == .inLayoutOnly)
+            let orderedEntries = layoutScope.applySearchOrdering(
+                rawEvaluation.entries,
+                pathOf: \.path,
+                in: store.pathCatalog,
+                strictOnly: strictOnly
+            )
+            let orderedTodoGroups = layoutScope.applySearchOrdering(
+                rawEvaluation.todoGroups,
+                pathOf: \.pagePath,
+                in: store.pathCatalog,
+                strictOnly: strictOnly
+            )
+            let orderedCalendarItems = layoutScope.applySearchOrdering(
+                rawEvaluation.calendarItems,
+                pathOf: \.pagePath,
+                in: store.pathCatalog,
+                strictOnly: strictOnly
+            )
+            let matchingPaths: Set<String> = strictOnly
+                ? Set(orderedEntries.map(\.path))
+                : rawEvaluation.matchingNotePaths
+            let matchingCount: Int = strictOnly
+                ? orderedEntries.count
+                : rawEvaluation.matchingCount
+            return ViewEvaluationResult(
+                entries: orderedEntries,
+                todoGroups: orderedTodoGroups,
+                calendarItems: orderedCalendarItems,
+                kanbanBoard: rawEvaluation.kanbanBoard,
+                matchingNotePaths: matchingPaths,
+                matchingCount: matchingCount,
+                hasUnread: rawEvaluation.hasUnread
+            )
+        }()
         let retentionKey = ViewStickyRetention.ResetKey(
             viewID: "__search_preview__",
             filter: previewView.filter,
@@ -127,7 +174,17 @@ struct WorkspaceSearchView: View {
             index: store.index
         )
 
-        Group {
+        VStack(spacing: 0) {
+            if !layoutScope.isFullVault {
+                LayoutSearchScopePicker(
+                    layoutName: layoutName,
+                    groupName: store.groupName ?? "Workspace",
+                    mode: $layoutSearchMode
+                )
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                Divider()
+            }
             if hasActiveSearch {
                 activeResultsBody(previewView: previewView, evaluation: evaluation, resolved: resolved)
             } else {
@@ -229,7 +286,7 @@ struct WorkspaceSearchView: View {
                     kanbanConfig: viewAs == .kanban ? kanbanConfig : nil
                 )
                 do {
-                    let createdPath = try store.createViewNote(view, folder: "views", pinForMe: pinToSidebar)
+                    let createdPath = try store.createViewNote(view, folder: "views", pinForMe: pinToSidebar, pinLayoutID: activeWorkspaceLayoutID)
                     view.id = createdPath
                     onViewCreated?(view)
                 } catch {

@@ -91,6 +91,7 @@ import uniffi.notes_peer.PeerRoster
 import uniffi.notes_peer.PeerSyncPhase
 import uniffi.notes_peer.PeerSyncSnapshot
 import uniffi.notes_peer.WorkspaceException
+import uniffi.notes_peer.WorkspaceLayoutRecord
 import uniffi.notes_peer.classifyAttachmentKind
 import uniffi.notes_peer.formatMarkdownDestination
 import uniffi.notes_peer.hashFileBlake3
@@ -1004,6 +1005,7 @@ class WorkspaceStore(
             val autoHide = runCatching { notes.autoHideProperties() }
                 .getOrDefault(DEFAULT_AUTO_HIDE_KEYS)
             val rawPathSettings = runCatching { notes.pathSettings() }.getOrDefault(emptyMap())
+            val personLayouts = runCatching { notes.personLayouts() }.getOrDefault(emptyList())
             val propertyRegistry = PropertyRegistry.fromWireMap(runCatching { notes.propertyRegistry() }.getOrDefault(emptyMap()))
             val syncSnap = runCatching { notes.syncSnapshot() }.getOrNull()
             val profile = storageLayout.loadProfile()
@@ -1020,6 +1022,7 @@ class WorkspaceStore(
                 groupName = groupName,
                 autoHide = autoHide,
                 rawPathSettings = rawPathSettings,
+                personLayouts = personLayouts,
                 propertyRegistry = propertyRegistry,
                 syncSnapshot = syncSnap,
                 profile = profile,
@@ -1141,8 +1144,9 @@ class WorkspaceStore(
             val resolved = builtIndex.notePaths.existingDocumentReference(wanted, fromSourcePath) ?: return null
             return allFileViews[resolved.lowercase(Locale.ROOT)]
         }
-        val personKey = snapshotData.roster?.currentMemberId ?: LocalSettingsDocument.LOCAL_GROUP_KEY
-        val personalPins = root.pinnedPathsForPerson(personKey)
+        val personalPins = snapshotData.personLayouts
+            .firstOrNull { it.id == io.f7z.spiti.domain.views.WorkspaceLayoutDefaults.DEFAULT_ID }
+            ?.pinnedPaths
             ?: builtIndex.entries.filter { it.isPinned && !it.isArchived }.map { it.path }
         val pinnedViews = personalPins.mapNotNull { lookupFileView(it) }
             .mapNotNull { view ->
@@ -2635,7 +2639,7 @@ class WorkspaceStore(
                     if (state.activeGroupId != groupId || path !in state.notesMap) return@withLock
                     val notes = activeNotes ?: return@withLock
                     withContext(Dispatchers.IO) {
-                        notes.setNotePinned(path, !state.isPinned(path), state.pinnedPaths)
+                        notes.setLayoutNotePinned(io.f7z.spiti.domain.views.WorkspaceLayoutDefaults.DEFAULT_ID, path, !state.isPinned(path))
                     }
                     reloadActiveStateLocked(notes, groupId, state.activeGroupName)
                 }
@@ -3067,7 +3071,7 @@ class WorkspaceStore(
                     else -> notes.saveNoteIfUnchanged(path, expectedSource, markdown)
                 }
                 if (accepted) {
-                    if (view.isPinned != state.isPinned(path)) notes.setNotePinned(path, view.isPinned, state.pinnedPaths)
+                    if (view.isPinned != state.isPinned(path)) notes.setLayoutNotePinned(io.f7z.spiti.domain.views.WorkspaceLayoutDefaults.DEFAULT_ID, path, view.isPinned)
                     runCatching { notes.nudgeSync() }
                 }
                 accepted
@@ -3101,7 +3105,6 @@ class WorkspaceStore(
                         if (state.fileViews[view.id.lowercase(Locale.ROOT)]?.id != view.id ||
                             !notes.deleteNoteIfUnchanged(view.id, expectedSource)
                         ) return@withContext false
-                        if (state.isPinned(view.id)) notes.setNotePinned(view.id, false, state.pinnedPaths)
                         runCatching { notes.nudgeSync() }
                         true
                     }
@@ -3427,6 +3430,7 @@ private data class LoadedWorkspaceSnapshot(
     val groupName: String,
     val autoHide: List<String>,
     val rawPathSettings: Map<String, String>,
+    val personLayouts: List<WorkspaceLayoutRecord>,
     val propertyRegistry: PropertyRegistry,
     val syncSnapshot: PeerSyncSnapshot?,
     val profile: UserProfile,

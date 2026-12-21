@@ -6,6 +6,8 @@ struct LauncherView: View {
     let pinStore: LauncherPinStore
     let historyStore: LauncherHistoryStore
     let activeFolder: String?
+    let layoutScope: WorkspaceLayoutScope
+    let layoutName: String
     @Binding var presentation: LauncherPresentationState
     let onOpenNote: (String) -> Void
     let onCreateNote: (String) -> Void
@@ -31,6 +33,7 @@ struct LauncherView: View {
     @State private var cachedActiveEntries: [WorkspaceEntrySummary] = []
     @State private var cachedCommandsVersion: String? = nil
     @State private var rankedItemsByTab: [LauncherTab: [LauncherItem]] = [:]
+    @State private var layoutSearchMode: LayoutSearchScopeMode = .allBoosted
 
     // Inline hotkey capture & conflict state
     @State private var recordingTarget: CommandTarget?
@@ -48,6 +51,8 @@ struct LauncherView: View {
         pinStore: LauncherPinStore,
         historyStore: LauncherHistoryStore,
         activeFolder: String?,
+        layoutScope: WorkspaceLayoutScope = .fullVault,
+        layoutName: String = "Default",
         presentation: Binding<LauncherPresentationState>,
         onOpenNote: @escaping (String) -> Void,
         onCreateNote: @escaping (String) -> Void,
@@ -63,6 +68,8 @@ struct LauncherView: View {
         self.pinStore = pinStore
         self.historyStore = historyStore
         self.activeFolder = activeFolder
+        self.layoutScope = layoutScope
+        self.layoutName = layoutName
         self._presentation = presentation
         self.onOpenNote = onOpenNote
         self.onCreateNote = onCreateNote
@@ -147,6 +154,16 @@ struct LauncherView: View {
 
         VStack(spacing: 0) {
             searchHeader
+            if !layoutScope.isFullVault && presentation.commandPrompt == nil {
+                Divider()
+                LayoutSearchScopePicker(
+                    layoutName: layoutName,
+                    groupName: store.groupName ?? "Workspace",
+                    mode: $layoutSearchMode
+                )
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+            }
             Divider()
             resultsContainer(activeItemID: activeItem?.id)
             if showsFooterBar {
@@ -210,6 +227,9 @@ struct LauncherView: View {
         }
         .onChange(of: keymap.presets) { _, _ in
             refreshTabs(resetSelection: false)
+        }
+        .onChange(of: layoutSearchMode) { _, _ in
+            refreshTabs(resetSelection: true, recordPerf: false)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("launcher-modal")
@@ -328,7 +348,7 @@ struct LauncherView: View {
         var nextByTab: [LauncherTab: [LauncherItem]] = [:]
         for tab in tabsToRank {
             let globalsForTab = (tab == .commands || isCommandPrefix) ? globalDescriptorsWithViews : globalDescriptorsWithoutViews
-            nextByTab[tab] = LauncherRanker.rank(
+            let ranked = LauncherRanker.rank(
                 tab: tab,
                 query: query,
                 entries: activeEntries,
@@ -346,6 +366,7 @@ struct LauncherView: View {
                 },
                 pathCatalog: store.pathCatalog
             )
+            nextByTab[tab] = applyLayoutScope(to: ranked)
         }
         let rankEndT = trackPerf ? CACurrentMediaTime() : 0
         if let rankSignpost {
@@ -377,6 +398,25 @@ struct LauncherView: View {
                 rankMs: (rankEndT - prepEndT) * 1000.0
             )
         }
+    }
+
+    private func applyLayoutScope(to items: [LauncherItem]) -> [LauncherItem] {
+        guard !layoutScope.isFullVault else { return items }
+        return layoutScope.applySearchOrdering(
+            items,
+            optionalPathOf: { item in
+                switch item.kind {
+                case .note(let path, _, _):
+                    return path
+                case .folder(let path):
+                    return path
+                case .command, .create, .webURL:
+                    return nil
+                }
+            },
+            in: store.pathCatalog,
+            strictOnly: layoutSearchMode == .inLayoutOnly
+        )
     }
 
     // MARK: - Header

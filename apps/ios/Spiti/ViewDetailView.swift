@@ -42,6 +42,7 @@ struct ViewDetailView: View {
     @State private var isRenamingCalendar = false
     @Environment(\.openURL) private var openURL
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.activeWorkspaceLayoutID) private var activeWorkspaceLayoutID
     @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
     @Environment(AppleCalendarMirrorController.self) private var calendarMirror: AppleCalendarMirrorController?
 
@@ -595,7 +596,7 @@ struct ViewDetailView: View {
         PathOverflowMenu(
             target: shellTarget,
             capabilities: capabilities,
-            isPinned: store.isPinned(path: path),
+            isPinned: store.isPinned(path: path, in: activeWorkspaceLayoutID),
             isDirectlyArchived: store.isDirectlyArchived(path: path),
             archivedAncestorPath: store.archivedAncestorPath(for: path),
             usesInspectorSidebar: usesInspectorSidebar,
@@ -605,7 +606,7 @@ struct ViewDetailView: View {
                 let capturedTarget = PathActionPolicy.target(for: capturedPath, in: store)
                 guard PathActionPolicy.authorize(.pin, for: capturedTarget, in: store) else { return }
                 do {
-                    try sync.setPinned(nextPinned, path: capturedPath)
+                    try sync.setPinned(nextPinned, path: capturedPath, in: activeWorkspaceLayoutID)
                 } catch {
                     saveErrorMessage = error.localizedDescription
                 }

@@ -25,8 +25,7 @@ use crate::{
     presence::{PeerPresence, PresenceActivity, Presentity},
     workspace::{
         ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, CatalogEntry, SETTINGS_ROOM,
-        SettingsCatalog, SettingsEntry, apply_settings_json, merge_settings_json,
-        read_settings_json, remote_version_token,
+        SettingsCatalog, SettingsEntry, remote_version_token,
     },
     workspace_ops,
     workspace_path::{AssetPath, AttachmentKind, SettingsPath, WorkspacePath},
@@ -924,63 +923,78 @@ impl LocalNotes {
         Ok(())
     }
 
-    /// Update one path in the current member's pin list using the live root settings.
-    /// The caller's initial pins are used only when this member has no stored list yet.
-    pub fn set_note_pinned(
+    /// Reads the current member's synced workspace layouts from root `.settings.json`.
+    pub fn person_layouts(&self) -> Result<Vec<crate::layouts::WorkspaceLayoutRecord>, WorkspaceError> {
+        let root_path = SettingsPath::from_scope_path("/").map_err(|_| WorkspaceError::Read)?;
+        let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+        let people = GroupMobile::people(&store).map_err(|_| WorkspaceError::Read)?;
+        let person_key = self.current_person_key(people.as_ref())?;
+        let root = if store
+            .contains(SETTINGS_ROOM)
+            .map_err(|_| WorkspaceError::Read)?
+        {
+            let catalog_doc = store.load(SETTINGS_ROOM).map_err(|_| WorkspaceError::Read)?;
+            let catalog =
+                SettingsCatalog::load(&catalog_doc.document).map_err(|_| WorkspaceError::Read)?;
+            let key = root_path.comparison_key();
+            let entries = catalog.claims().get(&key).cloned().unwrap_or_default();
+            Self::read_settings_claims(&store, &entries, false)?
+        } else {
+            serde_json::Map::new()
+        };
+        Ok(crate::layouts::read_person_layouts(&root, &person_key))
+    }
+
+    /// Creates or updates one workspace layout for the current member inside root `.settings.json`.
+    pub fn upsert_person_layout(
         &self,
+        layout: crate::layouts::WorkspaceLayoutRecord,
+    ) -> Result<(), WorkspaceError> {
+        let root_path = SettingsPath::from_scope_path("/").map_err(|_| WorkspaceError::Save)?;
+        self.update_path_settings(root_path, |store, entries, people| {
+            let person_key = self.current_person_key(people)?;
+            let mut root = Self::read_settings_claims(store, entries, true)?;
+            crate::layouts::upsert_person_layout(&mut root, &person_key, layout)
+                .map_err(|_| WorkspaceError::Save)?;
+            Ok(Some(root))
+        })?;
+        self.notify_local_data_changed();
+        self.peer.nudge_sync();
+        Ok(())
+    }
+
+    /// Deletes one non-default workspace layout for the current member from root `.settings.json`.
+    pub fn delete_person_layout(&self, layout_id: String) -> Result<(), WorkspaceError> {
+        let root_path = SettingsPath::from_scope_path("/").map_err(|_| WorkspaceError::Save)?;
+        self.update_path_settings(root_path, |store, entries, people| {
+            let person_key = self.current_person_key(people)?;
+            let mut root = Self::read_settings_claims(store, entries, true)?;
+            crate::layouts::delete_person_layout(&mut root, &person_key, &layout_id)
+                .map_err(|_| WorkspaceError::Save)?;
+            Ok(Some(root))
+        })?;
+        self.notify_local_data_changed();
+        self.peer.nudge_sync();
+        Ok(())
+    }
+
+    /// Updates one pinned path inside the specified workspace layout for the current member.
+    pub fn set_layout_note_pinned(
+        &self,
+        layout_id: String,
         path: String,
         pinned: bool,
-        initial_paths: Vec<String>,
     ) -> Result<(), WorkspaceError> {
         let path = WorkspacePath::parse_normalized(&path).map_err(|_| WorkspaceError::Save)?;
         let root_path = SettingsPath::from_scope_path("/").map_err(|_| WorkspaceError::Save)?;
         self.update_path_settings(root_path, |store, entries, people| {
-            let person_key = match people {
-                Some(people) => people
-                    .active_peer(&self.peer.endpoint_id())
-                    .and_then(|peer| peer.person)
-                    .ok_or(WorkspaceError::ApprovalRequired)?
-                    .to_string()
-                    .to_ascii_uppercase(),
-                None => "local".to_owned(),
-            };
+            let person_key = self.current_person_key(people)?;
             let mut root = Self::read_settings_claims(store, entries, true)?;
-            let pins = root
-                .entry("pinned_by_person")
-                .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
-                .as_object_mut()
-                .ok_or(WorkspaceError::Save)?;
-
-            let existing_key = pins
-                .keys()
-                .find(|key| key.eq_ignore_ascii_case(&person_key))
-                .cloned();
-            let mut paths = match existing_key.and_then(|key| pins.remove(&key)) {
-                Some(serde_json::Value::Array(paths)) => paths,
-                Some(_) => return Err(WorkspaceError::Save),
-                None => initial_paths
-                    .into_iter()
-                    .filter_map(|path| WorkspacePath::parse_normalized(&path).ok())
-                    .map(|path| serde_json::Value::String(path.as_str().to_owned()))
-                    .collect(),
-            };
-            let target = path.comparison_key();
-            let is_target = |value: &serde_json::Value| {
-                value
-                    .as_str()
-                    .and_then(|path| WorkspacePath::parse_normalized(path).ok())
-                    .is_some_and(|path| path.comparison_key() == target)
-            };
-            if pinned {
-                if !paths.iter().any(is_target) {
-                    paths.push(serde_json::Value::String(path.as_str().to_owned()));
-                }
-            } else {
-                paths.retain(|value| !is_target(value));
-            }
-            pins.insert(person_key, serde_json::Value::Array(paths));
+            crate::layouts::set_layout_note_pinned(&mut root, &person_key, &layout_id, &path, pinned)
+                .map_err(|_| WorkspaceError::Save)?;
             Ok(Some(root))
         })?;
+        self.notify_local_data_changed();
         self.peer.nudge_sync();
         Ok(())
     }
@@ -1407,13 +1421,23 @@ impl LocalNotes {
         path: String,
         expected_markdown: String,
     ) -> Result<bool, WorkspaceError> {
-        self.save_notes_inner(
-            &[],
-            std::slice::from_ref(&path),
-            None,
-            &[(&path, NoteWriteCondition::Unchanged(&expected_markdown))],
-        )
-        .map_err(|_| WorkspaceError::Save)
+        let deleted = self
+            .save_notes_inner(
+                &[],
+                std::slice::from_ref(&path),
+                None,
+                &[(&path, NoteWriteCondition::Unchanged(&expected_markdown))],
+            )
+            .map_err(|_| WorkspaceError::Save)?;
+        if deleted {
+            let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+            let _ = workspace_ops::reconcile_deleted_layout_paths(
+                &mut store,
+                self.folder.as_deref(),
+                std::slice::from_ref(&path),
+            );
+        }
+        Ok(deleted)
     }
 
     pub fn create_note_if_absent(
@@ -1501,7 +1525,16 @@ impl LocalNotes {
             .map(|entry| (entry.path, entry.markdown))
             .collect();
         self.save_and_delete_notes(&pairs, &deletes)
-            .map_err(|_| WorkspaceError::Save)
+            .map_err(|_| WorkspaceError::Save)?;
+        if !deletes.is_empty() {
+            let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+            let _ = workspace_ops::reconcile_deleted_layout_paths(
+                &mut store,
+                self.folder.as_deref(),
+                &deletes,
+            );
+        }
+        Ok(())
     }
 
     pub fn list_assets(&self) -> Result<Vec<PeerAssetMeta>, WorkspaceError> {
@@ -1567,6 +1600,18 @@ impl LocalNotes {
         self.peer.sync.note_local_data(&self.store);
     }
 
+    fn current_person_key(&self, people: Option<&People>) -> Result<String, WorkspaceError> {
+        match people {
+            Some(people) => Ok(people
+                .active_peer(&self.peer.endpoint_id())
+                .and_then(|peer| peer.person)
+                .ok_or(WorkspaceError::ApprovalRequired)?
+                .to_string()
+                .to_ascii_uppercase()),
+            None => Ok("local".to_owned()),
+        }
+    }
+
     fn update_path_settings(
         &self,
         requested_path: SettingsPath,
@@ -1614,71 +1659,15 @@ impl LocalNotes {
             .filter(|entry| entry.path.comparison_key() == key)
             .collect();
 
-        let Some(map) = update(store, &matching, people.as_ref())? else {
-            if matching.is_empty() {
-                return Ok(());
-            }
-            for entry in &matching {
-                catalog
-                    .tombstone(&catalog_doc.document, entry.document)
-                    .map_err(|_| WorkspaceError::Save)?;
-            }
-            store
-                .save(SETTINGS_ROOM, &catalog_doc)
-                .map_err(|_| WorkspaceError::Save)?;
-            if let Some(folder) = &self.folder {
-                let mut projection = FolderProjection::new(store, folder);
-                for entry in &matching {
-                    let room = format!("settings/{}", entry.document);
-                    let _ = projection.remove_projected_settings_room(&room, &entry.path);
-                }
-            }
-            return Ok(());
-        };
-
-        let (id, effective_path, is_new) = match matching.iter().min_by_key(|e| e.document) {
-            Some(existing) => (existing.document, existing.path.clone(), false),
-            None => (Uuid::new_v4(), requested_path, true),
-        };
-        let room = format!("settings/{id}");
-        let mut catalog_changed = is_new;
-        if is_new {
-            catalog
-                .insert(&catalog_doc.document, id, &effective_path)
-                .map_err(|_| WorkspaceError::Save)?;
-        } else {
-            for duplicate in &matching {
-                if duplicate.document != id {
-                    catalog
-                        .tombstone(&catalog_doc.document, duplicate.document)
-                        .map_err(|_| WorkspaceError::Save)?;
-                    catalog_changed = true;
-                }
-            }
-        }
-        let checkpoint = store.load(&room).map_err(|_| WorkspaceError::Save)?;
-        apply_settings_json(&checkpoint.document, &map).map_err(|_| WorkspaceError::Save)?;
-        if catalog_changed {
-            store
-                .save_all(&[(SETTINGS_ROOM, &catalog_doc), (room.as_str(), &checkpoint)])
-                .map_err(|_| WorkspaceError::Save)?;
-        } else {
-            store
-                .save(room.as_str(), &checkpoint)
-                .map_err(|_| WorkspaceError::Save)?;
-        }
-        if let Some(folder) = &self.folder {
-            let skip_disk_projection = folder.uses_ignore_rules()
-                && people.is_none()
-                && !folder.settings_file_exists(&effective_path);
-            if !skip_disk_projection {
-                let formatted = serde_json::to_string_pretty(&serde_json::Value::Object(map))
-                    .map_err(|_| WorkspaceError::Save)?;
-                let mut projection = FolderProjection::new(store, folder);
-                let _ = projection.project_settings_room(&room, &effective_path, &formatted);
-            }
-        }
-        Ok(())
+        let map = update(store, &matching, people.as_ref())?;
+        crate::workspace_ops::write_settings_for_path(
+            store,
+            self.folder.as_deref(),
+            people.is_some(),
+            requested_path,
+            map,
+        )
+        .map_err(|_| WorkspaceError::Save)
     }
 
     fn read_settings_claims(
@@ -1686,29 +1675,8 @@ impl LocalNotes {
         entries: &[SettingsEntry],
         require_all: bool,
     ) -> Result<serde_json::Map<String, serde_json::Value>, WorkspaceError> {
-        let mut entries = entries.iter().collect::<Vec<_>>();
-        entries.sort_by_key(|entry| entry.document);
-        let mut primary: Option<crate::checkpoint::RoomCheckpoint> = None;
-        for entry in entries {
-            let room = format!("settings/{}", entry.document);
-            if !store.contains(&room).map_err(|_| WorkspaceError::Read)? {
-                if require_all {
-                    return Err(WorkspaceError::Read);
-                }
-                continue;
-            }
-            let checkpoint = store.load(&room).map_err(|_| WorkspaceError::Read)?;
-            if let Some(primary) = &primary {
-                merge_settings_json(&primary.document, &checkpoint.document)
-                    .map_err(|_| WorkspaceError::Read)?;
-            } else {
-                primary = Some(checkpoint);
-            }
-        }
-        primary.map_or_else(
-            || Ok(serde_json::Map::new()),
-            |checkpoint| read_settings_json(&checkpoint.document).map_err(|_| WorkspaceError::Read),
-        )
+        crate::workspace_ops::read_settings_claims(store, entries, require_all)
+            .map_err(|_| WorkspaceError::Read)
     }
 
     fn read_note_download(&self) -> Result<Option<PeerNoteDownload>> {

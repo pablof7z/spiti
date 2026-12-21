@@ -105,7 +105,7 @@ fn local_directory_ignores_build_artifacts_skips_blob_copying_and_reads_assets_f
 
     // Editing a note + pinning it leaves ZERO .household.json or .settings.json in repo
     local.save_note("docs/guide.md".to_owned(), "# Guide\nUpdated\n".to_owned())?;
-    local.set_note_pinned("docs/guide.md".to_owned(), true, vec![])?;
+    local.set_layout_note_pinned("default".to_owned(), "docs/guide.md".to_owned(), true)?;
     assert!(!repo.join(".household.json").exists());
     assert!(!repo.join(".settings.json").exists());
     assert_eq!(

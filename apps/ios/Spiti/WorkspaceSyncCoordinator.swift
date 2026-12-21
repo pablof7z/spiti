@@ -318,8 +318,8 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         }
     }
 
-    func setPinned(_ pinned: Bool, path: String) throws {
-        try store.setPinned(pinned, path: path)
+    func setPinned(_ pinned: Bool, path: String, in layoutID: WorkspaceLayoutID) throws {
+        try store.setPinned(pinned, path: path, in: layoutID)
         if isLinked {
             store.notes.nudgeSync()
         }

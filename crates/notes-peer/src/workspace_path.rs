@@ -419,6 +419,55 @@ impl SettingsPath {
         self.scope_path().case_fold().nfc().collect()
     }
 
+    pub fn contains_note(&self, note: &WorkspacePath) -> bool {
+        let scope_key = self.scope_comparison_key();
+        if scope_key == "/" {
+            return true;
+        }
+        let Ok(note_scope) = Self::from_exact_scope_path(&note.companion_dir()) else {
+            return false;
+        };
+        let note_key = note_scope.scope_comparison_key();
+        note_key == scope_key
+            || note_key
+                .strip_prefix(&scope_key)
+                .is_some_and(|rest| rest.starts_with('/'))
+    }
+
+    pub fn remap_scope_prefix(&self, src: &Self, dst: &Self) -> Option<Self> {
+        let self_key = self.scope_comparison_key();
+        let src_key = src.scope_comparison_key();
+        if self_key == src_key {
+            return Some(dst.clone());
+        }
+        let self_scope = self.scope_path();
+        let src_scope = src.scope_path();
+        let self_segments: Vec<&str> = self_scope.split('/').filter(|s| !s.is_empty()).collect();
+        let src_segments: Vec<&str> = src_scope.split('/').filter(|s| !s.is_empty()).collect();
+        if src_segments.is_empty() || self_segments.len() <= src_segments.len() {
+            return None;
+        }
+        let prefix_matches = self_segments
+            .iter()
+            .zip(src_segments.iter())
+            .all(|(a, b)| {
+                let a_fold: String = a.case_fold().nfc().collect();
+                let b_fold: String = b.case_fold().nfc().collect();
+                a_fold == b_fold
+            });
+        if !prefix_matches {
+            return None;
+        }
+        let dst_scope = dst.scope_path();
+        let suffix = self_segments[src_segments.len()..].join("/");
+        let combined = if dst_scope == "/" {
+            format!("/{suffix}")
+        } else {
+            format!("{dst_scope}/{suffix}")
+        };
+        Self::from_exact_scope_path(&combined).ok()
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

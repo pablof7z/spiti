@@ -428,30 +428,6 @@ struct SettingsNode: Equatable, Sendable {
         }
     }
 
-    /// Personal sidebar pins keyed by member ID (`<uuid>` or `"local"`), stored in root `.settings.json`
-    /// so each member's pins sync across their own devices without affecting other household members.
-    var pinnedPathsByPerson: [String: [String]] {
-        get {
-            guard case .object(let dict) = raw["pinned_by_person"] else { return [:] }
-            var result: [String: [String]] = [:]
-            for (personKey, value) in dict {
-                guard case .array(let items) = value else { continue }
-                result[personKey] = items.compactMap { item in
-                    if case .string(let path) = item { return path }
-                    return nil
-                }
-            }
-            return result
-        }
-        set {
-            var dict: [String: SettingsJSONValue] = [:]
-            for (personKey, paths) in newValue {
-                dict[personKey] = .array(paths.map { .string($0) })
-            }
-            raw["pinned_by_person"] = .object(dict)
-        }
-    }
-
     var childrenMap: [String: SettingsNode] {
         guard case .object(let children) = raw["children"] else { return [:] }
         var result: [String: SettingsNode] = [:]
@@ -1144,25 +1120,6 @@ enum LayeredSettingsResolver {
     }
 
     /// Returns the personal pinned note/view paths for `personKey`, or `nil` if never initialized.
-    static func pinnedPaths(for personKey: String, in shared: [String: SettingsNode]) -> [String]? {
-        let root = rootSharedNode(in: shared).node
-        return root.pinnedPathsByPerson[personKey]
-    }
-
-    /// Updates `pinned_by_person[personKey]` in root `.settings.json` while preserving all other keys and members.
-    static func updatedRootNodeForPinnedPaths(
-        _ paths: [String],
-        personKey: String,
-        shared: [String: SettingsNode]
-    ) -> (directoryPath: String, node: SettingsNode) {
-        let (key, existing) = rootSharedNode(in: shared)
-        var node = existing
-        var map = node.pinnedPathsByPerson
-        map[personKey] = paths
-        node.pinnedPathsByPerson = map
-        return (key, node)
-    }
-
     static func updatedRootNodeMarkingDefaultViewsSeeded(
         shared: [String: SettingsNode]
     ) -> (directoryPath: String, node: SettingsNode) {

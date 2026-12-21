@@ -276,16 +276,13 @@ class FileBackedViewTests {
     }
 
     @Test
-    fun `explicitly empty pins are distinct from unset pins and keep other settings intact`() {
+    fun `default views seeded flag preserves unknown settings keys`() {
         val original = checkNotNull(SettingsNode.fromJson(
-            """{"pinned_by_person":{"friend":["old.md"],"extra":{"keep":true}},"appearance":{"font":"serif"}}"""
+            """{"extra":{"keep":true},"appearance":{"font":"serif"}}"""
         ))
-        assertNull(original.pinnedPathsForPerson("local"))
-        val updated = original.withPinnedPathsForPerson("local", emptyList())
-        assertEquals(emptyList<String>(), updated.pinnedPathsForPerson("local"))
-        assertEquals(listOf("old.md"), updated.pinnedPathsForPerson("friend"))
+        val updated = original.withDefaultViewsSeeded(true)
         assertEquals(
-            Json.parseToJsonElement("""{"pinned_by_person":{"friend":["old.md"],"extra":{"keep":true},"local":[]},"appearance":{"font":"serif"}}"""),
+            Json.parseToJsonElement("""{"extra":{"keep":true},"appearance":{"font":"serif"},"default_views_seeded":true}"""),
             Json.parseToJsonElement(checkNotNull(updated.toJsonString())),
         )
     }
