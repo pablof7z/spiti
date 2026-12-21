@@ -903,13 +903,6 @@ struct WorkspaceLayoutScope: Equatable, Hashable, Sendable {
     }
 }
 
-enum LayoutSearchScopeMode: String, CaseIterable, Identifiable, Equatable, Sendable {
-    case allBoosted
-    case inLayoutOnly
-
-    var id: String { rawValue }
-}
-
 struct ActiveLayoutRegistry: Codable, Equatable, Sendable {
     var lastActiveLayoutID: WorkspaceLayoutID
 

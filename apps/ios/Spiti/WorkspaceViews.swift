@@ -444,6 +444,38 @@ struct WorkspaceRootView: View {
         self.onDetachedTitleChange = onDetachedTitleChange
         let pool = WorkspaceWebViewPool()
         #if targetEnvironment(macCatalyst)
+        let detachedTarget = initialDetachedTarget
+        let initialController = Self.makeInitialLayoutController(
+            store: store,
+            pool: pool,
+            initialDetachedTarget: detachedTarget
+        )
+        let initialSelection = initialController.activeSelection
+        self._webViewPool = StateObject(wrappedValue: pool)
+        self._layoutController = StateObject(wrappedValue: initialController)
+        self._sidebarSelection = State(initialValue: initialSelection)
+        #else
+        let layoutStore = store.layoutStore
+        let initialLayoutID = layoutStore.loadActiveLayoutID()
+        let resolvedInitialLayoutID = store.layouts.contains(where: { $0.id == initialLayoutID })
+            ? initialLayoutID
+            : .default
+        self._webViewPool = StateObject(wrappedValue: pool)
+        self._layoutController = StateObject(
+            wrappedValue: WorkspaceLayoutController(
+                layoutStore: layoutStore,
+                initialLayoutID: resolvedInitialLayoutID
+            )
+        )
+        #endif
+    }
+
+    #if targetEnvironment(macCatalyst)
+    private static func makeInitialLayoutController(
+        store: WorkspaceStore,
+        pool: WorkspaceWebViewPool,
+        initialDetachedTarget: DetachedWindowTarget?
+    ) -> WorkspaceLayoutController {
         let controller: WorkspaceLayoutController
         if let detached = initialDetachedTarget {
             controller = WorkspaceLayoutController(
@@ -469,24 +501,9 @@ struct WorkspaceRootView: View {
         controller.onDuplicatePluginPaneForSplit = { [weak store] paneID, descriptor in
             store?.pluginHost.duplicateDescriptorForSplit(sourcePaneID: paneID, descriptor: descriptor)
         }
-        self._webViewPool = StateObject(wrappedValue: pool)
-        self._layoutController = StateObject(wrappedValue: controller)
-        self._sidebarSelection = State(initialValue: controller.activeSelection)
-        #else
-        let layoutStore = store.layoutStore
-        let initialLayoutID = layoutStore.loadActiveLayoutID()
-        let resolvedInitialLayoutID = store.layouts.contains(where: { $0.id == initialLayoutID })
-            ? initialLayoutID
-            : .default
-        self._webViewPool = StateObject(wrappedValue: pool)
-        self._layoutController = StateObject(
-            wrappedValue: WorkspaceLayoutController(
-                layoutStore: layoutStore,
-                initialLayoutID: resolvedInitialLayoutID
-            )
-        )
-        #endif
+        return controller
     }
+    #endif
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
@@ -3034,7 +3051,11 @@ struct WorkspaceRootView: View {
     }
 
     private func runPluginLauncherCommand(_ hostCmd: SpitiPluginHost.HostPluginLauncherCommand, input: String?) {
-        switch hostCmd.command.perform(input) {
+        let invokingSceneID = commandBridge.registeredSceneID ?? (windowSceneID ?? "default")
+        let outcome = store.pluginHost.withActiveScene(invokingSceneID) {
+            hostCmd.command.perform(input)
+        }
+        switch outcome {
         case .handled:
             break
         case .promptLauncher(let prompt):

@@ -1725,7 +1725,6 @@ struct ViewStickyRetention: Equatable {
         let searchQuery: String
         let kanbanConfig: KanbanBoardConfig?
         let layoutScope: WorkspaceLayoutScope
-        let layoutSearchMode: LayoutSearchScopeMode
 
         init(
             viewID: String,
@@ -1733,8 +1732,7 @@ struct ViewStickyRetention: Equatable {
             viewAs: ViewPresentation,
             searchQuery: String = "",
             kanbanConfig: KanbanBoardConfig? = nil,
-            layoutScope: WorkspaceLayoutScope = .fullVault,
-            layoutSearchMode: LayoutSearchScopeMode = .allBoosted
+            layoutScope: WorkspaceLayoutScope = .fullVault
         ) {
             self.viewID = viewID
             self.filter = filter
@@ -1742,7 +1740,6 @@ struct ViewStickyRetention: Equatable {
             self.searchQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
             self.kanbanConfig = viewAs == .kanban ? kanbanConfig : nil
             self.layoutScope = layoutScope
-            self.layoutSearchMode = layoutSearchMode
         }
     }
 

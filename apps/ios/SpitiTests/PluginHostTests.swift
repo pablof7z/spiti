@@ -1039,6 +1039,57 @@ final class PluginHostTests: XCTestCase {
         XCTAssertEqual(Set(ids).count, ids.count, "Canonical plugin command IDs must be unique")
     }
 
+    func testWithActiveSceneRoutesOpenPluginPaneToInvokingScene() {
+        let host = SpitiPluginHost(uiPlugins: [])
+        var sceneAOpened: [PluginPaneDescriptor] = []
+        var sceneBOpened: [PluginPaneDescriptor] = []
+
+        let tokenA = host.registerScene(
+            sceneID: "scene-a",
+            router: ScenePluginRouter(
+                openPath: { _, _ in },
+                openURL: { _ in },
+                openPluginPane: { descriptor, _ in sceneAOpened.append(descriptor) },
+                updatePluginPane: { _, _, _ in },
+                ownsPane: { _ in false },
+                selectedLogicalPath: { "/a" },
+                presentSheet: { _ in },
+                dismissSheet: {}
+            )
+        )
+        let tokenB = host.registerScene(
+            sceneID: "scene-b",
+            router: ScenePluginRouter(
+                openPath: { _, _ in },
+                openURL: { _ in },
+                openPluginPane: { descriptor, _ in sceneBOpened.append(descriptor) },
+                updatePluginPane: { _, _, _ in },
+                ownsPane: { _ in false },
+                selectedLogicalPath: { "/b" },
+                presentSheet: { _ in },
+                dismissSheet: {}
+            )
+        )
+        defer {
+            host.unregisterScene(sceneID: "scene-a", token: tokenA)
+            host.unregisterScene(sceneID: "scene-b", token: tokenB)
+        }
+
+        let descriptor = PluginPaneDescriptor(
+            pluginID: "terminal",
+            paneKind: "terminal",
+            payloadJSON: "{}",
+            title: "Terminal",
+            systemImage: "terminal"
+        )
+        host.withActiveScene("scene-b") {
+            host.navigation.openPluginPane(descriptor, disposition: .newTab)
+        }
+
+        XCTAssertTrue(sceneAOpened.isEmpty, "Non-invoking scene must not receive openPluginPane")
+        XCTAssertEqual(sceneBOpened, [descriptor], "Invoking scene must receive openPluginPane")
+    }
+
     func testRegistryContractRejectsAlreadyQualifiedLocalActionID() throws {
         final class BadActionFixturePlugin: SpitiUIPlugin, PluginLauncherCommandProviding {
             let pluginID = "fixture"

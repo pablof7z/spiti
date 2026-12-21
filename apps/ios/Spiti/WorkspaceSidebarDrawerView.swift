@@ -372,8 +372,6 @@ struct WorkspaceSidebarDrawerOverlay: View {
             layouts: store.layouts,
             activeLayoutID: activeLayoutID,
             onSelectLayout: onSelectLayout,
-            onCreateLayout: onCreateLayout,
-            onEditLayout: onEditLayout,
             onSwitchGroup: onSwitchGroup,
             onOpenSettings: onOpenSettings
         )

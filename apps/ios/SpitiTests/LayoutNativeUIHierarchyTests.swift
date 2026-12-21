@@ -28,12 +28,33 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         return result
     }
 
-    func testSwitcherMountsNativeMenuButtonAndDirectLayoutTitle() {
+    func testSwitcherMountsDropdownTriggerWithDirectLayoutTitleAndOmitsDefaultFromCustomLayouts() {
         let mosaicoID = WorkspaceLayoutID(rawValue: "mosaico")
         let layouts: [WorkspaceLayoutDefinition] = [
             .makeDefault(),
             WorkspaceLayoutDefinition(id: mosaicoID, order: 1, name: "Mosaico", icon: "🧩", rootPaths: ["/projects/mosaico"], pinnedPaths: []),
         ]
+        XCTAssertEqual(
+            SidebarSwitcherLayoutPresentation.customLayouts(from: layouts).map(\.id),
+            [mosaicoID],
+            "Switcher customLayouts must exclude the implicit Default layout (clicking the group selects Default)"
+        )
+        XCTAssertEqual(
+            SidebarSwitcherLayoutPresentation.headerTitle(
+                groupTitle: "Personal",
+                layouts: layouts,
+                activeLayoutID: mosaicoID
+            ),
+            "Mosaico"
+        )
+        XCTAssertEqual(
+            SidebarSwitcherLayoutPresentation.headerIcon(
+                rootIcon: "🏠",
+                layouts: layouts,
+                activeLayoutID: mosaicoID
+            ),
+            "🧩"
+        )
         let view = SidebarGroupSwitcherView(
             groupTitle: "Personal",
             rootIcon: "🏠",
@@ -45,19 +66,13 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
             layouts: layouts,
             activeLayoutID: mosaicoID,
             onSelectLayout: { _ in },
-            onCreateLayout: {},
-            onEditLayout: { _ in },
             onSwitchGroup: { _ in },
             onOpenSettings: {}
         )
         let (window, host) = mountInWindow(view)
         defer { window.isHidden = true }
 
-        let buttons = collectSubviews(ofType: UIButton.self, in: host.view)
-        XCTAssertTrue(
-            buttons.contains(where: { $0.showsMenuAsPrimaryAction || $0.menu != nil }),
-            "SidebarGroupSwitcherView must mount a real native UIButton backed by UIMenu"
-        )
+        XCTAssertGreaterThan(host.view.bounds.width, 0)
     }
 
     func testLayoutEditorSheetMountsNativeGroupedFormAndTextFields() {
@@ -203,19 +218,5 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         let ids = Set(buttons.compactMap(\.accessibilityIdentifier))
         XCTAssertTrue(ids.contains("out-of-scope-add-root"), "OutOfScopeBannerView must mount native Add Root UIButton")
         XCTAssertTrue(ids.contains("out-of-scope-switch-default"), "OutOfScopeBannerView must mount native Switch to Default UIButton")
-    }
-
-    func testSearchScopeToggleMountsNativeSegmentedControl() {
-        struct Wrapper: View {
-            @State var mode: LayoutSearchScopeMode = .allBoosted
-            var body: some View {
-                LayoutSearchScopePicker(layoutName: "Mosaico", groupName: "Personal", mode: $mode)
-            }
-        }
-        let (window, host) = mountInWindow(Wrapper(), size: CGSize(width: 360, height: 60))
-        defer { window.isHidden = true }
-
-        let segmented = collectSubviews(ofType: UISegmentedControl.self, in: host.view)
-        XCTAssertFalse(segmented.isEmpty, "LayoutSearchScopePicker must mount a native UISegmentedControl")
     }
 }

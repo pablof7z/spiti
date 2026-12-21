@@ -123,21 +123,3 @@ struct OutOfScopeBannerView: UIViewRepresentable {
         }
     }
 }
-
-/// Native segmented `SwiftUI.Picker` (`UISegmentedControl`) used by Search (`⌘K`) and Launcher (`⌘P`)
-/// when a multi-root layout is active to toggle between boosted whole-group results and strict in-layout results.
-struct LayoutSearchScopePicker: View {
-    let layoutName: String
-    let groupName: String
-    @Binding var mode: LayoutSearchScopeMode
-
-    var body: some View {
-        Picker("Search Scope", selection: $mode) {
-            Text("In \(layoutName)").tag(LayoutSearchScopeMode.inLayoutOnly)
-            Text("All \(groupName)").tag(LayoutSearchScopeMode.allBoosted)
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .accessibilityIdentifier("layout-search-scope-picker")
-    }
-}

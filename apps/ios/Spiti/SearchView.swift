@@ -14,7 +14,6 @@ struct WorkspaceSearchView: View {
     let scopeHeaderTitle: (title: String, isFilenameFallback: Bool)?
     var onViewCreated: ((WorkspaceView) -> Void)? = nil
 
-    @State private var layoutSearchMode: LayoutSearchScopeMode = .allBoosted
     @State private var isSearchFieldPresented = false
     @State private var showingFilterPopover = false
     @State private var compactFilterEditor: CompactFilterEditor?
@@ -118,7 +117,7 @@ struct WorkspaceSearchView: View {
             guard hasActiveSearch, !layoutScope.isFullVault else {
                 return rawEvaluation
             }
-            let strictOnly = (layoutSearchMode == .inLayoutOnly)
+            let strictOnly = true
             let orderedEntries = layoutScope.applySearchOrdering(
                 rawEvaluation.entries,
                 pathOf: \.path,
@@ -180,8 +179,7 @@ struct WorkspaceSearchView: View {
             viewAs: viewAs,
             searchQuery: query,
             kanbanConfig: viewAs == .kanban ? kanbanConfig : nil,
-            layoutScope: layoutScope,
-            layoutSearchMode: layoutSearchMode
+            layoutScope: layoutScope
         )
         let resolved = stickyRetention.resolved(
             against: evaluation,
@@ -190,17 +188,7 @@ struct WorkspaceSearchView: View {
             index: store.index
         )
 
-        VStack(spacing: 0) {
-            if !layoutScope.isFullVault {
-                LayoutSearchScopePicker(
-                    layoutName: layoutName,
-                    groupName: store.groupName ?? "Workspace",
-                    mode: $layoutSearchMode
-                )
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                Divider()
-            }
+        Group {
             if hasActiveSearch {
                 activeResultsBody(previewView: previewView, evaluation: evaluation, resolved: resolved)
             } else {

@@ -50,6 +50,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     private let uiPlugins: [any SpitiUIPlugin]
     private weak var store: WorkspaceStore?
     private let sceneRegistry = SceneRegistry<ScenePluginRouter>()
+    private var activeSceneOverrideID: String?
     private var presentedSheetSceneID: String?
     private var noteIndexCancellable: AnyCancellable?
     private var lastSyncedPeerID: ObjectIdentifier?
@@ -118,8 +119,18 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         sceneRegistry.unregister(sceneID: sceneID, token: token)
     }
 
+    func withActiveScene<T>(_ sceneID: String, perform body: () -> T) -> T {
+        let previous = activeSceneOverrideID
+        activeSceneOverrideID = sceneID
+        defer { activeSceneOverrideID = previous }
+        return body()
+    }
+
     fileprivate var activeSceneRouter: ScenePluginRouter? {
-        sceneRegistry.activeEntry
+        if let overrideID = activeSceneOverrideID, let entry = sceneRegistry.entry(for: overrideID) {
+            return entry
+        }
+        return sceneRegistry.activeEntry
     }
 
     private struct CachedEditorDecorationsEntry {
@@ -705,8 +716,9 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     func presentSheet(_ view: AnyView) {
-        presentedSheetSceneID = sceneRegistry.activeSceneID
-        sceneRegistry.activeEntry?.presentSheet(IdentifiedPluginSheet(view: view))
+        let targetSceneID = activeSceneOverrideID ?? sceneRegistry.activeSceneID
+        presentedSheetSceneID = targetSceneID
+        activeSceneRouter?.presentSheet(IdentifiedPluginSheet(view: view))
     }
 
     func dismissSheet() {

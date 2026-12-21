@@ -33,7 +33,6 @@ struct LauncherView: View {
     @State private var cachedActiveEntries: [WorkspaceEntrySummary] = []
     @State private var cachedCommandsVersion: String? = nil
     @State private var rankedItemsByTab: [LauncherTab: [LauncherItem]] = [:]
-    @State private var layoutSearchMode: LayoutSearchScopeMode = .allBoosted
 
     // Inline hotkey capture & conflict state
     @State private var recordingTarget: CommandTarget?
@@ -154,16 +153,6 @@ struct LauncherView: View {
 
         VStack(spacing: 0) {
             searchHeader
-            if !layoutScope.isFullVault && presentation.commandPrompt == nil {
-                Divider()
-                LayoutSearchScopePicker(
-                    layoutName: layoutName,
-                    groupName: store.groupName ?? "Workspace",
-                    mode: $layoutSearchMode
-                )
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-            }
             Divider()
             resultsContainer(activeItemID: activeItem?.id)
             if showsFooterBar {
@@ -227,9 +216,6 @@ struct LauncherView: View {
         }
         .onChange(of: keymap.presets) { _, _ in
             refreshTabs(resetSelection: false)
-        }
-        .onChange(of: layoutSearchMode) { _, _ in
-            refreshTabs(resetSelection: true, recordPerf: false)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("launcher-modal")
@@ -415,7 +401,7 @@ struct LauncherView: View {
                 }
             },
             in: store.pathCatalog,
-            strictOnly: layoutSearchMode == .inLayoutOnly
+            strictOnly: true
         )
     }
 

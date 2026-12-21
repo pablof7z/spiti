@@ -605,11 +605,8 @@ struct WorkspaceSplitView: View {
                     layouts: store.layouts,
                     activeLayoutID: resolvedActiveLayoutID,
                     onSelectLayout: onSelectLayout,
-                    onCreateLayout: onCreateLayout,
-                    onEditLayout: onEditLayout,
                     onSwitchGroup: onSwitchGroup,
-                    onOpenSettings: onShowSettings,
-                    onOpenGroupInNewWindow: onOpenGroupInNewWindow
+                    onOpenSettings: onShowSettings
                 )
                 .padding(.trailing, 52)
                 .overlay(alignment: .trailing) {
@@ -644,17 +641,21 @@ struct WorkspaceSplitView: View {
                     SidebarLayoutsMenuSection(
                         layouts: store.layouts,
                         activeLayoutID: resolvedActiveLayoutID,
-                        onSelectLayout: onSelectLayout,
-                        onEditLayout: onEditLayout,
-                        onCreateLayout: onCreateLayout
+                        onSelectLayout: onSelectLayout
                     )
                 }
                 if !joinedGroups.isEmpty {
                     ForEach(joinedGroups) { entry in
                         Button {
-                            toolbarGroupSelectionBinding.wrappedValue = entry.location
-                        } label: {
                             if entry.location == activeGroupLocation {
+                                if !resolvedActiveLayoutID.isDefault {
+                                    onSelectLayout?(.default)
+                                }
+                            } else {
+                                toolbarGroupSelectionBinding.wrappedValue = entry.location
+                            }
+                        } label: {
+                            if entry.location == activeGroupLocation && resolvedActiveLayoutID.isDefault {
                                 Label {
                                     Text(entry.name)
                                     if entry.memberCount > 0 {
@@ -673,18 +674,6 @@ struct WorkspaceSplitView: View {
                     }
                 } else {
                     Text(resolvedGroupTitle)
-                }
-                if let onOpenGroupInNewWindow, !joinedGroups.isEmpty {
-                    Divider()
-                    Menu {
-                        ForEach(joinedGroups) { entry in
-                            Button(entry.name) {
-                                onOpenGroupInNewWindow(entry)
-                            }
-                        }
-                    } label: {
-                        Label("Open in New Window", systemImage: "macwindow.badge.plus")
-                    }
                 }
                 Divider()
                 Button(action: onShowSettings) {
@@ -1084,7 +1073,7 @@ struct WorkspaceSplitView: View {
         for paneID: UUID,
         controller: WorkspaceLayoutController
     ) -> PluginNavigationBox {
-        let activePaneIDs = Set(controller.tabs.flatMap { $0.root.allPanes.map(\.id) })
+        let activePaneIDs = Set(controller.tabs.flatMap { $0.root.allLeaves.map(\.id) })
         macPaneNavBoxes.prune(keeping: activePaneIDs.union([paneID]))
         let box = macPaneNavBoxes.box(for: paneID)
         box.onOpenPath = { logicalPath, disposition in
