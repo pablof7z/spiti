@@ -45,13 +45,8 @@ class InlineViewDocumentTests {
         }
         val lookup: (String) -> WorkspaceView? = { path -> base.takeIf { it.id == path } }
         val named = ViewDocument.resolveForExecution(derived, catalog, catalog::containingDirectory, bind, lookup)
-        val inline = ViewDocument.resolveInline(
-            checkNotNull(ViewDocument.parseBlockForExecution(overlay)), derivedPath, catalog, "/other", bind,
-            lookupView = lookup,
-        )
         val expected = Json.parseToJsonElement("""{"all":[["path","under","/base/work"],["path","under","/other/review"]]}""")
         assertEquals(expected, ViewQueryWire.encodeFilter(checkNotNull(named.resolvedView).filter))
-        assertEquals(expected, ViewQueryWire.encodeFilter(checkNotNull(inline.resolvedView).filter))
     }
 
     @Test

@@ -277,7 +277,6 @@ object ViewDocument {
         catalog: WorkspacePath.Catalog,
         directory: String?,
         bindPath: (operand: String, directory: String?) -> String?,
-        directoryForDefinition: (String) -> String? = catalog::containingDirectory,
         lookupView: (String) -> WorkspaceView?,
     ): ViewResolution {
         val defaultPresentation = payload.viewAs
@@ -290,26 +289,26 @@ object ViewDocument {
             isPinned = false,
             viewAs = defaultPresentation,
         )
+        val authored = resolveUsingBase(payload.extendsPath, { resolvePath(it, hostPath, catalog, lookupView) }) { base ->
+            val merged = payload.applyTo(base ?: defaults)
+            val limit = payload.limit?.coerceIn(1, 100)?.toLong()
+                ?: payload.sort?.limit ?: base?.sort?.limit ?: 10L
+            merged.copy(
+                id = id,
+                title = payload.title ?: base?.title ?: defaults.title,
+                icon = payload.icon ?: base?.icon,
+                extendsPath = base?.id,
+                isPinned = false,
+                showUnreadIndicator = false,
+                sort = merged.sort.copy(limit = limit),
+            )
+        }
+        if (authored !is ViewResolution.Resolved) return authored
         return try {
-            val inline = payload.copy(filter = payload.filter?.let { bindFilter(it, directory, bindPath) })
-            resolveUsingBase(inline.extendsPath, { target ->
-                resolvePath(target, hostPath, catalog, lookupView)?.let { base ->
-                    base.copy(filter = bindFilter(base.filter, directoryForDefinition(base.id), bindPath))
-                }
-            }) { base ->
-                val merged = inline.applyTo(base ?: defaults)
-                val limit = payload.limit?.coerceIn(1, 100)?.toLong()
-                    ?: payload.sort?.limit ?: base?.sort?.limit ?: 10L
-                merged.copy(
-                    id = id,
-                    title = payload.title ?: base?.title ?: defaults.title,
-                    icon = payload.icon ?: base?.icon,
-                    extendsPath = base?.id,
-                    isPinned = false,
-                    showUnreadIndicator = false,
-                    sort = merged.sort.copy(limit = limit),
-                )
+            val filter = authored.view.filter.bindPathOperands { operand ->
+                bindPath(operand, directory) ?: throw InvalidPathOperand(operand)
             }
+            authored.copy(view = authored.view.copy(filter = filter))
         } catch (error: InvalidPathOperand) {
             ViewResolution.InvalidFilterPath(error.operand)
         }

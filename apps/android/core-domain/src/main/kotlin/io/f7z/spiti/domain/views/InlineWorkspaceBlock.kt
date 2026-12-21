@@ -25,7 +25,7 @@ sealed interface InlineWorkspaceBlock {
         val resolution = when (this) {
             is View -> {
                 val definition = payload ?: return InlineWorkspaceContent.Unavailable(InlineWorkspaceIssue.InvalidView)
-                ViewDocument.resolveInline(definition, hostPath, catalog, directory, bindPath, directoryForDefinition, lookupView)
+                ViewDocument.resolveInline(definition, hostPath, catalog, directory, bindPath, lookupView)
             }
             is Column -> {
                 val column = spec ?: return InlineWorkspaceContent.Unavailable(InlineWorkspaceIssue.InvalidColumn)
