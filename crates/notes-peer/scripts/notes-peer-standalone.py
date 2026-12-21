@@ -15,9 +15,11 @@ import fcntl
 import math
 import os
 import pathlib
+import signal
 import shutil
 import subprocess
 import sys
+import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 TOOLS_DIR = ROOT / "tools"
@@ -32,7 +34,9 @@ REQUIRED_WARM_XCFRAMEWORK_ARTIFACTS = (
     "aarch64-apple-ios-sim/release/libnotes_peer.a",
     "aarch64-apple-ios-macabi/release/libnotes_peer.a",
 )
+WARM_TEST_ARTIFACT_BASENAME = "libnotes_peer"
 WARM_TEST_ARTIFACT_SUFFIXES = (".rlib", ".rmeta", ".dylib", ".a")
+FORWARDED_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
 def usage() -> str:
@@ -130,8 +134,13 @@ def is_warm_target(target_dir: pathlib.Path, test_mode: bool, test_args: list[st
             return False
         try:
             for entry in os.scandir(deps_dir):
+                owned_name = entry.name.startswith(f"{WARM_TEST_ARTIFACT_BASENAME}-") or any(
+                    entry.name == f"{WARM_TEST_ARTIFACT_BASENAME}{suffix}"
+                    for suffix in WARM_TEST_ARTIFACT_SUFFIXES
+                )
                 if (
                     entry.is_file()
+                    and owned_name
                     and entry.name.endswith(WARM_TEST_ARTIFACT_SUFFIXES)
                     and entry.stat().st_size > 0
                 ):
@@ -147,6 +156,62 @@ def is_warm_target(target_dir: pathlib.Path, test_mode: bool, test_args: list[st
         except OSError:
             return False
     return True
+
+
+def wait_for_process_group_exit(process_group: int) -> None:
+    """Wait until every descendant in a supervised tool's process group has exited."""
+    while True:
+        try:
+            os.killpg(process_group, 0)
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            # The group still exists even if a changed credential prevents signalling it.
+            pass
+        time.sleep(0.01)
+
+
+def run_supervised(command: list[str], env: dict[str, str]) -> int:
+    """Forward termination to a private process group and retain admission until it drains."""
+    process_group: int | None = None
+    interrupted_by: int | None = None
+
+    def forward(signum: int, _frame: object) -> None:
+        nonlocal interrupted_by
+        if interrupted_by is None:
+            interrupted_by = signum
+        if process_group is not None:
+            try:
+                os.killpg(process_group, signum)
+            except ProcessLookupError:
+                pass
+
+    previous_handlers = {signum: signal.getsignal(signum) for signum in FORWARDED_SIGNALS}
+    for signum in FORWARDED_SIGNALS:
+        signal.signal(signum, forward)
+
+    try:
+        process = subprocess.Popen(
+            command,
+            cwd=str(ROOT),
+            env=env,
+            start_new_session=True,
+        )
+        process_group = process.pid
+        if interrupted_by is not None:
+            try:
+                os.killpg(process_group, interrupted_by)
+            except ProcessLookupError:
+                pass
+        returncode = process.wait()
+        wait_for_process_group_exit(process_group)
+    finally:
+        for signum, handler in previous_handlers.items():
+            signal.signal(signum, handler)
+
+    if interrupted_by is not None:
+        return 128 + interrupted_by
+    return 128 - returncode if returncode < 0 else returncode
 
 
 def check_disk_admission(
@@ -244,9 +309,9 @@ def run_xcframework_build(out_dir: pathlib.Path, env: dict[str, str], dry_run: b
     env["MACOSX_DEPLOYMENT_TARGET"] = "14.5"
 
     for cmd in cmds:
-        res = subprocess.run(cmd, cwd=str(ROOT), env=env)
-        if res.returncode != 0:
-            return res.returncode
+        returncode = run_supervised(cmd, env)
+        if returncode != 0:
+            return returncode
 
     shutil.copy2(generated / "notes_peer.swift", package / "Sources" / "NotesPeer" / "notes_peer.swift")
     shutil.copy2(generated / "notes_peerFFI.h", headers / "notes_peerFFI.h")
@@ -254,7 +319,7 @@ def run_xcframework_build(out_dir: pathlib.Path, env: dict[str, str], dry_run: b
 
     xcfw = package / "NotesPeerFFI.xcframework"
     shutil.rmtree(xcfw, ignore_errors=True)
-    res = subprocess.run(
+    returncode = run_supervised(
         [
             "xcodebuild", "-create-xcframework",
             "-library", str(products / "aarch64-apple-ios" / "release" / "libnotes_peer.a"), "-headers", str(headers),
@@ -262,11 +327,10 @@ def run_xcframework_build(out_dir: pathlib.Path, env: dict[str, str], dry_run: b
             "-library", str(products / "aarch64-apple-ios-macabi" / "release" / "libnotes_peer.a"), "-headers", str(headers),
             "-output", str(xcfw),
         ],
-        cwd=str(ROOT),
-        env=env,
+        env,
     )
-    if res.returncode != 0:
-        return res.returncode
+    if returncode != 0:
+        return returncode
 
     (package / "Package.swift").write_text(
         """// swift-tools-version: 5.9
@@ -352,7 +416,7 @@ def main(argv: list[str], *, admitted: bool = False) -> int:
             if dry_run:
                 print("DRY-RUN:", " ".join(cmd))
                 return 0
-            return subprocess.run(cmd, cwd=str(ROOT), env=env).returncode
+            return run_supervised(cmd, env)
         return run_xcframework_build(out_dir, env, dry_run)
     finally:
         try:

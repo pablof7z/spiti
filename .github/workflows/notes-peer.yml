@@ -87,6 +87,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 apps/ios/scripts/check-ios-guardrails.py
+      - run: python3 -m unittest discover -s crates/notes-peer/scripts -p test_notes_peer_standalone.py
       - run: python3 -m unittest discover -s tools -p test_xcode_verify.py
       - run: python3 -m unittest discover -s tools -p test_bazelw.py
 
