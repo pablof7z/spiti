@@ -424,7 +424,7 @@ struct WorkspaceRootView: View {
         self._layoutController = StateObject(wrappedValue: controller)
         self._sidebarSelection = State(initialValue: controller.activeSelection)
         #else
-        let layoutStore = WorkspaceLayoutStore(rootDirectory: store.rootDirectory)
+        let layoutStore = store.layoutStore
         let initialLayoutID = layoutStore.loadActiveLayoutID()
         let resolvedInitialLayoutID = store.layouts.contains(where: { $0.id == initialLayoutID })
             ? initialLayoutID
