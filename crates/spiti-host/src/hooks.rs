@@ -14,7 +14,6 @@ use iroh::EndpointId;
 use notes_peer::{
     LocalNotes,
     checkpoint::{CheckpointStore, RoomDelta},
-    group::People,
     history::{
         extract_note_changes_with_limit, latest_commit_attribution, note_last_saved_ms,
         parse_agent_session_message,

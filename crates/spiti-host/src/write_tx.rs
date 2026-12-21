@@ -772,7 +772,16 @@ pub(crate) fn save_live_note(
         return Err(ProjectionChanged.into());
     }
 
-    let committed = commit_staged_writes(store, files, &staged_refs, None, commit_message, None)?;
+    let committed = commit_staged_writes(
+        store,
+        files,
+        &staged_refs,
+        None,
+        commit_message,
+        None,
+        &[],
+        None,
+    )?;
     let tip = committed
         .into_iter()
         .find(|c| c.path.comparison_key() == path.comparison_key())

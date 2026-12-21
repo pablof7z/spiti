@@ -169,6 +169,10 @@ impl EvaluatedSearch {
                     path: self.resolver.logical_for_storage(&path).as_str().to_owned(),
                     created_at_ms: note.created_at_ms,
                     updated_at_ms: note.updated_at_ms,
+                    created_by: note.properties.get("created_by").and_then(|observation| {
+                        notes_peer::property_schema::parse_member_reference(&observation.raw)
+                            .map(|(id, _)| id)
+                    }),
                 })
             })
             .collect()

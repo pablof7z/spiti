@@ -374,3 +374,18 @@ pub fn set_boolean_property(markdown: &str, key: &str, value: bool) -> String {
         .and_then(|document| document.apply_patches(&patch))
         .unwrap_or_else(|_| markdown.to_owned())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checked_property_preserves_bom_and_crlf() {
+        let original = "\u{feff}---\r\ntitle: Hello\r\nchecked: |\r\n  true\r\nstatus: open\r\n---\r\n# Hello\r\n";
+        let updated = set_boolean_property(original, "checked", false);
+        assert_eq!(
+            updated,
+            "\u{feff}---\r\ntitle: Hello\r\nchecked: false\r\nstatus: open\r\n---\r\n# Hello\r\n"
+        );
+    }
+}
