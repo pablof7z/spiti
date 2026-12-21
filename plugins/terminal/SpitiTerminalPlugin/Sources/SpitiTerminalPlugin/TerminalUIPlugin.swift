@@ -94,8 +94,14 @@ public final class TerminalUIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginL
             sessionName: TerminalPanePayload.makeSessionName(),
             workingDirectory: cwd
         )
-        let folderName = URL(fileURLWithPath: cwd).lastPathComponent
-        let title = folderName.isEmpty ? "Terminal" : folderName
+        let home = NSHomeDirectory()
+        let title: String
+        if cwd == home {
+            title = "~"
+        } else {
+            let folderName = URL(fileURLWithPath: cwd).lastPathComponent
+            title = folderName.isEmpty ? "Terminal" : folderName
+        }
         let descriptor = PluginPaneDescriptor(
             pluginID: pluginID,
             paneKind: Self.paneKind,

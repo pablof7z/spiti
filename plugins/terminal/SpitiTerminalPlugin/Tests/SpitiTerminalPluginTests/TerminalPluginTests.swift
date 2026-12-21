@@ -121,7 +121,8 @@ final class TerminalPluginTests: XCTestCase {
         let session = TerminalPaneSession(
             paneID: UUID(),
             payload: payload,
-            preferences: prefs
+            preferences: prefs,
+            autoStart: true
         )
         defer { session.closeAndKillSession() }
 
@@ -157,6 +158,60 @@ final class TerminalPluginTests: XCTestCase {
             RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         }
         XCTAssertTrue(sessionKilled, "Closing pane must terminate its backing tmux session")
+    }
+
+    func testContainerIgnoresTinyTransientFramesAndSurvivesTabSwitchReparenting() {
+        let suiteName = "TerminalLayoutTest-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let payload = TerminalPanePayload(sessionName: "spiti-layout-test", workingDirectory: "/tmp")
+        let session = TerminalPaneSession(
+            paneID: UUID(),
+            payload: payload,
+            preferences: TerminalPreferences(defaults: defaults),
+            autoStart: false
+        )
+
+        let container1 = TerminalContainerUIView(terminalView: session.terminalView)
+        // Transient tiny frame must be ignored.
+        container1.frame = CGRect(x: 0, y: 0, width: 20, height: 20)
+        container1.layoutIfNeeded()
+        XCTAssertEqual(session.terminalView.frame, .zero)
+
+        // Full layout applies inset padding and real column count.
+        container1.frame = CGRect(x: 0, y: 0, width: 900, height: 600)
+        container1.layoutIfNeeded()
+        XCTAssertEqual(session.terminalView.frame.origin.x, 14)
+        XCTAssertEqual(session.terminalView.frame.origin.y, 10)
+        XCTAssertEqual(session.terminalView.frame.width, 872)
+        XCTAssertEqual(session.terminalView.frame.height, 580)
+        let colsBeforeSwitch = session.terminalColumns
+        XCTAssertGreaterThan(colsBeforeSwitch, 80)
+
+        // Simulate switching tabs and coming back (new container, transient tiny frame, then full frame).
+        let container2 = TerminalContainerUIView(terminalView: session.terminalView)
+        container2.frame = CGRect(x: 0, y: 0, width: 16, height: 16)
+        container2.layoutIfNeeded()
+        XCTAssertGreaterThan(session.terminalColumns, 80, "Transient frame on tab switch must not collapse terminal columns")
+
+        container2.frame = CGRect(x: 0, y: 0, width: 900, height: 600)
+        container2.layoutIfNeeded()
+        XCTAssertEqual(session.terminalView.superview, container2)
+        XCTAssertEqual(session.terminalView.frame.width, 872)
+        XCTAssertEqual(session.terminalColumns, colsBeforeSwitch)
+    }
+
+    func testControlKeyChordMapping() {
+        XCTAssertEqual(SpitiTerminalView.controlByte(for: "c"), 0x03)
+        XCTAssertEqual(SpitiTerminalView.controlByte(for: "C"), 0x03)
+        XCTAssertEqual(SpitiTerminalView.controlByte(for: "d"), 0x04)
+        XCTAssertEqual(SpitiTerminalView.controlByte(for: "z"), 0x1a)
+        XCTAssertEqual(SpitiTerminalView.controlByte(for: "a"), 0x01)
+        XCTAssertEqual(SpitiTerminalView.controlByte(for: "l"), 0x0c)
+        XCTAssertEqual(SpitiTerminalView.controlByte(for: "r"), 0x12)
+        XCTAssertEqual(SpitiTerminalView.controlByte(for: "["), 0x1b)
+        XCTAssertEqual(SpitiTerminalView.controlByte(for: " "), 0x00)
     }
 
     private func tmuxHasSession(tmuxBinary: String, sessionName: String) -> Bool {

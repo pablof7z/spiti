@@ -27,6 +27,9 @@ public enum SpitiTmuxServer {
             let script = """
             \(escapedTmux) -L \(socketName) start-server \\; \
             set-option -g status off \\; \
+            set-option -g window-size latest \\; \
+            set-window-option -g aggressive-resize on \\; \
+            set-option -g focus-events on \\; \
             set-option -g set-titles on \\; \
             set-option -g set-titles-string '#T' \\; \
             set-option -g history-limit 50000 \\; \
@@ -65,13 +68,105 @@ public enum SpitiTmuxServer {
     }
 }
 
+/// `TerminalView` subclass that adds Mac Catalyst hardware keyboard support
+/// via `UIKeyCommand` (`wantsPriorityOverSystemBehavior = true`), overriding both
+/// SwiftTerm's missing Control-key handling and UIKit's default Emacs bindings (`Ctrl+D`, `Ctrl+A`, etc.).
+final class SpitiTerminalView: TerminalView {
+    static func controlByte(for charactersIgnoringModifiers: String) -> UInt8? {
+        guard let scalar = charactersIgnoringModifiers.lowercased().unicodeScalars.first,
+              charactersIgnoringModifiers.unicodeScalars.count == 1 else {
+            return nil
+        }
+        switch scalar.value {
+        case 97...122: // 'a'...'z' -> 0x01...0x1A
+            return UInt8(scalar.value - 96)
+        case 32, 64, 50: // space, '@', '2' -> NUL
+            return 0x00
+        case 91: // '[' -> ESC
+            return 0x1b
+        case 92: // '\' -> FS
+            return 0x1c
+        case 93: // ']' -> GS
+            return 0x1d
+        case 94, 54: // '^', '6' -> RS
+            return 0x1e
+        case 95, 45, 47: // '_', '-', '/' -> US
+            return 0x1f
+        default:
+            return nil
+        }
+    }
+
+    private lazy var terminalKeyCommands: [UIKeyCommand] = {
+        var commands: [UIKeyCommand] = []
+        let controlInputs = Array("abcdefghijklmnopqrstuvwxyz").map(String.init)
+            + [" ", "[", "\\", "]", "^", "_", "-", "/", "@", "2", "6"]
+        for input in controlInputs {
+            let cmd = UIKeyCommand(
+                input: input,
+                modifierFlags: [.control],
+                action: #selector(handleControlKeyCommand(_:))
+            )
+            cmd.wantsPriorityOverSystemBehavior = true
+            commands.append(cmd)
+        }
+
+        let shiftTab = UIKeyCommand(
+            input: "\t",
+            modifierFlags: [.shift],
+            action: #selector(handleShiftTabCommand)
+        )
+        shiftTab.wantsPriorityOverSystemBehavior = true
+        commands.append(shiftTab)
+
+        let optionBackspace = UIKeyCommand(
+            input: "\u{8}",
+            modifierFlags: [.alternate],
+            action: #selector(handleOptionBackspaceCommand)
+        )
+        optionBackspace.wantsPriorityOverSystemBehavior = true
+        commands.append(optionBackspace)
+
+        let clearScreen = UIKeyCommand(
+            input: "k",
+            modifierFlags: [.command],
+            action: #selector(handleClearCommand)
+        )
+        clearScreen.wantsPriorityOverSystemBehavior = true
+        commands.append(clearScreen)
+
+        return commands
+    }()
+
+    override var keyCommands: [UIKeyCommand]? {
+        (super.keyCommands ?? []) + terminalKeyCommands
+    }
+
+    @objc private func handleControlKeyCommand(_ command: UIKeyCommand) {
+        guard let input = command.input, let byte = Self.controlByte(for: input) else { return }
+        send([byte])
+    }
+
+    @objc private func handleShiftTabCommand() {
+        send([0x1b, 0x5b, 0x5a])
+    }
+
+    @objc private func handleOptionBackspaceCommand() {
+        send([0x1b, 0x7f])
+    }
+
+    @objc private func handleClearCommand() {
+        send([0x0c])
+    }
+}
+
 /// Manages one live PTY + SwiftTerm `TerminalView` bound to a workspace `paneID`.
 @MainActor
 final class TerminalPaneSession: NSObject, ObservableObject, TerminalViewDelegate {
     let paneID: UUID
     let sessionName: String
     let workingDirectory: String
-    let terminalView: TerminalView
+    let terminalView: SpitiTerminalView
 
     @Published private(set) var currentTitle: String
     @Published private(set) var isRunning: Bool = false
@@ -88,19 +183,25 @@ final class TerminalPaneSession: NSObject, ObservableObject, TerminalViewDelegat
     init(
         paneID: UUID,
         payload: TerminalPanePayload,
-        preferences: TerminalPreferences
+        preferences: TerminalPreferences,
+        autoStart: Bool = false
     ) {
         self.paneID = paneID
         self.sessionName = payload.sessionName
         self.workingDirectory = payload.workingDirectory
         self.tmuxBinary = preferences.resolvedTmuxBinary
         self.shellBinary = preferences.resolvedShellBinary
-        self.currentTitle = URL(fileURLWithPath: payload.workingDirectory).lastPathComponent.isEmpty
-            ? "Terminal"
-            : URL(fileURLWithPath: payload.workingDirectory).lastPathComponent
+        let home = NSHomeDirectory()
+        if payload.workingDirectory == home {
+            self.currentTitle = "~"
+        } else {
+            let last = URL(fileURLWithPath: payload.workingDirectory).lastPathComponent
+            self.currentTitle = last.isEmpty ? "Terminal" : last
+        }
 
-        let view = TerminalView(frame: CGRect(x: 0, y: 0, width: 640, height: 420))
+        let view = SpitiTerminalView(frame: .zero)
         view.font = UIFont.monospacedSystemFont(ofSize: CGFloat(preferences.fontSize), weight: .regular)
+        view.backgroundColor = .systemBackground
         view.nativeBackgroundColor = .systemBackground
         view.nativeForegroundColor = .label
         view.caretColor = .label
@@ -109,8 +210,13 @@ final class TerminalPaneSession: NSObject, ObservableObject, TerminalViewDelegat
 
         super.init()
         view.terminalDelegate = self
-        startIfNeeded()
+        if autoStart {
+            startIfNeeded()
+        }
     }
+
+    var terminalColumns: Int { terminalView.getTerminal().cols }
+    var terminalRows: Int { terminalView.getTerminal().rows }
 
     func applyFontSize(_ size: Double) {
         terminalView.font = UIFont.monospacedSystemFont(ofSize: CGFloat(size), weight: .regular)
@@ -202,6 +308,11 @@ final class TerminalPaneSession: NSObject, ObservableObject, TerminalViewDelegat
         childPID = pid
         isRunning = true
 
+        // Re-sync PTY window size shortly after launch so tmux always picks up the final laid-out pane geometry.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            self?.syncWindowSize()
+        }
+
         // Set non-blocking read on masterFD.
         let flags = fcntl(masterFD, F_GETFL)
         if flags >= 0 {
@@ -264,18 +375,30 @@ final class TerminalPaneSession: NSObject, ObservableObject, TerminalViewDelegat
         exitMessage = "Terminal session exited."
     }
 
+    func syncWindowSize(cols: Int? = nil, rows: Int? = nil) {
+        guard masterFD >= 0 else { return }
+        let terminal = terminalView.getTerminal()
+        let resolvedCols = cols ?? terminal.cols
+        let resolvedRows = rows ?? terminal.rows
+        // Ignore transient tiny SwiftUI layout frames (e.g., during tab switches) so tmux never reflows to 2 columns.
+        guard resolvedCols >= 20, resolvedRows >= 4 else { return }
+        var ws = winsize(
+            ws_row: UInt16(resolvedRows),
+            ws_col: UInt16(resolvedCols),
+            ws_xpixel: UInt16(max(0, Int(terminalView.bounds.width))),
+            ws_ypixel: UInt16(max(0, Int(terminalView.bounds.height)))
+        )
+        _ = ioctl(masterFD, TIOCSWINSZ, &ws)
+        if childPID > 0 {
+            _ = kill(childPID, SIGWINCH)
+        }
+    }
+
     // MARK: - TerminalViewDelegate
 
     nonisolated func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
         Task { @MainActor [weak self] in
-            guard let self, self.masterFD >= 0, newCols > 0, newRows > 0 else { return }
-            var ws = winsize(
-                ws_row: UInt16(newRows),
-                ws_col: UInt16(newCols),
-                ws_xpixel: 0,
-                ws_ypixel: 0
-            )
-            _ = ioctl(self.masterFD, TIOCSWINSZ, &ws)
+            self?.syncWindowSize(cols: newCols, rows: newRows)
         }
     }
 
@@ -337,24 +460,98 @@ final class TerminalPaneSession: NSObject, ObservableObject, TerminalViewDelegat
     nonisolated func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
 }
 
+final class TerminalContainerUIView: UIView {
+    private var terminalView: TerminalView
+    private let contentInsets = UIEdgeInsets(top: 10, left: 14, bottom: 10, right: 14)
+    var onLayoutReady: (() -> Void)?
+    private var lastLaidOutSize: CGSize = .zero
+
+    init(terminalView: TerminalView) {
+        self.terminalView = terminalView
+        super.init(frame: .zero)
+        backgroundColor = .systemBackground
+        clipsToBounds = true
+        attachTerminalViewIfNeeded(terminalView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func attachTerminalViewIfNeeded(_ view: TerminalView) {
+        terminalView = view
+        if view.superview !== self {
+            view.removeFromSuperview()
+            addSubview(view)
+            lastLaidOutSize = .zero
+            setNeedsLayout()
+        }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            lastLaidOutSize = .zero
+            setNeedsLayout()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window != nil else { return }
+                self.layoutIfNeeded()
+                self.terminalView.setNeedsDisplay()
+            }
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let insetBounds = bounds.inset(by: contentInsets)
+        // Guard against transient tiny frames during SwiftUI tab/split transitions so SwiftTerm
+        // never collapses the terminal buffer to 2 columns.
+        guard insetBounds.width >= 180, insetBounds.height >= 80 else { return }
+        if terminalView.frame != insetBounds {
+            terminalView.frame = insetBounds
+            terminalView.setNeedsLayout()
+            terminalView.layoutIfNeeded()
+            terminalView.setNeedsDisplay()
+        }
+        if lastLaidOutSize != insetBounds.size {
+            lastLaidOutSize = insetBounds.size
+            onLayoutReady?()
+        }
+    }
+}
+
 struct TerminalViewRepresentable: UIViewRepresentable {
-    let terminalView: TerminalView
+    let session: TerminalPaneSession
     let isActive: Bool
     let fontSize: Double
 
-    func makeUIView(context: Context) -> TerminalView {
-        terminalView
+    func makeUIView(context: Context) -> TerminalContainerUIView {
+        let container = TerminalContainerUIView(terminalView: session.terminalView)
+        container.onLayoutReady = { [weak session] in
+            guard let session else { return }
+            session.startIfNeeded()
+            session.syncWindowSize()
+        }
+        return container
     }
 
-    func updateUIView(_ uiView: TerminalView, context: Context) {
-        let targetFont = UIFont.monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular)
-        if uiView.font != targetFont {
-            uiView.font = targetFont
+    func updateUIView(_ uiView: TerminalContainerUIView, context: Context) {
+        uiView.attachTerminalViewIfNeeded(session.terminalView)
+        uiView.onLayoutReady = { [weak session] in
+            guard let session else { return }
+            session.startIfNeeded()
+            session.syncWindowSize()
         }
-        if isActive, uiView.window != nil, !uiView.isFirstResponder {
+        let targetFont = UIFont.monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular)
+        if session.terminalView.font != targetFont {
+            session.terminalView.font = targetFont
+            session.syncWindowSize()
+        }
+        if isActive, session.terminalView.window != nil, !session.terminalView.isFirstResponder {
             DispatchQueue.main.async {
-                if uiView.window != nil && !uiView.isFirstResponder {
-                    uiView.becomeFirstResponder()
+                if session.terminalView.window != nil && !session.terminalView.isFirstResponder {
+                    session.terminalView.becomeFirstResponder()
                 }
             }
         }
@@ -368,8 +565,11 @@ struct TerminalPaneView: View {
 
     var body: some View {
         ZStack {
+            Color(.systemBackground)
+                .ignoresSafeArea()
+
             TerminalViewRepresentable(
-                terminalView: session.terminalView,
+                session: session,
                 isActive: isActive,
                 fontSize: preferences.fontSize
             )
