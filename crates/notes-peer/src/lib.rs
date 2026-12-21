@@ -33,9 +33,10 @@ pub use ffi::{
 };
 pub use group_mobile::{PeerSyncPhase, PeerSyncSnapshot};
 pub use pairing::{
-    DevicePairingHost, NostrEndpointHint, NostrGroupBootstrap, NostrInviteInbox, NostrInviteQr,
-    NostrLinkGroup, NostrLinkPayload, PairedGroupResult, PairingTransferResult,
-    is_valid_pairing_token, pair_with_device, push_nostr_group_invite,
+    DevicePairingHost, GroupPairingSelection, NostrEndpointHint, NostrGroupBootstrap,
+    NostrInviteInbox, NostrInviteQr, NostrLinkGroup, NostrLinkPayload, PairedGroupPreview,
+    PairedGroupResult, PairingTransferResult, PendingPairingSession, is_valid_pairing_token,
+    pair_with_device, push_nostr_group_invite, start_selective_pairing,
 };
 pub mod plugins;
 pub mod presence;

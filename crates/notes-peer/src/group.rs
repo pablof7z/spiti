@@ -485,15 +485,17 @@ pub fn upsert_virtual_member(
     Ok(person)
 }
 
-/// Prepares a new device credential (`GroupPeer`) bound to the issuer's existing `GroupPerson`
-/// in this group without persisting it to `store` yet, returning the group metadata, new secret
-/// key, and full `PEOPLE_ROOM` Loro snapshot so a caller can transfer the bundle before committing.
-pub(crate) fn prepare_peer_for_person(
-    store: &CheckpointStore,
+/// Atomically links a new device peer (`GroupPeer`) bound to the issuer's existing `GroupPerson`
+/// in this group, revoking any prior active peers for `(person_id, device_id)` other than
+/// `issuer`, persisting `path_scope` when restricted, committing once to SQLite, and returning
+/// the group metadata, new secret key, and full `PEOPLE_ROOM` Loro snapshot.
+pub(crate) fn commit_linked_device_peer(
+    store: &mut CheckpointStore,
     issuer: EndpointId,
     device_id: Uuid,
     device_name: &str,
     device_class: Option<&str>,
+    path_scope: &PathScope,
 ) -> Result<(Group, SecretKey, Vec<u8>)> {
     let trimmed_name = label(device_name)?.to_owned();
     let trimmed_class = device_class
@@ -520,6 +522,25 @@ pub(crate) fn prepare_peer_for_person(
         roster.is_active_person(&person_id),
         "issuer member is not active"
     );
+
+    let prior_peers: Vec<EndpointId> = roster
+        .peers
+        .values()
+        .filter(|peer| {
+            peer.endpoint != issuer
+                && peer.person == Some(person_id)
+                && peer.device_id == Some(device_id)
+                && roster.is_active_peer(&peer.endpoint)
+        })
+        .map(|peer| peer.endpoint)
+        .collect();
+    if !prior_peers.is_empty() {
+        let revoked = checkpoint.document.get_map(REVOKED_PEERS);
+        for endpoint in &prior_peers {
+            revoked.insert(&endpoint.to_string(), LoroValue::from(true))?;
+        }
+    }
+
     let key = SecretKey::generate();
     People::put_peer(
         &checkpoint.document,
@@ -533,54 +554,15 @@ pub(crate) fn prepare_peer_for_person(
             device_class: trimmed_class,
         },
     )?;
+    if !path_scope.is_unrestricted() {
+        People::put_peer_scope(&checkpoint.document, key.public(), path_scope)?;
+    }
+
+    let updated = People::load(&checkpoint.document)?;
+    roster.validate_successor(&updated)?;
+    store.save(PEOPLE_ROOM, &checkpoint)?;
     let snapshot = checkpoint.document.export(loro::ExportMode::Snapshot)?;
     Ok((roster.group, key, snapshot))
-}
-
-/// Persists a prepared `PEOPLE_ROOM` snapshot by merging it into the current store checkpoint
-/// so concurrent membership updates are preserved.
-pub(crate) fn commit_people_snapshot(
-    store: &mut CheckpointStore,
-    people_snapshot: &[u8],
-) -> Result<()> {
-    ensure!(
-        store.contains(PEOPLE_ROOM)?,
-        "this device is not linked to a group"
-    );
-    let checkpoint = store.load(PEOPLE_ROOM)?;
-    let before = People::load(&checkpoint.document)?;
-    checkpoint.document.import(people_snapshot)?;
-    let after = People::load(&checkpoint.document)?;
-    before.validate_successor(&after)?;
-    store.save(PEOPLE_ROOM, &checkpoint)?;
-    Ok(())
-}
-
-/// Issues a new device credential (`GroupPeer`) bound to the issuer's existing `GroupPerson`
-/// in this group, returning the group metadata, new secret key, full `PEOPLE_ROOM` Loro snapshot,
-/// and active peer contacts so a paired device can bootstrap immediately.
-pub fn issue_peer_for_person(
-    store: &mut CheckpointStore,
-    issuer: EndpointId,
-    device_id: Uuid,
-    device_name: &str,
-    device_class: Option<&str>,
-) -> Result<(Group, SecretKey, Vec<u8>, Vec<EndpointId>)> {
-    let (group, key, snapshot) =
-        prepare_peer_for_person(store, issuer, device_id, device_name, device_class)?;
-    commit_people_snapshot(store, &snapshot)?;
-    let roster = People::load(&store.load(PEOPLE_ROOM)?.document)?;
-    let contacts: Vec<EndpointId> = std::iter::once(issuer)
-        .chain(
-            roster
-                .peers
-                .keys()
-                .copied()
-                .filter(|ep| *ep != issuer && *ep != key.public() && roster.is_active_peer(ep)),
-        )
-        .take(8)
-        .collect();
-    Ok((group, key, snapshot, contacts))
 }
 
 /// Stamps persistent per-install device metadata onto this device's `GroupPeer` entry.
@@ -1870,6 +1852,98 @@ mod virtual_member_tests {
         let roster = People::load(&store.load(PEOPLE_ROOM).unwrap().document).unwrap();
         assert!(roster.peer_scope(&issuer).is_unrestricted());
         assert!(roster.peer_scopes.is_empty());
+    }
+
+    #[test]
+    fn commit_linked_device_peer_sets_scope_and_idempotently_revokes_prior_device_without_self_revoke()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = CheckpointStore::open(&dir.path().join("state.sqlite")).unwrap();
+        let issuer = SecretKey::generate().public();
+        let outsider = SecretKey::generate().public();
+        let group = create(&mut store, "Personal", issuer, "Pablo").unwrap();
+        let shared_device_id = Uuid::new_v4();
+        let other_device_id = Uuid::new_v4();
+
+        // Even if the issuer shares the same device_id, retrying must never self-revoke issuer.
+        register_device_metadata(&mut store, issuer, shared_device_id, "Host", Some("mac"))
+            .unwrap();
+
+        // Outsider cannot link a device.
+        assert!(
+            commit_linked_device_peer(
+                &mut store,
+                outsider,
+                shared_device_id,
+                "Laptop",
+                Some("mac"),
+                &PathScope::unrestricted(),
+            )
+            .is_err()
+        );
+
+        // Link another unrelated device first so we can verify it is not affected.
+        let (_, other_key, _) = commit_linked_device_peer(
+            &mut store,
+            issuer,
+            other_device_id,
+            "iPad",
+            Some("ipad"),
+            &PathScope::unrestricted(),
+        )
+        .unwrap();
+
+        // First link for shared_device_id with restricted scope.
+        let journal_scope = PathScope::parse(["/journal"]).unwrap();
+        let (linked_group, first_key, first_snapshot) = commit_linked_device_peer(
+            &mut store,
+            issuer,
+            shared_device_id,
+            "Rocking Life",
+            Some("iphone"),
+            &journal_scope,
+        )
+        .unwrap();
+        assert_eq!(linked_group, group);
+        let roster = People::load(&store.load(PEOPLE_ROOM).unwrap().document).unwrap();
+        assert!(roster.is_active_peer(&issuer));
+        assert!(roster.is_active_peer(&other_key.public()));
+        assert!(roster.is_active_peer(&first_key.public()));
+        assert_eq!(roster.peer_scope(&first_key.public()), &journal_scope);
+        assert!(roster.peer_scope(&other_key.public()).is_unrestricted());
+        assert!(!roster.peer_scopes.contains_key(&other_key.public()));
+
+        let snap_doc = LoroDoc::new();
+        snap_doc.import(&first_snapshot).unwrap();
+        let snap_roster = People::load(&snap_doc).unwrap();
+        assert_eq!(snap_roster.peer_scope(&first_key.public()), &journal_scope);
+
+        // Retry with the same device_id revokes first_key without revoking issuer or other_key.
+        let work_scope = PathScope::parse(["/work"]).unwrap();
+        let (_, second_key, second_snapshot) = commit_linked_device_peer(
+            &mut store,
+            issuer,
+            shared_device_id,
+            "Rocking Life",
+            Some("iphone"),
+            &work_scope,
+        )
+        .unwrap();
+        assert_ne!(first_key.public(), second_key.public());
+        let roster_after = People::load(&store.load(PEOPLE_ROOM).unwrap().document).unwrap();
+        assert!(roster_after.is_active_peer(&issuer));
+        assert!(roster_after.is_active_peer(&other_key.public()));
+        assert!(!roster_after.is_active_peer(&first_key.public()));
+        assert!(roster_after.revoked_peers.contains(&first_key.public()));
+        assert!(roster_after.is_active_peer(&second_key.public()));
+        assert_eq!(roster_after.peer_scope(&second_key.public()), &work_scope);
+
+        let snap2_doc = LoroDoc::new();
+        snap2_doc.import(&second_snapshot).unwrap();
+        let snap2_roster = People::load(&snap2_doc).unwrap();
+        assert!(!snap2_roster.is_active_peer(&first_key.public()));
+        assert!(snap2_roster.is_active_peer(&second_key.public()));
+        assert_eq!(snap2_roster.peer_scope(&second_key.public()), &work_scope);
     }
 }
 

@@ -3286,16 +3286,23 @@ impl LocalNotes {
         }
         Ok((true, updated_backlinks))
     }
-    pub(crate) fn prepare_paired_bundle(
+    pub(crate) fn pairing_group_preview(&self) -> Result<Option<group::Group>> {
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("store unavailable"))?;
+        crate::pairing::read_pairing_group_preview(&store, self.peer.endpoint_id())
+    }
+
+    pub(crate) fn commit_linked_device_peer(
         &self,
         device_id: Uuid,
         device_name: &str,
         device_class: Option<&str>,
-        existing: &std::collections::BTreeSet<Uuid>,
+        path_scope: &PathScope,
         local_fixture: bool,
-        is_active: bool,
-    ) -> Result<Option<(Option<Uuid>, Option<crate::pairing::PairedGroupBundle>)>> {
-        let store = self
+    ) -> Result<crate::pairing::PairedGroupBundle> {
+        let mut store = self
             .store
             .lock()
             .map_err(|_| anyhow::anyhow!("store unavailable"))?;
@@ -3304,27 +3311,24 @@ impl LocalNotes {
         } else {
             None
         };
-        crate::pairing::prepare_paired_bundle_in_store(
-            &store,
+        let (group, key, people_snapshot) = group::commit_linked_device_peer(
+            &mut store,
             self.peer.endpoint_id(),
             device_id,
             device_name,
             device_class,
-            existing,
-            local_route,
-            is_active,
-        )
-    }
-
-    pub(crate) fn commit_paired_people_snapshot(&self, people_snapshot: &[u8]) -> Result<()> {
-        let mut store = self
-            .store
-            .lock()
-            .map_err(|_| anyhow::anyhow!("store unavailable"))?;
-        group::commit_people_snapshot(&mut store, people_snapshot)?;
+            path_scope,
+        )?;
         drop(store);
         self.peer.nudge_sync();
-        Ok(())
+        Ok(crate::pairing::PairedGroupBundle {
+            group_id: group.id,
+            group_name: group.name,
+            secret_key: key.to_bytes(),
+            people_snapshot,
+            local_route,
+            is_active: true,
+        })
     }
 }
 
