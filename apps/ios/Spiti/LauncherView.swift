@@ -1680,33 +1680,68 @@ struct QuickOpenTextField: UIViewRepresentable {
             }
 
             // Single declarative table for launcher-reserved navigation keys
-            for reserved in LauncherReservedKeys.entries(isMac: DevicePlatform.isMac) {
-                let selector: Selector?
+            let modifierMap = MainActor.assumeIsolated { KeymapStore.shared.navigationModifiers }
+            for reserved in LauncherReservedKeys.entries(isMac: DevicePlatform.isMac, modifierMap: modifierMap) {
                 switch reserved.action {
                 case .selectTab(.pinned):
-                    selector = handlers?.parent.onSelectTab != nil ? #selector(handleSelectTab1) : nil
+                    if handlers?.parent.onSelectTab != nil {
+                        commands.append(UIKeyCommand(
+                            input: reserved.binding.key.uiKeyCommandInput,
+                            modifierFlags: reserved.binding.modifiers.uiKeyModifierFlags,
+                            action: #selector(handleSelectTab1)
+                        ))
+                    }
                 case .selectTab(.recent):
-                    selector = handlers?.parent.onSelectTab != nil ? #selector(handleSelectTab2) : nil
+                    if handlers?.parent.onSelectTab != nil {
+                        commands.append(UIKeyCommand(
+                            input: reserved.binding.key.uiKeyCommandInput,
+                            modifierFlags: reserved.binding.modifiers.uiKeyModifierFlags,
+                            action: #selector(handleSelectTab2)
+                        ))
+                    }
                 case .selectTab(.commands):
-                    selector = handlers?.parent.onSelectTab != nil ? #selector(handleSelectTab3) : nil
+                    if handlers?.parent.onSelectTab != nil {
+                        commands.append(UIKeyCommand(
+                            input: reserved.binding.key.uiKeyCommandInput,
+                            modifierFlags: reserved.binding.modifiers.uiKeyModifierFlags,
+                            action: #selector(handleSelectTab3)
+                        ))
+                    }
                 case .selectTab(.paths):
-                    selector = handlers?.parent.onSelectTab != nil ? #selector(handleSelectTab4) : nil
+                    if handlers?.parent.onSelectTab != nil {
+                        commands.append(UIKeyCommand(
+                            input: reserved.binding.key.uiKeyCommandInput,
+                            modifierFlags: reserved.binding.modifiers.uiKeyModifierFlags,
+                            action: #selector(handleSelectTab4)
+                        ))
+                    }
                 case .moveUp:
-                    selector = #selector(handleMoveUp)
-                case .moveDown:
-                    selector = #selector(handleMoveDown)
-                case .shiftSubmit:
-                    selector = handlers?.parent.onShiftSubmit != nil ? #selector(handleShiftReturn) : nil
-                case .commandSubmit:
-                    selector = #selector(handleCommandReturn)
-                case .commandShiftSubmit:
-                    selector = #selector(handleCommandShiftReturn)
-                }
-                if let selector {
                     commands.append(UIKeyCommand(
                         input: reserved.binding.key.uiKeyCommandInput,
                         modifierFlags: reserved.binding.modifiers.uiKeyModifierFlags,
-                        action: selector
+                        action: #selector(handleMoveUp)
+                    ))
+                case .moveDown:
+                    commands.append(UIKeyCommand(
+                        input: reserved.binding.key.uiKeyCommandInput,
+                        modifierFlags: reserved.binding.modifiers.uiKeyModifierFlags,
+                        action: #selector(handleMoveDown)
+                    ))
+                case .shiftSubmit:
+                    if handlers?.parent.onShiftSubmit != nil {
+                        commands.append(UIKeyCommand(
+                            input: reserved.binding.key.uiKeyCommandInput,
+                            modifierFlags: reserved.binding.modifiers.uiKeyModifierFlags,
+                            action: #selector(handleShiftReturn)
+                        ))
+                    }
+                case .dispositionSubmit(let action):
+                    commands.append(UIKeyCommand(
+                        title: "",
+                        action: #selector(handleDispositionReturn(_:)),
+                        input: reserved.binding.key.uiKeyCommandInput,
+                        modifierFlags: reserved.binding.modifiers.uiKeyModifierFlags,
+                        propertyList: action.rawValue
                     ))
                 }
             }
@@ -1740,18 +1775,14 @@ struct QuickOpenTextField: UIViewRepresentable {
         @objc private func handleSelectTab2() { handlers?.selectTab(.recent) }
         @objc private func handleSelectTab3() { handlers?.selectTab(.commands) }
         @objc private func handleSelectTab4() { handlers?.selectTab(.paths) }
-        @objc private func handleCommandReturn() {
+        @objc private func handleDispositionReturn(_ command: UIKeyCommand) {
+            guard let raw = command.propertyList as? String,
+                  let action = NavigationModifierAction(rawValue: raw) else { return }
             #if targetEnvironment(macCatalyst)
             MainActor.assumeIsolated {
-                MacKeyModifiers.record(flags: .command)
-            }
-            #endif
-            handlers?.parent.onSubmit()
-        }
-        @objc private func handleCommandShiftReturn() {
-            #if targetEnvironment(macCatalyst)
-            MainActor.assumeIsolated {
-                MacKeyModifiers.record(flags: [.command, .shift])
+                if let mods = KeymapStore.shared.navigationModifiers.modifiers(for: action) {
+                    MacKeyModifiers.record(flags: mods.uiKeyModifierFlags)
+                }
             }
             #endif
             handlers?.parent.onSubmit()

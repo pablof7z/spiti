@@ -649,10 +649,36 @@ final class WorkspaceCommandRouter: ObservableObject {
 
 #if targetEnvironment(macCatalyst)
 @MainActor
+@Observable
+final class MacKeyModifierState {
+    var liveModifiers: NavigationModifiers = []
+}
+
+@MainActor
 enum MacKeyModifiers {
+    static let state = MacKeyModifierState()
+    private static var hasInstalledLiveMonitor = false
+
     private static var rawFlags: NavigationModifiers = []
     private static var lastTouchUptime: TimeInterval = 0
     private static let activeWindowSeconds: TimeInterval = 0.35
+
+    static func installLiveMonitorIfNeeded() {
+        guard !hasInstalledLiveMonitor else { return }
+        hasInstalledLiveMonitor = true
+        SpitiMacBridgeLoader.shared.installModifierMonitor { modifiers in
+            if state.liveModifiers != modifiers {
+                state.liveModifiers = modifiers
+            }
+        }
+    }
+
+    static func currentHardwareModifiers() -> NavigationModifiers {
+        if let hardware = SpitiMacBridgeLoader.shared.currentModifierFlags() {
+            return hardware
+        }
+        return state.liveModifiers
+    }
 
     static var current: NavigationModifiers {
         guard !rawFlags.isEmpty,
