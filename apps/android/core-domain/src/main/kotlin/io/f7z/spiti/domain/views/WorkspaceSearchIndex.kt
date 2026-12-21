@@ -515,7 +515,11 @@ class WorkspaceSearchIndex internal constructor(
     ): CandidatePlan = when (val field = rule.field) {
         FilterField.Tags -> planTags(rule.op, rule.value, tables)
         FilterField.Path -> planPath(rule.op, rule.value, tables)
-        is FilterField.Property -> planProperty(field.key, rule.op, rule.value, tables)
+        is FilterField.Property -> if (context.index.resolvedPropertiesByPath.isEmpty()) {
+            planProperty(field.key, rule.op, rule.value, tables)
+        } else {
+            CandidatePlan.Unindexed
+        }
         FilterField.Status -> planStatus(rule.op, rule.value, tables)
         FilterField.Type -> planType(rule.op, rule.value, tables)
         FilterField.Assigned -> planAssigned(rule.op, rule.value, tables, context.currentMemberId)

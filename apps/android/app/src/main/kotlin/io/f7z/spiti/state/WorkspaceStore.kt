@@ -1138,7 +1138,7 @@ class WorkspaceStore(
         val allFileViews = withContext(Dispatchers.Default) {
             builtIndex.entries.asSequence()
                 .filter { it.isView }
-                .mapNotNull { entry -> ViewDocument.parse(entry.path, notesMap[entry.path].orEmpty()) }
+                .mapNotNull { entry -> ViewDocument.parseForExecution(entry.path, notesMap[entry.path].orEmpty()) }
                 .associateBy { it.id.lowercase(Locale.ROOT) }
         }
         fun lookupFileView(wanted: String, fromSourcePath: String = WorkspacePath.ROOT_README): WorkspaceView? {
@@ -2374,7 +2374,7 @@ class WorkspaceStore(
                 val normalized = WorkspacePath.normalize(candidate) ?: error("Invalid note path")
                 if (peer.createNoteIfAbsent(normalized, markdown)) return@withContext normalized
                 knownPaths.add(normalized)
-                knownPaths.addAll(peer.localEditorSnapshot().map { it.path })
+                knownPaths.addAll(peer.localEditorSnapshot().notes.map { it.path })
             }
             error("Couldn't find an unused name for the new note.")
         }
@@ -2748,7 +2748,7 @@ class WorkspaceStore(
                             destDir = destDir,
                         )
                         notes.nudgeSync()
-                        moved to notes.localEditorSnapshot()
+                        moved to notes.localEditorSnapshot().notes
                     }
                     val pathMapping = moveResult.noteMapping
                     val byLowerAfter = afterNotes.associateBy { it.path.lowercase(Locale.ROOT) }

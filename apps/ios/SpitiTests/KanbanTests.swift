@@ -330,6 +330,26 @@ final class KanbanTests: XCTestCase {
         return result
     }
 
+    func testInvalidStoredViewRendersNativeUnavailableState() throws {
+        let directory = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try WorkspaceStore(rootDirectory: directory)
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+        let path = "views/invalid.md"
+        store.edit(path, text: "---\ntype: view\n---\n# Invalid query\n\n```spiti-view\n{\"where\":[\"text\",\"contains\"]}\n```\n")
+        guard case .invalidDefinition(let message) = store.resolveView(at: path) else {
+            return XCTFail("Expected a query diagnostic")
+        }
+        let detail = ViewDetailView(store: store, sync: sync, path: path, onOpenPage: { _ in }, onOpenSubNote: nil, onJumpToHome: {}, onOpenTagSearch: { _ in })
+        let (window, host) = mountInWindow(detail)
+        defer { window.isHidden = true }
+
+        var visited = Set<ObjectIdentifier>()
+        let labels = collectAccessibilityElements(in: host.view!, visited: &visited).compactMap(\.accessibilityLabel)
+        XCTAssertTrue(labels.contains { $0.contains("Invalid View") }, "Accessibility labels: \(labels)")
+        XCTAssertTrue(labels.contains { $0.contains(message) }, "Accessibility labels: \(labels)")
+    }
+
     func testCompactBoardSectionHeadersMountInteractiveExpandCollapseButtons() throws {
         let (board, columns) = sampleBoardResult()
         var toggled: [(String, Bool)] = []

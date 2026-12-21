@@ -232,7 +232,11 @@ object ViewDocument {
         )
     }.getOrNull()
 
-    fun parse(path: String, markdown: String): WorkspaceView? {
+    fun parse(path: String, markdown: String): WorkspaceView? = parseDocument(path, markdown, requiresDefinition = false)
+
+    fun parseForExecution(path: String, markdown: String): WorkspaceView? = parseDocument(path, markdown, requiresDefinition = true)
+
+    private fun parseDocument(path: String, markdown: String, requiresDefinition: Boolean): WorkspaceView? {
         val doc = NoteDocument(markdown)
         if (!doc.isView) return null
         val title = doc.title?.takeUnless { it.isBlank() } ?: WorkspacePath.displayName(path)
@@ -241,7 +245,8 @@ object ViewDocument {
             id = path, title = title, icon = icon, isPinned = false,
             filter = FilterGroup(id = "where"), authoredOptions = emptySet(),
         )
-        val payload = extractViewBlockJSON(doc.body)?.let(::parseBlock) ?: return null
+        val payload = extractViewBlockJSON(doc.body)?.let(::parseBlock)
+            ?: return defaults.takeUnless { requiresDefinition }
         return payload.applyTo(defaults).copy(
             extendsPath = payload.extendsPath,
             authoredOptions = payload.authoredOptions,

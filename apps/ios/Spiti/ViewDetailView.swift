@@ -368,11 +368,7 @@ struct ViewDetailView: View {
                 message: "“\(basePath)” already extends another view. Only one level of extension is supported."
             )
         } else if case .invalidDefinition(let message) = currentResolution() {
-            ContentUnavailableView {
-                Label("Invalid View", systemImage: "exclamationmark.triangle")
-            } description: {
-                Text(message)
-            }
+            brokenBaseView(title: "Invalid View", message: message, canRepairBase: false)
         } else {
             ContentUnavailableView {
                 Label("View Removed", systemImage: "line.3.horizontal.decrease.circle")
@@ -388,7 +384,7 @@ struct ViewDetailView: View {
     }
 
     @ViewBuilder
-    private func brokenBaseView(title: String, message: String) -> some View {
+    private func brokenBaseView(title: String, message: String, canRepairBase: Bool = true) -> some View {
         let candidates = store.allViews.filter {
             $0.extendsPath == nil && $0.id.lowercased() != path.lowercased()
         }
@@ -397,7 +393,7 @@ struct ViewDetailView: View {
         } description: {
             Text(message)
         } actions: {
-            if !candidates.isEmpty {
+            if canRepairBase && !candidates.isEmpty {
                 Menu("Choose Base View…") {
                     ForEach(candidates) { candidate in
                         Button(candidate.title) {
@@ -408,10 +404,12 @@ struct ViewDetailView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(Color.spitiAccent)
             }
-            Button("Detach from Base View") {
-                try? replaceExtendsBase(with: nil)
+            if canRepairBase {
+                Button("Detach from Base View") {
+                    try? replaceExtendsBase(with: nil)
+                }
+                .buttonStyle(.bordered)
             }
-            .buttonStyle(.bordered)
         }
         .navigationTitle("View")
     }

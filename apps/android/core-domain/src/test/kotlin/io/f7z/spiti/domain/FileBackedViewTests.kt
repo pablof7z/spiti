@@ -230,7 +230,8 @@ class FileBackedViewTests {
     @Test
     fun `missing rule operand rejects a stored view`() {
         val source = "---\ntype: view\n---\n# Broken\n\n```spiti-view\n{\"where\":[\"text\",\"contains\"]}\n```\n"
-        assertNull(ViewDocument.parse("views/broken.md", source))
+        assertNull(ViewDocument.parseForExecution("views/broken.md", source))
+        assertEquals("Broken", ViewDocument.parse("views/broken.md", source)?.title)
     }
 
     @Test
