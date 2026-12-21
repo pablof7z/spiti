@@ -14,7 +14,7 @@ struct WorkspaceMentionSpan: Equatable, Hashable, Sendable {
 /// editor styling, read-mode rendering, and CLI search.
 enum WorkspaceMentions {
     private static let structuredRegex = try! NSRegularExpression(
-        pattern: #"\[@([^\[\]\r\n]+)\]\(household-member:([0-9a-fA-F-]{36})\)"#
+        pattern: #"\[@([^\[\]\r\n]+)\]\(household-member:([0-9a-fA-F-]{36}|npub1[0-9a-z]{58})\)"#
     )
     /// Matches a plain `@handle` token preceded by start-of-string or a non-word delimiter
     /// (preventing email addresses like `alice@example.com`).
@@ -216,12 +216,12 @@ enum WorkspaceMentions {
         var results: [WorkspaceMentionSpan] = []
         var structuredRanges: [NSRange] = []
 
-        // 1. Structured member mentions: [@Name](household-member:<uuid>)
+        // 1. Structured member mentions use a workspace identity.
         for match in structuredRegex.matches(in: text, range: full) {
             guard !isExcluded(match.range, against: baseExcluded) else { continue }
             let name = ns.substring(with: match.range(at: 1))
-            let uuidString = ns.substring(with: match.range(at: 2))
-            guard let id = UUID(uuidString: uuidString) else { continue }
+            let reference = ns.substring(with: match.range(at: 2))
+            guard let id = PropertySchema.memberID(reference) else { continue }
             structuredRanges.append(match.range)
             results.append(WorkspaceMentionSpan(
                 range: match.range,

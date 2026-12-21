@@ -947,7 +947,7 @@ extension WorkspaceSearchIndex {
                 if let currentMemberID, let ids = tables.facets.byMentionedMember[currentMemberID] {
                     lists.append(ids)
                 }
-            } else if let uuid = UUID(uuidString: token), let ids = tables.facets.byMentionedMember[uuid] {
+            } else if let id = PropertySchema.memberID(token), let ids = tables.facets.byMentionedMember[id] {
                 lists.append(ids)
             }
         }

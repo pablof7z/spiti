@@ -1228,8 +1228,8 @@ enum ViewEvaluator {
                 guard let currentMemberID else { return false }
                 return target.mentionedMemberIDs.contains(currentMemberID)
             }
-            if let uuid = UUID(uuidString: token) {
-                return target.mentionedMemberIDs.contains(uuid)
+            if let id = PropertySchema.memberID(token) {
+                return target.mentionedMemberIDs.contains(id)
             }
             return false
         }
