@@ -66,6 +66,7 @@ def fetch_agent_note_map(
             "where": {
                 "all": [
                     ["property:mosaico-agent", "=", handle],
+                    ["property:status", "=", "in-progress"],
                     ["property:archived", "empty"],
                 ]
             },

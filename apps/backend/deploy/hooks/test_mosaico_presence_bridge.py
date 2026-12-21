@@ -24,10 +24,12 @@ class FetchAgentNoteMapTests(unittest.TestCase):
         def fake_run(command, **kwargs):
             calls.append((command, kwargs))
             query = json.loads(kwargs["input"])
+            rules = query["where"]["all"]
             handle_rule = next(
-                rule for rule in query["where"]["all"]
+                rule for rule in rules
                 if rule[0] == "property:mosaico-agent"
             )
+            self.assertIn(["property:status", "=", "in-progress"], rules)
             handle = handle_rule[2]
             paths = {
                 "spiti-perf": ["/projects/spiti/work/performance"],
