@@ -2016,35 +2016,11 @@ impl LocalNotes {
         Ok(available)
     }
 
-    /// Reads the complete path catalog and only the candidate note bodies when
-    /// SQLite can safely narrow the query. Both come from the same store lock.
-    pub fn notes_for_search_view(
-        &self,
-        view_json: Option<&serde_json::Value>,
-        member_id: Option<&str>,
-    ) -> Result<SearchNoteSnapshot, WorkspaceError> {
-        self.notes_for_search_request(view_json, member_id, None)
-            .map_err(|_| WorkspaceError::Read)
-    }
-
-    pub fn notes_for_search_request(
-        &self,
-        view_json: Option<&serde_json::Value>,
-        member_id: Option<&str>,
-        view_path: Option<&str>,
-    ) -> Result<SearchNoteSnapshot> {
+    /// Captures active files, canonical identities, and their properties under one store lock.
+    pub fn notes_for_search_request(&self, view_path: Option<&str>) -> Result<SearchNoteSnapshot> {
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
         let group = self.property_read_context(&store)?;
         let roster = self.roster_from_people(group.people.as_ref());
-        let member_id = member_id.or_else(|| roster.as_ref()?.current_member_id.as_deref());
-        let candidate_rooms = if let Some(view_json) = view_json {
-            store
-                .query_search_candidate_rooms(view_json, member_id)
-                .map_err(|_| WorkspaceError::Read)?
-                .map(|rooms| rooms.into_iter().collect::<HashSet<_>>())
-        } else {
-            None
-        };
         let catalog = store.file_catalog()?;
         let presence = Self::active_presence(&catalog, group.presence.values().cloned().collect());
         let view_definitions = view_path
@@ -2064,12 +2040,6 @@ impl LocalNotes {
             let room = &entry.room;
             let path = entry.path.as_str();
             if definition_paths.contains(path) {
-                continue;
-            }
-            if candidate_rooms
-                .as_ref()
-                .is_some_and(|rooms| !rooms.contains(room))
-            {
                 continue;
             }
             let checkpoint = store.load(room).map_err(|_| WorkspaceError::Read)?;

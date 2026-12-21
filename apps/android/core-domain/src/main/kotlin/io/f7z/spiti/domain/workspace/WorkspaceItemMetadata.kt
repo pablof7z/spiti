@@ -8,7 +8,7 @@ data class ObservedProperty(val raw: String, val type: PropertyType, val isPrese
     companion object {
         internal fun draft(fields: Map<String, String>, registry: PropertyRegistry = PropertyRegistry.EMPTY): Map<String, ObservedProperty> =
             fields.filterKeys { !PropertySchema.isPluginComputedKey(it) }
-                .mapKeys { (key, _) -> PropertySchema.normalizeKey(key) }
+                .mapKeys { (key, _) -> PropertySchema.canonicalPropertyKey(key) }
                 .mapValues { (key, raw) -> ObservedProperty(raw, registry.resolvedType(key, raw)) }
     }
 }

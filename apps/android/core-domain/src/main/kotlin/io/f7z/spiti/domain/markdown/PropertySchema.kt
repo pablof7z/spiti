@@ -64,7 +64,7 @@ data class PropertyRegistry(
     val typesByNormalizedKey: Map<String, PropertyType> = emptyMap()
 ) {
     fun explicitType(key: String): PropertyType? =
-        typesByNormalizedKey[PropertySchema.normalizeKey(key)]
+        typesByNormalizedKey[PropertySchema.canonicalPropertyKey(key)]
 
     fun resolvedType(key: String, sampleRawValue: String?): PropertyType {
         explicitType(key)?.let { return it }
@@ -83,7 +83,7 @@ data class PropertyRegistry(
         fun fromWireMap(wireMap: Map<String, String>): PropertyRegistry {
             val resolved = LinkedHashMap<String, PropertyType>(wireMap.size)
             for ((key, rawType) in wireMap) {
-                val normalized = PropertySchema.normalizeKey(key)
+                val normalized = PropertySchema.canonicalPropertyKey(key)
                 if (normalized.isEmpty()) continue
                 val type = PropertyType.fromWireName(rawType) ?: continue
                 resolved[normalized] = type
@@ -106,6 +106,24 @@ object PropertySchema {
     )
     private val ISO_DATE_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
     private val ISO_DATETIME_REGEX = Regex("""^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})?$""")
+
+    fun canonicalPropertyKey(key: String): String {
+        fun Char.isKeySpace() = isWhitespace() || this == '\uFEFF' || this == '\u0085'
+        val normalized = java.text.Normalizer.normalize(key.trim { it.isKeySpace() }, java.text.Normalizer.Form.NFC)
+        val collapsed = buildString(normalized.length) {
+            for (character in normalized) {
+                if (!character.isKeySpace()) append(character)
+                else if (isNotEmpty() && last() != ' ') append(' ')
+            }
+        }.lowercase(Locale.ROOT)
+        return when (collapsed) {
+            "created at", "created-at" -> "created_at"
+            "created by", "created-by" -> "created_by"
+            "updated at", "updated-at" -> "updated_at"
+            "updated by", "updated-by" -> "updated_by"
+            else -> collapsed
+        }
+    }
 
     fun normalizeKey(key: String): String {
         val trimmed = key.trim().lowercase(Locale.ROOT)

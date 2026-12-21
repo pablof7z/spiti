@@ -315,9 +315,8 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     func setPluginEnabled(_ pluginID: String, enabled: Bool) throws {
-        guard let peer = store?.notes else { return }
-        try peer.setPluginEnabled(pluginId: pluginID, enabled: enabled)
-        refreshFromStore()
+        guard let store else { return }
+        try store.setPluginEnabled(pluginID, enabled: enabled)
     }
 
     func setPluginLocalConfig(pluginID: String, configJSON: String) throws {
@@ -682,54 +681,31 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         presentedSheet = nil
     }
 
+    private func propertyValue(_ observation: PropertyObservation) -> String? {
+        if observation.provider == .history, observation.propertyType == .entityMember {
+            guard case .entityMember(_, let label) = PropertySchema.parseValue(observation.raw, as: .entityMember) else { return nil }
+            return label
+        }
+        return observation.raw
+    }
+
     func noteProperties(for logicalPath: String) -> [String: String] {
-        guard let store else { return [:] }
-        guard let storagePath = store.pathCatalog.resolveStoragePath(forLogical: logicalPath) else {
+        guard let store, let path = store.pathCatalog.resolveStoragePath(forLogical: logicalPath) else {
             return [:]
         }
-        var merged: [String: String] = [:]
-        if let summary = store.index.entries.first(where: { $0.path == storagePath }) {
-            for (k, v) in summary.frontmatterProperties {
-                let canonical = WorkspaceSearchIndex.canonicalPropertyKey(k)
-                if pluginOwnedPropertyKeys.contains(canonical) { continue }
-                merged[k] = v
-            }
-        }
-        if let pluginProps = store.pathMetadata.pluginPropertySnapshot()[storagePath.lowercased()] {
-            for (k, v) in pluginProps {
-                merged[k] = v
-            }
-        }
-        return merged
+        return store.currentItemSortContext.properties(for: path)?.compactMapValues(propertyValue) ?? [:]
     }
 
     func noteBindings(propertyKey: String) -> [(logicalPath: String, value: String)] {
         guard let store else { return [] }
-        let targetCanonical = WorkspaceSearchIndex.canonicalPropertyKey(propertyKey)
-        let targetLower = propertyKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !targetCanonical.isEmpty else { return [] }
-        let pluginSnapshot = store.pathMetadata.pluginPropertySnapshot()
-        let isPluginOwned = pluginOwnedPropertyKeys.contains(targetCanonical)
-        var bindings: [(logicalPath: String, value: String)] = []
-        for entry in store.linkMetadata.entries {
-            let pluginValue = pluginSnapshot[entry.path.lowercased()]?[targetCanonical]
-            let rawValue: String?
-            if isPluginOwned {
-                rawValue = pluginValue
-            } else {
-                rawValue = pluginValue
-                    ?? entry.frontmatterProperties[targetLower]
-                    ?? entry.frontmatterProperties[targetCanonical]
-                    ?? entry.frontmatterProperties.first(where: {
-                        WorkspaceSearchIndex.canonicalPropertyKey($0.key) == targetCanonical
-                    })?.value
-            }
-            guard let trimmed = rawValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !trimmed.isEmpty else { continue }
-            let logicalPath = store.pathCatalog.logicalPath(forStorage: entry.path)
-            bindings.append((logicalPath: logicalPath, value: trimmed))
+        let key = PropertySchema.normalizeKey(propertyKey)
+        guard !key.isEmpty else { return [] }
+        let observations = store.currentItemSortContext
+        return store.index.activeEntries.compactMap { entry in
+            guard let observation = observations.properties(for: entry.path)?[key],
+                  let value = propertyValue(observation), !value.isEmpty else { return nil }
+            return (store.pathCatalog.logicalPath(forStorage: entry.path), value)
         }
-        return bindings
     }
 
     func listVirtualChildren(

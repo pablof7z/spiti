@@ -504,7 +504,7 @@ class WorkspaceIndex(
             unavailablePropertyKeys: Set<String>,
         ): WorkspaceIndex {
             val propertyRows = resolvedPropertiesByPath.mapValues { (_, properties) ->
-                properties.mapKeys { (key, _) -> PropertySchema.normalizeKey(key) }
+                properties.mapKeys { (key, _) -> PropertySchema.canonicalPropertyKey(key) }
             }
             val globalTagCounts = mutableMapOf<String, Int>()
             val contactTagCounts = mutableMapOf<String, Int>()

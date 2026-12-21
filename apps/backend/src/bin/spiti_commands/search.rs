@@ -125,14 +125,6 @@ async fn evaluate(socket: &Path, group: Option<&str>, query: Query) -> Result<Ev
         &ControlRequest::SearchSnapshot {
             group: group.map(str::to_owned),
             view_path: query.view_path.clone(),
-            // Narrowing the candidate set before adding the overlay or resolving
-            // an inherited View can exclude otherwise eligible notes.
-            view: if query.view_path.is_none() && query.overlay.is_none() {
-                query.view.clone()
-            } else {
-                None
-            },
-            member_id: query.member_id.map(|id| id.to_string()),
         },
     )
     .await?;

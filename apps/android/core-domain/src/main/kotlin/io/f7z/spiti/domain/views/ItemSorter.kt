@@ -112,7 +112,7 @@ object ItemSorter {
         SortKey.LastPresence -> item.lastPresence?.let { Value.Date(it) }
         SortKey.MatchingCount -> item.matchingCount?.toDouble()?.let { Value.Number(it) }
         is SortKey.Property -> {
-            val observation = item.resolvedProperties?.get(PropertySchema.normalizeKey(key.key))
+            val observation = item.resolvedProperties?.get(PropertySchema.canonicalPropertyKey(key.key))
             observation?.raw?.trim()?.takeIf(String::isNotEmpty)?.let {
                 parse(it, observation.type, item, zone)
             }

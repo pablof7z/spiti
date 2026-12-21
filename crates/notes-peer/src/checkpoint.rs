@@ -1333,13 +1333,4 @@ impl CheckpointStore {
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(Into::into)
     }
-
-    pub fn query_search_candidate_rooms(
-        &mut self,
-        view_json: &serde_json::Value,
-        member_id: Option<&str>,
-    ) -> Result<Option<Vec<String>>> {
-        self.ensure_search_index_populated()?;
-        search_index::query_candidate_rooms(&self.db, view_json, member_id)
-    }
 }

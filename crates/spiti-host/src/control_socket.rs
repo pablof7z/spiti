@@ -62,10 +62,6 @@ pub enum ControlRequest {
         group: Option<String>,
         #[serde(default)]
         view_path: Option<String>,
-        #[serde(default)]
-        view: Option<serde_json::Value>,
-        #[serde(default)]
-        member_id: Option<String>,
     },
     VerifyPeer {
         endpoint_id: String,
@@ -622,12 +618,7 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                 },
             }
         }
-        ControlRequest::SearchSnapshot {
-            group,
-            view_path,
-            view,
-            member_id,
-        } => {
+        ControlRequest::SearchSnapshot { group, view_path } => {
             let entry = match manager.resolve(group.as_deref()).await {
                 Ok(entry) => entry,
                 Err(err) => {
@@ -642,11 +633,7 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
             let group_label = manager.group_label(&entry).await;
             let peer = entry.peer.clone();
             let result = tokio::task::spawn_blocking(move || {
-                peer.notes_for_search_request(
-                    view.as_ref(),
-                    member_id.as_deref(),
-                    view_path.as_deref(),
-                )
+                peer.notes_for_search_request(view_path.as_deref())
             })
             .await;
             match result {

@@ -1,6 +1,5 @@
 package io.f7z.spiti.domain.views
 
-import io.f7z.spiti.domain.workspace.HouseholdMember
 import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.markdown.MemberReference
 import io.f7z.spiti.domain.markdown.NoteDocument
@@ -55,13 +54,13 @@ object ViewEvaluator {
             view.effectiveKanbanConfig.columns.filterNot { it.isFallback }.firstNotNullOfOrNull { firstInvalid(it.filter) }
         } else null
         return firstInvalid(view.filter) ?: columnError ?: view.sort.clauses.firstNotNullOfOrNull { clause ->
-            (clause.key as? SortKey.Property)?.key?.takeIf { PropertySchema.normalizeKey(it) in unavailable }
+            (clause.key as? SortKey.Property)?.key?.takeIf { PropertySchema.canonicalPropertyKey(it) in unavailable }
                 ?.let { "Property ‘$it’ is unavailable in this group." }
         }
     }
 
     private fun validateProperty(key: String, rule: FilterRule, index: WorkspaceIndex): String? {
-        if (PropertySchema.normalizeKey(key) in index.unavailablePropertyKeys) {
+        if (PropertySchema.canonicalPropertyKey(key) in index.unavailablePropertyKeys) {
             return "Property ‘$key’ is unavailable in this group."
         }
         val type = index.propertyRegistry.explicitType(key) ?: return null
@@ -598,7 +597,7 @@ object ViewEvaluator {
         }
         FilterField.Text -> evaluateTextRule(rule.op, rule.value, target, context, typoCache)
         is FilterField.Property -> context.metadata.resolvedProperties(target.path)?.let { properties ->
-            val key = PropertySchema.normalizeKey(rule.field.key)
+            val key = PropertySchema.canonicalPropertyKey(rule.field.key)
             val linked = target.linkedPropertyPath?.let(context.metadata::resolvedProperties)
             val observation = linked?.get(key) ?: properties[key]
             evaluatePropertyRule(rule.field.key, rule.op, rule.value, observation?.raw, observation?.type, context)
@@ -861,10 +860,11 @@ object ViewEvaluator {
         ) {
             if (actual.isNullOrBlank()) return negated
             fun boundMember(raw: String): String? {
-                MemberReference.parseUuid(raw)?.let { return it }
-                HouseholdMember.idForReference(raw)?.let { return it }
+                val parsed = PropertySchema.parseValue(raw, PropertyType.ENTITY_MEMBER, context.zoneId)
+                    as? ParsedPropertyValue.EntityMember ?: return null
+                parsed.memberId?.let { return it.toString() }
                 val roster = context.roster ?: return null
-                val name = HouseholdMember.fallbackName(raw)
+                val name = parsed.fallbackName ?: return null
                 return roster.members.singleOrNull {
                     it.name.equals(name, ignoreCase = true) || it.choiceLabel(roster).equals(name, ignoreCase = true)
                 }?.id

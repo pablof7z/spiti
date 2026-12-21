@@ -512,14 +512,10 @@ class WorkspaceSearchIndex internal constructor(
         rule: FilterRule,
         tables: PlannerTables,
         context: ViewEvaluator.Context,
-    ): CandidatePlan = when (val field = rule.field) {
+    ): CandidatePlan = when (rule.field) {
         FilterField.Tags -> planTags(rule.op, rule.value, tables)
         FilterField.Path -> planPath(rule.op, rule.value, tables)
-        is FilterField.Property -> if (context.index.resolvedPropertiesByPath.isEmpty()) {
-            planProperty(field.key, rule.op, rule.value, tables)
-        } else {
-            CandidatePlan.Unindexed
-        }
+        is FilterField.Property -> CandidatePlan.Unindexed
         FilterField.Status -> planStatus(rule.op, rule.value, tables)
         FilterField.Type -> planType(rule.op, rule.value, tables)
         FilterField.Assigned -> planAssigned(rule.op, rule.value, tables, context.currentMemberId)
@@ -567,39 +563,6 @@ class WorkspaceSearchIndex internal constructor(
         return when (op) {
             FilterOperator.NOT_EQUALS, FilterOperator.NOT_IN_LIST -> CandidatePlan.Exclude(matched)
             else -> CandidatePlan.Bounded(matched)
-        }
-    }
-
-    private fun planProperty(key: String, op: FilterOperator, value: FilterValue, tables: PlannerTables): CandidatePlan {
-        val canonical = PropertySchema.indexKey(key)
-        if (canonical.isEmpty() || PropertySchema.isPluginComputedKey(key)) return CandidatePlan.Unindexed
-        return when (op) {
-            FilterOperator.EXISTS -> CandidatePlan.Bounded(tables.byPropertyKey[canonical] ?: PostingList.EMPTY)
-            FilterOperator.IS_EMPTY -> CandidatePlan.Exclude(tables.byPropertyKey[canonical] ?: PostingList.EMPTY)
-            FilterOperator.EQUALS, FilterOperator.IN_LIST -> {
-                val wanted = value.listValue.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }
-                if (wanted.isEmpty()) return CandidatePlan.Unindexed
-                CandidatePlan.Bounded(PostingList.unionAll(wanted.mapNotNull {
-                    tables.byPropertyKeyValue[PropertyKeyValue(canonical, it)]
-                }))
-            }
-            FilterOperator.NOT_EQUALS, FilterOperator.NOT_IN_LIST -> {
-                val wanted = value.listValue.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }
-                if (wanted.isEmpty()) return CandidatePlan.Unindexed
-                CandidatePlan.Exclude(PostingList.unionAll(wanted.mapNotNull {
-                    tables.byPropertyKeyValue[PropertyKeyValue(canonical, it)]
-                }))
-            }
-            FilterOperator.CONTAINS, FilterOperator.STARTS_WITH -> {
-                val wanted = value.listValue.map { it.trim() }.filter { it.isNotEmpty() }
-                if (wanted.isEmpty()) return CandidatePlan.Unindexed
-                CandidatePlan.Bounded(tables.byPropertyKey[canonical] ?: PostingList.EMPTY)
-            }
-            FilterOperator.LESS_THAN, FilterOperator.LESS_THAN_OR_EQUAL,
-            FilterOperator.GREATER_THAN, FilterOperator.GREATER_THAN_OR_EQUAL -> {
-                CandidatePlan.Bounded(tables.byPropertyKey[canonical] ?: PostingList.EMPTY)
-            }
-            else -> CandidatePlan.Unindexed
         }
     }
 

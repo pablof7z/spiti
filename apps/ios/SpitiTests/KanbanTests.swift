@@ -357,7 +357,8 @@ final class KanbanTests: XCTestCase {
             }
             views.append(contentsOf: view.subviews)
         }
-        let configuration = try XCTUnwrap(native).configuration
+        let unavailable = try XCTUnwrap(native)
+        let configuration = try XCTUnwrap(unavailable.configuration as? UIContentUnavailableConfiguration)
         XCTAssertEqual(configuration.text, "Invalid View")
         XCTAssertEqual(configuration.secondaryText, message)
     }

@@ -176,17 +176,14 @@ final class WorkspaceStore: ObservableObject {
             throw NoteDocument.EditError.reservedKey
         }
         try notes.setPropertyType(key: normalized, valueType: type?.rawValue)
-        var next = propertyRegistry
-        next.setType(type, forKey: normalized)
-        if next != propertyRegistry {
-            propertyRegistry = next
-            todosRevisionTick += 1
-            viewsDefinitionRevisionTick += 1
-            pinnedViewSummariesTick += 1
-            sidebarRevisionTick += 1
-            linkMetadataTick += 1
-            revisionTick += 1
-        }
+        localWriteGeneration &+= 1
+        try reload()
+    }
+
+    func setPluginEnabled(_ pluginID: String, enabled: Bool) throws {
+        try notes.setPluginEnabled(pluginId: pluginID, enabled: enabled)
+        localWriteGeneration &+= 1
+        try reload()
     }
 
     func replacePluginMetadata(
