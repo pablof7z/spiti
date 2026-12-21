@@ -428,6 +428,7 @@ pub struct NoteEventContext {
     pub unavailable_property_keys: Vec<String>,
     pub search_roster: Arc<SearchRoster>,
     pub related_notes: Vec<notes_peer::SearchNote>,
+    pub catalog_mappings_at_deletion: Option<Vec<notes_peer::LogicalPathMapping>>,
     pub presence: Option<notes_peer::PeerNotePresence>,
     pub body: Option<String>,
     pub diff: Option<String>,
@@ -675,7 +676,7 @@ fn hook_query(hook: &HookConfig) -> Option<Value> {
 
 fn build_search_engine_payload<'a>(
     hook: &'a HookConfig,
-    ctx: &NoteEventContext,
+    ctx: &'a NoteEventContext,
     roster: &SearchRoster,
     scope: &'a HookSearchScope,
 ) -> SearchEngineRequest<'a> {
@@ -716,7 +717,10 @@ fn build_search_engine_payload<'a>(
                     .any(|definition| definition.path == note.path)
             })
             .collect(),
-        catalog_mappings: &scope.catalog_mappings,
+        catalog_mappings: ctx
+            .catalog_mappings_at_deletion
+            .as_deref()
+            .unwrap_or(&scope.catalog_mappings),
         view_definitions: &scope.view_definitions,
         view: hook_query(hook),
         view_path: scope.view_path.clone(),
@@ -1528,6 +1532,7 @@ fn build_note_context(
             unavailable_property_keys,
             search_roster,
             related_notes: Vec::new(),
+            catalog_mappings_at_deletion: None,
             presence: None,
             body: None,
             diff: None,
@@ -1617,6 +1622,7 @@ fn build_note_context(
         unavailable_property_keys,
         search_roster,
         related_notes: linked_notes,
+        catalog_mappings_at_deletion: None,
         presence,
         body: Some(text),
         diff,
@@ -1664,6 +1670,23 @@ fn capture_linked_query_notes(
     Ok(notes)
 }
 
+fn capture_event_mappings(
+    catalog: &notes_peer::checkpoint::FileCatalog,
+    source: &str,
+    linked: &[notes_peer::SearchNote],
+) -> Result<Vec<notes_peer::LogicalPathMapping>> {
+    std::iter::once(source)
+        .chain(linked.iter().map(|note| note.path.as_str()))
+        .map(|path| {
+            let path = WorkspacePath::parse(path)?;
+            Ok(notes_peer::LogicalPathMapping::from_path(
+                catalog.resolver(),
+                &path,
+            ))
+        })
+        .collect()
+}
+
 fn hook_frontmatter(
     properties: &HashMap<String, notes_peer::property_schema::PropertyObservation>,
 ) -> BTreeMap<String, Value> {
@@ -1691,6 +1714,7 @@ struct KnownNoteState {
     search_roster: Arc<SearchRoster>,
     presence: Option<notes_peer::PeerNotePresence>,
     related_notes: Vec<notes_peer::SearchNote>,
+    catalog_mappings: Vec<notes_peer::LogicalPathMapping>,
     last_markdown: String,
     last_saved_ms: Option<i64>,
     last_version: loro::VersionVector,
@@ -1790,6 +1814,11 @@ fn snapshot_known_notes(
                 unavailable_property_keys: unavailable_property_keys.clone(),
                 search_roster: Arc::clone(&search_roster),
                 presence: projection.note_presence(&room, entry.path.as_str()),
+                catalog_mappings: capture_event_mappings(
+                    &files,
+                    entry.path.as_str(),
+                    &related_notes,
+                )?,
                 related_notes,
                 last_markdown: text,
                 last_saved_ms,
@@ -2500,7 +2529,10 @@ fn process_ready_note(
         let Some(prev) = known_notes.remove(&note_uuid) else {
             return Ok(None);
         };
-        let logical_path = catalog.logical_path(&prev.path);
+        let logical_path = prev
+            .catalog_mappings
+            .first()
+            .map(|path| path.logical_path.clone());
         let mut ctx = build_note_context(
             peer,
             store,
@@ -2526,6 +2558,7 @@ fn process_ready_note(
         ctx.search_roster = prev.search_roster;
         ctx.presence = prev.presence;
         ctx.related_notes = prev.related_notes;
+        ctx.catalog_mappings_at_deletion = Some(prev.catalog_mappings);
         ctx.diff = unified_line_diff(&prev.last_markdown, "");
         ctx.body = Some(prev.last_markdown);
         return Ok(Some(ctx));
@@ -2612,6 +2645,7 @@ fn process_ready_note(
             unavailable_property_keys: ctx.unavailable_property_keys.clone(),
             search_roster: Arc::clone(&ctx.search_roster),
             presence: ctx.presence.clone(),
+            catalog_mappings: capture_event_mappings(files, &ctx.path, &ctx.related_notes)?,
             related_notes: ctx.related_notes.clone(),
             last_markdown: ctx.body.clone().unwrap_or_default(),
             last_saved_ms: current_last_saved_ms,
@@ -2712,6 +2746,7 @@ mod tests {
             unavailable_property_keys: Vec::new(),
             search_roster: Default::default(),
             related_notes: Vec::new(),
+            catalog_mappings_at_deletion: None,
             presence: None,
             body: Some("---\nworkflow: '@tango-agy'\n---\nSECRET PRIVATE BODY".to_owned()),
             diff: Some("@@ -1,1 +1,1 @@\n-old\n+SECRET PRIVATE DIFF\n".to_owned()),

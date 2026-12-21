@@ -697,8 +697,10 @@ struct WorkspaceIndex {
         pathCatalog: LogicalPathCatalog,
         entryForLowerPath: (String) -> WorkspaceEntrySummary?
     ) -> WorkspaceEntrySummary? {
-        guard let target, let resolved = pathCatalog.resolveNoteLink(target, from: path) else { return nil }
-        return entryForLowerPath(resolved.lowercased())
+        guard let target,
+              let resolved = pathCatalog.resolveNoteLink(target, from: path),
+              let entry = entryForLowerPath(resolved.lowercased()), !entry.isArchived else { return nil }
+        return entry
     }
 
     static func directoryCards(

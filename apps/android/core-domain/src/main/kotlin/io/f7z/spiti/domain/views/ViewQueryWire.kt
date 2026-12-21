@@ -1,5 +1,6 @@
 package io.f7z.spiti.domain.views
 
+import io.f7z.spiti.domain.markdown.NoteDocument
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -29,9 +30,9 @@ object ViewQueryWire {
 
     fun decodeSort(wire: JsonElement): SortSpec = SortSpec.decodeStrict(wire)
 
-    fun decodeFilter(wire: JsonElement?): FilterGroup {
+    fun decodeFilter(wire: JsonElement?, strict: Boolean = false): FilterGroup {
         if (wire == null || wire == JsonNull) return FilterGroup(id = "where")
-        return when (val node = decodeNode(wire, "where", collapseWindow = false)) {
+        return when (val node = decodeNode(wire, "where", strict, collapseWindow = false)) {
             is FilterNode.Group -> node.group
             is FilterNode.Rule -> FilterGroup(id = "where", children = listOf(node))
         }
@@ -40,13 +41,13 @@ object ViewQueryWire {
     fun encodeFilter(filter: FilterGroup): JsonObject =
         JsonObject(mapOf(filter.match.rawValue to JsonArray(filter.children.map(::encodeNode))))
 
-    private fun decodeNode(wire: JsonElement, id: String, collapseWindow: Boolean = true): FilterNode {
+    private fun decodeNode(wire: JsonElement, id: String, strict: Boolean, collapseWindow: Boolean = true): FilterNode {
         if (wire is JsonObject) {
             val (key, value) = wire.entries.singleOrNull()
                 ?: throw SerializationException("Expected one all or any group")
             val match = FilterMatchMode.entries.firstOrNull { it.rawValue == key }
             if (match == null || value !is JsonArray) throw SerializationException("Expected one all or any group")
-            val children = value.mapIndexed { index, child -> decodeNode(child, "$id/$key/$index") }
+            val children = value.mapIndexed { index, child -> decodeNode(child, "$id/$key/$index", strict) }
             val group = FilterGroup(id = id, match = match, children = children)
             if (collapseWindow) editableWindow(group)?.let { return FilterNode.Rule(it) }
             return FilterNode.Group(group)
@@ -71,7 +72,7 @@ object ViewQueryWire {
         if (op.requiresValue != (tuple.size == 3)) {
             throw SerializationException("Invalid operand for $rawField $rawOperator")
         }
-        val value = tuple.getOrNull(2)?.let { decodeValue(field, op, it) } ?: FilterValue.None
+        val value = tuple.getOrNull(2)?.let { decodeValue(field, op, it, strict) } ?: FilterValue.None
         when (value) {
             is FilterValue.StringList -> if (!membership || value.values.isEmpty() || value.values.any(String::isBlank)) {
                 throw SerializationException("Expected a non-empty list for $rawField $rawOperator")
@@ -104,7 +105,7 @@ object ViewQueryWire {
         return FilterDateValue.Relative(magnitude.toInt(), unit, direction)
     }
 
-    private fun decodeValue(field: FilterField, op: FilterOperator, wire: JsonElement): FilterValue {
+    private fun decodeValue(field: FilterField, op: FilterOperator, wire: JsonElement, strict: Boolean): FilterValue {
         if (field == FilterField.Path && wire is JsonObject) {
             val paths = (wire["paths"] as? JsonArray)?.map { it.requiredString("path") }
             val depth = (wire["maxDepth"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
@@ -132,6 +133,13 @@ object ViewQueryWire {
             decodeRelativeDateTuple(wire)
         } else {
             val raw = wire.requiredString("date")
+            if (strict) {
+                if (NoteDocument.extractCalendarISODate(raw) != null) {
+                    return FilterValue.DateVal(FilterDateValue.Absolute(raw))
+                }
+                if (isPropertyDateComparison) return FilterValue.Str(raw)
+                throw SerializationException("Expected an ISO date or a relative date tuple")
+            }
             val days = raw.removePrefix("today").toIntOrNull()?.takeIf {
                 raw.startsWith("today+") || raw.startsWith("today-")
             }

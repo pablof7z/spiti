@@ -6,9 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::{
     logical_path::LogicalPath,
-    property_schema::{
-        is_observed_metadata_key, is_plugin_computed_property_key_str, normalize_property_key_str,
-    },
+    property_schema::normalize_property_key_str,
     workspace_path::WorkspacePath,
 };
 

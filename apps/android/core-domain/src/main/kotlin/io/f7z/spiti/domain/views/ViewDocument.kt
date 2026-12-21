@@ -238,7 +238,7 @@ object ViewDocument {
             title = wire.nonEmptyString("title"),
             icon = wire.nonEmptyString("icon"),
             extendsPath = wire.nonEmptyString("extends"),
-            filter = wire["where"]?.takeUnless { it == JsonNull }?.let(ViewQueryWire::decodeFilter),
+            filter = wire["where"]?.takeUnless { it == JsonNull }?.let { ViewQueryWire.decodeFilter(it, strict) },
             sort = wire["sort"]?.takeUnless { it == JsonNull }?.let(ViewQueryWire::decodeSort),
             viewAs = wire.decode<ViewPresentation>("viewAs"),
             notesLayout = wire.decode<NotesViewLayout>("notesLayout"),
@@ -515,7 +515,7 @@ object ViewDocument {
             val title = raw.string("title") ?: ""
             val color = raw.decode<KanbanColumnColor>("color") ?: KanbanColumnColor.BLUE
             val startsFolded = raw.flexibleBoolean("startsFolded")
-            val filter = if (fallback) FilterGroup(id = "where") else ViewQueryWire.decodeFilter(raw["filter"])
+            val filter = if (fallback) FilterGroup(id = "where") else ViewQueryWire.decodeFilter(raw["filter"], strict)
             val childPropertyKey = raw.string("childPropertyKey")?.trim()?.takeIf(String::isNotEmpty)
             KanbanColumn(
                 id = id,

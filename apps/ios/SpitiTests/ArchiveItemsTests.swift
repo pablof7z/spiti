@@ -475,8 +475,8 @@ final class ArchiveItemsTests: XCTestCase {
     func testTodoOutlineAndCalendarExcludeArchivedParents() throws {
         let todayISO = NoteDocument.formatISODate(Date())
         let files: [String: String] = [
-            "old.md": "---\narchived: true\ndate: \(todayISO)\n---\n# Old Parent\n\n- [ ] [Active Child](active.md)\n",
-            "active.md": "# Active Child\n\n- [ ] Active leaf task\n"
+            "old.md": "---\narchived: true\npriority: high\ndate: \(todayISO)\n---\n# Old Parent\n\n- [ ] [Active Child](active.md)\n",
+            "active.md": "# Active Child\n\n- [ ] Active leaf task\n- [ ] [Old note](old.md)\n"
         ]
         let index = try makeIndex(files)
         let ctx = ViewEvaluator.Context(index: index, textForPath: { files[$0] ?? "" }, currentMemberID: nil)
@@ -484,6 +484,15 @@ final class ArchiveItemsTests: XCTestCase {
         let allowedIDs = Set(todosResult.todoGroups.flatMap(\.allItems).map(\.id))
         let outline = index.todoOutline(sort: .todoMostRecent, allowedItemIDs: allowedIDs)
         XCTAssertFalse(outline.sections.contains(where: { $0.page.pagePath == "old.md" }), "Archived parent checklist must not leak into default Todos outline")
+
+        let highPriority = WorkspaceView(
+            title: "High Priority",
+            filter: FilterGroup(children: [.rule(FilterRule(
+                field: .property("priority"), op: .equals, value: .string("high")
+            ))]),
+            viewAs: .todos
+        )
+        XCTAssertTrue(ViewEvaluator.evaluate(view: highPriority, context: ctx).matchingNotePaths.isEmpty)
 
         let calendar = ViewEvaluator.evaluate(view: WorkspaceView(title: "Cal", viewAs: .calendar), context: ctx)
         XCTAssertTrue(calendar.calendarItems.isEmpty)

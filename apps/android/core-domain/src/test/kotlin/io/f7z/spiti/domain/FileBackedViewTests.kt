@@ -238,6 +238,7 @@ class FileBackedViewTests {
     fun `stored view validates row properties even when not rendered`() {
         assertNull(ViewDocument.parseBlockForExecution("""{"rowProperties":42}"""))
         assertNull(ViewDocument.parseBlockForExecution("""{"rowProperties":[42]}"""))
+        assertNull(ViewDocument.parseBlockForExecution("""{"where":["created_at",">","garbage"]}"""))
         assertNotNull(ViewDocument.parseBlockForExecution("""{"rowProperties":["status"]}"""))
     }
 

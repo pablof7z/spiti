@@ -115,6 +115,7 @@ fn make_ctx(
         unavailable_property_keys: Vec::new(),
         search_roster: Default::default(),
         related_notes: Vec::new(),
+        catalog_mappings_at_deletion: None,
         presence: None,
         body: Some("# Note\n".to_owned()),
         diff: None,

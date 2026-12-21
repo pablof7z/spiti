@@ -2037,29 +2037,22 @@ final class WorkspaceStore: ObservableObject {
     ) -> NotesRowMetadata {
         guard !selection.isEmpty else { return .init() }
         let metadata = pathMetadata.fields(for: entry.path)
+        let observations = queryPropertyRows.row(for: entry.path) ?? [:]
         let fields = selection.compactMap { key -> NotesRowMetadata.Field? in
-            switch key {
-            case .unread:
-                return nil
-            case .updatedAt:
+            if key == .unread { return nil }
+            if key == .updatedAt {
                 guard entry.updatedAt > .distantPast else { return nil }
                 return .init(label: "Updated", text: PathMetadataValue.date(entry.updatedAt).displayText())
-            case .status:
-                guard let raw = entry.frontmatterProperties["status"],
-                      let text = PropertySchema.parseYAMLScalar(raw), !text.isEmpty else { return nil }
-                return .init(label: "Status", text: text, isStatus: true)
-            default:
-                guard let name = key.customName else { return nil }
-                if let field = metadata.first(where: { PropertySchema.normalizeKey($0.key) == name }) {
-                    return .init(label: field.label, text: field.value.displayText(roster: roster))
-                }
-                guard let raw = entry.frontmatterProperties[name] else { return nil }
-                let type = propertyRegistry.resolvedType(forKey: name, sampleRawValue: raw)
-                let text = PropertySchema.formattedSummaryValue(
-                    PropertySchema.parseValue(raw, as: type), raw: raw, roster: roster
-                )
-                return text.isEmpty ? nil : .init(label: name, text: text)
             }
+            guard let name = key == .status ? "status" : key.customName,
+                  let observed = observations[name] else { return nil }
+            let label = key == .status ? "Status" :
+                metadata.first(where: { PropertySchema.normalizeKey($0.key) == name })?.label ?? name
+            let type = PropertyType(ffi: observed.propertyType)
+            let text = PropertySchema.formattedSummaryValue(
+                PropertySchema.parseValue(observed.raw, as: type), raw: observed.raw, roster: roster
+            )
+            return text.isEmpty ? nil : .init(label: label, text: text, isStatus: key == .status)
         }
         return NotesRowMetadata(showsUnread: isUnread && selection.contains(.unread), fields: fields)
     }

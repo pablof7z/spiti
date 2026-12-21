@@ -81,6 +81,12 @@ object ViewEvaluator {
                 rule.value.listValue.any { it.trim().toDoubleOrNull()?.isFinite() != true })) {
             return "Property ‘$key’ requires a finite numeric operand."
         }
+        if (type in setOf(PropertyType.DATE, PropertyType.DATETIME, PropertyType.DATE_RANGE) &&
+            rule.value is FilterValue.Str &&
+            PropertySchema.parseValue(rule.value.value, PropertyType.DATE) is ParsedPropertyValue.Mismatch
+        ) {
+            return "Property ‘$key’ requires a date operand."
+        }
         return null
     }
 

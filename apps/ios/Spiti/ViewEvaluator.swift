@@ -185,8 +185,7 @@ enum ViewEvaluator {
             ItemSortContext(
                 presenceByPath: presenceByPath,
                 roster: roster,
-                resolvedPropertiesByPath: propertyRows.rows,
-                livePropertiesByPath: propertyRows.liveValues
+                propertyRows: propertyRows
             )
         }
     }
