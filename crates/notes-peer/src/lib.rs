@@ -10,24 +10,28 @@ mod group_mobile;
 pub mod history;
 pub mod ignore_rules;
 pub mod layouts;
-pub use layouts::WorkspaceLayoutRecord;
 pub use history::{
     NoteMetadata, USER_SAVE_COMMIT_MESSAGE, extract_note_metadata, note_created_at_ms,
     note_last_saved_ms, note_updated_at_ms,
 };
+pub use layouts::WorkspaceLayoutRecord;
 pub mod link_rewrite;
+pub mod linked_checklist;
 pub mod logical_path;
 pub mod markdown;
+pub mod nostr_identity;
 pub mod pairing;
 pub use ffi::{
-    LocalNotes, LogicalPathMapping, PeerAssetMeta, PeerAttachmentKind, PeerDevice, PeerInviteInfo,
-    PeerNoteChange, PeerNotePresence, PeerNoteWrite, PeerRoster, PeerWorkspaceMoveResult,
-    PropertyReadContext, ResolvedWorkspaceLink, SearchNote, SearchNoteSnapshot, WorkspaceError,
-    inspect_invite, linked_devices_at_state_path, remove_device_at_state_path,
+    LocalNotes, LogicalPathMapping, PeerAssetMeta, PeerAttachmentKind, PeerConditionalSaveResult,
+    PeerDevice, PeerInviteInfo, PeerNoteChange, PeerNoteEditResult, PeerNotePresence,
+    PeerNoteWrite, PeerRoster, PeerWorkspaceMoveResult, PropertyReadContext, ResolvedWorkspaceLink,
+    SearchNote, SearchNoteSnapshot, WorkspaceError, inspect_invite, linked_devices_at_state_path,
+    read_checked_property, remove_device_at_state_path, set_checked_property,
 };
 pub use pairing::{
-    DevicePairingHost, PairedGroupResult, PairingTransferResult, is_valid_pairing_token,
-    pair_with_device,
+    DevicePairingHost, NostrEndpointHint, NostrGroupBootstrap, NostrInviteInbox, NostrInviteQr,
+    NostrLinkGroup, NostrLinkPayload, PairedGroupResult, PairingTransferResult,
+    is_valid_pairing_token, pair_with_device, push_nostr_group_invite,
 };
 pub mod plugins;
 pub mod presence;

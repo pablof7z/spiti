@@ -5,11 +5,12 @@ use loro::{LoroDoc, LoroValue};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::{
+    link_rewrite::inside_fenced_code, linked_checklist::parse_link_only_checklist_line,
     logical_path::LogicalPath, property_schema::normalize_property_key_str,
     workspace_path::WorkspacePath,
 };
 
-pub const SEARCH_INDEX_VERSION: &[u8] = b"8";
+pub const SEARCH_INDEX_VERSION: &[u8] = b"9";
 pub const SEARCH_INDEX_VERSION_KEY: &str = "search-index-version";
 
 pub(crate) fn create_tables(db: &Connection) -> Result<()> {
@@ -33,7 +34,8 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
              has_open_todo INTEGER NOT NULL CHECK (has_open_todo IN (0, 1)),
              has_done_todo INTEGER NOT NULL CHECK (has_done_todo IN (0, 1)),
              created_at_ms INTEGER NOT NULL DEFAULT 0,
-             updated_at_ms INTEGER NOT NULL
+             updated_at_ms INTEGER NOT NULL,
+             created_by TEXT NOT NULL DEFAULT ''
          ) STRICT;
          CREATE INDEX IF NOT EXISTS idx_search_note_document
              ON search_note (has_document);
@@ -59,6 +61,11 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
              PRIMARY KEY (prefix_lower, room)
          ) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS idx_search_path_prefix_room ON search_path_prefix (room);
+         CREATE TABLE IF NOT EXISTS search_checklist_link (
+             room TEXT NOT NULL,
+             raw_target TEXT NOT NULL,
+             PRIMARY KEY (room, raw_target)
+         ) WITHOUT ROWID;
          DROP TABLE IF EXISTS search_person;",
     )?;
     let has_inherited_archive: bool = db
@@ -82,6 +89,19 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
     if !has_created_at_ms {
         db.execute(
             "ALTER TABLE search_note ADD COLUMN created_at_ms INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+        db.execute("DELETE FROM search_note", [])?;
+    }
+    let has_created_by: bool = db
+        .prepare("PRAGMA table_info(search_note)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<std::result::Result<Vec<_>, _>>()?
+        .iter()
+        .any(|col| col == "created_by");
+    if !has_created_by {
+        db.execute(
+            "ALTER TABLE search_note ADD COLUMN created_by TEXT NOT NULL DEFAULT ''",
             [],
         )?;
         db.execute("DELETE FROM search_note", [])?;
@@ -173,6 +193,7 @@ fn path_prefix_keys_in_tx(tx: &Transaction<'_>, wp: &WorkspacePath) -> Result<Ve
 struct ExtractedMetadata {
     properties: HashMap<String, String>,
     tags: BTreeSet<String>,
+    checklist_links: BTreeSet<String>,
     is_directly_archived: bool,
     is_contact: bool,
     is_view: bool,
@@ -363,19 +384,16 @@ fn extract_metadata(markdown: &str) -> ExtractedMetadata {
         extract_hashtags(body, &mut meta.tags);
     }
 
-    let mut in_fence = false;
+    let mut open_fence = None;
     for line in body.lines() {
+        if inside_fenced_code(line, &mut open_fence) {
+            continue;
+        }
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
-            continue;
-        }
         if let Some(rest) = trimmed
             .strip_prefix("- [")
             .or_else(|| trimmed.strip_prefix("* ["))
+            .or_else(|| trimmed.strip_prefix("+ ["))
         {
             if rest.starts_with(" ] ") || rest == " ]" {
                 meta.has_todo = true;
@@ -387,6 +405,9 @@ fn extract_metadata(markdown: &str) -> ExtractedMetadata {
             {
                 meta.has_todo = true;
                 meta.has_done_todo = true;
+            }
+            if let Some(link) = parse_link_only_checklist_line(line) {
+                meta.checklist_links.insert(link.target.to_owned());
             }
         }
     }
@@ -406,6 +427,8 @@ fn delete_room_index(tx: &Transaction<'_>, room: &str) -> Result<()> {
     tx.prepare_cached("DELETE FROM search_property WHERE room = ?1")?
         .execute([room])?;
     tx.prepare_cached("DELETE FROM search_path_prefix WHERE room = ?1")?
+        .execute([room])?;
+    tx.prepare_cached("DELETE FROM search_checklist_link WHERE room = ?1")?
         .execute([room])?;
     Ok(())
 }
@@ -465,7 +488,23 @@ pub(crate) fn sync_catalog_in_tx(tx: &Transaction<'_>, catalog_doc: &LoroDoc) ->
             .get(&room)
             .is_some_and(|(old_path, old_key)| old_path == path.as_str() && old_key == &path_key);
         if !unchanged {
+            let was_existing = existing.contains_key(&room);
             upsert_cat.execute(params![room, path.as_str(), path_key])?;
+            if was_existing {
+                // In-place move/rename: drop stale note/tag/prefix/frontmatter rows so
+                // commit_with_source backfills `search_note` at the new path in the same SQLite
+                // transaction, while preserving plugin-owned `search_property` rows.
+                tx.prepare_cached("DELETE FROM search_note WHERE room = ?1")?
+                    .execute([&room])?;
+                tx.prepare_cached("DELETE FROM search_tag WHERE room = ?1")?
+                    .execute([&room])?;
+                tx.prepare_cached("DELETE FROM search_path_prefix WHERE room = ?1")?
+                    .execute([&room])?;
+                tx.prepare_cached(
+                    "DELETE FROM search_property WHERE room = ?1 AND source = 'frontmatter'",
+                )?
+                .execute([&room])?;
+            }
         }
     }
     Ok(())
@@ -496,13 +535,17 @@ pub(crate) fn index_note_in_tx(
     let meta = extract_metadata(&markdown);
     let created_at_ms = crate::history::note_created_at_ms(document);
     let updated_at_ms = crate::history::note_updated_at_ms(document);
+    let created_by = match document.get_map("note").get("created_by") {
+        Some(loro::ValueOrContainer::Value(LoroValue::String(s))) => s.trim().to_owned(),
+        _ => String::new(),
+    };
 
     tx.prepare_cached(
         "INSERT INTO search_note (
              room, path, path_lower, has_document, is_directly_archived,
              is_contact, is_view, has_todo, has_open_todo, has_done_todo,
-             created_at_ms, updated_at_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             created_at_ms, updated_at_ms, created_by
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT(room) DO UPDATE SET
              path = excluded.path,
              path_lower = excluded.path_lower,
@@ -514,7 +557,8 @@ pub(crate) fn index_note_in_tx(
              has_open_todo = excluded.has_open_todo,
              has_done_todo = excluded.has_done_todo,
              created_at_ms = excluded.created_at_ms,
-             updated_at_ms = excluded.updated_at_ms",
+             updated_at_ms = excluded.updated_at_ms,
+             created_by = excluded.created_by",
     )?
     .execute(params![
         room,
@@ -529,6 +573,7 @@ pub(crate) fn index_note_in_tx(
         i64::from(meta.has_done_todo),
         created_at_ms,
         updated_at_ms,
+        created_by,
     ])?;
 
     tx.prepare_cached("DELETE FROM search_tag WHERE room = ?1")?
@@ -568,6 +613,17 @@ pub(crate) fn index_note_in_tx(
         }
     }
 
+    tx.prepare_cached("DELETE FROM search_checklist_link WHERE room = ?1")?
+        .execute([room])?;
+    if !meta.checklist_links.is_empty() {
+        let mut ins = tx.prepare_cached(
+            "INSERT OR IGNORE INTO search_checklist_link (room, raw_target) VALUES (?1, ?2)",
+        )?;
+        for raw_target in &meta.checklist_links {
+            ins.execute(params![room, raw_target])?;
+        }
+    }
+
     Ok(())
 }
 
@@ -598,6 +654,16 @@ pub(crate) fn index_plugin_data_in_tx(
         }
     }
     Ok(())
+}
+
+pub(crate) fn checklist_link_candidates(db: &Connection) -> Result<Vec<(String, String)>> {
+    let mut stmt =
+        db.prepare_cached("SELECT room, raw_target FROM search_checklist_link ORDER BY room ASC")?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    rows.collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(Into::into)
 }
 
 #[cfg(test)]

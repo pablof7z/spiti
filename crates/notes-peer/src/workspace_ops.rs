@@ -8,7 +8,12 @@ use uuid::Uuid;
 use crate::{
     checkpoint::CheckpointStore,
     folder::{FolderProjection, prepare_blob_asset},
+    frontmatter::set_boolean_property,
     link_rewrite::{referenced_asset_keys_in_body, rewrite_links_for_move},
+    linked_checklist::{
+        CHECKED_PROPERTY_KEY, diff_linked_checklist_states, read_checked_property,
+        rewrite_backlinking_checklists,
+    },
     logical_path::PathResolver,
     markdown::MarkdownRoot,
     workspace::{
@@ -413,28 +418,27 @@ pub fn move_note_tree(
         }
     }
 
-    // Apply note catalog writes/deletes.
+    // Apply note catalog in-place moves/updates (preserving note UUID, history, and `created_by`).
     let catalog_doc = store.load(CATALOG_ROOM)?;
     let catalog = Catalog::load(&catalog_doc.document)?;
     let claims = catalog.claims();
     let mut note_checkpoints = Vec::new();
     let mut deleted_note_rooms = Vec::new();
-    let mut old_doc_by_new_path: HashMap<String, Uuid> = HashMap::new();
     for (old_p, new_p) in &note_mapping {
         let key = key_fold(old_p);
+        let new_wp = WorkspacePath::parse(new_p)?;
         if let Some(entries) = claims.get(&key) {
             if let Some(primary) = entries.first() {
-                old_doc_by_new_path.insert(key_fold(new_p), primary.document);
+                catalog.move_path(&catalog_doc.document, primary.document, &new_wp, None)?;
             }
-            for entry in entries {
-                catalog.delete(&catalog_doc.document, entry.document)?;
-                deleted_note_rooms.push((format!("note/{}", entry.document), entry.path.clone()));
+            for extra in entries.iter().skip(1) {
+                catalog.delete(&catalog_doc.document, extra.document)?;
+                deleted_note_rooms.push((format!("note/{}", extra.document), extra.path.clone()));
             }
         }
     }
     let refreshed_catalog = Catalog::load(&catalog_doc.document)?;
     let refreshed_claims = refreshed_catalog.claims();
-    let mut moved_plugin_pairs: Vec<(Uuid, Uuid)> = Vec::new();
     for (path_str, markdown) in &note_writes {
         let wp = WorkspacePath::parse(path_str)?;
         let id = if let Some(existing) = refreshed_claims
@@ -445,15 +449,15 @@ pub fn move_note_tree(
         } else {
             let id = Uuid::new_v4();
             refreshed_catalog.insert(&catalog_doc.document, id, &wp)?;
-            if let Some(old_id) = old_doc_by_new_path.get(&wp.comparison_key()).copied() {
-                moved_plugin_pairs.push((old_id, id));
-            }
             id
         };
         let room = format!("note/{id}");
         let cp = store.load(&room)?;
-        crate::workspace::write_note_content(&cp.document, markdown)?;
-        note_checkpoints.push((room, cp));
+        let existing_text = cp.document.get_text("content").to_string();
+        if existing_text != *markdown {
+            crate::workspace::write_note_content(&cp.document, markdown)?;
+            note_checkpoints.push((room, cp));
+        }
     }
     {
         let mut batch: Vec<(&str, &crate::checkpoint::RoomCheckpoint)> =
@@ -463,9 +467,6 @@ pub fn move_note_tree(
         }
         batch.push((CATALOG_ROOM, &catalog_doc));
         store.save_all(&batch)?;
-    }
-    for (old_id, new_id) in moved_plugin_pairs {
-        crate::plugins::note_data::copy_plugin_data_on_move(store, old_id, new_id)?;
     }
 
     // Apply companion-directory asset moves via the shared relocate_assets primitive.
@@ -478,9 +479,7 @@ pub fn move_note_tree(
     relocate_assets(store, folder, &moved_asset_pairs)?;
 
     let _ = reconcile_root_settings_layouts(store, folder, |root| {
-        let dm = dir_mapping
-            .as_ref()
-            .map(|(s, d)| (s.as_str(), d.as_str()));
+        let dm = dir_mapping.as_ref().map(|(s, d)| (s.as_str(), d.as_str()));
         crate::layouts::reconcile_moved_paths(root, &note_mapping, dm)
     });
 
@@ -846,6 +845,296 @@ pub fn import_asset_from_file(
         projection.project_blob_asset(prepared.id, target_asset_path, hash)?;
     }
     Ok((prepared.id, hash, byte_len))
+}
+
+/// Two-phase, single-pass bidirectional planner for linked-note checklist `checked` sync.
+///
+/// - Phase A (host checklist flip -> target `checked` property): detects existing non-self
+///   link-only checklist lines that flipped in `edited_notes`, and plans `checked: true|false`
+///   updates on the target note (unless the target explicitly changed `checked` in `edited_notes`
+///   or is staged-deleted in `staged_overrides`).
+/// - Phase B (target `checked` change -> all backlinking hosts, including archived): fans out
+///   every target whose `checked` property changed (from Phase A, `edited_notes`, or
+///   `forced_targets`) to all live backlinking notes using `search_checklist_link` U `staged_overrides`.
+pub fn plan_checked_sync_updates(
+    store: &mut CheckpointStore,
+    edited_notes: &[(WorkspacePath, Option<String>, String)],
+    forced_targets: &[(WorkspacePath, bool)],
+    staged_overrides: &BTreeMap<WorkspacePath, Option<String>>,
+) -> Result<Vec<(WorkspacePath, String)>> {
+    if edited_notes.is_empty() && forced_targets.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Fast path: skip catalog decode and index checks on ordinary saves that neither change
+    // a note's `checked` property nor touch any note containing link-only checklist items.
+    let has_potential_work = !forced_targets.is_empty()
+        || edited_notes.iter().any(|(_, before_md, after_md)| {
+            let before_checked = before_md.as_deref().and_then(read_checked_property);
+            let after_checked = read_checked_property(after_md);
+            if (after_checked.is_some() && before_checked != after_checked)
+                || (before_checked == Some(true) && after_checked.is_none())
+            {
+                return true;
+            }
+            before_md.as_deref().is_some_and(|md| {
+                md.lines()
+                    .any(|l| crate::linked_checklist::parse_link_only_checklist_line(l).is_some())
+            }) && after_md
+                .lines()
+                .any(|l| crate::linked_checklist::parse_link_only_checklist_line(l).is_some())
+        });
+    if !has_potential_work {
+        return Ok(Vec::new());
+    }
+
+    let catalog = store.file_catalog()?;
+    let mut room_to_path: HashMap<String, WorkspacePath> = HashMap::new();
+    let mut path_to_room: HashMap<String, (WorkspacePath, String)> = HashMap::new();
+    for entry in catalog.winning_claims() {
+        let room = format!("note/{}", entry.document);
+        path_to_room.insert(
+            entry.path.comparison_key(),
+            (entry.path.clone(), room.clone()),
+        );
+        room_to_path.insert(room, entry.path.clone());
+    }
+
+    // Build live path set incorporating staged overrides (creates/updates/deletes).
+    let mut deleted_keys: HashSet<String> = HashSet::new();
+    let mut live_paths_by_key: HashMap<String, WorkspacePath> = path_to_room
+        .iter()
+        .map(|(k, (p, _))| (k.clone(), p.clone()))
+        .collect();
+    for (path, body_opt) in staged_overrides {
+        let key = path.comparison_key();
+        if body_opt.is_some() {
+            live_paths_by_key.insert(key, path.clone());
+        } else {
+            deleted_keys.insert(key.clone());
+            live_paths_by_key.remove(&key);
+        }
+    }
+    for (path, _, _) in edited_notes {
+        let key = path.comparison_key();
+        if !deleted_keys.contains(&key) {
+            live_paths_by_key.insert(key, path.clone());
+        }
+    }
+
+    let live_paths: Vec<WorkspacePath> = live_paths_by_key.values().cloned().collect();
+    let resolver = PathResolver::new(&live_paths);
+
+    // Track targets whose own `checked` property was explicitly changed in `edited_notes`.
+    let mut explicitly_changed_targets: HashMap<String, (WorkspacePath, bool)> = HashMap::new();
+    for (edited_path, before_md, after_md) in edited_notes {
+        let key = edited_path.comparison_key();
+        if deleted_keys.contains(&key) {
+            continue;
+        }
+        let before_checked = before_md.as_deref().and_then(read_checked_property);
+        let after_checked = read_checked_property(after_md);
+        let effective_change = match (before_checked, after_checked) {
+            (_, Some(c)) if before_checked != Some(c) => Some(c),
+            (Some(true), None) => Some(false),
+            _ => None,
+        };
+        if let Some(checked) = effective_change {
+            explicitly_changed_targets.insert(key, (edited_path.clone(), checked));
+        }
+    }
+
+    let mut planned_updates: BTreeMap<WorkspacePath, String> = BTreeMap::new();
+    let mut targets_to_fan_out: BTreeMap<WorkspacePath, bool> = BTreeMap::new();
+
+    // Helper to load the latest markdown for a live path.
+    let load_latest_body = |store: &CheckpointStore,
+                            path: &WorkspacePath,
+                            planned: &BTreeMap<WorkspacePath, String>|
+     -> Result<Option<String>> {
+        let key = path.comparison_key();
+        if deleted_keys.contains(&key) {
+            return Ok(None);
+        }
+        if let Some(md) = planned.get(path) {
+            return Ok(Some(md.clone()));
+        }
+        if let Some(ov) = staged_overrides.get(path) {
+            return Ok(ov.clone());
+        }
+        if let Some((_, _, after_md)) = edited_notes
+            .iter()
+            .rev()
+            .find(|(p, _, _)| p.comparison_key() == key)
+        {
+            return Ok(Some(after_md.clone()));
+        }
+        if let Some((_, room)) = path_to_room.get(&key) {
+            let text = crate::workspace::read_note_content(&store.load(room)?.document);
+            return Ok(Some(text));
+        }
+        Ok(None)
+    };
+
+    // Phase A: host checklist flip -> target `checked` property.
+    for (edited_path, before_md, after_md) in edited_notes {
+        if deleted_keys.contains(&edited_path.comparison_key()) {
+            continue;
+        }
+        let flips =
+            diff_linked_checklist_states(edited_path, before_md.as_deref(), after_md, &resolver);
+        for (target_path, new_checked) in flips {
+            let target_key = target_path.comparison_key();
+            if deleted_keys.contains(&target_key)
+                || explicitly_changed_targets.contains_key(&target_key)
+            {
+                continue;
+            }
+            let Some(canonical_target) = live_paths_by_key.get(&target_key).cloned() else {
+                continue;
+            };
+            let Some(current_target_md) =
+                load_latest_body(store, &canonical_target, &planned_updates)?
+            else {
+                continue;
+            };
+            if read_checked_property(&current_target_md) != Some(new_checked) {
+                let updated_target_md =
+                    set_boolean_property(&current_target_md, CHECKED_PROPERTY_KEY, new_checked);
+                if updated_target_md != current_target_md {
+                    planned_updates.insert(canonical_target.clone(), updated_target_md);
+                    targets_to_fan_out.insert(canonical_target, new_checked);
+                }
+            }
+        }
+    }
+
+    // Queue explicit target changes and forced targets for Phase B.
+    for (_, (target_path, checked)) in explicitly_changed_targets {
+        targets_to_fan_out.insert(target_path, checked);
+    }
+    for (target_path, checked) in forced_targets {
+        let target_key = target_path.comparison_key();
+        if let Some(canonical_target) = live_paths_by_key.get(&target_key).cloned() {
+            targets_to_fan_out.insert(canonical_target, *checked);
+        }
+    }
+
+    if targets_to_fan_out.is_empty() {
+        return Ok(planned_updates.into_iter().collect());
+    }
+
+    // Phase B: target `checked` change -> all backlinking hosts (including archived).
+    let mut candidate_hosts: BTreeMap<String, WorkspacePath> = BTreeMap::new();
+    let indexed_links = store.checklist_link_candidates()?;
+    for (room, raw_target) in indexed_links {
+        let Some(host_path) = room_to_path.get(&room) else {
+            continue;
+        };
+        let host_key = host_path.comparison_key();
+        if deleted_keys.contains(&host_key) {
+            continue;
+        }
+        if let Some(resolved) = resolver.resolve_note_link(&raw_target, host_path)
+            && targets_to_fan_out.contains_key(&resolved)
+        {
+            candidate_hosts.insert(host_key, host_path.clone());
+        }
+    }
+    // Include staged creates/updates and edited_notes in case their checklist links aren't indexed yet.
+    for (path, body_opt) in staged_overrides {
+        if body_opt.is_some() {
+            candidate_hosts.insert(path.comparison_key(), path.clone());
+        }
+    }
+    for (path, _, _) in edited_notes {
+        if !deleted_keys.contains(&path.comparison_key()) {
+            candidate_hosts.insert(path.comparison_key(), path.clone());
+        }
+    }
+
+    for (_, host_path) in candidate_hosts {
+        let Some(mut current_md) = load_latest_body(store, &host_path, &planned_updates)? else {
+            continue;
+        };
+        let mut modified = false;
+        for (target_path, &checked) in &targets_to_fan_out {
+            if let Some(rewritten) = rewrite_backlinking_checklists(
+                &host_path,
+                &current_md,
+                target_path,
+                checked,
+                &resolver,
+            ) {
+                current_md = rewritten;
+                modified = true;
+            }
+        }
+        if modified {
+            planned_updates.insert(host_path, current_md);
+        }
+    }
+
+    Ok(planned_updates.into_iter().collect())
+}
+
+/// Applies planned checked-sync updates directly to `CheckpointStore` and (when folder-backed)
+/// projects them through a non-flushing path so disk projection cannot re-enter checked sync.
+/// Returns the final `(path, markdown)` for every modified note (including any external disk merge).
+pub fn apply_checked_sync_updates(
+    store: &mut CheckpointStore,
+    folder: Option<&MarkdownRoot>,
+    updates: &[(WorkspacePath, String)],
+) -> Result<Vec<(WorkspacePath, String)>> {
+    if updates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let catalog_doc = store.load(CATALOG_ROOM)?;
+    let catalog = Catalog::load(&catalog_doc.document)?;
+    let claims = catalog.claims();
+
+    let mut checkpoints: Vec<(
+        WorkspacePath,
+        String,
+        crate::checkpoint::RoomCheckpoint,
+        String,
+    )> = Vec::new();
+    for (path, markdown) in updates {
+        let Some(entry) = claims.get(&path.comparison_key()).and_then(|g| g.first()) else {
+            continue;
+        };
+        let room = format!("note/{}", entry.document);
+        let cp = store.load(&room)?;
+        if crate::workspace::read_note_content(&cp.document) == *markdown {
+            continue;
+        }
+        crate::workspace::write_note_content(&cp.document, markdown)?;
+        checkpoints.push((path.clone(), room, cp, markdown.clone()));
+    }
+    if checkpoints.is_empty() {
+        return Ok(Vec::new());
+    }
+    {
+        let refs: Vec<(&str, &crate::checkpoint::RoomCheckpoint)> = checkpoints
+            .iter()
+            .map(|(_, room, cp, _)| (room.as_str(), cp))
+            .collect();
+        store.save_all(&refs)?;
+    }
+
+    let mut applied = Vec::with_capacity(checkpoints.len());
+    for (path, room, cp, mut markdown) in checkpoints {
+        if let Some(files) = folder {
+            let mut projection = FolderProjection::new(store, files);
+            if let Some(reconciled) =
+                projection.project_or_reconcile_room_at_path_no_checked_sync(&room, &path, &cp)?
+            {
+                markdown = reconciled;
+            }
+        }
+        applied.push((path, markdown));
+    }
+    Ok(applied)
 }
 
 #[cfg(test)]

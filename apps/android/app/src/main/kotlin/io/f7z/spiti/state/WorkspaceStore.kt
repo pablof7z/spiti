@@ -2386,7 +2386,7 @@ class WorkspaceStore(
                     checkNotNull(path)
                     val markdown = draft.markdown
                     val saved = withContext(Dispatchers.IO) {
-                        peer.saveNoteIfUnchanged(path, draft.base, markdown)
+                        peer.saveNoteIfUnchanged(path, draft.base, markdown).saved
                     }
                     if (!saved) {
                         val stillExists = _uiState.value.notesMap.containsKey(path)
@@ -2443,7 +2443,7 @@ class WorkspaceStore(
                 val candidate = requestedPath?.takeUnless { target -> knownPaths.any { it.equals(target, ignoreCase = true) } }
                     ?: availablePath(draft.directory, slug, knownPaths)
                 val normalized = WorkspacePath.normalize(candidate) ?: error("Invalid note path")
-                if (peer.createNoteIfAbsent(normalized, markdown)) return@withContext normalized
+                if (peer.createNoteIfAbsent(normalized, markdown).saved) return@withContext normalized
                 knownPaths.add(normalized)
                 knownPaths.addAll(peer.localEditorSnapshot().notes.map { it.path })
             }
@@ -2678,6 +2678,29 @@ class WorkspaceStore(
                     return@withLock null
                 }
                 val doc = NoteDocument(current)
+                val targetBlock = MarkdownBlocks.parse(doc.body).firstOrNull { block ->
+                    block.isChecklist && block.rawRange.start == lineLocation
+                }
+                val linkedTargetPath = if (path != null && targetBlock?.linkTarget != null) {
+                    state.index.notePaths.existingLink(targetBlock.linkTarget, path)
+                        ?.takeIf { !it.equals(path, ignoreCase = true) && state.notesMap.containsKey(it) }
+                } else {
+                    null
+                }
+                if (linkedTargetPath != null && targetBlock != null) {
+                    if (note != null) {
+                        draftAutosave?.cancel()
+                        if (!flushEditorLocked()) return@withLock null
+                    }
+                    val latestTarget = _uiState.value.notesMap[linkedTargetPath] ?: return@withLock null
+                    val currentChecked = uniffi.notes_peer.readCheckedProperty(latestTarget)
+                        ?: targetBlock.isChecked
+                    val updatedTarget = uniffi.notes_peer.setCheckedProperty(latestTarget, !currentChecked)
+                    if (!saveCheckedNoteLocked(peer, groupId, linkedTargetPath, latestTarget, updatedTarget)) {
+                        return@withLock null
+                    }
+                    return@withLock lineLocation
+                }
                 val mutation = MarkdownBlocks.checkedChecklistToggle(
                     expectedBody = if (current == expectedSource) doc.body else NoteDocument(expectedSource).body,
                     currentBody = doc.body,
@@ -2739,7 +2762,7 @@ class WorkspaceStore(
                     if (updated == source) return@withLock
                     val notes = activeNotes ?: return@withLock
                     val saved = withContext(Dispatchers.IO) {
-                        notes.saveNoteIfUnchanged(path, source, updated)
+                        notes.saveNoteIfUnchanged(path, source, updated).saved
                     }
                     if (!saved) {
                         setError("This note changed. Open the latest copy and try again.")
@@ -2973,7 +2996,7 @@ class WorkspaceStore(
                 PeerNoteWrite(parentPath, updateParent(relativePath)),
                 expectedParent,
                 PeerNoteWrite(childPath, "# $title\n"),
-            )
+            ).saved
         }
         if (created) {
             editedSinceSave = note
@@ -3008,7 +3031,7 @@ class WorkspaceStore(
                             PeerNoteWrite(parentPath, result.parentMarkdown),
                             expected,
                             PeerNoteWrite(childPath, result.childMarkdown),
-                        )
+                        ).saved
                     }
                     if (created) {
                         val editor = activeEditorNote()
@@ -3161,9 +3184,9 @@ class WorkspaceStore(
                 )
                 val markdown = ViewDocument.serialize(view.copy(id = path), expectedSource)
                 val accepted = when {
-                    expectedSource == null -> notes.createNoteIfAbsent(path, markdown)
+                    expectedSource == null -> notes.createNoteIfAbsent(path, markdown).saved
                     expectedSource == markdown -> true
-                    else -> notes.saveNoteIfUnchanged(path, expectedSource, markdown)
+                    else -> notes.saveNoteIfUnchanged(path, expectedSource, markdown).saved
                 }
                 if (accepted) {
                     if (view.isPinned != state.isPinned(path)) notes.setLayoutNotePinned(io.f7z.spiti.domain.views.WorkspaceLayoutDefaults.DEFAULT_ID, path, view.isPinned)
@@ -3341,7 +3364,7 @@ class WorkspaceStore(
             check(state.activeGroupId == groupId && state.canMutateGroupSettings)
             val normalized = normalizeNotePath(path) ?: error("Invalid note path")
             val notes = checkNotNull(activeNotes)
-            val created = withContext(Dispatchers.IO) { notes.createNoteIfAbsent(normalized, markdown) }
+            val created = withContext(Dispatchers.IO) { notes.createNoteIfAbsent(normalized, markdown).saved }
             if (created) {
                 withContext(Dispatchers.IO) { runCatching { notes.nudgeSync() } }
                 reloadActiveStateLocked(notes, groupId, state.activeGroupName)
@@ -3373,7 +3396,7 @@ class WorkspaceStore(
         expected: String,
         markdown: String,
     ): Boolean {
-        val saved = withContext(Dispatchers.IO) { notes.saveNoteIfUnchanged(path, expected, markdown) }
+        val saved = withContext(Dispatchers.IO) { notes.saveNoteIfUnchanged(path, expected, markdown).saved }
         if (!saved) return false
         _uiState.update { it.copy(pathMetadata = optimisticLoroMetadata(it, path)) }
         withContext(Dispatchers.IO) { runCatching { notes.nudgeSync() } }

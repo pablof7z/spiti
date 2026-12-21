@@ -10,7 +10,6 @@ use spiti_host::{
     control_socket::ControlRequest,
     search_engine::{EvaluatedSearch, QueryRead},
 };
-use uuid::Uuid;
 
 use super::{MAX_STDIN_BYTES, print_json, read_text, rpc};
 use crate::spiti_cli::{ListArgs, NoteQueryArgs, ReadArgs, SearchArgs};
@@ -41,7 +40,7 @@ struct Query {
     view: Option<Value>,
     view_path: Option<String>,
     text: Option<String>,
-    member_id: Option<Uuid>,
+    member_id: Option<String>,
     time_zone: Option<String>,
     overlay: Option<Value>,
 }
@@ -52,8 +51,18 @@ impl Query {
         if let Some(prefix) = prefix {
             rules.push(json!(["path", "under", prefix]));
         }
+        let mut member_id = args.as_member;
         if let Some(member) = args.created_by {
             ensure!(!member.trim().is_empty(), "--created-by requires a member");
+            if member.eq_ignore_ascii_case("me")
+                && member_id.is_none()
+                && let Ok(nsec) = std::env::var("AGENT_NSEC")
+                && !nsec.trim().is_empty()
+            {
+                let key = notes_peer::nostr_identity::NostrKeypair::from_nsec(&nsec)
+                    .map_err(|error| anyhow::anyhow!("invalid AGENT_NSEC: {error}"))?;
+                member_id = Some(key.npub());
+            }
             rules.push(json!(["property:created_by", "=", member]));
         }
         for rule in args.rules {
@@ -66,7 +75,7 @@ impl Query {
             view,
             view_path: args.view,
             text: None,
-            member_id: args.as_member,
+            member_id,
             time_zone: args.time_zone,
             overlay: Some(json!({
                 "filter": {"all": rules},

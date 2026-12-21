@@ -837,25 +837,46 @@ fn parse_date_range_strict(s: &str) -> Option<FfiParsedPropertyValue> {
     })
 }
 
-/// Parses `[@Label](household-member:<uuid>)` or bare `household-member:<uuid>`.
+/// Supplies the UUID key used by native UI models for a canonical member reference.
+#[uniffi::export]
+pub fn query_member_uuid(raw: String) -> Option<String> {
+    let raw = raw.trim();
+    if let Ok(id) = Uuid::parse_str(raw) {
+        return Some(id.to_string());
+    }
+    let npub = crate::nostr_identity::normalize_npub(raw)?;
+    let hash = blake3::hash(format!("Spiti workspace member:{npub}").as_bytes());
+    let bytes = hash.as_bytes()[..16].try_into().ok()?;
+    Some(Uuid::from_bytes(bytes).to_string())
+}
+
+/// Parses `[@Label](household-member:<id>)` or bare `household-member:<id>`,
+/// accepting both canonical `npub1...` Nostr identities and UUIDs.
 pub fn parse_member_reference(s: &str) -> Option<(String, Option<String>)> {
+    let parse_id = |raw: &str| -> Option<String> {
+        let trimmed = raw.trim();
+        if let Some(npub) = crate::nostr_identity::normalize_npub(trimmed) {
+            return Some(npub);
+        }
+        Uuid::parse_str(trimmed).ok().map(|u| u.to_string())
+    };
     let trimmed = s.trim();
-    if let Some(uuid_str) = trimmed.strip_prefix("household-member:") {
-        let uuid = Uuid::parse_str(uuid_str.trim()).ok()?;
-        return Some((uuid.to_string(), None));
+    if let Some(id_str) = trimmed.strip_prefix("household-member:") {
+        let id = parse_id(id_str)?;
+        return Some((id, None));
     }
     if let Some(rest) = trimmed.strip_prefix('[')
         && let Some((label_part, link_part)) = rest.split_once("](household-member:")
-        && let Some(uuid_part) = link_part.strip_suffix(')')
+        && let Some(id_part) = link_part.strip_suffix(')')
     {
-        let uuid = Uuid::parse_str(uuid_part.trim()).ok()?;
+        let id = parse_id(id_part)?;
         let label = label_part.trim_start_matches('@').trim();
         let fallback = if label.is_empty() {
             None
         } else {
             Some(label.to_owned())
         };
-        return Some((uuid.to_string(), fallback));
+        return Some((id, fallback));
     }
     None
 }

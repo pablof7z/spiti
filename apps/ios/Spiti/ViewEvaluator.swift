@@ -1559,7 +1559,7 @@ enum ViewEvaluator {
             }
             let wanted = value.trimmedListValue
             func boundMember(_ raw: String) -> UUID? {
-                if let identifier = UUID(uuidString: raw) ?? HouseholdMember.id(for: raw) {
+                if let identifier = PropertySchema.memberID(raw) ?? HouseholdMember.id(for: raw) {
                     return identifier
                 }
                 guard let roster = context.roster else { return nil }

@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import UIKit
 import XCTest
+import NotesPeer
 @testable import Spiti
 
 final class TodosTests: XCTestCase {
@@ -252,12 +253,10 @@ final class TodosTests: XCTestCase {
 
         // Complete the second "Call back" (index 2) — first one stays unchecked
         let target = group.items[2]
-        let undo = try XCTUnwrap(store.setTodoChecked(
-            pagePath: target.pagePath,
-            lineLocation: target.lineLocation,
-            expectedRawLine: target.rawLineText,
-            displayText: target.displayText,
-            checked: true
+        let toggleEdit = try XCTUnwrap(store.editTodoBranch(
+            target,
+            action: .toggle,
+            expectedSource: store.text(for: "list.md")
         ))
 
         let afterComplete = store.text(for: "list.md")
@@ -266,31 +265,52 @@ final class TodosTests: XCTestCase {
         XCTAssertTrue(afterComplete.contains("- [x] Call back"))
 
         // Undo restores the unchecked line
-        _ = store.setTodoChecked(
-            pagePath: undo.pagePath,
-            lineLocation: undo.movedLineLocation,
-            expectedRawLine: undo.checkedRawLine,
-            displayText: undo.displayText,
-            checked: false
-        )
+        XCTAssertTrue(store.undoTodoBranch(toggleEdit))
         XCTAssertEqual(store.index.todos.totalOpenCount, 3)
         XCTAssertFalse(store.text(for: "list.md").contains("- [x]"))
 
-        // Simulate a remote edit inserting a line above "Buy stamps" (shifting lineLocation)
+        // Stale expectedSource rejects toggle instead of mutating shifted lines
         let stamps = try XCTUnwrap(store.index.todos.groups.first?.items.first(where: { $0.displayText == "Buy stamps" }))
-        let shifted = store.text(for: "list.md").replacingOccurrences(of: "# Errands\n", with: "# Errands\nAdded by collaborator\n")
+        let staleSource = store.text(for: "list.md")
+        let shifted = staleSource.replacingOccurrences(of: "# Errands\n", with: "# Errands\nAdded by collaborator\n")
         store.edit("list.md", text: shifted)
+        XCTAssertNil(store.editTodoBranch(stamps, action: .toggle, expectedSource: staleSource))
 
-        let relocatedUndo = store.setTodoChecked(
-            pagePath: stamps.pagePath,
-            lineLocation: stamps.lineLocation, // stale offset!
-            expectedRawLine: stamps.rawLineText,
-            displayText: stamps.displayText,
-            checked: true
-        )
-        XCTAssertNotNil(relocatedUndo)
+        let freshStamps = try XCTUnwrap(store.index.todos.groups.first?.items.first(where: { $0.displayText == "Buy stamps" }))
+        XCTAssertNotNil(store.editTodoBranch(freshStamps, action: .toggle, expectedSource: store.text(for: "list.md")))
         XCTAssertTrue(store.text(for: "list.md").contains("- [x] Buy stamps"))
         XCTAssertEqual(store.index.todos.totalOpenCount, 2)
+    }
+
+    @MainActor
+    func testLinkedChecklistCheckedSyncAcrossActiveAndArchivedReferrers() throws {
+        let store = try makeTempStore()
+        store.edit("hello.md", text: "# Hello\n")
+        store.edit("path1.md", text: "# Path 1\n\n- [ ] [[/hello]]\n- [ ] Buy milk\n")
+        store.edit("path2.md", text: "# Path 2\n\n- [ ] [[/hello]]\n")
+        store.edit("archived-ref.md", text: "---\narchived: true\n---\n\n# Archived\n\n- [ ] [[/hello]]\n")
+
+        let path1Group = try XCTUnwrap(store.index.todos.groups.first(where: { $0.pagePath == "path1.md" }))
+        let helloItem = try XCTUnwrap(path1Group.items.first(where: {
+            store.index.checklistLinkedNote($0.linkTarget, from: "path1.md")?.path == "hello.md"
+        }))
+        let toggleEdit = try XCTUnwrap(store.editTodoBranch(
+            helloItem,
+            action: .toggle,
+            expectedSource: store.text(for: "path1.md")
+        ))
+        XCTAssertEqual(toggleEdit.path, "hello.md")
+        XCTAssertEqual(readCheckedProperty(markdown: store.text(for: "hello.md")), true)
+        XCTAssertTrue(store.text(for: "path1.md").contains("- [x] [[/hello]]"))
+        XCTAssertTrue(store.text(for: "path1.md").contains("- [ ] Buy milk"))
+        XCTAssertTrue(store.text(for: "path2.md").contains("- [x] [[/hello]]"))
+        XCTAssertTrue(store.text(for: "archived-ref.md").contains("- [x] [[/hello]]"))
+
+        // Reopen via direct undo on /hello -> fans out back to [ ] across all referrers.
+        XCTAssertTrue(store.undoTodoBranch(toggleEdit))
+        XCTAssertTrue(store.text(for: "path1.md").contains("- [ ] [[/hello]]"))
+        XCTAssertTrue(store.text(for: "path2.md").contains("- [ ] [[/hello]]"))
+        XCTAssertTrue(store.text(for: "archived-ref.md").contains("- [ ] [[/hello]]"))
     }
 
     func testScopedOutlineSessionCompletedAndHiddenCompleted() throws {

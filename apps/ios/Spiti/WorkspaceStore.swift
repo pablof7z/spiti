@@ -1124,9 +1124,9 @@ final class WorkspaceStore: ObservableObject {
     private nonisolated static func fetchReloadSnapshot(notes: LocalNotes) throws -> ReloadSnapshot {
         let workspace = try notes.localEditorSnapshot()
         let remoteRoster = workspace.roster.map { replica in
-            HouseholdRoster(currentMemberID: replica.currentMemberId.flatMap(UUID.init(uuidString:)),
+            HouseholdRoster(currentMemberID: replica.currentMemberId.flatMap(PropertySchema.memberID),
                             members: replica.members.compactMap { person in
-                guard let id = UUID(uuidString: person.id) else { return nil }
+                guard let id = PropertySchema.memberID(person.id) else { return nil }
                 return HouseholdMember(
                     id: id,
                     name: person.name,
@@ -2451,7 +2451,7 @@ final class WorkspaceStore: ObservableObject {
         guard let path = notePath(rawPath) else { return }
         try beforeSave?(restored)
         let previousText = markdown[path]
-        try notes.restoreNote(path: path, markdown: restored)
+        let backlinks = try notes.restoreNote(path: path, markdown: restored)
         let savedText = resolvedSavedText(for: path, fallback: restored)
         #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
         if var existing = reviewChangesOverrides[path] {
@@ -2494,7 +2494,7 @@ final class WorkspaceStore: ObservableObject {
             reviewChangesOverrides[path] = existing
         }
         #endif
-        didWrite([path: savedText])
+        didWrite(recordAndMergeBacklinks(primary: [path: savedText], backlinks: backlinks))
     }
 
     func editorSnapshot(for rawPath: String, displaying body: String) -> PeerNoteEditSnapshot? {
@@ -2523,13 +2523,27 @@ final class WorkspaceStore: ObservableObject {
         return failed.markdown
     }
 
+    private func recordAndMergeBacklinks(
+        primary: [String: String],
+        backlinks: [PeerNoteWrite]
+    ) -> [String: String] {
+        var merged = primary
+        for note in backlinks {
+            folderWatcher?.recordLocalWrite(relativePath: note.path, expectedByteCount: note.markdown.utf8.count)
+            merged[note.path] = note.markdown
+        }
+        return merged
+    }
+
     func applyEditorEdit(_ rawPath: String, from snapshot: PeerNoteEditSnapshot, markdown newText: String) {
         guard let path = notePath(rawPath) else { return }
         do {
             try beforeSave?(newText)
-            let saved = try notes.applyNoteEdit(path: path, snapshot: snapshot, markdown: newText)
+            let result = try notes.applyNoteEdit(path: path, snapshot: snapshot, markdown: newText)
+            let saved = result.snapshot
             folderWatcher?.recordLocalWrite(relativePath: path, expectedByteCount: saved.markdown.utf8.count)
-            didWrite([path: saved.markdown])
+            didWrite(recordAndMergeBacklinks(primary: [path: saved.markdown], backlinks: result.updatedBacklinks))
+            editorSnapshots[path] = saved
         } catch {
             didFail(error, path: path, draft: newText, editorBase: snapshot)
         }
@@ -2545,14 +2559,14 @@ final class WorkspaceStore: ObservableObject {
         }
         do {
             try beforeSave?(newText)
-            try notes.saveNote(path: path, markdown: newText)
+            let backlinks = try notes.saveNote(path: path, markdown: newText)
             MainThreadHitchWatchdog.shared.recordBreadcrumb(
                 category: "save",
                 detail: "Saved \(URL(fileURLWithPath: path).lastPathComponent)"
             )
             folderWatcher?.recordLocalWrite(relativePath: path, expectedByteCount: newText.utf8.count)
             let savedText = resolvedSavedText(for: path, fallback: newText)
-            didWrite([path: savedText])
+            didWrite(recordAndMergeBacklinks(primary: [path: savedText], backlinks: backlinks))
         } catch {
             didFail(error, path: path, draft: newText)
         }
@@ -3031,12 +3045,15 @@ final class WorkspaceStore: ObservableObject {
         let updatedParent = parentDoc.replacingBody(with: updatedBody)
         do {
             try beforeSave?(childContent)
-            try notes.saveLinkedNote(parent: parentPath, parentMarkdown: updatedParent,
-                                     child: targetPath, childMarkdown: childContent)
-            didWrite([
-                targetPath: resolvedSavedText(for: targetPath, fallback: childContent),
-                parentPath: resolvedSavedText(for: parentPath, fallback: updatedParent),
-            ])
+            let backlinks = try notes.saveLinkedNote(parent: parentPath, parentMarkdown: updatedParent,
+                                                     child: targetPath, childMarkdown: childContent)
+            didWrite(recordAndMergeBacklinks(
+                primary: [
+                    targetPath: resolvedSavedText(for: targetPath, fallback: childContent),
+                    parentPath: resolvedSavedText(for: parentPath, fallback: updatedParent),
+                ],
+                backlinks: backlinks
+            ))
         } catch {
             didFail(error, path: targetPath, draft: childContent)
             failedLinkSaves[targetPath] = { [weak self] draft in
@@ -3143,6 +3160,28 @@ final class WorkspaceStore: ObservableObject {
         case rename(String)
     }
 
+    /// Toggles the canonical `checked` boolean property on a linked checklist item's target note.
+    /// Returns `nil` when `target` is empty, unresolved, self-referential, or missing on disk.
+    @discardableResult
+    func toggleLinkedChecklistNote(
+        target rawTarget: String?,
+        from sourcePath: String,
+        lineIsChecked: Bool
+    ) -> TodoBranchEdit? {
+        guard let rawTarget, !rawTarget.isEmpty,
+              !folderUnavailable,
+              let resolvedTarget = pathCatalog.resolveNoteLink(rawTarget, from: sourcePath),
+              resolvedTarget != sourcePath,
+              exists(resolvedTarget),
+              !didFailSave(resolvedTarget) else { return nil }
+        let before = text(for: resolvedTarget)
+        let effectiveChecked = readCheckedProperty(markdown: before) ?? lineIsChecked
+        let updated = setCheckedProperty(markdown: before, checked: !effectiveChecked)
+        guard updated != before else { return nil }
+        edit(resolvedTarget, text: updated)
+        return TodoBranchEdit(path: resolvedTarget, previous: before, updated: updated)
+    }
+
     func editTodoBranch(
         _ item: WorkspaceTodoItem,
         action: TodoBranchAction = .remove,
@@ -3151,6 +3190,14 @@ final class WorkspaceStore: ObservableObject {
         let path = item.pagePath
         guard exists(path), !folderUnavailable, !didFailSave(path),
               text(for: path).utf16.elementsEqual(expectedSource.utf16) else { return nil }
+        if case .toggle = action,
+           let linkedEdit = toggleLinkedChecklistNote(
+               target: item.linkTarget,
+               from: path,
+               lineIsChecked: item.isChecked
+           ) {
+            return linkedEdit
+        }
         let doc = NoteDocument(expectedSource)
         let blocks = MarkdownBlocks.parse(doc.body)
         func locate(_ item: WorkspaceTodoItem) -> Int? {
@@ -3192,58 +3239,6 @@ final class WorkspaceStore: ObservableObject {
               text(for: branch.path).utf16.elementsEqual(branch.updated.utf16) else { return false }
         edit(branch.path, text: branch.previous)
         return true
-    }
-
-    @discardableResult
-    func setTodoChecked(
-        pagePath rawPath: String,
-        lineLocation: Int,
-        expectedRawLine: String,
-        displayText: String,
-        checked targetChecked: Bool
-    ) -> CompletedTodoUndo? {
-        guard let path = notePath(rawPath), exists(path) || failedDrafts[path] != nil else { return nil }
-        let source = text(for: path)
-        let doc = NoteDocument(source)
-        let blocks = MarkdownBlocks.parse(doc.body)
-        let expectedCurrentChecked = !targetChecked
-
-        let matchedBlock = blocks.first(where: { block in
-            guard case .checklist(let isChecked, _) = block.kind,
-                  isChecked == expectedCurrentChecked else { return false }
-            return block.rawRange.location == lineLocation && block.rawText == expectedRawLine
-        }) ?? blocks.first(where: { block in
-            guard case .checklist(let isChecked, _) = block.kind,
-                  isChecked == expectedCurrentChecked else { return false }
-            return block.rawText == expectedRawLine
-        })
-
-        guard let matchedBlock,
-              let result = MarkdownBlocks.toggleAndSortChecklist(in: doc.body, atLineLocation: matchedBlock.rawRange.location) else {
-            return nil
-        }
-
-        let updatedSource = doc.replacingBody(with: result.body)
-        edit(path, text: updatedSource)
-
-        let updatedBlocks = MarkdownBlocks.parse(result.body)
-        let movedRawLine = updatedBlocks.first(where: { $0.rawRange.location == result.movedToLine })?.rawText
-            ?? {
-                if let range = matchedBlock.rawText.range(
-                    of: expectedCurrentChecked ? "[x]" : "[ ]",
-                    options: .caseInsensitive
-                ) {
-                    return matchedBlock.rawText.replacingCharacters(in: range, with: targetChecked ? "[x]" : "[ ]")
-                }
-                return matchedBlock.rawText
-            }()
-
-        return CompletedTodoUndo(
-            pagePath: path,
-            displayText: displayText,
-            checkedRawLine: movedRawLine,
-            movedLineLocation: result.movedToLine
-        )
     }
 
     static func starterHomeMarkdown(groupName: String?) -> String {
@@ -3516,9 +3511,9 @@ final class WorkspaceStore: ObservableObject {
         copy.id = path
         let serialized = ViewDocument.serialize(copy, existingMarkdown: existing)
         try beforeSave?(serialized)
-        try notes.saveNote(path: path, markdown: serialized)
+        let backlinks = try notes.saveNote(path: path, markdown: serialized)
         let savedText = resolvedSavedText(for: path, fallback: serialized)
-        didWrite([path: savedText])
+        didWrite(recordAndMergeBacklinks(primary: [path: savedText], backlinks: backlinks))
     }
 
     @discardableResult

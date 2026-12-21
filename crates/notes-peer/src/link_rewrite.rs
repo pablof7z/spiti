@@ -28,7 +28,7 @@ pub fn relative_posix_path(from_file: &str, to_file: &str) -> String {
 
 /// Splits a raw Markdown document into `(frontmatter_prefix, body)` without re-serializing YAML.
 /// Preserves exact bytes of frontmatter so moves never alter frontmatter formatting.
-fn split_verbatim_frontmatter(source: &str) -> (&str, &str) {
+pub(crate) fn split_verbatim_frontmatter(source: &str) -> (&str, &str) {
     let bytes = source.as_bytes();
     let start = if source.starts_with('\u{feff}') {
         '\u{feff}'.len_utf8()
@@ -134,7 +134,7 @@ fn resolve_relative_posix(from_file: &str, raw_target: &str) -> Option<String> {
 /// Splits an inline Markdown link destination `( ... )` into `(dest_part, trailing_title_part)`
 /// where `trailing_title_part` preserves any leading whitespace and optional `"title"` / `'title'` /
 /// `(title)`.
-fn split_destination_and_title(raw: &str) -> (&str, &str) {
+pub(crate) fn split_destination_and_title(raw: &str) -> (&str, &str) {
     let trimmed_start = raw.trim_start();
     if trimmed_start.starts_with('<') {
         if let Some(close) = trimmed_start.find('>') {
@@ -408,7 +408,7 @@ fn rewrite_wikilink_inner(
     }
 }
 
-fn fence_marker(line: &str) -> Option<(u8, usize)> {
+pub(crate) fn fence_marker(line: &str) -> Option<(u8, usize)> {
     let bytes = line.as_bytes();
     let mut i = 0;
     while i < bytes.len() && i < 3 && bytes[i] == b' ' {
@@ -436,7 +436,7 @@ fn fence_marker(line: &str) -> Option<(u8, usize)> {
     Some((ch, len))
 }
 
-fn inside_fenced_code(line: &str, open: &mut Option<(u8, usize)>) -> bool {
+pub(crate) fn inside_fenced_code(line: &str, open: &mut Option<(u8, usize)>) -> bool {
     if let Some((kind, size)) = *open {
         if let Some((closing, count)) = fence_marker(line)
             && closing == kind

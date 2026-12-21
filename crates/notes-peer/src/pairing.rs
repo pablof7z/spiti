@@ -29,10 +29,230 @@ use crate::{
 
 const PAIRING_PROTOCOL_VERSION: u32 = 1;
 const MAX_PAIRING_TOKEN: usize = 512;
+const MAX_NOSTR_LINK_PAYLOAD: usize = 16 * 1024;
 const MAX_PAIRING_FRAME: usize = 16 * 1024 * 1024;
 const PAIRING_RELAY_READY_TIMEOUT: Duration = Duration::from_secs(5);
 const PAIRING_IO_TIMEOUT: Duration = Duration::from_secs(30);
 const ENDPOINT_KEY: &str = "endpoint_key";
+pub const NOSTR_INVITE_ALPN: &[u8] = b"household/nostr-invite/1";
+
+/// Endpoint address hint bundled inside Nostr link and invite QR payloads so dialing works
+/// both over public Iroh relays and in local/loopback fixtures.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct NostrEndpointHint {
+    pub endpoint_id: EndpointId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<RelayUrl>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loopback: Option<SocketAddr>,
+}
+
+impl NostrEndpointHint {
+    pub fn to_endpoint_addr(&self) -> EndpointAddr {
+        let mut addr = EndpointAddr::new(self.endpoint_id);
+        if let Some(local) = self.loopback {
+            addr = addr.with_ip_addr(local);
+        } else if let Some(relay) = &self.relay {
+            addr = addr.with_relay_url(relay.clone());
+        }
+        addr
+    }
+}
+
+/// Group entry inside a single-QR device-linking payload (`{ nsec, groups }`).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct NostrLinkGroup {
+    pub group_id: Uuid,
+    pub group_name: String,
+    pub contact_endpoints: Vec<NostrEndpointHint>,
+}
+
+/// Single-QR / copy-paste payload for linking Device B to Device A (`{ nsec, groups }`).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct NostrLinkPayload {
+    pub nsec: String,
+    pub groups: Vec<NostrLinkGroup>,
+}
+
+impl NostrLinkPayload {
+    pub fn encode(&self) -> Result<String> {
+        let _ = crate::nostr_identity::NostrKeypair::from_nsec(&self.nsec)?;
+        let encoded = URL_SAFE_NO_PAD.encode(serde_json::to_vec(self)?);
+        ensure!(
+            encoded.len() <= MAX_NOSTR_LINK_PAYLOAD,
+            "nostr link payload too long"
+        );
+        Ok(encoded)
+    }
+
+    pub fn decode(raw: &str) -> Result<Self> {
+        ensure!(
+            raw.len() <= MAX_NOSTR_LINK_PAYLOAD,
+            "nostr link payload too long"
+        );
+        let payload: Self = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(raw.trim())?)?;
+        let _ = crate::nostr_identity::NostrKeypair::from_nsec(&payload.nsec)?;
+        Ok(payload)
+    }
+}
+
+/// QR payload displayed by an invitee on their "Show my QR" screen.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct NostrInviteQr {
+    pub npub: String,
+    pub inbox_endpoint_id: EndpointId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<RelayUrl>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loopback: Option<SocketAddr>,
+}
+
+impl NostrInviteQr {
+    pub fn encode(&self) -> Result<String> {
+        ensure!(
+            crate::nostr_identity::is_valid_npub(&self.npub),
+            "invalid npub in invite qr"
+        );
+        let encoded = URL_SAFE_NO_PAD.encode(serde_json::to_vec(self)?);
+        ensure!(encoded.len() <= 1024, "nostr invite qr too long");
+        Ok(encoded)
+    }
+
+    pub fn decode(raw: &str) -> Result<Self> {
+        ensure!(raw.len() <= 1024, "nostr invite qr too long");
+        let qr: Self = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(raw.trim())?)?;
+        ensure!(
+            crate::nostr_identity::is_valid_npub(&qr.npub),
+            "invalid npub in invite qr"
+        );
+        Ok(qr)
+    }
+
+    pub fn inbox_addr(&self) -> EndpointAddr {
+        NostrEndpointHint {
+            endpoint_id: self.inbox_endpoint_id,
+            relay: self.relay.clone(),
+            loopback: self.loopback,
+        }
+        .to_endpoint_addr()
+    }
+}
+
+/// Bootstrap payload pushed by the inviter to the invitee's temporary `NostrInviteInbox`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct NostrGroupBootstrap {
+    pub group_id: Uuid,
+    pub group_name: String,
+    pub inviter_npub: String,
+    pub contact_endpoints: Vec<NostrEndpointHint>,
+}
+
+/// Temporary Iroh listener opened ONLY while the invitee's "Show my QR" screen is visible.
+/// Receives one `NostrGroupBootstrap` push and closes automatically on drop.
+pub struct NostrInviteInbox {
+    endpoint: Endpoint,
+    qr: NostrInviteQr,
+}
+
+impl NostrInviteInbox {
+    pub async fn open(npub: &str, local_fixture: bool) -> Result<Self> {
+        let canonical = crate::nostr_identity::normalize_npub(npub).context("invalid npub")?;
+        let key = SecretKey::generate();
+        let net = if local_fixture {
+            PeerNetwork::Loopback
+        } else {
+            PeerNetwork::Public
+        };
+        let endpoint = net.bind_with_alpn(key, 0, NOSTR_INVITE_ALPN).await?;
+        let mut relay = None;
+        let mut loopback = None;
+        if local_fixture {
+            loopback = endpoint
+                .bound_sockets()
+                .into_iter()
+                .find(|s| s.ip().is_loopback());
+        } else {
+            let _ = timeout(PAIRING_RELAY_READY_TIMEOUT, endpoint.online()).await;
+            relay = endpoint.addr().relay_urls().next().cloned();
+        }
+        let qr = NostrInviteQr {
+            npub: canonical,
+            inbox_endpoint_id: endpoint.id(),
+            relay,
+            loopback,
+        };
+        Ok(Self { endpoint, qr })
+    }
+
+    pub fn qr(&self) -> &NostrInviteQr {
+        &self.qr
+    }
+
+    pub fn qr_token(&self) -> Result<String> {
+        self.qr.encode()
+    }
+
+    /// Waits for one inviter to push a `NostrGroupBootstrap` payload over `NOSTR_INVITE_ALPN`.
+    pub async fn receive_invite(&self, wait_timeout: Duration) -> Result<NostrGroupBootstrap> {
+        let incoming = timeout(wait_timeout, self.endpoint.accept())
+            .await
+            .context("timed out waiting for invite push")?
+            .context("invite inbox closed")?;
+        let conn = incoming.await?;
+        let (mut send, recv) = conn.accept_bi().await?;
+        let mut framed = FramedRead::new(
+            recv,
+            LengthDelimitedCodec::builder()
+                .max_frame_length(64 * 1024)
+                .new_codec(),
+        );
+        let bytes = timeout(PAIRING_IO_TIMEOUT, framed.next())
+            .await
+            .context("timed out reading invite bootstrap")?
+            .context("invite stream closed")??;
+        let bootstrap: NostrGroupBootstrap = serde_json::from_slice(&bytes)?;
+        let _ = send.write_all(b"OK").await;
+        let _ = send.finish();
+        Ok(bootstrap)
+    }
+
+    pub async fn close(self) {
+        self.endpoint.close().await;
+    }
+}
+
+/// Pushes a `NostrGroupBootstrap` payload to an invitee's open `NostrInviteInbox`.
+pub async fn push_nostr_group_invite(
+    qr: &NostrInviteQr,
+    bootstrap: &NostrGroupBootstrap,
+    local_fixture: bool,
+) -> Result<()> {
+    let key = SecretKey::generate();
+    let net = if local_fixture {
+        PeerNetwork::Loopback
+    } else {
+        PeerNetwork::Public
+    };
+    let endpoint = net.bind_with_alpns(key, 0, &[]).await?;
+    let conn = timeout(
+        Duration::from_secs(10),
+        endpoint.connect(qr.inbox_addr(), NOSTR_INVITE_ALPN),
+    )
+    .await??;
+    let (send, mut recv) = conn.open_bi().await?;
+    let mut framed = FramedWrite::new(
+        send,
+        LengthDelimitedCodec::builder()
+            .max_frame_length(64 * 1024)
+            .new_codec(),
+    );
+    let bytes = serde_json::to_vec(bootstrap)?;
+    timeout(PAIRING_IO_TIMEOUT, framed.send(Bytes::from(bytes))).await??;
+    let mut ack = [0u8; 2];
+    let _ = timeout(Duration::from_secs(5), recv.read_exact(&mut ack)).await;
+    endpoint.close().await;
+    Ok(())
+}
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PairingInvite {

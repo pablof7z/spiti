@@ -209,6 +209,7 @@ impl FolderWorkspace {
                     path: resolver.logical_for_storage(path).as_str().to_owned(),
                     created_at_ms,
                     updated_at_ms,
+                    created_by: None,
                 });
             }
             items.sort_by(|a, b| a.path.cmp(&b.path));

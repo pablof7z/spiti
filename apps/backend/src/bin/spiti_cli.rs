@@ -16,7 +16,6 @@ use spiti_host::{
     config::{HookEvent, ResolvedConfig},
     force::ForceOption,
 };
-use uuid::Uuid;
 
 const ROOT_GROUP_NOTES: usize = 1;
 const ROOT_GROUP_GROUPS: usize = 2;
@@ -608,7 +607,7 @@ pub(crate) struct NoteQueryArgs {
 
     /// Bind relative member filters to a specific group member
     #[arg(long, value_name = "MEMBER_ID", hide_short_help = true)]
-    pub(crate) as_member: Option<Uuid>,
+    pub(crate) as_member: Option<String>,
 
     /// IANA time zone for relative dates
     #[arg(long, value_name = "IANA_ZONE", hide_short_help = true)]
@@ -1079,9 +1078,9 @@ pub(crate) struct SearchArgs {
     #[arg(long, value_name = "FILE_OR_PATH")]
     pub(crate) view: Option<String>,
 
-    /// Evaluate member-relative filters (e.g. `me`) as this member UUID
-    #[arg(long = "as-member", value_name = "UUID")]
-    pub(crate) as_member: Option<Uuid>,
+    /// Evaluate member-relative filters (e.g. `me`) as this member npub or UUID
+    #[arg(long = "as-member", value_name = "MEMBER_ID")]
+    pub(crate) as_member: Option<String>,
 
     /// IANA time zone for date filters (e.g. `Europe/Madrid`)
     #[arg(long = "time-zone", value_name = "IANA_ZONE")]

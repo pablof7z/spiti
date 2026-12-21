@@ -14,6 +14,7 @@ use iroh::EndpointId;
 use notes_peer::{
     LocalNotes,
     checkpoint::{CheckpointStore, RoomDelta},
+    group::People,
     history::{
         extract_note_changes_with_limit, latest_commit_attribution, note_last_saved_ms,
         parse_agent_session_message,
@@ -516,7 +517,7 @@ pub fn evaluate_hook(hook: &HookConfig, ctx: &NoteEventContext) -> MatchDecision
             if hook.ignore_agent_edits {
                 return MatchDecision::no("agent edit ignored (ignore_agent_edits=true)");
             }
-            if hook.ignore_local {
+            if hook.ignore_local && ctx.is_local_device {
                 return MatchDecision::no("local device edit ignored (ignore_local=true)");
             }
         }
@@ -1612,6 +1613,11 @@ fn build_note_context(
         .and_then(|prev| unified_line_diff(prev, &text));
 
     let presence = projection.note_presence(&room, &path);
+    let is_agent_author = projection
+        .people()
+        .zip(author_id.as_deref())
+        .is_some_and(|(roster, id)| roster.is_agent_npub(id));
+
     Ok(NoteEventContext {
         event,
         group_id,
@@ -1628,7 +1634,11 @@ fn build_note_context(
         author_name,
         agent_session_id,
         is_local_device,
-        edit_origin: EditOrigin::Unknown,
+        edit_origin: if is_agent_author {
+            EditOrigin::CliAgent
+        } else {
+            EditOrigin::Unknown
+        },
         added_lines,
         removed_lines,
         frontmatter,
@@ -1745,6 +1755,7 @@ struct KnownNoteState {
 pub(crate) fn has_non_agent_change_since(
     doc: &loro::LoroDoc,
     prev_version: Option<&loro::VersionVector>,
+    people: Option<&notes_peer::group::People>,
 ) -> bool {
     let tips: Vec<loro::ID> = doc.oplog_frontiers().iter().collect();
     if tips.is_empty() {
@@ -1760,7 +1771,13 @@ pub(crate) fn has_non_agent_change_since(
             return std::ops::ControlFlow::Continue(());
         }
         let (agent_id, _) = parse_agent_session_message(Some(meta.message()));
-        if agent_id.is_none() {
+        let is_agent_peer = people.is_some_and(|p| {
+            matches!(
+                p.author_for_peer_id(meta.id.peer),
+                Some(notes_peer::group::PeerAuthor::Nostr(member)) if member.is_agent
+            )
+        });
+        if agent_id.is_none() && !is_agent_peer {
             saw_human = true;
             return std::ops::ControlFlow::Break(());
         }
@@ -1820,7 +1837,12 @@ fn snapshot_known_notes(
             Vec::new()
         } else {
             capture_linked_query_notes(
-                peer, store, &files, &projection, entry.path.as_str(), &text,
+                peer,
+                store,
+                &files,
+                &projection,
+                entry.path.as_str(),
+                &text,
             )?
         };
         let last_plugin_version = load_plugin_room_doc(store, entry.document)
@@ -1933,7 +1955,11 @@ fn dispatch_plugin_hook_subscribers(
                     if entry.document != note_uuid || files.is_archived(&entry.path) {
                         return Ok(None);
                     }
-                    let logical_path = files.resolver().logical_for_storage(&entry.path).as_str().to_owned();
+                    let logical_path = files
+                        .resolver()
+                        .logical_for_storage(&entry.path)
+                        .as_str()
+                        .to_owned();
                     let note_room = format!("note/{note_uuid}");
                     if !store.contains(&note_room)? {
                         return Ok(None);
@@ -1941,8 +1967,15 @@ fn dispatch_plugin_hook_subscribers(
                     let document = store.load(&note_room)?.document;
                     let text = document.get_text("content").to_string();
                     let projection = peer.property_read_context(store)?;
-                    let (observed, _) = peer.project_note_properties(store, &projection, &note_room, &text, &document)?;
-                    let properties_json = serde_json::to_string(&hook_frontmatter(&observed.values))?;
+                    let (observed, _) = peer.project_note_properties(
+                        store,
+                        &projection,
+                        &note_room,
+                        &text,
+                        &document,
+                    )?;
+                    let properties_json =
+                        serde_json::to_string(&hook_frontmatter(&observed.values))?;
                     Ok(Some((logical_path, properties_json)))
                 })
                 .ok()
@@ -2707,10 +2740,24 @@ fn process_ready_note(
                 ctx.agent_session_id = None;
                 ctx.is_local_device = !saw_remote;
             }
-            if ctx.agent_session_id.is_some()
-                && has_non_agent_change_since(plugin_doc, prev_plugin_version.as_ref())
+            let is_plugin_agent = projection
+                .people()
+                .zip(ctx.author_id.as_deref())
+                .is_some_and(|(roster, id)| roster.is_agent_npub(id));
+            if is_plugin_agent {
+                ctx.edit_origin = EditOrigin::CliAgent;
+            }
+            if (ctx.agent_session_id.is_some() || ctx.edit_origin == EditOrigin::CliAgent)
+                && has_non_agent_change_since(
+                    plugin_doc,
+                    prev_plugin_version.as_ref(),
+                    projection.people(),
+                )
             {
                 ctx.agent_session_id = None;
+                if ctx.edit_origin == EditOrigin::CliAgent {
+                    ctx.edit_origin = EditOrigin::Unknown;
+                }
             }
         }
         ctx.added_lines = 0;
@@ -2729,13 +2776,20 @@ fn process_ready_note(
     } else {
         // If any commit in either changed room since the hook's last known version came from a
         // human, do not let a trailing agent edit inside the same debounce window suppress it.
-        let human_in_note = has_non_agent_change_since(&current_doc, prev_version.as_ref());
+        let projection = peer.property_read_context(store)?;
+        let human_in_note =
+            has_non_agent_change_since(&current_doc, prev_version.as_ref(), projection.people());
         let human_in_plugin = plugin_advanced
-            && current_plugin_doc
-                .as_ref()
-                .is_some_and(|pd| has_non_agent_change_since(pd, prev_plugin_version.as_ref()));
-        if ctx.agent_session_id.is_some() && (human_in_note || human_in_plugin) {
+            && current_plugin_doc.as_ref().is_some_and(|pd| {
+                has_non_agent_change_since(pd, prev_plugin_version.as_ref(), projection.people())
+            });
+        if (ctx.agent_session_id.is_some() || ctx.edit_origin == EditOrigin::CliAgent)
+            && (human_in_note || human_in_plugin)
+        {
             ctx.agent_session_id = None;
+            if ctx.edit_origin == EditOrigin::CliAgent {
+                ctx.edit_origin = EditOrigin::Unknown;
+            }
         }
         ctx.is_local_device = !saw_remote;
         if emit_note_saved && let Some(ts) = current_last_saved_ms {
@@ -2775,7 +2829,9 @@ fn process_ready_note(
 mod tests {
     use super::*;
     use loro::LoroDoc;
-    use notes_peer::{checkpoint::RoomCheckpoint, workspace::Catalog, workspace_path::WorkspacePath};
+    use notes_peer::{
+        checkpoint::RoomCheckpoint, workspace::Catalog, workspace_path::WorkspacePath,
+    };
     use tempfile::tempdir;
 
     #[test]
@@ -4227,7 +4283,11 @@ esac
         peer.save_note("project/README.md".into(), "# Project".into())?;
         peer.save_note(child.as_str().into(), "# Child".into())?;
         let (uuid, mut known) = workspace.with_checkpoint(|store, _| {
-            let uuid = store.file_catalog()?.winning_claim_at(&child).unwrap().document;
+            let uuid = store
+                .file_catalog()?
+                .winning_claim_at(&child)
+                .unwrap()
+                .document;
             Ok((uuid, snapshot_known_notes(&peer, store)?))
         })?;
         assert!(!known[&uuid].archived);

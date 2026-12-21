@@ -366,3 +366,11 @@ pub fn render_frontmatter(properties: &BTreeMap<String, Value>) -> Result<String
     Frontmatter::parse(&rendered).context("rendered frontmatter is not valid YAML")?;
     Ok(rendered)
 }
+
+/// Sets one boolean in the shared Markdown property document.
+pub fn set_boolean_property(markdown: &str, key: &str, value: bool) -> String {
+    let patch = BTreeMap::from([(key.to_owned(), Value::Bool(value))]);
+    Frontmatter::parse(markdown)
+        .and_then(|document| document.apply_patches(&patch))
+        .unwrap_or_else(|_| markdown.to_owned())
+}

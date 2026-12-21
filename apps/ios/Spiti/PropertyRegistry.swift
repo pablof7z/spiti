@@ -159,6 +159,10 @@ enum PropertySchema {
         formatPropertyYamlScalar(value: value, propertyType: type.ffi)
     }
 
+    static func memberID(_ raw: String) -> UUID? {
+        UUID(uuidString: raw) ?? queryMemberUuid(raw: raw).flatMap(UUID.init(uuidString:))
+    }
+
     static func parseValue(
         _ rawValue: String,
         as type: PropertyType,
@@ -211,7 +215,7 @@ enum PropertySchema {
         case .path(let path):
             return .path(path)
         case .entityMember(let memberIDString, let fallbackLabel):
-            if let uuid = UUID(uuidString: memberIDString) {
+            if let uuid = memberID(memberIDString) {
                 return .entityMember(memberID: uuid, fallbackLabel: fallbackLabel)
             }
             return .mismatch(raw: rawValue)

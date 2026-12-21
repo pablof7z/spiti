@@ -92,14 +92,6 @@ data class WorkspaceTodoPageGroup(
     }
 }
 
-data class CompletedTodoUndo(
-    val id: String = UUID.randomUUID().toString(),
-    val pagePath: String,
-    val displayText: String,
-    val checkedRawLine: String,
-    val movedLineLocation: Int
-)
-
 data class WorkspaceTodoSnapshot(
     val sourceGroups: List<WorkspaceTodoPageGroup>,
     val totalOpenCount: Int,

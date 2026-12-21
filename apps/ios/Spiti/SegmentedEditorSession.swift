@@ -2527,6 +2527,13 @@ final class SegmentedEditorSession {
     func toggleItem(blockIndex: Int, itemID: UUID) {
         guard allowsEditing, parsed.blocks.indices.contains(blockIndex) else { return }
         flushPendingPersist()
+        if case .checklist(_, let items) = parsed.blocks[blockIndex],
+           let item = items.first(where: { $0.id == itemID }),
+           let target = item.linkTarget, !target.isEmpty,
+           let store,
+           store.toggleLinkedChecklistNote(target: target, from: path, lineIsChecked: item.isChecked) != nil {
+            return
+        }
         if let sorted = SegmentedDocumentCodec.togglingAndSortingChecklist(
             in: persistedBody,
             persistedDocument: persistedDocument,

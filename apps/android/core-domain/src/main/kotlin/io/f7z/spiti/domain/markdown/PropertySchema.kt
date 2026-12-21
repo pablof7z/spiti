@@ -50,7 +50,7 @@ sealed interface ParsedPropertyValue {
         val hasTime: Boolean,
         val formatted: String
     ) : ParsedPropertyValue
-    data class EntityMember(val memberId: UUID?, val fallbackName: String?, val raw: String) : ParsedPropertyValue
+    data class EntityMember(val memberId: String?, val fallbackName: String?, val raw: String) : ParsedPropertyValue
     data class PathValue(val logicalPath: String) : ParsedPropertyValue
     data class Mismatch(val raw: String, val expected: PropertyType) : ParsedPropertyValue
 
@@ -98,10 +98,10 @@ object PropertySchema {
     private val SYSTEM_KEYS = HISTORY_KEYS + setOf("icon", "pinned", "archived", "views")
 
     private val MEMBER_MARKDOWN_REGEX = Regex(
-        """^\[\s*@?([^\]]*)\s*\]\(\s*(?:household-member|member):([0-9a-fA-F-]{36})\s*\)$"""
+        """^\[\s*@?([^\]]*)\s*\]\(\s*(?:household-member|member):([0-9a-fA-F-]{36}|npub1[0-9a-z]{58})\s*\)$"""
     )
     private val MEMBER_PREFIX_REGEX = Regex(
-        """^(?:household-member|member):([0-9a-fA-F-]{36})$""",
+        """^(?:household-member|member):([0-9a-fA-F-]{36}|npub1[0-9a-z]{58})$""",
         RegexOption.IGNORE_CASE
     )
     private val ISO_DATE_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
@@ -198,6 +198,14 @@ object PropertySchema {
         return PropertyType.STRING
     }
 
+    private fun canonicalMemberIdentity(raw: String): String? {
+        val normalized = raw.lowercase(Locale.ROOT)
+        if (normalized.length == 63 && normalized.startsWith("npub1") &&
+            normalized.drop(5).all { it in "qpzry9x8gf2tvdw0s3jn54khce6mua7l" }
+        ) return normalized
+        return runCatching { UUID.fromString(raw).toString() }.getOrNull()
+    }
+
     fun parseValue(
         rawValue: String,
         type: PropertyType,
@@ -251,15 +259,15 @@ object PropertySchema {
                 val md = MEMBER_MARKDOWN_REGEX.matchEntire(trimmed)
                 if (md != null) {
                     val label = md.groupValues[1].trim().ifEmpty { null }
-                    val uuid = runCatching { UUID.fromString(md.groupValues[2]) }.getOrNull()
+                    val uuid = canonicalMemberIdentity(md.groupValues[2])
                     return ParsedPropertyValue.EntityMember(uuid, label, rawValue)
                 }
                 val prefix = MEMBER_PREFIX_REGEX.matchEntire(trimmed)
                 if (prefix != null) {
-                    val uuid = runCatching { UUID.fromString(prefix.groupValues[1]) }.getOrNull()
+                    val uuid = canonicalMemberIdentity(prefix.groupValues[1])
                     return ParsedPropertyValue.EntityMember(uuid, null, rawValue)
                 }
-                val plainUuid = runCatching { UUID.fromString(trimmed) }.getOrNull()
+                val plainUuid = canonicalMemberIdentity(trimmed)
                 if (plainUuid != null) {
                     return ParsedPropertyValue.EntityMember(plainUuid, null, rawValue)
                 }

@@ -31,7 +31,7 @@ private struct WireProperty: Decodable {
 }
 
 private struct MemberInput: Decodable {
-    let id: UUID
+    let id: String
     let name: String
     let detail: String?
     let active: Bool?
@@ -66,7 +66,7 @@ private struct Request: Decodable {
     let notes: [Note]
     let catalogMappings: [CatalogMapping]
     let viewDefinitions: [ViewDefinition]?
-    let memberId: UUID?
+    let memberId: String?
     let members: [MemberInput]?
     let presence: [PresenceInput]?
     let propertyTypes: [String: String]?
@@ -275,12 +275,14 @@ private func evaluate(_ request: Request) throws -> Response {
         }
     }
     let textForPath: (String) -> String = { byPath[$0]?.text ?? "" }
+    let currentMemberID = request.memberId.flatMap(PropertySchema.memberID)
     let roster: HouseholdRoster? = request.members.map { inputs in
         HouseholdRoster(
-            currentMemberID: request.memberId,
-            members: inputs.map {
-                HouseholdMember(
-                    id: $0.id,
+            currentMemberID: currentMemberID,
+            members: inputs.compactMap {
+                guard let id = PropertySchema.memberID($0.id) else { return nil }
+                return HouseholdMember(
+                    id: id,
                     name: $0.name,
                     detail: $0.detail,
                     active: $0.active ?? true,
@@ -317,7 +319,7 @@ private func evaluate(_ request: Request) throws -> Response {
     let context = ViewEvaluator.Context(
         index: index,
         textForPath: textForPath,
-        currentMemberID: request.memberId,
+        currentMemberID: currentMemberID,
         roster: roster,
         presenceByPath: presenceByPath,
         propertyRegistry: propertyRegistry,

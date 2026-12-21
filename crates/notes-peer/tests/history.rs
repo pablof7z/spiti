@@ -252,13 +252,31 @@ fn conditional_editor_write_preserves_a_newer_note() -> Result<()> {
     peer.save_note(path.into(), original.into())?;
     peer.save_note(path.into(), newer.into())?;
 
-    assert!(!peer.save_note_if_unchanged(path.into(), original.into(), draft.into())?);
-    assert!(!peer.save_note_if_unchanged("missing.md".into(), "".into(), draft.into())?);
+    assert!(
+        !peer
+            .save_note_if_unchanged(path.into(), original.into(), draft.into())?
+            .saved
+    );
+    assert!(
+        !peer
+            .save_note_if_unchanged("missing.md".into(), "".into(), draft.into())?
+            .saved
+    );
     assert_eq!(peer.notes()?[0].markdown, newer);
-    assert!(peer.save_note_if_unchanged(path.into(), newer.into(), draft.into())?);
+    assert!(
+        peer.save_note_if_unchanged(path.into(), newer.into(), draft.into())?
+            .saved
+    );
     assert_eq!(peer.notes()?[0].markdown, draft);
-    assert!(!peer.create_note_if_absent("Projects/PLAN.md".into(), newer.into())?);
-    assert!(peer.create_note_if_absent("projects/next.md".into(), newer.into())?);
+    assert!(
+        !peer
+            .create_note_if_absent("Projects/PLAN.md".into(), newer.into())?
+            .saved
+    );
+    assert!(
+        peer.create_note_if_absent("projects/next.md".into(), newer.into())?
+            .saved
+    );
     assert_eq!(peer.notes()?.len(), 2);
     Ok(())
 }
@@ -311,12 +329,12 @@ fn companion_creation_requires_the_original_parent_and_an_unused_child_path() ->
         )
     };
     peer.save_note(parent.into(), base.into())?;
-    assert!(!create("# Stale draft\n", child)?);
-    assert!(!create(base, "Projects/PLAN.md")?);
+    assert!(!create("# Stale draft\n", child)?.saved);
+    assert!(!create(base, "Projects/PLAN.md")?.saved);
     assert_eq!(peer.notes()?.len(), 1);
     assert_eq!(peer.notes()?[0].markdown, base);
-    assert!(create(base, child)?);
-    assert!(!create(with_child, child)?);
+    assert!(create(base, child)?.saved);
+    assert!(!create(with_child, child)?.saved);
     let notes = peer.notes()?;
     assert_eq!(notes.len(), 2);
     assert!(

@@ -25,7 +25,7 @@ use crate::{
     presence::{PeerPresence, PresenceActivity, Presentity},
     workspace::{
         ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, CatalogEntry, SETTINGS_ROOM,
-        SettingsCatalog, SettingsEntry, remote_version_token,
+        SettingsCatalog, SettingsEntry,
     },
     workspace_ops,
     workspace_path::{AssetPath, AttachmentKind, SettingsPath, WorkspacePath},
@@ -143,6 +143,7 @@ pub struct PeerNoteEditSnapshot {
 }
 
 pub struct PropertyReadContext {
+    local_npub: Option<String>,
     enabled_plugins: HashSet<String>,
     presence: HashMap<String, crate::presence::NotePresenceSummary>,
     people: Option<People>,
@@ -180,10 +181,32 @@ pub struct SearchNote {
     pub properties: HashMap<String, crate::property_schema::PropertyObservation>,
 }
 
-#[derive(uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct PeerNoteWrite {
     pub path: String,
     pub markdown: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct PeerNoteEditResult {
+    pub snapshot: PeerNoteEditSnapshot,
+    pub updated_backlinks: Vec<PeerNoteWrite>,
+}
+
+#[derive(uniffi::Record)]
+pub struct PeerConditionalSaveResult {
+    pub saved: bool,
+    pub updated_backlinks: Vec<PeerNoteWrite>,
+}
+
+#[uniffi::export]
+pub fn read_checked_property(markdown: String) -> Option<bool> {
+    crate::linked_checklist::read_checked_property(&markdown)
+}
+
+#[uniffi::export]
+pub fn set_checked_property(markdown: String, checked: bool) -> String {
+    crate::linked_checklist::set_checked_property(&markdown, checked)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -1019,7 +1042,9 @@ impl LocalNotes {
     }
 
     /// Reads the current member's synced workspace layouts from root `.settings.json`.
-    pub fn person_layouts(&self) -> Result<Vec<crate::layouts::WorkspaceLayoutRecord>, WorkspaceError> {
+    pub fn person_layouts(
+        &self,
+    ) -> Result<Vec<crate::layouts::WorkspaceLayoutRecord>, WorkspaceError> {
         let root_path = SettingsPath::from_scope_path("/").map_err(|_| WorkspaceError::Read)?;
         let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
         let people = GroupMobile::people(&store).map_err(|_| WorkspaceError::Read)?;
@@ -1028,7 +1053,9 @@ impl LocalNotes {
             .contains(SETTINGS_ROOM)
             .map_err(|_| WorkspaceError::Read)?
         {
-            let catalog_doc = store.load(SETTINGS_ROOM).map_err(|_| WorkspaceError::Read)?;
+            let catalog_doc = store
+                .load(SETTINGS_ROOM)
+                .map_err(|_| WorkspaceError::Read)?;
             let catalog =
                 SettingsCatalog::load(&catalog_doc.document).map_err(|_| WorkspaceError::Read)?;
             let key = root_path.comparison_key();
@@ -1085,8 +1112,14 @@ impl LocalNotes {
         self.update_path_settings(root_path, |store, entries, people| {
             let person_key = self.current_person_key(people)?;
             let mut root = Self::read_settings_claims(store, entries, true)?;
-            crate::layouts::set_layout_note_pinned(&mut root, &person_key, &layout_id, &path, pinned)
-                .map_err(|_| WorkspaceError::Save)?;
+            crate::layouts::set_layout_note_pinned(
+                &mut root,
+                &person_key,
+                &layout_id,
+                &path,
+                pinned,
+            )
+            .map_err(|_| WorkspaceError::Save)?;
             Ok(Some(root))
         })?;
         self.notify_local_data_changed();
@@ -1118,7 +1151,12 @@ impl LocalNotes {
     pub fn roster(&self) -> Result<Option<PeerRoster>, WorkspaceError> {
         let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
         let roster = GroupMobile::people(&store).map_err(|_| WorkspaceError::Read)?;
-        Ok(self.roster_from_people(roster.as_ref()))
+        Ok(self.roster_from_people(
+            roster.as_ref(),
+            crate::group_mobile::load_store_nostr_keypair(&store)
+                .map(|key| key.npub())
+                .as_deref(),
+        ))
     }
 
     pub fn issue_invite(&self, name: String) -> Result<String, WorkspaceError> {
@@ -1143,6 +1181,18 @@ impl LocalNotes {
     }
 
     pub fn remove_member(&self, person_id: String) -> Result<(), WorkspaceError> {
+        if crate::nostr_identity::is_valid_npub(&person_id) {
+            let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+            let caller_npub =
+                crate::group_mobile::load_store_nostr_keypair(&store).map(|k| k.npub());
+            return group::remove_member_npub(
+                &mut store,
+                Some(self.peer.endpoint_id()),
+                caller_npub.as_deref(),
+                &person_id,
+            )
+            .map_err(|_| WorkspaceError::Save);
+        }
         let uuid = Uuid::parse_str(&person_id).map_err(|_| WorkspaceError::Save)?;
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
         self.peer
@@ -1424,7 +1474,8 @@ impl LocalNotes {
             Ok(PeerWorkspaceSnapshot {
                 notes,
                 visibility: (&files).into(),
-                roster: self.roster_from_people(context.people.as_ref()),
+                roster: self
+                    .roster_from_people(context.people.as_ref(), context.local_npub.as_deref()),
                 property_types: context.property_types,
                 unavailable_property_keys: self
                     .plugin_registry()
@@ -1493,7 +1544,11 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::Read)
     }
 
-    pub fn save_note(&self, path: String, markdown: String) -> Result<(), WorkspaceError> {
+    pub fn save_note(
+        &self,
+        path: String,
+        markdown: String,
+    ) -> Result<Vec<PeerNoteWrite>, WorkspaceError> {
         self.save_notes(&[(path, markdown)])
             .map_err(|_| WorkspaceError::Save)
     }
@@ -1520,7 +1575,7 @@ impl LocalNotes {
         path: String,
         snapshot: PeerNoteEditSnapshot,
         markdown: String,
-    ) -> Result<PeerNoteEditSnapshot, WorkspaceError> {
+    ) -> Result<PeerNoteEditResult, WorkspaceError> {
         self.apply_note_edit_inner(&path, snapshot, &markdown)
             .map_err(|_| WorkspaceError::Save)
     }
@@ -1531,18 +1586,23 @@ impl LocalNotes {
         path: String,
         expected_markdown: String,
         markdown: String,
-    ) -> Result<bool, WorkspaceError> {
+    ) -> Result<PeerConditionalSaveResult, WorkspaceError> {
         let writes = [(path, markdown)];
-        self.save_notes_inner(
-            &writes,
-            &[],
-            None,
-            &[(
-                &writes[0].0,
-                NoteWriteCondition::Unchanged(&expected_markdown),
-            )],
-        )
-        .map_err(|_| WorkspaceError::Save)
+        let (saved, updated_backlinks) = self
+            .save_notes_inner(
+                &writes,
+                &[],
+                None,
+                &[(
+                    &writes[0].0,
+                    NoteWriteCondition::Unchanged(&expected_markdown),
+                )],
+            )
+            .map_err(|_| WorkspaceError::Save)?;
+        Ok(PeerConditionalSaveResult {
+            saved,
+            updated_backlinks,
+        })
     }
 
     pub fn delete_note_if_unchanged(
@@ -1550,7 +1610,7 @@ impl LocalNotes {
         path: String,
         expected_markdown: String,
     ) -> Result<bool, WorkspaceError> {
-        let deleted = self
+        let (deleted, _) = self
             .save_notes_inner(
                 &[],
                 std::slice::from_ref(&path),
@@ -1573,15 +1633,20 @@ impl LocalNotes {
         &self,
         path: String,
         markdown: String,
-    ) -> Result<bool, WorkspaceError> {
+    ) -> Result<PeerConditionalSaveResult, WorkspaceError> {
         let writes = [(path, markdown)];
-        self.save_notes_inner(
-            &writes,
-            &[],
-            None,
-            &[(&writes[0].0, NoteWriteCondition::Missing)],
-        )
-        .map_err(|_| WorkspaceError::Save)
+        let (saved, updated_backlinks) = self
+            .save_notes_inner(
+                &writes,
+                &[],
+                None,
+                &[(&writes[0].0, NoteWriteCondition::Missing)],
+            )
+            .map_err(|_| WorkspaceError::Save)?;
+        Ok(PeerConditionalSaveResult {
+            saved,
+            updated_backlinks,
+        })
     }
 
     pub fn create_linked_note_if_unchanged(
@@ -1589,21 +1654,26 @@ impl LocalNotes {
         parent: PeerNoteWrite,
         expected_parent: String,
         child: PeerNoteWrite,
-    ) -> Result<bool, WorkspaceError> {
+    ) -> Result<PeerConditionalSaveResult, WorkspaceError> {
         let writes = [(parent.path, parent.markdown), (child.path, child.markdown)];
-        self.save_notes_inner(
-            &writes,
-            &[],
-            None,
-            &[
-                (
-                    &writes[0].0,
-                    NoteWriteCondition::Unchanged(&expected_parent),
-                ),
-                (&writes[1].0, NoteWriteCondition::Missing),
-            ],
-        )
-        .map_err(|_| WorkspaceError::Save)
+        let (saved, updated_backlinks) = self
+            .save_notes_inner(
+                &writes,
+                &[],
+                None,
+                &[
+                    (
+                        &writes[0].0,
+                        NoteWriteCondition::Unchanged(&expected_parent),
+                    ),
+                    (&writes[1].0, NoteWriteCondition::Missing),
+                ],
+            )
+            .map_err(|_| WorkspaceError::Save)?;
+        Ok(PeerConditionalSaveResult {
+            saved,
+            updated_backlinks,
+        })
     }
 
     pub fn mark_note_saved(&self, path: String) -> Result<(), WorkspaceError> {
@@ -1611,7 +1681,11 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::Save)
     }
 
-    pub fn restore_note(&self, path: String, markdown: String) -> Result<(), WorkspaceError> {
+    pub fn restore_note(
+        &self,
+        path: String,
+        markdown: String,
+    ) -> Result<Vec<PeerNoteWrite>, WorkspaceError> {
         self.save_notes_with_message(&[(path, markdown)], &[], Some(RESTORE_COMMIT_MESSAGE))
             .map_err(|_| WorkspaceError::Save)
     }
@@ -1622,7 +1696,7 @@ impl LocalNotes {
         markdown: String,
         session_id: String,
         session_title: Option<String>,
-    ) -> Result<(), WorkspaceError> {
+    ) -> Result<Vec<PeerNoteWrite>, WorkspaceError> {
         let message = history::format_agent_session_message(&session_id, session_title.as_deref());
         self.save_notes_with_message(&[(path, markdown)], &[], Some(&message))
             .map_err(|_| WorkspaceError::Save)
@@ -1639,7 +1713,7 @@ impl LocalNotes {
         parent_markdown: String,
         child: String,
         child_markdown: String,
-    ) -> Result<(), WorkspaceError> {
+    ) -> Result<Vec<PeerNoteWrite>, WorkspaceError> {
         self.save_notes(&[(child, child_markdown), (parent, parent_markdown)])
             .map_err(|_| WorkspaceError::Save)
     }
@@ -1648,12 +1722,13 @@ impl LocalNotes {
         &self,
         writes: Vec<PeerNoteWrite>,
         deletes: Vec<String>,
-    ) -> Result<(), WorkspaceError> {
+    ) -> Result<Vec<PeerNoteWrite>, WorkspaceError> {
         let pairs: Vec<(String, String)> = writes
             .into_iter()
             .map(|entry| (entry.path, entry.markdown))
             .collect();
-        self.save_and_delete_notes(&pairs, &deletes)
+        let backlinks = self
+            .save_and_delete_notes(&pairs, &deletes)
             .map_err(|_| WorkspaceError::Save)?;
         if !deletes.is_empty() {
             let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
@@ -1663,7 +1738,7 @@ impl LocalNotes {
                 &deletes,
             );
         }
-        Ok(())
+        Ok(backlinks)
     }
 
     pub fn list_assets(&self) -> Result<Vec<PeerAssetMeta>, WorkspaceError> {
@@ -1829,9 +1904,172 @@ impl LocalNotes {
         group::issue_named_once(&mut store, self.peer.endpoint_id(), name)?.encode()
     }
 
+    /// Configures this workspace store with a plain-text Nostr `nsec` and returns its `npub`.
+    pub fn set_nostr_nsec(&self, nsec: &str) -> Result<String> {
+        let kp = crate::nostr_identity::NostrKeypair::from_nsec(nsec)?;
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not lock store"))?;
+        crate::group_mobile::save_store_nostr_nsec(&mut store, &kp.nsec())?;
+        Ok(kp.npub())
+    }
+
+    /// Returns this store's configured `npub`, if any.
+    pub fn nostr_npub(&self) -> Result<Option<String>> {
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not lock store"))?;
+        Ok(crate::group_mobile::load_store_nostr_keypair(&store).map(|k| k.npub()))
+    }
+
+    /// Creates a new Nostr-identity group owned by `nsec` (plain-text) with zero `FolderPeer`s.
+    pub fn create_group_with_nostr(
+        &self,
+        name: &str,
+        display_name: &str,
+        nsec: &str,
+        local_fixture: bool,
+    ) -> Result<group::Group> {
+        let kp = crate::nostr_identity::NostrKeypair::from_nsec(nsec)?;
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not lock store"))?;
+        crate::group_mobile::save_store_nostr_nsec(&mut store, &kp.nsec())?;
+        if local_fixture {
+            store.set_setting(crate::group_mobile::LOCAL_FIXTURE, b"1")?;
+        }
+        group::create_with_nostr(
+            &mut store,
+            name,
+            self.peer.endpoint_id(),
+            &kp.npub(),
+            display_name,
+        )
+    }
+
+    /// Adds or re-admits a Nostr member (`npub`) to the group.
+    pub fn add_nostr_member(
+        &self,
+        target_npub: &str,
+        name: &str,
+        detail: Option<&str>,
+        is_agent: bool,
+    ) -> Result<group::NostrMember> {
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not lock store"))?;
+        let caller_npub = crate::group_mobile::load_store_nostr_keypair(&store).map(|k| k.npub());
+        group::add_member_npub(
+            &mut store,
+            Some(self.peer.endpoint_id()),
+            caller_npub.as_deref(),
+            target_npub,
+            name,
+            detail,
+            is_agent,
+        )
+    }
+
+    /// Removes (deactivates) a Nostr member (`npub`) while preserving their profile for history.
+    pub fn remove_nostr_member(&self, target_npub: &str) -> Result<()> {
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not lock store"))?;
+        let caller_npub = crate::group_mobile::load_store_nostr_keypair(&store).map(|k| k.npub());
+        group::remove_member_npub(
+            &mut store,
+            Some(self.peer.endpoint_id()),
+            caller_npub.as_deref(),
+            target_npub,
+        )
+    }
+
+    /// Joins an existing Nostr-identity group over Iroh using `SignedJoinAuth` + 2-pass `PEOPLE_ROOM`.
+    pub async fn join_group_with_nostr(
+        &self,
+        group_id: Uuid,
+        nsec: &str,
+        contact: iroh::EndpointAddr,
+        local_fixture: bool,
+    ) -> Result<()> {
+        let kp = crate::nostr_identity::NostrKeypair::from_nsec(nsec)?;
+        self.peer
+            .join_with_nostr(&self.store, group_id, &kp, contact, local_fixture)
+            .await
+    }
+
+    /// Safely backfills `created_by` on historical notes missing it, using a metadata-only
+    /// commit message ignored alongside `USER_SAVE_COMMIT_MESSAGE` so `updated_by` and unseen
+    /// indicators are never clobbered.
+    pub fn backfill_created_by(&self, fallback_npub: &str) -> Result<u32> {
+        let canonical = crate::nostr_identity::normalize_npub(fallback_npub)
+            .ok_or_else(|| anyhow::anyhow!("invalid fallback npub"))?;
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not lock store"))?;
+        if !store.contains(CATALOG_ROOM)? {
+            return Ok(0);
+        }
+        let people = GroupMobile::people(&store)?;
+        let local_author = store.author();
+        let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+        let mut updated = 0u32;
+        for entry in catalog.entries() {
+            let room = format!("note/{}", entry.document);
+            if !store.has_document(&room)? {
+                continue;
+            }
+            let cp = store.load(&room)?;
+            let existing = match cp.document.get_map("note").get("created_by") {
+                Some(loro::ValueOrContainer::Value(loro::LoroValue::String(s)))
+                    if !s.trim().is_empty() =>
+                {
+                    Some(s)
+                }
+                _ => None,
+            };
+            if existing.is_none() {
+                // Only stamp `fallback_npub` when the note's original creator cannot already be
+                // resolved to a known `npub` from history, so we never overwrite another member's
+                // historical notes.
+                let meta = crate::history::extract_note_metadata(
+                    &cp.document,
+                    local_author,
+                    Some(self.peer.endpoint_id()),
+                    people.as_ref(),
+                );
+                let creator_to_stamp = meta
+                    .created_by_id
+                    .as_deref()
+                    .and_then(crate::nostr_identity::normalize_npub)
+                    .unwrap_or_else(|| canonical.clone());
+                cp.document
+                    .get_map("note")
+                    .insert("created_by", creator_to_stamp)?;
+                cp.document
+                    .set_next_commit_message(crate::history::METADATA_BACKFILL_COMMIT_MESSAGE);
+                cp.document.commit();
+                store.save(&room, &cp)?;
+                updated += 1;
+            }
+        }
+        Ok(updated)
+    }
+
     /// Start accepting peer connections and wait for the public relay.
     pub async fn wait_for_relay(&self) -> Result<()> {
         self.peer.wait_for_relay(self.store.clone()).await
+    }
+
+    /// Returns the currently bound local Iroh `EndpointAddr` (for loopback fixtures & link QRs).
+    pub async fn local_endpoint_addr(&self) -> Option<iroh::EndpointAddr> {
+        self.peer.local_endpoint_addr().await
     }
 
     pub fn from_store(store: Arc<Mutex<CheckpointStore>>) -> Result<Self> {
@@ -1930,6 +2168,7 @@ impl LocalNotes {
         let current_member_id = people
             .and_then(|roster| roster.peers.get(&self.peer.endpoint_id()))
             .and_then(|peer| peer.person);
+        let local_npub = &context.local_npub;
         let mut available = Vec::new();
         for (room, path) in rooms {
             if store.has_document(room)? {
@@ -1944,12 +2183,13 @@ impl LocalNotes {
                     &markdown,
                     &checkpoint.document,
                 )?;
-                let vv = checkpoint.document.oplog_vv();
-                let remote_version = remote_version_token(
+                let vv = crate::history::content_oplog_vv(&checkpoint.document);
+                let remote_version = crate::workspace::remote_version_token_with_npub(
                     &vv,
                     local_author,
                     &local_fork_authors,
                     current_member_id,
+                    local_npub.as_deref(),
                     people,
                 );
                 let content_hash = blake3::hash(markdown.as_bytes()).to_hex().to_string();
@@ -1984,7 +2224,7 @@ impl LocalNotes {
     pub fn notes_for_search_request(&self, view_path: Option<&str>) -> Result<SearchNoteSnapshot> {
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
         let group = self.property_read_context(&store)?;
-        let roster = self.roster_from_people(group.people.as_ref());
+        let roster = self.roster_from_people(group.people.as_ref(), group.local_npub.as_deref());
         let catalog = store.file_catalog()?;
         let presence = Self::active_presence(&catalog, group.presence.values().cloned().collect());
         let view_definitions = view_path
@@ -2063,7 +2303,7 @@ impl LocalNotes {
         context: &PropertyReadContext,
     ) -> (Option<PeerRoster>, HashMap<String, String>, Vec<String>) {
         (
-            self.roster_from_people(context.people()),
+            self.roster_from_people(context.people(), context.local_npub.as_deref()),
             context.property_types.clone(),
             self.plugin_registry()
                 .unavailable_note_properties(&context.enabled_plugins),
@@ -2082,8 +2322,50 @@ impl LocalNotes {
         ))
     }
 
-    fn roster_from_people(&self, roster: Option<&People>) -> Option<PeerRoster> {
+    fn roster_from_people(
+        &self,
+        roster: Option<&People>,
+        local_npub: Option<&str>,
+    ) -> Option<PeerRoster> {
         roster.map(|roster| {
+            if roster.is_nostr_group() {
+                let current_member_id = roster
+                    .npub_for_endpoint(&self.peer.endpoint_id())
+                    .map(str::to_owned)
+                    .or_else(|| local_npub.map(str::to_owned));
+                let mut endpoints_by_npub =
+                    std::collections::BTreeMap::<String, Vec<String>>::new();
+                for (endpoint, npub) in &roster.nostr_peers {
+                    if roster.is_active_npub(npub) {
+                        endpoints_by_npub
+                            .entry(npub.clone())
+                            .or_default()
+                            .push(endpoint.to_string());
+                    }
+                }
+                let active_map = &roster.nostr_member_active;
+                let members = roster
+                    .nostr_members
+                    .values()
+                    .map(|member| {
+                        let active = active_map.get(&member.npub).copied().unwrap_or(false);
+                        let endpoints = endpoints_by_npub.remove(&member.npub).unwrap_or_default();
+                        PeerPerson {
+                            id: member.npub.clone(),
+                            name: member.name.clone(),
+                            detail: member.detail.clone(),
+                            active,
+                            hidden: false,
+                            avatar: None,
+                            endpoints,
+                        }
+                    })
+                    .collect();
+                return PeerRoster {
+                    current_member_id,
+                    members,
+                };
+            }
             let current_member_id = roster
                 .peers
                 .get(&self.peer.endpoint_id())
@@ -2138,6 +2420,7 @@ impl LocalNotes {
             |room| store.load(room),
         )?;
         Ok(PropertyReadContext {
+            local_npub: crate::group_mobile::load_store_nostr_keypair(store).map(|key| key.npub()),
             enabled_plugins,
             presence: self
                 .peer
@@ -2182,10 +2465,11 @@ impl LocalNotes {
                 }
             }
         }
-        let history = history::extract_note_metadata(
+        let history = history::extract_note_metadata_with_local_npub(
             document,
             store.author(),
             Some(self.peer.endpoint_id()),
+            context.local_npub.as_deref(),
             context.people.as_ref(),
         );
         let properties = crate::property_schema::resolve_note_properties(
@@ -2433,7 +2717,7 @@ impl LocalNotes {
         raw_path: &str,
         snapshot: PeerNoteEditSnapshot,
         markdown: &str,
-    ) -> Result<PeerNoteEditSnapshot> {
+    ) -> Result<PeerNoteEditResult> {
         let path = WorkspacePath::parse(raw_path)?;
         if let Some(folder) = &self.folder {
             folder.validate_writable_note(&path, markdown)?;
@@ -2455,14 +2739,15 @@ impl LocalNotes {
             && store.projection(&room)?.is_some_and(|job| job.pending)
         {
             let current = store.load(&room)?;
-            FolderProjection::new(&mut store, folder)
-                .project_or_reconcile_room_at_path(&room, &path, &current)?;
+            let _ = FolderProjection::new(&mut store, folder)
+                .project_or_reconcile_room_at_path_no_checked_sync(&room, &path, &current)?;
             ensure!(
                 editor_note_entry(&store, &path)?.document == entry.document,
                 "note was replaced"
             );
         }
         let checkpoint = store.load(&room)?;
+        let before_markdown = checkpoint.document.get_text("content").to_string();
         crate::workspace::apply_note_edit_at_version(
             &mut store,
             &checkpoint.document,
@@ -2472,9 +2757,12 @@ impl LocalNotes {
             unix_timestamp_ms(),
         )?;
         if snapshot.markdown == markdown {
-            return Ok(editor_note_snapshot(entry.document, &checkpoint.document));
+            return Ok(PeerNoteEditResult {
+                snapshot: editor_note_snapshot(entry.document, &checkpoint.document),
+                updated_backlinks: Vec::new(),
+            });
         }
-        if let Some(folder) = &self.folder {
+        let final_snapshot = if let Some(folder) = &self.folder {
             folder.validate_writable_note(
                 &path,
                 &crate::workspace::read_note_content(&checkpoint.document),
@@ -2484,17 +2772,41 @@ impl LocalNotes {
                 &path,
                 &checkpoint,
             )?;
-            // Projection can itself reconcile an external file edit.
             if let Ok(projected) = store.load(&room) {
-                return Ok(editor_note_snapshot(entry.document, &projected.document));
+                editor_note_snapshot(entry.document, &projected.document)
+            } else {
+                editor_note_snapshot(entry.document, &checkpoint.document)
             }
         } else {
             store.save_all(&[(&room, &checkpoint)])?;
-        }
-        Ok(editor_note_snapshot(entry.document, &checkpoint.document))
+            editor_note_snapshot(entry.document, &checkpoint.document)
+        };
+        let after_markdown = final_snapshot.markdown.clone();
+        let planned = crate::workspace_ops::plan_checked_sync_updates(
+            &mut store,
+            &[(path.clone(), Some(before_markdown), after_markdown)],
+            &[],
+            &std::collections::BTreeMap::new(),
+        )?;
+        let applied = crate::workspace_ops::apply_checked_sync_updates(
+            &mut store,
+            self.folder.as_deref(),
+            &planned,
+        )?;
+        let updated_backlinks = applied
+            .into_iter()
+            .map(|(p, md)| PeerNoteWrite {
+                path: p.as_str().to_owned(),
+                markdown: md,
+            })
+            .collect();
+        Ok(PeerNoteEditResult {
+            snapshot: final_snapshot,
+            updated_backlinks,
+        })
     }
 
-    fn save_notes(&self, notes: &[(String, String)]) -> Result<()> {
+    fn save_notes(&self, notes: &[(String, String)]) -> Result<Vec<PeerNoteWrite>> {
         self.save_and_delete_notes(notes, &[])
     }
 
@@ -2542,7 +2854,11 @@ impl LocalNotes {
         Ok(())
     }
 
-    fn save_and_delete_notes(&self, notes: &[(String, String)], deletes: &[String]) -> Result<()> {
+    fn save_and_delete_notes(
+        &self,
+        notes: &[(String, String)],
+        deletes: &[String],
+    ) -> Result<Vec<PeerNoteWrite>> {
         self.save_notes_with_message(notes, deletes, None)
     }
 
@@ -2551,9 +2867,9 @@ impl LocalNotes {
         notes: &[(String, String)],
         deletes: &[String],
         commit_message: Option<&str>,
-    ) -> Result<()> {
-        self.save_notes_inner(notes, deletes, commit_message, &[])?;
-        Ok(())
+    ) -> Result<Vec<PeerNoteWrite>> {
+        let (_, updated_backlinks) = self.save_notes_inner(notes, deletes, commit_message, &[])?;
+        Ok(updated_backlinks)
     }
 
     fn save_notes_inner(
@@ -2562,7 +2878,7 @@ impl LocalNotes {
         deletes: &[String],
         commit_message: Option<&str>,
         conditions: &[(&str, NoteWriteCondition<'_>)],
-    ) -> Result<bool> {
+    ) -> Result<(bool, Vec<PeerNoteWrite>)> {
         let parsed_deletes: Vec<WorkspacePath> = deletes
             .iter()
             .map(|raw_path| WorkspacePath::parse(raw_path))
@@ -2610,7 +2926,7 @@ impl LocalNotes {
                 _ => false,
             };
             if !allowed {
-                return Ok(false);
+                return Ok((false, Vec::new()));
             }
         }
         let _ = crate::folder::resolve_catalog_conflicts_in_doc(
@@ -2658,6 +2974,8 @@ impl LocalNotes {
             None
         };
         let mut changed = Vec::with_capacity(parsed_notes.len());
+        let mut edited_for_checked_sync: Vec<(WorkspacePath, Option<String>, String)> =
+            Vec::with_capacity(parsed_notes.len());
         let now_ms = unix_timestamp_ms();
         for (path, markdown) in parsed_notes {
             let key = path.comparison_key();
@@ -2710,11 +3028,24 @@ impl LocalNotes {
             };
             let room = format!("note/{id}");
             let checkpoint = store.load(&room)?;
+            let before_markdown = (!checkpoint.document.oplog_vv().is_empty())
+                .then(|| checkpoint.document.get_text("content").to_string());
             if checkpoint.document.oplog_vv().is_empty() {
                 // Even an empty note needs a CRDT operation to transfer its existence.
                 let note_map = checkpoint.document.get_map("note");
                 note_map.insert("created", true)?;
                 note_map.insert("created_at_ms", preserved_created_at_ms.unwrap_or(now_ms))?;
+                let creator_npub = crate::group_mobile::load_store_nostr_keypair(&store)
+                    .map(|k| k.npub())
+                    .or_else(|| {
+                        GroupMobile::people(&store).ok().flatten().and_then(|p| {
+                            p.npub_for_endpoint(&self.peer.endpoint_id())
+                                .map(str::to_owned)
+                        })
+                    });
+                if let Some(npub) = creator_npub {
+                    note_map.insert("created_by", npub)?;
+                }
             }
             checkpoint
                 .document
@@ -2729,6 +3060,7 @@ impl LocalNotes {
                 checkpoint.document.set_next_commit_message(message);
             }
             checkpoint.document.commit();
+            edited_for_checked_sync.push((path.clone(), before_markdown, markdown.to_owned()));
             changed.push((room, path, checkpoint));
         }
         let mut writes: Vec<_> = changed
@@ -2739,9 +3071,10 @@ impl LocalNotes {
             writes.push((CATALOG_ROOM, &catalog_doc));
         }
         if writes.is_empty() {
-            return Ok(true);
+            return Ok((true, Vec::new()));
         }
         store.save_all(&writes)?;
+        let mut extra_reconciled: Vec<PeerNoteWrite> = Vec::new();
         if let Some(folder) = &self.folder {
             let mut projection = FolderProjection::new(&mut store, folder);
             if !deleted_entries.is_empty() {
@@ -2754,10 +3087,41 @@ impl LocalNotes {
             for (room, path, checkpoint) in &changed {
                 let conflict_count = claims.get(&path.comparison_key()).map_or(0, Vec::len);
                 ensure!(conflict_count == 1, "conflicting workspace paths");
-                projection.project_or_reconcile_room_at_path(room, path, checkpoint)?;
+                if let Some(reconciled) = projection
+                    .project_or_reconcile_room_at_path_no_checked_sync(room, path, checkpoint)?
+                {
+                    if let Some(entry) = edited_for_checked_sync
+                        .iter_mut()
+                        .find(|(p, _, _)| p == path)
+                    {
+                        entry.2 = reconciled.clone();
+                    }
+                    extra_reconciled.push(PeerNoteWrite {
+                        path: path.as_str().to_owned(),
+                        markdown: reconciled,
+                    });
+                }
             }
         }
-        Ok(true)
+        let planned = crate::workspace_ops::plan_checked_sync_updates(
+            &mut store,
+            &edited_for_checked_sync,
+            &[],
+            &std::collections::BTreeMap::new(),
+        )?;
+        let applied = crate::workspace_ops::apply_checked_sync_updates(
+            &mut store,
+            self.folder.as_deref(),
+            &planned,
+        )?;
+        let mut updated_backlinks = extra_reconciled;
+        for (p, md) in applied {
+            updated_backlinks.push(PeerNoteWrite {
+                path: p.as_str().to_owned(),
+                markdown: md,
+            });
+        }
+        Ok((true, updated_backlinks))
     }
     pub(crate) fn prepare_paired_bundle(
         &self,
