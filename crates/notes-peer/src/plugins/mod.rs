@@ -342,6 +342,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "bundled-plugins")]
     #[test]
     fn compiled_plugins_publish_valid_unique_command_descriptors() {
         let registry = PluginRegistry::from_compiled();

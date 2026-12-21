@@ -5,10 +5,13 @@ use std::sync::Arc;
 use spiti_plugin_api::SpitiRustPlugin;
 
 pub fn compiled_rust_plugins() -> Vec<Arc<dyn SpitiRustPlugin>> {
+    #[allow(unused_mut)]
     let mut plugins: Vec<Arc<dyn SpitiRustPlugin>> = Vec::new();
     #[cfg(test)]
     plugins.push(Arc::new(spiti_plugin_echo_test::EchoTestPlugin::new()));
+    #[cfg(feature = "bundled-plugins")]
     plugins.push(Arc::new(spiti_plugin_mosaico::MosaicoPlugin::new()));
+    #[cfg(feature = "bundled-plugins")]
     plugins.push(Arc::new(spiti_plugin_pad::PadPlugin::new()));
     plugins
 }

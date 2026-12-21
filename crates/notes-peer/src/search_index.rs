@@ -1733,6 +1733,7 @@ status: in-progress
         }
     }
 
+    #[cfg(feature = "bundled-plugins")]
     #[test]
     fn plugin_computed_property_filter_does_not_prune_sqlite_candidates() {
         let dir = tempdir().unwrap();
@@ -1799,6 +1800,7 @@ status: in-progress
         );
     }
 
+    #[cfg(feature = "bundled-plugins")]
     #[test]
     fn plugin_owned_properties_index_add_clear_and_ignore_yaml_shadows() {
         let dir = tempfile::tempdir().unwrap();
