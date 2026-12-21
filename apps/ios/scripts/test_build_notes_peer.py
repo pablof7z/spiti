@@ -11,15 +11,19 @@ import pathlib
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from unittest import mock
 
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 from tools.run_test_wrapper import load_wrapper
 
 
-REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 BUILD_SCRIPT = REPO_ROOT / "apps" / "ios" / "scripts" / "build-notes-peer.sh"
 BUILD_CONTROLLER = REPO_ROOT / "tools" / "build_notes_peer.py"
 RUN_TEST_WRAPPER = REPO_ROOT / "tools" / "run_test_wrapper.py"

@@ -18,10 +18,13 @@ import time
 import unittest
 from unittest import mock
 
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 from tools.run_test_wrapper import load_wrapper
 
 
-REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 BAZELW = REPO_ROOT / "tools" / "bazelw"
 RUN_TEST_WRAPPER = REPO_ROOT / "tools" / "run_test_wrapper.py"
 CANONICAL_HOUSEHOLD = pathlib.Path("/Users/pablofernandez/Work/household")
