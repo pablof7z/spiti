@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit and real-Bazel resolution tests for tools/bazelw M3 cold-build admission guard."""
+"""Exercise tools/bazelw admission without launching a real build."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -28,11 +29,40 @@ def make_fake_bazel(directory: pathlib.Path) -> pathlib.Path:
 import json, os, pathlib, sys
 rec = os.environ.get("FAKE_BAZEL_RECORD")
 if rec:
-    pathlib.Path(rec).write_text(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd()}))
+    result = {"argv": sys.argv[1:], "cwd": os.getcwd(), "tmpdir": os.environ["TMPDIR"]}
+    if os.environ.get("FAKE_BAZEL_READ_STDIN"):
+        result["stdin"] = sys.stdin.read()
+    pathlib.Path(rec).write_text(json.dumps(result))
+sys.exit(int(os.environ.get("FAKE_BAZEL_EXIT", "0")))
 """,
         encoding="utf-8",
     )
     script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    return script
+
+
+def make_fake_slot(directory: pathlib.Path) -> pathlib.Path:
+    script = directory / "build-slot"
+    script.write_text(
+        """#!/usr/bin/env python3
+import fcntl, os, pathlib, subprocess, sys
+
+action, label_flag, label, separator, *worker = sys.argv[1:]
+assert (action, label_flag, separator) == ("run", "--label", "--")
+assert label in ("Household Xcode", "Household Bazel")
+state = pathlib.Path(os.environ["BUILD_SLOT_STATE_DIR"])
+state.mkdir(exist_ok=True)
+with (state / "lock").open("a+") as lock:
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("build-slot: waiting for holder", file=sys.stderr, flush=True)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    sys.exit(subprocess.run(worker).returncode)
+""",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
     return script
 
 
@@ -42,6 +72,7 @@ def make_fake_workspace(base: pathlib.Path, name: str) -> pathlib.Path:
     tools_dir.mkdir(parents=True)
     dst = tools_dir / "bazelw"
     shutil.copy2(BAZELW, dst)
+    shutil.copy2(BAZELW.with_name("build_slot.py"), tools_dir)
     dst.chmod(dst.stat().st_mode | stat.S_IXUSR)
     return ws
 
@@ -63,6 +94,7 @@ class BazelwAdmissionTests(unittest.TestCase):
         self.ws = make_fake_workspace(self.root, "ws")
         self.custom_our = self.root / "bazel-user-root"
         self.custom_our.mkdir()
+        self.fake_slot = make_fake_slot(self.root)
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
@@ -74,7 +106,11 @@ class BazelwAdmissionTests(unittest.TestCase):
         env["SPITI_BAZEL_MIN_COLD_FREE_GB"] = "60"
         env.pop("SPITI_BAZEL_SKIP_DISK_CHECK", None)
         env.pop("SPITI_BAZEL_TEST_FREE_BYTES", None)
-        env.pop("SPITI_BAZEL_TEST_CPU_BRAND", None)
+        env["SPITI_BAZEL_TEST_CPU_BRAND"] = "Test host"
+        env["SPITI_BAZEL_TEST_BUILD_SLOT"] = str(self.fake_slot)
+        env["BUILD_SLOT_STATE_DIR"] = str(self.root / "global-slot")
+        env["CC"] = "/usr/bin/cc"
+        env["SDKROOT"] = str(self.root / "fake-sdk")
         env.update(extra)
         return env
 
@@ -185,6 +221,8 @@ class BazelwAdmissionTests(unittest.TestCase):
                 env=self.base_env(
                     FAKE_BAZEL_RECORD=str(rec),
                     SPITI_BAZEL_TEST_FREE_BYTES=str(5 * 1024**3),
+                    SPITI_BAZEL_TEST_CPU_BRAND="Apple M3 Max",
+                    SPITI_BAZEL_TEST_BUILD_SLOT=str(self.root / "missing-slot"),
                 ),
                 capture_output=True,
                 text=True,
@@ -209,7 +247,120 @@ class BazelwAdmissionTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertTrue(rec.exists())
 
+    def test_allocating_commands_require_slot_even_when_disk_guard_is_disabled(self) -> None:
+        for command in ("build", "coverage", "fetch", "mobile-install", "run", "test", "vendor"):
+            with self.subTest(command=command):
+                record = self.root / "unexpected.json"
+                res = subprocess.run(
+                    [str(self.ws / "tools/bazelw"), "--server_jvm_out", "info", command],
+                    env=self.base_env(
+                        FAKE_BAZEL_RECORD=str(record),
+                        SPITI_BAZEL_TEST_CPU_BRAND="Apple M3 Max",
+                        SPITI_BAZEL_TEST_BUILD_SLOT=str(self.root / "missing-slot"),
+                        SPITI_BAZEL_SKIP_DISK_CHECK="1",
+                    ),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(res.returncode, 2, res.stderr)
+                self.assertIn("could not start build-slot", res.stderr)
+                self.assertFalse(record.exists())
+
+    def test_bazel_waits_for_xcode_before_checking_disk_and_launching(self) -> None:
+        ready = self.root / "xcode-running"
+        release = self.root / "release-xcode"
+        fake_xcode = self.root / "fake-xcodebuild"
+        fake_xcode.write_text(
+            """#!/usr/bin/env python3
+import os, pathlib, time
+
+pathlib.Path(os.environ["FAKE_XCODE_READY"]).touch()
+release = pathlib.Path(os.environ["FAKE_XCODE_RELEASE"])
+for _ in range(500):
+    if release.exists():
+        break
+    time.sleep(0.02)
+else:
+    raise SystemExit("timed out waiting for fixture release")
+""",
+            encoding="utf-8",
+        )
+        fake_xcode.chmod(0o755)
+        slot = os.environ.get("SPITI_TEST_INSTALLED_BUILD_SLOT", str(self.fake_slot))
+        xcode_env = self.base_env(
+            SPITI_XCODEBUILD_BIN=str(fake_xcode),
+            SPITI_XCODE_VERIFY_TEST_CPU_BRAND="Apple M3 Max",
+            SPITI_XCODE_VERIFY_TEST_BUILD_SLOT=slot,
+            SPITI_XCODE_VERIFY_CACHE_DIR=str(self.root / "xcode-cache"),
+            SPITI_XCODE_VERIFY_ADMISSION_FORCE="0",
+            FAKE_XCODE_READY=str(ready),
+            FAKE_XCODE_RELEASE=str(release),
+        )
+        xcode_env.pop("SPITI_XCODE_VERIFY_CLEAN", None)
+        record = self.root / "bazel.json"
+        output_base = self.root / "output-base"
+        argv = [f"--output_base={output_base}", "run", "//:example", "--", "value with spaces"]
+        bazel_env = self.base_env(
+            SPITI_BAZEL_TEST_CPU_BRAND="Apple M3 Max",
+            SPITI_BAZEL_TEST_BUILD_SLOT=slot,
+            SPITI_BAZEL_TEST_FREE_BYTES="0",
+            FAKE_BAZEL_RECORD=str(record),
+            FAKE_BAZEL_READ_STDIN="1",
+            FAKE_BAZEL_EXIT="17",
+        )
+        log = self.root / "bazel.stderr"
+        xcode = subprocess.Popen([str(BAZELW.with_name("xcode-verify")), "build"], env=xcode_env)
+        bazel = None
+        try:
+            self.wait_for(lambda: ready.exists() or xcode.poll() is not None, "Xcode to start")
+            self.assertTrue(ready.exists(), f"fixture Xcode exited with {xcode.returncode}")
+            with log.open("w") as stderr:
+                bazel = subprocess.Popen(
+                    [str(self.ws / "tools/bazelw"), *argv],
+                    env=bazel_env,
+                    stdin=subprocess.PIPE,
+                    stderr=stderr,
+                    text=True,
+                )
+                self.wait_for(
+                    lambda: "build-slot: waiting for" in log.read_text() or bazel.poll() is not None,
+                    "Bazel to queue behind Xcode",
+                )
+                self.assertIn("build-slot: waiting for", log.read_text())
+                self.assertIsNone(bazel.poll())
+                self.assertFalse(record.exists())
+                # Admission must see the cache as it exists on acquisition.
+                populate_warm_output_base(output_base)
+                release.touch()
+                self.assertEqual(xcode.wait(timeout=10), 0)
+                bazel.communicate(input="fixture input\n", timeout=10)
+                self.assertEqual(bazel.returncode, 17, log.read_text())
+        finally:
+            release.touch()
+            for process in (xcode, bazel):
+                if process is not None and process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=10)
+                if process is not None and process.stdin is not None:
+                    process.stdin.close()
+
+        call = json.loads(record.read_text())
+        self.assertEqual(call["argv"], argv)
+        self.assertEqual(call["cwd"], str(self.ws.resolve()))
+        self.assertEqual(call["stdin"], "fixture input\n")
+        self.assertFalse(pathlib.Path(call["tmpdir"]).exists())
+
+    def wait_for(self, condition, message: str) -> None:
+        deadline = time.monotonic() + 5
+        while not condition():
+            if time.monotonic() >= deadline:
+                self.fail(f"Timed out waiting for {message}")
+            time.sleep(0.02)
+
     def test_real_bazel_output_base_matches_formula_on_canonical_household(self) -> None:
+        if os.environ.get("SPITI_BAZEL_REAL_OUTPUT_BASE_TEST") != "1":
+            self.skipTest("Opt in with SPITI_BAZEL_REAL_OUTPUT_BASE_TEST=1")
         if sys.platform != "darwin" or not CANONICAL_HOUSEHOLD.is_dir() or not shutil.which("bazel"):
             self.skipTest("Requires macOS canonical household checkout and real bazel")
         real_ob = subprocess.check_output(

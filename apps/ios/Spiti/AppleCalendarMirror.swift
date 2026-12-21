@@ -4,15 +4,38 @@ import Foundation
 import Observation
 import UniformTypeIdentifiers
 
-// MARK: - Spiti Note Deep Link (spiti://note)
+// MARK: - Spiti Note Deep Link (spiti://<group><path> and spiti://note)
 
 struct SpitiNoteDeepLink: Equatable, Hashable, Sendable {
     static let localGroupToken = "local"
+    private static let reservedHosts: Set<String> = ["invite", "pair", "folder"]
 
     let groupID: UUID?
+    let groupName: String?
     let path: String
     let itemID: String?
     let disposition: OpenDisposition?
+
+    /// Converts a group name into a lowercased ASCII slug matching `spiti_host::config::slugify_group_name`.
+    static func slugifyGroupName(_ name: String) -> String {
+        var out = ""
+        var prevDash = false
+        for scalar in name.unicodeScalars {
+            let v = scalar.value
+            let isAsciiAlphaNum = (v >= 0x30 && v <= 0x39) || (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A)
+            if isAsciiAlphaNum {
+                out.append(Character(scalar).lowercased())
+                prevDash = false
+            } else if !out.isEmpty && !prevDash {
+                out.append("-")
+                prevDash = true
+            }
+        }
+        while out.hasSuffix("-") {
+            out.removeLast()
+        }
+        return out
+    }
 
     init?(
         groupID: UUID?,
@@ -22,7 +45,27 @@ struct SpitiNoteDeepLink: Equatable, Hashable, Sendable {
     ) {
         guard let normalized = Self.normalizePath(path) else { return nil }
         self.groupID = groupID
+        self.groupName = nil
         self.path = normalized
+        if let itemID, !itemID.isEmpty {
+            self.itemID = itemID
+        } else {
+            self.itemID = nil
+        }
+        self.disposition = disposition
+    }
+
+    init?(
+        groupName: String?,
+        path: String,
+        itemID: String? = nil,
+        disposition: OpenDisposition? = nil
+    ) {
+        guard let normalized = Self.normalizePath(path) else { return nil }
+        let slug = groupName.map(Self.slugifyGroupName) ?? ""
+        self.groupID = nil
+        self.groupName = (slug.isEmpty || slug == Self.localGroupToken) ? nil : slug
+        self.path = normalized.hasPrefix("/") ? normalized : "/\(normalized)"
         if let itemID, !itemID.isEmpty {
             self.itemID = itemID
         } else {
@@ -33,25 +76,65 @@ struct SpitiNoteDeepLink: Equatable, Hashable, Sendable {
 
     init?(url: URL) {
         guard url.scheme?.lowercased() == "spiti",
-              url.host?.lowercased() == "note",
-              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let items = components.queryItems
+              let rawHost = url.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawHost.isEmpty,
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         else {
             return nil
         }
 
-        let rawPath = items.first(where: { $0.name == "path" })?.value ?? ""
-        guard let normalized = Self.normalizePath(rawPath) else { return nil }
+        let host = rawHost.lowercased()
+        guard !Self.reservedHosts.contains(host) else { return nil }
 
-        let rawGroup = items.first(where: { $0.name == "group" })?.value?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let parsedGroup: UUID?
-        if let rawGroup, !rawGroup.isEmpty, rawGroup.lowercased() != Self.localGroupToken {
-            guard let uuid = UUID(uuidString: rawGroup) else { return nil }
-            parsedGroup = uuid
-        } else {
-            parsedGroup = nil
+        let items = components.queryItems ?? []
+
+        // Query-parameter form: spiti://note?group=<uuid|local>&path=<path>
+        if host == "note", items.contains(where: { $0.name == "path" }) {
+            let rawPath = items.first(where: { $0.name == "path" })?.value ?? ""
+            guard let normalized = Self.normalizePath(rawPath) else { return nil }
+
+            let rawGroup = items.first(where: { $0.name == "group" })?.value?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let parsedGroupID: UUID?
+            let parsedGroupName: String?
+            if let rawGroup, !rawGroup.isEmpty, rawGroup.lowercased() != Self.localGroupToken {
+                guard let uuid = UUID(uuidString: rawGroup) else { return nil }
+                parsedGroupID = uuid
+                parsedGroupName = nil
+            } else {
+                parsedGroupID = nil
+                parsedGroupName = nil
+            }
+
+            let rawItem = items.first(where: { $0.name == "item" })?.value
+            let rawDisposition = items.first(where: { $0.name == "disposition" })?.value?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            let parsedDisposition: OpenDisposition?
+            if let rawDisposition, !rawDisposition.isEmpty {
+                guard let mapped = Self.parseDisposition(rawDisposition) else { return nil }
+                parsedDisposition = mapped
+            } else {
+                parsedDisposition = nil
+            }
+
+            self.groupID = parsedGroupID
+            self.groupName = parsedGroupName
+            self.path = normalized
+            self.itemID = (rawItem?.isEmpty == false) ? rawItem : nil
+            self.disposition = parsedDisposition
+            return
         }
+
+        // Reject bare `spiti://note` without a path query or path component.
+        let rawPath = components.path
+        if host == "note", rawPath.isEmpty {
+            return nil
+        }
+
+        // Canonical URI format: spiti://<group-name><logical-path>
+        let normalizedPathInput = rawPath.isEmpty ? "/" : rawPath
+        guard let normalized = Self.normalizePath(normalizedPathInput) else { return nil }
 
         let rawItem = items.first(where: { $0.name == "item" })?.value
         let rawDisposition = items.first(where: { $0.name == "disposition" })?.value?
@@ -65,13 +148,35 @@ struct SpitiNoteDeepLink: Equatable, Hashable, Sendable {
             parsedDisposition = nil
         }
 
-        self.groupID = parsedGroup
+        self.groupID = nil
+        self.groupName = (host == Self.localGroupToken) ? nil : host
         self.path = normalized
         self.itemID = (rawItem?.isEmpty == false) ? rawItem : nil
         self.disposition = parsedDisposition
     }
 
+    var uri: URL {
+        var components = URLComponents()
+        components.scheme = "spiti"
+        components.host = groupName ?? Self.localGroupToken
+        components.path = path.hasPrefix("/") ? path : "/\(path)"
+        var queryItems: [URLQueryItem] = []
+        if let itemID {
+            queryItems.append(URLQueryItem(name: "item", value: itemID))
+        }
+        if let disposition, let value = Self.dispositionQueryValue(disposition) {
+            queryItems.append(URLQueryItem(name: "disposition", value: value))
+        }
+        if !queryItems.isEmpty {
+            components.queryItems = queryItems
+        }
+        return components.url!
+    }
+
     var url: URL {
+        if groupName != nil {
+            return uri
+        }
         var components = URLComponents()
         components.scheme = "spiti"
         components.host = "note"
@@ -90,8 +195,15 @@ struct SpitiNoteDeepLink: Equatable, Hashable, Sendable {
     }
 
     static func isSpitiNoteURL(_ url: URL?) -> Bool {
-        guard let url else { return false }
-        return url.scheme?.lowercased() == "spiti" && url.host?.lowercased() == "note"
+        guard let url,
+              url.scheme?.lowercased() == "spiti",
+              let host = url.host?.lowercased(),
+              !host.isEmpty,
+              !reservedHosts.contains(host)
+        else {
+            return false
+        }
+        return true
     }
 }
 

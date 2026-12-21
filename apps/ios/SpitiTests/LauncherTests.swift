@@ -28,20 +28,20 @@ final class LauncherTests: XCTestCase {
     private func makeSampleGlobalCommands() -> [LauncherCommandDescriptor] {
         [
             LauncherCommandDescriptor(
-                id: "copy-relative-path",
-                title: "Copy Relative File Path",
+                id: "copy-uri",
+                title: "Copy URI",
                 subtitle: nil,
                 category: .clipboard,
-                systemImage: "doc.on.doc",
-                keywords: ["copy", "path", "relative", "file"]
+                systemImage: "link",
+                keywords: ["copy", "uri", "url", "link", "spiti", "path", "relative"]
             ),
             LauncherCommandDescriptor(
                 id: "copy-full-path",
-                title: "Copy Full File Path",
+                title: "Copy Absolute Path",
                 subtitle: nil,
                 category: .clipboard,
                 systemImage: "doc.on.clipboard",
-                keywords: ["copy", "full", "absolute", "mirror", "disk"]
+                keywords: ["copy", "absolute", "full", "path", "mirror", "disk"]
             ),
             LauncherCommandDescriptor(
                 id: "delete-note",
@@ -285,12 +285,12 @@ final class LauncherTests: XCTestCase {
         XCTAssertTrue(emptyCommands.allSatisfy(\.isCommand))
         XCTAssertEqual(
             emptyCommands.compactMap { $0.commandDescriptor?.id },
-            ["open-settings", "copy-full-path", "copy-relative-path", "delete-note", "split-right"]
+            ["open-settings", "copy-full-path", "copy-uri", "delete-note", "split-right"]
         )
 
         // Fuzzy, keyword, and multi-token matching
         let copyPath = LauncherRanker.rank(tab: .commands, query: "copy path", entries: entries, globalCommands: commands)
-        XCTAssertEqual(Set(copyPath.compactMap { $0.commandDescriptor?.id }), ["copy-relative-path", "copy-full-path"])
+        XCTAssertEqual(Set(copyPath.compactMap { $0.commandDescriptor?.id }), ["copy-uri", "copy-full-path"])
         XCTAssertFalse(copyPath[0].matchedTitleIndices.isEmpty)
 
         let mirror = LauncherRanker.rank(tab: .commands, query: "mirror", entries: entries, globalCommands: commands)
@@ -499,13 +499,22 @@ final class LauncherTests: XCTestCase {
             CommandPalettePathFormatter.fullFilePath(for: rawPath, mirrorFolderURL: mirrorURL),
             "/Users/pablo/SpitiMirror/projects/spiti/ideas/launcher.md"
         )
-        XCTAssertEqual(CommandPalettePathFormatter.wikilink(for: rawPath), "[[projects/spiti/ideas/launcher]]")
 
-        let groupID = UUID()
-        let deepLinkStr = CommandPalettePathFormatter.spitiLink(for: rawPath, groupID: groupID)
-        let parsed = URL(string: deepLinkStr).flatMap { SpitiNoteDeepLink(url: $0) }
-        XCTAssertEqual(parsed?.groupID, groupID)
-        XCTAssertEqual(parsed?.path, "projects/spiti/ideas/launcher.md")
+        let uri = CommandPalettePathFormatter.uri(for: rawPath, groupName: "Personal")
+        XCTAssertEqual(uri, "spiti://personal/projects/spiti/ideas/launcher")
+        let parsed = URL(string: uri).flatMap { SpitiNoteDeepLink(url: $0) }
+        XCTAssertNil(parsed?.groupID)
+        XCTAssertEqual(parsed?.groupName, "personal")
+        XCTAssertEqual(parsed?.path, "/projects/spiti/ideas/launcher")
+
+        XCTAssertEqual(
+            CommandPalettePathFormatter.uri(for: "README.md", groupName: "Family Notes"),
+            "spiti://family-notes/"
+        )
+        XCTAssertEqual(
+            CommandPalettePathFormatter.uri(for: rawPath, groupName: nil),
+            "spiti://local/projects/spiti/ideas/launcher"
+        )
     }
 
     // MARK: - Key Commands (Esc, Cmd+1..4, Option+P) & Hotkey Defaults

@@ -227,8 +227,20 @@ enum WorkspaceSidebarTree {
         let isDirectlyArchived: Bool
         let leafIconKind: WorkspaceSidebarIconKind
         let containerIconKind: WorkspaceSidebarIconKind
+        let directoryLeafIconKind: WorkspaceSidebarIconKind
+        let directoryContainerIconKind: WorkspaceSidebarIconKind
+        let hasInternalLinks: Bool
         let checklistLinkedTargets: Set<String>
         let hasChecklistItems: Bool
+
+        func iconKind(isDirectory: Bool, hasChildren: Bool) -> WorkspaceSidebarIconKind {
+            switch (isDirectory, hasChildren) {
+            case (false, false): leafIconKind
+            case (false, true): containerIconKind
+            case (true, false): directoryLeafIconKind
+            case (true, true): directoryContainerIconKind
+            }
+        }
     }
 
     /// Captures every property of a single note that can change `WorkspaceSidebarTree.build`.
@@ -247,6 +259,9 @@ enum WorkspaceSidebarTree {
                 isDirectlyArchived: false,
                 leafIconKind: .document,
                 containerIconKind: .folder,
+                directoryLeafIconKind: .folder,
+                directoryContainerIconKind: .folder,
+                hasInternalLinks: false,
                 checklistLinkedTargets: [],
                 hasChecklistItems: false
             )
@@ -270,6 +285,9 @@ enum WorkspaceSidebarTree {
             isDirectlyArchived: doc.isArchived && !WorkspacePath.isRoot(path),
             leafIconKind: resolveIconKind(metrics: metrics, isDirectory: false, hasChildren: false),
             containerIconKind: resolveIconKind(metrics: metrics, isDirectory: false, hasChildren: true),
+            directoryLeafIconKind: resolveIconKind(metrics: metrics, isDirectory: true, hasChildren: false),
+            directoryContainerIconKind: resolveIconKind(metrics: metrics, isDirectory: true, hasChildren: true),
+            hasInternalLinks: metrics.internalLinkCount > 0,
             checklistLinkedTargets: links,
             hasChecklistItems: hasChecklist
         )
@@ -279,6 +297,7 @@ enum WorkspaceSidebarTree {
         from entries: [WorkspaceEntrySummary],
         pathCatalog: LogicalPathCatalog? = nil,
         textForPath: ((String) -> String)? = nil,
+        signatureForPath: ((String) -> SidebarSignature?)? = nil,
         includeHidden: Bool = false,
         isHiddenDirectory: ((String) -> Bool)? = nil,
         sortForDirectory: ((String) -> SortSpec)? = nil,
@@ -332,16 +351,18 @@ enum WorkspaceSidebarTree {
             }
         }
 
-        let rootChecklistLinks = checklistLinkedTargetPaths(
-            in: textForPath?(WorkspacePath.rootStoragePath),
-            from: WorkspacePath.rootStoragePath,
-            companionDirectory: "",
-            pathCatalog: catalog
-        )
+        let rootChecklistLinks = signatureForPath?(WorkspacePath.rootStoragePath)?.checklistLinkedTargets
+            ?? checklistLinkedTargetPaths(
+                in: textForPath?(WorkspacePath.rootStoragePath),
+                from: WorkspacePath.rootStoragePath,
+                companionDirectory: "",
+                pathCatalog: catalog
+            )
         return buildNodes(
             in: root,
             pathCatalog: catalog,
             textForPath: textForPath,
+            signatureForPath: signatureForPath,
             contactPaths: contactPaths,
             parentChecklistLinks: rootChecklistLinks,
             isHiddenDirectory: isHiddenDirectory,
@@ -1070,6 +1091,7 @@ enum WorkspaceSidebarTree {
         in bucket: FolderBucket,
         pathCatalog: LogicalPathCatalog,
         textForPath: ((String) -> String)?,
+        signatureForPath: ((String) -> SidebarSignature?)?,
         contactPaths: Set<String>,
         insideChecklist: Bool = false,
         parentChecklistLinks: Set<String> = [],
@@ -1087,30 +1109,38 @@ enum WorkspaceSidebarTree {
             let hasChildren = companion.map {
                 $0.readmeEntry != nil || !$0.leafFiles.isEmpty || !$0.subfolders.isEmpty
             } ?? false
-            let icon = classifyIcon(
-                forPath: leaf.path,
-                markdown: textForPath?(leaf.path),
-                isDirectory: false,
-                hasChildren: hasChildren,
-                contactPaths: contactPaths,
-                pathCatalog: pathCatalog
-            )
+            let cachedSig = signatureForPath?(leaf.path)
+            let icon: WorkspaceSidebarIconKind
+            if let sig = cachedSig, contactPaths.isEmpty || !sig.hasInternalLinks {
+                icon = sig.iconKind(isDirectory: false, hasChildren: hasChildren)
+            } else {
+                icon = classifyIcon(
+                    forPath: leaf.path,
+                    markdown: textForPath?(leaf.path),
+                    isDirectory: false,
+                    hasChildren: hasChildren,
+                    contactPaths: contactPaths,
+                    pathCatalog: pathCatalog
+                )
+            }
             let childInsideChecklist = insideChecklist || (icon == .checklist)
             var childNodes: [WorkspaceSidebarNode] = []
 
             if let companion {
                 absorbedSubfolders.insert(stemKey)
-                let parentChecklistLinks = checklistLinkedTargetPaths(
-                    in: textForPath?(leaf.path),
-                    from: leaf.path,
-                    companionDirectory: companion.fullDirPath,
-                    pathCatalog: pathCatalog
-                )
+                let parentChecklistLinks = cachedSig?.checklistLinkedTargets
+                    ?? checklistLinkedTargetPaths(
+                        in: textForPath?(leaf.path),
+                        from: leaf.path,
+                        companionDirectory: companion.fullDirPath,
+                        pathCatalog: pathCatalog
+                    )
                 childNodes.append(
                     contentsOf: buildNodes(
                         in: companion,
                         pathCatalog: pathCatalog,
                         textForPath: textForPath,
+                        signatureForPath: signatureForPath,
                         contactPaths: contactPaths,
                         insideChecklist: childInsideChecklist,
                         parentChecklistLinks: parentChecklistLinks,
@@ -1121,13 +1151,21 @@ enum WorkspaceSidebarTree {
                     )
                 )
             }
-            if shouldHideChecklistLeaf(
-                notePath: leaf.path,
-                hasVisibleChildren: !childNodes.isEmpty,
-                parentChecklistLinks: parentChecklistLinks,
-                markdown: textForPath?(leaf.path)
-            ) {
-                continue
+            if childNodes.isEmpty && parentChecklistLinks.contains(leaf.path.lowercased()) {
+                let hide: Bool
+                if let sig = cachedSig {
+                    hide = !sig.hasChecklistItems
+                } else {
+                    hide = shouldHideChecklistLeaf(
+                        notePath: leaf.path,
+                        hasVisibleChildren: false,
+                        parentChecklistLinks: parentChecklistLinks,
+                        markdown: textForPath?(leaf.path)
+                    )
+                }
+                if hide {
+                    continue
+                }
             }
             nodes.append(
                 WorkspaceSidebarNode(
@@ -1154,27 +1192,35 @@ enum WorkspaceSidebarTree {
             let notePath = subfolder.readmeEntry?.path ?? fallbackNotePath
             let title = subfolder.readmeEntry?.title ?? WorkspacePath.displayName(forDirectory: subfolder.fullDirPath)
             let nodeID = subfolder.readmeEntry?.path ?? "dir:\(subfolder.fullDirPath)"
-            let readmeMarkdown = subfolder.readmeEntry.flatMap { textForPath?($0.path) }
+            let cachedSig = subfolder.readmeEntry.flatMap { signatureForPath?($0.path) }
             let hasChildren = !subfolder.leafFiles.isEmpty || !subfolder.subfolders.isEmpty
-            let icon = classifyIcon(
-                forPath: notePath,
-                markdown: readmeMarkdown,
-                isDirectory: true,
-                hasChildren: hasChildren,
-                contactPaths: contactPaths,
-                pathCatalog: pathCatalog
-            )
+            let icon: WorkspaceSidebarIconKind
+            if let sig = cachedSig, contactPaths.isEmpty || !sig.hasInternalLinks {
+                icon = sig.iconKind(isDirectory: true, hasChildren: hasChildren)
+            } else {
+                let readmeMarkdown = subfolder.readmeEntry.flatMap { textForPath?($0.path) }
+                icon = classifyIcon(
+                    forPath: notePath,
+                    markdown: readmeMarkdown,
+                    isDirectory: true,
+                    hasChildren: hasChildren,
+                    contactPaths: contactPaths,
+                    pathCatalog: pathCatalog
+                )
+            }
             let childInsideChecklist = insideChecklist || (icon == .checklist)
-            let subParentChecklistLinks = checklistLinkedTargetPaths(
-                in: readmeMarkdown,
-                from: notePath,
-                companionDirectory: subfolder.fullDirPath,
-                pathCatalog: pathCatalog
-            )
+            let subParentChecklistLinks = cachedSig?.checklistLinkedTargets
+                ?? checklistLinkedTargetPaths(
+                    in: subfolder.readmeEntry.flatMap { textForPath?($0.path) },
+                    from: notePath,
+                    companionDirectory: subfolder.fullDirPath,
+                    pathCatalog: pathCatalog
+                )
             let subChildren = buildNodes(
                 in: subfolder,
                 pathCatalog: pathCatalog,
                 textForPath: textForPath,
+                signatureForPath: signatureForPath,
                 contactPaths: contactPaths,
                 insideChecklist: childInsideChecklist,
                 parentChecklistLinks: subParentChecklistLinks,
@@ -1491,7 +1537,7 @@ struct WorkspaceSidebarHoistState: Equatable {
             switch selection {
             case .home:
                 reset()
-            case .search, .newDraft, .web, .whatsNew, .pendingUpdates, .none:
+            case .search, .newDraft, .web, .pluginPane, .whatsNew, .pendingUpdates, .none:
                 return
             case .note(let path):
                 if WorkspacePath.isRoot(path) {

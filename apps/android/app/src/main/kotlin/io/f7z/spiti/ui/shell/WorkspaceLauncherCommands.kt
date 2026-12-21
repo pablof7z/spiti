@@ -1,7 +1,6 @@
 package io.f7z.spiti.ui.shell
 
 import io.f7z.spiti.domain.invites.NotesInviteLinkParser
-import io.f7z.spiti.domain.markdown.formatWikilink
 import io.f7z.spiti.domain.views.LayeredSettingsResolver
 import io.f7z.spiti.domain.views.PathQuickActions
 import io.f7z.spiti.domain.views.QuickActionSurface
@@ -70,10 +69,9 @@ internal fun workspaceLauncherCommands(
             addCommand(WorkspaceCommandID.PAGE_SETTINGS, "Page Settings", "Note") { onPageAction(LauncherPageAction.SETTINGS) }
             addCommand(WorkspaceCommandID.NOTE_HISTORY, "Changes", "Note") { onPageAction(LauncherPageAction.CHANGES) }
             addCommand(WorkspaceCommandID.COPY_MARKDOWN, "Copy Markdown", "Clipboard") { onCopy(currentNote) }
-            addCommand(WorkspaceCommandID.COPY_RELATIVE_PATH, "Copy relative file path", "Clipboard") { onCopy(activeNotePath) }
-            addCommand(WorkspaceCommandID.COPY_WIKILINK, "Copy wikilink", "Clipboard") { onCopy(formatWikilink(logicalPath)) }
-            NotesInviteLinkParser.buildNoteDeepLinkUrl(groupId, activeNotePath)?.let { link ->
-                addCommand(WorkspaceCommandID.COPY_SPITI_LINK, "Copy Spiti link", "Clipboard") { onCopy(link) }
+            val activeGroupName = state.joinedGroups.firstOrNull { it.id == groupId }?.name
+            NotesInviteLinkParser.buildNoteUri(activeGroupName, logicalPath)?.let { uri ->
+                addCommand(WorkspaceCommandID.COPY_URI, "Copy URI", "Clipboard") { onCopy(uri) }
             }
         }
         addCommand(WorkspaceCommandID.LAUNCHER, "Quick Open", "Navigation") { onOpenLauncher(LauncherMode.QUICK_OPEN) }

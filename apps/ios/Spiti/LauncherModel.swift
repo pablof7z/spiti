@@ -550,26 +550,20 @@ enum CommandPalettePathFormatter {
         return mirrorFolderURL.appendingPathComponent(relative, isDirectory: false).path
     }
 
-    static func wikilink(for rawPath: String, in catalog: LogicalPathCatalog = .empty) -> String {
+    static func uri(
+        for rawPath: String,
+        in catalog: LogicalPathCatalog = .empty,
+        groupName: String?
+    ) -> String {
         let relative = relativePath(for: rawPath)
         let logical = catalog.logicalPath(forStorage: relative)
-        let inner = logical == "/" ? "README" : String(logical.dropFirst())
-        return "[[\(inner)]]"
-    }
-
-    static func spitiLink(for rawPath: String, groupID: UUID?) -> String {
-        let relative = relativePath(for: rawPath)
-        if let deepLink = SpitiNoteDeepLink(groupID: groupID, path: relative) {
-            return deepLink.url.absoluteString
+        if let deepLink = SpitiNoteDeepLink(groupName: groupName, path: logical) {
+            return deepLink.uri.absoluteString
         }
-        var components = URLComponents()
-        components.scheme = "spiti"
-        components.host = "note"
-        components.queryItems = [
-            URLQueryItem(name: "group", value: groupID?.uuidString.lowercased() ?? SpitiNoteDeepLink.localGroupToken),
-            URLQueryItem(name: "path", value: relative),
-        ]
-        return components.url?.absoluteString ?? "spiti://note?path=\(relative)"
+        let slug = groupName.map(SpitiNoteDeepLink.slugifyGroupName) ?? ""
+        let host = slug.isEmpty ? SpitiNoteDeepLink.localGroupToken : slug
+        let normalizedLogical = logical.hasPrefix("/") ? logical : "/\(logical)"
+        return "spiti://\(host)\(normalizedLogical)"
     }
 }
 

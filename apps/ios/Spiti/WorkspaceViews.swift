@@ -405,8 +405,12 @@ struct WorkspaceRootView: View {
         } else {
             controller = WorkspaceLayoutController(layoutStore: store.layoutStore)
         }
-        controller.onPanesClosed = { [weak pool] ids in
+        controller.onPanesClosed = { [weak pool, weak store] ids in
             pool?.evict(paneIDs: ids)
+            store?.pluginHost.notifyPanesClosed(ids)
+        }
+        controller.onDuplicatePluginPaneForSplit = { [weak store] paneID, descriptor in
+            store?.pluginHost.duplicateDescriptorForSplit(sourcePaneID: paneID, descriptor: descriptor)
         }
         self._webViewPool = StateObject(wrappedValue: pool)
         self._layoutController = StateObject(wrappedValue: controller)
@@ -555,7 +559,7 @@ struct WorkspaceRootView: View {
             return store.pathCatalog.companionDirectory(forStorage: path)
         case .newDraft(let draft):
             return draft.directory
-        case .home, .search, .web, .whatsNew, .pendingUpdates:
+        case .home, .search, .web, .pluginPane, .whatsNew, .pendingUpdates:
             return ""
         }
     }
@@ -1310,6 +1314,13 @@ struct WorkspaceRootView: View {
             #else
             EmptyView()
             #endif
+        case .pluginPane(let descriptor):
+            UnavailablePluginView(
+                pluginID: descriptor.pluginID,
+                logicalPath: descriptor.title,
+                reason: .notCompiled,
+                onOpenPluginSettings: openSettings
+            )
         case .whatsNew, .pendingUpdates:
             EmptyView()
         }
@@ -1798,7 +1809,7 @@ struct WorkspaceRootView: View {
                 return store.exists(WorkspacePath.rootStoragePath) ? WorkspacePath.rootStoragePath : nil
             case .note(let path):
                 return store.exists(path) ? path : nil
-            case .newDraft, .search, .web, .whatsNew, .pendingUpdates:
+            case .newDraft, .search, .web, .pluginPane, .whatsNew, .pendingUpdates:
                 return nil
             }
         }
@@ -1824,7 +1835,7 @@ struct WorkspaceRootView: View {
             return store.exists(WorkspacePath.rootStoragePath) ? WorkspacePath.rootStoragePath : nil
         case .note(let path):
             return store.exists(path) ? path : nil
-        case .newDraft, .search, .web, .whatsNew, .pendingUpdates:
+        case .newDraft, .search, .web, .pluginPane, .whatsNew, .pendingUpdates:
             return nil
         }
     }
@@ -2065,13 +2076,15 @@ struct WorkspaceRootView: View {
 
         // 3. Note-only commands (only when an owning note/README exists at this path)
         if let notePath = scopeNotePath {
-            let relativePath = CommandPalettePathFormatter.relativePath(for: notePath)
+            let noteURI = CommandPalettePathFormatter.uri(
+                for: notePath,
+                in: store.pathCatalog,
+                groupName: store.groupName
+            )
             let fullPath = CommandPalettePathFormatter.fullFilePath(
                 for: notePath,
                 mirrorFolderURL: store.markdownFolderURL
             )
-            let wikilink = CommandPalettePathFormatter.wikilink(for: notePath, in: store.pathCatalog)
-            let spitiLink = CommandPalettePathFormatter.spitiLink(for: notePath, groupID: store.groupID)
             let pinned = store.isPinned(path: notePath)
 
             if isActiveNote {
@@ -2140,18 +2153,12 @@ struct WorkspaceRootView: View {
                 commandPalettePageSettingsPath = notePath
             }
 
-            addCopy("copy-relative-path", title: "Copy Relative File Path", systemImage: "doc.on.doc",
-                    keywords: ["copy", "path", "relative", "file", "markdown"],
-                    toast: "Copied relative path") { relativePath }
-            addCopy("copy-full-path", title: "Copy Full File Path", systemImage: "doc.on.clipboard",
-                    keywords: ["copy", "full", "absolute", "path", "mirror", "disk", "file"],
-                    toast: "Copied full file path") { fullPath }
-            addCopy("copy-wikilink", title: "Copy Wikilink", systemImage: "link",
-                    keywords: ["copy", "wiki", "wikilink", "link", "reference"],
-                    toast: "Copied wikilink") { wikilink }
-            addCopy("copy-spiti-link", title: "Copy Spiti Link", systemImage: "link.circle",
-                    keywords: ["copy", "spiti", "deep link", "url", "uri", "link"],
-                    toast: "Copied Spiti link") { spitiLink }
+            addCopy("copy-uri", title: "Copy URI", systemImage: "link",
+                    keywords: ["copy", "uri", "url", "link", "spiti", "path", "relative", "deep link"],
+                    toast: "Copied URI") { noteURI }
+            addCopy("copy-full-path", title: "Copy Absolute Path", systemImage: "doc.on.clipboard",
+                    keywords: ["copy", "absolute", "full", "path", "mirror", "disk", "file"],
+                    toast: "Copied absolute path") { fullPath }
             addCopy("copy-markdown", title: "Copy Markdown Content", systemImage: "doc.plaintext",
                     keywords: ["copy", "markdown", "md", "content", "source", "text"],
                     toast: "Copied Markdown content") { store.text(for: notePath) }

@@ -710,12 +710,15 @@ public protocol PluginHostContext: AnyObject {
     func presentSheet(_ view: AnyView)
     func dismissSheet()
     func noteProperties(for logicalPath: String) -> [String: String]
+    func noteBody(for logicalPath: String) -> String?
     func noteBindings(propertyKey: String) -> [(logicalPath: String, value: String)]
     func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> PluginVirtualPage
     func readVirtualResource(at logicalPath: String) async throws -> PluginArtifactPayload
     func invokeVirtualAction(at logicalPath: String, actionID: String, payloadJSON: String) async throws -> PluginActionResult
     func pollVirtualDelta(at logicalPath: String, sinceCursor: String?, timeoutMs: UInt32) async throws -> PluginProviderDelta?
     func openPath(_ logicalPath: String)
+    func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginPaneOpenDisposition)
+    func updatePluginPane(paneID: UUID, title: String?, payloadJSON: String?)
     var noteData: any PluginNoteDataHost { get }
     var editor: any PluginEditorHost { get }
     var localStore: SpitiLocalStore { get }
@@ -751,7 +754,10 @@ public extension PluginHostContext {
     func removeGroupMember(id: String) throws {}
     func presentSheet(_ view: AnyView) {}
     func dismissSheet() {}
+    func noteBody(for logicalPath: String) -> String? { nil }
     func noteBindings(propertyKey: String) -> [(logicalPath: String, value: String)] { [] }
+    func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginPaneOpenDisposition) {}
+    func updatePluginPane(paneID: UUID, title: String?, payloadJSON: String?) {}
 }
 
 /// Root UI protocol implemented by every compiled Swift plugin package.
@@ -944,6 +950,80 @@ public protocol PluginComputedPropertyProviding: SpitiUIPlugin {
         context: any PluginHostContext,
         sink: PluginMetadataSink
     )
+}
+
+/// Serializable descriptor for a plugin-owned workspace pane (tab or split leaf).
+public struct PluginPaneDescriptor: Codable, Hashable, Sendable {
+    public let pluginID: String
+    public let paneKind: String
+    public let payloadJSON: String
+    public let title: String
+    public let systemImage: String
+
+    public init(
+        pluginID: String,
+        paneKind: String,
+        payloadJSON: String = "{}",
+        title: String,
+        systemImage: String = "puzzlepiece.extension"
+    ) {
+        self.pluginID = pluginID
+        self.paneKind = paneKind
+        self.payloadJSON = payloadJSON
+        self.title = title
+        self.systemImage = systemImage
+    }
+}
+
+/// How a plugin requests a new pane to be opened in the workspace layout.
+public enum PluginPaneOpenDisposition: String, Hashable, Sendable {
+    case newTab
+    case splitRight
+    case splitBelow
+    case currentPane
+}
+
+/// Opt-in capability for plugins that contribute first-class workspace panes (tabs & splits).
+@MainActor
+public protocol PluginPaneProviding: SpitiUIPlugin {
+    func makePaneView(
+        paneID: UUID,
+        descriptor: PluginPaneDescriptor,
+        isActive: Bool,
+        context: any PluginHostContext
+    ) -> AnyView?
+
+    func makePaneToolbar(
+        paneID: UUID,
+        descriptor: PluginPaneDescriptor,
+        maxWidth: CGFloat,
+        context: any PluginHostContext
+    ) -> AnyView?
+
+    func duplicateDescriptorForSplit(
+        sourcePaneID: UUID,
+        descriptor: PluginPaneDescriptor,
+        context: any PluginHostContext
+    ) -> PluginPaneDescriptor?
+
+    func onPanesClosed(_ paneIDs: [UUID])
+}
+
+public extension PluginPaneProviding {
+    func makePaneToolbar(
+        paneID: UUID,
+        descriptor: PluginPaneDescriptor,
+        maxWidth: CGFloat,
+        context: any PluginHostContext
+    ) -> AnyView? { nil }
+
+    func duplicateDescriptorForSplit(
+        sourcePaneID: UUID,
+        descriptor: PluginPaneDescriptor,
+        context: any PluginHostContext
+    ) -> PluginPaneDescriptor? { nil }
+
+    func onPanesClosed(_ paneIDs: [UUID]) {}
 }
 
 /// Default per-group enable/disable Settings form automatically provided to any

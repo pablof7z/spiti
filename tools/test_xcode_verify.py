@@ -22,7 +22,7 @@ def make_fake_xcodebuild(directory: pathlib.Path) -> pathlib.Path:
     script = directory / "fake-xcodebuild.py"
     script.write_text(
         """#!/usr/bin/env python3
-import json, os, pathlib, sys, time
+import fcntl, json, os, pathlib, sys, time
 
 args = sys.argv[1:]
 mode = os.environ.get("FAKE_MODE", "record")
@@ -33,6 +33,14 @@ if "-derivedDataPath" in args:
     dd = pathlib.Path(args[args.index("-derivedDataPath") + 1])
 
 if dd is not None:
+    if os.environ.get("FAKE_REQUIRE_LOCAL_LOCK") == "1":
+        with (dd.parent / "build.lock").open("rb") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                raise AssertionError("Xcode started without the local output lock")
     if os.environ.get("FAKE_CREATE_LOGS") == "1":
         log_dir = dd / "Logs" / "Test" / "fake.xcresult"
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -68,12 +76,41 @@ if record_path:
     return script
 
 
+def make_fake_build_slot(directory: pathlib.Path) -> pathlib.Path:
+    script = directory / "build-slot"
+    script.write_text(
+        """#!/usr/bin/env python3
+import json, os, pathlib, subprocess, sys
+
+args = sys.argv[1:]
+assert args[:4] == ["run", "--label", "Household Xcode", "--"], args
+cache = pathlib.Path(os.environ["SPITI_XCODE_VERIFY_CACHE_DIR"])
+before = cache.exists()
+rc = int(os.environ.get("FAKE_SLOT_REJECT", "0"))
+if rc == 0:
+    rc = subprocess.run(args[4:]).returncode
+if record := os.environ.get("FAKE_SLOT_RECORD"):
+    export = os.environ.get("FAKE_SLOT_EXPORT")
+    pathlib.Path(record).write_text(json.dumps({
+        "cache_before_admission": before,
+        "logs_at_release": (cache / "slot-0" / "Logs").exists(),
+        "export_at_release": pathlib.Path(export).is_file() if export else False,
+    }))
+sys.exit(rc)
+""",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    return script
+
+
 class XcodeVerifyTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.tmp_path = pathlib.Path(self.tmp.name)
         self.cache_dir = self.tmp_path / "cache"
         self.fake_bin = make_fake_xcodebuild(self.tmp_path)
+        self.fake_slot = make_fake_build_slot(self.tmp_path)
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
@@ -88,7 +125,8 @@ class XcodeVerifyTests(unittest.TestCase):
         env.pop("SPITI_XCODE_VERIFY_MAX_CACHE_GB", None)
         env.pop("SPITI_XCODE_VERIFY_MIN_COLD_FREE_GB", None)
         env.pop("SPITI_XCODE_VERIFY_SKIP_DISK_CHECK", None)
-        env.pop("SPITI_XCODE_VERIFY_TEST_CPU_BRAND", None)
+        env["SPITI_XCODE_VERIFY_TEST_CPU_BRAND"] = "Test host"
+        env["SPITI_XCODE_VERIFY_TEST_BUILD_SLOT"] = str(self.fake_slot)
         env.pop("SPITI_XCODE_VERIFY_TEST_FREE_BYTES", None)
         env.update(extra)
         return env
@@ -111,6 +149,62 @@ class XcodeVerifyTests(unittest.TestCase):
         (app / "marker.txt").write_text(f"warm-{slice_name}")
         (inter / "state.bin").write_text("inter")
         return slot
+
+    def test_global_admission_precedes_local_lock_and_outlasts_export_and_cleanup(self) -> None:
+        record = self.tmp_path / "slot.json"
+        exported = self.tmp_path / "exported"
+        result = subprocess.run(
+            [str(XCODE_VERIFY), "--export-product", f".={exported}", "build", "-scheme", "Spiti"],
+            env=self.m3_env(
+                80.0,
+                FAKE_SLOT_RECORD=str(record),
+                FAKE_SLOT_EXPORT=str(exported / "SpitiUIReview.xctestrun"),
+                FAKE_CREATE_PRODUCT="1",
+                FAKE_CREATE_LOGS="1",
+                FAKE_REQUIRE_LOCAL_LOCK="1",
+            ),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(record.read_text()), {
+            "cache_before_admission": False,
+            "logs_at_release": False,
+            "export_at_release": True,
+        })
+
+    def test_global_rejection_prevents_disk_admission_and_xcode(self) -> None:
+        record = self.tmp_path / "slot.json"
+        launched = self.tmp_path / "xcode.json"
+        result = subprocess.run(
+            [str(XCODE_VERIFY), "build"],
+            env=self.m3_env(
+                1.0, FAKE_SLOT_REJECT="75", FAKE_SLOT_RECORD=str(record), FAKE_RECORD=str(launched)
+            ),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertFalse(json.loads(record.read_text())["cache_before_admission"])
+        self.assertFalse(self.cache_dir.exists())
+        self.assertFalse(launched.exists())
+
+    def test_m3_requires_coordinator_for_heavy_commands_only(self) -> None:
+        self.fake_slot.unlink()
+        launched = self.tmp_path / "xcode.json"
+        env = self.m3_env(80.0, FAKE_RECORD=str(launched), SPITI_XCODE_VERIFY_SKIP_DISK_CHECK="1")
+        result = subprocess.run(
+            [str(XCODE_VERIFY), "test"], env=env, capture_output=True, text=True, timeout=10
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("could not start build-slot", result.stderr)
+        self.assertFalse(launched.exists())
+        self.assertFalse(self.cache_dir.exists())
+
+        subprocess.run([str(XCODE_VERIFY), "-version"], env=env, check=True, timeout=10)
+        self.assertTrue(launched.exists())
 
     def test_injects_warm_slot_spm_jobs_and_no_index_store(self) -> None:
         rec = self.tmp_path / "rec.json"

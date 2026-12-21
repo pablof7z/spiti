@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 
 enum WorkspaceSidebarSelection: Hashable {
@@ -6,6 +7,7 @@ enum WorkspaceSidebarSelection: Hashable {
     case note(path: String)
     case newDraft(NewNoteDraft)
     case web(url: String)
+    case pluginPane(PluginPaneDescriptor)
     case whatsNew(markdown: String)
     case pendingUpdates
 
@@ -15,7 +17,7 @@ enum WorkspaceSidebarSelection: Hashable {
             return WorkspacePath.rootStoragePath
         case .note(let path):
             return path
-        case .search, .newDraft, .web, .whatsNew, .pendingUpdates:
+        case .search, .newDraft, .web, .pluginPane, .whatsNew, .pendingUpdates:
             return nil
         }
     }
@@ -23,6 +25,16 @@ enum WorkspaceSidebarSelection: Hashable {
     var isWeb: Bool {
         if case .web = self { return true }
         return false
+    }
+
+    var isPluginPane: Bool {
+        if case .pluginPane = self { return true }
+        return false
+    }
+
+    var pluginPaneDescriptor: PluginPaneDescriptor? {
+        if case .pluginPane(let descriptor) = self { return descriptor }
+        return nil
     }
 
     var isTransientWhatsNew: Bool {
@@ -34,7 +46,7 @@ enum WorkspaceSidebarSelection: Hashable {
         switch self {
         case .whatsNew, .pendingUpdates:
             return true
-        case .home, .search, .note, .newDraft, .web:
+        case .home, .search, .note, .newDraft, .web, .pluginPane:
             return false
         }
     }
@@ -292,6 +304,34 @@ struct WorkspaceSplitView: View {
     private func attachPluginHost() {
         store.pluginHost.attach(store: store) { nextPath in
             onSelectHistoryTarget(.note(path: nextPath))
+        }
+        store.pluginHost.openPluginPaneHandler = { descriptor, disposition in
+            let target = WorkspaceSidebarSelection.pluginPane(descriptor)
+            #if targetEnvironment(macCatalyst)
+            if let controller = layoutController {
+                let containerSize = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
+                switch disposition {
+                case .newTab:
+                    controller.createTab(opening: target)
+                case .splitRight:
+                    if !controller.splitActivePane(axis: .vertical, opening: target, availableSize: containerSize) {
+                        controller.createTab(opening: target)
+                    }
+                case .splitBelow:
+                    if !controller.splitActivePane(axis: .horizontal, opening: target, availableSize: containerSize) {
+                        controller.createTab(opening: target)
+                    }
+                case .currentPane:
+                    controller.navigatePane(id: controller.activePaneID, to: target)
+                }
+                selection = controller.activeSelection
+                return
+            }
+            #endif
+            onSelectHistoryTarget(target)
+        }
+        store.pluginHost.updatePluginPaneHandler = { paneID, title, payloadJSON in
+            layoutController?.updatePluginPane(id: paneID, title: title, payloadJSON: payloadJSON)
         }
     }
 
@@ -1147,6 +1187,31 @@ struct WorkspaceSplitView: View {
             }
             #endif
 
+        case .pluginPane(let descriptor):
+            #if targetEnvironment(macCatalyst)
+            if let controller = layoutController {
+                pluginPaneContent(
+                    paneID: controller.activePaneID,
+                    descriptor: descriptor,
+                    isActive: true
+                )
+            } else {
+                UnavailablePluginView(
+                    pluginID: descriptor.pluginID,
+                    logicalPath: descriptor.title,
+                    reason: .notCompiled,
+                    onOpenPluginSettings: onShowSettings
+                )
+            }
+            #else
+            UnavailablePluginView(
+                pluginID: descriptor.pluginID,
+                logicalPath: descriptor.title,
+                reason: .notCompiled,
+                onOpenPluginSettings: onShowSettings
+            )
+            #endif
+
         case .whatsNew(let markdown):
             #if targetEnvironment(macCatalyst)
             MacWhatsNewTabView(markdown: markdown, store: store)
@@ -1486,6 +1551,8 @@ struct WorkspaceSplitView: View {
             return ("doc.text", nil, nil, nil)
         case .web:
             return ("globe", nil, nil, nil)
+        case .pluginPane(let descriptor):
+            return (descriptor.systemImage, nil, nil, nil)
         case .whatsNew:
             return ("sparkles", nil, nil, nil)
         case .pendingUpdates:
@@ -2103,6 +2170,13 @@ struct WorkspaceSplitView: View {
                 EmptyView()
             }
 
+        case .pluginPane(let descriptor):
+            pluginPaneContent(
+                paneID: pane.id,
+                descriptor: descriptor,
+                isActive: isActive
+            )
+
         case .whatsNew(let markdown):
             MacWhatsNewTabView(markdown: markdown, store: store)
 
@@ -2159,6 +2233,22 @@ struct WorkspaceSplitView: View {
                 maxWidth: maxWidth
             )
         }
+        if let descriptor = pane.selection.pluginPaneDescriptor {
+            if let toolbar = store.pluginHost.makePaneToolbar(
+                paneID: pane.id,
+                descriptor: descriptor,
+                maxWidth: maxWidth
+            ) {
+                let identity = "pluginPane|\(pane.id.uuidString)|\(descriptor.pluginID)|\(descriptor.title)|w=\(Int(maxWidth))"
+                return EquatableToolbarContent(identity: identity, view: toolbar)
+            }
+            return macBreadcrumbToolbarContent(
+                [MacBreadcrumb(title: descriptor.title, open: nil)],
+                paneID: pane.id,
+                targetIdentity: "pluginPane|\(pane.id.uuidString)|\(descriptor.title)",
+                maxWidth: maxWidth
+            )
+        }
         if let destination = macBreadcrumbDestination(for: pane.selection),
            let crumbs = macBreadcrumbs(for: destination, inPane: pane.id, controller: controller)
         {
@@ -2204,6 +2294,28 @@ struct WorkspaceSplitView: View {
                 session.navigateToUserInput(nextURL)
             }
         )
+    }
+
+    @ViewBuilder
+    private func pluginPaneContent(
+        paneID: UUID,
+        descriptor: PluginPaneDescriptor,
+        isActive: Bool
+    ) -> some View {
+        if let view = store.pluginHost.makePaneView(
+            paneID: paneID,
+            descriptor: descriptor,
+            isActive: isActive
+        ) {
+            view
+        } else {
+            UnavailablePluginView(
+                pluginID: descriptor.pluginID,
+                logicalPath: descriptor.title,
+                reason: store.pluginHost.isPluginEnabled(descriptor.pluginID) ? .notCompiled : .disabledInGroup,
+                onOpenPluginSettings: onShowSettings
+            )
+        }
     }
 
     @ViewBuilder

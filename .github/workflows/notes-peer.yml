@@ -14,6 +14,8 @@ on:
       - .bazelversion
       - rust-toolchain.toml
       - tools/bazelw
+      - tools/build_slot.py
+      - tools/test_bazelw.py
       - tools/worktree-rm
       - tools/xcode-verify
       - tools/xcode_test_results.py
@@ -86,6 +88,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 apps/ios/scripts/check-ios-guardrails.py
       - run: python3 -m unittest discover -s tools -p test_xcode_verify.py
+      - run: python3 -m unittest discover -s tools -p test_bazelw.py
 
   apple-framework:
     runs-on: macos-26

@@ -1,6 +1,7 @@
 import Combine
 import CoreGraphics
 import Foundation
+import SpitiPluginKit
 
 @MainActor
 final class WorkspaceLayoutController: ObservableObject {
@@ -13,6 +14,7 @@ final class WorkspaceLayoutController: ObservableObject {
     private var lastPersistedSnapshot: WorkspaceLayoutSnapshot?
     var ratioSaveDebounceNanoseconds: UInt64 = 250_000_000
     var onPanesClosed: (([UUID]) -> Void)?
+    var onDuplicatePluginPaneForSplit: ((UUID, PluginPaneDescriptor) -> PluginPaneDescriptor?)?
 
     init(
         layoutStore: WorkspaceLayoutStore? = nil,
@@ -91,7 +93,7 @@ final class WorkspaceLayoutController: ObservableObject {
     }
 
     var canClosePaneOrTab: Bool {
-        !isSingleTabSinglePane || activeSelection.isWeb || activeSelection.isTransientUpdatePane
+        !isSingleTabSinglePane || activeSelection.isWeb || activeSelection.isPluginPane || activeSelection.isTransientUpdatePane
     }
 
     // MARK: - Flush Registration
@@ -170,6 +172,10 @@ final class WorkspaceLayoutController: ObservableObject {
         let resolvedTarget: WorkspaceSidebarSelection = {
             if let target { return target }
             if case .newDraft = sourcePane.selection { return .home }
+            if case .pluginPane(let descriptor) = sourcePane.selection,
+               let duplicated = onDuplicatePluginPaneForSplit?(sourcePane.id, descriptor) {
+                return .pluginPane(duplicated)
+            }
             return sourcePane.selection
         }()
         let autoFocusPath = autoFocus ? resolvedTarget.activeNotePath : nil
@@ -312,7 +318,7 @@ final class WorkspaceLayoutController: ObservableObject {
         if closeTab(id: tabs[tabIdx].id) {
             return true
         }
-        if activeSelection.isWeb || activeSelection.isTransientUpdatePane {
+        if activeSelection.isWeb || activeSelection.isPluginPane || activeSelection.isTransientUpdatePane {
             resetSingleWebPaneToHome(id: id)
             return true
         }
@@ -327,7 +333,7 @@ final class WorkspaceLayoutController: ObservableObject {
         if tabs.count > 1 {
             return closeTab(id: activeTabID)
         }
-        if activeSelection.isWeb || activeSelection.isTransientUpdatePane {
+        if activeSelection.isWeb || activeSelection.isPluginPane || activeSelection.isTransientUpdatePane {
             resetSingleWebPaneToHome(id: activePaneID)
             return true
         }
@@ -540,6 +546,36 @@ final class WorkspaceLayoutController: ObservableObject {
         }
     }
 
+    func updatePluginPane(id paneID: UUID, title: String?, payloadJSON: String?) {
+        var changed = false
+        for idx in tabs.indices where tabs[idx].root.containsPane(id: paneID) {
+            tabs[idx].root = tabs[idx].root.updatingPane(id: paneID) { pane in
+                guard case .pluginPane(let current) = pane.selection else { return }
+                let trimmedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let nextTitle = (trimmedTitle?.isEmpty == false) ? trimmedTitle! : current.title
+                let nextPayload = payloadJSON ?? current.payloadJSON
+                let updated = PluginPaneDescriptor(
+                    pluginID: current.pluginID,
+                    paneKind: current.paneKind,
+                    payloadJSON: nextPayload,
+                    title: nextTitle,
+                    systemImage: current.systemImage
+                )
+                if updated != current {
+                    let nextSelection = WorkspaceSidebarSelection.pluginPane(updated)
+                    pane.selection = nextSelection
+                    if pane.historyIndex < pane.history.count, pane.history[pane.historyIndex].selection.isPluginPane {
+                        pane.history[pane.historyIndex] = WorkspaceHistoryEntry(selection: nextSelection)
+                    }
+                    changed = true
+                }
+            }
+        }
+        if changed {
+            scheduleDebouncedPersist()
+        }
+    }
+
     @discardableResult
     func goBackInActivePane() -> Bool {
         goBack(inPane: activePaneID)
@@ -696,7 +732,7 @@ final class WorkspaceLayoutController: ObservableObject {
                         updated.navigate(to: .home, recordHistory: false)
                         changed = true
                     }
-                case .home, .search, .whatsNew, .pendingUpdates:
+                case .home, .search, .pluginPane, .whatsNew, .pendingUpdates:
                     break
                 }
                 return updated
