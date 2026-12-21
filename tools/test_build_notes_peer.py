@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import pathlib
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
@@ -278,6 +280,95 @@ else:
             if time.monotonic() >= deadline:
                 self.fail(f"Timed out waiting for {message}")
             time.sleep(0.02)
+
+    def test_cancellation_keeps_admission_until_compiler_exits(self) -> None:
+        wt = make_fake_worktree(self.root, "cancel")
+        script = str(wt / "apps/ios/scripts/build-notes-peer.sh")
+        compiler = self.bin_dir / "rustc-fixture"
+        compiler.write_text(
+            """#!/usr/bin/env python3
+import os, pathlib, signal, time
+
+stopped = pathlib.Path(os.environ["COMPILER_STOPPING"])
+def stop(signum, frame):
+    stopped.touch()
+for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    signal.signal(signum, stop)
+pathlib.Path(os.environ["COMPILER_READY"]).touch()
+release = pathlib.Path(os.environ["COMPILER_RELEASE"])
+for _ in range(500):
+    if release.exists():
+        break
+    time.sleep(0.02)
+""",
+            encoding="utf-8",
+        )
+        compiler.chmod(0o755)
+        # Cargo's default signal dispositions let it exit while its compiler
+        # is still alive. subprocess.run closes the inherited cache lock in
+        # the compiler, so this checks the wrapper's own lock lifetime.
+        cargo = self.bin_dir / "cargo"
+        cargo.write_text(
+            "#!/usr/bin/env python3\n"
+            "import subprocess\n"
+            "subprocess.run(['rustc-fixture'], check=True)\n",
+            encoding="utf-8",
+        )
+
+        installed = os.environ.get("SPITI_TEST_INSTALLED_BUILD_SLOT")
+        hosts = [("Apple M1 Pro", str(self.root / "missing-slot"))]
+        if installed:
+            hosts.append(("Apple M3 Max", installed))
+        for brand, slot in hosts:
+            for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                with self.subTest(brand=brand, signal=sig.name):
+                    temp = self.root / f"{brand}-{sig.name}"
+                    temp.mkdir()
+                    state = temp / "slot"
+                    ready, stopping, release = (temp / name for name in ("ready", "stopping", "release"))
+                    m3 = slot == installed
+                    env = self.base_env(
+                        SPITI_NOTES_PEER_TEST_CPU_BRAND=brand,
+                        SPITI_NOTES_PEER_TEST_BUILD_SLOT=slot,
+                        BUILD_SLOT_STATE_DIR=str(state),
+                        COMPILER_READY=str(ready),
+                        COMPILER_STOPPING=str(stopping),
+                        COMPILER_RELEASE=str(release),
+                    )
+                    build_log = temp / "build.log"
+                    with build_log.open("w") as log:
+                        build = subprocess.Popen(
+                            [script], env=env, start_new_session=True,
+                            stdout=log, stderr=subprocess.STDOUT,
+                        )
+                    lock_paths = [self.shared_target.with_suffix(".lock")]
+                    if m3:
+                        lock_paths.append(state / "build.lock")
+                    try:
+                        self.wait_for(ready.exists, "compiler to launch")
+                        build.send_signal(sig)
+                        self.wait_for(stopping.exists, "compiler to receive cancellation")
+                        try:
+                            result = build.wait(timeout=0.25)
+                        except subprocess.TimeoutExpired:
+                            pass
+                        else:
+                            self.fail(f"Build exited with {result} before the compiler. {build_log.read_text()}")
+                        for lock_path in lock_paths:
+                            with lock_path.open("r+") as lock:
+                                with self.assertRaises(BlockingIOError):
+                                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        release.touch()
+                        self.assertEqual(build.wait(timeout=5), 128 + sig)
+                        for lock_path in lock_paths:
+                            with lock_path.open("r+") as lock:
+                                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        if m3:
+                            self.assertFalse((state / "holder.json").exists())
+                    finally:
+                        release.touch()
+                        if build.poll() is None:
+                            build.wait(timeout=5)
 
     def test_serializes_concurrent_worktrees_including_export(self) -> None:
         wt1 = make_fake_worktree(self.root, "wt1")
