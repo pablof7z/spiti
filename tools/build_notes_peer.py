@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import os
 import pathlib
 import shutil
+import signal
 import subprocess
 import sys
+import time
 
 from build_slot import enter_build_slot, is_m3_host
 
@@ -112,6 +115,106 @@ def enforce_budget(target_dir: pathlib.Path, max_bytes: int, max_gb: float, phas
         remove_tree(target_dir)
 
 
+def has_controlling_terminal() -> bool:
+    try:
+        fd = os.open("/dev/tty", os.O_RDONLY)
+    except OSError:
+        return False
+    os.close(fd)
+    return True
+
+
+def wait_for_build_group(group: int) -> None:
+    # The framework shell can exit before a compiler in its process group.
+    # Run ps outside that group and skip zombies, which have already exited.
+    worker = str(os.getpid())
+    group_id = str(group)
+    while True:
+        processes = subprocess.check_output(
+            ["/bin/ps", "-ax", "-o", "pid=,pgid=,stat="],
+            start_new_session=True,
+            text=True,
+        )
+        if not any(
+            pgid == group_id and pid != worker and not status.startswith("Z")
+            for pid, pgid, status in (row.split() for row in processes.splitlines())
+        ):
+            return
+        time.sleep(0.1)
+
+
+def run_framework(command: list[str], env: dict[str, str], lock_fd: int, *, admitted: bool) -> int:
+    # Build Slot and interactive shells put the worker in its own job group.
+    # Keep that group (and the controlling terminal) for Cargo and xcodebuild.
+    # Headless non-M3 callers may share a group with unrelated processes.
+    pgid = os.getpgrp()
+    group = pgid if pgid == os.getpid() else None
+    private_session = group is None and not has_controlling_terminal()
+    coordinator_signals_group = admitted and group is not None
+    child = None
+    interrupted = None
+    forwarded = False
+
+    def forward_interrupt() -> None:
+        nonlocal forwarded
+        if interrupted is None or child is None or forwarded:
+            return
+        forwarded = True
+        with contextlib.suppress(ProcessLookupError):
+            if group is not None:
+                os.killpg(group, interrupted)
+            elif child.returncode is None:
+                os.kill(child.pid, interrupted)
+
+    def interrupt(signum: int, _frame: object) -> None:
+        nonlocal interrupted
+        if interrupted is None:
+            interrupted = signum
+            # Build Slot already forwarded this signal to the foreground job.
+            if not coordinator_signals_group:
+                forward_interrupt()
+
+    with contextlib.ExitStack() as cleanup:
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            previous = signal.signal(signum, interrupt)
+            cleanup.callback(signal.signal, signum, previous)
+        if interrupted is not None:
+            return 128 + interrupted
+
+        inherited = (lock_fd,)
+        read_end = write_end = None
+        if group is None and not private_session:
+            # With job control disabled, the foreground group can also contain
+            # the calling shell. Track the framework's inherited writer instead.
+            read_end, write_end = os.pipe()
+            cleanup.callback(os.close, read_end)
+            inherited += (write_end,)
+
+        try:
+            running = subprocess.Popen(
+                command, env=env, start_new_session=private_session, pass_fds=inherited,
+            )
+        finally:
+            if write_end is not None:
+                os.close(write_end)
+
+        # A signal received during launch could predate the framework process.
+        interrupted_during_launch = interrupted is not None
+        if private_session:
+            group = running.pid
+        child = running
+        if interrupted_during_launch or not coordinator_signals_group:
+            forward_interrupt()
+        result = child.wait()
+        if group is not None:
+            wait_for_build_group(group)
+        elif read_end is not None:
+            os.read(read_end, 1)
+        if interrupted is not None:
+            return 128 + interrupted
+        return 128 - result if result < 0 else result
+
+
 def main(argv: list[str], *, admitted: bool = False) -> int:
     m3_host = is_m3_host(os.environ.get("SPITI_NOTES_PEER_TEST_CPU_BRAND"))
     script = pathlib.Path(__file__).resolve()
@@ -202,14 +305,13 @@ def main(argv: list[str], *, admitted: bool = False) -> int:
             cpus = os.cpu_count() or 4
             env["CARGO_BUILD_JOBS"] = str(min(8, max(2, cpus - 4)))
 
-        res = subprocess.run(["/bin/sh", str(framework_script), *argv], env=env)
+        result = run_framework(
+            ["/bin/sh", str(framework_script), *argv], env, lock_fd, admitted=admitted,
+        )
         enforce_budget(target_dir, max_bytes, max_gb, "post-export")
-        return res.returncode
+        return result
     finally:
-        try:
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
-        except OSError:
-            pass
+        # Inherited copies keep the cache locked if this process is killed.
         os.close(lock_fd)
 
 
