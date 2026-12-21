@@ -8,6 +8,7 @@ import hashlib
 import os
 import pathlib
 import shutil
+import signal
 import sys
 
 from build_slot import enter_build_slot, is_m3_host
@@ -207,6 +208,12 @@ def main(argv: list[str], *, admitted: bool = False) -> int:
             result = check_disk(command, resolve_output_base(workspace, output_base, output_user_root))
             if result:
                 return result
+    # Restore the Unix signal dispositions CPython ignores at startup before
+    # replacing it with the foreground shell and its Bazel client.
+    for name in ("SIGPIPE", "SIGXFZ", "SIGXFSZ"):
+        signum = getattr(signal, name, None)
+        if signum is not None:
+            signal.signal(signum, signal.SIG_DFL)
     os.execv("/bin/sh", ["/bin/sh", "-c", BAZEL_WORKER, str(script), workspace, *argv])
 
 

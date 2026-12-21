@@ -9,6 +9,7 @@ import json
 import os
 import pathlib
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -357,6 +358,25 @@ else:
             if time.monotonic() >= deadline:
                 self.fail(f"Timed out waiting for {message}")
             time.sleep(0.02)
+
+    def test_bazel_client_inherits_default_sigpipe_disposition(self) -> None:
+        fake_bazel = self.root / "fake-bazel-sigpipe"
+        fake_bazel.write_text('#!/bin/sh\nkill -PIPE "$$"\nexit 91\n', encoding="utf-8")
+        fake_bazel.chmod(0o755)
+        for brand in ("Apple M1 Pro", "Apple M3 Max"):
+            with self.subTest(brand=brand):
+                result = subprocess.run(
+                    [str(self.ws / "tools/bazelw"), "run", "//:example"],
+                    env=self.base_env(
+                        SPITI_BAZEL_BIN=str(fake_bazel),
+                        SPITI_BAZEL_TEST_CPU_BRAND=brand,
+                        SPITI_BAZEL_SKIP_DISK_CHECK="1",
+                    ),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 128 + signal.SIGPIPE, result.stderr)
 
     def test_real_bazel_output_base_matches_formula_on_canonical_household(self) -> None:
         if os.environ.get("SPITI_BAZEL_REAL_OUTPUT_BASE_TEST") != "1":
