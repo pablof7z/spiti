@@ -12,7 +12,7 @@ A user searching, listing, navigating, or filtering a workspace sees only active
 
 ### US2. Query the same properties across entry points
 
-A user sees the same resolved typed value for a note in property reads, Views, sorting, and hooks. History supplies read-only creator/updater and timestamps, the Markdown owner supplies authored properties, and enabled plugins and live producers supply declared properties. Equal member names do not identify the same person. A missing creator stays missing. An unavailable required source produces an explicit outcome rather than a misleading match. Invalid saved Views fail at execution and never trigger a hook.
+A user sees the same resolved typed value for a note in property reads, Views, sorting, and hooks. History supplies read-only creator/updater and timestamps, the Markdown owner supplies authored properties, and enabled plugins and live producers supply declared properties. Equal member names do not identify the same person. A missing creator stays missing. An unavailable required source produces an explicit outcome rather than a misleading match. Invalid saved Views fail at execution and never trigger a hook. A Notes query tests each returned file’s own properties. Todo rows can use properties from a linked active note as part of the row projection.
 
 ### US3. Read the newest matching note
 

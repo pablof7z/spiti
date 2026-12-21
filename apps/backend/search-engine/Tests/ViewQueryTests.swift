@@ -284,12 +284,12 @@ final class ViewQueryTests: XCTestCase {
             XCTAssertEqual(candidates.count, 2, "\(selectiveRule.field) \(selectiveRule.op) should skip the unrelated Todo page")
         }
 
-        // For positive filters, Notes search includes pages with matching checklist rows.
+        // Notes return files whose own properties match.
         let notesFilter = FilterGroup(children: [.rule(stateReady)])
         let notes = WorkspaceView(title: "Notes", filter: notesFilter, viewAs: .notes)
         XCTAssertEqual(
             ViewEvaluator.evaluate(view: notes, context: context).matchingNotePaths,
-            ["ready.md", "inherited.md", "mixed.md"]
+            ["ready.md"]
         )
     }
 
