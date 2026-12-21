@@ -1713,7 +1713,13 @@ pub(crate) fn hook_frontmatter(
                 PropertyProvider::Authored | PropertyProvider::Plugin
             )
         })
-        .map(|(key, observed)| (key.clone(), observed.json_scalar()))
+        .map(|(key, observed)| {
+            let value = match observed.provider {
+                PropertyProvider::Plugin => Value::String(observed.raw.clone()),
+                _ => observed.json_scalar(),
+            };
+            (key.clone(), value)
+        })
         .collect()
 }
 

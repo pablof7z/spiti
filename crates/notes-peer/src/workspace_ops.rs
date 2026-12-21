@@ -719,22 +719,15 @@ pub(crate) fn reconcile_deleted_layout_paths(
         .filter_map(|raw| WorkspacePath::parse_normalized(raw).ok())
         .map(|wp| wp.comparison_key())
         .collect();
-    if delete_note_keys.is_empty() {
+    if delete_note_keys.is_empty() || !store.contains(SETTINGS_ROOM)? {
         return Ok(());
     }
-    let remaining_note_keys: HashSet<String> = if store.contains(CATALOG_ROOM)? {
-        let catalog_doc = store.load(CATALOG_ROOM)?;
-        let catalog = Catalog::load(&catalog_doc.document)?;
-        catalog
-            .note_rooms(store)?
-            .into_iter()
-            .filter_map(|(_, path)| WorkspacePath::parse_normalized(&path).ok())
-            .map(|wp| wp.comparison_key())
-            .filter(|k| !delete_note_keys.contains(k))
-            .collect()
-    } else {
-        HashSet::new()
-    };
+    let remaining_note_keys: HashSet<_> = store
+        .file_catalog()?
+        .editor_notes()
+        .map(|note| note.path.comparison_key())
+        .filter(|key| !delete_note_keys.contains(key))
+        .collect();
     reconcile_root_settings_layouts(store, folder, |root| {
         crate::layouts::reconcile_deleted_paths(root, &delete_note_keys, &remaining_note_keys)
     })
