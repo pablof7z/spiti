@@ -422,7 +422,8 @@ final class KanbanTests: XCTestCase {
             index: store.index,
             textForPath: { store.text(for: $0) },
             currentMemberID: pabloID,
-            currentMemberNames: ["pablo"]
+            currentMemberNames: ["pablo"],
+            resolvedPropertiesByPath: store.fixtureObservations()
         )
         let colPablo = KanbanColumn(id: "pablo", title: "Pablo", filter: FilterGroup(children: [.rule(FilterRule(field: .property("assigned_to"), op: .inList, value: .stringList([ViewAssigneeToken.currentUser])))]))
         let colResearch = KanbanColumn(

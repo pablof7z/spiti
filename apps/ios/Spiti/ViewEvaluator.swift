@@ -121,8 +121,6 @@ enum ViewEvaluator {
         let currentMemberNames: Set<String>
         let unseenPaths: Set<String>
         let presenceByPath: [String: NotePresenceInfo]
-        let computedPropertiesByPath: [String: [String: String]]
-        let ownedPropertyKeys: Set<String>
         let propertyRegistry: PropertyRegistry
         let now: Date
         let calendar: Calendar
@@ -139,8 +137,6 @@ enum ViewEvaluator {
             currentMemberNames: Set<String> = [],
             unseenPaths: Set<String> = [],
             presenceByPath: [String: NotePresenceInfo] = [:],
-            computedPropertiesByPath: [String: [String: String]] = [:],
-            ownedPropertyKeys: Set<String> = [],
             propertyRegistry: PropertyRegistry = .empty,
             now: Date = Date(),
             calendar: Calendar = .current,
@@ -165,13 +161,6 @@ enum ViewEvaluator {
                 normalizedPresence[path.lowercased()] = info
             }
             self.presenceByPath = normalizedPresence
-            var normalizedPluginProps: [String: [String: String]] = [:]
-            normalizedPluginProps.reserveCapacity(computedPropertiesByPath.count)
-            for (path, props) in computedPropertiesByPath {
-                normalizedPluginProps[path.lowercased()] = props
-            }
-            self.computedPropertiesByPath = normalizedPluginProps
-            self.ownedPropertyKeys = Set(ownedPropertyKeys.map { PropertySchema.normalizeKey($0) })
             self.propertyRegistry = propertyRegistry
             self.now = now
             self.calendar = calendar
@@ -183,10 +172,7 @@ enum ViewEvaluator {
 
         var itemSortContext: ItemSortContext {
             ItemSortContext(
-                computedPropertiesByPath: computedPropertiesByPath,
-                ownedPropertyKeys: ownedPropertyKeys,
                 presenceByPath: presenceByPath,
-                propertyRegistry: propertyRegistry,
                 roster: roster,
                 resolvedPropertiesByPath: resolvedPropertiesByPath
             )
@@ -313,7 +299,6 @@ enum ViewEvaluator {
                 group: effectiveGroup,
                 sort: view.sort,
                 contactsOnlyDefault: view.viewAs == .contacts,
-                eligibility: restriction == nil ? effectiveGroup : view.filter,
                 context: context
             )
         case .kanban:
@@ -779,7 +764,8 @@ enum ViewEvaluator {
                     createdAt: createdAt,
                     updatedAt: pageGroup.updatedAt,
                     properties: metadata.properties,
-                    fallbackPageText: pageText
+                    fallbackPageText: pageText,
+                    linkedPropertyPath: metadata.propertySourcePath
                 )
                 if evaluateGroup(group, against: target, context: context, typoCache: typoCache) {
                     if item.isChecked {
@@ -932,22 +918,20 @@ enum ViewEvaluator {
         group: FilterGroup,
         sort: SortSpec,
         contactsOnlyDefault: Bool,
-        eligibility: FilterGroup? = nil,
         context: Context
     ) -> ViewEvaluationResult {
-        let eligibility = eligibility ?? group
-        let includeHidden = shouldIncludeHidden(for: eligibility, context: context)
+        let includeHidden = shouldIncludeHidden(for: group, context: context)
         let searchIndex = context.index.searchIndex
         let todoGroupsByPath = searchIndex.todoGroupByLowerPath
         let calendarPathsLower = searchIndex.calendarLowerPaths
-        let shouldUnionTodos = !contactsOnlyDefault && !group.isEmpty && !containsNegatedRule(eligibility)
+        let shouldUnionTodos = !contactsOnlyDefault && !group.isEmpty && !containsNegatedRule(group)
         let todoMatchedPaths: Set<String> = shouldUnionTodos
             ? evaluateTodos(group: group, sort: sort, includeHidden: includeHidden, context: context).matchingNotePaths
             : []
 
         var matched: [WorkspaceEntrySummary] = []
         var matchingPaths = Set<String>()
-        let includeViewNotes = explicitlyQueriesViewNotes(eligibility)
+        let includeViewNotes = explicitlyQueriesViewNotes(group)
         var candidateIDs = searchIndex.planEntryCandidates(
             group: group,
             contactsOnlyDefault: contactsOnlyDefault,
@@ -1071,6 +1055,7 @@ enum ViewEvaluator {
         let updatedAt: Date
         let properties: [String: String]
         let fallbackPageText: String?
+        var linkedPropertyPath: String? = nil
     }
 
     private final class TypoQueryCache {
@@ -1159,7 +1144,7 @@ enum ViewEvaluator {
                 op: rule.op,
                 value: rule.value,
                 path: target.path,
-                properties: target.properties,
+                linkedPath: target.linkedPropertyPath,
                 context: context
             )
         }
@@ -1494,17 +1479,14 @@ enum ViewEvaluator {
         op: FilterOperator,
         value: FilterValue,
         path: String,
-        properties: [String: String],
+        linkedPath: String?,
         context: Context
     ) -> Bool {
         let normalizedKey = PropertySchema.normalizeKey(key)
-        let resolved = context.resolvedPropertiesByPath[path]
-        let actual = resolved == nil ? PropertySchema.resolvedScalar(
-            forKey: normalizedKey,
-            authored: properties,
-            computed: context.computedPropertiesByPath[path.lowercased()] ?? [:],
-            ownedKeys: context.ownedPropertyKeys
-        ) : resolved?[normalizedKey]?.raw
+        guard let resolved = context.resolvedPropertiesByPath[path] else { return false }
+        let observation = linkedPath.flatMap { context.resolvedPropertiesByPath[$0]?[normalizedKey] }
+            ?? resolved[normalizedKey]
+        let actual = observation?.raw
         let trimmedActual = actual?.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasValue = !(trimmedActual?.isEmpty ?? true)
         switch op {
@@ -1516,7 +1498,7 @@ enum ViewEvaluator {
             break
         }
 
-        let resolvedType = resolved?[normalizedKey].map { PropertyType(ffi: $0.propertyType) }
+        let resolvedType = observation.map { PropertyType(ffi: $0.propertyType) }
             ?? context.propertyRegistry.resolvedType(forKey: normalizedKey, sampleRawValue: trimmedActual)
 
         switch resolvedType {
@@ -1705,11 +1687,7 @@ enum ViewEvaluator {
                 updatedAt: group.updatedAt,
                 lastPresence: sortContext.lastPresence(forPath: group.pagePath),
                 matchingCount: group.items.count,
-                properties: entry?.frontmatterProperties ?? [:],
-                computedProperties: sortContext.computedProperties(forPath: group.pagePath),
-                ownedPropertyKeys: sortContext.ownedPropertyKeys,
                 resolvedProperties: sortContext.resolvedPropertiesByPath[group.pagePath],
-                propertyRegistry: sortContext.propertyRegistry,
                 roster: sortContext.roster
             )
         }
@@ -1730,11 +1708,7 @@ enum ViewEvaluator {
                 updatedAt: item.updatedAt,
                 lastPresence: sortContext.lastPresence(forPath: item.pagePath),
                 matchingCount: nil,
-                properties: entry?.frontmatterProperties ?? [:],
-                computedProperties: sortContext.computedProperties(forPath: item.pagePath),
-                ownedPropertyKeys: sortContext.ownedPropertyKeys,
                 resolvedProperties: sortContext.resolvedPropertiesByPath[item.pagePath],
-                propertyRegistry: sortContext.propertyRegistry,
                 roster: sortContext.roster
             )
         }

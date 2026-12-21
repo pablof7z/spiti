@@ -212,8 +212,15 @@ object ViewDocument {
     fun extractViewBlockJSON(body: String): String? =
         MarkdownFence.find(body, FENCE_LANGUAGE)?.body?.substring(body)
 
-    fun parseBlock(json: String): BlockPayload? = runCatching {
+    fun parseBlock(json: String): BlockPayload? = decodeBlock(json, strict = true)
+
+    private fun decodeBlock(json: String, strict: Boolean): BlockPayload? = runCatching {
         val wire = wireJson.parseToJsonElement(json) as? JsonObject ?: throw SerializationException("Expected view object")
+        if (strict) {
+            val unknown = wire.keys - wireKeys - setOf("title", "icon", "rowProperties", "limit")
+            if (unknown.isNotEmpty()) throw SerializationException("Unknown View option: ${unknown.first()}")
+            for (key in listOf("title", "icon", "extends")) wire.decode<String>(key)
+        }
         BlockPayload(
             title = wire.nonEmptyString("title"),
             icon = wire.nonEmptyString("icon"),
@@ -245,7 +252,7 @@ object ViewDocument {
             id = path, title = title, icon = icon, isPinned = false,
             filter = FilterGroup(id = "where"), authoredOptions = emptySet(),
         )
-        val payload = extractViewBlockJSON(doc.body)?.let(::parseBlock)
+        val payload = extractViewBlockJSON(doc.body)?.let { decodeBlock(it, strict = requiresDefinition) }
             ?: return defaults.takeUnless { requiresDefinition }
         return payload.applyTo(defaults).copy(
             extendsPath = payload.extendsPath,

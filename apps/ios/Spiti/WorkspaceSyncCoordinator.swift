@@ -428,7 +428,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     private func applyGroupPresence(from notes: LocalNotes) {
         let rawNotes = (try? notes.groupPresence()) ?? []
         let propertyValues = Dictionary(uniqueKeysWithValues: rawNotes.compactMap { note in
-            note.activePropertyValue.map { (note.path, $0) }
+            note.activeProperty.map { (note.path, $0) }
         })
         if let roster = store.roster {
             let filtered = roster.filteredGroupPresence(rawNotes)

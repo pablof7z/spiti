@@ -58,7 +58,7 @@ pub enum ControlRequest {
         request: GuardedRequest,
     },
     SearchSnapshot {
-        #[serde(default, alias = "group_id")]
+        #[serde(default)]
         group: Option<String>,
         #[serde(default)]
         view_path: Option<String>,
@@ -786,8 +786,15 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                 }
             };
             let workspace = entry.workspace.clone();
+            let peer = entry.peer.clone();
             let outcome = tokio::task::spawn_blocking(move || {
-                workspace.read_note_by_logical_path(&path, session_id.as_deref(), depth, structured)
+                workspace.read_note_by_logical_path(
+                    &path,
+                    session_id.as_deref(),
+                    depth,
+                    structured,
+                    &peer,
+                )
             })
             .await;
             match outcome {
@@ -1349,6 +1356,7 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                     };
                     let storage_path = claim.path.as_str().to_owned();
                     let mut ctx = build_note_context_from_store(
+                        &peer,
                         store,
                         &catalog,
                         group_id,

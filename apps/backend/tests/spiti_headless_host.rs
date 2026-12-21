@@ -111,11 +111,11 @@ fn make_ctx(
         added_lines: 1,
         removed_lines: 0,
         frontmatter: BTreeMap::new(),
-        plugin_properties: std::collections::HashMap::new(),
+        properties: Default::default(),
+        unavailable_property_keys: Vec::new(),
         body: Some("# Note\n".to_owned()),
         diff: None,
         archived_at_event: false,
-        property_types: Default::default(),
     }
 }
 

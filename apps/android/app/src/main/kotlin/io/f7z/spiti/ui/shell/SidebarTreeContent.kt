@@ -164,7 +164,6 @@ fun SidebarTreeContent(
         state.updatedAtByPath,
         state.activeGroupId,
         state.groupPresenceByPath,
-        state.pathMetadata,
         state.index,
         state.roster,
     ) {
@@ -181,8 +180,6 @@ fun SidebarTreeContent(
             index = state.index,
             sortContext = ItemSortContext(
                 state.groupPresenceByPath,
-                state.pathMetadata,
-                propertyRegistry = state.index.propertyRegistry,
                 roster = state.roster,
                 resolvedPropertiesByPath = state.index.resolvedPropertiesByPath,
             ),
@@ -1093,7 +1090,6 @@ private fun flattenSidebarTree(
                 path = node.notePath,
                 createdAt = entry?.createdAt ?: createdAtByPath[node.notePath]?.takeIf { it > 0L }?.let(Instant::ofEpochMilli),
                 updatedAtMs = entry?.updatedAtMs ?: updatedAtByPath[node.notePath] ?: 0L,
-                properties = entry?.frontmatterProperties.orEmpty(),
             )
         }
         val collapseWindow = LayeredSettingsResolver.resolveFolderCollapseWindow(folderPath, groupKey, sharedSettings, localSettings)

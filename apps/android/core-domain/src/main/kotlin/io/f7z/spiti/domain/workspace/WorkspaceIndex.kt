@@ -70,10 +70,10 @@ data class WorkspaceEntrySummary(
     val isView: Boolean = false,
     val isDirectlyArchived: Boolean = false,
     val archivedAncestorPath: String? = null,
-    val isDiscoveryAdmitted: Boolean? = null,
+    val isDiscoveryAdmitted: Boolean = true,
 ) {
     val id: String get() = path
-    val isArchived: Boolean get() = isDiscoveryAdmitted?.not() ?: (isDirectlyArchived || archivedAncestorPath != null)
+    val isArchived: Boolean get() = !isDiscoveryAdmitted
 
     fun dueLabel(today: LocalDate = LocalDate.now()): DueLabel? {
         val due = dueDate ?: return null
@@ -158,7 +158,7 @@ class WorkspaceIndex(
         today: LocalDate = LocalDate.now()
     ): List<WorkspaceEntrySummary> {
         val cutoff = today.plusDays(withinDays.toLong())
-        return entries
+        return activeEntries
             .filter { entry ->
                 val due = entry.dueDate ?: return@filter false
                 !due.isAfter(cutoff)
@@ -172,7 +172,7 @@ class WorkspaceIndex(
     }
 
     val pinnedItems: List<WorkspaceEntrySummary>
-        get() = entries
+        get() = activeEntries
             .filter { it.isPinned }
             .sortedWith { lhs, rhs ->
                 val cmp = DomainCollator.compareStandard(lhs.title, rhs.title)
@@ -184,7 +184,7 @@ class WorkspaceIndex(
         excludingPinned: Boolean = false,
         excludingContacts: Boolean = false,
         scope: WorkspaceScope = WorkspaceScope.home
-    ): List<WorkspaceEntrySummary> = entries
+    ): List<WorkspaceEntrySummary> = activeEntries
         .filter { entry ->
             scope.contains(entry.path) &&
                 (!excludingPinned || !entry.isPinned) &&
@@ -202,7 +202,7 @@ class WorkspaceIndex(
     val contacts: List<WorkspaceEntrySummary>
         get() = contacts(WorkspaceScope.home)
 
-    fun contacts(scope: WorkspaceScope): List<WorkspaceEntrySummary> = entries
+    fun contacts(scope: WorkspaceScope): List<WorkspaceEntrySummary> = activeEntries
         .filter { it.isContact && scope.contains(it.path) }
         .sortedWith { lhs, rhs -> DomainCollator.compareCaseInsensitive(lhs.title, rhs.title) }
 
@@ -235,7 +235,7 @@ class WorkspaceIndex(
         documentPath: String,
         excludingLinkedInBody: String? = null,
         sort: SortSpec = SortSpec.DEFAULT_RECENT,
-        sortContext: ItemSortContext = ItemSortContext(propertyRegistry = propertyRegistry),
+        sortContext: ItemSortContext = ItemSortContext(resolvedPropertiesByPath = resolvedPropertiesByPath),
     ): List<WorkspaceEntrySummary> {
         if (isContact(documentPath)) return emptyList()
         val dir = WorkspacePath.companionDirectory(documentPath)
@@ -293,7 +293,7 @@ class WorkspaceIndex(
         val queryTag = if (trimmed.startsWith("#")) trimmed.drop(1).lowercase(Locale.ROOT) else null
         val typoQuery = TypoQuery.parse(trimmed)
 
-        return entries
+        return activeEntries
             .mapNotNull { entry ->
                 if (!scope.contains(entry.path)) return@mapNotNull null
                 if (contactsOnly && !entry.isContact) return@mapNotNull null
@@ -364,7 +364,7 @@ class WorkspaceIndex(
             propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
             resolvedPropertiesByPath: Map<String, Map<String, ObservedProperty>> = emptyMap(),
             archiveAncestors: Map<String, String> = emptyMap(),
-            activePaths: Set<String>? = null,
+            activePaths: Set<String> = paths.toSet(),
             unavailablePropertyKeys: Set<String> = emptySet(),
         ): WorkspaceIndex {
             if (cachedZone != zoneId) {
@@ -405,7 +405,16 @@ class WorkspaceIndex(
             createdAtMsForPath: (String) -> Long = { 0L },
             zoneId: ZoneId = ZoneId.systemDefault(),
             propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
-        ): WorkspaceIndex = PageCache().build(paths, textForPath, modifiedAtMsForPath, createdAtMsForPath, zoneId, propertyRegistry)
+        ): WorkspaceIndex {
+            val pages = paths.map { path -> buildPage(
+                path, textForPath(path), modifiedAtMsForPath(path),
+                createdAtMsForPath(path).takeIf { it > 0L }?.let(Instant::ofEpochMilli), zoneId,
+            ) }
+            val observations = pages.associate { page ->
+                page.summary.path to ObservedProperty.draft(page.summary.frontmatterProperties, propertyRegistry)
+            }
+            return assemble(pages, propertyRegistry, observations, emptyMap(), paths.toSet(), emptySet())
+        }
 
         private fun buildPage(
             path: String,
@@ -491,7 +500,7 @@ class WorkspaceIndex(
             propertyRegistry: PropertyRegistry,
             resolvedPropertiesByPath: Map<String, Map<String, ObservedProperty>>,
             archiveAncestors: Map<String, String>,
-            activePaths: Set<String>?,
+            activePaths: Set<String>,
             unavailablePropertyKeys: Set<String>,
         ): WorkspaceIndex {
             val globalTagCounts = mutableMapOf<String, Int>()
@@ -507,7 +516,7 @@ class WorkspaceIndex(
                 val summary = page.summary
                 summary.copy(
                     archivedAncestorPath = archiveAncestors[summary.path],
-                    isDiscoveryAdmitted = activePaths?.contains(summary.path),
+                    isDiscoveryAdmitted = summary.path in activePaths,
                 )
             }
 

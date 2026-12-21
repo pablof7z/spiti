@@ -2,6 +2,8 @@ package io.f7z.spiti.domain
 
 import io.f7z.spiti.domain.markdown.MarkdownBlocks
 import io.f7z.spiti.domain.markdown.PropertyRegistry
+import io.f7z.spiti.domain.markdown.PropertyType
+import io.f7z.spiti.domain.workspace.ObservedProperty
 import io.f7z.spiti.domain.views.ItemSortContext
 import io.f7z.spiti.domain.views.ItemSorter
 import io.f7z.spiti.domain.views.LayeredSettingsResolver
@@ -49,7 +51,7 @@ class SortConformanceTests {
             "c.md" to "# Third\n",
         )
         val index = WorkspaceIndex.build(notes.keys.toList(), { notes[it].orEmpty() }, { 100L })
-        assertEquals(listOf("b.md", "a.md", "c.md"), ViewEvaluator.sortEntries(index.entries, reopened.sort).map { it.path })
+        assertEquals(listOf("b.md", "a.md", "c.md"), ViewEvaluator.sortEntries(index.entries, reopened.sort, ItemSortContext(resolvedPropertiesByPath = index.resolvedPropertiesByPath)).map { it.path })
     }
 
     @Test
@@ -65,15 +67,11 @@ class SortConformanceTests {
                 "b.md" to NotePresenceSummary(lastSeenMs = 10L),
                 "c.md" to NotePresenceSummary(lastSeenMs = 20L),
             ),
+            resolvedPropertiesByPath = paths.zip(listOf("2", "10", "1", "1")).associate { (path, priority) ->
+                path to mapOf("priority" to ObservedProperty(priority, PropertyType.NUMBER))
+            },
         )
-        val ordered = ItemSorter.sort(paths, sort) { path ->
-            val priority = when (path) {
-                "a.md" -> "2"
-                "b.md" -> "10"
-                else -> "1"
-            }
-            context.forPath("Same title", path, properties = mapOf("priority" to priority))
-        }
+        val ordered = ItemSorter.sort(paths, sort) { path -> context.forPath("Same title", path) }
         assertEquals(listOf("c.md", "b.md", "a.md", "d.md"), ordered)
     }
 
@@ -119,8 +117,8 @@ class SortConformanceTests {
 
         val rows = listOf(
             SortableItem("Later", "later.md"),
-            SortableItem("First", "low.md", properties = mapOf("priority" to "2")),
-            SortableItem("First", "high.md", properties = mapOf("priority" to "10")),
+            SortableItem("First", "low.md", resolvedProperties = mapOf("priority" to ObservedProperty("2", PropertyType.NUMBER))),
+            SortableItem("First", "high.md", resolvedProperties = mapOf("priority" to ObservedProperty("10", PropertyType.NUMBER))),
         )
         assertEquals(listOf("high.md", "low.md"), ItemSorter.sort(rows, reopened.sort) { it }.map { it.path })
     }
@@ -144,7 +142,7 @@ class SortConformanceTests {
             notes.keys.toList(), notes::getValue, propertyRegistry = PropertyRegistry.fromWireMap(mapOf("label name" to "string")),
         )
         val sort = SortSpec.decodeStrict(Json.parseToJsonElement("\"property:label name\""))
-        val ordered = ViewEvaluator.sortEntries(index.entries, sort, ItemSortContext(propertyRegistry = index.propertyRegistry))
+        val ordered = ViewEvaluator.sortEntries(index.entries, sort, ItemSortContext(resolvedPropertiesByPath = index.resolvedPropertiesByPath))
         assertEquals(listOf("apple.md", "false.md"), ordered.map { it.path })
     }
 
@@ -153,11 +151,11 @@ class SortConformanceTests {
         val sort = SortSpec.decodeStrict(Json.parseToJsonElement(""""-property:p""""))
         val rows = listOf(
             SortableItem("item", "missing.md"),
-            SortableItem("item", "text-3.md", properties = mapOf("p" to "Part 3")),
-            SortableItem("item", "number.md", properties = mapOf("p" to "20")),
-            SortableItem("item", "text-12.md", properties = mapOf("p" to "Part 12")),
-            SortableItem("item", "date.md", properties = mapOf("p" to "2026-12-19")),
-            SortableItem("item", "boolean.md", properties = mapOf("p" to "true")),
+            SortableItem("item", "text-3.md", resolvedProperties = mapOf("p" to ObservedProperty("Part 3", PropertyType.STRING))),
+            SortableItem("item", "number.md", resolvedProperties = mapOf("p" to ObservedProperty("20", PropertyType.NUMBER))),
+            SortableItem("item", "text-12.md", resolvedProperties = mapOf("p" to ObservedProperty("Part 12", PropertyType.STRING))),
+            SortableItem("item", "date.md", resolvedProperties = mapOf("p" to ObservedProperty("2026-12-19", PropertyType.DATE))),
+            SortableItem("item", "boolean.md", resolvedProperties = mapOf("p" to ObservedProperty("true", PropertyType.BOOLEAN))),
         )
         assertEquals(
             listOf("date.md", "number.md", "boolean.md", "text-12.md", "text-3.md", "missing.md"),

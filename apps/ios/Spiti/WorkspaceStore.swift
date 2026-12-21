@@ -106,12 +106,12 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var presenceByPath: [String: NotePresenceInfo] = [:]
     @Published private(set) var activePresenceByPath: [String: [PeerPresence]] = [:]
     @Published private(set) var groupPresenceTick = 0
-    private var activePresencePropertiesByPath: [String: String] = [:]
+    private var activePresencePropertiesByPath: [String: PropertyObservation] = [:]
 
     func updateGroupPresence(
         infoByPath: [String: NotePresenceInfo],
         activeByPath: [String: [PeerPresence]],
-        activePropertyByPath: [String: String] = [:]
+        activePropertyByPath: [String: PropertyObservation] = [:]
     ) {
         let infoChanged = presenceByPath != infoByPath
         let activeChanged = activePresenceByPath != activeByPath
@@ -150,9 +150,7 @@ final class WorkspaceStore: ObservableObject {
             activePresencePropertiesByPath = activePropertyByPath
             for path in affected {
                 guard let storagePath = notePath(path), resolvedPropertyRows[storagePath] != nil else { continue }
-                resolvedPropertyRows[storagePath]?[PresenceMetadataField.active] = activePropertyByPath[path].map {
-                    PropertyObservation(raw: $0, propertyType: .string, provider: .presence)
-                }
+                resolvedPropertyRows[storagePath]?[PresenceMetadataField.active] = activePropertyByPath[path]
             }
         }
         groupPresenceTick += 1
@@ -687,16 +685,9 @@ final class WorkspaceStore: ObservableObject {
 
     // MARK: - Folder Sort & Archived Visibility
 
-    private var ownedPropertyKeys: Set<String> {
-        pluginHost.pluginOwnedPropertyKeys.union(HistoryMetadataField.allCases.map(\.rawValue)).union([PresenceMetadataField.active])
-    }
-
     var currentItemSortContext: ItemSortContext {
         ItemSortContext(
-            computedPropertiesByPath: pathMetadata.computedPropertySnapshot(),
-            ownedPropertyKeys: ownedPropertyKeys,
             presenceByPath: presenceByPath,
-            propertyRegistry: propertyRegistry,
             roster: roster,
             resolvedPropertiesByPath: resolvedPropertyRows
         )
@@ -2652,7 +2643,7 @@ final class WorkspaceStore: ObservableObject {
             }
             sidebarSignatureByPath[path] = newSig
             markdown[path] = text
-            resolvedPropertyRows[path] = try? notes.resolvedPropertiesAt(path: path)
+            resolvedPropertyRows[path] = try? notes.resolvedPropertiesAt(path: path, expectedMarkdown: text)
             let isNewPath = (createdAtByPath[path] == nil)
             if isNewPath {
                 createdAtByPath[path] = now
@@ -2709,10 +2700,9 @@ final class WorkspaceStore: ObservableObject {
             sidebarRevisionTick += 1
         }
         if topologyChanged {
-            if let visibility = try? notes.fileVisibility() {
-                archiveAncestors = visibility.archiveAncestors
-                activeFilePaths = Set(visibility.activePaths)
-            }
+            let visibility = try? notes.fileVisibility()
+            archiveAncestors = visibility?.archiveAncestors ?? [:]
+            activeFilePaths = Set(visibility?.activePaths ?? [])
             directoryTopologyRevision += 1
         }
         if sidebarChanged || frontmatterChanged {
@@ -3445,8 +3435,6 @@ final class WorkspaceStore: ObservableObject {
             currentMemberNames: currentMemberMatchNames,
             unseenPaths: unseenPaths,
             presenceByPath: presenceByPath,
-            computedPropertiesByPath: pathMetadata.computedPropertySnapshot(),
-            ownedPropertyKeys: ownedPropertyKeys,
             propertyRegistry: propertyRegistry,
             now: now,
             includeHidden: showHiddenPaths,
@@ -3833,8 +3821,6 @@ final class WorkspaceStore: ObservableObject {
             currentMemberNames: currentMemberMatchNames,
             unseenPaths: key.unseenPaths,
             presenceByPath: presenceByPath,
-            computedPropertiesByPath: pathMetadata.computedPropertySnapshot(),
-            ownedPropertyKeys: ownedPropertyKeys,
             propertyRegistry: propertyRegistry,
             includeHidden: showHiddenPaths,
             isScopeHidden: { self.isHidden(scopePath: $0) },

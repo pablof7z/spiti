@@ -1,3 +1,4 @@
+import NotesPeer
 import XCTest
 @testable import Spiti
 
@@ -39,7 +40,8 @@ final class SearchIndexTests: XCTestCase {
         let ctx = ViewEvaluator.Context(
             index: index,
             textForPath: { _ in md },
-            currentMemberID: bobID
+            currentMemberID: bobID,
+            resolvedPropertiesByPath: index.fixtureObservations()
         )
 
         // Single-quoted type: 'bug' matches both .type and .property("type")
@@ -107,7 +109,8 @@ final class SearchIndexTests: XCTestCase {
             textForPath: { files[$0] ?? "" },
             currentMemberID: aliceID,
             now: now,
-            calendar: utcCal
+            calendar: utcCal,
+            resolvedPropertiesByPath: index.fixtureObservations()
         )
 
         // 1. Notes view property:Assigned to == alice must include parent.md via child-linked todo
@@ -210,7 +213,8 @@ final class SearchIndexTests: XCTestCase {
             },
             currentMemberID: nil,
             propertyRegistry: statusRegistry,
-            now: now
+            now: now,
+            resolvedPropertiesByPath: index.fixtureObservations(registry: statusRegistry)
         )
 
         let view = WorkspaceView(
@@ -244,5 +248,17 @@ final class SearchIndexTests: XCTestCase {
         print(String(format: "PERF_BENCHMARK_SEARCH_10000: text_reads=%d median=%.3fms min=%.3fms max=%.3fms",
                      textReadCount, medianMs, samplesMs.first ?? 0, samplesMs.last ?? 0))
         XCTAssertLessThan(medianMs, 10.0, "Scoped structured+text query over 10k notes should be <10ms, got \(medianMs)ms")
+    }
+}
+
+extension WorkspaceIndex {
+    func fixtureObservations(registry: PropertyRegistry = .empty) -> [String: [String: PropertyObservation]] {
+        Dictionary(uniqueKeysWithValues: entries.map { entry in
+            let observations = entry.frontmatterProperties.map { key, raw in
+                let type = registry.resolvedType(forKey: key, sampleRawValue: raw)
+                return (PropertySchema.normalizeKey(key), PropertyObservation(raw: raw, propertyType: type.ffi, provider: .authored))
+            }
+            return (entry.path, Dictionary(observations, uniquingKeysWith: { first, _ in first }))
+        })
     }
 }

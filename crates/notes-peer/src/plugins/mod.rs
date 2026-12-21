@@ -134,6 +134,12 @@ impl PluginRegistry {
         self.property_owner_by_key.get(&canonical).copied()
     }
 
+    pub fn property_kind(&self, key: &str) -> Option<spiti_plugin_api::PluginPropertyKind> {
+        self.owned_properties.iter().find_map(|(_, descriptor)| {
+            (normalize_property_key_str(descriptor.key) == key).then_some(descriptor.kind)
+        })
+    }
+
     /// Extracts all declared plugin-owned properties from a note's `plugin/<note_uuid>` LoroDoc.
     ///
     /// When `enabled_plugins` is `Some(set)`, only plugins present in `set` are projected.

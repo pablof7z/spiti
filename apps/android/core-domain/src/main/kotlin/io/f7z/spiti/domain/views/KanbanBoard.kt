@@ -6,6 +6,7 @@ import io.f7z.spiti.domain.markdown.WorkspaceDateRange
 import io.f7z.spiti.domain.workspace.HouseholdMember
 import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
+import io.f7z.spiti.domain.workspace.ObservedProperty
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import java.time.Instant
@@ -77,7 +78,10 @@ object KanbanBoard {
         val fallback = columns.firstOrNull { it.isFallback }
         val uniqueConfig = config.copy(columns = columns)
         val evalContext = context ?: ViewEvaluator.Context(
-            index = WorkspaceIndex(entries = entries, allTags = emptyList(), contactTags = emptyList()),
+            index = WorkspaceIndex(
+                entries = entries, allTags = emptyList(), contactTags = emptyList(),
+                resolvedPropertiesByPath = entries.associate { it.path to ObservedProperty.draft(it.frontmatterProperties) },
+            ),
             textForPath = { "" },
             currentMemberId = identity.memberId,
             roster = roster,

@@ -36,13 +36,13 @@ struct WorkspaceEntrySummary: Equatable, Identifiable, Hashable {
     var frontmatterProperties: [String: String] = [:]
     var isDirectlyArchived: Bool = false
     var archivedAncestorPath: String? = nil
-    var isDiscoveryAdmitted: Bool? = nil
+    var isDiscoveryAdmitted: Bool = true
     var isHidden: Bool = false
 
     var id: String { path }
 
     var isArchived: Bool {
-        isDiscoveryAdmitted.map { !$0 } ?? (isDirectlyArchived || archivedAncestorPath != nil)
+        !isDiscoveryAdmitted
     }
 
     var displayTitle: String {
@@ -277,7 +277,7 @@ struct WorkspaceIndex {
             }
         }
         var counts: [String: Int] = [:]
-        for entry in entries where !entry.isView {
+        for entry in activeEntries where !entry.isView {
             for (rawKey, rawValue) in entry.frontmatterProperties {
                 guard !rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
                 let canonical = WorkspaceSearchIndex.canonicalPropertyKey(rawKey)
@@ -306,7 +306,7 @@ struct WorkspaceIndex {
 
         var counts: [String: Int] = [:]
         var displayValueByLower: [String: String] = [:]
-        for entry in entries where !entry.isView {
+        for entry in activeEntries where !entry.isView {
             guard let raw = entry.frontmatterProperties[canonical] else {
                 continue
             }
@@ -519,7 +519,7 @@ struct WorkspaceIndex {
         for page in pages {
             var summary = page.summary
             summary.archivedAncestorPath = archiveAncestors[summary.path]
-            summary.isDiscoveryAdmitted = activePaths?.contains(summary.path)
+            summary.isDiscoveryAdmitted = activePaths?.contains(summary.path) ?? true
             if let isHiddenScope {
                 let scopePath = LayeredSettingsResolver.scopePath(forNotePath: summary.path, in: pathCatalog)
                 summary.isHidden = isHiddenScope(scopePath)

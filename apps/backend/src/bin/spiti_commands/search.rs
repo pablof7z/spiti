@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use spiti_host::{
     cli_path::sanitize_search_result,
     control_socket::ControlRequest,
-    outline::{DocumentOutline, add_computed_read_properties},
+    outline::{DocumentOutline, add_resolved_read_properties},
 };
 use uuid::Uuid;
 
@@ -181,15 +181,11 @@ pub(crate) async fn read_query(socket: &Path, group: Option<&str>, args: ReadArg
                             .map(|text| (*text).to_owned()))
                     },
                 )?;
-        let captured_properties = note["properties"]
-            .as_object()
-            .context("missing note properties")?;
         if let Some(fields) = result.as_object_mut() {
-            let plugin_values = captured_properties
-                .iter()
-                .filter(|(_, value)| value["provider"] == "plugin")
-                .filter_map(|(key, value)| Some((key.clone(), value["raw"].as_str()?.to_owned())));
-            add_computed_read_properties(fields, plugin_values);
+            let properties: HashMap<String, notes_peer::property_schema::PropertyObservation> =
+                serde_json::from_value(note["properties"].clone())
+                    .context("invalid captured note properties")?;
+            add_resolved_read_properties(fields, properties);
             fields.insert("created_at_ms".into(), note["createdAtMs"].clone());
             fields.insert("updated_at_ms".into(), note["updatedAtMs"].clone());
         }

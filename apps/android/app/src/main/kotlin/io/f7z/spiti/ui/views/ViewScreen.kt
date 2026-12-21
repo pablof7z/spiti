@@ -536,7 +536,6 @@ internal fun ViewScreen(
             currentMemberNames = kanbanIdentity.names,
             roster = roster,
             groupPresenceByPath = groupPresenceByPath,
-            pathMetadata = pathMetadata,
         )
     }
 

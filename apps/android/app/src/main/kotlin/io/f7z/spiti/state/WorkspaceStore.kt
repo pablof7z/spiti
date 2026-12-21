@@ -2,6 +2,7 @@ package io.f7z.spiti.state
 
 import io.f7z.spiti.domain.markdown.PropertyRegistry
 import io.f7z.spiti.domain.markdown.PropertyType
+import io.f7z.spiti.domain.markdown.PropertySchema
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
@@ -827,7 +828,9 @@ class WorkspaceStore(
                             activeCount = entry.active.size,
                             lastSeenMs = entry.lastSeenMs.toLong().takeIf { it > 0L },
                             activeNames = entry.active.mapNotNull { it.name.trim().takeIf(String::isNotEmpty) }.distinct(),
-                            activePropertyValue = entry.activePropertyValue,
+                            activeProperty = entry.activeProperty?.let { property ->
+                                ObservedProperty(property.raw, checkNotNull(PropertyType.fromWireName(propertyTypeToWire(property.propertyType))))
+                            },
                         )
                     }
                     _uiState.update { it.copy(groupPresenceByPath = mapped) }
@@ -1106,7 +1109,7 @@ class WorkspaceStore(
                 createdAtMsForPath = { createdAtMap[it] ?: 0L },
                 propertyRegistry = snapshotData.propertyRegistry,
                 resolvedPropertiesByPath = snapshotData.savedNotes.associate { note ->
-                    note.path to note.resolvedProperties.mapValues { (_, property) ->
+                    note.path to note.resolvedProperties.mapKeys { (key, _) -> PropertySchema.normalizeKey(key) }.mapValues { (_, property) ->
                         ObservedProperty(property.raw, checkNotNull(PropertyType.fromWireName(propertyTypeToWire(property.propertyType))))
                     }
                 },
@@ -1173,7 +1176,6 @@ class WorkspaceStore(
             unseenPaths = nextUnseen,
             roster = snapshotData.roster,
             groupPresenceByPath = _uiState.value.groupPresenceByPath,
-            pathMetadata = _uiState.value.pathMetadata,
         )
         val viewSummaries = withContext(Dispatchers.Default) {
             pinnedViews.map { ViewEvaluator.sidebarSummary(it, evalCtx) }

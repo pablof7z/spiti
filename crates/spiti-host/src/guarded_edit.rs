@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::{
     cli_path::{missing_note_error, resolve_existing_with_hint},
-    frontmatter::{Frontmatter, Property, decode_yaml_scalar, format_yaml_scalar, normalized_key},
+    frontmatter::{Frontmatter, Property, format_yaml_scalar, normalized_key},
     workspace_peer::FolderWorkspace,
     write_tx::{EditSession, MAX_NOTE_BYTES, ProjectionChanged, save_live_note, sha256_hex},
 };
@@ -258,42 +258,36 @@ fn apply_property(
     };
     let (key, value, base, is_delete) = match &operation {
         PropertyAction::List | PropertyAction::Get { .. } => {
-            let (projected, unavailable, types) =
+            use notes_peer::property_schema::{
+                FfiParsedPropertyValue, PropertyObservation, parse_property_value_str,
+            };
+            let (projected, unavailable, _) =
                 peer.checkpoint_note_properties(store, &note.room, &note.text, &note.document)?;
-            let read_value = |key: &str, raw: &str, yaml: &str| {
-                use notes_peer::property_schema::{
-                    FfiParsedPropertyValue, FfiPropertyType, parse_property_value_str,
-                };
-                let Some(kind) = types
-                    .get(&normalized_key(key))
-                    .and_then(|wire| FfiPropertyType::from_wire(wire))
-                else {
-                    return decode_yaml_scalar(yaml);
-                };
-                match parse_property_value_str(raw, kind) {
-                    FfiParsedPropertyValue::Number { value, .. } => serde_json::json!(value),
-                    FfiParsedPropertyValue::Boolean { value } => Value::Bool(value),
-                    _ => Value::String(raw.to_owned()),
-                }
+            let read_value = |observation: &PropertyObservation| match parse_property_value_str(
+                &observation.raw,
+                observation.property_type,
+            ) {
+                FfiParsedPropertyValue::Number { value, .. } => serde_json::json!(value),
+                FfiParsedPropertyValue::Boolean { value } => Value::Bool(value),
+                _ => Value::String(observation.raw.clone()),
             };
             let mut projected_values = projected.values;
             let mut properties: Vec<_> = projected
                 .authored
                 .into_iter()
-                .map(|property| {
-                    projected_values.remove(&normalized_key(&property.key));
-                    let value = read_value(&property.key, &property.value, &property.yaml);
-                    Property {
+                .filter_map(|property| {
+                    let observation = projected_values.remove(&normalized_key(&property.key))?;
+                    Some(Property {
                         key: property.key,
-                        value,
+                        value: read_value(&observation),
                         yaml: property.yaml,
-                    }
+                    })
                 })
                 .collect();
             let mut computed = projected_values.into_iter().collect::<Vec<_>>();
             computed.sort_by(|(left, _), (right, _)| left.cmp(right));
             for (key, observation) in computed {
-                let value = read_value(&key, &observation.raw, &observation.raw);
+                let value = read_value(&observation);
                 properties.push(Property {
                     key,
                     yaml: format_yaml_scalar(&value)?,

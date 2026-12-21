@@ -6,7 +6,6 @@ import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.markdown.ParsedPropertyValue
 import io.f7z.spiti.domain.markdown.PropertySchema
 import io.f7z.spiti.domain.markdown.PropertyType
-import io.f7z.spiti.domain.workspace.PathMetadataStore
 import io.f7z.spiti.domain.workspace.NotePresenceSummary
 import io.f7z.spiti.domain.workspace.WorkspaceItemMetadata
 import io.f7z.spiti.domain.workspace.TypoQuery
@@ -65,11 +64,10 @@ object ViewEvaluator {
         val currentMemberNames: Set<String> = emptySet(),
         val roster: HouseholdRoster? = null,
         groupPresenceByPath: Map<String, NotePresenceSummary> = emptyMap(),
-        pathMetadata: PathMetadataStore = PathMetadataStore(),
     ) {
         val unseenPaths: Set<String> = unseenPaths.map { it.lowercase(Locale.ROOT) }.toSet()
-        val metadata = WorkspaceItemMetadata(groupPresenceByPath, pathMetadata, index.resolvedPropertiesByPath)
-        val itemSortContext = ItemSortContext(metadata, zoneId, index.propertyRegistry, roster)
+        val metadata = WorkspaceItemMetadata(groupPresenceByPath, index.resolvedPropertiesByPath)
+        val itemSortContext = ItemSortContext(metadata, zoneId, roster)
 
         val today: LocalDate get() = now.atZone(zoneId).toLocalDate()
     }
@@ -216,7 +214,7 @@ object ViewEvaluator {
 
             for (item in pageGroup.allItems) {
                 val child = item.linkTarget?.let { context.index.notePaths.existingLink(it, pageGroup.pagePath) }
-                    ?.let(context.index::entry)
+                    ?.let(context.index::entry)?.takeUnless { it.isArchived }
                 val target = EvalTarget(
                     itemKind = "todo",
                     isContact = pageGroup.isContact,
@@ -235,7 +233,8 @@ object ViewEvaluator {
                     createdAtDay = createdAtDay,
                     updatedAtDay = updatedAtDay,
                     properties = pageGroup.frontmatterProperties,
-                    fallbackPageText = pageText
+                    fallbackPageText = pageText,
+                    linkedPropertyPath = child?.path,
                 )
                 if (evaluateGroup(group, target, context, typoCache)) {
                     if (item.isChecked) matchedCompleted.add(item) else matchedOpen.add(item)
@@ -312,8 +311,7 @@ object ViewEvaluator {
                 dateRangeStartDay = if (item.kind == WorkspaceCalendarItemKind.DATE_RANGE) itemStartDay else entryRangeStartDay,
                 createdAtDay = createdAtDay,
                 updatedAtDay = updatedAtDay,
-                properties = item.frontmatterProperties,
-                fallbackPageText = null
+                    fallbackPageText = null
             )
             if (evaluateGroup(group, target, context, typoCache)) {
                 matched.add(item)
@@ -452,7 +450,8 @@ object ViewEvaluator {
         val createdAtDay: LocalDate?,
         val updatedAtDay: LocalDate,
         val properties: Map<String, String>,
-        val fallbackPageText: String?
+        val fallbackPageText: String?,
+        val linkedPropertyPath: String? = null,
     )
 
     internal fun matchesEntry(
@@ -565,14 +564,12 @@ object ViewEvaluator {
             evaluateDateRule(rule.op, rule.value, lastDay, context)
         }
         FilterField.Text -> evaluateTextRule(rule.op, rule.value, target, context, typoCache)
-        is FilterField.Property -> evaluatePropertyRule(
-            rule.field.key,
-            rule.op,
-            rule.value,
-            context.metadata.propertyValue(target.path, rule.field.key, target.properties),
-            context.metadata.propertyType(target.path, rule.field.key),
-            context,
-        )
+        is FilterField.Property -> context.metadata.resolvedProperties(target.path)?.let { properties ->
+            val key = PropertySchema.normalizeKey(rule.field.key)
+            val linked = target.linkedPropertyPath?.let(context.metadata::resolvedProperties)
+            val observation = linked?.get(key) ?: properties[key]
+            evaluatePropertyRule(rule.field.key, rule.op, rule.value, observation?.raw, observation?.type, context)
+        } ?: false
     }
 
     private fun evaluateTypeRule(op: FilterOperator, value: FilterValue, target: EvalTarget): Boolean {
@@ -906,7 +903,6 @@ object ViewEvaluator {
             path = item.pagePath,
             createdAt = index.entry(item.pagePath)?.createdAt,
             updatedAtMs = item.updatedAtMs,
-            properties = item.frontmatterProperties,
         )
     }
 }

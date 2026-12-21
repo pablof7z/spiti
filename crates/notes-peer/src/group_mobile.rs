@@ -379,7 +379,7 @@ impl GroupMobile {
         self.key.read().expect("endpoint key lock").clone()
     }
 
-    pub fn people(store: &CheckpointStore) -> Result<Option<People>> {
+    pub fn people(store: &impl crate::checkpoint::CheckpointRead) -> Result<Option<People>> {
         if store.contains(PEOPLE_ROOM)? {
             Ok(Some(People::load(&store.load(PEOPLE_ROOM)?.document)?))
         } else {

@@ -84,7 +84,8 @@ fn repro_catalog_conflict_read_returns_missing_or_loser_instead_of_deterministic
 
     // Intent: reading `/conflict` must resolve to the deterministic winner `low_uuid`,
     // just like `Catalog::claims()` / pre-067c622 `read_live_note` did.
-    let outcome = workspace.read_note_by_logical_path("/conflict", None, None, false)?;
+    let outcome =
+        workspace.read_note_by_logical_path("/conflict", None, None, false, &workspace.peer()?)?;
     match outcome {
         ReadNoteOutcome::Found { text, .. } => {
             assert!(
@@ -215,7 +216,8 @@ fn repro_list_live_notes_diverges_from_read_when_sibling_note_lacks_checkpoint()
     let listed_path = listed[0].path.clone();
 
     // `spiti read` on whatever path `spiti list` advertised MUST find that note!
-    let outcome = workspace.read_note_by_logical_path(&listed_path, None, None, false)?;
+    let outcome =
+        workspace.read_note_by_logical_path(&listed_path, None, None, false, &workspace.peer()?)?;
     match outcome {
         ReadNoteOutcome::Found { text, .. } => {
             assert!(text.contains("Projects README"));
@@ -534,8 +536,13 @@ fn repro_torn_read_structured_json_misses_atomically_created_child() -> Result<(
             text,
             structured: Some(map),
             ..
-        } = workspace.read_note_by_logical_path("/parent", None, Some(1), true)?
-        {
+        } = workspace.read_note_by_logical_path(
+            "/parent",
+            None,
+            Some(1),
+            true,
+            &workspace.peer()?,
+        )? {
             if text.contains("child-") {
                 let items = map["content"]
                     .as_array()
@@ -708,7 +715,13 @@ fn probe_empty_notes_and_read_json_depth() -> Result<()> {
     assert_eq!(listed[0].path, "/empty");
     assert_ne!(listed[0].updated_at_ms, 0);
 
-    let outcome = workspace.read_note_by_logical_path("/empty", Some("s1"), Some(1), true)?;
+    let outcome = workspace.read_note_by_logical_path(
+        "/empty",
+        Some("s1"),
+        Some(1),
+        true,
+        &workspace.peer()?,
+    )?;
     match outcome {
         ReadNoteOutcome::Found {
             display_path,
@@ -756,11 +769,18 @@ fn discovery_hides_archived_subtrees_but_exact_reads_still_open_them() -> Result
     );
     assert!(workspace.list_live_notes(Some("/archive"))?.1.is_empty());
 
-    let exact = workspace.read_note_by_logical_path("/archive/child", None, None, false)?;
+    let exact = workspace.read_note_by_logical_path(
+        "/archive/child",
+        None,
+        None,
+        false,
+        &workspace.peer()?,
+    )?;
     assert!(matches!(exact, ReadNoteOutcome::Found { text, .. }
         if text.contains("Private fixture body")));
 
-    let expanded = workspace.read_note_by_logical_path("/live", None, Some(2), true)?;
+    let expanded =
+        workspace.read_note_by_logical_path("/live", None, Some(2), true, &workspace.peer()?)?;
     assert!(
         matches!(expanded, ReadNoteOutcome::Found { structured: Some(body), .. }
         if !serde_json::Value::Object(body.clone()).to_string().contains("Private fixture body")

@@ -24,7 +24,7 @@ final class ViewQueryTests: XCTestCase {
         ]
         let read: (String) -> String = { texts[$0] ?? "" }
         let index = WorkspaceIndex.build(paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in .distantPast })
-        let context = ViewEvaluator.Context(index: index, textForPath: read, currentMemberID: nil)
+        let context = ViewEvaluator.Context(index: index, textForPath: read, currentMemberID: nil, resolvedPropertiesByPath: index.fixtureObservations())
         let local = FilterRule(field: .path, op: .startsWith, value: .string("./work"))
         let view = WorkspaceView(title: "Work", filter: FilterGroup(children: [.group(FilterGroup(children: [.rule(local)]))]))
         let prepared = try ViewEvaluator.prepare(view, directory: CanonicalLogicalPath("/projects/spiti"))
@@ -48,7 +48,7 @@ final class ViewQueryTests: XCTestCase {
         ]
         let read: (String) -> String = { texts[$0] ?? "" }
         let index = WorkspaceIndex.build(paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in now })
-        let context = ViewEvaluator.Context(index: index, textForPath: read, currentMemberID: nil, now: now, calendar: calendar)
+        let context = ViewEvaluator.Context(index: index, textForPath: read, currentMemberID: nil, now: now, calendar: calendar, resolvedPropertiesByPath: index.fixtureObservations())
         let cli = JSONDecoder()
         cli.userInfo[.requireCanonicalViewQuery] = true
         for preset in DateFilterPreset.allCases {
@@ -77,7 +77,7 @@ final class ViewQueryTests: XCTestCase {
         ]
         let read: (String) -> String = { texts[$0] ?? "" }
         let index = WorkspaceIndex.build(paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in now })
-        let context = ViewEvaluator.Context(index: index, textForPath: read, currentMemberID: nil, now: now, calendar: calendar)
+        let context = ViewEvaluator.Context(index: index, textForPath: read, currentMemberID: nil, now: now, calendar: calendar, resolvedPropertiesByPath: index.fixtureObservations())
         let cli = JSONDecoder()
         cli.userInfo[.requireCanonicalViewQuery] = true
 
@@ -147,7 +147,8 @@ final class ViewQueryTests: XCTestCase {
             textForPath: read,
             currentMemberID: pabloID,
             roster: roster,
-            now: now
+            now: now,
+            resolvedPropertiesByPath: index.fixtureObservations()
         )
 
         let cli = JSONDecoder()
@@ -200,7 +201,8 @@ final class ViewQueryTests: XCTestCase {
             index: index,
             textForPath: read,
             currentMemberID: nil,
-            now: now
+            now: now,
+            resolvedPropertiesByPath: index.fixtureObservations()
         )
 
         let cli = JSONDecoder()
@@ -252,7 +254,8 @@ final class ViewQueryTests: XCTestCase {
             textForPath: read,
             currentMemberID: nil,
             propertyRegistry: registry,
-            now: now
+            now: now,
+            resolvedPropertiesByPath: index.fixtureObservations(registry: registry)
         )
 
         let stateReady = FilterRule(field: .property("state"), op: .equals, value: .string("ready"))
@@ -313,7 +316,8 @@ final class ViewQueryTests: XCTestCase {
             textForPath: read,
             currentMemberID: nil,
             propertyRegistry: registry,
-            now: now
+            now: now,
+            resolvedPropertiesByPath: index.fixtureObservations(registry: registry)
         )
 
         let stateEquals = FilterGroup(children: [.rule(FilterRule(field: .property("state"), op: .equals, value: .string("strasse")))])
@@ -347,7 +351,7 @@ final class ViewQueryTests: XCTestCase {
         ]
         let read: (String) -> String = { texts[$0] ?? "" }
         let index = WorkspaceIndex.build(paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in now })
-        let context = ViewEvaluator.Context(index: index, textForPath: read, currentMemberID: nil, now: now)
+        let context = ViewEvaluator.Context(index: index, textForPath: read, currentMemberID: nil, now: now, resolvedPropertiesByPath: index.fixtureObservations())
 
         let cases: [(ViewPresentation, FilterOperator, String, Set<String>)] = [
             (.todos, .equals, "todo", ["contact.md", "note.md"]),
@@ -376,7 +380,8 @@ final class ViewQueryTests: XCTestCase {
         let registry = PropertyRegistry(typesByNormalizedKey: ["owner": .string])
         let index = WorkspaceIndex.build(paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in now }, propertyRegistry: registry)
         let context = ViewEvaluator.Context(
-            index: index, textForPath: read, currentMemberID: id, currentMemberNames: ["Harper"], propertyRegistry: registry, now: now
+            index: index, textForPath: read, currentMemberID: id, currentMemberNames: ["Harper"], propertyRegistry: registry, now: now,
+            resolvedPropertiesByPath: index.fixtureObservations(registry: registry)
         )
 
         let cases: [(String, String, Set<String>)] = [
@@ -416,7 +421,6 @@ final class ViewQueryTests: XCTestCase {
             currentMemberID: local,
             roster: roster,
             currentMemberNames: ["Alex"],
-            ownedPropertyKeys: ["created_by"],
             resolvedPropertiesByPath: properties
         )
         let cases: [(String, Set<String>)] = [
@@ -462,7 +466,8 @@ final class ViewQueryTests: XCTestCase {
             textForPath: read,
             currentMemberID: nil,
             presenceByPath: presenceByPath,
-            now: now
+            now: now,
+            resolvedPropertiesByPath: index.fixtureObservations()
         )
 
         let cli = JSONDecoder()
@@ -482,5 +487,17 @@ final class ViewQueryTests: XCTestCase {
             ViewEvaluator.evaluate(view: pastFiveMinutes, context: context).matchingNotePaths,
             Set(["active.md", "recent.md"])
         )
+    }
+}
+
+extension WorkspaceIndex {
+    func fixtureObservations(registry: PropertyRegistry = .empty) -> [String: [String: PropertyObservation]] {
+        Dictionary(uniqueKeysWithValues: entries.map { entry in
+            let observations = entry.frontmatterProperties.map { key, raw in
+                let type = registry.resolvedType(forKey: key, sampleRawValue: raw)
+                return (PropertySchema.normalizeKey(key), PropertyObservation(raw: raw, propertyType: type.ffi, provider: .authored))
+            }
+            return (entry.path, Dictionary(observations, uniquingKeysWith: { first, _ in first }))
+        })
     }
 }

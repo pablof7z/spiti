@@ -19,7 +19,7 @@ use notes_peer::{
 
 use crate::{
     cli_path::resolve_existing_with_hint,
-    outline::{DocumentOutline, add_computed_read_properties, canonical_tree_path_with_resolver},
+    outline::{DocumentOutline, add_resolved_read_properties, canonical_tree_path_with_resolver},
     write_tx::sha256_hex,
 };
 
@@ -267,6 +267,7 @@ impl FolderWorkspace {
         session_id: Option<&str>,
         depth: Option<u32>,
         structured: bool,
+        peer: &LocalNotes,
     ) -> Result<ReadNoteOutcome> {
         let (outcome, baseline_write) = {
             let mut reader = self
@@ -348,30 +349,9 @@ impl FolderWorkspace {
                 };
 
                 if let Some(map) = structured_map.as_mut() {
-                    let registry = notes_peer::plugins::PluginRegistry::compiled();
-                    // Merge persisted plugin-owned properties from `plugin/<note_uuid>` for enabled plugins.
-                    if let Ok(uuid) = uuid::Uuid::parse_str(&note_id) {
-                        let plugin_room = notes_peer::plugins::note_data::plugin_data_room(uuid);
-                        if tx.contains(&plugin_room)? {
-                            let enabled_plugins =
-                                notes_peer::plugins::config::enabled_plugins_with(
-                                    |r| tx.contains(r),
-                                    |r| tx.load(r),
-                                )
-                                .unwrap_or_default();
-                            if !enabled_plugins.is_empty() {
-                                let plugin_cp = tx.load(&plugin_room)?;
-                                let extracted = registry.extract_note_properties_from_doc(
-                                    &plugin_cp.document,
-                                    Some(&enabled_plugins),
-                                );
-                                add_computed_read_properties(
-                                    map,
-                                    extracted.into_iter().map(|prop| (prop.key, prop.value)),
-                                );
-                            }
-                        }
-                    }
+                    let (properties, _, _) =
+                        peer.checkpoint_note_properties(tx, room, &text, &checkpoint.document)?;
+                    add_resolved_read_properties(map, properties.values);
                 }
 
                 Ok((

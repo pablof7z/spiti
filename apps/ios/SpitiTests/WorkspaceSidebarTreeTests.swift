@@ -1008,7 +1008,8 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             paths: Array(files.keys),
             textForPath: { files[$0] ?? "" },
             modifiedAtForPath: { updatedDates[$0] ?? t1 },
-            createdAtForPath: { createdDates[$0] }
+            createdAtForPath: { createdDates[$0] },
+            activePaths: Set(files.keys).subtracting(["work/old.md"])
         )
 
         let createdDesc = SortSpec(key: .createdAt, direction: .descending)
@@ -1719,7 +1720,8 @@ final class FolderSortRegressionTests: XCTestCase {
             paths: Array(files.keys),
             textForPath: { files[$0] ?? "" },
             modifiedAtForPath: { updatedDates[$0] ?? t1 },
-            createdAtForPath: { createdDates[$0] }
+            createdAtForPath: { createdDates[$0] },
+            activePaths: Set(files.keys).subtracting(["only-archived/old.md"])
         )
 
         let createdAsc = SortSpec(key: .createdAt, direction: .ascending)

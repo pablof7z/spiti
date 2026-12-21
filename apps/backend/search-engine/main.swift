@@ -293,7 +293,8 @@ private func evaluate(_ request: Request) throws -> Response {
         } },
         roster: roster,
         propertyRegistry: propertyRegistry,
-        pathCatalog: catalog
+        pathCatalog: catalog,
+        activePaths: Set(request.notes.map(\.path))
     )
     var presenceByPath: [String: NotePresenceInfo] = [:]
     if let presence = request.presence {
@@ -310,7 +311,6 @@ private func evaluate(_ request: Request) throws -> Response {
         currentMemberID: request.memberId,
         roster: roster,
         presenceByPath: presenceByPath,
-        ownedPropertyKeys: Set(request.pluginOwnedPropertyKeys ?? []),
         propertyRegistry: propertyRegistry,
         now: request.nowMs.map(date(milliseconds:)) ?? Date(),
         resolvedPropertiesByPath: byPath.mapValues { $0.properties.mapValues(\.observation) }
@@ -347,12 +347,8 @@ private func evaluate(_ request: Request) throws -> Response {
         guard activeView.viewAs == .notes else {
             throw RequestError.invalidViewResolution("Path listing and query reads require a Notes View.")
         }
-        if request.view == nil && request.viewPath == nil {
-            activeView.filter = try ViewEvaluator.prepare(overlay.filter, directory: nil)
-        } else {
-            let filter = try ViewEvaluator.prepare(overlay.filter, directory: nil)
-            restriction = restriction.map { ViewDocument.conjoin($0, filter) } ?? filter
-        }
+        let filter = try ViewEvaluator.prepare(overlay.filter, directory: nil)
+        restriction = restriction.map { ViewDocument.conjoin($0, filter) } ?? filter
         let clauses = overlay.sort.isEmpty ? activeView.sort.clauses : overlay.sort
         activeView.sort = SortSpec(clauses: clauses, limit: overlay.limit ?? activeView.sort.limit)
     }

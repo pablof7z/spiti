@@ -17,7 +17,9 @@ pub const PROPERTY_SCHEMA_ROOM: &str = "property_schema";
 pub const PROPERTY_TYPES_MAP: &str = "property_types";
 
 /// Atomic value type of a frontmatter property.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, uniffi::Enum)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize, uniffi::Enum,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum FfiPropertyType {
     String,
@@ -130,7 +132,14 @@ pub fn normalize_property_key_str(raw: &str) -> String {
             collapsed.push(ch);
         }
     }
-    collapsed.to_lowercase()
+    let key = collapsed.to_lowercase();
+    match key.as_str() {
+        "created at" | "created-at" => "created_at".to_owned(),
+        "created by" | "created-by" => "created_by".to_owned(),
+        "updated at" | "updated-at" => "updated_at".to_owned(),
+        "updated by" | "updated-by" => "updated_by".to_owned(),
+        _ => key,
+    }
 }
 
 /// True for plugin-computed / plugin-owned namespaced keys like `mosaico:unanswered-questions`.
@@ -151,18 +160,7 @@ pub fn is_plugin_computed_property_key_str(raw: &str) -> bool {
 pub fn is_history_property_key(key: &str) -> bool {
     matches!(
         key,
-        "created at"
-            | "created_at"
-            | "created-at"
-            | "created by"
-            | "created_by"
-            | "created-by"
-            | "updated at"
-            | "updated_at"
-            | "updated-at"
-            | "updated by"
-            | "updated_by"
-            | "updated-by"
+        "created_at" | "created_by" | "updated_at" | "updated_by"
     )
 }
 
@@ -171,7 +169,7 @@ pub fn is_observed_metadata_key(raw: &str) -> bool {
     is_history_property_key(&key) || key == crate::presence::ACTIVE_PRESENCE_PROPERTY_KEY
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, uniffi::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize, uniffi::Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum PropertyProvider {
     Authored,
@@ -180,7 +178,7 @@ pub enum PropertyProvider {
     Presence,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
 pub struct PropertyObservation {
     pub raw: String,
@@ -196,7 +194,7 @@ pub struct ResolvedNoteProperties {
 pub fn resolve_note_properties(
     markdown: &str,
     plugin_values: &HashMap<String, String>,
-    active_presence: Option<String>,
+    active_presence: Option<PropertyObservation>,
     history: &crate::history::NoteMetadata,
     registry: &crate::plugins::PluginRegistry,
     property_types: &HashMap<String, String>,
@@ -212,12 +210,17 @@ pub fn resolve_note_properties(
     let mut observe = |key: &str, raw: String, provider| {
         let key = normalize_property_key_str(key);
         let property_type = match provider {
-            PropertyProvider::Presence => FfiPropertyType::String,
+            PropertyProvider::Presence => return,
             PropertyProvider::History => match key.as_str() {
                 "created_at" | "updated_at" => FfiPropertyType::Datetime,
                 _ => FfiPropertyType::EntityMember,
             },
-            _ => property_types
+            PropertyProvider::Plugin => match registry.property_kind(&key) {
+                Some(spiti_plugin_api::PluginPropertyKind::Boolean) => FfiPropertyType::Boolean,
+                Some(spiti_plugin_api::PluginPropertyKind::Text) => FfiPropertyType::String,
+                None => return,
+            },
+            PropertyProvider::Authored => property_types
                 .get(&key)
                 .and_then(|wire| FfiPropertyType::from_wire(wire))
                 .unwrap_or_else(|| infer_property_type_str(&raw)),
@@ -241,15 +244,14 @@ pub fn resolve_note_properties(
     for (key, value) in plugin_values {
         observe(key, value.clone(), PropertyProvider::Plugin);
     }
-    if let Some(value) = active_presence {
-        observe(
-            crate::presence::ACTIVE_PRESENCE_PROPERTY_KEY,
-            value,
-            PropertyProvider::Presence,
-        );
-    }
     for (key, value) in history_property_values(history) {
         observe(&key, value, PropertyProvider::History);
+    }
+    if let Some(observation) = active_presence {
+        values.insert(
+            crate::presence::ACTIVE_PRESENCE_PROPERTY_KEY.to_owned(),
+            observation,
+        );
     }
     ResolvedNoteProperties { values, authored }
 }

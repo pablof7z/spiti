@@ -873,11 +873,9 @@ private fun ShellMainContent(
                                     state.sharedPathSettings,
                                     state.localSettings,
                                 ),
-                                directorySortContext = remember(state.groupPresenceByPath, state.pathMetadata, state.index, state.roster) {
+                                directorySortContext = remember(state.groupPresenceByPath, state.index, state.roster) {
                                     ItemSortContext(
                                         state.groupPresenceByPath,
-                                        state.pathMetadata,
-                                        propertyRegistry = state.index.propertyRegistry,
                                         roster = state.roster,
                                         resolvedPropertiesByPath = state.index.resolvedPropertiesByPath,
                                     )

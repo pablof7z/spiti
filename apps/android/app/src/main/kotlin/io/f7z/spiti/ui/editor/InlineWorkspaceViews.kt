@@ -83,7 +83,6 @@ internal fun InlineWorkspaceViewCard(
             currentMemberNames = identity.names,
             roster = roster,
             groupPresenceByPath = state.groupPresenceByPath,
-            pathMetadata = state.pathMetadata,
         )
     }
     val directory = remember(hostPath, index, actions.logicalPathForStorage) {
@@ -300,8 +299,7 @@ private fun InlineViewDialog(
                     notesMap = state.notesMap,
                     roster = state.roster,
                     groupPresenceByPath = state.groupPresenceByPath,
-                    pathMetadata = state.pathMetadata,
-                    sidebarNodes = state.sidebarTree,
+                            sidebarNodes = state.sidebarTree,
                     canMutateHouseholdViews = false,
                     isReadOnly = true,
                     onSaveView = { _, _, _ -> "Edit the View in its source note." },

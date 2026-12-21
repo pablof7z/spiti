@@ -113,20 +113,6 @@ enum PropertySchema {
         isPluginComputedPropertyKey(raw: raw)
     }
 
-    static func resolvedScalar(
-        forKey key: String,
-        authored: [String: String],
-        computed: [String: String],
-        ownedKeys: Set<String>,
-        isComplete: Bool = false
-    ) -> String? {
-        let canonical = normalizeKey(key)
-        if isComplete { return authored[canonical] }
-        if let value = computed[canonical] { return value }
-        guard !ownedKeys.contains(canonical), !isPluginComputedKey(canonical) else { return nil }
-        return authored[canonical]
-    }
-
     static func inferType(fromRawValue rawValue: String) -> PropertyType {
         PropertyType(ffi: inferPropertyType(rawValue: rawValue))
     }

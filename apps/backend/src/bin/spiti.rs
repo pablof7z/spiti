@@ -831,6 +831,7 @@ async fn run_hooks_test(cfg: &ResolvedConfig, args: HookTestArgs) -> Result<()> 
     };
 
     let ctx = build_note_context_from_store(
+        &peer,
         &store,
         &catalog,
         group_id,

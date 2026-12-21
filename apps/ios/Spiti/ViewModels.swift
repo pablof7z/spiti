@@ -1798,7 +1798,7 @@ enum ViewDocument {
             )
         }
 
-        private enum CodingKeys: String, CodingKey {
+        private enum CodingKeys: String, CodingKey, CaseIterable {
             case title, icon
             case extendsPath = "extends"
             case filter = "where"
@@ -1814,6 +1814,13 @@ enum ViewDocument {
         }
 
         init(from decoder: Decoder) throws {
+            if decoder.requiresCanonicalViewQuery {
+                let wire = try decoder.container(keyedBy: ViewQueryKey.self)
+                let allowed = Set(CodingKeys.allCases.map(\.stringValue))
+                if let unknown = wire.allKeys.first(where: { !allowed.contains($0.stringValue) }) {
+                    throw ViewQueryError.invalid("Unknown View option '\(unknown.stringValue)'.")
+                }
+            }
             let c = try decoder.container(keyedBy: CodingKeys.self)
             title = Self.trimmedNonEmpty(try c.decodeIfPresent(String.self, forKey: .title))
             icon = Self.trimmedNonEmpty(try c.decodeIfPresent(String.self, forKey: .icon))

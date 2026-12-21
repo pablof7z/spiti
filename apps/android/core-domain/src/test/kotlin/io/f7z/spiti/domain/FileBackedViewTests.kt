@@ -249,6 +249,7 @@ class FileBackedViewTests {
             paths = notes.keys.toList(), textForPath = notes::getValue, modifiedAtMsForPath = { 0L },
             resolvedPropertiesByPath = projection,
             archiveAncestors = mapOf("archive/child.md" to "archive.md"),
+            activePaths = setOf("assigned.md", "mentioned.md", "views/query.md"),
         )
         val filter = ViewQueryWire.decodeFilter(Json.parseToJsonElement(
             """{"all":[["property:priority","=","confirmed"],["property:rank",">","10"]]}""",
@@ -265,7 +266,10 @@ class FileBackedViewTests {
             "work/README.md" to "---\narchived: true\n---\n# Old overview\n#retired\n- [ ] Archived task\n",
             "work/child.md" to "# Active child\n#live\n- [ ] Active task\n",
         )
-        val index = WorkspaceIndex.build(notes.keys.toList(), notes::getValue)
+        val index = WorkspaceIndex.PageCache().build(
+            notes.keys.toList(), notes::getValue, { 0L },
+            activePaths = setOf("work.md", "work/child.md"),
+        )
 
         assertEquals(true, index.entry("work/README.md")?.isArchived)
         assertEquals(false, index.entry("work/child.md")?.isArchived)
@@ -279,7 +283,7 @@ class FileBackedViewTests {
         val markdown = "---\ndate: 2026-12-21\n---\n# Note\n- [ ] Task\n"
         val active = WorkspaceIndex.build(listOf(path), { markdown })
         val archivedMarkdown = NoteDocument(markdown).settingArchived(true)
-        val archived = WorkspaceIndex.build(listOf(path), { archivedMarkdown })
+        val archived = WorkspaceIndex.PageCache().build(listOf(path), { archivedMarkdown }, { 0L }, activePaths = emptySet())
         for (presentation in listOf(ViewPresentation.NOTES, ViewPresentation.TODOS, ViewPresentation.CALENDAR)) {
             val view = WorkspaceView(title = "View", viewAs = presentation)
             val retention = ViewStickyRetention()
@@ -306,6 +310,7 @@ class FileBackedViewTests {
         val index = WorkspaceIndex.PageCache().build(
             notes.keys.toList(), notes::getValue, { 0L },
             archiveAncestors = mapOf("archive/child.md" to "archive.md"),
+            activePaths = setOf("assigned.md", "mentioned.md", "views/query.md"),
         )
         val context = ViewEvaluator.Context(index, notes::getValue, member)
         fun paths(query: String? = null, archive: ArchiveFilterMode = ArchiveFilterMode.EXCLUDE): Set<String> {

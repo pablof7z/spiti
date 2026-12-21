@@ -572,6 +572,56 @@ pub struct RoomCheckpoint {
     pub confirmed_coverage: Option<VersionVector>,
 }
 
+/// The room reads used to project a committed note, whether read through the
+/// store lock or through a consistent WAL read transaction.
+pub trait CheckpointRead {
+    fn contains(&self, room: &str) -> Result<bool>;
+    fn load(&self, room: &str) -> Result<RoomCheckpoint>;
+    fn author(&self) -> u64;
+}
+
+impl CheckpointRead for CheckpointReadTx<'_> {
+    fn contains(&self, room: &str) -> Result<bool> {
+        Self::contains(self, room)
+    }
+
+    fn load(&self, room: &str) -> Result<RoomCheckpoint> {
+        Self::load(self, room)
+    }
+
+    fn author(&self) -> u64 {
+        self.author
+    }
+}
+
+impl CheckpointRead for CheckpointStore {
+    fn contains(&self, room: &str) -> Result<bool> {
+        Self::contains(self, room)
+    }
+
+    fn load(&self, room: &str) -> Result<RoomCheckpoint> {
+        Self::load(self, room)
+    }
+
+    fn author(&self) -> u64 {
+        Self::author(self)
+    }
+}
+
+impl CheckpointRead for std::sync::MutexGuard<'_, CheckpointStore> {
+    fn contains(&self, room: &str) -> Result<bool> {
+        CheckpointStore::contains(self, room)
+    }
+
+    fn load(&self, room: &str) -> Result<RoomCheckpoint> {
+        CheckpointStore::load(self, room)
+    }
+
+    fn author(&self) -> u64 {
+        CheckpointStore::author(self)
+    }
+}
+
 pub trait RoomStore {
     fn load_room(&mut self, room: &str) -> Result<RoomCheckpoint>;
     fn persist_room(&mut self, room: &str, checkpoint: &RoomCheckpoint) -> Result<()>;

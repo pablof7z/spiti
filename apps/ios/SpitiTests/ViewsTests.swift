@@ -27,7 +27,7 @@ final class ViewsTests: XCTestCase {
             textForPath: { _ in "# Test note" },
             modifiedAtForPath: { _ in Date() }
         )
-        let context = ViewEvaluator.Context(index: index, textForPath: { _ in "# Test note" }, currentMemberID: nil)
+        let context = ViewEvaluator.Context(index: index, textForPath: { _ in "# Test note" }, currentMemberID: nil, resolvedPropertiesByPath: index.fixtureObservations())
         for (op, depth, expected) in [
             ("in", 1, ["work/child.md"]),
             ("in", 2, ["work/child.md", "work/nested/deep.md"]),
@@ -155,7 +155,8 @@ final class ViewsTests: XCTestCase {
             currentMemberID: aliceID,
             unseenPaths: ["projects/move-to-platy-gialos/movers.md"],
             now: now,
-            calendar: calendar
+            calendar: calendar,
+            resolvedPropertiesByPath: index.fixtureObservations()
         )
         let aliceResult = ViewEvaluator.evaluate(view: view, context: aliceContext)
         XCTAssertEqual(aliceResult.matchingCount, 2)
@@ -175,7 +176,8 @@ final class ViewsTests: XCTestCase {
             currentMemberID: bobID,
             unseenPaths: ["projects/move-to-platy-gialos/movers.md"],
             now: now,
-            calendar: calendar
+            calendar: calendar,
+            resolvedPropertiesByPath: index.fixtureObservations()
         )
         let bobResult = ViewEvaluator.evaluate(view: view, context: bobContext)
         XCTAssertEqual(bobResult.matchingCount, 2)
@@ -364,7 +366,8 @@ final class ViewsTests: XCTestCase {
             context: ViewEvaluator.Context(
                 index: missingIndex,
                 textForPath: { _ in "# Legacy\nNo created_at" },
-                currentMemberID: nil
+                currentMemberID: nil,
+                resolvedPropertiesByPath: missingIndex.fixtureObservations()
             )
         )
         XCTAssertFalse(missingEval.matchingNotePaths.contains("legacy.md"))
@@ -403,7 +406,8 @@ final class ViewsTests: XCTestCase {
                 index: store.index,
                 textForPath: { store.text(for: $0) },
                 currentMemberID: nil,
-                unseenPaths: ["Projects/DoneList.md"] // mixed case
+                unseenPaths: ["Projects/DoneList.md"], // mixed case
+                resolvedPropertiesByPath: store.index.fixtureObservations()
             )
         )
         XCTAssertEqual(eval.matchingCount, 1)
@@ -1123,7 +1127,8 @@ final class ViewsTests: XCTestCase {
             textForPath: { texts[$0] ?? "" },
             currentMemberID: pabloID,
             roster: roster,
-            now: now
+            now: now,
+            resolvedPropertiesByPath: index.fixtureObservations()
         )
 
         // 1. Mentions: Me matches plain + structured mentions, excludes assigned-only and email/code.
@@ -1288,13 +1293,13 @@ final class ViewsTests: XCTestCase {
         )
 
         // 1. `@me` matches only currentMemberID (Pablo), never `James` (contains "me").
-        let ctx = ViewEvaluator.Context(index: index, textForPath: { texts[$0] ?? "" }, currentMemberID: pabloID, roster: roster, now: now)
+        let ctx = ViewEvaluator.Context(index: index, textForPath: { texts[$0] ?? "" }, currentMemberID: pabloID, roster: roster, now: now, resolvedPropertiesByPath: index.fixtureObservations())
         let atMe = ViewEvaluator.evaluate(view: WorkspaceView(id: "s", title: "S", viewAs: .notes), extraSearchText: "@me", context: ctx)
         XCTAssertEqual(atMe.matchingNotePaths, Set(["pablo.md", "fix-sink.md", "parent.md"]))
         XCTAssertFalse(atMe.matchingNotePaths.contains("james.md"))
 
         // 2. `@me` with nil currentMemberID must not match `James`.
-        let nilCtx = ViewEvaluator.Context(index: index, textForPath: { texts[$0] ?? "" }, currentMemberID: nil, roster: roster, now: now)
+        let nilCtx = ViewEvaluator.Context(index: index, textForPath: { texts[$0] ?? "" }, currentMemberID: nil, roster: roster, now: now, resolvedPropertiesByPath: index.fixtureObservations())
         let atMeNil = ViewEvaluator.evaluate(view: WorkspaceView(id: "s", title: "S", viewAs: .notes), extraSearchText: "@me", context: nilCtx)
         XCTAssertTrue(atMeNil.matchingNotePaths.isEmpty)
 
@@ -1512,7 +1517,8 @@ final class ViewsTests: XCTestCase {
                 textForPath: { texts[$0] ?? "" },
                 currentMemberID: nil,
                 roster: nil,
-                now: now
+                now: now,
+                resolvedPropertiesByPath: index.fixtureObservations()
             )
         )
         XCTAssertEqual(result.matchingNotePaths, Set(["plan.md", "wip.md"]))
@@ -1631,7 +1637,7 @@ final class ViewsTests: XCTestCase {
         let createdView = try XCTUnwrap(ViewDocument.parse(path: "views/recent.md", markdown: createdMarkdown))
         let createdRes = ViewEvaluator.evaluate(
             view: createdView,
-            context: ViewEvaluator.Context(index: index, textForPath: { texts[$0] ?? "" }, currentMemberID: nil, roster: nil, now: now)
+            context: ViewEvaluator.Context(index: index, textForPath: { texts[$0] ?? "" }, currentMemberID: nil, roster: nil, now: now, resolvedPropertiesByPath: index.fixtureObservations())
         )
         XCTAssertEqual(createdRes.matchingNotePaths, Set(["recent.md"]))
         if case .rule(let r) = createdView.filter.children.first {
@@ -1662,7 +1668,7 @@ final class ViewsTests: XCTestCase {
         let propView = try XCTUnwrap(ViewDocument.parse(path: "views/silly.md", markdown: propMarkdown))
         let propRes = ViewEvaluator.evaluate(
             view: propView,
-            context: ViewEvaluator.Context(index: index, textForPath: { texts[$0] ?? "" }, currentMemberID: nil, roster: nil, now: now)
+            context: ViewEvaluator.Context(index: index, textForPath: { texts[$0] ?? "" }, currentMemberID: nil, roster: nil, now: now, resolvedPropertiesByPath: index.fixtureObservations())
         )
         XCTAssertEqual(propRes.matchingNotePaths, Set(["recent.md"]))
         if case .rule(let r) = propView.filter.children.first {

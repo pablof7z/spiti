@@ -71,11 +71,7 @@ enum LinkListDisplayProjection {
                     updatedAt: resolved?.updatedAt,
                     lastPresence: sortContext.lastPresence(forPath: itemPath),
                     matchingCount: nil,
-                    properties: resolved?.frontmatterProperties ?? [:],
-                    computedProperties: sortContext.computedProperties(forPath: itemPath),
-                    ownedPropertyKeys: sortContext.ownedPropertyKeys,
                     resolvedProperties: sortContext.resolvedPropertiesByPath[itemPath],
-                    propertyRegistry: sortContext.propertyRegistry,
                     roster: sortContext.roster
                 )
             }

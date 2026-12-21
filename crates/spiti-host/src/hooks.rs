@@ -454,28 +454,14 @@ pub struct NoteEventContext {
     pub added_lines: u32,
     pub removed_lines: u32,
     pub frontmatter: BTreeMap<String, Value>,
-    pub plugin_properties: HashMap<String, String>,
+    pub properties: HashMap<String, notes_peer::property_schema::PropertyObservation>,
+    pub unavailable_property_keys: Vec<String>,
     pub body: Option<String>,
     pub diff: Option<String>,
     pub archived_at_event: bool,
-    pub property_types: HashMap<String, String>,
 }
 
 impl NoteEventContext {
-    fn resolved_properties(
-        &self,
-    ) -> HashMap<String, notes_peer::property_schema::PropertyObservation> {
-        notes_peer::property_schema::resolve_note_properties(
-            self.body.as_deref().unwrap_or_default(),
-            &self.plugin_properties,
-            None,
-            &self.note_metadata,
-            &notes_peer::plugins::PluginRegistry::compiled(),
-            &self.property_types,
-        )
-        .values
-    }
-
     pub fn effective_logical_path(&self) -> String {
         self.logical_path
             .clone()
@@ -581,12 +567,25 @@ pub fn evaluate_hook(hook: &HookConfig, ctx: &NoteEventContext) -> MatchDecision
         return MatchDecision::no("note path does not match configured path globs");
     }
     if !hook.frontmatter.is_empty() {
-        let properties = ctx
-            .resolved_properties()
-            .into_iter()
-            .map(|(key, value)| (key, Value::String(value.raw)))
-            .collect();
-        if !frontmatter_matches(&hook.frontmatter, &properties) {
+        if let Some(key) = hook
+            .frontmatter
+            .keys()
+            .find(|key| ctx.unavailable_property_keys.contains(&normalized_key(key)))
+        {
+            return MatchDecision::no(format!("property '{key}' is unavailable"));
+        }
+        let matches = hook.frontmatter.iter().all(|(key, required)| {
+            ctx.properties
+                .get(&normalized_key(key))
+                .is_some_and(|observation| {
+                    if required == "*" {
+                        !observation.raw.is_empty()
+                    } else {
+                        observation.raw == *required
+                    }
+                })
+        });
+        if !matches {
             return MatchDecision::no("note properties do not match filter");
         }
     }
@@ -597,7 +596,6 @@ pub struct HookSearchScope {
     catalog_mappings: Vec<notes_peer::LogicalPathMapping>,
     view_path: Option<String>,
     view_definitions: Vec<ViewDefinition>,
-    unavailable_property_keys: Vec<String>,
     target_archived: bool,
 }
 
@@ -711,14 +709,6 @@ impl HookSearchCatalog {
                 .transpose()?
                 .unwrap_or_default()
         };
-        let enabled = notes_peer::plugins::config::enabled_plugins_with(
-            |room| store.contains(room),
-            |room| store.load(room),
-        )?;
-        let mut unavailable_property_keys =
-            notes_peer::plugins::PluginRegistry::compiled().unavailable_note_properties(&enabled);
-        unavailable_property_keys
-            .push(notes_peer::presence::ACTIVE_PRESENCE_PROPERTY_KEY.to_owned());
         Ok(HookSearchScope {
             catalog_mappings: catalog
                 .active_paths()
@@ -726,7 +716,6 @@ impl HookSearchCatalog {
                 .collect(),
             view_path: view_definitions.first().map(|view| view.path.clone()),
             view_definitions,
-            unavailable_property_keys,
             target_archived,
         })
     }
@@ -750,7 +739,7 @@ fn build_search_engine_payload<'a>(
         markdown: ctx.body.clone().unwrap_or_default(),
         created_at_ms: ctx.note_metadata.created_at_ms,
         updated_at_ms: ctx.note_metadata.updated_at_ms,
-        properties: ctx.resolved_properties(),
+        properties: ctx.properties.clone(),
     };
     SearchEngineRequest {
         group_id: ctx.group_id.to_string(),
@@ -760,7 +749,7 @@ fn build_search_engine_payload<'a>(
         property_types: roster.property_types.clone(),
         plugin_owned_property_keys: notes_peer::plugins::PluginRegistry::compiled()
             .owned_property_keys(),
-        unavailable_property_keys: scope.unavailable_property_keys.clone(),
+        unavailable_property_keys: ctx.unavailable_property_keys.clone(),
         match_only: Some(true),
         notes: vec![note],
         catalog_mappings: &scope.catalog_mappings,
@@ -1493,6 +1482,7 @@ pub async fn execute_hook(
 /// Builds a `NoteEventContext` by inspecting a note directly from a `CheckpointStore`
 /// (used by both the live watcher and `spiti hooks test`).
 pub fn build_note_context_from_store(
+    peer: &LocalNotes,
     store: &CheckpointStore,
     catalog: &HookSearchCatalog,
     group_id: Uuid,
@@ -1512,6 +1502,7 @@ pub fn build_note_context_from_store(
         Some(store.load(&room)?)
     };
     build_note_context(
+        peer,
         store,
         group_id,
         group_name,
@@ -1526,32 +1517,9 @@ pub fn build_note_context_from_store(
     )
 }
 
-fn extract_plugin_properties_from_store(
-    store: &CheckpointStore,
-    note_uuid: Uuid,
-) -> Result<HashMap<String, String>> {
-    let plugin_room = notes_peer::plugins::note_data::plugin_data_room(note_uuid);
-    if !store.contains(&plugin_room)? {
-        return Ok(HashMap::new());
-    }
-    let enabled_plugins =
-        notes_peer::plugins::config::enabled_plugins_with(|r| store.contains(r), |r| store.load(r))
-            .unwrap_or_default();
-    if enabled_plugins.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let plugin_cp = store.load(&plugin_room)?;
-    let mut out = HashMap::new();
-    for prop in notes_peer::plugins::PluginRegistry::compiled()
-        .extract_note_properties_from_doc(&plugin_cp.document, Some(&enabled_plugins))
-    {
-        out.entry(prop.key).or_insert(prop.value);
-    }
-    Ok(out)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn build_note_context(
+    peer: &LocalNotes,
     store: &CheckpointStore,
     group_id: Uuid,
     group_name: Option<String>,
@@ -1571,7 +1539,7 @@ fn build_note_context(
     let file_path = markdown_dir.join(&path);
     let note_id = note_uuid.map(|u| u.to_string());
 
-    let Some(document) = document else {
+    let Some((note_uuid, document)) = note_uuid.zip(document) else {
         return Ok(NoteEventContext {
             event,
             group_id,
@@ -1592,11 +1560,11 @@ fn build_note_context(
             added_lines: 0,
             removed_lines: 0,
             frontmatter: BTreeMap::new(),
-            plugin_properties: HashMap::new(),
+            properties: HashMap::new(),
+            unavailable_property_keys: Vec::new(),
             body: None,
             diff: None,
             archived_at_event: false,
-            property_types: LocalNotes::property_registry_locked(store)?,
         });
     };
 
@@ -1607,11 +1575,13 @@ fn build_note_context(
         .and_then(|fm| fm.properties_map())
         .unwrap_or_default();
     frontmatter.retain(|k, _| registry.property_owner(k).is_none());
-    let plugin_properties = note_uuid
-        .and_then(|uuid| extract_plugin_properties_from_store(store, uuid).ok())
-        .unwrap_or_default();
-    for (k, v) in &plugin_properties {
-        frontmatter.insert(k.clone(), Value::String(v.clone()));
+    let room = format!("note/{note_uuid}");
+    let (observed, unavailable_property_keys, _) =
+        peer.checkpoint_note_properties(store, &room, &text, document)?;
+    for (key, observation) in &observed.values {
+        if observation.provider == notes_peer::property_schema::PropertyProvider::Plugin {
+            frontmatter.insert(key.clone(), Value::String(observation.raw.clone()));
+        }
     }
     let people = if store.contains(PEOPLE_ROOM)? {
         People::load(&store.load(PEOPLE_ROOM)?.document).ok()
@@ -1694,11 +1664,11 @@ fn build_note_context(
         added_lines,
         removed_lines,
         frontmatter,
-        plugin_properties,
+        properties: observed.values,
+        unavailable_property_keys,
         body: Some(text),
         diff,
         archived_at_event: false,
-        property_types: LocalNotes::property_registry_locked(store)?,
     })
 }
 
@@ -1708,12 +1678,12 @@ struct KnownNoteState {
     content_sha256: String,
     frontmatter: BTreeMap<String, Value>,
     note_metadata: notes_peer::NoteMetadata,
-    plugin_properties: HashMap<String, String>,
+    properties: HashMap<String, notes_peer::property_schema::PropertyObservation>,
+    unavailable_property_keys: Vec<String>,
     last_markdown: String,
     last_saved_ms: Option<i64>,
     last_version: loro::VersionVector,
     archived: bool,
-    property_types: HashMap<String, String>,
 }
 
 pub(crate) fn has_non_agent_change_since(
@@ -1760,12 +1730,12 @@ fn last_saved_advanced(current: Option<i64>, previous: Option<i64>) -> bool {
 }
 
 fn snapshot_known_notes(
+    peer: &LocalNotes,
     store: &mut CheckpointStore,
     local_endpoint: Option<EndpointId>,
 ) -> HashMap<Uuid, KnownNoteState> {
     let mut map = HashMap::new();
     let files = store.file_catalog().ok();
-    let property_types = LocalNotes::property_registry_locked(store).unwrap_or_default();
     let Ok(true) = store.contains(CATALOG_ROOM) else {
         return map;
     };
@@ -1782,38 +1752,52 @@ fn snapshot_known_notes(
     for claims in catalog.claims().values() {
         let entry = &claims[0];
         let room = format!("note/{}", entry.document);
-        let (text, last_saved_ms, last_version, note_metadata) =
-            if store.contains(&room).unwrap_or(false) {
-                store
-                    .load(&room)
-                    .map(|cp| {
-                        let text = cp.document.get_text("content").to_string();
-                        let saved = note_last_saved_ms(&cp.document);
-                        let vv = cp.document.oplog_vv();
-                        let meta = notes_peer::extract_note_metadata(
-                            &cp.document,
-                            store.author(),
-                            local_endpoint,
-                            people.as_ref(),
-                        );
-                        (text, saved, vv, meta)
-                    })
-                    .unwrap_or_else(|_| {
-                        (
-                            String::new(),
-                            None,
-                            loro::VersionVector::new(),
-                            Default::default(),
-                        )
-                    })
-            } else {
-                (
-                    String::new(),
-                    None,
-                    loro::VersionVector::new(),
-                    Default::default(),
-                )
-            };
+        let (
+            text,
+            last_saved_ms,
+            last_version,
+            note_metadata,
+            properties,
+            unavailable_property_keys,
+        ) = if store.contains(&room).unwrap_or(false) {
+            store
+                .load(&room)
+                .map(|cp| {
+                    let text = cp.document.get_text("content").to_string();
+                    let saved = note_last_saved_ms(&cp.document);
+                    let vv = cp.document.oplog_vv();
+                    let meta = notes_peer::extract_note_metadata(
+                        &cp.document,
+                        store.author(),
+                        local_endpoint,
+                        people.as_ref(),
+                    );
+                    let (properties, unavailable) = peer
+                        .checkpoint_note_properties(store, &room, &text, &cp.document)
+                        .map(|(projection, unavailable, _)| (projection.values, unavailable))
+                        .unwrap_or_default();
+                    (text, saved, vv, meta, properties, unavailable)
+                })
+                .unwrap_or_else(|_| {
+                    (
+                        String::new(),
+                        None,
+                        loro::VersionVector::new(),
+                        Default::default(),
+                        HashMap::new(),
+                        Vec::new(),
+                    )
+                })
+        } else {
+            (
+                String::new(),
+                None,
+                loro::VersionVector::new(),
+                Default::default(),
+                HashMap::new(),
+                Vec::new(),
+            )
+        };
         let sha = sha256_hex(&text);
         let frontmatter = Frontmatter::parse(&text)
             .and_then(|fm| fm.properties_map())
@@ -1825,15 +1809,14 @@ fn snapshot_known_notes(
                 content_sha256: sha,
                 frontmatter,
                 note_metadata,
-                plugin_properties: extract_plugin_properties_from_store(store, entry.document)
-                    .unwrap_or_default(),
+                properties,
+                unavailable_property_keys,
                 last_markdown: text,
                 last_saved_ms,
                 last_version,
                 archived: files
                     .as_ref()
                     .is_none_or(|files| files.is_archived(&entry.path)),
-                property_types: property_types.clone(),
             },
         );
     }
@@ -2064,7 +2047,7 @@ fn spawn_group_hook_watcher_with_engine(
         let init = workspace.with_checkpoint(|store, _| {
             let change_log = store.change_log();
             let cursor = change_log.current_seq();
-            let known = snapshot_known_notes(store, Some(local_endpoint));
+            let known = snapshot_known_notes(&peer, store, Some(local_endpoint));
             Ok((change_log, cursor, known))
         });
         let (change_log, mut cursor, initial_known) = match init {
@@ -2103,7 +2086,7 @@ fn spawn_group_hook_watcher_with_engine(
                         .map(|(h, k)| (h.id, k))
                         .collect();
                     let fallback_known = workspace
-                        .with_checkpoint(|store, _| Ok(snapshot_known_notes(store, Some(local_endpoint))))
+                        .with_checkpoint(|store, _| Ok(snapshot_known_notes(&peer, store, Some(local_endpoint))))
                         .unwrap_or_default();
                     hook_known = hooks
                         .iter()
@@ -2277,6 +2260,7 @@ fn spawn_group_hook_watcher_with_engine(
                             }
                             let Some((_, files)) = &file_catalog else { return Ok(None); };
                             let Some(ctx) = process_ready_note(
+                                &peer,
                                 store,
                                 catalog,
                                 files,
@@ -2518,6 +2502,7 @@ fn schedule_catalog_diff(
 
 #[allow(clippy::too_many_arguments)]
 fn process_ready_note(
+    peer: &LocalNotes,
     store: &CheckpointStore,
     catalog: &HookSearchCatalog,
     files: &notes_peer::checkpoint::FileCatalog,
@@ -2547,6 +2532,7 @@ fn process_ready_note(
         };
         let logical_path = catalog.logical_path(&prev.path);
         let mut ctx = build_note_context(
+            peer,
             store,
             group_id,
             group_name,
@@ -2562,10 +2548,10 @@ fn process_ready_note(
         ctx.is_local_device = !saw_remote;
         ctx.frontmatter = prev.frontmatter;
         ctx.note_metadata = prev.note_metadata;
-        ctx.property_types = prev.property_types;
         ctx.archived_at_event =
             prev.archived || files.is_archived(&WorkspacePath::parse(&ctx.path)?);
-        ctx.plugin_properties = prev.plugin_properties;
+        ctx.properties = prev.properties;
+        ctx.unavailable_property_keys = prev.unavailable_property_keys;
         ctx.diff = unified_line_diff(&prev.last_markdown, "");
         ctx.body = Some(prev.last_markdown);
         return Ok(Some(ctx));
@@ -2591,6 +2577,7 @@ fn process_ready_note(
     };
 
     let mut ctx = build_note_context(
+        peer,
         store,
         group_id,
         group_name,
@@ -2646,12 +2633,12 @@ fn process_ready_note(
             content_sha256: new_sha,
             frontmatter: ctx.frontmatter.clone(),
             note_metadata: ctx.note_metadata.clone(),
-            plugin_properties: ctx.plugin_properties.clone(),
+            properties: ctx.properties.clone(),
+            unavailable_property_keys: ctx.unavailable_property_keys.clone(),
             last_markdown: ctx.body.clone().unwrap_or_default(),
             last_saved_ms: current_last_saved_ms,
             last_version: current_version,
             archived: ctx.archived_at_event,
-            property_types: ctx.property_types.clone(),
         },
     );
     Ok(Some(ctx))
@@ -2763,11 +2750,19 @@ mod tests {
                 "workflow".to_owned(),
                 Value::String("@tango-agy".into()),
             )]),
-            plugin_properties: HashMap::new(),
+            properties: notes_peer::property_schema::resolve_note_properties(
+                "---\nworkflow: '@tango-agy'\n---\nSECRET PRIVATE BODY",
+                &HashMap::new(),
+                None,
+                &Default::default(),
+                notes_peer::plugins::PluginRegistry::compiled(),
+                &HashMap::new(),
+            )
+            .values,
+            unavailable_property_keys: Vec::new(),
             body: Some("---\nworkflow: '@tango-agy'\n---\nSECRET PRIVATE BODY".to_owned()),
             diff: Some("@@ -1,1 +1,1 @@\n-old\n+SECRET PRIVATE DIFF\n".to_owned()),
             archived_at_event: false,
-            property_types: HashMap::new(),
         }
     }
 
@@ -3324,7 +3319,6 @@ mod tests {
             },
             view_path: None,
             view_definitions: Vec::new(),
-            unavailable_property_keys: Vec::new(),
             target_archived: false,
         };
         let matched = evaluate_search_query_with_engine(
@@ -3397,7 +3391,6 @@ mod tests {
             catalog_mappings: vec![],
             view_path: Some(view_note.path.clone()),
             view_definitions: vec![view_note],
-            unavailable_property_keys: Vec::new(),
             target_archived: false,
         };
         let matched = evaluate_search_query_with_engine(
@@ -4041,11 +4034,17 @@ esac
                 },
             )?;
         }
-        let mut known = snapshot_known_notes(&mut store, None);
+        let peer = LocalNotes::open(
+            dir.path()
+                .join("workspace.sqlite")
+                .to_string_lossy()
+                .into_owned(),
+        )?;
+        let mut known = snapshot_known_notes(&peer, &mut store, None);
         assert!(known.contains_key(&loser));
         catalog.insert(&checkpoint.document, winner, &winning_path)?;
         store.save(CATALOG_ROOM, &checkpoint)?;
-        let known_snapshot = snapshot_known_notes(&mut store, None);
+        let known_snapshot = snapshot_known_notes(&peer, &mut store, None);
         assert_eq!(known_snapshot.len(), 1);
         assert!(known_snapshot.contains_key(&winner));
 
@@ -4055,6 +4054,7 @@ esac
             let catalog = HookSearchCatalog::cached(&mut cache, store)?;
             let files = store.file_catalog()?;
             let Some(ctx) = process_ready_note(
+                &peer,
                 store,
                 catalog,
                 &files,
@@ -4098,6 +4098,7 @@ esac
         let catalog = HookSearchCatalog::cached(&mut cache, &store)?;
         let files = store.file_catalog()?;
         let deleted = process_ready_note(
+            &peer,
             &store,
             catalog,
             &files,
@@ -4160,11 +4161,13 @@ esac
             Ok(())
         })?;
 
-        let mut known = ws.with_checkpoint(|store, _| Ok(snapshot_known_notes(store, None)))?;
+        let mut known =
+            ws.with_checkpoint(|store, _| Ok(snapshot_known_notes(&peer, store, None)))?;
         let process = |known: &mut HashMap<Uuid, KnownNoteState>| {
             ws.with_checkpoint(|store, _| {
                 let files = store.file_catalog()?;
                 process_ready_note(
+                    &peer,
                     store,
                     &HookSearchCatalog::load(store)?,
                     &files,

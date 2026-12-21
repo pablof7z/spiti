@@ -36,7 +36,7 @@ use crate::{
 pub struct PeerNotePresence {
     pub path: String,
     pub active: Vec<PeerPresence>,
-    pub active_property_value: Option<String>,
+    pub active_property: Option<crate::property_schema::PropertyObservation>,
     pub last_seen_ms: u64,
     pub last_endpoint: String,
     pub last_presentity: Presentity,
@@ -135,7 +135,6 @@ pub struct SearchNoteSnapshot {
     pub presence: Vec<PeerNotePresence>,
     pub property_types: HashMap<String, String>,
     pub unavailable_property_keys: Vec<String>,
-    pub catalog_paths: Vec<String>,
     pub catalog_mappings: Vec<LogicalPathMapping>,
     pub view_definitions: Vec<crate::view_definition::ViewDefinition>,
     pub notes: Vec<SearchNote>,
@@ -1401,6 +1400,7 @@ impl LocalNotes {
     pub fn resolved_properties_at(
         &self,
         path: String,
+        expected_markdown: String,
     ) -> Result<HashMap<String, crate::property_schema::PropertyObservation>, WorkspaceError> {
         (|| -> Result<_> {
             let path = WorkspacePath::parse(&path)?;
@@ -1409,6 +1409,10 @@ impl LocalNotes {
             let room = format!("note/{}", entry.document);
             let checkpoint = store.load(&room)?;
             let markdown = checkpoint.document.get_text("content").to_string();
+            anyhow::ensure!(
+                markdown == expected_markdown,
+                "note revision changed while reading properties"
+            );
             let context = self.property_read_context(&store)?;
             let (resolved, _) = self.project_note_properties(
                 &store,
@@ -1895,7 +1899,7 @@ impl LocalNotes {
                 let path = notes.get(summary.room.as_str())?.as_str().to_owned();
                 Some(PeerNotePresence {
                     path,
-                    active_property_value: summary.active_property_value(),
+                    active_property: summary.active_property(),
                     active: summary.active,
                     last_seen_ms: summary.last_seen_ms,
                     last_endpoint: summary.last_endpoint,
@@ -2007,10 +2011,6 @@ impl LocalNotes {
             })
             .transpose()?
             .unwrap_or_default();
-        let catalog_paths = catalog
-            .active_paths()
-            .map(|path| path.as_str().to_owned())
-            .collect();
         let mut notes = Vec::new();
         for entry in catalog.active() {
             let room = &entry.room;
@@ -2041,7 +2041,6 @@ impl LocalNotes {
             unavailable_property_keys: self
                 .plugin_registry()
                 .unavailable_note_properties(&group.enabled_plugins),
-            catalog_paths,
             catalog_mappings: catalog
                 .active_paths()
                 .map(|path| LogicalPathMapping::from_path(catalog.resolver(), path))
@@ -2053,7 +2052,7 @@ impl LocalNotes {
 
     pub fn checkpoint_note_properties(
         &self,
-        store: &CheckpointStore,
+        store: &impl crate::checkpoint::CheckpointRead,
         room: &str,
         markdown: &str,
         document: &loro::LoroDoc,
@@ -2085,7 +2084,9 @@ impl LocalNotes {
         ))
     }
 
-    pub fn property_registry_locked(store: &CheckpointStore) -> Result<HashMap<String, String>> {
+    pub fn property_registry_locked(
+        store: &impl crate::checkpoint::CheckpointRead,
+    ) -> Result<HashMap<String, String>> {
         if !store.contains(crate::property_schema::PROPERTY_SCHEMA_ROOM)? {
             return Ok(HashMap::new());
         }
@@ -2142,11 +2143,16 @@ impl LocalNotes {
         })
     }
 
-    fn property_read_context(&self, store: &CheckpointStore) -> Result<PropertyReadContext> {
-        let settings = Self::path_settings_locked(store)?;
-        let configured = crate::plugins::config::parse_group_config_from_map(&settings);
+    fn property_read_context(
+        &self,
+        store: &impl crate::checkpoint::CheckpointRead,
+    ) -> Result<PropertyReadContext> {
+        let enabled_plugins = crate::plugins::config::enabled_plugins_with(
+            |room| store.contains(room),
+            |room| store.load(room),
+        )?;
         Ok(PropertyReadContext {
-            enabled_plugins: configured.enabled.into_iter().collect(),
+            enabled_plugins,
             presence: self
                 .peer
                 .presence
@@ -2161,7 +2167,7 @@ impl LocalNotes {
 
     fn project_note_properties(
         &self,
-        store: &CheckpointStore,
+        store: &impl crate::checkpoint::CheckpointRead,
         context: &PropertyReadContext,
         room: &str,
         markdown: &str,
@@ -2202,7 +2208,7 @@ impl LocalNotes {
             context
                 .presence
                 .get(room)
-                .and_then(|summary| summary.active_property_value()),
+                .and_then(|summary| summary.active_property()),
             &history,
             registry,
             &context.property_types,

@@ -687,13 +687,16 @@ fn authored_read_property(key: &str) -> bool {
             .is_none()
 }
 
-pub fn add_computed_read_properties(
+pub fn add_resolved_read_properties(
     fields: &mut Map<String, Value>,
-    properties: impl IntoIterator<Item = (String, String)>,
+    properties: impl IntoIterator<Item = (String, notes_peer::property_schema::PropertyObservation)>,
 ) {
-    for (key, value) in properties {
-        if !is_read_field(&key) {
-            fields.insert(key, Value::String(value));
+    // Authored properties already appear with their stored spelling and structured YAML.
+    for (key, observation) in properties {
+        if observation.provider != notes_peer::property_schema::PropertyProvider::Authored
+            && !is_read_field(&key)
+        {
+            fields.insert(key, Value::String(observation.raw));
         }
     }
 }

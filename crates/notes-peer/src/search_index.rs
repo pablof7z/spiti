@@ -1113,7 +1113,8 @@ mod tests {
         let retained = json!({"where": ["tags", "in", ["#retained"]]});
         for query in [None, Some(&retained)] {
             let snapshot = notes.notes_for_search_view(query, None)?;
-            assert_eq!(snapshot.catalog_paths, ["Straße.md"]);
+            assert_eq!(snapshot.catalog_mappings.len(), 1);
+            assert_eq!(snapshot.catalog_mappings[0].storage_path, "Straße.md");
             assert_eq!(snapshot.notes.len(), 1);
             assert_eq!(snapshot.notes[0].path, "Straße.md");
             assert_eq!(snapshot.notes[0].markdown, "# Winner\n\n#retained");
@@ -1122,7 +1123,8 @@ mod tests {
         }
         let discarded = json!({"where": ["tags", "in", ["#discarded"]]});
         let snapshot = notes.notes_for_search_view(Some(&discarded), None)?;
-        assert_eq!(snapshot.catalog_paths, ["Straße.md"]);
+        assert_eq!(snapshot.catalog_mappings.len(), 1);
+        assert_eq!(snapshot.catalog_mappings[0].storage_path, "Straße.md");
         assert!(snapshot.notes.is_empty());
         Ok(())
     }
@@ -1334,9 +1336,9 @@ status: in-progress
             .unwrap();
         assert!(
             readme_snapshot
-                .catalog_paths
+                .catalog_mappings
                 .iter()
-                .any(|path| path == "projects/foo.md")
+                .any(|mapping| mapping.storage_path == "projects/foo.md")
         );
         assert!(readme_snapshot.notes.is_empty());
         let foo_query = json!({
