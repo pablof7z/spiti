@@ -701,7 +701,8 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         let key = PropertySchema.normalizeKey(propertyKey)
         guard !key.isEmpty else { return [] }
         let observations = store.queryPropertyRows
-        return store.index.activeEntries.compactMap { entry in
+        return store.linkMetadata.entries.compactMap { entry in
+            guard !entry.isArchived else { return nil }
             guard let observation = observations.observation(for: key, path: entry.path),
                   let value = propertyValue(observation), !value.isEmpty else { return nil }
             return (store.pathCatalog.logicalPath(forStorage: entry.path), value)

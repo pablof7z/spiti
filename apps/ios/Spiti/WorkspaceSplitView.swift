@@ -482,6 +482,7 @@ struct WorkspaceSplitView: View {
                 let scope = dir.isEmpty ? "/" : "/\(dir)"
                 return store.folderCollapseWindow(forScopePath: scope)
             },
+            liveUpdatedAtForPath: { store.modifiedAt(for: $0) },
             folderIconImage: { store.folderIconImage(forDirectory: $0) },
             noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
             quickActionsForPath: { path in

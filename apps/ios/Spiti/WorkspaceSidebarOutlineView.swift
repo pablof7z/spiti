@@ -18,6 +18,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     var unseenPaths: Set<String> = []
     var recentlyOpenedAtByPath: [String: Date] = [:]
     var collapseWindowForDirectory: ((String) -> FolderCollapseWindow)? = nil
+    var liveUpdatedAtForPath: ((String) -> Date?)? = nil
     var hasUnseenContacts: Bool = false
     var folderIconImage: ((String) -> UIImage?)? = nil
     var noteIconImage: ((String, String?) -> UIImage?)? = nil
@@ -84,6 +85,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.noteIconImage = noteIconImage
         controller.quickActionsForPath = quickActionsForPath
         controller.collapseWindowForDirectory = collapseWindowForDirectory
+        controller.liveUpdatedAtForPath = liveUpdatedAtForPath
         controller.update(
             mode: mode,
             tree: tree,
@@ -132,6 +134,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.noteIconImage = noteIconImage
         controller.quickActionsForPath = quickActionsForPath
         controller.collapseWindowForDirectory = collapseWindowForDirectory
+        controller.liveUpdatedAtForPath = liveUpdatedAtForPath
         controller.onExpandedChange = { updated in
             if expandedNodeIDs != updated {
                 expandedNodeIDs = updated
@@ -1181,6 +1184,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     private var expandedCollapsedLeafParents: Set<String> = []
     private var recentlyOpenedAtByLowerPath: [String: Date] = [:]
     var collapseWindowForDirectory: ((String) -> FolderCollapseWindow)?
+    var liveUpdatedAtForPath: ((String) -> Date?)?
 
     var onSelect: ((WorkspaceSidebarSelection) -> Void)?
     var onToggleFilterPath: ((String) -> Void)?
@@ -2948,7 +2952,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                         collapseWindow: window,
                         activeNotePaths: activePaths,
                         recentlyOpenedAtByPath: recentlyOpenedAtByLowerPath,
-                        unseenPaths: unseenPathsLower
+                        unseenPaths: unseenPathsLower,
+                        liveUpdatedAtForPath: liveUpdatedAtForPath
                     )
                     displayNodes = partition.visibleNodes
                     collapsedCount = partition.collapsedCount

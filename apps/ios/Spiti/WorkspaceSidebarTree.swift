@@ -229,7 +229,7 @@ enum WorkspaceSidebarTree {
         let containerIconKind: WorkspaceSidebarIconKind
         let directoryLeafIconKind: WorkspaceSidebarIconKind
         let directoryContainerIconKind: WorkspaceSidebarIconKind
-        let hasInternalLinks: Bool
+        let internalLinkTargets: Set<String>
         let checklistLinkedTargets: Set<String>
         let hasChecklistItems: Bool
 
@@ -261,7 +261,7 @@ enum WorkspaceSidebarTree {
                 containerIconKind: .folder,
                 directoryLeafIconKind: .folder,
                 directoryContainerIconKind: .folder,
-                hasInternalLinks: false,
+                internalLinkTargets: [],
                 checklistLinkedTargets: [],
                 hasChecklistItems: false
             )
@@ -287,7 +287,7 @@ enum WorkspaceSidebarTree {
             containerIconKind: resolveIconKind(metrics: metrics, isDirectory: false, hasChildren: true),
             directoryLeafIconKind: resolveIconKind(metrics: metrics, isDirectory: true, hasChildren: false),
             directoryContainerIconKind: resolveIconKind(metrics: metrics, isDirectory: true, hasChildren: true),
-            hasInternalLinks: metrics.internalLinkCount > 0,
+            internalLinkTargets: metrics.internalLinkTargets,
             checklistLinkedTargets: links,
             hasChecklistItems: hasChecklist
         )
@@ -523,6 +523,7 @@ enum WorkspaceSidebarTree {
         let meaningfulCount: Int
         let checklistCount: Int
         let internalLinkCount: Int
+        let internalLinkTargets: Set<String>
         let imageCount: Int
     }
 
@@ -552,6 +553,7 @@ enum WorkspaceSidebarTree {
         var meaningfulCount = 0
         var checklistCount = 0
         var internalLinkCount = 0
+        var internalLinkTargets: Set<String> = []
         var imageCount = 0
 
         for block in blocks {
@@ -563,8 +565,9 @@ enum WorkspaceSidebarTree {
             meaningfulCount += 1
             if block.isChecklist {
                 checklistCount += 1
-            } else if isInternalNoteLinkBlock(block, sourcePath: path, contactPaths: contactPaths, pathCatalog: pathCatalog) {
+            } else if let targets = internalNoteLinkBlockTargets(block, sourcePath: path, contactPaths: contactPaths, pathCatalog: pathCatalog) {
                 internalLinkCount += 1
+                internalLinkTargets.formUnion(targets)
             } else if isImageOnlyLine(trimmed) {
                 imageCount += 1
             }
@@ -574,6 +577,7 @@ enum WorkspaceSidebarTree {
             meaningfulCount: meaningfulCount,
             checklistCount: checklistCount,
             internalLinkCount: internalLinkCount,
+            internalLinkTargets: internalLinkTargets,
             imageCount: imageCount
         )
     }
@@ -618,39 +622,48 @@ enum WorkspaceSidebarTree {
         return hasTag
     }
 
-    private static func isInternalNoteLinkBlock(
+    private static func internalNoteLinkBlockTargets(
         _ block: MarkdownBlock,
         sourcePath: String,
         contactPaths: Set<String>,
         pathCatalog: LogicalPathCatalog
-    ) -> Bool {
+    ) -> [String]? {
         if let target = block.linkTarget, !block.isExternalLink,
-           let resolved = pathCatalog.resolveNoteLink(target, from: sourcePath),
-           !contactPaths.contains(resolved.lowercased()) {
-            return true
+           let resolved = pathCatalog.resolveNoteLink(target, from: sourcePath) {
+            let lower = resolved.lowercased()
+            if !contactPaths.contains(lower) {
+                return [lower]
+            }
         }
         let trimmed = block.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.hasPrefix("![") else { return false }
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("![") else { return nil }
         let ns = trimmed as NSString
         let full = NSRange(location: 0, length: ns.length)
 
         var linkRanges: [NSRange] = []
+        var targets: [String] = []
         for match in inlineMarkdownLinkRegex.matches(in: trimmed, range: full) {
             let target = ns.substring(with: match.range(at: 2))
             if !WorkspacePath.isExternalURL(target),
-               let resolved = pathCatalog.resolveNoteLink(target, from: sourcePath),
-               !contactPaths.contains(resolved.lowercased()) {
-                linkRanges.append(match.range)
+               let resolved = pathCatalog.resolveNoteLink(target, from: sourcePath) {
+                let lower = resolved.lowercased()
+                if !contactPaths.contains(lower) {
+                    linkRanges.append(match.range)
+                    targets.append(lower)
+                }
             }
         }
         for match in inlineBareFileLinkRegex.matches(in: trimmed, range: full) {
             let target = ns.substring(with: match.range(at: 1))
-            if let resolved = pathCatalog.resolveNoteLink(target, from: sourcePath),
-               !contactPaths.contains(resolved.lowercased()) {
-                linkRanges.append(match.range)
+            if let resolved = pathCatalog.resolveNoteLink(target, from: sourcePath) {
+                let lower = resolved.lowercased()
+                if !contactPaths.contains(lower) {
+                    linkRanges.append(match.range)
+                    targets.append(lower)
+                }
             }
         }
-        guard !linkRanges.isEmpty else { return false }
+        guard !linkRanges.isEmpty else { return nil }
 
         let stripped = NSMutableString(string: trimmed)
         for range in linkRanges.sorted(by: { $0.location > $1.location }) {
@@ -659,7 +672,7 @@ enum WorkspaceSidebarTree {
         let remainder = (stripped as String).trimmingCharacters(
             in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "·•,|/-"))
         )
-        return remainder.isEmpty
+        return remainder.isEmpty ? targets : nil
     }
 
     private static func isImageOnlyLine(_ trimmed: String) -> Bool {
@@ -1153,7 +1166,7 @@ enum WorkspaceSidebarTree {
             } ?? false
             let cachedSig = signatureForPath?(leaf.path)
             let icon: WorkspaceSidebarIconKind
-            if let sig = cachedSig, contactPaths.isEmpty || !sig.hasInternalLinks {
+            if let sig = cachedSig, contactPaths.isEmpty || sig.internalLinkTargets.isDisjoint(with: contactPaths) {
                 icon = sig.iconKind(isDirectory: false, hasChildren: hasChildren)
             } else {
                 icon = classifyIcon(
@@ -1193,21 +1206,13 @@ enum WorkspaceSidebarTree {
                     )
                 )
             }
-            if childNodes.isEmpty && parentChecklistLinks.contains(leaf.path.lowercased()) {
-                let hide: Bool
-                if let sig = cachedSig {
-                    hide = !sig.hasChecklistItems
-                } else {
-                    hide = shouldHideChecklistLeaf(
-                        notePath: leaf.path,
-                        hasVisibleChildren: false,
-                        parentChecklistLinks: parentChecklistLinks,
-                        markdown: textForPath?(leaf.path)
-                    )
-                }
-                if hide {
-                    continue
-                }
+            if shouldHideChecklistLeaf(
+                notePath: leaf.path,
+                hasVisibleChildren: !childNodes.isEmpty,
+                parentChecklistLinks: parentChecklistLinks,
+                markdown: textForPath?(leaf.path)
+            ) {
+                continue
             }
             nodes.append(
                 WorkspaceSidebarNode(
@@ -1237,7 +1242,7 @@ enum WorkspaceSidebarTree {
             let cachedSig = subfolder.readmeEntry.flatMap { signatureForPath?($0.path) }
             let hasChildren = !subfolder.leafFiles.isEmpty || !subfolder.subfolders.isEmpty
             let icon: WorkspaceSidebarIconKind
-            if let sig = cachedSig, contactPaths.isEmpty || !sig.hasInternalLinks {
+            if let sig = cachedSig, contactPaths.isEmpty || sig.internalLinkTargets.isDisjoint(with: contactPaths) {
                 icon = sig.iconKind(isDirectory: true, hasChildren: hasChildren)
             } else {
                 let readmeMarkdown = subfolder.readmeEntry.flatMap { textForPath?($0.path) }
@@ -1398,6 +1403,7 @@ enum WorkspaceSidebarTree {
         activeNotePaths: Set<String>,
         recentlyOpenedAtByPath: [String: Date] = [:],
         unseenPaths: Set<String>,
+        liveUpdatedAtForPath: ((String) -> Date?)? = nil,
         now: Date = Date()
     ) -> SiblingDisplayPartition {
         guard !isExpanded,
@@ -1417,6 +1423,7 @@ enum WorkspaceSidebarTree {
                 activeNotePaths: activeNotePaths,
                 recentlyOpenedAtByPath: recentlyOpenedAtByPath,
                 unseenPaths: unseenPaths,
+                liveUpdatedAtForPath: liveUpdatedAtForPath,
                 recentCutoff: recentCutoff
             ) {
                 visible.append(node)
@@ -1433,13 +1440,23 @@ enum WorkspaceSidebarTree {
         activeNotePaths: Set<String>,
         recentlyOpenedAtByPath: [String: Date],
         unseenPaths: Set<String>,
+        liveUpdatedAtForPath: ((String) -> Date?)?,
         recentCutoff: Date
     ) -> Bool {
         let lowerPath = node.notePath.lowercased()
+        let effectiveUpdatedAt: Date? = {
+            let live = liveUpdatedAtForPath?(node.notePath)
+            switch (node.updatedAt, live) {
+            case (let a?, let b?): return max(a, b)
+            case (let a?, nil): return a
+            case (nil, let b?): return b
+            case (nil, nil): return nil
+            }
+        }()
         if activeNotePaths.contains(lowerPath)
             || (recentlyOpenedAtByPath[lowerPath].map { $0 >= recentCutoff } ?? false)
             || unseenPaths.contains(lowerPath)
-            || (node.updatedAt.map { $0 >= recentCutoff } ?? false) {
+            || (effectiveUpdatedAt.map { $0 >= recentCutoff } ?? false) {
             return true
         }
         if let children = node.children {
@@ -1449,6 +1466,7 @@ enum WorkspaceSidebarTree {
                     activeNotePaths: activeNotePaths,
                     recentlyOpenedAtByPath: recentlyOpenedAtByPath,
                     unseenPaths: unseenPaths,
+                    liveUpdatedAtForPath: liveUpdatedAtForPath,
                     recentCutoff: recentCutoff
                 ) {
                     return true

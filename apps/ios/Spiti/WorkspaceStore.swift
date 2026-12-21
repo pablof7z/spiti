@@ -7,19 +7,29 @@ import UIKit
 @MainActor
 final class WorkspaceStore: ObservableObject {
     @Published private(set) var paths: [String] = []
-    @Published private(set) var revisionTick = 0
+    private(set) var revisionTick = 0
+    /// Fires when a local plain-prose edit updates note body text without affecting
+    /// sidebar, frontmatter, todos, topology, or views, so global `@ObservedObject`
+    /// views (like `WorkspaceSplitView` and its Catalyst toolbar) avoid re-rendering.
+    let plainProseEditSubject = PassthroughSubject<Set<String>, Never>()
     var onWorkspaceIndexDidChange: (() -> Void)?
     private(set) var sidebarRevisionTick = 0
     private(set) var todosRevisionTick = 0
     private(set) var viewsDefinitionRevisionTick = 0
-    private(set) var linkMetadataTick = 0 {
-        didSet {
-            guard oldValue != linkMetadataTick else { return }
-            onWorkspaceIndexDidChange?()
-        }
-    }
+    private(set) var linkMetadataTick = 0
     private(set) var directoryTopologyRevision = 0
     private(set) var pinnedViewSummariesTick = 0
+
+    private func bumpRevisionTick(notifyUI: Bool = true) {
+        if notifyUI {
+            objectWillChange.send()
+        }
+        revisionTick += 1
+    }
+
+    private func notifyMetadataIndexChanged() {
+        onWorkspaceIndexDidChange?()
+    }
     @Published private(set) var pathMetadataTick: UInt64 = 0
     @Published private(set) var assetRevisionTick = 0
     @Published private(set) var displayName = ""
@@ -36,6 +46,7 @@ final class WorkspaceStore: ObservableObject {
             sidebarRevisionTick += 1
             todosRevisionTick += 1
             linkMetadataTick += 1
+            notifyMetadataIndexChanged()
         }
     }
     static let defaultAutoHidePropertyKeys: [String] = ["short-description", "description"]
@@ -75,7 +86,8 @@ final class WorkspaceStore: ObservableObject {
             linkMetadataTick += 1
             directoryTopologyRevision += 1
             pinnedViewSummariesTick += 1
-            revisionTick += 1
+            bumpRevisionTick(notifyUI: true)
+            notifyMetadataIndexChanged()
         }
     }
     @Published private(set) var recentSearches: [RecentSearchEntry] = []
@@ -696,7 +708,8 @@ final class WorkspaceStore: ObservableObject {
             linkMetadataTick += 1
             directoryTopologyRevision += 1
             pinnedViewSummariesTick += 1
-            revisionTick += 1
+            bumpRevisionTick(notifyUI: true)
+            notifyMetadataIndexChanged()
         }
     }
 
@@ -747,6 +760,7 @@ final class WorkspaceStore: ObservableObject {
         sidebarRevisionTick += 1
         linkMetadataTick += 1
         directoryTopologyRevision += 1
+        notifyMetadataIndexChanged()
     }
 
     func folderCollapseWindow(forScopePath scopePath: String) -> FolderCollapseWindow {
@@ -778,6 +792,7 @@ final class WorkspaceStore: ObservableObject {
         sidebarRevisionTick += 1
         linkMetadataTick += 1
         directoryTopologyRevision += 1
+        notifyMetadataIndexChanged()
     }
 
     /// Returns `true` when `entry` itself or any visible descendant under its companion directory
@@ -1342,13 +1357,15 @@ final class WorkspaceStore: ObservableObject {
                 directoryTopologyRevision += 1
             }
             pinnedViewSummariesTick += 1
-            revisionTick += 1
+            bumpRevisionTick(notifyUI: true)
+            notifyMetadataIndexChanged()
         } else if pathSettingsChanged {
             sidebarRevisionTick += 1
             linkMetadataTick += 1
             if sortCollapseSettingsChanged {
                 directoryTopologyRevision += 1
             }
+            notifyMetadataIndexChanged()
         }
         if changed {
             didReloadFromRemote?(previous, files)
@@ -1638,6 +1655,8 @@ final class WorkspaceStore: ObservableObject {
             modifiedAtByPath = modifiedAt
             if pathsChanged {
                 paths = files.keys.sorted()
+                // Clear cached signatures because pathCatalog resolution changed for surviving notes.
+                sidebarSignatureByPath.removeAll(keepingCapacity: true)
             }
             if sidebarChanged {
                 sidebarRevisionTick += 1
@@ -1649,7 +1668,8 @@ final class WorkspaceStore: ObservableObject {
             viewsDefinitionRevisionTick += 1
             linkMetadataTick += 1
             pinnedViewSummariesTick += 1
-            revisionTick += 1
+            bumpRevisionTick(notifyUI: true)
+            notifyMetadataIndexChanged()
         }
     }
 
@@ -1927,6 +1947,8 @@ final class WorkspaceStore: ObservableObject {
             if node.notePath.caseInsensitiveCompare(writtenPath) == .orderedSame {
                 return true
             }
+            // Only virtual folders without a README/companion note roll up descendant updatedAt.
+            guard node.id.hasPrefix("dir:") else { return false }
             let dir = node.childDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             guard !dir.isEmpty else { return false }
             let dirScopeLower = "/\(dir.lowercased())"
@@ -1934,7 +1956,9 @@ final class WorkspaceStore: ObservableObject {
                 || writtenScopeLower.hasPrefix("\(dirScopeLower)/")
                 || writtenLower.hasPrefix("\(dir.lowercased())/")
         }) else {
-            return true
+            // Note is absent from this folder's sidebar children (e.g. hidden checklist leaf,
+            // contact, archived note, or inside a README/companion folder whose updatedAt does not roll up).
+            return false
         }
 
         if let firstClause = sortSpec.clauses.first,
@@ -2101,8 +2125,10 @@ final class WorkspaceStore: ObservableObject {
         WorkspaceMedia.clearCache(for: WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: meta.path))
         folderIconAssetByDirectory = (try? notes.folderIconAssets()) ?? folderIconAssetByDirectory
         cachedNoteIconsAssetTick = -1
+        sidebarSignatureByPath.removeAll(keepingCapacity: true)
         assetRevisionTick += 1
         linkMetadataTick += 1
+        notifyMetadataIndexChanged()
         didSave?()
         return meta
     }
@@ -2288,7 +2314,7 @@ final class WorkspaceStore: ObservableObject {
         modifiedAtByPath[path] = date
         todosRevisionTick += 1
         pinnedViewSummariesTick += 1
-        revisionTick += 1
+        bumpRevisionTick(notifyUI: true)
     }
     #endif
 
@@ -2645,6 +2671,7 @@ final class WorkspaceStore: ObservableObject {
         }
         let deletedView = resolved.contains { NoteDocument($0.saved).isView }
         paths = markdown.keys.sorted()
+        sidebarSignatureByPath.removeAll(keepingCapacity: true)
         sidebarRevisionTick += 1
         todosRevisionTick += 1
         if deletedView {
@@ -2653,7 +2680,8 @@ final class WorkspaceStore: ObservableObject {
         linkMetadataTick += 1
         directoryTopologyRevision += 1
         pinnedViewSummariesTick += 1
-        revisionTick += 1
+        bumpRevisionTick(notifyUI: true)
+        notifyMetadataIndexChanged()
         didSave?()
         notifyChangeObservers(.contentChanged)
     }
@@ -2684,7 +2712,8 @@ final class WorkspaceStore: ObservableObject {
             directoryTopologyRevision += 1
         }
         pinnedViewSummariesTick += 1
-        revisionTick += 1
+        bumpRevisionTick(notifyUI: true)
+        notifyMetadataIndexChanged()
     }
 
     private func didWrite(_ updates: [String: String]) {
@@ -2814,7 +2843,11 @@ final class WorkspaceStore: ObservableObject {
             failedDrafts.removeValue(forKey: path)
             editorSnapshots[path] = PeerNoteEditSnapshot(base: note.editBase, markdown: note.markdown)
             failedLinkSaves.removeValue(forKey: path)
-            if note.pending { pendingPaths.insert(path) } else { pendingPaths.remove(path) }
+            if note.pending {
+                if !pendingPaths.contains(path) { pendingPaths.insert(path) }
+            } else if pendingPaths.contains(path) {
+                pendingPaths.remove(path)
+            }
             if !sidebarChanged {
                 let writtenScope = LayeredSettingsResolver.scopePath(forNotePath: path, in: pathCatalog)
                 let ancestors = LayeredSettingsResolver.ancestors(of: writtenScope).dropLast()
@@ -2838,8 +2871,10 @@ final class WorkspaceStore: ObservableObject {
                 }
             }
         }
-        if paths.count != markdown.count {
+        let pathsChanged = (paths.count != markdown.count)
+        if pathsChanged {
             paths = markdown.keys.sorted()
+            sidebarSignatureByPath.removeAll(keepingCapacity: true)
             sidebarChanged = true
             topologyChanged = true
         }
@@ -2852,7 +2887,8 @@ final class WorkspaceStore: ObservableObject {
             topologyChanged = true
         }
         if topologyChanged { directoryTopologyRevision += 1 }
-        if sidebarChanged || frontmatterChanged {
+        let metadataChanged = sidebarChanged || frontmatterChanged
+        if metadataChanged {
             linkMetadataTick += 1
         }
         if todosChanged {
@@ -2869,7 +2905,15 @@ final class WorkspaceStore: ObservableObject {
                 scheduleDebouncedPinnedViewSummariesRefresh()
             }
         }
-        revisionTick += 1
+        let uiAffected = sidebarChanged || topologyChanged || frontmatterChanged
+            || todosChanged || viewsMetadataChanged || viewsDefinitionChanged || pathsChanged
+        bumpRevisionTick(notifyUI: uiAffected)
+        if !uiAffected {
+            plainProseEditSubject.send(Set(refresh.notes.map(\.path)))
+        }
+        if metadataChanged {
+            notifyMetadataIndexChanged()
+        }
         didSave?()
         notifyChangeObservers(.contentChanged)
     }
@@ -3598,16 +3642,23 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func viewEvaluationKey(for view: WorkspaceView, extraSearchText: String = "") -> ViewEvaluationKey {
-        let needsBody = view.viewAs != .todos
-            || view.filter.dependsOnBodyOrUpdatedAt
+        let needsBody = view.filter.dependsOnBodyOrUpdatedAt
             || view.sort.clauses.contains { $0.key == .updatedAt }
             || !extraSearchText.isEmpty
+        let indexRevision: Int
+        if needsBody {
+            indexRevision = revisionTick
+        } else if view.viewAs == .todos {
+            indexRevision = todosRevisionTick
+        } else {
+            indexRevision = linkMetadataTick
+        }
         return ViewEvaluationKey(
             filter: view.filter,
             sort: view.sort,
             presentation: view.viewAs,
             board: view.viewAs == .kanban ? view.effectiveKanbanConfig : nil,
-            indexRevision: needsBody ? revisionTick : todosRevisionTick,
+            indexRevision: indexRevision,
             pathMetadataRevision: pathMetadataTick,
             visibility: showHiddenPaths,
             roster: WorkspaceMentions.RosterSignature(roster: roster),
