@@ -356,7 +356,18 @@ private struct PathGeneralChangesContentView: View {
             }
             if let notePath, capabilities.contains(.archive) {
                 Section {
-                    archiveControl(for: notePath)
+                    Toggle("Archived", isOn: Binding(
+                        get: { store.isDirectlyArchived(path: notePath) },
+                        set: { setArchived($0, path: notePath) }
+                    ))
+                    .toggleStyle(.switch)
+                    .accessibilityIdentifier("note-archive-action")
+                    if let ancestor = store.archivedAncestorPath(for: notePath) {
+                        Button("Show archived parent") {
+                            onOpenPath?(ancestor)
+                        }
+                        .accessibilityIdentifier("note-open-archived-parent-action")
+                    }
                 }
             }
             if showsTitleProperties {
@@ -379,41 +390,6 @@ private struct PathGeneralChangesContentView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(failure ?? "")
-        }
-    }
-
-    @ViewBuilder
-    private func archiveControl(for path: String) -> some View {
-        let action = NoteArchiveMenuAction.resolve(
-            path: path,
-            hasSavedDocument: store.exists(path),
-            isDirectlyArchived: store.isDirectlyArchived(path: path),
-            archivedAncestorPath: store.archivedAncestorPath(for: path)
-        )
-        switch action {
-        case .none:
-            EmptyView()
-        case .archive:
-            Button {
-                setArchived(true, path: path)
-            } label: {
-                Label("Archive", systemImage: "archivebox")
-            }
-            .accessibilityIdentifier("note-archive-action")
-        case .unarchive:
-            Button {
-                setArchived(false, path: path)
-            } label: {
-                Label("Unarchive", systemImage: "tray.and.arrow.up")
-            }
-            .accessibilityIdentifier("note-unarchive-action")
-        case .openArchivedParent(let ancestor):
-            Button {
-                onOpenPath?(ancestor)
-            } label: {
-                Label("Open Archived Parent", systemImage: "arrow.up.forward.square")
-            }
-            .accessibilityIdentifier("note-open-archived-parent-action")
         }
     }
 
