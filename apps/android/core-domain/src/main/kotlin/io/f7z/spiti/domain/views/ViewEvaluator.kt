@@ -796,8 +796,36 @@ object ViewEvaluator {
             FilterOperator.IS_EMPTY -> return actual.isNullOrEmpty()
             else -> {}
         }
+        val type = context.index.propertyRegistry.resolvedType(key, actual)
+        val negated = op == FilterOperator.NOT_EQUALS || op == FilterOperator.NOT_IN_LIST
+        if (type == PropertyType.NUMBER) {
+            val number = (actual?.let { PropertySchema.parseValue(it, type, context.zoneId) } as? ParsedPropertyValue.Number)?.value
+                ?: return negated
+            val rawOperands = (value as? FilterValue.DateVal)?.let { it.value as? FilterDateValue.Absolute }
+                ?.let { listOf(it.iso) } ?: value.listValue
+            val operands = rawOperands.mapNotNull { it.trim().toDoubleOrNull()?.takeIf(Double::isFinite) }
+            if (operands.isEmpty() || operands.size != rawOperands.size) return false
+            return when (op) {
+                FilterOperator.EQUALS, FilterOperator.IN_LIST -> number in operands
+                FilterOperator.NOT_EQUALS, FilterOperator.NOT_IN_LIST -> number !in operands
+                FilterOperator.LESS_THAN -> number < operands.first()
+                FilterOperator.LESS_THAN_OR_EQUAL -> number <= operands.first()
+                FilterOperator.GREATER_THAN -> number > operands.first()
+                FilterOperator.GREATER_THAN_OR_EQUAL -> number >= operands.first()
+                else -> false
+            }
+        }
+        if (type == PropertyType.BOOLEAN) {
+            val candidate = (actual?.let { PropertySchema.parseValue(it, type, context.zoneId) } as? ParsedPropertyValue.Bool)?.value
+                ?: return negated
+            val operands = value.listValue.mapNotNull { raw ->
+                (PropertySchema.parseValue(raw, type, context.zoneId) as? ParsedPropertyValue.Bool)?.value
+            }
+            if (operands.isEmpty() || operands.size != value.listValue.size) return false
+            return (candidate in operands) != negated
+        }
         if (actual != null
-            && context.index.propertyRegistry.resolvedType(key, actual) == PropertyType.ENTITY_MEMBER
+            && type == PropertyType.ENTITY_MEMBER
             && op in setOf(FilterOperator.EQUALS, FilterOperator.NOT_EQUALS, FilterOperator.IN_LIST, FilterOperator.NOT_IN_LIST)
         ) {
             val parsed = PropertySchema.parseValue(actual, PropertyType.ENTITY_MEMBER, context.zoneId)

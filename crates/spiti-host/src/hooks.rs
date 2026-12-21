@@ -591,6 +591,7 @@ pub fn evaluate_hook(hook: &HookConfig, ctx: &NoteEventContext) -> MatchDecision
 
 pub struct HookSearchScope {
     catalog_paths: Vec<String>,
+    catalog_mappings: Vec<notes_peer::LogicalPathMapping>,
     view_path: Option<String>,
     view_definitions: Vec<ViewDefinition>,
     unavailable_property_keys: Vec<String>,
@@ -720,6 +721,10 @@ impl HookSearchCatalog {
                 .active_paths()
                 .map(|path| path.as_str().to_owned())
                 .collect(),
+            catalog_mappings: catalog
+                .active_paths()
+                .map(|path| notes_peer::LogicalPathMapping::from_path(catalog.resolver(), path))
+                .collect(),
             view_path: view_definitions.first().map(|view| view.path.clone()),
             view_definitions,
             unavailable_property_keys,
@@ -761,6 +766,7 @@ fn build_search_engine_payload<'a>(
         match_only: Some(true),
         notes: vec![note],
         catalog_paths: &scope.catalog_paths,
+        catalog_mappings: &scope.catalog_mappings,
         view_definitions: &scope.view_definitions,
         view: hook.where_clause.as_ref().map(|where_clause| {
             serde_json::json!({
@@ -3301,6 +3307,7 @@ mod tests {
         ctx.logical_path = Some("/projects/spiti/ideas/hooks/README".into());
         let scope = || HookSearchScope {
             catalog_paths: vec![ctx.path.clone(), "projects/spiti/ideas/hooks.md".into()],
+            catalog_mappings: vec![],
             view_path: None,
             view_definitions: Vec::new(),
             unavailable_property_keys: Vec::new(),
@@ -3371,6 +3378,7 @@ mod tests {
         let ctx = sample_ctx(false, None);
         let scope = HookSearchScope {
             catalog_paths: vec![ctx.path.clone()],
+            catalog_mappings: vec![],
             view_path: Some(view_note.path.clone()),
             view_definitions: vec![view_note],
             unavailable_property_keys: Vec::new(),

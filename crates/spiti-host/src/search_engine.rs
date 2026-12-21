@@ -107,6 +107,7 @@ pub(crate) struct SearchEngineRequest<'a> {
     #[serde(skip_serializing_if = "<[notes_peer::view_definition::ViewDefinition]>::is_empty")]
     pub view_definitions: &'a [notes_peer::view_definition::ViewDefinition],
     pub catalog_paths: &'a [String],
+    pub catalog_mappings: &'a [notes_peer::LogicalPathMapping],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]

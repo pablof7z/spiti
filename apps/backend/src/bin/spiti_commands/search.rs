@@ -87,6 +87,7 @@ struct Evaluation {
     snapshot: Value,
     result: Value,
     resolver: PathResolver,
+    note_ids: HashMap<String, Value>,
 }
 
 impl Evaluation {
@@ -190,7 +191,11 @@ pub(crate) async fn read_query(socket: &Path, group: Option<&str>, args: ReadArg
                     fields.insert(key.clone(), value.clone());
                 }
             }
-            fields.insert("note_id".into(), note["noteId"].clone());
+            let note_id = evaluated
+                .note_ids
+                .get(path.as_str())
+                .context("missing captured note identity")?;
+            fields.insert("note_id".into(), note_id.clone());
             fields.insert("created_at_ms".into(), note["createdAtMs"].clone());
             fields.insert("updated_at_ms".into(), note["updatedAtMs"].clone());
         }
@@ -227,15 +232,25 @@ async fn evaluate(socket: &Path, group: Option<&str>, query: Query) -> Result<Ev
         },
     )
     .await?;
-    let snapshot_paths: Vec<WorkspacePath> = snapshot
-        .get("catalogPaths")
-        .and_then(Value::as_array)
-        .context("peer search snapshot is missing the path catalog")?
-        .iter()
-        .filter_map(Value::as_str)
-        .filter_map(|path| WorkspacePath::parse(path).ok())
+    let mappings: Vec<notes_peer::LogicalPathMapping> =
+        serde_json::from_value(snapshot["catalogMappings"].clone())
+            .context("peer search snapshot is missing canonical path mappings")?;
+    let paths = mappings
+        .into_iter()
+        .map(notes_peer::LogicalPathMapping::into_path_info)
+        .collect::<Result<Vec<_>>>()?;
+    let resolver = PathResolver::from_resolved_paths(paths);
+    let note_ids = snapshot["notes"]
+        .as_array_mut()
+        .context("missing files from the note snapshot")?
+        .iter_mut()
+        .filter_map(|row| {
+            let row = row.as_object_mut()?;
+            let path = row.get("path")?.as_str()?.to_owned();
+            let id = row.remove("noteId")?;
+            Some((path, id))
+        })
         .collect();
-    let resolver = PathResolver::new(&snapshot_paths);
     snapshot["view"] = query.view.unwrap_or(Value::Null);
     snapshot["extraText"] = serde_json::to_value(query.text)?;
     snapshot["timeZone"] = serde_json::to_value(query.time_zone)?;
@@ -260,6 +275,7 @@ async fn evaluate(socket: &Path, group: Option<&str>, query: Query) -> Result<Ev
     Ok(Evaluation {
         snapshot,
         resolver,
+        note_ids,
         result: serde_json::from_slice(&output.stdout)
             .context("invalid data from search evaluator")?,
     })

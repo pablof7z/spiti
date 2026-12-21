@@ -240,13 +240,15 @@ class FileBackedViewTests {
             "note.md" to "---\npriority: guessed\n---\n# Note\n",
             "archive/child.md" to "# Child\n",
         )
-        val projection = notes.keys.associateWith { mapOf("priority" to "confirmed") }
+        val projection = notes.keys.associateWith { mapOf("priority" to "confirmed", "rank" to "12.0") }
         val index = WorkspaceIndex.PageCache().build(
             paths = notes.keys.toList(), textForPath = notes::getValue, modifiedAtMsForPath = { 0L },
             resolvedPropertiesByPath = projection,
             archiveAncestors = mapOf("archive/child.md" to "archive.md"),
         )
-        val filter = ViewQueryWire.decodeFilter(Json.parseToJsonElement("""["property:priority","=","confirmed"]"""))
+        val filter = ViewQueryWire.decodeFilter(Json.parseToJsonElement(
+            """{"all":[["property:priority","=","confirmed"],["property:rank",">","10"]]}""",
+        ))
         val context = ViewEvaluator.Context(index, notes::getValue, null)
         val view = WorkspaceView(title = "Confirmed", filter = filter)
         assertEquals(setOf("note.md"), ViewEvaluator.evaluate(view, context = context).matchingNotePaths)

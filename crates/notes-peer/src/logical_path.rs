@@ -231,6 +231,26 @@ pub struct PathResolver {
 }
 
 impl PathResolver {
+    pub fn from_resolved_paths(entries: impl IntoIterator<Item = LogicalPathInfo>) -> Self {
+        let mut storage_by_key = HashMap::new();
+        let mut storage_to_info = HashMap::new();
+        let mut logical_to_storage = HashMap::new();
+        for info in entries {
+            let key = info.storage_path.comparison_key();
+            storage_by_key.insert(key.clone(), info.storage_path.clone());
+            logical_to_storage.insert(
+                info.logical_path.comparison_key(),
+                info.storage_path.clone(),
+            );
+            storage_to_info.insert(key, info);
+        }
+        Self {
+            storage_by_key,
+            storage_to_info,
+            logical_to_storage,
+        }
+    }
+
     pub fn new<'a>(existing: impl IntoIterator<Item = &'a WorkspacePath>) -> Self {
         let mut storage_by_key: HashMap<String, WorkspacePath> = HashMap::new();
         let mut ordered: Vec<WorkspacePath> = Vec::new();
@@ -241,20 +261,13 @@ impl PathResolver {
             }
         }
 
-        let mut storage_to_info = HashMap::with_capacity(ordered.len());
-        let mut logical_to_storage = HashMap::with_capacity(ordered.len());
-
-        for storage in &ordered {
-            let info = compute_info(storage, &storage_by_key);
-            logical_to_storage.insert(info.logical_path.comparison_key(), storage.clone());
-            storage_to_info.insert(storage.comparison_key(), info);
-        }
-
-        Self {
-            storage_by_key,
-            storage_to_info,
-            logical_to_storage,
-        }
+        let mut resolver = Self::from_resolved_paths(
+            ordered
+                .iter()
+                .map(|storage| compute_info(storage, &storage_by_key)),
+        );
+        resolver.storage_by_key = storage_by_key;
+        resolver
     }
 
     /// Returns the resolved logical metadata for any storage path (whether currently in the catalog

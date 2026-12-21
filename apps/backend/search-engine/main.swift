@@ -1,4 +1,5 @@
 import Foundation
+import NotesPeer
 
 private struct Note: Decodable {
     let path: String
@@ -42,6 +43,7 @@ private struct Request: Decodable {
     let extraText: String?
     let notes: [Note]
     let catalogPaths: [String]
+    let catalogMappings: [CatalogMapping]?
     let viewDefinitions: [ViewDefinition]?
     let memberId: UUID?
     let members: [MemberInput]?
@@ -52,6 +54,17 @@ private struct Request: Decodable {
     let matchOnly: Bool?
     let timeZone: String?
     let nowMs: Int64?
+}
+
+private struct CatalogMapping: Decodable {
+    let storagePath: String
+    let logicalPath: String
+    let companionDir: String
+    let isFolderReadme: Bool
+
+    var peerMapping: LogicalPathMapping {
+        LogicalPathMapping(storagePath: storagePath, logicalPath: logicalPath, companionDir: companionDir, isFolderReadme: isFolderReadme)
+    }
 }
 
 private struct Entry: Encodable {
@@ -249,6 +262,9 @@ private func evaluate(_ request: Request) throws -> Response {
         )
     }
     let propertyRegistry = PropertyRegistry(wireMap: request.propertyTypes ?? [:])
+    let catalog = try request.catalogMappings.map {
+        try LogicalPathCatalog(snapshotMappings: $0.map(\.peerMapping))
+    } ?? LogicalPathCatalog(storagePaths: request.catalogPaths)
     let index = WorkspaceIndex.build(
         paths: request.notes.map(\.path),
         textForPath: textForPath,
@@ -259,7 +275,7 @@ private func evaluate(_ request: Request) throws -> Response {
         } },
         roster: roster,
         propertyRegistry: propertyRegistry,
-        pathCatalog: LogicalPathCatalog(storagePaths: request.catalogPaths)
+        pathCatalog: catalog
     )
     var presenceByPath: [String: NotePresenceInfo] = [:]
     if let presence = request.presence {

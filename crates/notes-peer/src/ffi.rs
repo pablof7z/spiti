@@ -117,6 +117,7 @@ pub struct SearchNoteSnapshot {
     pub property_types: HashMap<String, String>,
     pub unavailable_property_keys: Vec<String>,
     pub catalog_paths: Vec<String>,
+    pub catalog_mappings: Vec<LogicalPathMapping>,
     pub view_definitions: Vec<crate::view_definition::ViewDefinition>,
     pub notes: Vec<SearchNote>,
 }
@@ -435,12 +436,34 @@ pub fn inspect_invite(token: String) -> Option<PeerInviteInfo> {
         })
 }
 
-#[derive(Clone, Debug, uniffi::Record)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, uniffi::Record)]
+#[serde(rename_all = "camelCase")]
 pub struct LogicalPathMapping {
     pub storage_path: String,
     pub logical_path: String,
     pub companion_dir: String,
     pub is_folder_readme: bool,
+}
+
+impl LogicalPathMapping {
+    pub fn from_path(resolver: &PathResolver, storage: &WorkspacePath) -> Self {
+        let info = resolver.info_for_storage(storage);
+        Self {
+            storage_path: info.storage_path.as_str().to_owned(),
+            logical_path: info.logical_path.as_str().to_owned(),
+            companion_dir: info.companion_dir,
+            is_folder_readme: info.is_folder_readme,
+        }
+    }
+
+    pub fn into_path_info(self) -> Result<crate::logical_path::LogicalPathInfo> {
+        Ok(crate::logical_path::LogicalPathInfo {
+            storage_path: WorkspacePath::parse_normalized(&self.storage_path)?,
+            logical_path: LogicalPath::parse(&self.logical_path)?,
+            companion_dir: self.companion_dir,
+            is_folder_readme: self.is_folder_readme,
+        })
+    }
 }
 
 #[uniffi::export]
@@ -548,21 +571,28 @@ impl LogicalPathResolver {
             .collect();
         let mappings = parsed
             .iter()
-            .map(|storage| {
-                let info = inner.info_for_storage(storage);
-                LogicalPathMapping {
-                    storage_path: info.storage_path.as_str().to_owned(),
-                    logical_path: info.logical_path.as_str().to_owned(),
-                    companion_dir: info.companion_dir,
-                    is_folder_readme: info.is_folder_readme,
-                }
-            })
+            .map(|storage| LogicalPathMapping::from_path(&inner, storage))
             .collect();
         Self {
             inner,
             live_assets,
             mappings,
         }
+    }
+
+    #[uniffi::constructor]
+    pub fn from_mappings(mappings: Vec<LogicalPathMapping>) -> Result<Self, WorkspaceError> {
+        let infos = mappings
+            .iter()
+            .cloned()
+            .map(LogicalPathMapping::into_path_info)
+            .collect::<Result<Vec<_>>>()
+            .map_err(|_| WorkspaceError::Read)?;
+        Ok(Self {
+            inner: PathResolver::from_resolved_paths(infos),
+            live_assets: HashMap::new(),
+            mappings,
+        })
     }
 
     pub fn mappings(&self) -> Vec<LogicalPathMapping> {
@@ -2001,6 +2031,10 @@ impl LocalNotes {
                 .plugin_registry()
                 .unavailable_note_properties(&group.enabled_plugins),
             catalog_paths,
+            catalog_mappings: catalog
+                .active_paths()
+                .map(|path| LogicalPathMapping::from_path(catalog.resolver(), path))
+                .collect(),
             view_definitions,
             notes,
         })

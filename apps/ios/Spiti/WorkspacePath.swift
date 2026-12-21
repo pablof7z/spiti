@@ -45,6 +45,13 @@ struct LogicalPathCatalog {
     private let storageByLowerLogical: [String: String]
     private let linkCache = LinkResolutionCache()
 
+    init(snapshotMappings: [LogicalPathMapping]) throws {
+        storagePaths = snapshotMappings.map(\.storagePath)
+        assetPaths = []
+        resolver = try LogicalPathResolver.fromMappings(mappings: snapshotMappings)
+        (byLowerStorage, storageByLowerLogical) = Self.lookupTables(snapshotMappings)
+    }
+
     init(storagePaths: [String], assetPaths: [String] = []) {
         self.storagePaths = storagePaths
         self.assetPaths = assetPaths
@@ -59,7 +66,10 @@ struct LogicalPathCatalog {
             existingAssetPaths: assetPaths
         )
         self.resolver = resolver
-        let mappings = resolver.mappings()
+        (byLowerStorage, storageByLowerLogical) = Self.lookupTables(resolver.mappings())
+    }
+
+    private static func lookupTables(_ mappings: [LogicalPathMapping]) -> ([String: Entry], [String: String]) {
         var byStorage: [String: Entry] = [:]
         var byLogical: [String: String] = [:]
         byStorage.reserveCapacity(mappings.count)
@@ -74,8 +84,7 @@ struct LogicalPathCatalog {
             byStorage[m.storagePath.lowercased()] = entry
             byLogical[m.logicalPath.lowercased()] = m.storagePath
         }
-        self.byLowerStorage = byStorage
-        self.storageByLowerLogical = byLogical
+        return (byStorage, byLogical)
     }
 
     func entry(forStorage storagePath: String) -> Entry? {

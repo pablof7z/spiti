@@ -74,6 +74,10 @@ def verify(cli: Path, engine: Path, root: Path) -> None:
         include = json.loads(spiti("search", "--view", "-", body='{"archived":"include"}'))
         assert [entry["path"] for entry in include["entries"]] == ["/original"]
 
+        spiti("edit", "/tasks", "--content-file", "-", body="# Tasks\n\n- [ ] [Child](archive/child.md)\n")
+        todos = json.loads(spiti("search", "--view", "-", body='{"viewAs":"todos"}'))
+        assert todos["todoGroups"][0]["items"][0].get("linkTarget") is None
+
         spiti("edit", "/archive/broken", "--content-file", "-", "--prop", "type=view", body="```spiti-view\n{\n```\n")
         spiti("ls", "--view", "/archive/broken", expect_error="evaluator failed")
         spiti("read", "--created-by", "Nobody", expect_error="no notes match")
