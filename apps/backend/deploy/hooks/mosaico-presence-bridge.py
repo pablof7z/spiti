@@ -8,7 +8,8 @@ import sys
 import time
 
 POLL_INTERVAL_SECS = float(os.environ.get("SPITI_PRESENCE_BRIDGE_POLL_SECS", "2.0"))
-NOTE_MAP_REFRESH_SECS = float(os.environ.get("SPITI_PRESENCE_BRIDGE_MAP_SECS", "10.0"))
+NOTE_MAP_REFRESH_SECS = float(os.environ.get("SPITI_PRESENCE_BRIDGE_MAP_SECS", "60.0"))
+NOTE_MAP_RETRY_SECS = float(os.environ.get("SPITI_PRESENCE_BRIDGE_MAP_RETRY_SECS", "5.0"))
 LEASE_TTL_SECS = int(os.environ.get("SPITI_PRESENCE_BRIDGE_TTL_SECS", "10"))
 GROUP = os.environ.get("SPITI_GROUP", "personal")
 
@@ -20,21 +21,24 @@ def _handle_stop(_signum, _frame):
     _STOP = True
 
 
-def fetch_working_sessions() -> dict[str, str]:
-    """Return {handle: status_title} for every running Mosaico session currently in a turn."""
-    result = subprocess.run(
-        ["mosaico", "session", "list", "--all-workspaces", "--state", "working", "--limit", "100", "--json"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
+def fetch_working_sessions() -> dict[str, str] | None:
+    """Return working sessions, or None when Mosaico could not be queried."""
+    try:
+        result = subprocess.run(
+            ["mosaico", "session", "list", "--all-workspaces", "--state", "working", "--limit", "100", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return None
     if result.returncode != 0:
-        return {}
+        return None
     try:
         payload = json.loads(result.stdout)
     except json.JSONDecodeError:
-        return {}
+        return None
     working: dict[str, str] = {}
     for session in payload.get("sessions") or []:
         if session.get("state") != "working":
@@ -47,54 +51,65 @@ def fetch_working_sessions() -> dict[str, str]:
     return working
 
 
-def fetch_agent_note_map(group: str) -> dict[str, list[str]]:
-    """Return {handle: [logical_path, ...]} for non-archived notes bound via mosaico-agent."""
-    query = {
-        "viewAs": "notes",
-        "where": {
-            "all": [
-                ["property:mosaico-agent", "exists"],
-                ["property:archived", "empty"],
-            ]
-        },
-    }
-    result = subprocess.run(
-        ["spiti", "search", "--view", "-", "--group", group],
-        input=json.dumps(query),
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
-    if result.returncode != 0:
-        return {}
-    try:
-        report = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        return {}
+def fetch_agent_note_map(
+    group: str,
+    handles: set[str],
+    cached: dict[str, list[str]] | None = None,
+) -> tuple[dict[str, list[str]], bool]:
+    """Return note paths and whether every working-handle query succeeded."""
+    cached = cached or {}
     by_agent: dict[str, list[str]] = {}
-    for path in report.get("matchingNotePaths") or []:
-        read = subprocess.run(
-            ["spiti", "read", path, "--json", "--group", group],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        if read.returncode != 0:
+    succeeded = True
+    for handle in sorted(handles):
+        query = {
+            "viewAs": "notes",
+            "where": {
+                "all": [
+                    ["property:mosaico-agent", "=", handle],
+                    ["property:archived", "empty"],
+                ]
+            },
+        }
+        try:
+            result = subprocess.run(
+                ["spiti", "search", "--view", "-", "--group", group],
+                input=json.dumps(query),
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            result = None
+        if result is None or result.returncode != 0:
+            succeeded = False
+            if handle in cached:
+                by_agent[handle] = cached[handle]
             continue
         try:
-            note = json.loads(read.stdout)
+            report = json.loads(result.stdout)
         except json.JSONDecodeError:
+            succeeded = False
+            if handle in cached:
+                by_agent[handle] = cached[handle]
             continue
-        props = note.get("properties") or {}
-        raw = props.get("mosaico-agent") or note.get("mosaico-agent") or ""
-        if not isinstance(raw, str):
-            continue
-        handle = raw.strip().lstrip("@")
-        if handle:
-            by_agent.setdefault(handle, []).append(path)
-    return by_agent
+        paths = report.get("matchingNotePaths") or []
+        if paths:
+            by_agent[handle] = paths
+    return by_agent, succeeded
+
+
+def map_refresh_due(
+    now: float,
+    working_handles: set[str],
+    mapped_handles: set[str],
+    last_attempt: float,
+    last_success: float,
+    previous_failed: bool,
+) -> bool:
+    if working_handles != mapped_handles or previous_failed:
+        return now - last_attempt >= NOTE_MAP_RETRY_SECS
+    return bool(working_handles) and now - last_success >= NOTE_MAP_REFRESH_SECS
 
 
 def set_presence(group: str, path: str, handle: str, status: str) -> None:
@@ -131,19 +146,37 @@ def main() -> None:
     signal.signal(signal.SIGTERM, _handle_stop)
     signal.signal(signal.SIGINT, _handle_stop)
 
+    working: dict[str, str] = {}
     agent_notes: dict[str, list[str]] = {}
-    last_map_refresh = 0.0
+    mapped_handles: set[str] = set()
+    last_map_attempt = -NOTE_MAP_RETRY_SECS
+    last_map_success = 0.0
+    map_refresh_failed = False
     active_leases: set[tuple[str, str]] = set()
 
     while not _STOP:
         now = time.monotonic()
-        if now - last_map_refresh >= NOTE_MAP_REFRESH_SECS:
-            refreshed = fetch_agent_note_map(GROUP)
-            if refreshed or not agent_notes:
-                agent_notes = refreshed
-            last_map_refresh = now
+        polled_working = fetch_working_sessions()
+        if polled_working is not None:
+            working = polled_working
+        working_handles = set(working)
+        if map_refresh_due(
+            now,
+            working_handles,
+            mapped_handles,
+            last_map_attempt,
+            last_map_success,
+            map_refresh_failed,
+        ):
+            agent_notes, succeeded = fetch_agent_note_map(
+                GROUP, working_handles, cached=agent_notes
+            )
+            mapped_handles = working_handles
+            last_map_attempt = now
+            map_refresh_failed = not succeeded
+            if succeeded:
+                last_map_success = now
 
-        working = fetch_working_sessions()
         desired: set[tuple[str, str]] = set()
         for handle, title in working.items():
             for path in agent_notes.get(handle, ()):
