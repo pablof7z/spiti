@@ -54,20 +54,22 @@ final class IdleRenderWorkflowTests: XCTestCase {
         XCTAssertTrue(link.waitForExistence(timeout: 5), app.debugDescription)
         link.tap()
         let originalText = noteText("Opens directly from README.", in: app)
-        let noteActions = app.buttons["note-actions"]
         XCTAssertTrue(originalText.waitForExistence(timeout: 5), app.debugDescription)
         let noteWindow = try await recordIdleWindow("note", in: app) {
-            noteActions.isHittable && originalText.exists
+            sidebarButton.isHittable && originalText.exists && !app.buttons["note-actions"].exists
         }
 
-        noteActions.tap()
-        let settings = app.buttons["note-settings-action"].firstMatch
-        XCTAssertTrue(settings.waitForExistence(timeout: 5), app.debugDescription)
-        let menuWindow = try await recordIdleWindow("note-actions", in: app) {
-            settings.isHittable
+        sidebarButton.tap()
+        let pageSettings = app.buttons["sidebar-page-settings-button"]
+        XCTAssertTrue(pageSettings.waitForExistence(timeout: 5), app.debugDescription)
+        pageSettings.tap()
+        let settingsClose = app.buttons["path-settings-close"].firstMatch
+        XCTAssertTrue(settingsClose.waitForExistence(timeout: 5), app.debugDescription)
+        let menuWindow = try await recordIdleWindow("page-settings", in: app) {
+            settingsClose.isHittable
         }
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.82)).tap()
-        XCTAssertTrue(settings.waitForNonExistence(timeout: 5), app.debugDescription)
+        settingsClose.tap()
+        XCTAssertTrue(settingsClose.waitForNonExistence(timeout: 5), app.debugDescription)
         let peerEdit = noteText("The peer updated this note.", in: app)
         XCTAssertFalse(peerEdit.exists)
         let controlStart = Date().timeIntervalSince1970

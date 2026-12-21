@@ -78,6 +78,7 @@ struct WorkspaceSplitView: View {
     var windowSceneID: String? = nil
     var iosWebPaneID: UUID = UUID()
     var onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool, String?) -> Void)? = nil
+    var onOpenPageSettings: ((String) -> Void)? = nil
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.openURL) private var openURL
@@ -111,6 +112,10 @@ struct WorkspaceSplitView: View {
         let tree = store.sidebarTree
         let _ = {
             toolbarActions.onShowSettings = onShowSettings
+            toolbarActions.onOpenPageSettings = {
+                guard let path = currentPagePath else { return }
+                onOpenPageSettings?(path)
+            }
             toolbarActions.onGoBack = onGoBack
             toolbarActions.onGoForward = onGoForward
         }()
@@ -526,6 +531,15 @@ struct WorkspaceSplitView: View {
             .toolbar(removing: .sidebarToggle)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    if currentPagePath != nil {
+                        Button(action: { toolbarActions.onOpenPageSettings() }) {
+                            Label("Page Settings", systemImage: "slider.horizontal.3")
+                        }
+                        .buttonStyle(.plain)
+                        .help("Page Settings")
+                        .accessibilityLabel("Page Settings")
+                        .accessibilityIdentifier("sidebar-page-settings-button")
+                    }
                     Button(action: onShowSettings) {
                         Label("Settings", systemImage: "gearshape")
                     }
@@ -533,18 +547,6 @@ struct WorkspaceSplitView: View {
                     .help("Settings (⌘,)")
                     .accessibilityLabel("Settings, \(resolvedGroupTitle)")
                     .accessibilityIdentifier("sidebar-settings-button")
-
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            columnVisibility = (columnVisibility == .detailOnly) ? .all : .detailOnly
-                        }
-                    } label: {
-                        Label("Toggle Sidebar", systemImage: "sidebar.left")
-                    }
-                    .buttonStyle(.plain)
-                    .help("Toggle Sidebar")
-                    .accessibilityLabel("Toggle Sidebar")
-                    .accessibilityIdentifier("mac-toggle-sidebar-button")
                 }
                 .sharedBackgroundVisibility(.hidden)
             }
@@ -622,7 +624,10 @@ struct WorkspaceSplitView: View {
                     Label("Manage Groups…", systemImage: "gearshape")
                 }
             }
-            .modifier(SidebarSettingsToolbarModifier(actions: toolbarActions))
+            .modifier(SidebarSettingsToolbarModifier(
+                actions: toolbarActions,
+                showsPageSettings: currentPagePath != nil
+            ))
         #endif
     }
 
@@ -922,12 +927,8 @@ struct WorkspaceSplitView: View {
             detailRootContent
                 .modifier(
                     MacDetailLeadingToolbarModifier(
-                        showsSidebarToggle: showsSidebar && columnVisibility == .detailOnly,
-                        onToggleSidebar: {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                columnVisibility = .all
-                            }
-                        },
+                        showsSidebarToggle: showsSidebar,
+                        onToggleSidebar: toggleMacSidebar,
                         canGoBack: canGoBack,
                         canGoForward: canGoForward,
                         showsLeadingSpacer: canGoBack || canGoForward,
@@ -1181,6 +1182,8 @@ struct WorkspaceSplitView: View {
         #if targetEnvironment(macCatalyst)
         .modifier(
             MacDetailLeadingToolbarModifier(
+                showsSidebarToggle: showsSidebar,
+                onToggleSidebar: toggleMacSidebar,
                 canGoBack: false,
                 canGoForward: false,
                 showsLeadingSpacer: true,
@@ -1399,6 +1402,27 @@ struct WorkspaceSplitView: View {
         )
     }
 
+    private var currentPagePath: String? {
+        #if targetEnvironment(macCatalyst)
+        if let layoutController, !layoutController.isSingleTabSinglePane {
+            let pane = layoutController.activePane
+            return Self.pagePath(selection: pane.selection, detail: pane.detailNavPath)
+        }
+        #endif
+        return Self.pagePath(selection: selection, detail: detailNavPath)
+    }
+
+    private static func pagePath(
+        selection: WorkspaceSidebarSelection?,
+        detail: [WorkspaceDestination]
+    ) -> String? {
+        if let last = detail.last {
+            if case .file(let path, _, _) = last { return path }
+            return nil
+        }
+        return selection?.activeNotePath
+    }
+
     private func toggleMacSidebar() {
         let shouldShow = columnVisibility == .detailOnly
         withAnimation {
@@ -1605,12 +1629,8 @@ struct WorkspaceSplitView: View {
                     }
                     .modifier(
                         MacDetailLeadingToolbarModifier(
-                            showsSidebarToggle: showsSidebar && columnVisibility == .detailOnly,
-                            onToggleSidebar: {
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    columnVisibility = .all
-                                }
-                            },
+                            showsSidebarToggle: showsSidebar,
+                            onToggleSidebar: toggleMacSidebar,
                             canGoBack: canGoBack,
                             canGoForward: canGoForward,
                             showsLeadingSpacer: canGoBack || canGoForward,
@@ -1693,6 +1713,8 @@ struct WorkspaceSplitView: View {
             )
             .modifier(
                 MacDetailLeadingToolbarModifier(
+                    showsSidebarToggle: showsSidebar,
+                    onToggleSidebar: toggleMacSidebar,
                     canGoBack: false,
                     canGoForward: false,
                     showsLeadingSpacer: true,
@@ -2264,15 +2286,26 @@ extension EnvironmentValues {
 @MainActor
 private final class WorkspaceSplitToolbarActionsBox {
     var onShowSettings: () -> Void = {}
+    var onOpenPageSettings: () -> Void = {}
     var onGoBack: () -> Void = {}
     var onGoForward: () -> Void = {}
 }
 
 private struct SidebarSettingsToolbarModifier: ViewModifier {
     let actions: WorkspaceSplitToolbarActionsBox
+    var showsPageSettings: Bool = false
 
     func body(content: Content) -> some View {
         content.toolbar {
+            if showsPageSettings {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(action: { actions.onOpenPageSettings() }) {
+                        Label("Page Settings", systemImage: "slider.horizontal.3")
+                    }
+                    .accessibilityLabel("Page Settings")
+                    .accessibilityIdentifier("sidebar-page-settings-button")
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button(action: { actions.onShowSettings() }) {
                     Label("Settings", systemImage: "gearshape")

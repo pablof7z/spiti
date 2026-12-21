@@ -164,6 +164,9 @@ struct PathSettingsSheet: View {
     }
 
     var body: some View {
+        #if DEBUG && targetEnvironment(simulator)
+        let _ = IdleRenderReview.record("page-settings")
+        #endif
         let validIDs = allSections.map(\.id)
         Group {
             if usesSplitLayout {

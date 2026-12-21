@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// Native View screen: clean edge-to-edge content with native inline-editable navigation title,
-/// single toolbar options menu (filters hidden by default until opened), and one-tap Save when dirty.
+/// Native View screen: edge-to-edge content, an inline title, Filters in the toolbar, and Save when dirty.
 struct ViewDetailView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
@@ -14,9 +13,6 @@ struct ViewDetailView: View {
     let onOpenTagSearch: (String) -> Void
     let onOpenTreeSheet: (() -> Void)?
     let onNavigate: ((WorkspaceDestination) -> Void)?
-    let usesInspectorSidebar: Bool
-    let onToggleProperties: (() -> Void)?
-    let onRequestDelete: ((String) -> Void)?
 
     @State private var draftView: WorkspaceView
     @State private var showsIconEditor = false
@@ -61,10 +57,7 @@ struct ViewDetailView: View {
         onJumpToHome: @escaping () -> Void,
         onOpenTagSearch: @escaping (String) -> Void,
         onOpenTreeSheet: (() -> Void)?,
-        onNavigate: ((WorkspaceDestination) -> Void)? = nil,
-        usesInspectorSidebar: Bool = false,
-        onToggleProperties: (() -> Void)? = nil,
-        onRequestDelete: ((String) -> Void)? = nil
+        onNavigate: ((WorkspaceDestination) -> Void)? = nil
     ) {
         self.store = store
         self.sync = sync
@@ -77,9 +70,6 @@ struct ViewDetailView: View {
         self.onOpenTagSearch = onOpenTagSearch
         self.onOpenTreeSheet = onOpenTreeSheet
         self.onNavigate = onNavigate
-        self.usesInspectorSidebar = usesInspectorSidebar
-        self.onToggleProperties = onToggleProperties
-        self.onRequestDelete = onRequestDelete
 
         let initial = store.resolveView(at: path)?.resolvedView
         _draftView = State(initialValue: initial ?? WorkspaceView(id: path, title: "", filter: FilterGroup(id: "where")))
@@ -527,12 +517,6 @@ struct ViewDetailView: View {
                         onFilterChanged: showFilterPillsIfNeeded
                     )
                 }
-
-                pathOverflowMenu(
-                    original: original,
-                    activeView: activeView,
-                    evaluation: evaluation
-                )
             }
             if dirty {
                 ToolbarItem(placement: .confirmationAction) {
@@ -561,210 +545,6 @@ struct ViewDetailView: View {
                     .accessibilityIdentifier("view-save-button")
                 }
             }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func pathOverflowMenu(
-        original: WorkspaceView,
-        activeView: WorkspaceView,
-        evaluation: ViewEvaluationResult
-    ) -> some View {
-        let shellTarget = PathShellTarget.view(path: path, hasSavedDocument: store.exists(path))
-        let capabilities = PathActionPolicy.capabilities(for: shellTarget, in: store)
-        let isMirrored = calendarMirror?.isEnabled(for: activeView.id) ?? false
-        let mirrorStatus = calendarMirror?.statusSubtitle(for: activeView.id)
-        let exportItem: ICalendarExportItem? = {
-            guard activeView.viewAs == .calendar else { return nil }
-            let items = evaluation.calendarItems
-            let title = activeView.title
-            let gid = store.groupID
-            return ICalendarExportItem(
-                filename: ICalendarExporter.suggestedFilename(for: title),
-                makeData: {
-                    ICalendarExporter.export(
-                        items: items,
-                        viewTitle: title,
-                        groupID: gid
-                    ) ?? Data()
-                }
-            )
-        }()
-
-        PathOverflowMenu(
-            target: shellTarget,
-            capabilities: capabilities,
-            isPinned: store.isPinned(path: path),
-            isDirectlyArchived: store.isDirectlyArchived(path: path),
-            archivedAncestorPath: store.archivedAncestorPath(for: path),
-            usesInspectorSidebar: usesInspectorSidebar,
-            hasViewContributions: true,
-            onToggleProperties: onToggleProperties,
-            onTogglePinned: { capturedPath, nextPinned in
-                let capturedTarget = PathActionPolicy.target(for: capturedPath, in: store)
-                guard PathActionPolicy.authorize(.pin, for: capturedTarget, in: store) else { return }
-                do {
-                    try sync.setPinned(nextPinned, path: capturedPath)
-                } catch {
-                    saveErrorMessage = error.localizedDescription
-                }
-            },
-            onSetArchived: { capturedPath, archived in
-                let capturedTarget = PathActionPolicy.target(for: capturedPath, in: store)
-                guard PathActionPolicy.authorize(.archive, for: capturedTarget, in: store) else { return }
-                do {
-                    try sync.setArchived(archived, path: capturedPath)
-                } catch {
-                    saveErrorMessage = error.localizedDescription
-                }
-            },
-            onOpenArchivedParent: { ancestor in
-                onOpenPage(ancestor)
-            },
-            onOpenSettings: {
-                showsPathSettings = true
-            },
-            onRequestDelete: onRequestDelete
-        ) {
-            if !draftView.filter.isEmpty || draftView.archived != .exclude {
-                Toggle(isOn: $isShowingFilterPills) {
-                    Label("Show Filter Bar", systemImage: "slider.horizontal.3")
-                }
-                .accessibilityIdentifier("view-show-filter-bar-toggle")
-            }
-
-            Menu {
-                ForEach(SortKey.standardViewKeys) { key in
-                    Button {
-                        if draftView.sort.primary.key == key && !draftView.sort.isCompound {
-                            draftView.sort.direction = draftView.sort.direction.toggled
-                        } else {
-                            draftView.sort = SortSpec(key: key, direction: key.defaultDirection)
-                        }
-                    } label: {
-                        if draftView.sort.primary.key == key && !draftView.sort.isCompound {
-                            Label(
-                                key.label,
-                                systemImage: draftView.sort.direction.systemImage
-                            )
-                        } else {
-                            Text(key.label)
-                        }
-                    }
-                }
-
-                Divider()
-
-                CustomSortSubmenu(
-                    currentSort: draftView.sort,
-                    standardKeys: SortKey.standardViewKeys,
-                    propertyOptions: store.availableCustomSortOptions,
-                    onSelectSort: { draftView.sort = $0 }
-                )
-            } label: {
-                Label(
-                    "Sort: \(draftView.sort.shortSummary)",
-                    systemImage: draftView.sort.direction.systemImage
-                )
-            }
-
-            Menu {
-                ForEach(ViewPresentation.allCases) { mode in
-                    Button {
-                        draftView.viewAs = mode
-                    } label: {
-                        if draftView.viewAs == mode {
-                            Label(mode.label, systemImage: "checkmark")
-                        } else {
-                            Label(mode.label, systemImage: mode.defaultIcon)
-                        }
-                    }
-                }
-            } label: {
-                Label("View as: \(draftView.viewAs.label)", systemImage: draftView.viewAs.defaultIcon)
-            }
-
-            switch draftView.viewAs {
-            case .notes:
-                Menu {
-                    ForEach(NotesViewLayout.allCases) { layout in
-                        Button {
-                            draftView.notesLayout = layout
-                        } label: {
-                            if draftView.notesLayout == layout {
-                                Label(layout.label, systemImage: "checkmark")
-                            } else {
-                                Label(layout.label, systemImage: layout.systemImage)
-                            }
-                        }
-                    }
-                } label: {
-                    Label("Layout: \(draftView.notesLayout.label)", systemImage: draftView.notesLayout.systemImage)
-                }
-            case .todos:
-                Menu {
-                    ForEach(TodoViewLayout.allCases) { layout in
-                        Button {
-                            draftView.todoLayout = layout
-                        } label: {
-                            if draftView.todoLayout == layout {
-                                Label(layout.label, systemImage: "checkmark")
-                            } else {
-                                Label(layout.label, systemImage: layout.systemImage)
-                            }
-                        }
-                    }
-                } label: {
-                    Label("Layout: \(draftView.todoLayout.label)", systemImage: draftView.todoLayout.systemImage)
-                }
-            case .calendar:
-                Menu {
-                    ForEach(CalendarViewLayout.allCases) { layout in
-                        Button {
-                            draftView.calendarLayout = layout
-                        } label: {
-                            if draftView.calendarLayout == layout {
-                                Label(layout.label, systemImage: "checkmark")
-                            } else {
-                                Text(layout.label)
-                            }
-                        }
-                    }
-                } label: {
-                    Label("Layout: \(draftView.calendarLayout.label)", systemImage: "calendar")
-                }
-
-                if calendarMirror != nil {
-                    Button {
-                        if isMirrored {
-                            showingDisableAppleCalendarDialog = true
-                        } else {
-                            let savedItems = store.evaluateView(original).calendarItems
-                            enableAppleCalendarMirror(view: original, items: savedItems)
-                        }
-                    } label: {
-                        Label(
-                            isMirrored ? "Shown in Apple Calendar" : "Show in Apple Calendar",
-                            systemImage: isMirrored ? "checkmark.circle.fill" : "calendar.badge.plus"
-                        )
-                    }
-                    .accessibilityIdentifier("apple-calendar-mirror-toggle")
-                    if let mirrorStatus, !mirrorStatus.isEmpty {
-                        Text(mirrorStatus)
-                    }
-                }
-                if let exportItem {
-                    ShareLink(
-                        item: exportItem,
-                        preview: SharePreview(exportItem.filename, image: Image(systemName: "calendar"))
-                    ) {
-                        Label("Export .ics…", systemImage: "square.and.arrow.up")
-                    }
-                    .accessibilityIdentifier("apple-calendar-export-ics")
-                }
-            case .contacts, .kanban:
-                EmptyView()
             }
         }
     }

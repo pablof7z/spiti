@@ -251,14 +251,14 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
 
         let initialIDs = collectAccessibilityIdentifiers(in: window)
         XCTAssertTrue(initialIDs.contains("open-search-button"), "Home must show its note toolbar")
-        XCTAssertTrue(initialIDs.contains("note-actions"), "Home must offer Path Actions")
+        XCTAssertFalse(initialIDs.contains("note-actions"), "The page overflow menu is gone")
         XCTAssertFalse(initialIDs.contains("view-filter-button"))
 
         // Navigate Home -> Work Board (WorkspaceView)
         navigate(to: workBoard.id)
         let workBoardIDs = collectAccessibilityIdentifiers(in: window)
         XCTAssertTrue(workBoardIDs.contains("view-filter-button"), "Expected ViewDetailView after switching to Work Board, got IDs: \(workBoardIDs)")
-        XCTAssertTrue(workBoardIDs.contains("note-actions"), "Work Board must offer Path Actions")
+        XCTAssertFalse(workBoardIDs.contains("note-actions"), "The page overflow menu is gone")
         XCTAssertFalse(workBoardIDs.contains("open-search-button"), "Home’s note toolbar must disappear when Work Board opens")
         if let titleValue = viewTitleFieldValue(in: window) {
             XCTAssertEqual(titleValue, "Work Board")
@@ -268,7 +268,7 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
         navigate(to: WorkspacePath.rootStoragePath)
         let backHomeIDs = collectAccessibilityIdentifiers(in: window)
         XCTAssertTrue(backHomeIDs.contains("open-search-button"), "The Home note toolbar must return after leaving Work Board")
-        XCTAssertTrue(backHomeIDs.contains("note-actions"), "Home must offer Path Actions after navigating back")
+        XCTAssertFalse(backHomeIDs.contains("note-actions"), "The page overflow menu stays gone after navigating back")
         XCTAssertFalse(backHomeIDs.contains("view-filter-button"), "ViewDetailView must not remain mounted after navigating back to Home")
 
         // Navigate Home -> Work Board -> Needs Pablo (WorkspaceView -> different WorkspaceView)
@@ -276,7 +276,7 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
         navigate(to: needsPablo.id)
         let needsPabloIDs = collectAccessibilityIdentifiers(in: window)
         XCTAssertTrue(needsPabloIDs.contains("view-filter-button"), "Expected ViewDetailView for Needs Pablo, got IDs: \(needsPabloIDs)")
-        XCTAssertTrue(needsPabloIDs.contains("note-actions"), "Needs Pablo must offer Path Actions")
+        XCTAssertFalse(needsPabloIDs.contains("note-actions"), "The page overflow menu is gone")
         XCTAssertFalse(needsPabloIDs.contains("open-search-button"), "The note toolbar must stay hidden when switching Views")
         if let titleValue = viewTitleFieldValue(in: window) {
             XCTAssertEqual(titleValue, "Needs Pablo")
@@ -365,7 +365,7 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
         }
 
         let noteActive = collectAccessibilityIdentifiers(in: window)
-        XCTAssertTrue(noteActive.contains("note-actions"), "Active note pane must offer Path Actions")
+        XCTAssertFalse(noteActive.contains("note-actions"), "The page overflow menu is gone")
         XCTAssertTrue(noteActive.contains("open-search-button"), "Active note pane must offer its Search button")
         XCTAssertFalse(noteActive.contains("view-filter-button"), "Inactive View pane must hide Filters")
 
@@ -382,7 +382,7 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
 
         let viewActive = collectAccessibilityIdentifiers(in: window)
         XCTAssertFalse(viewActive.contains("open-search-button"), "Inactive note pane must hide its Search button")
-        XCTAssertTrue(viewActive.contains("note-actions"), "Active View pane must offer Path Actions")
+        XCTAssertFalse(viewActive.contains("note-actions"), "The page overflow menu is gone")
         XCTAssertTrue(viewActive.contains("view-filter-button"), "Active View pane must offer Filters")
         let rightActiveBoldItems = toolbarBarButtonItems(in: window).filter { $0.accessibilityLabel == SegmentedEditorToolbarSpec.boldAccessibilityLabel }
         XCTAssertEqual(rightActiveBoldItems.count, 0, "Inactive note pane must not contribute editor formatting items to toolbar")

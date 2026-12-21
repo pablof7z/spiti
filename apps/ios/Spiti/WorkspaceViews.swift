@@ -577,7 +577,7 @@ struct WorkspaceRootView: View {
             hasNextTab: macNextTabAction != nil,
             hasSelectTabAtIndex: macSelectTabAtIndexAction != nil,
             hasToggleSidebar: macToggleSidebarAction != nil,
-            hasToggleProperties: macTogglePropertiesAction != nil,
+            hasToggleProperties: togglePropertiesAction != nil,
             hasToggleHiddenPaths: true,
             isShowingHiddenPaths: store.showHiddenPaths,
             isLauncherOpen: isLauncherOpen,
@@ -671,7 +671,10 @@ struct WorkspaceRootView: View {
                     showsSidebar: showsSidebar,
                     windowSceneID: windowSceneID,
                     iosWebPaneID: iosRootWebPaneID,
-                    onOpenInNewWindow: macOpenInNewWindowHandler
+                    onOpenInNewWindow: macOpenInNewWindowHandler,
+                    onOpenPageSettings: { path in
+                        commandPalettePageSettingsPath = path
+                    }
                 )
                 .environment(\.workspaceWebViewPool, webViewPool)
                 .environment(\.documentBlockRequests, documentBlockRequests)
@@ -755,6 +758,10 @@ struct WorkspaceRootView: View {
                         onOpenSettings: {
                             showingTreeSheet = false
                             openSettings()
+                        },
+                        onOpenPageSettings: { path in
+                            showingTreeSheet = false
+                            commandPalettePageSettingsPath = path
                         }
                     )
                 }
@@ -1668,14 +1675,10 @@ struct WorkspaceRootView: View {
         #endif
     }
 
-    private var macTogglePropertiesAction: (() -> Void)? {
-        #if targetEnvironment(macCatalyst)
+    private var togglePropertiesAction: (() -> Void)? {
         {
             NotificationCenter.default.post(name: .spitiToggleProperties, object: windowSceneID)
         }
-        #else
-        nil
-        #endif
     }
 
     private var focusLocationBarAction: (() -> Void)? {
@@ -2381,14 +2384,15 @@ struct WorkspaceRootView: View {
                 keywords: ["browser", "web", "url", "tab", "open", "new", "safari", "http"])
         }
 
+        if togglePropertiesAction != nil {
+            addDispatched(CommandID.toggleProperties, title: "Toggle Properties", category: .window, systemImage: "sidebar.right",
+                keywords: ["properties", "inspector", "metadata", "frontmatter", "sidebar", "hide", "show"])
+        }
+
         #if targetEnvironment(macCatalyst)
         if macToggleSidebarAction != nil {
             addDispatched(CommandID.toggleSidebar, title: "Toggle Sidebar", category: .window, systemImage: "sidebar.left",
                 keywords: ["sidebar", "hide", "show", "navigation"])
-        }
-        if macTogglePropertiesAction != nil {
-            addDispatched(CommandID.toggleProperties, title: "Toggle Properties", category: .window, systemImage: "sidebar.right",
-                keywords: ["properties", "inspector", "metadata", "frontmatter", "sidebar", "hide", "show"])
         }
         if macNewTabAction != nil {
             addDispatched(CommandID.newTab, title: "New Tab", category: .window, systemImage: "plus.square.on.square",
@@ -2743,7 +2747,7 @@ struct WorkspaceRootView: View {
                 action()
                 return .executed
             case CommandID.toggleProperties:
-                guard let action = macTogglePropertiesAction else { return .unavailable(reason: "Properties unavailable") }
+                guard let action = togglePropertiesAction else { return .unavailable(reason: "Properties unavailable") }
                 action()
                 return .executed
             case CommandID.newTab:
@@ -3036,6 +3040,7 @@ struct WorkspaceDestinationRouter: View {
                 sync: sync,
                 pluginHost: store.pluginHost,
                 onOpenPluginSettings: onOpenPluginSettings,
+                onOpenTreeSheet: onOpenTreeSheet,
                 onNavigate: onNavigate
             )
             .id(destination)
@@ -3081,7 +3086,7 @@ struct WorkspaceDestinationRouter: View {
                 onSelectPath: { selectedPath in
                     onNavigate(.file(path: selectedPath, autoFocus: false))
                 },
-                onOpenTreeSheet: nil,
+                onOpenTreeSheet: onOpenTreeSheet,
                 onViewCreated: onViewCreated
             )
             .id(destination)
@@ -3098,7 +3103,7 @@ struct WorkspaceDestinationRouter: View {
                     onOpenNewWebURL: { targetURL in
                         onNavigate(.web(id: UUID(), url: targetURL.absoluteString))
                     },
-                    onOpenTreeSheet: nil,
+                    onOpenTreeSheet: onOpenTreeSheet,
                     onNewBrowserTab: {
                         onNavigate(.web(id: UUID(), url: WorkspacePath.blankBrowserURLString))
                     }
@@ -3309,8 +3314,6 @@ struct WorkspaceDocumentScreen: View {
     @State private var noteActionIssue: String?
     @State private var saveErrorTrigger = 0
     @State private var saveRecoveredTrigger = 0
-    @State private var observedEnabledPluginIDs: Set<String> = []
-
     // Attachment capture & insertion state
     @State private var showingPhotosPicker = false
     @State private var showingCamera = false
@@ -3676,13 +3679,8 @@ struct WorkspaceDocumentScreen: View {
                         onJumpToHierarchy(.note(path: WorkspacePath.rootStoragePath))
                     },
                     onOpenTagSearch: onOpenTagSearch,
-                    onOpenTreeSheet: (isRoot || !showsBackButton) ? onOpenTreeSheet : nil,
-                    onNavigate: onNavigate,
-                    usesInspectorSidebar: usesInspectorSidebar,
-                    onToggleProperties: togglePropertiesInspector,
-                    onRequestDelete: { targetPath in
-                        pendingDeletePath = targetPath
-                    }
+                    onOpenTreeSheet: onOpenTreeSheet,
+                    onNavigate: onNavigate
                 )
                 .id(activePath)
             } else {
@@ -3726,13 +3724,7 @@ struct WorkspaceDocumentScreen: View {
                     activePath = newPath
                 }
             }
-            observedEnabledPluginIDs = store.pluginHost.enabledPluginIDs
             publishInspectorTarget()
-        }
-        .onReceive(store.pluginHost.$enabledPluginIDs) { next in
-            if observedEnabledPluginIDs != next {
-                observedEnabledPluginIDs = next
-            }
         }
         .onChange(of: inspectorSyncKey) { _, _ in
             publishInspectorTarget()
@@ -3968,15 +3960,6 @@ struct WorkspaceDocumentScreen: View {
         let pageIconImage = store.noteIconImage(forPath: effectivePath, frontmatterIcon: document.icon)
         let resolvedAppearance = store.resolvedAppearance(forNotePath: activePath ?? effectivePath).effective
 
-        let _ = observedEnabledPluginIDs
-        let resolvedPluginOverflowActions: [PluginPathOverflowAction] = {
-            guard isActivePane, let path = activePath else { return [] }
-            let logicalPath = store.pathCatalog.logicalPath(forStorage: path)
-            return store.pluginHost.pathOverflowActions(
-                for: PluginResourceKind.note,
-                logicalPath: logicalPath
-            )
-        }()
         let toolbarState: DocumentToolbarState = {
             guard isActivePane else {
                 return DocumentToolbarState.inactive
@@ -4025,41 +4008,11 @@ struct WorkspaceDocumentScreen: View {
                     avatarByteCount: avatarByteCount
                 )
             }
-            let overflowTarget: PathShellTarget?
-            let overflowCapabilities: PathCapabilities
-            let isPinned: Bool
-            let isDirectlyArchived: Bool
-            let archivedAncestorPath: String?
-            let showsContactEdit: Bool
-            if let path = activePath {
-                let shellTarget: PathShellTarget = WorkspacePath.isRoot(path)
-                    ? .root(path: path)
-                    : .note(path: path, hasSavedDocument: hasSavedDocument)
-                overflowTarget = shellTarget
-                overflowCapabilities = PathActionPolicy.capabilities(for: shellTarget, in: store)
-                isPinned = store.isPinned(path: path)
-                isDirectlyArchived = store.isDirectlyArchived(path: path)
-                archivedAncestorPath = store.archivedAncestorPath(for: path)
-                showsContactEdit = documentIsContact && !isDraft && !isEditing
-            } else if draft != nil {
-                overflowTarget = .draft
-                overflowCapabilities = PathActionPolicy.capabilities(for: .draft, in: store)
-                isPinned = false
-                isDirectlyArchived = false
-                archivedAncestorPath = nil
-                showsContactEdit = false
-            } else {
-                overflowTarget = nil
-                overflowCapabilities = .none
-                isPinned = false
-                isDirectlyArchived = false
-                archivedAncestorPath = nil
-                showsContactEdit = false
-            }
+            let showsContactEdit = activePath != nil && documentIsContact && !isDraft && !isEditing
             return DocumentToolbarState(
                 isActivePane: true,
                 showsBackHierarchyButton: !isRoot && showsBackButton,
-                showsTreeSheetButton: (isRoot || !showsBackButton) && onOpenTreeSheet != nil,
+                showsTreeSheetButton: onOpenTreeSheet != nil,
                 showsBackButton: showsBackButton,
                 hierarchy: hierarchy,
                 pageQuickActions: runQuickAction != nil ? pageQuickActions : [],
@@ -4067,21 +4020,7 @@ struct WorkspaceDocumentScreen: View {
                 colorScheme: colorScheme,
                 showsSearchButton: onOpenSearch != nil && !isEditorFocused && !isDraft,
                 showsDoneButton: !isDraft && (isEditorFocused || (documentIsContact && isEditing)),
-                overflowTarget: overflowTarget,
-                overflowCapabilities: overflowCapabilities,
-                isPinned: isPinned,
-                isDirectlyArchived: isDirectlyArchived,
-                archivedAncestorPath: archivedAncestorPath,
-                usesInspectorSidebar: usesInspectorSidebar,
-                showsContactEdit: showsContactEdit,
-                pluginOverflowActions: resolvedPluginOverflowActions.map {
-                    DocumentPluginOverflowActionDescriptor(
-                        id: $0.id,
-                        title: $0.title,
-                        systemImage: $0.systemImage,
-                        isSelected: $0.isSelected
-                    )
-                }
+                showsContactEdit: showsContactEdit
             )
         }()
         let _ = {
@@ -4108,37 +4047,10 @@ struct WorkspaceDocumentScreen: View {
                 editorFlushHandle.dismissEditing?()
                 isEditing = false
             }
-            toolbarActions.onToggleProperties = togglePropertiesInspector
-            toolbarActions.onTogglePinned = { capturedPath, nextPinned in
-                let capturedTarget = PathActionPolicy.target(for: capturedPath, in: store)
-                guard PathActionPolicy.authorize(.pin, for: capturedTarget, in: store) else { return }
-                performNoteAction {
-                    try sync.setPinned(nextPinned, path: capturedPath)
-                }
-            }
-            toolbarActions.onSetArchived = { capturedPath, archived in
-                let capturedTarget = PathActionPolicy.target(for: capturedPath, in: store)
-                guard PathActionPolicy.authorize(.archive, for: capturedTarget, in: store) else { return }
-                performNoteAction {
-                    try sync.setArchived(archived, path: capturedPath)
-                }
-            }
-            toolbarActions.onOpenArchivedParent = { ancestor in
-                onNavigate(.file(path: ancestor, autoFocus: false))
-            }
-            toolbarActions.onOpenSettings = {
-                showsPageSettings = true
-            }
-            toolbarActions.onRequestDelete = { capturedPath in
-                pendingDeletePath = capturedPath
-            }
             toolbarActions.onStartContactEdit = {
                 isEditing = true
                 focusEditorTrigger += 1
             }
-            toolbarActions.pluginOverflowPerformByID = Dictionary(
-                uniqueKeysWithValues: resolvedPluginOverflowActions.map { ($0.id, $0.perform) }
-            )
         }()
 
         Group {
@@ -4853,13 +4765,6 @@ private struct DocumentToolbarCollaborator: Equatable, Identifiable {
     var id: String { endpoint }
 }
 
-private struct DocumentPluginOverflowActionDescriptor: Identifiable, Equatable {
-    let id: String
-    let title: String
-    let systemImage: String
-    let isSelected: Bool
-}
-
 private struct DocumentToolbarState: Equatable {
     let isActivePane: Bool
     let showsBackHierarchyButton: Bool
@@ -4871,14 +4776,7 @@ private struct DocumentToolbarState: Equatable {
     let colorScheme: ColorScheme
     let showsSearchButton: Bool
     let showsDoneButton: Bool
-    let overflowTarget: PathShellTarget?
-    let overflowCapabilities: PathCapabilities
-    let isPinned: Bool
-    let isDirectlyArchived: Bool
-    let archivedAncestorPath: String?
-    let usesInspectorSidebar: Bool
     let showsContactEdit: Bool
-    let pluginOverflowActions: [DocumentPluginOverflowActionDescriptor]
 
     static let inactive = DocumentToolbarState(
         isActivePane: false,
@@ -4891,14 +4789,7 @@ private struct DocumentToolbarState: Equatable {
         colorScheme: .light,
         showsSearchButton: false,
         showsDoneButton: false,
-        overflowTarget: nil,
-        overflowCapabilities: .none,
-        isPinned: false,
-        isDirectlyArchived: false,
-        archivedAncestorPath: nil,
-        usesInspectorSidebar: false,
-        showsContactEdit: false,
-        pluginOverflowActions: []
+        showsContactEdit: false
     )
 }
 
@@ -4914,14 +4805,7 @@ private final class DocumentToolbarActionsBox {
     var avatarForCollaborator: (String, String) -> UIImage? = { _, _ in nil }
     var onOpenSearch: (() -> Void)?
     var onDone: () -> Void = {}
-    var onToggleProperties: () -> Void = {}
-    var onTogglePinned: (String, Bool) -> Void = { _, _ in }
-    var onSetArchived: (String, Bool) -> Void = { _, _ in }
-    var onOpenArchivedParent: (String) -> Void = { _ in }
-    var onOpenSettings: () -> Void = {}
-    var onRequestDelete: (String) -> Void = { _ in }
     var onStartContactEdit: () -> Void = {}
-    var pluginOverflowPerformByID: [String: @MainActor () -> Void] = [:]
 }
 
 private struct DocumentToolbarModifier: ViewModifier {
@@ -4931,6 +4815,11 @@ private struct DocumentToolbarModifier: ViewModifier {
     func body(content: Content) -> some View {
         content.toolbar {
             if state.isActivePane {
+                if state.showsTreeSheetButton {
+                    ToolbarItem(placement: .topBarLeading) {
+                        WorkspaceSidebarDrawerButton(action: { actions.onOpenTreeSheet?() })
+                    }
+                }
                 if state.showsBackHierarchyButton {
                     ToolbarItem(placement: .topBarLeading) {
                         BackHierarchyButton(
@@ -4938,10 +4827,6 @@ private struct DocumentToolbarModifier: ViewModifier {
                             onBack: { actions.onBack() },
                             onSelectHierarchy: { actions.onSelectHierarchy($0) }
                         )
-                    }
-                } else if state.showsTreeSheetButton {
-                    ToolbarItem(placement: .topBarLeading) {
-                        WorkspaceSidebarDrawerButton(action: { actions.onOpenTreeSheet?() })
                     }
                 }
                 if !state.pageQuickActions.isEmpty {
@@ -4963,6 +4848,14 @@ private struct DocumentToolbarModifier: ViewModifier {
                         }
                         .accessibilityIdentifier("open-search-button")
                     }
+                    if state.showsContactEdit {
+                        Button {
+                            actions.onStartContactEdit()
+                        } label: {
+                            Label("Edit", systemImage: "pencil")
+                        }
+                        .accessibilityIdentifier("note-edit-toggle")
+                    }
                     if state.showsDoneButton {
                         Button("Done") {
                             actions.onDone()
@@ -4970,43 +4863,6 @@ private struct DocumentToolbarModifier: ViewModifier {
                         .buttonStyle(.glassProminent)
                         .tint(Color.spitiAccent)
                         .accessibilityIdentifier("note-edit-toggle")
-                    }
-                    if let target = state.overflowTarget {
-                        let pluginMenuActions = state.pluginOverflowActions.map { descriptor in
-                            PluginPathOverflowAction(
-                                id: descriptor.id,
-                                title: descriptor.title,
-                                systemImage: descriptor.systemImage,
-                                isSelected: descriptor.isSelected
-                            ) {
-                                actions.pluginOverflowPerformByID[descriptor.id]?()
-                            }
-                        }
-                        PathOverflowMenu(
-                            target: target,
-                            capabilities: state.overflowCapabilities,
-                            isPinned: state.isPinned,
-                            isDirectlyArchived: state.isDirectlyArchived,
-                            archivedAncestorPath: state.archivedAncestorPath,
-                            usesInspectorSidebar: state.usesInspectorSidebar,
-                            hasViewContributions: state.showsContactEdit,
-                            pluginActions: pluginMenuActions,
-                            onToggleProperties: { actions.onToggleProperties() },
-                            onTogglePinned: { path, pinned in actions.onTogglePinned(path, pinned) },
-                            onSetArchived: { path, archived in actions.onSetArchived(path, archived) },
-                            onOpenArchivedParent: { ancestor in actions.onOpenArchivedParent(ancestor) },
-                            onOpenSettings: { actions.onOpenSettings() },
-                            onRequestDelete: { path in actions.onRequestDelete(path) }
-                        ) {
-                            if state.showsContactEdit {
-                                Button {
-                                    actions.onStartContactEdit()
-                                } label: {
-                                    Label("Edit", systemImage: "pencil")
-                                }
-                                .accessibilityIdentifier("note-edit-toggle")
-                            }
-                        }
                     }
                 }
             }

@@ -32,6 +32,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
     var onOpenSearch: (() -> Void)? = nil
     var onOpenLauncher: (() -> Void)? = nil
     let onOpenSettings: () -> Void
+    var onOpenPageSettings: ((String) -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expandedNodeIDs: Set<String> = []
@@ -386,6 +387,22 @@ struct WorkspaceSidebarDrawerOverlay: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Launcher")
                 .accessibilityIdentifier("sidebar-drawer-launcher-button")
+            }
+
+            if let path = currentSelection.activeNotePath, let onOpenPageSettings {
+                Button {
+                    dismissDrawer()
+                    onOpenPageSettings(path)
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.body)
+                        .foregroundStyle(Color(.secondaryLabel))
+                        .frame(width: 40, height: 40)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Page Settings")
+                .accessibilityIdentifier("sidebar-page-settings-button")
             }
 
             Button(action: onOpenSettings) {

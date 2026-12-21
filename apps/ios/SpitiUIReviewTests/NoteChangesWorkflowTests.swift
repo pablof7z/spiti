@@ -18,12 +18,13 @@ final class NoteChangesWorkflowTests: XCTestCase {
         XCTAssertFalse(summary.label.contains("internal-note"))
         capture("Document title properties", in: app)
 
-        let actions = app.buttons["note-actions"].firstMatch
-        XCTAssertTrue(actions.waitForExistence(timeout: 5))
-        actions.tap()
-        let settings = app.buttons["note-settings-action"].firstMatch
-        XCTAssertTrue(settings.waitForExistence(timeout: 5))
-        settings.tap()
+        let scope = app.buttons["scope-title-button"].firstMatch
+        if scope.waitForExistence(timeout: 2), !app.buttons["sidebar-page-settings-button"].firstMatch.isHittable {
+            scope.tap()
+        }
+        let pageSettings = app.buttons["sidebar-page-settings-button"].firstMatch
+        XCTAssertTrue(pageSettings.waitForExistence(timeout: 5), app.debugDescription)
+        pageSettings.tap()
         let general = app.buttons["path-settings-general-row"].firstMatch
         XCTAssertTrue(general.waitForExistence(timeout: 5))
         general.tap()
@@ -135,16 +136,16 @@ final class NoteChangesWorkflowTests: XCTestCase {
 
     @MainActor
     private func openChangesFromSettings(_ app: XCUIApplication, captureSettings: Bool) {
-        let actionsButton = app.buttons["note-actions"].firstMatch
-        XCTAssertTrue(actionsButton.waitForExistence(timeout: 5), app.debugDescription)
-        actionsButton.tap()
-
-        let settingsButton = app.buttons["note-settings-action"].firstMatch
-        XCTAssertTrue(settingsButton.waitForExistence(timeout: 5), app.debugDescription)
+        let scope = app.buttons["scope-title-button"].firstMatch
+        if scope.waitForExistence(timeout: 2), !app.buttons["sidebar-page-settings-button"].firstMatch.isHittable {
+            scope.tap()
+        }
+        let pageSettings = app.buttons["sidebar-page-settings-button"].firstMatch
+        XCTAssertTrue(pageSettings.waitForExistence(timeout: 5), app.debugDescription)
         let changesButton = app.buttons["note-changes"].firstMatch
         XCTAssertFalse(changesButton.exists)
-        if captureSettings { capture("Changes - Note Actions menu", in: app) }
-        settingsButton.tap()
+        if captureSettings { capture("Changes - Sidebar", in: app) }
+        pageSettings.tap()
 
         XCTAssertTrue(changesButton.waitForExistence(timeout: 5), app.debugDescription)
         if captureSettings {
