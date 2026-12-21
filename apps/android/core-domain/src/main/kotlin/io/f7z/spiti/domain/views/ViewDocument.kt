@@ -304,9 +304,7 @@ object ViewDocument {
         }
         if (authored !is ViewResolution.Resolved) return authored
         return try {
-            val filter = authored.view.filter.bindPathOperands { operand ->
-                bindPath(operand, directory) ?: throw InvalidPathOperand(operand)
-            }
+            val filter = bindFilter(authored.view.filter, directory, bindPath)
             authored.copy(view = authored.view.copy(filter = filter))
         } catch (error: InvalidPathOperand) {
             ViewResolution.InvalidFilterPath(error.operand)

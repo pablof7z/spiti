@@ -109,7 +109,7 @@ pub struct EvaluatedSearch {
     pub group: Value,
     result: Value,
     resolver: PathResolver,
-    active_paths: HashSet<WorkspacePath>,
+    active_paths: HashSet<String>,
     notes: HashMap<String, SearchEngineNote>,
 }
 
@@ -124,7 +124,7 @@ impl EvaluatedSearch {
             .collect::<Result<Vec<_>>>()?;
         let active_paths = mappings
             .iter()
-            .map(|mapping| mapping.storage_path().clone())
+            .map(|mapping| mapping.storage_path.comparison_key())
             .collect();
         let notes = captured
             .notes
@@ -192,7 +192,7 @@ impl EvaluatedSearch {
             0,
             &self.resolver,
             &captured.properties,
-            &|path| self.active_paths.contains(path),
+            &|path| self.active_paths.contains(&path.comparison_key()),
             &|path| {
                 Ok(self.notes.get(path.as_str()).map(|note| CapturedReadNote {
                     markdown: note.markdown.clone(),
