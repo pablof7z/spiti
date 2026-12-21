@@ -45,12 +45,6 @@ struct FolderTitleKeysEditor: View {
         var key: String
     }
 
-    private var inherited: Bool {
-        LayeredSettingsResolver.folderTitleProperties(
-            at: target.scopePath, rules: store.folderTitleRules, inherited: false
-        ) == nil
-    }
-
     private var selection: [String] {
         LayeredSettingsResolver.folderTitleProperties(at: target.scopePath, rules: store.folderTitleRules) ?? []
     }
@@ -61,24 +55,17 @@ struct FolderTitleKeysEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if inherited {
-                Text("Inherits folder settings")
-                    .foregroundStyle(.secondary)
-            } else {
-                Button("Use inherited settings") { save(nil) }
-                    .disabled(!canEdit)
-            }
             ForEach(rows) { row in
                 keyRow(row)
             }
-            Button {
-                let draft = TitleKeyDraft(id: UUID(), key: "")
-                rows.append(draft)
-                focusedID = draft.id
-            } label: {
-                Label("Add property", systemImage: "plus")
+            Button(action: addRow) {
+                Image(systemName: "plus.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(Color.accentColor)
             }
+            .buttonStyle(.plain)
             .disabled(!canEdit)
+            .accessibilityLabel("Add")
             .accessibilityIdentifier("title-property-add")
         }
         .onAppear {
@@ -171,6 +158,16 @@ struct FolderTitleKeysEditor: View {
             labels[field.rawValue] = field.label
         }
         return labels.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    private func addRow() {
+        if let existing = rows.last, existing.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            focusedID = existing.id
+            return
+        }
+        let draft = TitleKeyDraft(id: UUID(), key: "")
+        rows.append(draft)
+        focusedID = draft.id
     }
 
     private func commit() {
