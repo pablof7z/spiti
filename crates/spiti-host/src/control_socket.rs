@@ -1342,22 +1342,12 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
             let built = tokio::task::spawn_blocking(move || {
                 workspace.with_checkpoint(|store, _| {
                     let catalog = HookSearchCatalog::load(store)?;
-                    let resolver = workspace.load_path_resolver()?;
                     let (logical, existing, hint) =
-                        resolve_existing_with_hint(&path_for_build, &resolver)?;
-                    let Some(storage) = existing else {
+                        catalog.resolve_note_with_hint(&path_for_build)?;
+                    let Some(claim) = existing else {
                         anyhow::bail!("{}", missing_note_error(&logical, hint.as_ref()));
                     };
-                    let storage_path = storage.as_str().to_owned();
-                    let cat_doc = store.load(notes_peer::workspace::CATALOG_ROOM)?;
-                    let claims = notes_peer::workspace::Catalog::load(&cat_doc.document)?.claims();
-                    let note_uuid = claims
-                        .get(&storage.comparison_key())
-                        .and_then(|entries| entries.first())
-                        .map(|entry| entry.document)
-                        .ok_or_else(|| {
-                            anyhow::anyhow!("{}", missing_note_error(&logical, hint.as_ref()))
-                        })?;
+                    let storage_path = claim.path.as_str().to_owned();
                     let mut ctx = build_note_context_from_store(
                         store,
                         &catalog,
@@ -1365,7 +1355,7 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                         group_name,
                         &markdown_dir,
                         local_endpoint,
-                        note_uuid,
+                        claim.document,
                         storage_path.clone(),
                         event,
                         false,
@@ -1402,8 +1392,12 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                         None,
                     )?;
                     let archived = scope.is_archived();
-                    let scope = hook_for_build.has_search_query().then_some(scope);
-                    Ok((ctx, scope, archived))
+                    let query = if !archived && hook_for_build.has_search_query() {
+                        Some((scope, SearchRoster::from_checkpoint(&peer, store)?))
+                    } else {
+                        None
+                    };
+                    Ok((ctx, query, archived))
                 })
             })
             .await;
@@ -1439,8 +1433,7 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                 };
             }
 
-            if let Some(scope) = scope {
-                let roster = SearchRoster::from_peer(&peer);
+            if let Some((scope, roster)) = scope {
                 match evaluate_search_query(&hook, &ctx, &roster, scope).await {
                     Ok(true) => ControlResponse::Ok {
                         ok: true,

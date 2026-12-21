@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use notes_peer::{LocalNotes, PeerRoster, SearchNote};
+use notes_peer::{LocalNotes, PeerRoster, SearchNote, checkpoint::CheckpointStore};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -29,11 +29,9 @@ pub struct SearchRoster {
 }
 
 impl SearchRoster {
-    pub fn from_peer(peer: &LocalNotes) -> Self {
-        Self::from_parts(
-            peer.roster().ok().flatten(),
-            peer.property_registry().unwrap_or_default(),
-        )
+    pub fn from_checkpoint(peer: &LocalNotes, store: &CheckpointStore) -> Result<Self> {
+        let (roster, types) = peer.checkpoint_query_context(store)?;
+        Ok(Self::from_parts(roster, types))
     }
 
     pub(crate) fn from_parts(

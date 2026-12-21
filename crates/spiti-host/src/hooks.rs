@@ -2286,7 +2286,9 @@ fn spawn_group_hook_watcher_with_engine(
                                 return Ok(None);
                             }
                             let scope = hook.has_search_query().then(|| {
-                                HookSearchCatalog::make_search_scope(store, files, hook.view_path.as_deref(), false)
+                                let scope = HookSearchCatalog::make_search_scope(store, files, hook.view_path.as_deref(), false)?;
+                                let roster = SearchRoster::from_checkpoint(&peer, store)?;
+                                Ok::<_, anyhow::Error>((scope, roster))
                             });
                             Ok(Some((ctx, scope)))
                         });
@@ -2303,9 +2305,8 @@ fn spawn_group_hook_watcher_with_engine(
                         let sem = semaphore.clone();
                         let gate_rx = active_rx.clone();
                         if let Some(scope) = scope {
-                            let roster = SearchRoster::from_peer(&peer);
-                            let scope = match scope {
-                                Ok(scope) => scope,
+                            let (scope, roster) = match scope {
+                                Ok(prepared) => prepared,
                                 Err(err) => {
                                     let entry = HookLogEntry {
                                         timestamp_ms: now_epoch_ms(),

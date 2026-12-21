@@ -1965,6 +1965,17 @@ impl LocalNotes {
             })
     }
 
+    pub fn checkpoint_query_context(
+        &self,
+        store: &CheckpointStore,
+    ) -> Result<(Option<PeerRoster>, HashMap<String, String>)> {
+        let people = GroupMobile::people(store)?;
+        Ok((
+            self.roster_from_people(people.as_ref()),
+            Self::property_registry_locked(store)?,
+        ))
+    }
+
     fn property_registry_locked(store: &CheckpointStore) -> Result<HashMap<String, String>> {
         if !store.contains(crate::property_schema::PROPERTY_SCHEMA_ROOM)? {
             return Ok(HashMap::new());
