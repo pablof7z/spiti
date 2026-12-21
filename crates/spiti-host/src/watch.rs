@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -10,18 +10,24 @@ use loro::{LoroDoc, VersionVector};
 use notes_peer::{
     checkpoint::{CheckpointStore, RoomChangeLog, RoomDelta},
     group::{PEOPLE_ROOM, People},
-    history::{extract_note_changes_with_limit, parse_agent_session_message},
+    history::{
+        extract_note_changes_with_limit, latest_commit_attribution, parse_agent_session_message,
+    },
     logical_path::{LogicalPath, PathResolver},
     plugins::note_data::parse_plugin_data_room,
-    workspace::{CATALOG_ROOM, Catalog},
+    workspace::{CATALOG_ROOM, Catalog, SETTINGS_ROOM},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::{
     daemon::RunningGroup,
-    hooks::{has_non_agent_change_since, parse_note_room_uuid},
+    hooks::{
+        has_non_agent_change_since, load_plugin_room_doc, parse_note_room_uuid,
+        resolved_note_properties,
+    },
     write_tx::sha256_hex,
 };
 
@@ -31,7 +37,6 @@ pub enum WatchEventKind {
     Created,
     Updated,
     Deleted,
-    PluginUpdated,
 }
 
 impl WatchEventKind {
@@ -40,7 +45,6 @@ impl WatchEventKind {
             Self::Created => "created",
             Self::Updated => "updated",
             Self::Deleted => "deleted",
-            Self::PluginUpdated => "plugin_updated",
         }
     }
 }
@@ -81,7 +85,9 @@ pub enum WatchOutcome {
 struct WatchedNoteState {
     logical_path: LogicalPath,
     content_sha256: String,
+    resolved_properties: BTreeMap<String, Value>,
     last_version: VersionVector,
+    last_plugin_version: Option<VersionVector>,
 }
 
 struct WatcherState {
@@ -120,12 +126,19 @@ impl WatcherState {
             }
             let doc = store.load(&room)?.document;
             let text = doc.get_text("content").to_string();
+            let (resolved_properties, _) = resolved_note_properties(store, Some(*uuid), &text);
+            let last_plugin_version = load_plugin_room_doc(store, *uuid)
+                .ok()
+                .flatten()
+                .map(|plugin_doc| plugin_doc.oplog_vv());
             known_notes.insert(
                 *uuid,
                 WatchedNoteState {
                     logical_path: logical_path.clone(),
                     content_sha256: sha256_hex(&text),
+                    resolved_properties,
                     last_version: doc.oplog_vv(),
+                    last_plugin_version,
                 },
             );
         }
@@ -150,51 +163,55 @@ impl WatcherState {
         prev_cursor: u64,
         delta: RoomDelta,
     ) -> Result<Option<WatchEvent>> {
-        let (catalog_changed, catalog_remote, is_full_sync, note_rooms, plugin_rooms) = match delta
-        {
-            RoomDelta::Rooms { rooms, .. } => {
-                let mut catalog_changed = false;
-                let mut catalog_remote = false;
-                let mut note_rooms: HashMap<Uuid, bool> = HashMap::new();
-                let mut plugin_rooms: HashMap<Uuid, bool> = HashMap::new();
-                for room in rooms {
-                    if room == CATALOG_ROOM {
-                        catalog_changed = true;
-                        catalog_remote |=
-                            change_log.has_remote_change_since(prev_cursor, CATALOG_ROOM);
-                    } else if let Some(uuid) = parse_note_room_uuid(&room) {
-                        let saw_remote = change_log.has_remote_change_since(prev_cursor, &room);
-                        note_rooms
-                            .entry(uuid)
-                            .and_modify(|r| *r |= saw_remote)
-                            .or_insert(saw_remote);
-                    } else if let Some(uuid) = parse_plugin_data_room(&room) {
-                        let saw_remote = change_log.has_remote_change_since(prev_cursor, &room);
-                        plugin_rooms
-                            .entry(uuid)
-                            .and_modify(|r| *r |= saw_remote)
-                            .or_insert(saw_remote);
+        let (catalog_changed, settings_changed, catalog_remote, is_full_sync, changed_notes) =
+            match delta {
+                RoomDelta::Rooms { rooms, .. } => {
+                    let mut catalog_changed = false;
+                    let mut settings_changed = false;
+                    let mut catalog_remote = false;
+                    let mut changed_notes: HashMap<Uuid, bool> = HashMap::new();
+                    for room in rooms {
+                        if room == CATALOG_ROOM {
+                            catalog_changed = true;
+                            catalog_remote |=
+                                change_log.has_remote_change_since(prev_cursor, CATALOG_ROOM);
+                        } else if room == SETTINGS_ROOM {
+                            settings_changed = true;
+                            catalog_remote |=
+                                change_log.has_remote_change_since(prev_cursor, SETTINGS_ROOM);
+                        } else if let Some(uuid) = parse_note_room_uuid(&room) {
+                            let saw_remote = change_log.has_remote_change_since(prev_cursor, &room);
+                            changed_notes
+                                .entry(uuid)
+                                .and_modify(|r| *r |= saw_remote)
+                                .or_insert(saw_remote);
+                        } else if let Some(uuid) = parse_plugin_data_room(&room) {
+                            let saw_remote = change_log.has_remote_change_since(prev_cursor, &room);
+                            changed_notes
+                                .entry(uuid)
+                                .and_modify(|r| *r |= saw_remote)
+                                .or_insert(saw_remote);
+                        }
                     }
+                    (
+                        catalog_changed,
+                        settings_changed,
+                        catalog_remote,
+                        false,
+                        changed_notes,
+                    )
                 }
-                (
-                    catalog_changed,
-                    catalog_remote,
-                    false,
-                    note_rooms,
-                    plugin_rooms,
-                )
-            }
-            RoomDelta::FullSync { .. } => (true, true, true, HashMap::new(), HashMap::new()),
-        };
+                RoomDelta::FullSync { .. } => (true, false, true, true, HashMap::new()),
+            };
 
-        let note_room_ids: HashSet<Uuid> = note_rooms.keys().copied().collect();
-        let mut candidate_notes: HashMap<Uuid, bool> = note_rooms;
+        let direct_room_ids: HashSet<Uuid> = changed_notes.keys().copied().collect();
+        let mut candidate_notes: HashMap<Uuid, bool> = changed_notes;
         let mut moved_into_watch: HashSet<Uuid> = HashSet::new();
         let mut deleted_candidates: Vec<(Uuid, LogicalPath)> = Vec::new();
         let mut new_catalog_version = self.catalog_version.clone();
         let mut catalog_agent_session: Option<String> = None;
 
-        if catalog_changed {
+        if catalog_changed || settings_changed {
             let catalog = WatchCatalog::load(store, Some(&self.catalog_version))?;
             let current_catalog = catalog.logical_paths;
             catalog_agent_session = catalog.agent_session;
@@ -225,7 +242,7 @@ impl WatcherState {
                             deleted_candidates.push((*uuid, old_path.clone()));
                         }
                     }
-                    Some(_) if is_full_sync => {
+                    Some(_) if is_full_sync || settings_changed => {
                         if new_path.is_at_or_below(&self.watch_path) {
                             candidate_notes
                                 .entry(*uuid)
@@ -277,37 +294,109 @@ impl WatcherState {
             let text = doc.get_text("content").to_string();
             let new_sha = sha256_hex(&text);
             let current_version = doc.oplog_vv();
+            let (new_props, _) = resolved_note_properties(store, Some(uuid), &text);
+            let current_plugin_doc = load_plugin_room_doc(store, uuid)?;
+            let current_plugin_version = current_plugin_doc.as_ref().map(|d| d.oplog_vv());
 
-            let prev = self.known_notes.get(&uuid);
-            if let Some(prev) = prev
-                && prev.content_sha256 == new_sha
-                && prev.logical_path == logical_path
-                && prev.last_version == current_version
+            let (
+                kind,
+                body_changed,
+                path_changed,
+                props_changed,
+                note_advanced,
+                plugin_advanced,
+                prev_version,
+                prev_plugin_version,
+            ) = if let Some(prev) = self.known_notes.get(&uuid) {
+                let body_changed = prev.content_sha256 != new_sha;
+                let path_changed = prev.logical_path != logical_path;
+                let props_changed = prev.resolved_properties != new_props;
+                let note_advanced = prev.last_version != current_version;
+                let plugin_advanced =
+                    props_changed && prev.last_plugin_version != current_plugin_version;
+                (
+                    WatchEventKind::Updated,
+                    body_changed,
+                    path_changed,
+                    props_changed,
+                    note_advanced,
+                    plugin_advanced,
+                    Some(prev.last_version.clone()),
+                    prev.last_plugin_version.clone(),
+                )
+            } else {
+                (
+                    WatchEventKind::Created,
+                    true,
+                    true,
+                    true,
+                    true,
+                    false,
+                    None,
+                    None,
+                )
+            };
+
+            if let Some(prev) = self.known_notes.get_mut(&uuid)
+                && !body_changed
+                && !path_changed
+                && !props_changed
             {
+                prev.last_version = current_version;
+                prev.last_plugin_version = current_plugin_version;
                 continue;
             }
 
-            let kind = if prev.is_some() {
-                WatchEventKind::Updated
-            } else {
-                WatchEventKind::Created
-            };
-            let prev_version = prev.map(|p| &p.last_version);
-
-            let note_version_unchanged = prev.is_some_and(|p| p.last_version == current_version);
-            let catalog_only_move_in = prev.is_none()
+            let catalog_only_move_in = kind == WatchEventKind::Created
                 && !is_full_sync
                 && moved_into_watch.contains(&uuid)
-                && !note_room_ids.contains(&uuid);
-            let is_catalog_only = note_version_unchanged || catalog_only_move_in;
+                && !direct_room_ids.contains(&uuid);
 
             let (timestamp_ms, author_id, author_name, agent_session_id, is_local_device) =
-                if is_catalog_only {
+                if !note_advanced && plugin_advanced {
+                    if let Some(plugin_doc) = current_plugin_doc.as_ref() {
+                        let (ts, aid, aname, mut sid, is_local) = if let Some(attr) =
+                            latest_commit_attribution(
+                                plugin_doc,
+                                store.author(),
+                                self.local_endpoint,
+                                people.as_ref(),
+                            ) {
+                            (
+                                if attr.timestamp_ms > 0 {
+                                    attr.timestamp_ms
+                                } else {
+                                    now_epoch_ms()
+                                },
+                                attr.author_id,
+                                attr.author_name,
+                                attr.agent_session_id,
+                                !saw_remote && attr.is_local_device,
+                            )
+                        } else {
+                            (now_epoch_ms(), None, None, None, !saw_remote)
+                        };
+                        if sid.is_some()
+                            && has_non_agent_change_since(plugin_doc, prev_plugin_version.as_ref())
+                        {
+                            sid = None;
+                        }
+                        (ts, aid, aname, sid, is_local)
+                    } else {
+                        (now_epoch_ms(), None, None, None, !saw_remote)
+                    }
+                } else if (!note_advanced && (path_changed || props_changed))
+                    || catalog_only_move_in
+                {
                     (
                         now_epoch_ms(),
                         None,
                         None,
-                        catalog_agent_session.clone(),
+                        if path_changed || catalog_only_move_in {
+                            catalog_agent_session.clone()
+                        } else {
+                            None
+                        },
                         !catalog_remote,
                     )
                 } else {
@@ -337,9 +426,14 @@ impl WatcherState {
                         (now_epoch_ms(), None, None, None, !saw_remote)
                     };
 
-                    // If any commit since our last seen version came from a human, do not let
-                    // a trailing agent edit in the same batch suppress the human edit.
-                    if sid.is_some() && has_non_agent_change_since(&doc, prev_version) {
+                    // If any commit in either changed room since our last seen version came from
+                    // a human, do not let a trailing agent edit suppress the human edit.
+                    let human_in_note = has_non_agent_change_since(&doc, prev_version.as_ref());
+                    let human_in_plugin = plugin_advanced
+                        && current_plugin_doc.as_ref().is_some_and(|pd| {
+                            has_non_agent_change_since(pd, prev_plugin_version.as_ref())
+                        });
+                    if sid.is_some() && (human_in_note || human_in_plugin) {
                         sid = None;
                     }
                     (ts, aid, aname, sid, is_local)
@@ -350,7 +444,9 @@ impl WatcherState {
                 WatchedNoteState {
                     logical_path: logical_path.clone(),
                     content_sha256: new_sha.clone(),
+                    resolved_properties: new_props,
                     last_version: current_version,
+                    last_plugin_version: current_plugin_version,
                 },
             );
 
@@ -392,35 +488,6 @@ impl WatcherState {
                 author_name: None,
                 agent_session_id: catalog_agent_session.clone(),
                 is_local_device: !catalog_remote,
-            }));
-        }
-
-        // Check plugin sidecar updates on notes in the watched subtree.
-        let mut ordered_plugins: Vec<(String, Uuid, bool)> = plugin_rooms
-            .into_iter()
-            .filter_map(|(uuid, saw_remote)| {
-                let logical = self.known_catalog.get(&uuid)?;
-                if !logical.is_at_or_below(&self.watch_path) {
-                    return None;
-                }
-                Some((logical.as_str().to_owned(), uuid, saw_remote))
-            })
-            .collect();
-        ordered_plugins.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-
-        if let Some((path, _, saw_remote)) = ordered_plugins.into_iter().next() {
-            return Ok(Some(WatchEvent {
-                group_id: self.group_id.clone(),
-                group_name: self.group_name.clone(),
-                watch_path: self.watch_path.as_str().to_owned(),
-                path,
-                event: WatchEventKind::PluginUpdated,
-                timestamp_ms: now_epoch_ms(),
-                content_sha256: None,
-                author_id: None,
-                author_name: None,
-                agent_session_id: None,
-                is_local_device: !saw_remote,
             }));
         }
 
@@ -746,6 +813,204 @@ mod tests {
             .expect("human catalog-only rename of agent-edited note must wake");
         assert_eq!(event.event, WatchEventKind::Updated);
         assert_eq!(event.path, "/projects/plan/final");
+        assert!(event.agent_session_id.is_none());
+    }
+
+    fn enable_plugin_in_db(db_path: &std::path::Path, plugin_id: &str) {
+        let peer = notes_peer::LocalNotes::open(db_path.to_string_lossy().into_owned()).unwrap();
+        peer.set_plugin_enabled(plugin_id.to_string(), true)
+            .unwrap();
+    }
+
+    #[test]
+    fn plugin_property_change_emits_updated_noop_ignored_and_full_sync_detects_clear() {
+        use notes_peer::plugins::note_data::LoroPluginNoteStore;
+        use notes_peer::spiti_plugin_api::PluginNoteStore;
+        use std::sync::Mutex;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db_path = tmp.path().join("state.db");
+        enable_plugin_in_db(&db_path, "mosaico");
+        let store = Mutex::new(CheckpointStore::open(&db_path).unwrap());
+        let (id, noise_id, expected_sha) = {
+            let mut guard = store.lock().unwrap();
+            let body = "# Trigger\n\nBody text\n";
+            let id = create_note_in_store(&mut guard, "projects/plan/trigger.md", body, None);
+            let noise_id = create_note_in_store(&mut guard, "other/noise.md", "# Noise\n", None);
+            (id, noise_id, sha256_hex(body))
+        };
+
+        let (mut state, change_log, _rx, mut cursor) = {
+            let guard = store.lock().unwrap();
+            WatcherState::snapshot_initial(
+                &guard,
+                "g1".into(),
+                None,
+                test_endpoint_id(),
+                LogicalPath::parse("/projects/plan").unwrap(),
+                true,
+            )
+            .unwrap()
+        };
+
+        // 1. Human sets plugin-owned property (`mosaico = true`) with body unchanged.
+        let plugin_store = LoroPluginNoteStore::new(&store, id, "/projects/plan/trigger".into());
+        plugin_store
+            .upsert_entry("mosaico", "enabled", "true")
+            .unwrap();
+
+        let delta = change_log.since(cursor, None);
+        let next_cursor = match &delta {
+            RoomDelta::Rooms { next_seq, .. } | RoomDelta::FullSync { next_seq } => *next_seq,
+        };
+        let event = {
+            let guard = store.lock().unwrap();
+            state
+                .process_delta(&guard, &change_log, cursor, delta)
+                .unwrap()
+                .expect("plugin-owned property change must emit Updated")
+        };
+        cursor = next_cursor;
+        assert_eq!(event.event, WatchEventKind::Updated);
+        assert_eq!(event.path, "/projects/plan/trigger");
+        assert_eq!(event.content_sha256.as_deref(), Some(expected_sha.as_str()));
+        assert!(event.agent_session_id.is_none());
+
+        // 2. Internal sidecar write that does not change resolved properties must no-op.
+        plugin_store
+            .upsert_entry("pad", "thread-1", r#"{"status":"open"}"#)
+            .unwrap();
+        let delta = change_log.since(cursor, None);
+        let next_cursor = match &delta {
+            RoomDelta::Rooms { next_seq, .. } | RoomDelta::FullSync { next_seq } => *next_seq,
+        };
+        let noop_event = {
+            let guard = store.lock().unwrap();
+            state
+                .process_delta(&guard, &change_log, cursor, delta)
+                .unwrap()
+        };
+        cursor = next_cursor;
+        assert!(
+            noop_event.is_none(),
+            "internal sidecar write leaving resolved properties equal must not emit watch event"
+        );
+
+        // 3. Agent sets `mosaico-agent` with agent attribution; ignore_agent_edits suppresses it.
+        let agent_plugin_store =
+            LoroPluginNoteStore::new(&store, id, "/projects/plan/trigger".into())
+                .with_commit_message(Some(notes_peer::history::format_agent_session_message(
+                    "mosaico-hook",
+                    None,
+                )));
+        agent_plugin_store
+            .upsert_entry("mosaico", "agent", r#""lumen-815-agy""#)
+            .unwrap();
+        let delta = change_log.since(cursor, None);
+        let next_cursor = match &delta {
+            RoomDelta::Rooms { next_seq, .. } | RoomDelta::FullSync { next_seq } => *next_seq,
+        };
+        let agent_event = {
+            let guard = store.lock().unwrap();
+            state
+                .process_delta(&guard, &change_log, cursor, delta)
+                .unwrap()
+        };
+        cursor = next_cursor;
+        assert!(
+            agent_event.is_none(),
+            "agent-attributed plugin property write must be ignored when ignore_agent_edits=true"
+        );
+
+        // 4. Clear the plugin-owned property and force FullSync to be the first path that sees it.
+        plugin_store.delete_entry("mosaico", "enabled").unwrap();
+        {
+            let mut guard = store.lock().unwrap();
+            let noise_room = format!("note/{noise_id}");
+            for i in 0..270 {
+                let noise_cp = guard.load(&noise_room).unwrap();
+                noise_cp
+                    .document
+                    .get_text("content")
+                    .update(&format!("# Noise {i}\n"), Default::default())
+                    .unwrap();
+                noise_cp.document.commit();
+                guard.save(&noise_room, &noise_cp).unwrap();
+            }
+        }
+        let delta = change_log.since(cursor, None);
+        assert!(
+            matches!(delta, RoomDelta::FullSync { .. }),
+            "expected FullSync after >256 changes, got {delta:?}"
+        );
+        let clear_event = {
+            let guard = store.lock().unwrap();
+            state
+                .process_delta(&guard, &change_log, cursor, delta)
+                .unwrap()
+                .expect("FullSync must detect cleared plugin-owned property")
+        };
+        assert_eq!(clear_event.event, WatchEventKind::Updated);
+        assert_eq!(clear_event.path, "/projects/plan/trigger");
+        assert!(clear_event.agent_session_id.is_none());
+    }
+
+    #[test]
+    fn mixed_room_human_property_and_trailing_agent_body_edit_not_suppressed() {
+        use notes_peer::plugins::note_data::LoroPluginNoteStore;
+        use notes_peer::spiti_plugin_api::PluginNoteStore;
+        use std::sync::Mutex;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db_path = tmp.path().join("state.db");
+        enable_plugin_in_db(&db_path, "mosaico");
+        let store = Mutex::new(CheckpointStore::open(&db_path).unwrap());
+        let id = {
+            let mut guard = store.lock().unwrap();
+            create_note_in_store(&mut guard, "projects/plan/mixed.md", "# Mixed\n", None)
+        };
+
+        let (mut state, change_log, _rx, cursor) = {
+            let guard = store.lock().unwrap();
+            WatcherState::snapshot_initial(
+                &guard,
+                "g1".into(),
+                None,
+                test_endpoint_id(),
+                LogicalPath::parse("/projects/plan").unwrap(),
+                true,
+            )
+            .unwrap()
+        };
+
+        // Human changes a plugin-owned property, then an agent edits the body in the same batch.
+        let plugin_store = LoroPluginNoteStore::new(&store, id, "/projects/plan/mixed".into());
+        plugin_store
+            .upsert_entry("mosaico", "enabled", "true")
+            .unwrap();
+        {
+            let mut guard = store.lock().unwrap();
+            let note_room = format!("note/{id}");
+            let cp = guard.load(&note_room).unwrap();
+            cp.document
+                .get_text("content")
+                .update("# Mixed\n\nAgent line\n", Default::default())
+                .unwrap();
+            cp.document
+                .set_next_commit_message("agent-session: trailing-agent");
+            cp.document.commit();
+            guard.save(&note_room, &cp).unwrap();
+        }
+
+        let delta = change_log.since(cursor, None);
+        let event = {
+            let guard = store.lock().unwrap();
+            state
+                .process_delta(&guard, &change_log, cursor, delta)
+                .unwrap()
+                .expect("human property edit must not be suppressed by trailing agent body edit")
+        };
+        assert_eq!(event.event, WatchEventKind::Updated);
         assert!(event.agent_session_id.is_none());
     }
 
