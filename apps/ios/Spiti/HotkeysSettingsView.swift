@@ -40,9 +40,25 @@ struct HotkeysSettingsView: View {
         }
     }
 
+    private var filteredLayoutCommands: [DynamicLayoutCommand] {
+        guard !keymap.dynamicLayoutCommands.isEmpty else { return [] }
+        guard isSearching else { return keymap.dynamicLayoutCommands }
+        let query = trimmedQuery
+        return keymap.dynamicLayoutCommands.filter { cmd in
+            if cmd.title.localizedCaseInsensitiveContains(query) { return true }
+            if let binding = keymap.binding(for: cmd.target) {
+                if binding.displayString.localizedCaseInsensitiveContains(query) { return true }
+                if binding.accessibilityLabel.localizedCaseInsensitiveContains(query) { return true }
+            }
+            return false
+        }
+    }
+
     private var nonPresetCustomEntries: [CustomShortcutEntry] {
-        keymap.customShortcutEntries.filter { entry in
+        let layoutTargets = Set(keymap.dynamicLayoutCommands.map(\.target))
+        return keymap.customShortcutEntries.filter { entry in
             if case .launcherPreset = entry.target { return false }
+            if layoutTargets.contains(entry.target) { return false }
             return true
         }
     }
@@ -107,6 +123,14 @@ struct HotkeysSettingsView: View {
                 Section("Saved Launcher Commands") {
                     ForEach(filteredPresets) { preset in
                         presetRow(for: preset)
+                    }
+                }
+            }
+
+            if !filteredLayoutCommands.isEmpty {
+                Section("Layouts") {
+                    ForEach(filteredLayoutCommands) { cmd in
+                        layoutCommandRow(for: cmd)
                     }
                 }
             }
@@ -253,6 +277,43 @@ struct HotkeysSettingsView: View {
     }
 
     // MARK: - Rows
+
+    @ViewBuilder
+    private func layoutCommandRow(for cmd: DynamicLayoutCommand) -> some View {
+        let target = cmd.target
+        let isRecordingThis = (recordingTarget == target)
+        let binding = keymap.binding(for: target)
+
+        hotkeyRowContainer(
+            title: cmd.title,
+            subtitle: nil,
+            isStale: false,
+            isCustomized: binding != nil,
+            isRecording: isRecordingThis,
+            binding: binding,
+            canResetToDefault: false,
+            accessibilityID: "hotkey-row-\(cmd.id)",
+            onReset: {},
+            onToggleRecord: {
+                if isRecordingThis { stopRecording() } else { startRecording(for: target, title: cmd.title) }
+            }
+        )
+        .contextMenu {
+            Button {
+                startRecording(for: target, title: cmd.title)
+            } label: {
+                Label("Record Shortcut", systemImage: "keyboard")
+            }
+            if binding != nil {
+                Button(role: .destructive) {
+                    if isRecordingThis { stopRecording() }
+                    keymap.setBinding(nil, for: target)
+                } label: {
+                    Label("Clear Shortcut", systemImage: "xmark.circle")
+                }
+            }
+        }
+    }
 
     @ViewBuilder
     private func presetRow(for preset: LauncherPreset) -> some View {

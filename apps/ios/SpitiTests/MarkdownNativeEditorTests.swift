@@ -944,7 +944,7 @@ final class MarkdownNativeEditorTests: XCTestCase {
         let initialText = store.text(for: path)
         _ = store.sidebarTree
         _ = store.rootNoteIcon
-        _ = store.pinnedEntries
+        _ = store.pinnedEntries(for: .default)
         _ = store.pinnedViewSummariesByPath
 
         let sidebarBefore = store.sidebarRevisionTick
@@ -1133,7 +1133,7 @@ final class MarkdownNativeEditorTests: XCTestCase {
             viewAs: .notes
         )
         try store.saveViewNote(textView, at: viewPath)
-        try store.setPinned(true, path: viewPath)
+        try store.setPinned(true, path: viewPath, in: .default)
 
         XCTAssertEqual(store.pinnedViewSummariesByPath[viewPath.lowercased()]?.matchingCount, 0)
 
@@ -1152,7 +1152,7 @@ final class MarkdownNativeEditorTests: XCTestCase {
             viewAs: .notes
         )
         try store.saveViewNote(updatedView, at: updatedViewPath)
-        try store.setPinned(true, path: updatedViewPath)
+        try store.setPinned(true, path: updatedViewPath, in: .default)
         let oldDate = Date().addingTimeInterval(-10 * 86400)
         store.setReviewModifiedAt(oldDate, for: notePath)
         let beforeUpdatedCount = store.pinnedViewSummariesByPath[updatedViewPath.lowercased()]?.matchingCount ?? -1

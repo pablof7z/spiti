@@ -308,22 +308,25 @@ final class ViewsTests: XCTestCase {
         try store.reload()
 
         let otherPerson = UUID().uuidString
-        rootNode.pinnedPathsByPerson = [otherPerson: ["notes/packing.md"]]
+        rootNode.raw["pinned_by_person"] = .object([otherPerson: .array([.string("notes/packing.md")])])
         rootNode.appearanceFontSize = .extraLarge
         try store.notes.setPathSettings(path: "/", settingsJson: rootNode.jsonString())
 
-        try store.setPinned(true, path: "notes/groceries.md")
-        XCTAssertTrue(store.isPinned(path: "notes/groceries.md"))
+        try store.setPinned(true, path: "notes/groceries.md", in: .default)
+        XCTAssertTrue(store.isPinned(path: "notes/groceries.md", in: .default))
         XCTAssertFalse(NoteDocument(store.text(for: "notes/groceries.md")).isPinned)
 
         let rootAfter = LayeredSettingsResolver.rootSharedNode(in: store.sharedPathSettings).node
         XCTAssertEqual(rootAfter.appearanceFont, .serif)
         XCTAssertEqual(rootAfter.appearanceFontSize, .extraLarge)
-        XCTAssertEqual(rootAfter.pinnedPathsByPerson[otherPerson], ["notes/packing.md"])
-        XCTAssertTrue(rootAfter.pinnedPathsByPerson[store.currentPinPersonKey]?.contains("notes/groceries.md") == true)
+        XCTAssertEqual(
+            rootAfter.raw["pinned_by_person"],
+            .object([otherPerson: .array([.string("notes/packing.md")])])
+        )
+        XCTAssertTrue(store.pinnedPaths(for: .default).contains("notes/groceries.md"))
 
-        try store.setPinned(false, path: "notes/groceries.md")
-        XCTAssertFalse(store.isPinned(path: "notes/groceries.md"))
+        try store.setPinned(false, path: "notes/groceries.md", in: .default)
+        XCTAssertFalse(store.isPinned(path: "notes/groceries.md", in: .default))
     }
 
     func testCreatedAtOwnedByLoroAndNotStampedInFrontmatter() throws {

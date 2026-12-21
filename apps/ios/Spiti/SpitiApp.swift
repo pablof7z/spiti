@@ -952,7 +952,12 @@ private struct WorkspaceWindowHost: View {
     private func applySession(_ session: WorkspaceSession) {
         activeLocation = session.location
         loadState = .ready(session)
-        pool.registerWindow(windowID, location: session.location, isActive: phase == .active)
+        pool.registerWindow(
+            windowID,
+            location: session.location,
+            isActive: phase == .active,
+            windowSceneID: windowSceneID
+        )
         #if targetEnvironment(macCatalyst)
         if let hostedScene {
             configureMacWindow(hostedScene)
@@ -989,6 +994,19 @@ private struct WorkspaceWindowHost: View {
                 joinedGroups: pool.groupRegistry.sortedGroups,
                 activeGroupLocation: activeLocation,
                 windowSceneID: windowSceneID,
+                onActiveLayoutChanged: { layoutID in
+                    pool.setWindowActiveLayout(layoutID, for: windowID)
+                },
+                tryFocusOtherWindowOwningLayout: { layoutID in
+                    guard let ownerID = pool.windowOwning(
+                        layoutID: layoutID,
+                        in: activeLocation,
+                        excluding: windowID
+                    ) else {
+                        return false
+                    }
+                    return pool.focusWindow(ownerID)
+                },
                 changeFolder: { url in
                     let updated = try pool.changeFolderSync(url, for: activeLocation)
                     applySession(updated)
@@ -1424,6 +1442,8 @@ private struct SpitiRoot: View {
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation
     var windowSceneID: String? = nil
+    var onActiveLayoutChanged: ((WorkspaceLayoutID) -> Void)? = nil
+    var tryFocusOtherWindowOwningLayout: ((WorkspaceLayoutID) -> Bool)? = nil
     let changeFolder: (URL?) throws -> Void
     let switchGroup: (JoinedGroupEntry) async throws -> Void
     var openGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil
@@ -1469,6 +1489,8 @@ private struct SpitiRoot: View {
                     openAddDevice: openAddDevice,
                     openGroupInNewWindow: openGroupInNewWindow,
                     windowSceneID: windowSceneID,
+                    onActiveLayoutChanged: onActiveLayoutChanged,
+                    tryFocusOtherWindowOwningLayout: tryFocusOtherWindowOwningLayout,
                     pendingDeepLink: $pendingDeepLink,
                     onDeepLinkNoteMissing: {
                         alertState = RootAlert(

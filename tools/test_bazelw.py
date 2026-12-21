@@ -50,7 +50,7 @@ import fcntl, os, pathlib, subprocess, sys
 
 action, label_flag, label, separator, *worker = sys.argv[1:]
 assert (action, label_flag, separator) == ("run", "--label", "--")
-assert label in ("Household Xcode", "Household Bazel")
+assert label in ("Household Xcode", "Household Bazel", "Household NotesPeer")
 state = pathlib.Path(os.environ["BUILD_SLOT_STATE_DIR"])
 state.mkdir(exist_ok=True)
 with (state / "lock").open("a+") as lock:

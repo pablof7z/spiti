@@ -706,7 +706,7 @@ mod tests {
     use notes_peer::workspace::Catalog;
 
     fn test_peer(dir: &std::path::Path) -> Arc<LocalNotes> {
-        Arc::new(LocalNotes::open(dir.join("peer.db").to_str().unwrap()).unwrap())
+        Arc::new(LocalNotes::open(dir.join("peer.db").to_str().unwrap().to_owned()).unwrap())
     }
 
     fn test_endpoint_id() -> EndpointId {

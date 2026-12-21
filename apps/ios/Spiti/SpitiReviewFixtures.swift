@@ -612,8 +612,8 @@ enum SpitiReviewFixtures {
             Archived notes with a similar path prefix.
             """)
             store.edit("projects/spiti-archive/old-note.md", text: "# Old archive note\nMust not be elided.\n")
-            try? store.setPinned(true, path: "projects.md")
-            try? store.setPinned(true, path: pinnedProject)
+            try? store.setPinned(true, path: "projects.md", in: .default)
+            try? store.setPinned(true, path: pinnedProject, in: .default)
 
         case .sidebarTitleLayout:
             store.edit("a-long-note.md", text: "# A detailed list of supplies and measurements for the upstairs renovation")
@@ -622,9 +622,9 @@ enum SpitiReviewFixtures {
                 id: "views/long-title.md",
                 title: "All supplies and measurements for the upstairs renovation"
             ), at: "views/long-title.md")
-            try? store.setPinned(true, path: "views/long-title.md")
+            try? store.setPinned(true, path: "views/long-title.md", in: .default)
             try? store.saveViewNote(WorkspaceView(id: "views/short-title.md", title: "Supplies"), at: "views/short-title.md")
-            try? store.setPinned(true, path: "views/short-title.md")
+            try? store.setPinned(true, path: "views/short-title.md", in: .default)
 
         case .linkedNoteRendering:
             store.edit(WorkspacePath.rootStoragePath, text: """

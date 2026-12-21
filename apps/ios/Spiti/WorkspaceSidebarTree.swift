@@ -837,6 +837,65 @@ enum WorkspaceSidebarTree {
 
     /// Builds the hoisted sidebar tree context and location breadcrumb trail for `rootNotePath`.
     /// Returns `nil` if the node does not exist in `tree` or has no children.
+    struct SidebarTreeProjection: Equatable {
+        let nodes: [WorkspaceSidebarNode]
+        let hoistRootPath: String?
+        let isMultiRoot: Bool
+        let isMissingAllConfiguredRoots: Bool
+    }
+
+    /// Single owning projection boundary for both `Default` (single `/` with optional pinned auto-hoist)
+    /// and custom multi-root layouts (ordered list of explicit directory roots with auto-hoist disabled).
+    static func project(
+        tree: [WorkspaceSidebarNode],
+        rootPaths: [String],
+        hoistState: WorkspaceSidebarHoistState
+    ) -> SidebarTreeProjection {
+        let cleanedRoots = rootPaths.compactMap { WorkspaceLayoutScope.rootScopePath(from: $0) }
+        guard !cleanedRoots.isEmpty else {
+            return SidebarTreeProjection(
+                nodes: tree,
+                hoistRootPath: hoistState.hoistRootPath,
+                isMultiRoot: false,
+                isMissingAllConfiguredRoots: false
+            )
+        }
+
+        var projected: [WorkspaceSidebarNode] = []
+        var seenIDs = Set<String>()
+        for rootScope in cleanedRoots {
+            if let match = findNode(forLogicalDirectory: rootScope, in: tree),
+               seenIDs.insert(match.id).inserted {
+                projected.append(match)
+            }
+        }
+        return SidebarTreeProjection(
+            nodes: projected,
+            hoistRootPath: nil,
+            isMultiRoot: true,
+            isMissingAllConfiguredRoots: projected.isEmpty
+        )
+    }
+
+    private static func findNode(
+        forLogicalDirectory logicalDirectory: String,
+        in nodes: [WorkspaceSidebarNode]
+    ) -> WorkspaceSidebarNode? {
+        let target = CanonicalLogicalPath(logicalDirectory)
+        for node in nodes {
+            let nodeLogical = CanonicalLogicalPath(node.logicalPath)
+            let nodeDir = CanonicalLogicalPath(node.childDirectory)
+            if nodeLogical == target || (!nodeDir.isRoot && nodeDir == target) {
+                return node
+            }
+            if let children = node.children,
+               let found = findNode(forLogicalDirectory: logicalDirectory, in: children) {
+                return found
+            }
+        }
+        return nil
+    }
+
     static func hoistContext(
         forRootNotePath rootNotePath: String,
         in tree: [WorkspaceSidebarNode]

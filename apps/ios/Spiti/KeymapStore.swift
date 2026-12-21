@@ -665,6 +665,21 @@ enum CommandRegistry {
             macDefault: HotkeyBinding(key: .character("t"), modifiers: [.command, .shift]),
             iPadDefault: HotkeyBinding(key: .character("t"), modifiers: .command)
         ),
+        BuiltInCommandDefinition(
+            id: CommandID.layoutNew, title: "Layout: New Layout…", subtitle: "Create a live workspace layout",
+            category: .navigation, scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
+            macDefault: nil, iPadDefault: nil
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.layoutEditCurrent, title: "Layout: Edit Current Layout…", subtitle: "Rename, change icon, or edit workspace roots",
+            category: .navigation, scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
+            macDefault: nil, iPadDefault: nil
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.layoutDeleteCurrent, title: "Layout: Delete Current Layout…", subtitle: "Remove the active custom layout",
+            category: .navigation, scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
+            macDefault: nil, iPadDefault: nil
+        ),
 
         // Tabs (Mac)
         BuiltInCommandDefinition(
@@ -840,6 +855,14 @@ enum CommandRegistry {
 }
 
 /// Entry rendered in `CommandMenu("Shortcuts")` for user-bound non-menu targets.
+struct DynamicLayoutCommand: Identifiable, Equatable, Sendable {
+    let layoutID: WorkspaceLayoutID
+    let title: String
+
+    var id: String { CommandID.switchLayout(id: layoutID) }
+    var target: CommandTarget { .command(id: id) }
+}
+
 struct CustomShortcutEntry: Identifiable, Equatable, Sendable {
     let target: CommandTarget
     let binding: HotkeyBinding
@@ -886,6 +909,7 @@ final class KeymapStore: ObservableObject {
 
     @Published private(set) var overrides: [CommandTarget: KeymapOverride] = [:]
     @Published private(set) var presets: [LauncherPreset] = []
+    @Published private(set) var dynamicLayoutCommands: [DynamicLayoutCommand] = []
 
     /// True while the user is actively recording a hotkey in Settings or Launcher.
     /// While true, app-level menu shortcuts are temporarily suspended so any
@@ -1052,6 +1076,9 @@ final class KeymapStore: ObservableObject {
         if let def = CommandRegistry.definition(for: target) {
             return def.title
         }
+        if let layoutCmd = dynamicLayoutCommands.first(where: { $0.target == target }) {
+            return layoutCmd.title
+        }
         if case .launcherPreset(let id) = target,
            let preset = preset(id: id) {
             return preset.title
@@ -1106,6 +1133,34 @@ final class KeymapStore: ObservableObject {
     func reset(_ target: CommandTarget) {
         guard overrides.removeValue(forKey: target) != nil else { return }
         persistAndNotify()
+    }
+
+    func pruneOverride(for target: CommandTarget) {
+        guard overrides.removeValue(forKey: target) != nil else { return }
+        persistAndNotify()
+    }
+
+    func syncDynamicLayoutCommands(_ layouts: [WorkspaceLayoutDefinition]) {
+        let next = layouts.map { layout in
+            DynamicLayoutCommand(
+                layoutID: layout.id,
+                title: "Layout: Switch to \(layout.name)"
+            )
+        }
+        if dynamicLayoutCommands != next {
+            dynamicLayoutCommands = next
+        }
+        var didUpdateOverride = false
+        for cmd in next {
+            if case .custom(let binding, let oldTitle) = overrides[cmd.target],
+               oldTitle != cmd.title {
+                overrides[cmd.target] = .custom(binding: binding, lastKnownTitle: cmd.title)
+                didUpdateOverride = true
+            }
+        }
+        if didUpdateOverride {
+            persistAndNotify()
+        }
     }
 
     func resetAll() {

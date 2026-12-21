@@ -11,8 +11,11 @@ use crate::{
     link_rewrite::{referenced_asset_keys_in_body, rewrite_links_for_move},
     logical_path::PathResolver,
     markdown::MarkdownRoot,
-    workspace::{ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog},
-    workspace_path::{AssetPath, AttachmentKind, WorkspacePath},
+    workspace::{
+        ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, SETTINGS_ROOM, SettingsCatalog,
+        apply_settings_json, merge_settings_json, read_settings_json,
+    },
+    workspace_path::{AssetPath, AttachmentKind, SettingsPath, WorkspacePath},
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -244,6 +247,7 @@ pub fn move_note_tree(
 
     let mut note_mapping = BTreeMap::<String, String>::new();
     let mut asset_mapping = BTreeMap::<String, String>::new();
+    let mut dir_mapping: Option<(String, String)> = None;
     let primary_new_path: String;
 
     if is_directory {
@@ -256,6 +260,7 @@ pub fn move_note_tree(
             &existing_note_keys,
             &existing_asset_keys,
         );
+        dir_mapping = Some((src_dir.to_owned(), target_dir.clone()));
         let prefix = format!("{}/", key_fold(src_dir));
         for existing in all_notes.keys() {
             if key_fold(existing).starts_with(&prefix) {
@@ -472,6 +477,13 @@ pub fn move_note_tree(
         .collect();
     relocate_assets(store, folder, &moved_asset_pairs)?;
 
+    let _ = reconcile_root_settings_layouts(store, folder, |root| {
+        let dm = dir_mapping
+            .as_ref()
+            .map(|(s, d)| (s.as_str(), d.as_str()));
+        crate::layouts::reconcile_moved_paths(root, &note_mapping, dm)
+    });
+
     if let Some(files) = folder {
         let mut projection = FolderProjection::new(store, files);
         for (room, path) in deleted_note_rooms {
@@ -574,6 +586,15 @@ pub fn delete_notes_with_assets(
         }
     }
 
+    let remaining_note_keys: HashSet<String> = all_notes
+        .keys()
+        .map(|k| key_fold(k))
+        .filter(|k| !delete_note_keys.contains(k))
+        .collect();
+    let _ = reconcile_root_settings_layouts(store, folder, |root| {
+        crate::layouts::reconcile_deleted_paths(root, &delete_note_keys, &remaining_note_keys)
+    });
+
     if let Some(files) = folder {
         let mut projection = FolderProjection::new(store, files);
         for (room, path) in removed_notes {
@@ -585,6 +606,164 @@ pub fn delete_notes_with_assets(
     }
 
     Ok(())
+}
+
+/// Shared boundary for reading and merging all claimed settings rooms for a scope path.
+pub(crate) fn read_settings_claims(
+    store: &CheckpointStore,
+    entries: &[crate::workspace::SettingsEntry],
+    require_all: bool,
+) -> Result<serde_json::Map<String, serde_json::Value>> {
+    let mut entries = entries.iter().collect::<Vec<_>>();
+    entries.sort_by_key(|entry| entry.document);
+    let mut primary: Option<crate::checkpoint::RoomCheckpoint> = None;
+    for entry in entries {
+        let room = format!("settings/{}", entry.document);
+        if !store.contains(&room)? {
+            if require_all {
+                anyhow::bail!("missing settings room {room}");
+            }
+            continue;
+        }
+        let checkpoint = store.load(&room)?;
+        if let Some(primary) = &primary {
+            merge_settings_json(&primary.document, &checkpoint.document)?;
+        } else {
+            primary = Some(checkpoint);
+        }
+    }
+    primary.map_or_else(
+        || Ok(serde_json::Map::new()),
+        |checkpoint| read_settings_json(&checkpoint.document),
+    )
+}
+
+/// Shared boundary for persisting (or tombstoning) a settings map for `requested_path`,
+/// deduplicating concurrent claims and honoring the folder's `uses_ignore_rules()` projection guard.
+pub(crate) fn write_settings_for_path(
+    store: &mut CheckpointStore,
+    folder: Option<&MarkdownRoot>,
+    has_group_people: bool,
+    requested_path: SettingsPath,
+    map: Option<serde_json::Map<String, serde_json::Value>>,
+) -> Result<()> {
+    let key = requested_path.comparison_key();
+    let catalog_doc = store.load(SETTINGS_ROOM)?;
+    let catalog = SettingsCatalog::load(&catalog_doc.document)?;
+    let matching: Vec<_> = catalog
+        .entries()
+        .filter(|entry| entry.path.comparison_key() == key)
+        .collect();
+
+    let Some(map) = map else {
+        if matching.is_empty() {
+            return Ok(());
+        }
+        for entry in &matching {
+            catalog.tombstone(&catalog_doc.document, entry.document)?;
+        }
+        store.save(SETTINGS_ROOM, &catalog_doc)?;
+        if let Some(files) = folder {
+            let mut projection = FolderProjection::new(store, files);
+            for entry in &matching {
+                let room = format!("settings/{}", entry.document);
+                let _ = projection.remove_projected_settings_room(&room, &entry.path);
+            }
+        }
+        return Ok(());
+    };
+
+    let (id, effective_path, is_new) = match matching.iter().min_by_key(|e| e.document) {
+        Some(existing) => (existing.document, existing.path.clone(), false),
+        None => (Uuid::new_v4(), requested_path, true),
+    };
+    let room = format!("settings/{id}");
+    let mut catalog_changed = is_new;
+    if is_new {
+        catalog.insert(&catalog_doc.document, id, &effective_path)?;
+    } else {
+        for duplicate in &matching {
+            if duplicate.document != id {
+                catalog.tombstone(&catalog_doc.document, duplicate.document)?;
+                catalog_changed = true;
+            }
+        }
+    }
+    let checkpoint = store.load(&room)?;
+    apply_settings_json(&checkpoint.document, &map)?;
+    if catalog_changed {
+        store.save_all(&[(SETTINGS_ROOM, &catalog_doc), (room.as_str(), &checkpoint)])?;
+    } else {
+        store.save(room.as_str(), &checkpoint)?;
+    }
+    if let Some(files) = folder {
+        let skip_disk_projection = files.uses_ignore_rules()
+            && !has_group_people
+            && !files.settings_file_exists(&effective_path);
+        if !skip_disk_projection {
+            let formatted = serde_json::to_string_pretty(&serde_json::Value::Object(map))?;
+            let mut projection = FolderProjection::new(store, files);
+            let _ = projection.project_settings_room(&room, &effective_path, &formatted);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn reconcile_deleted_layout_paths(
+    store: &mut CheckpointStore,
+    folder: Option<&MarkdownRoot>,
+    deleted_paths: &[String],
+) -> Result<()> {
+    let delete_note_keys: HashSet<String> = deleted_paths
+        .iter()
+        .filter_map(|raw| WorkspacePath::parse_normalized(raw).ok())
+        .map(|wp| wp.comparison_key())
+        .collect();
+    if delete_note_keys.is_empty() {
+        return Ok(());
+    }
+    let remaining_note_keys: HashSet<String> = if store.contains(CATALOG_ROOM)? {
+        let catalog_doc = store.load(CATALOG_ROOM)?;
+        let catalog = Catalog::load(&catalog_doc.document)?;
+        catalog
+            .note_rooms(store)?
+            .into_iter()
+            .filter_map(|(_, path)| WorkspacePath::parse_normalized(&path).ok())
+            .map(|wp| wp.comparison_key())
+            .filter(|k| !delete_note_keys.contains(k))
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    reconcile_root_settings_layouts(store, folder, |root| {
+        crate::layouts::reconcile_deleted_paths(root, &delete_note_keys, &remaining_note_keys)
+    })
+}
+
+fn reconcile_root_settings_layouts(
+    store: &mut CheckpointStore,
+    folder: Option<&MarkdownRoot>,
+    mutate: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> bool,
+) -> Result<()> {
+    if !store.contains(SETTINGS_ROOM)? {
+        return Ok(());
+    }
+    let root_path = SettingsPath::from_scope_path("/")?;
+    let catalog_doc = store.load(SETTINGS_ROOM)?;
+    let catalog = SettingsCatalog::load(&catalog_doc.document)?;
+    let matching: Vec<_> = catalog
+        .entries()
+        .filter(|entry| entry.path.comparison_key() == root_path.comparison_key())
+        .collect();
+    if matching.is_empty() {
+        return Ok(());
+    }
+    let mut root_map = read_settings_claims(store, &matching, false)?;
+    if !mutate(&mut root_map) {
+        return Ok(());
+    }
+    let has_group_people = crate::group_mobile::GroupMobile::people(store)?.is_some();
+    write_settings_for_path(store, folder, has_group_people, root_path, Some(root_map))
 }
 
 /// Resolves automatic folder icons (`<dir>/icon.<image-ext>`) across the workspace.

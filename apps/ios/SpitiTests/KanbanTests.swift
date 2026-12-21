@@ -518,7 +518,7 @@ final class KanbanTests: XCTestCase {
             kanbanConfig: KanbanBoardConfig(columns: [colMine])
         )
         try store.saveViewNote(view, at: view.id)
-        try store.setPinned(true, path: view.id)
+        try store.setPinned(true, path: view.id, in: .default)
         XCTAssertEqual(store.pinnedViewSummariesByPath[view.id.lowercased()]?.matchingCount, 0)
 
         try store.setProfile(displayName: "Pablo", avatarData: nil)

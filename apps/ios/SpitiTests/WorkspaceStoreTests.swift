@@ -872,7 +872,7 @@ final class WorkspaceStoreTests: XCTestCase {
             viewAs: .notes
         )
         try store.saveViewNote(textView, at: viewPath)
-        try store.setPinned(true, path: viewPath)
+        try store.setPinned(true, path: viewPath, in: .default)
 
         // Prime sidebar summary cache.
         XCTAssertEqual(store.sidebarPinnedViewSummariesByPath[viewPath.lowercased()]?.matchingCount, 0)

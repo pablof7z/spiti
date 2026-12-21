@@ -26,6 +26,10 @@ import java.io.File
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 
+object WorkspaceLayoutDefaults {
+    const val DEFAULT_ID: String = "default"
+}
+
 sealed class FontSetting {
     data object Default : FontSetting()
     data object Serif : FontSetting()
@@ -217,18 +221,6 @@ data class SettingsNode(
 
     fun withDefaultViewsSeeded(seeded: Boolean): SettingsNode =
         SettingsNode(raw + ("default_views_seeded" to JsonPrimitive(seeded)))
-
-    fun pinnedPathsForPerson(personKey: String): List<String>? {
-        val people = raw["pinned_by_person"] as? JsonObject ?: return null
-        val paths = people[personKey] as? JsonArray ?: return null
-        return paths.mapNotNull { (it as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content }
-    }
-
-    fun withPinnedPathsForPerson(personKey: String, paths: List<String>): SettingsNode {
-        val existing = (raw["pinned_by_person"] as? JsonObject).orEmpty()
-        val updated = JsonObject(existing + (personKey to JsonArray(paths.map(::JsonPrimitive))))
-        return SettingsNode(raw + ("pinned_by_person" to updated))
-    }
 
     val folderSort: SortSpec?
         get() = raw["sort"]?.let { SortSpec.decode(it) }

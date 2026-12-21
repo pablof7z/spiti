@@ -14,7 +14,10 @@ import time
 import unittest
 
 
-REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
+from test_bazelw import make_fake_slot
+
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 BUILD_SCRIPT = REPO_ROOT / "apps" / "ios" / "scripts" / "build-notes-peer.sh"
 
 
@@ -92,9 +95,12 @@ def make_fake_worktree(base: pathlib.Path, name: str) -> pathlib.Path:
     wt = base / name
     scripts_dir = wt / "apps" / "ios" / "scripts"
     scripts_dir.mkdir(parents=True)
-    dst = scripts_dir / "build-notes-peer.sh"
-    shutil.copy2(BUILD_SCRIPT, dst)
-    dst.chmod(dst.stat().st_mode | stat.S_IXUSR)
+    for script in (BUILD_SCRIPT, BUILD_SCRIPT.with_name("build-notes-peer-framework.sh")):
+        shutil.copy2(script, scripts_dir)
+    tools_dir = wt / "tools"
+    tools_dir.mkdir()
+    for name in ("build_notes_peer.py", "build_slot.py"):
+        shutil.copy2(REPO_ROOT / "tools" / name, tools_dir)
     return wt
 
 
@@ -106,6 +112,7 @@ class BuildNotesPeerTests(unittest.TestCase):
         self.bin_dir.mkdir()
         install_stubs(self.bin_dir)
         self.shared_target = self.root / "shared-target"
+        self.fake_slot = make_fake_slot(self.root)
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
@@ -115,6 +122,8 @@ class BuildNotesPeerTests(unittest.TestCase):
         env["PATH"] = f"{self.bin_dir}:{env.get('PATH', '')}"
         env["SPITI_NOTES_PEER_CARGO_TARGET_DIR"] = str(self.shared_target)
         env["SPITI_NOTES_PEER_TEST_CPU_BRAND"] = "Apple M1 Pro"
+        env["BUILD_SLOT_STATE_DIR"] = str(self.root / "slot-state")
+        env["SPITI_NOTES_PEER_TEST_BUILD_SLOT"] = str(self.fake_slot)
         env["SPITI_NOTES_PEER_TEST_FREE_BYTES"] = str(60 * 1024 * 1024 * 1024)
         env.pop("CARGO_BUILD_JOBS", None)
         env.pop("CARGO_PROFILE_DEV_DEBUG", None)
@@ -141,7 +150,10 @@ class BuildNotesPeerTests(unittest.TestCase):
         log = self.root / "log.jsonl"
         subprocess.run(
             [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
-            env=self.base_env(FAKE_LOG=str(log)),
+            env=self.base_env(
+                FAKE_LOG=str(log),
+                SPITI_NOTES_PEER_TEST_BUILD_SLOT=str(self.root / "missing-slot"),
+            ),
             check=True,
         )
         self.assertFalse((wt / "target").exists(), "Must not create per-worktree target/")
@@ -153,6 +165,119 @@ class BuildNotesPeerTests(unittest.TestCase):
         for e in cargo_entries:
             self.assertEqual(pathlib.Path(e["target_dir"]), self.shared_target.resolve())
             self.assertTrue(int(e["jobs"]) >= 2)
+
+    def test_m3_requires_coordinator_even_when_disk_check_is_disabled(self) -> None:
+        wt = make_fake_worktree(self.root, "wt1")
+        log = self.root / "notes-peer.jsonl"
+        res = subprocess.run(
+            [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
+            env=self.base_env(
+                FAKE_LOG=str(log),
+                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
+                SPITI_NOTES_PEER_TEST_BUILD_SLOT=str(self.root / "missing-slot"),
+                SPITI_NOTES_PEER_SKIP_DISK_CHECK="1",
+            ),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn("could not start build-slot", res.stderr)
+        self.assertFalse(self.shared_target.with_suffix(".lock").exists())
+        self.assertFalse(self.shared_target.exists())
+        self.assertFalse((wt / "build").exists())
+        self.assertFalse(log.exists())
+
+    def test_m3_queues_behind_xcode_and_bazel_before_cargo_admission(self) -> None:
+        holder_tool = self.bin_dir / "hold-slot"
+        holder_tool.write_text(
+            """#!/usr/bin/env python3
+import os, pathlib, time
+
+pathlib.Path(os.environ["HOLDER_READY"]).touch()
+release = pathlib.Path(os.environ["HOLDER_RELEASE"])
+for _ in range(500):
+    if release.exists():
+        break
+    time.sleep(0.02)
+else:
+    raise SystemExit("timed out waiting for fixture release")
+""",
+            encoding="utf-8",
+        )
+        holder_tool.chmod(0o755)
+        slot = os.environ.get("SPITI_TEST_INSTALLED_BUILD_SLOT", str(self.fake_slot))
+        holder_commands = (
+            ("xcode-verify", ["build"]),
+            ("bazelw", ["build", "//..."]),
+        )
+        for tool, args in holder_commands:
+            with self.subTest(holder=tool):
+                wt = make_fake_worktree(self.root, tool)
+                self.shared_target = self.root / f"{tool}-cargo-target"
+                ready = wt / "holder-ready"
+                release = wt / "holder-release"
+                log = wt / "notes-peer.jsonl"
+                stderr_path = wt / "notes-peer.stderr"
+                holder_env = self.base_env(
+                    HOLDER_READY=str(ready),
+                    HOLDER_RELEASE=str(release),
+                    SPITI_XCODEBUILD_BIN=str(holder_tool),
+                    SPITI_XCODE_VERIFY_TEST_CPU_BRAND="Apple M3 Max",
+                    SPITI_XCODE_VERIFY_TEST_BUILD_SLOT=slot,
+                    SPITI_XCODE_VERIFY_CACHE_DIR=str(wt / "xcode-cache"),
+                    SPITI_XCODE_VERIFY_ADMISSION_FORCE="0",
+                    SPITI_BAZEL_BIN=str(holder_tool),
+                    SPITI_BAZEL_TEST_CPU_BRAND="Apple M3 Max",
+                    SPITI_BAZEL_TEST_BUILD_SLOT=slot,
+                    SPITI_BAZEL_SKIP_DISK_CHECK="1",
+                )
+                notes_peer_env = self.base_env(
+                    FAKE_LOG=str(log),
+                    SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
+                    SPITI_NOTES_PEER_TEST_BUILD_SLOT=slot,
+                    SPITI_NOTES_PEER_TEST_FREE_BYTES=str(15 * 1024**3),
+                )
+                holder = subprocess.Popen([str(REPO_ROOT / "tools" / tool), *args], env=holder_env)
+                build = None
+                try:
+                    self.wait_for(lambda: ready.exists() or holder.poll() is not None, tool)
+                    self.assertTrue(ready.exists(), f"{tool} exited with {holder.returncode}")
+                    with stderr_path.open("w") as stderr:
+                        build = subprocess.Popen(
+                            [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
+                            env=notes_peer_env,
+                            stderr=stderr,
+                        )
+                        self.wait_for(
+                            lambda: "build-slot: waiting for" in stderr_path.read_text() or build.poll() is not None,
+                            "NotesPeer to queue",
+                        )
+                        self.assertIn("build-slot: waiting for", stderr_path.read_text())
+                        self.assertIsNone(build.poll())
+                        self.assertFalse(self.shared_target.with_suffix(".lock").exists())
+                        self.assertFalse(log.exists())
+                        # Only a warm target fits the disk budget once the slot opens.
+                        self.seed_warm_target()
+                        release.touch()
+                        self.assertEqual(holder.wait(timeout=10), 0)
+                        self.assertEqual(build.wait(timeout=10), 0, stderr_path.read_text())
+                finally:
+                    release.touch()
+                    for process in (holder, build):
+                        if process is not None and process.poll() is None:
+                            process.terminate()
+                            process.wait(timeout=10)
+                entries = [json.loads(line) for line in log.read_text().splitlines()]
+                self.assertEqual([entry["tool"] for entry in entries], ["cargo"] * 5 + ["xcodebuild"])
+                self.assertTrue((wt / "build/notes-peer/NotesPeer/Package.swift").is_file())
+
+    def wait_for(self, condition, message: str) -> None:
+        deadline = time.monotonic() + 5
+        while not condition():
+            if time.monotonic() >= deadline:
+                self.fail(f"Timed out waiting for {message}")
+            time.sleep(0.02)
 
     def test_serializes_concurrent_worktrees_including_export(self) -> None:
         wt1 = make_fake_worktree(self.root, "wt1")
