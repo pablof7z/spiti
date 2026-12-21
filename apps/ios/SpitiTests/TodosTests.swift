@@ -143,7 +143,7 @@ final class TodosTests: XCTestCase {
         let dueDate = index.todos.sortGroups(
             index.todos.groups,
             by: SortSpec(key: .property("due"), direction: .ascending),
-            sortContext: ItemSortContext(resolvedPropertiesByPath: index.fixtureObservations())
+            sortContext: ItemSortContext(roster: nil, resolvedPropertiesByPath: index.fixtureObservations())
         )
         XCTAssertEqual(dueDate.map(\.pagePath), ["beta.md", "alpha.md", "gamma.md"])
 
