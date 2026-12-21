@@ -25,7 +25,7 @@ use crate::{
         evaluate_search_query,
     },
     outline::OrderedPatches,
-    search_engine::SearchEngineRequest,
+    search_engine::{SearchEngineRequest, SearchRoster},
     tree_edit,
     workspace_peer::ReadNoteOutcome,
     write_tx::EditSession,
