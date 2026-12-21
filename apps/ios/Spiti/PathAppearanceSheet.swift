@@ -374,9 +374,9 @@ private struct PathGeneralChangesContentView: View {
                 Section {
                     FolderTitleKeysEditor(store: store, sync: sync, target: target)
                 } header: {
-                    Text("Show under title")
+                    Text("Subtitle")
                 } footer: {
-                    Text("Properties shown beneath document titles in this folder and its subfolders.")
+                    Text("Keys included in the subtitle for notes in this folder.")
                 }
             }
         }
