@@ -6,7 +6,28 @@ private struct Note: Decodable {
     let text: String
     let createdAtMs: Int64?
     let updatedAtMs: Int64
-    let properties: [String: String]
+    let properties: [String: WireProperty]
+}
+
+private struct WireProperty: Decodable {
+    enum Provider: String, Decodable {
+        case authored, history, plugin, presence
+    }
+
+    let raw: String
+    let propertyType: PropertyType
+    let provider: Provider
+
+    var observation: PropertyObservation {
+        let owner: PropertyProvider
+        switch provider {
+        case .authored: owner = .authored
+        case .history: owner = .history
+        case .plugin: owner = .plugin
+        case .presence: owner = .presence
+        }
+        return PropertyObservation(raw: raw, propertyType: propertyType.ffi, provider: owner)
+    }
 }
 
 private struct MemberInput: Decodable {
@@ -42,8 +63,7 @@ private struct Request: Decodable {
     let viewPath: String?
     let extraText: String?
     let notes: [Note]
-    let catalogPaths: [String]
-    let catalogMappings: [CatalogMapping]?
+    let catalogMappings: [CatalogMapping]
     let viewDefinitions: [ViewDefinition]?
     let memberId: UUID?
     let members: [MemberInput]?
@@ -262,9 +282,7 @@ private func evaluate(_ request: Request) throws -> Response {
         )
     }
     let propertyRegistry = PropertyRegistry(wireMap: request.propertyTypes ?? [:])
-    let catalog = try request.catalogMappings.map {
-        try LogicalPathCatalog(snapshotMappings: $0.map(\.peerMapping))
-    } ?? LogicalPathCatalog(storagePaths: request.catalogPaths)
+    let catalog = try LogicalPathCatalog(snapshotMappings: request.catalogMappings.map(\.peerMapping))
     let index = WorkspaceIndex.build(
         paths: request.notes.map(\.path),
         textForPath: textForPath,
@@ -295,7 +313,7 @@ private func evaluate(_ request: Request) throws -> Response {
         ownedPropertyKeys: Set(request.pluginOwnedPropertyKeys ?? []),
         propertyRegistry: propertyRegistry,
         now: request.nowMs.map(date(milliseconds:)) ?? Date(),
-        resolvedPropertiesByPath: byPath.mapValues(\.properties)
+        resolvedPropertiesByPath: byPath.mapValues { $0.properties.mapValues(\.observation) }
     )
     var activeView: WorkspaceView
     if let rawViewPath = request.viewPath?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -322,6 +340,9 @@ private func evaluate(_ request: Request) throws -> Response {
         )
     }
     var restriction: FilterGroup?
+    if request.viewPath != nil, let inline = request.view {
+        restriction = try ViewEvaluator.prepare(inline.filter, directory: nil)
+    }
     if let overlay = request.noteQuery {
         guard activeView.viewAs == .notes else {
             throw RequestError.invalidViewResolution("Path listing and query reads require a Notes View.")
@@ -329,13 +350,17 @@ private func evaluate(_ request: Request) throws -> Response {
         if request.view == nil && request.viewPath == nil {
             activeView.filter = try ViewEvaluator.prepare(overlay.filter, directory: nil)
         } else {
-            restriction = try ViewEvaluator.prepare(overlay.filter, directory: nil)
+            let filter = try ViewEvaluator.prepare(overlay.filter, directory: nil)
+            restriction = restriction.map { ViewDocument.conjoin($0, filter) } ?? filter
         }
         let clauses = overlay.sort.isEmpty ? activeView.sort.clauses : overlay.sort
         activeView.sort = SortSpec(clauses: clauses, limit: overlay.limit ?? activeView.sort.limit)
     }
     try ViewEvaluator.validate(activeView, restricting: restriction, registry: propertyRegistry,
                                unavailable: Set(request.unavailablePropertyKeys ?? []), usesSort: request.matchOnly != true)
+    if request.matchOnly == true {
+        activeView.sort = SortSpec(clauses: [])
+    }
     return Response(ViewEvaluator.evaluate(
         view: activeView,
         extraSearchText: request.extraText ?? "",

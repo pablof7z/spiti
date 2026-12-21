@@ -51,7 +51,8 @@ def verify(cli: Path, engine: Path, root: Path) -> None:
         while not socket_path.is_socket():
             assert daemon.poll() is None and time.monotonic() < until, log.read_text()
             time.sleep(0.05)
-        spiti("edit", "/original", "--content-file", "-", "--prop", "created_by=Spoof", body="# Original\n")
+        spiti("edit", "/original", "--content-file", "-", "--prop", "created_by=Spoof", body="# Original\n", expect_error="computed and cannot be set")
+        spiti("edit", "/original", "--content-file", "-", body="# Original\n")
         original = json.loads(spiti("read", "--json", "/original"))
         original_body = spiti("read", "/original")
         creator = json.loads(spiti("prop", "get", "/original", "created_by"))
@@ -98,7 +99,8 @@ def verify(cli: Path, engine: Path, root: Path) -> None:
             "read", "--json", "--where", '["path","under","/original"]', evaluator=swap,
         ))
         replacement = json.loads(spiti("read", "--json", "/original"))
-        assert selected["note_id"] == original["note_id"] != replacement["note_id"]
+        assert "note_id" not in selected
+        assert selected["title"] != replacement["title"]
         assert selected["title"] == original["title"]
         assert selected["content"] == original["content"]
     finally:

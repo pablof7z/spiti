@@ -180,7 +180,11 @@ fun SidebarTreeContent(
             updatedAtByPath = state.updatedAtByPath,
             index = state.index,
             sortContext = ItemSortContext(
-                state.groupPresenceByPath, state.pathMetadata, propertyRegistry = state.index.propertyRegistry, roster = state.roster,
+                state.groupPresenceByPath,
+                state.pathMetadata,
+                propertyRegistry = state.index.propertyRegistry,
+                roster = state.roster,
+                resolvedPropertiesByPath = state.index.resolvedPropertiesByPath,
             ),
         )
     }

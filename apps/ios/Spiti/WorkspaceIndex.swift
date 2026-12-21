@@ -36,12 +36,13 @@ struct WorkspaceEntrySummary: Equatable, Identifiable, Hashable {
     var frontmatterProperties: [String: String] = [:]
     var isDirectlyArchived: Bool = false
     var archivedAncestorPath: String? = nil
+    var isDiscoveryAdmitted: Bool? = nil
     var isHidden: Bool = false
 
     var id: String { path }
 
     var isArchived: Bool {
-        isDirectlyArchived || archivedAncestorPath != nil
+        isDiscoveryAdmitted.map { !$0 } ?? (isDirectlyArchived || archivedAncestorPath != nil)
     }
 
     var displayTitle: String {
@@ -336,7 +337,8 @@ struct WorkspaceIndex {
         propertyRegistry: PropertyRegistry = .empty,
         isHiddenScope: ((String) -> Bool)? = nil,
         pathCatalog: LogicalPathCatalog? = nil,
-        archiveAncestors: [String: String] = [:]
+        archiveAncestors: [String: String] = [:],
+        activePaths: Set<String>? = nil
     ) -> WorkspaceIndex {
         var cache = PageCache()
         return cache.build(
@@ -348,7 +350,8 @@ struct WorkspaceIndex {
             propertyRegistry: propertyRegistry,
             isHiddenScope: isHiddenScope,
             pathCatalog: pathCatalog,
-            archiveAncestors: archiveAncestors
+            archiveAncestors: archiveAncestors,
+            activePaths: activePaths
         )
     }
 
@@ -369,7 +372,8 @@ struct WorkspaceIndex {
             propertyRegistry: PropertyRegistry = .empty,
             isHiddenScope: ((String) -> Bool)? = nil,
             pathCatalog: LogicalPathCatalog? = nil,
-            archiveAncestors: [String: String] = [:]
+            archiveAncestors: [String: String] = [:],
+            activePaths: Set<String>? = nil
         ) -> WorkspaceIndex {
             Self.buildCount &+= 1
             let currentCalendar = Calendar.current
@@ -410,7 +414,7 @@ struct WorkspaceIndex {
                 return page
             }
             pages = livePages
-            return WorkspaceIndex.assemble(ordered, isHiddenScope: isHiddenScope, pathCatalog: pathCatalog, archiveAncestors: archiveAncestors)
+            return WorkspaceIndex.assemble(ordered, isHiddenScope: isHiddenScope, pathCatalog: pathCatalog, archiveAncestors: archiveAncestors, activePaths: activePaths)
         }
     }
 
@@ -498,7 +502,8 @@ struct WorkspaceIndex {
         _ pages: [Page],
         isHiddenScope: ((String) -> Bool)? = nil,
         pathCatalog existingPathCatalog: LogicalPathCatalog? = nil,
-        archiveAncestors: [String: String]
+        archiveAncestors: [String: String],
+        activePaths: Set<String>?
     ) -> WorkspaceIndex {
         let pathCatalog = existingPathCatalog ?? LogicalPathCatalog(storagePaths: pages.map(\.summary.path))
         var resolvedEntries: [WorkspaceEntrySummary] = []
@@ -514,6 +519,7 @@ struct WorkspaceIndex {
         for page in pages {
             var summary = page.summary
             summary.archivedAncestorPath = archiveAncestors[summary.path]
+            summary.isDiscoveryAdmitted = activePaths?.contains(summary.path)
             if let isHiddenScope {
                 let scopePath = LayeredSettingsResolver.scopePath(forNotePath: summary.path, in: pathCatalog)
                 summary.isHidden = isHiddenScope(scopePath)
@@ -1058,7 +1064,8 @@ struct WorkspaceLinkMetadataIndex {
             createdAtForPath: (String) -> Date?,
             isHiddenScope: ((String) -> Bool)?,
             pathCatalog: LogicalPathCatalog,
-            archiveAncestors: [String: String]
+            archiveAncestors: [String: String],
+            activePaths: Set<String>
         ) -> WorkspaceLinkMetadataIndex {
             var nextCache: [String: CachedMetadata] = [:]
             nextCache.reserveCapacity(paths.count)
@@ -1126,6 +1133,7 @@ struct WorkspaceLinkMetadataIndex {
             resolvedEntries.reserveCapacity(rawSummaries.count)
             for var summary in rawSummaries {
                 summary.archivedAncestorPath = archiveAncestors[summary.path]
+                summary.isDiscoveryAdmitted = activePaths.contains(summary.path)
                 if let isHiddenScope {
                     let scopePath = LayeredSettingsResolver.scopePath(forNotePath: summary.path, in: pathCatalog)
                     summary.isHidden = isHiddenScope(scopePath)

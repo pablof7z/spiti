@@ -9,7 +9,9 @@ use anyhow::{Context, Result, ensure};
 use notes_peer::{logical_path::PathResolver, workspace_path::WorkspacePath};
 use serde_json::{Value, json};
 use spiti_host::{
-    cli_path::sanitize_search_result, control_socket::ControlRequest, outline::DocumentOutline,
+    cli_path::sanitize_search_result,
+    control_socket::ControlRequest,
+    outline::{DocumentOutline, add_computed_read_properties},
 };
 use uuid::Uuid;
 
@@ -87,7 +89,6 @@ struct Evaluation {
     snapshot: Value,
     result: Value,
     resolver: PathResolver,
-    note_ids: HashMap<String, Value>,
 }
 
 impl Evaluation {
@@ -156,11 +157,11 @@ pub(crate) async fn read_query(socket: &Path, group: Option<&str>, args: ReadArg
         .as_str()
         .context("captured note has no Markdown")?;
     if args.json {
-        let active: HashSet<_> = evaluated.snapshot["catalogPaths"]
+        let active: HashSet<_> = evaluated.snapshot["catalogMappings"]
             .as_array()
             .context("missing active paths from the note snapshot")?
             .iter()
-            .filter_map(Value::as_str)
+            .filter_map(|mapping| mapping["storagePath"].as_str())
             .collect();
         let text_by_path: HashMap<_, _> = evaluated.snapshot["notes"]
             .as_array()
@@ -183,19 +184,12 @@ pub(crate) async fn read_query(socket: &Path, group: Option<&str>, args: ReadArg
         let captured_properties = note["properties"]
             .as_object()
             .context("missing note properties")?;
-        let registry = notes_peer::plugins::PluginRegistry::compiled();
         if let Some(fields) = result.as_object_mut() {
-            fields.retain(|key, _| registry.property_owner(key).is_none());
-            for (key, value) in captured_properties {
-                if registry.property_owner(key).is_some() {
-                    fields.insert(key.clone(), value.clone());
-                }
-            }
-            let note_id = evaluated
-                .note_ids
-                .get(path.as_str())
-                .context("missing captured note identity")?;
-            fields.insert("note_id".into(), note_id.clone());
+            let plugin_values = captured_properties
+                .iter()
+                .filter(|(_, value)| value["provider"] == "plugin")
+                .filter_map(|(key, value)| Some((key.clone(), value["raw"].as_str()?.to_owned())));
+            add_computed_read_properties(fields, plugin_values);
             fields.insert("created_at_ms".into(), note["createdAtMs"].clone());
             fields.insert("updated_at_ms".into(), note["updatedAtMs"].clone());
         }
@@ -240,17 +234,6 @@ async fn evaluate(socket: &Path, group: Option<&str>, query: Query) -> Result<Ev
         .map(notes_peer::LogicalPathMapping::into_path_info)
         .collect::<Result<Vec<_>>>()?;
     let resolver = PathResolver::from_resolved_paths(paths);
-    let note_ids = snapshot["notes"]
-        .as_array_mut()
-        .context("missing files from the note snapshot")?
-        .iter_mut()
-        .filter_map(|row| {
-            let row = row.as_object_mut()?;
-            let path = row.get("path")?.as_str()?.to_owned();
-            let id = row.remove("noteId")?;
-            Some((path, id))
-        })
-        .collect();
     snapshot["view"] = query.view.unwrap_or(Value::Null);
     snapshot["extraText"] = serde_json::to_value(query.text)?;
     snapshot["timeZone"] = serde_json::to_value(query.time_zone)?;
@@ -275,7 +258,6 @@ async fn evaluate(socket: &Path, group: Option<&str>, query: Query) -> Result<Ev
     Ok(Evaluation {
         snapshot,
         resolver,
-        note_ids,
         result: serde_json::from_slice(&output.stdout)
             .context("invalid data from search evaluator")?,
     })

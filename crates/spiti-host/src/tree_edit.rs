@@ -1,7 +1,7 @@
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use notes_peer::{
     LocalNotes,
     checkpoint::CheckpointStore,
@@ -1052,7 +1052,7 @@ async fn apply_tree_changes(
                     if allow_broken_links {
                         allowed_broken_link_notes.insert(note_path.comparison_key());
                     }
-                    let (fm_props, plugin_props) = partition_properties(&patch.properties);
+                    let (fm_props, plugin_props) = partition_properties(&patch.properties)?;
                     for (plugin_id, key, val) in plugin_props {
                         pending_plugin_props.push((note_path.clone(), plugin_id, key, val));
                     }
@@ -1142,7 +1142,7 @@ async fn apply_tree_changes(
                     if allow_broken_links {
                         allowed_broken_link_notes.insert(note_path.comparison_key());
                     }
-                    let (fm_props, plugin_props) = partition_properties(&patch.properties);
+                    let (fm_props, plugin_props) = partition_properties(&patch.properties)?;
                     let has_note_edits = patch.content.is_some()
                         || patch.add.is_some()
                         || patch.replace.is_some()
@@ -1362,7 +1362,7 @@ async fn apply_tree_changes(
                             photo.append_to(&mut overlay, child_path)?;
                             continue;
                         }
-                        let (fm_props, plugin_props) = partition_properties(&patch.properties);
+                        let (fm_props, plugin_props) = partition_properties(&patch.properties)?;
                         for (plugin_id, key, val) in plugin_props {
                             pending_plugin_props.push((child_path.clone(), plugin_id, key, val));
                         }
@@ -1421,7 +1421,7 @@ async fn apply_tree_changes(
                             child_title,
                             &existing_keys,
                         )?;
-                        let (fm_props, plugin_props) = partition_properties(&patch.properties);
+                        let (fm_props, plugin_props) = partition_properties(&patch.properties)?;
                         for (plugin_id, key, val) in plugin_props {
                             pending_plugin_props.push((child_path.clone(), plugin_id, key, val));
                         }
@@ -1744,18 +1744,22 @@ async fn apply_tree_changes(
 
 fn partition_properties(
     properties: &BTreeMap<String, Value>,
-) -> (BTreeMap<String, Value>, Vec<(String, String, Value)>) {
+) -> Result<(BTreeMap<String, Value>, Vec<(String, String, Value)>)> {
     let registry = notes_peer::plugins::PluginRegistry::compiled();
     let mut fm_props = BTreeMap::new();
     let mut plugin_props = Vec::new();
     for (k, v) in properties {
+        ensure!(
+            !notes_peer::property_schema::is_observed_metadata_key(k),
+            "property '{k}' is computed and cannot be set"
+        );
         if let Some(owner) = registry.property_owner(k) {
             plugin_props.push((owner.to_string(), k.clone(), v.clone()));
         } else {
             fm_props.insert(k.clone(), v.clone());
         }
     }
-    (fm_props, plugin_props)
+    Ok((fm_props, plugin_props))
 }
 
 #[allow(clippy::too_many_arguments)]

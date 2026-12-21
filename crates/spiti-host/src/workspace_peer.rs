@@ -19,7 +19,7 @@ use notes_peer::{
 
 use crate::{
     cli_path::resolve_existing_with_hint,
-    outline::{DocumentOutline, canonical_tree_path_with_resolver},
+    outline::{DocumentOutline, add_computed_read_properties, canonical_tree_path_with_resolver},
     write_tx::sha256_hex,
 };
 
@@ -349,12 +349,6 @@ impl FolderWorkspace {
 
                 if let Some(map) = structured_map.as_mut() {
                     let registry = notes_peer::plugins::PluginRegistry::compiled();
-                    // Strip any YAML frontmatter keys that are owned by compiled plugins so
-                    // raw YAML can never shadow plugin-owned metadata.
-                    map.retain(|k, _| {
-                        matches!(k.as_str(), "ok" | "path" | "title" | "content" | "note_id")
-                            || registry.property_owner(k).is_none()
-                    });
                     // Merge persisted plugin-owned properties from `plugin/<note_uuid>` for enabled plugins.
                     if let Ok(uuid) = uuid::Uuid::parse_str(&note_id) {
                         let plugin_room = notes_peer::plugins::note_data::plugin_data_room(uuid);
@@ -371,14 +365,10 @@ impl FolderWorkspace {
                                     &plugin_cp.document,
                                     Some(&enabled_plugins),
                                 );
-                                for prop in extracted {
-                                    if !matches!(
-                                        prop.key.as_str(),
-                                        "ok" | "path" | "title" | "content" | "note_id"
-                                    ) {
-                                        map.insert(prop.key, serde_json::Value::String(prop.value));
-                                    }
-                                }
+                                add_computed_read_properties(
+                                    map,
+                                    extracted.into_iter().map(|prop| (prop.key, prop.value)),
+                                );
                             }
                         }
                     }

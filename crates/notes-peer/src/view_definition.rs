@@ -13,7 +13,8 @@ pub struct ViewDefinition {
 // The evaluator validates the View document. This scan only identifies the exact
 // dependency to capture alongside the selected View before releasing the store.
 fn view_base_path(markdown: &str) -> Option<String> {
-    let json = crate::markdown::fenced_markdown_body(markdown, "spiti-view")?;
+    let (body, _) = crate::markdown::read_scalar_frontmatter(markdown);
+    let json = crate::markdown::fenced_markdown_body(body, "spiti-view")?;
     serde_json::from_str::<serde_json::Value>(&json)
         .ok()?
         .get("extends")?

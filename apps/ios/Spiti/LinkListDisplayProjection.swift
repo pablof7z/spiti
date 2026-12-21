@@ -74,6 +74,7 @@ enum LinkListDisplayProjection {
                     properties: resolved?.frontmatterProperties ?? [:],
                     computedProperties: sortContext.computedProperties(forPath: itemPath),
                     ownedPropertyKeys: sortContext.ownedPropertyKeys,
+                    resolvedProperties: sortContext.resolvedPropertiesByPath[itemPath],
                     propertyRegistry: sortContext.propertyRegistry,
                     roster: sortContext.roster
                 )

@@ -1,4 +1,5 @@
 import Foundation
+import NotesPeer
 #if canImport(UIKit)
 import SwiftUI
 #endif
@@ -651,7 +652,7 @@ struct SortableItem: Sendable {
     let properties: [String: String]
     let computedProperties: [String: String]
     let ownedPropertyKeys: Set<String>
-    let propertiesAreResolved: Bool
+    let resolvedProperties: [String: PropertyObservation]?
     let propertyRegistry: PropertyRegistry
     let roster: HouseholdRoster?
 
@@ -665,7 +666,7 @@ struct SortableItem: Sendable {
         properties: [String: String] = [:],
         computedProperties: [String: String] = [:],
         ownedPropertyKeys: Set<String> = [],
-        propertiesAreResolved: Bool = false,
+        resolvedProperties: [String: PropertyObservation]? = nil,
         propertyRegistry: PropertyRegistry = .empty,
         roster: HouseholdRoster? = nil
     ) {
@@ -678,7 +679,7 @@ struct SortableItem: Sendable {
         self.properties = properties
         self.computedProperties = computedProperties
         self.ownedPropertyKeys = ownedPropertyKeys
-        self.propertiesAreResolved = propertiesAreResolved
+        self.resolvedProperties = resolvedProperties
         self.propertyRegistry = propertyRegistry
         self.roster = roster
     }
@@ -698,9 +699,13 @@ struct SortableItem: Sendable {
             return matchingCount.map { .number(Double($0)) } ?? .missing
         case .property(let rawKey):
             let canonical = SortKey.canonicalPropertyKey(rawKey)
+            if let resolvedProperties {
+                guard let observation = resolvedProperties[canonical] else { return .missing }
+                return SortValue.parse(raw: observation.raw, as: PropertyType(ffi: observation.propertyType), roster: roster)
+            }
             guard let raw = PropertySchema.resolvedScalar(
                 forKey: canonical, authored: properties, computed: computedProperties,
-                ownedKeys: ownedPropertyKeys, isComplete: propertiesAreResolved
+                ownedKeys: ownedPropertyKeys
             ) else { return .missing }
             let type = propertyRegistry.resolvedType(forKey: canonical, sampleRawValue: raw)
             return SortValue.parse(raw: raw, as: type, roster: roster)
@@ -712,22 +717,20 @@ struct SortableItem: Sendable {
 struct ItemSortContext: Sendable {
     let computedPropertiesByPath: [String: [String: String]]
     let ownedPropertyKeys: Set<String>
-    let propertiesAreResolved: Bool
     let presenceByPath: [String: NotePresenceInfo]
     let propertyRegistry: PropertyRegistry
     let roster: HouseholdRoster?
-    let resolvedPropertiesByPath: [String: [String: String]]
+    let resolvedPropertiesByPath: [String: [String: PropertyObservation]]
 
     static let empty = ItemSortContext(propertyRegistry: .empty, roster: nil)
 
     init(
         computedPropertiesByPath: [String: [String: String]] = [:],
         ownedPropertyKeys: Set<String> = [],
-        propertiesAreResolved: Bool = false,
         presenceByPath: [String: NotePresenceInfo] = [:],
         propertyRegistry: PropertyRegistry,
         roster: HouseholdRoster?,
-        resolvedPropertiesByPath: [String: [String: String]] = [:]
+        resolvedPropertiesByPath: [String: [String: PropertyObservation]] = [:]
     ) {
         var normalizedPlugins: [String: [String: String]] = [:]
         normalizedPlugins.reserveCapacity(computedPropertiesByPath.count)
@@ -736,7 +739,6 @@ struct ItemSortContext: Sendable {
         }
         self.computedPropertiesByPath = normalizedPlugins
         self.ownedPropertyKeys = ownedPropertyKeys
-        self.propertiesAreResolved = propertiesAreResolved
 
         var normalizedPresence: [String: NotePresenceInfo] = [:]
         normalizedPresence.reserveCapacity(presenceByPath.count)
@@ -757,14 +759,6 @@ struct ItemSortContext: Sendable {
         presenceByPath[path.lowercased()]?.lastSeenAt
     }
 
-    func properties(forPath path: String, authored: [String: String]) -> [String: String] {
-        resolvedPropertiesByPath[path] ?? authored
-    }
-
-    func hasResolvedProperties(forPath path: String) -> Bool {
-        propertiesAreResolved || resolvedPropertiesByPath[path] != nil
-    }
-
     func sortableItem(for entry: WorkspaceEntrySummary) -> SortableItem {
         let lowerPath = entry.path.lowercased()
         return SortableItem(
@@ -774,10 +768,10 @@ struct ItemSortContext: Sendable {
             updatedAt: entry.updatedAt,
             lastPresence: presenceByPath[lowerPath]?.lastSeenAt,
             matchingCount: nil,
-            properties: properties(forPath: entry.path, authored: entry.frontmatterProperties),
+            properties: entry.frontmatterProperties,
             computedProperties: computedPropertiesByPath[lowerPath] ?? [:],
             ownedPropertyKeys: ownedPropertyKeys,
-            propertiesAreResolved: hasResolvedProperties(forPath: entry.path),
+            resolvedProperties: resolvedPropertiesByPath[entry.path],
             propertyRegistry: propertyRegistry,
             roster: roster
         )

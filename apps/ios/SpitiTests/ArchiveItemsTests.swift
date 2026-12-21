@@ -39,11 +39,13 @@ final class ArchiveItemsTests: XCTestCase {
         for (path, markdown) in files {
             try notes.saveNote(path: path, markdown: markdown)
         }
+        let visibility = try notes.fileVisibility()
         return WorkspaceIndex.build(
             paths: files.keys.sorted(),
             textForPath: { files[$0] ?? "" },
             modifiedAtForPath: { _ in now },
-            archiveAncestors: try notes.fileArchiveAncestors()
+            archiveAncestors: visibility.archiveAncestors,
+            activePaths: Set(visibility.activePaths)
         )
     }
 

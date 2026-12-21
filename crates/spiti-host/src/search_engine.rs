@@ -64,20 +64,17 @@ impl SearchRoster {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SearchEngineNote {
     pub path: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note_id: Option<String>,
     #[serde(rename = "text")]
     pub markdown: String,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
-    pub properties: HashMap<String, String>,
+    pub properties: HashMap<String, notes_peer::property_schema::PropertyObservation>,
 }
 
 impl From<SearchNote> for SearchEngineNote {
     fn from(note: SearchNote) -> Self {
         Self {
             path: note.path,
-            note_id: Some(note.note_id),
             markdown: note.markdown,
             created_at_ms: note.created_at_ms,
             updated_at_ms: note.updated_at_ms,
@@ -106,7 +103,6 @@ pub(crate) struct SearchEngineRequest<'a> {
     pub notes: Vec<SearchEngineNote>,
     #[serde(skip_serializing_if = "<[notes_peer::view_definition::ViewDefinition]>::is_empty")]
     pub view_definitions: &'a [notes_peer::view_definition::ViewDefinition],
-    pub catalog_paths: &'a [String],
     pub catalog_mappings: &'a [notes_peer::LogicalPathMapping],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view: Option<Value>,

@@ -1207,6 +1207,7 @@ enum WorkspaceSidebarTree {
                 properties: entry?.frontmatterProperties ?? [:],
                 computedProperties: sortContext.computedProperties(forPath: node.notePath),
                 ownedPropertyKeys: sortContext.ownedPropertyKeys,
+                resolvedProperties: sortContext.resolvedPropertiesByPath[node.notePath],
                 propertyRegistry: sortContext.propertyRegistry,
                 roster: sortContext.roster
             )

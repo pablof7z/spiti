@@ -1210,7 +1210,7 @@ fn cli_mv_preserves_content_rewrites_links_and_moves_children() {
             "content": "# Work\n\n## Active\n\n- [ ] [Templates](work/item-2.md)\n- [ ] Keep me\n"
         },
         "projects/spiti/work/item-2": {
-            "properties": { "created_at": "2026-12-16T12:16:08Z" },
+            "properties": { "planned_at": "2026-12-16T12:16:08Z" },
             "content": "# Templates\n\nIdea body with ![shot](img.png) and [child](item-2/detail.md).\n\n```md\n[code](item-2.md)\n```"
         },
         "projects/spiti/work/item-2/detail": {
@@ -1283,7 +1283,7 @@ fn cli_mv_preserves_content_rewrites_links_and_moves_children() {
     );
     let moved_md = d.read_disk("projects/spiti/ideas/templates.md").unwrap();
     assert!(
-        moved_md.contains("created_at: 2026-12-16T12:16:08Z"),
+        moved_md.contains("planned_at: 2026-12-16T12:16:08Z"),
         "frontmatter lost: {moved_md}"
     );
     assert!(
@@ -1358,7 +1358,7 @@ fn cli_mv_preserves_content_rewrites_links_and_moves_children() {
     );
     let case_md = d.read_disk("projects/spiti/ideas/Templates.md").unwrap();
     assert!(
-        case_md.contains("created_at: 2026-12-16T12:16:08Z"),
+        case_md.contains("planned_at: 2026-12-16T12:16:08Z"),
         "case-only rename lost content: {case_md}"
     );
 

@@ -115,6 +115,7 @@ fn make_ctx(
         body: Some("# Note\n".to_owned()),
         diff: None,
         archived_at_event: false,
+        property_types: Default::default(),
     }
 }
 

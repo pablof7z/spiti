@@ -1,4 +1,5 @@
 import Foundation
+import NotesPeer
 import XCTest
 @testable import spiti_search_engine
 
@@ -390,8 +391,8 @@ final class ViewQueryTests: XCTestCase {
         ])
         let text = { (_: String) in "---\ncreated_by: Alex\n---\n# Note\n" }
         let properties = [
-            "local.md": ["created_by": HouseholdMember.memberDestination(for: local)],
-            "other.md": ["created_by": HouseholdMember.memberDestination(for: other)],
+            "local.md": ["created_by": PropertyObservation(raw: HouseholdMember.memberDestination(for: local), propertyType: .entityMember, provider: .history)],
+            "other.md": ["created_by": PropertyObservation(raw: HouseholdMember.memberDestination(for: other), propertyType: .entityMember, provider: .history)],
             "unknown.md": [:]
         ]
         let index = WorkspaceIndex.build(

@@ -1,6 +1,7 @@
 package io.f7z.spiti.state
 
 import io.f7z.spiti.domain.markdown.PropertyRegistry
+import io.f7z.spiti.domain.markdown.PropertyType
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
@@ -85,6 +86,9 @@ import uniffi.notes_peer.PeerAssetMeta
 import uniffi.notes_peer.PeerAttachmentKind
 import uniffi.notes_peer.PeerDevice
 import uniffi.notes_peer.PeerNote
+import uniffi.notes_peer.PeerFileVisibility
+import uniffi.notes_peer.propertyTypeToWire
+import io.f7z.spiti.domain.workspace.ObservedProperty
 import uniffi.notes_peer.PeerNoteWrite
 import uniffi.notes_peer.PeerPresence
 import uniffi.notes_peer.PeerRoster
@@ -1013,6 +1017,7 @@ class WorkspaceStore(
             val registry = storageLayout.loadGroupRegistry()
             LoadedWorkspaceSnapshot(
                 savedNotes = workspace.notes,
+                fileVisibility = workspace.visibility,
                 unavailablePropertyKeys = workspace.unavailablePropertyKeys.toSet(),
                 savedAssets = savedAssets,
                 localAssetPaths = localAssetPaths,
@@ -1100,8 +1105,13 @@ class WorkspaceStore(
                 modifiedAtMsForPath = { updatedAtMap[it] ?: 0L },
                 createdAtMsForPath = { createdAtMap[it] ?: 0L },
                 propertyRegistry = snapshotData.propertyRegistry,
-                resolvedPropertiesByPath = snapshotData.savedNotes.associate { it.path to it.resolvedProperties },
-                archiveAncestors = snapshotData.savedNotes.mapNotNull { note -> note.archivedAncestorPath?.let { note.path to it } }.toMap(),
+                resolvedPropertiesByPath = snapshotData.savedNotes.associate { note ->
+                    note.path to note.resolvedProperties.mapValues { (_, property) ->
+                        ObservedProperty(property.raw, checkNotNull(PropertyType.fromWireName(propertyTypeToWire(property.propertyType))))
+                    }
+                },
+                archiveAncestors = snapshotData.fileVisibility.archiveAncestors,
+                activePaths = snapshotData.fileVisibility.activePaths.toSet(),
                 unavailablePropertyKeys = snapshotData.unavailablePropertyKeys,
             )
             val nodes = WorkspaceSidebarTree.build(
@@ -3425,6 +3435,7 @@ class WorkspaceStore(
 
 private data class LoadedWorkspaceSnapshot(
     val savedNotes: List<PeerNote>,
+    val fileVisibility: PeerFileVisibility,
     val unavailablePropertyKeys: Set<String>,
     val savedAssets: List<PeerAssetMeta>,
     val localAssetPaths: Map<String, String>,

@@ -70,9 +70,10 @@ data class WorkspaceEntrySummary(
     val isView: Boolean = false,
     val isDirectlyArchived: Boolean = false,
     val archivedAncestorPath: String? = null,
+    val isDiscoveryAdmitted: Boolean? = null,
 ) {
     val id: String get() = path
-    val isArchived: Boolean get() = isDirectlyArchived || archivedAncestorPath != null
+    val isArchived: Boolean get() = isDiscoveryAdmitted?.not() ?: (isDirectlyArchived || archivedAncestorPath != null)
 
     fun dueLabel(today: LocalDate = LocalDate.now()): DueLabel? {
         val due = dueDate ?: return null
@@ -106,7 +107,7 @@ class WorkspaceIndex(
     val allPropertyKeys: List<String> = emptyList(),
     val summaryPropertyKeys: List<String> = emptyList(),
     val propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
-    val resolvedPropertiesByPath: Map<String, Map<String, String>> = emptyMap(),
+    val resolvedPropertiesByPath: Map<String, Map<String, ObservedProperty>> = emptyMap(),
     val unavailablePropertyKeys: Set<String> = emptySet(),
 ) {
     val iconsByPath: Map<String, String> = buildMap {
@@ -361,8 +362,9 @@ class WorkspaceIndex(
             createdAtMsForPath: (String) -> Long = { 0L },
             zoneId: ZoneId = ZoneId.systemDefault(),
             propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
-            resolvedPropertiesByPath: Map<String, Map<String, String>> = emptyMap(),
+            resolvedPropertiesByPath: Map<String, Map<String, ObservedProperty>> = emptyMap(),
             archiveAncestors: Map<String, String> = emptyMap(),
+            activePaths: Set<String>? = null,
             unavailablePropertyKeys: Set<String> = emptySet(),
         ): WorkspaceIndex {
             if (cachedZone != zoneId) {
@@ -391,7 +393,7 @@ class WorkspaceIndex(
             }
             pages.clear()
             pages.putAll(livePages)
-            return assemble(ordered, propertyRegistry, resolvedPropertiesByPath, archiveAncestors, unavailablePropertyKeys)
+            return assemble(ordered, propertyRegistry, resolvedPropertiesByPath, archiveAncestors, activePaths, unavailablePropertyKeys)
         }
     }
 
@@ -487,8 +489,9 @@ class WorkspaceIndex(
         private fun assemble(
             pages: List<Page>,
             propertyRegistry: PropertyRegistry,
-            resolvedPropertiesByPath: Map<String, Map<String, String>>,
+            resolvedPropertiesByPath: Map<String, Map<String, ObservedProperty>>,
             archiveAncestors: Map<String, String>,
+            activePaths: Set<String>?,
             unavailablePropertyKeys: Set<String>,
         ): WorkspaceIndex {
             val globalTagCounts = mutableMapOf<String, Int>()
@@ -502,8 +505,10 @@ class WorkspaceIndex(
 
             val entries = pages.map { page ->
                 val summary = page.summary
-                val ancestor = archiveAncestors[summary.path]
-                if (ancestor == null) summary else summary.copy(archivedAncestorPath = ancestor)
+                summary.copy(
+                    archivedAncestorPath = archiveAncestors[summary.path],
+                    isDiscoveryAdmitted = activePaths?.contains(summary.path),
+                )
             }
 
             for ((position, page) in pages.withIndex()) {

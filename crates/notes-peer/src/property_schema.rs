@@ -17,7 +17,8 @@ pub const PROPERTY_SCHEMA_ROOM: &str = "property_schema";
 pub const PROPERTY_TYPES_MAP: &str = "property_types";
 
 /// Atomic value type of a frontmatter property.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
 pub enum FfiPropertyType {
     String,
     Number,
@@ -26,6 +27,7 @@ pub enum FfiPropertyType {
     Datetime,
     DateRange,
     Path,
+    #[serde(rename = "entity:member")]
     EntityMember,
 }
 
@@ -164,8 +166,30 @@ pub fn is_history_property_key(key: &str) -> bool {
     )
 }
 
+pub fn is_observed_metadata_key(raw: &str) -> bool {
+    let key = normalize_property_key_str(raw);
+    is_history_property_key(&key) || key == crate::presence::ACTIVE_PRESENCE_PROPERTY_KEY
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum PropertyProvider {
+    Authored,
+    History,
+    Plugin,
+    Presence,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, uniffi::Record)]
+#[serde(rename_all = "camelCase")]
+pub struct PropertyObservation {
+    pub raw: String,
+    pub property_type: FfiPropertyType,
+    pub provider: PropertyProvider,
+}
+
 pub struct ResolvedNoteProperties {
-    pub values: HashMap<String, String>,
+    pub values: HashMap<String, PropertyObservation>,
     pub authored: Vec<crate::markdown::MarkdownProperty>,
 }
 
@@ -175,36 +199,58 @@ pub fn resolve_note_properties(
     active_presence: Option<String>,
     history: &crate::history::NoteMetadata,
     registry: &crate::plugins::PluginRegistry,
+    property_types: &HashMap<String, String>,
 ) -> ResolvedNoteProperties {
     let (_, mut authored) = crate::markdown::read_scalar_frontmatter(markdown);
     authored.retain(|property| {
         let key = normalize_property_key_str(&property.key);
-        !is_history_property_key(&key)
-            && key != crate::presence::ACTIVE_PRESENCE_PROPERTY_KEY
+        !is_observed_metadata_key(&key)
             && !is_plugin_computed_property_key_str(&key)
             && registry.property_owner(&key).is_none()
     });
-    let mut values: HashMap<_, _> = authored
-        .iter()
-        .map(|property| {
-            (
-                normalize_property_key_str(&property.key),
-                property.value.clone(),
-            )
-        })
-        .collect();
-    values.extend(
-        plugin_values
-            .iter()
-            .map(|(key, value)| (normalize_property_key_str(key), value.clone())),
-    );
-    if let Some(active_presence) = active_presence {
+    let mut values = HashMap::new();
+    let mut observe = |key: &str, raw: String, provider| {
+        let key = normalize_property_key_str(key);
+        let property_type = match provider {
+            PropertyProvider::Presence => FfiPropertyType::String,
+            PropertyProvider::History => match key.as_str() {
+                "created_at" | "updated_at" => FfiPropertyType::Datetime,
+                _ => FfiPropertyType::EntityMember,
+            },
+            _ => property_types
+                .get(&key)
+                .and_then(|wire| FfiPropertyType::from_wire(wire))
+                .unwrap_or_else(|| infer_property_type_str(&raw)),
+        };
         values.insert(
-            crate::presence::ACTIVE_PRESENCE_PROPERTY_KEY.to_owned(),
-            active_presence,
+            key,
+            PropertyObservation {
+                raw,
+                property_type,
+                provider,
+            },
+        );
+    };
+    for property in &authored {
+        observe(
+            &property.key,
+            property.value.clone(),
+            PropertyProvider::Authored,
         );
     }
-    values.extend(history_property_values(history));
+    for (key, value) in plugin_values {
+        observe(key, value.clone(), PropertyProvider::Plugin);
+    }
+    if let Some(value) = active_presence {
+        observe(
+            crate::presence::ACTIVE_PRESENCE_PROPERTY_KEY,
+            value,
+            PropertyProvider::Presence,
+        );
+    }
+    for (key, value) in history_property_values(history) {
+        observe(&key, value, PropertyProvider::History);
+    }
     ResolvedNoteProperties { values, authored }
 }
 

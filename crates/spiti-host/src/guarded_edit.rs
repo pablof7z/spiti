@@ -292,8 +292,8 @@ fn apply_property(
                 .collect();
             let mut computed = projected_values.into_iter().collect::<Vec<_>>();
             computed.sort_by(|(left, _), (right, _)| left.cmp(right));
-            for (key, raw) in computed {
-                let value = read_value(&key, &raw, &raw);
+            for (key, observation) in computed {
+                let value = read_value(&key, &observation.raw, &observation.raw);
                 properties.push(Property {
                     key,
                     yaml: format_yaml_scalar(&value)?,
@@ -335,7 +335,7 @@ fn apply_property(
     let properties = frontmatter.properties()?;
     if !is_delete {
         ensure!(
-            !notes_peer::property_schema::is_history_property_key(&key_id)
+            !notes_peer::property_schema::is_observed_metadata_key(&key_id)
                 && !notes_peer::property_schema::is_plugin_computed_property_key_str(&key_id)
                 && !peer.plugin_owned_property_keys().contains(&key_id),
             "property '{key}' is computed and cannot be set",

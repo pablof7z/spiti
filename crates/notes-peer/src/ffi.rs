@@ -79,16 +79,34 @@ pub struct PeerNote {
     pub remote_version: String,
     pub content_hash: String,
     pub edit_base: Arc<PeerNoteEditBase>,
-    pub resolved_properties: HashMap<String, String>,
-    pub archived_ancestor_path: Option<String>,
+    pub resolved_properties: HashMap<String, crate::property_schema::PropertyObservation>,
 }
 
 #[derive(uniffi::Record)]
 pub struct PeerWorkspaceSnapshot {
     pub notes: Vec<PeerNote>,
+    pub visibility: PeerFileVisibility,
     pub roster: Option<PeerRoster>,
     pub property_types: HashMap<String, String>,
     pub unavailable_property_keys: Vec<String>,
+}
+
+#[derive(uniffi::Record)]
+pub struct PeerFileVisibility {
+    pub active_paths: Vec<String>,
+    pub archive_ancestors: HashMap<String, String>,
+}
+
+impl From<&crate::checkpoint::FileCatalog> for PeerFileVisibility {
+    fn from(files: &crate::checkpoint::FileCatalog) -> Self {
+        Self {
+            active_paths: files
+                .active_paths()
+                .map(|path| path.as_str().to_owned())
+                .collect(),
+            archive_ancestors: files.archive_ancestors(),
+        }
+    }
 }
 
 /// The snapshot an editor used to produce an edit. The note ID prevents a
@@ -109,6 +127,7 @@ struct PropertyReadContext {
     enabled_plugins: HashSet<String>,
     presence: HashMap<String, crate::presence::NotePresenceSummary>,
     people: Option<People>,
+    property_types: HashMap<String, String>,
 }
 
 pub struct SearchNoteSnapshot {
@@ -124,11 +143,10 @@ pub struct SearchNoteSnapshot {
 
 pub struct SearchNote {
     pub path: String,
-    pub note_id: String,
     pub markdown: String,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
-    pub properties: HashMap<String, String>,
+    pub properties: HashMap<String, crate::property_schema::PropertyObservation>,
 }
 
 #[derive(uniffi::Record)]
@@ -436,7 +454,7 @@ pub fn inspect_invite(token: String) -> Option<PeerInviteInfo> {
         })
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
 pub struct LogicalPathMapping {
     pub storage_path: String,
@@ -1333,7 +1351,6 @@ impl LocalNotes {
             self.read_notes_from_rooms(
                 &store,
                 &context,
-                &catalog,
                 catalog
                     .active()
                     .map(|note| (note.room.as_str(), &note.path)),
@@ -1357,13 +1374,13 @@ impl LocalNotes {
             let notes = self.read_notes_from_rooms(
                 &store,
                 &context,
-                &files,
                 rooms.iter().map(|(room, path)| (room.as_str(), path)),
             )?;
             Ok(PeerWorkspaceSnapshot {
                 notes,
+                visibility: (&files).into(),
                 roster: self.roster_from_people(context.people.as_ref()),
-                property_types: Self::property_registry_locked(&store)?,
+                property_types: context.property_types,
                 unavailable_property_keys: self
                     .plugin_registry()
                     .unavailable_note_properties(&context.enabled_plugins),
@@ -1372,11 +1389,11 @@ impl LocalNotes {
         .map_err(|_| WorkspaceError::Read)
     }
 
-    pub fn file_archive_ancestors(&self) -> Result<HashMap<String, String>, WorkspaceError> {
+    pub fn file_visibility(&self) -> Result<PeerFileVisibility, WorkspaceError> {
         (|| -> Result<_> {
             let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
             let files = store.file_catalog()?;
-            Ok(files.archive_ancestors())
+            Ok((&files).into())
         })()
         .map_err(|_| WorkspaceError::Read)
     }
@@ -1384,7 +1401,7 @@ impl LocalNotes {
     pub fn resolved_properties_at(
         &self,
         path: String,
-    ) -> Result<HashMap<String, String>, WorkspaceError> {
+    ) -> Result<HashMap<String, crate::property_schema::PropertyObservation>, WorkspaceError> {
         (|| -> Result<_> {
             let path = WorkspacePath::parse(&path)?;
             let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
@@ -1893,7 +1910,6 @@ impl LocalNotes {
         &self,
         store: &CheckpointStore,
         context: &PropertyReadContext,
-        files: &crate::checkpoint::FileCatalog,
         rooms: impl IntoIterator<Item = (&'a str, &'a WorkspacePath)>,
     ) -> Result<Vec<PeerNote>> {
         let local_author = store.author();
@@ -1946,9 +1962,6 @@ impl LocalNotes {
                         version: vv,
                     }),
                     resolved_properties: properties.values,
-                    archived_ancestor_path: files
-                        .archive_ancestor(path)
-                        .map(|ancestor| ancestor.as_str().to_owned()),
                 });
             }
         }
@@ -1975,7 +1988,6 @@ impl LocalNotes {
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
         let group = self.property_read_context(&store)?;
         let roster = self.roster_from_people(group.people.as_ref());
-        let property_types = Self::property_registry_locked(&store)?;
         let member_id = member_id.or_else(|| roster.as_ref()?.current_member_id.as_deref());
         let candidate_rooms = if let Some(view_json) = view_json {
             store
@@ -2015,7 +2027,6 @@ impl LocalNotes {
             let (properties, history) =
                 self.project_note_properties(&store, &group, room, &markdown, document)?;
             notes.push(SearchNote {
-                note_id: room.strip_prefix("note/").unwrap_or(room).to_owned(),
                 path,
                 markdown,
                 created_at_ms: history.created_at_ms,
@@ -2026,7 +2037,7 @@ impl LocalNotes {
         Ok(SearchNoteSnapshot {
             roster,
             presence,
-            property_types,
+            property_types: group.property_types,
             unavailable_property_keys: self
                 .plugin_registry()
                 .unavailable_note_properties(&group.enabled_plugins),
@@ -2052,14 +2063,13 @@ impl LocalNotes {
         HashMap<String, String>,
     )> {
         let context = self.property_read_context(store)?;
-        let types = Self::property_registry_locked(store)?;
         self.project_note_properties(store, &context, room, markdown, document)
             .map(|(properties, _)| {
                 (
                     properties,
                     self.plugin_registry()
                         .unavailable_note_properties(&context.enabled_plugins),
-                    types,
+                    context.property_types,
                 )
             })
     }
@@ -2075,7 +2085,7 @@ impl LocalNotes {
         ))
     }
 
-    fn property_registry_locked(store: &CheckpointStore) -> Result<HashMap<String, String>> {
+    pub fn property_registry_locked(store: &CheckpointStore) -> Result<HashMap<String, String>> {
         if !store.contains(crate::property_schema::PROPERTY_SCHEMA_ROOM)? {
             return Ok(HashMap::new());
         }
@@ -2145,6 +2155,7 @@ impl LocalNotes {
                 .map(|summary| (summary.room.clone(), summary))
                 .collect(),
             people: GroupMobile::people(store)?,
+            property_types: Self::property_registry_locked(store)?,
         })
     }
 
@@ -2194,6 +2205,7 @@ impl LocalNotes {
                 .and_then(|summary| summary.active_property_value()),
             &history,
             registry,
+            &context.property_types,
         );
         Ok((properties, history))
     }

@@ -3,6 +3,7 @@ package io.f7z.spiti.domain
 import io.f7z.spiti.domain.views.ViewStickyRetention
 import io.f7z.spiti.domain.markdown.MarkdownFence
 import io.f7z.spiti.domain.markdown.NoteDocument
+import io.f7z.spiti.domain.markdown.PropertyType
 import io.f7z.spiti.domain.views.ArchiveFilterMode
 import io.f7z.spiti.domain.views.DateWindowDirection
 import io.f7z.spiti.domain.views.FilterDateValue
@@ -24,6 +25,7 @@ import io.f7z.spiti.domain.views.ViewResolution
 import io.f7z.spiti.domain.views.SortSpec
 import io.f7z.spiti.domain.views.SettingsNode
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
+import io.f7z.spiti.domain.workspace.ObservedProperty
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -240,7 +242,9 @@ class FileBackedViewTests {
             "note.md" to "---\npriority: guessed\n---\n# Note\n",
             "archive/child.md" to "# Child\n",
         )
-        val projection = notes.keys.associateWith { mapOf("priority" to "confirmed", "rank" to "12.0") }
+        val projection = notes.keys.associateWith {
+            mapOf("priority" to ObservedProperty("confirmed", PropertyType.STRING), "rank" to ObservedProperty("12.0", PropertyType.NUMBER))
+        }
         val index = WorkspaceIndex.PageCache().build(
             paths = notes.keys.toList(), textForPath = notes::getValue, modifiedAtMsForPath = { 0L },
             resolvedPropertiesByPath = projection,

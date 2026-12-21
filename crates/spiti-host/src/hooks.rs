@@ -458,16 +458,20 @@ pub struct NoteEventContext {
     pub body: Option<String>,
     pub diff: Option<String>,
     pub archived_at_event: bool,
+    pub property_types: HashMap<String, String>,
 }
 
 impl NoteEventContext {
-    fn resolved_properties(&self) -> HashMap<String, String> {
+    fn resolved_properties(
+        &self,
+    ) -> HashMap<String, notes_peer::property_schema::PropertyObservation> {
         notes_peer::property_schema::resolve_note_properties(
             self.body.as_deref().unwrap_or_default(),
             &self.plugin_properties,
             None,
             &self.note_metadata,
             &notes_peer::plugins::PluginRegistry::compiled(),
+            &self.property_types,
         )
         .values
     }
@@ -580,7 +584,7 @@ pub fn evaluate_hook(hook: &HookConfig, ctx: &NoteEventContext) -> MatchDecision
         let properties = ctx
             .resolved_properties()
             .into_iter()
-            .map(|(key, value)| (key, Value::String(value)))
+            .map(|(key, value)| (key, Value::String(value.raw)))
             .collect();
         if !frontmatter_matches(&hook.frontmatter, &properties) {
             return MatchDecision::no("note properties do not match filter");
@@ -590,7 +594,6 @@ pub fn evaluate_hook(hook: &HookConfig, ctx: &NoteEventContext) -> MatchDecision
 }
 
 pub struct HookSearchScope {
-    catalog_paths: Vec<String>,
     catalog_mappings: Vec<notes_peer::LogicalPathMapping>,
     view_path: Option<String>,
     view_definitions: Vec<ViewDefinition>,
@@ -717,10 +720,6 @@ impl HookSearchCatalog {
         unavailable_property_keys
             .push(notes_peer::presence::ACTIVE_PRESENCE_PROPERTY_KEY.to_owned());
         Ok(HookSearchScope {
-            catalog_paths: catalog
-                .active_paths()
-                .map(|path| path.as_str().to_owned())
-                .collect(),
             catalog_mappings: catalog
                 .active_paths()
                 .map(|path| notes_peer::LogicalPathMapping::from_path(catalog.resolver(), path))
@@ -748,7 +747,6 @@ fn build_search_engine_payload<'a>(
         .or_else(|| roster.current_member_id.clone());
     let note = SearchEngineNote {
         path: ctx.path.clone(),
-        note_id: None,
         markdown: ctx.body.clone().unwrap_or_default(),
         created_at_ms: ctx.note_metadata.created_at_ms,
         updated_at_ms: ctx.note_metadata.updated_at_ms,
@@ -765,7 +763,6 @@ fn build_search_engine_payload<'a>(
         unavailable_property_keys: scope.unavailable_property_keys.clone(),
         match_only: Some(true),
         notes: vec![note],
-        catalog_paths: &scope.catalog_paths,
         catalog_mappings: &scope.catalog_mappings,
         view_definitions: &scope.view_definitions,
         view: hook.where_clause.as_ref().map(|where_clause| {
@@ -1599,6 +1596,7 @@ fn build_note_context(
             body: None,
             diff: None,
             archived_at_event: false,
+            property_types: LocalNotes::property_registry_locked(store)?,
         });
     };
 
@@ -1700,6 +1698,7 @@ fn build_note_context(
         body: Some(text),
         diff,
         archived_at_event: false,
+        property_types: LocalNotes::property_registry_locked(store)?,
     })
 }
 
@@ -1714,6 +1713,7 @@ struct KnownNoteState {
     last_saved_ms: Option<i64>,
     last_version: loro::VersionVector,
     archived: bool,
+    property_types: HashMap<String, String>,
 }
 
 pub(crate) fn has_non_agent_change_since(
@@ -1765,6 +1765,7 @@ fn snapshot_known_notes(
 ) -> HashMap<Uuid, KnownNoteState> {
     let mut map = HashMap::new();
     let files = store.file_catalog().ok();
+    let property_types = LocalNotes::property_registry_locked(store).unwrap_or_default();
     let Ok(true) = store.contains(CATALOG_ROOM) else {
         return map;
     };
@@ -1832,6 +1833,7 @@ fn snapshot_known_notes(
                 archived: files
                     .as_ref()
                     .is_none_or(|files| files.is_archived(&entry.path)),
+                property_types: property_types.clone(),
             },
         );
     }
@@ -2560,6 +2562,7 @@ fn process_ready_note(
         ctx.is_local_device = !saw_remote;
         ctx.frontmatter = prev.frontmatter;
         ctx.note_metadata = prev.note_metadata;
+        ctx.property_types = prev.property_types;
         ctx.archived_at_event =
             prev.archived || files.is_archived(&WorkspacePath::parse(&ctx.path)?);
         ctx.plugin_properties = prev.plugin_properties;
@@ -2648,6 +2651,7 @@ fn process_ready_note(
             last_saved_ms: current_last_saved_ms,
             last_version: current_version,
             archived: ctx.archived_at_event,
+            property_types: ctx.property_types.clone(),
         },
     );
     Ok(Some(ctx))
@@ -2763,6 +2767,7 @@ mod tests {
             body: Some("---\nworkflow: '@tango-agy'\n---\nSECRET PRIVATE BODY".to_owned()),
             diff: Some("@@ -1,1 +1,1 @@\n-old\n+SECRET PRIVATE DIFF\n".to_owned()),
             archived_at_event: false,
+            property_types: HashMap::new(),
         }
     }
 
@@ -3306,8 +3311,17 @@ mod tests {
         ctx.path = "projects/spiti/ideas/hooks/README.md".into();
         ctx.logical_path = Some("/projects/spiti/ideas/hooks/README".into());
         let scope = || HookSearchScope {
-            catalog_paths: vec![ctx.path.clone(), "projects/spiti/ideas/hooks.md".into()],
-            catalog_mappings: vec![],
+            catalog_mappings: {
+                let paths = [
+                    WorkspacePath::parse(&ctx.path).unwrap(),
+                    WorkspacePath::parse("projects/spiti/ideas/hooks.md").unwrap(),
+                ];
+                let resolver = PathResolver::new(&paths);
+                paths
+                    .iter()
+                    .map(|path| notes_peer::LogicalPathMapping::from_path(&resolver, path))
+                    .collect()
+            },
             view_path: None,
             view_definitions: Vec::new(),
             unavailable_property_keys: Vec::new(),
@@ -3333,7 +3347,10 @@ mod tests {
         assert_eq!(sent["timeZone"], "Europe/Athens");
         assert_eq!(sent["notes"].as_array().unwrap().len(), 1);
         assert_eq!(sent["notes"][0]["path"], ctx.path);
-        assert_eq!(sent["catalogPaths"][1], "projects/spiti/ideas/hooks.md");
+        assert_eq!(
+            sent["catalogMappings"][1]["storagePath"],
+            "projects/spiti/ideas/hooks.md"
+        );
 
         // Non-match case.
         let mock_no_match = dir.path().join("mock-no-match.sh");
@@ -3377,7 +3394,6 @@ mod tests {
         };
         let ctx = sample_ctx(false, None);
         let scope = HookSearchScope {
-            catalog_paths: vec![ctx.path.clone()],
             catalog_mappings: vec![],
             view_path: Some(view_note.path.clone()),
             view_definitions: vec![view_note],
@@ -3466,7 +3482,7 @@ mod tests {
             None,
         )?;
         assert_eq!(scope.view_path.as_deref(), Some("views/child.md"));
-        assert_eq!(scope.catalog_paths.len(), 2);
+        assert_eq!(scope.catalog_mappings.len(), 2);
         assert_eq!(scope.view_definitions.len(), 2);
         assert_eq!(scope.view_definitions[0].path, "views/child.md");
         assert_eq!(scope.view_definitions[1].path, "views/base.md");
@@ -3486,7 +3502,7 @@ mod tests {
             "projects/spiti/a.md",
             None,
         )?;
-        assert_eq!(scope.catalog_paths, repeated.catalog_paths);
+        assert_eq!(scope.catalog_mappings, repeated.catalog_mappings);
 
         let replacement = Uuid::new_v4();
         let checkpoint = store.load(CATALOG_ROOM)?;
@@ -4066,7 +4082,10 @@ esac
         assert_eq!(ctx.body.as_deref(), Some(winning_body));
         assert_eq!(scope.view_path.as_deref(), Some(winning_path.as_str()));
         assert_eq!(scope.view_definitions.len(), 1);
-        assert_eq!(scope.catalog_paths, &[winning_path.as_str()]);
+        assert_eq!(
+            scope.catalog_mappings[0].storage_path,
+            winning_path.as_str()
+        );
 
         let catalog = Catalog::load(&checkpoint.document)?;
         catalog.delete(&checkpoint.document, loser)?;

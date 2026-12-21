@@ -8,7 +8,7 @@ use serde_json::Value as JsonValue;
 use crate::{
     logical_path::LogicalPath,
     property_schema::{
-        is_history_property_key, is_plugin_computed_property_key_str, normalize_property_key_str,
+        is_observed_metadata_key, is_plugin_computed_property_key_str, normalize_property_key_str,
     },
     workspace_path::WorkspacePath,
 };
@@ -777,7 +777,7 @@ pub fn query_candidate_rooms(
             f if f.starts_with("property:") => {
                 let key = canonical_property_key(&f["property:".len()..]);
                 if key.is_empty()
-                    || is_history_property_key(&key)
+                    || is_observed_metadata_key(&key)
                     || is_plugin_computed_property_key_str(&key)
                 {
                     continue;
@@ -1614,14 +1614,17 @@ status: in-progress
         assert_eq!(after_add[0].path, "projects/spiti/work/alpha.md");
         assert_eq!(after_add[0].markdown, raw_md);
         assert_eq!(
-            after_add[0].properties.get("mosaico").map(String::as_str),
+            after_add[0]
+                .properties
+                .get("mosaico")
+                .map(|property| property.raw.as_str()),
             Some("true")
         );
         assert_eq!(
             after_add[0]
                 .properties
                 .get("mosaico-agent")
-                .map(String::as_str),
+                .map(|property| property.raw.as_str()),
             Some("vale-700-agy")
         );
 
@@ -1637,13 +1640,13 @@ status: in-progress
                 .any(|n| n.path == "projects/spiti/work/beta.md"
                     && !n.properties.contains_key("mosaico-agent"))
         );
-        assert!(
-            after_add_empty
-                .iter()
-                .any(|n| n.path == "projects/spiti/work/alpha.md"
-                    && n.properties.get("mosaico-agent").map(String::as_str)
-                        == Some("vale-700-agy"))
-        );
+        assert!(after_add_empty.iter().any(|n| {
+            n.path == "projects/spiti/work/alpha.md"
+                && n.properties
+                    .get("mosaico-agent")
+                    .map(|property| property.raw.as_str())
+                    == Some("vale-700-agy")
+        }));
 
         // Clear on warmed index: alpha must re-enter `empty` query and leave `mosaico = true`.
         notes

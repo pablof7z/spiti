@@ -625,7 +625,7 @@ impl DocumentOutline {
             obj.insert("title".into(), Value::String(title.clone()));
         }
         for (k, v) in &self.properties {
-            if !matches!(k.as_str(), "ok" | "path" | "title" | "content") {
+            if authored_read_property(k) {
                 obj.insert(k.clone(), v.clone());
             }
         }
@@ -661,6 +661,40 @@ impl DocumentOutline {
         }
         obj.insert("content".into(), Value::Array(content));
         Ok(Value::Object(obj))
+    }
+}
+
+fn is_read_field(key: &str) -> bool {
+    matches!(
+        key,
+        "ok" | "path"
+            | "title"
+            | "content"
+            | "note_id"
+            | "exists"
+            | "text"
+            | "created_at_ms"
+            | "updated_at_ms"
+    )
+}
+
+fn authored_read_property(key: &str) -> bool {
+    !is_read_field(key)
+        && !notes_peer::property_schema::is_observed_metadata_key(key)
+        && !notes_peer::property_schema::is_plugin_computed_property_key_str(key)
+        && notes_peer::plugins::PluginRegistry::compiled()
+            .property_owner(key)
+            .is_none()
+}
+
+pub fn add_computed_read_properties(
+    fields: &mut Map<String, Value>,
+    properties: impl IntoIterator<Item = (String, String)>,
+) {
+    for (key, value) in properties {
+        if !is_read_field(&key) {
+            fields.insert(key, Value::String(value));
+        }
     }
 }
 
@@ -725,10 +759,12 @@ where
         obj.insert("checked".into(), Value::Bool(checked));
     }
     for (k, v) in child_props {
-        if !matches!(
-            k.as_str(),
-            "id" | "title" | "checked" | "content" | "children"
-        ) {
+        if authored_read_property(&k)
+            && !matches!(
+                k.as_str(),
+                "id" | "title" | "checked" | "content" | "children"
+            )
+        {
             obj.insert(k, v);
         }
     }

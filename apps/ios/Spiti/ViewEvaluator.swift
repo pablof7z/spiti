@@ -1,4 +1,5 @@
 import Foundation
+import NotesPeer
 
 struct KanbanChildCardItem: Equatable, Identifiable {
     let entry: WorkspaceEntrySummary
@@ -127,7 +128,7 @@ enum ViewEvaluator {
         let calendar: Calendar
         let includeHidden: Bool
         let isScopeHidden: ((String) -> Bool)?
-        let resolvedPropertiesByPath: [String: [String: String]]
+        let resolvedPropertiesByPath: [String: [String: PropertyObservation]]
         let unavailablePropertyKeys: Set<String>
 
         init(
@@ -145,7 +146,7 @@ enum ViewEvaluator {
             calendar: Calendar = .current,
             includeHidden: Bool = false,
             isScopeHidden: ((String) -> Bool)? = nil,
-            resolvedPropertiesByPath: [String: [String: String]] = [:],
+            resolvedPropertiesByPath: [String: [String: PropertyObservation]] = [:],
             unavailablePropertyKeys: Set<String> = []
         ) {
             self.index = index
@@ -1498,13 +1499,12 @@ enum ViewEvaluator {
     ) -> Bool {
         let normalizedKey = PropertySchema.normalizeKey(key)
         let resolved = context.resolvedPropertiesByPath[path]
-        let actual = PropertySchema.resolvedScalar(
+        let actual = resolved == nil ? PropertySchema.resolvedScalar(
             forKey: normalizedKey,
-            authored: resolved ?? properties,
+            authored: properties,
             computed: context.computedPropertiesByPath[path.lowercased()] ?? [:],
-            ownedKeys: context.ownedPropertyKeys,
-            isComplete: resolved != nil
-        )
+            ownedKeys: context.ownedPropertyKeys
+        ) : resolved?[normalizedKey]?.raw
         let trimmedActual = actual?.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasValue = !(trimmedActual?.isEmpty ?? true)
         switch op {
@@ -1516,7 +1516,8 @@ enum ViewEvaluator {
             break
         }
 
-        let resolvedType = context.propertyRegistry.resolvedType(forKey: normalizedKey, sampleRawValue: trimmedActual)
+        let resolvedType = resolved?[normalizedKey].map { PropertyType(ffi: $0.propertyType) }
+            ?? context.propertyRegistry.resolvedType(forKey: normalizedKey, sampleRawValue: trimmedActual)
 
         switch resolvedType {
         case .date, .datetime, .dateRange:
@@ -1704,10 +1705,10 @@ enum ViewEvaluator {
                 updatedAt: group.updatedAt,
                 lastPresence: sortContext.lastPresence(forPath: group.pagePath),
                 matchingCount: group.items.count,
-                properties: sortContext.properties(forPath: group.pagePath, authored: entry?.frontmatterProperties ?? [:]),
+                properties: entry?.frontmatterProperties ?? [:],
                 computedProperties: sortContext.computedProperties(forPath: group.pagePath),
                 ownedPropertyKeys: sortContext.ownedPropertyKeys,
-                propertiesAreResolved: sortContext.hasResolvedProperties(forPath: group.pagePath),
+                resolvedProperties: sortContext.resolvedPropertiesByPath[group.pagePath],
                 propertyRegistry: sortContext.propertyRegistry,
                 roster: sortContext.roster
             )
@@ -1729,10 +1730,10 @@ enum ViewEvaluator {
                 updatedAt: item.updatedAt,
                 lastPresence: sortContext.lastPresence(forPath: item.pagePath),
                 matchingCount: nil,
-                properties: sortContext.properties(forPath: item.pagePath, authored: entry?.frontmatterProperties ?? [:]),
+                properties: entry?.frontmatterProperties ?? [:],
                 computedProperties: sortContext.computedProperties(forPath: item.pagePath),
                 ownedPropertyKeys: sortContext.ownedPropertyKeys,
-                propertiesAreResolved: sortContext.hasResolvedProperties(forPath: item.pagePath),
+                resolvedProperties: sortContext.resolvedPropertiesByPath[item.pagePath],
                 propertyRegistry: sortContext.propertyRegistry,
                 roster: sortContext.roster
             )

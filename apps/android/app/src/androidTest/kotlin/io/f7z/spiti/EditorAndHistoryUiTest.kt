@@ -40,6 +40,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import io.f7z.spiti.domain.markdown.ChecklistSegment
 import io.f7z.spiti.domain.markdown.MarkdownBlocks
 import io.f7z.spiti.domain.markdown.NoteDocument
@@ -71,6 +72,8 @@ import java.io.ByteArrayOutputStream
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import uniffi.notes_peer.LogicalPathResolver
+import uniffi.notes_peer.LocalNotes
+import kotlin.io.path.createTempDirectory
 
 @RunWith(AndroidJUnit4::class)
 class EditorAndHistoryUiTest {
@@ -148,10 +151,23 @@ class EditorAndHistoryUiTest {
             "archived/README.md" to "---\narchived: true\n---\n# Archived\n",
             "archived/child.md" to "# Child\n",
         )
-        val index = WorkspaceIndex.build(
-            paths = initialNotes.keys.toList(),
-            textForPath = { initialNotes[it].orEmpty() },
-        )
+        val cache = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.toPath()
+        val directory = createTempDirectory(cache, "spiti-archive-ui").toFile()
+        val peer = LocalNotes.open(directory.resolve("workspace.sqlite").absolutePath)
+        val index = try {
+            initialNotes.forEach { (path, markdown) -> peer.saveNote(path, markdown) }
+            val visibility = peer.fileVisibility()
+            WorkspaceIndex.PageCache().build(
+                paths = initialNotes.keys.toList(),
+                textForPath = initialNotes::getValue,
+                modifiedAtMsForPath = { 0L },
+                archiveAncestors = visibility.archiveAncestors,
+                activePaths = visibility.activePaths.toSet(),
+            )
+        } finally {
+            peer.destroy()
+            directory.deleteRecursively()
+        }
         val photoBytes = tinyPngBytes()
         var latestSaved = initialMarkdown
         var openedNote: String? = null

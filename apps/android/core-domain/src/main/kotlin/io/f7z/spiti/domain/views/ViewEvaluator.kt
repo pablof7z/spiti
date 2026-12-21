@@ -570,6 +570,7 @@ object ViewEvaluator {
             rule.op,
             rule.value,
             context.metadata.propertyValue(target.path, rule.field.key, target.properties),
+            context.metadata.propertyType(target.path, rule.field.key),
             context,
         )
     }
@@ -789,6 +790,7 @@ object ViewEvaluator {
         op: FilterOperator,
         value: FilterValue,
         actual: String?,
+        resolvedType: PropertyType?,
         context: Context,
     ): Boolean {
         when (op) {
@@ -796,7 +798,7 @@ object ViewEvaluator {
             FilterOperator.IS_EMPTY -> return actual.isNullOrEmpty()
             else -> {}
         }
-        val type = context.index.propertyRegistry.resolvedType(key, actual)
+        val type = resolvedType ?: context.index.propertyRegistry.resolvedType(key, actual)
         val negated = op == FilterOperator.NOT_EQUALS || op == FilterOperator.NOT_IN_LIST
         if (type == PropertyType.NUMBER) {
             val number = (actual?.let { PropertySchema.parseValue(it, type, context.zoneId) } as? ParsedPropertyValue.Number)?.value

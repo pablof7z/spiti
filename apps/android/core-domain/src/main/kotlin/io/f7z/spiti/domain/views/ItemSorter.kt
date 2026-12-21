@@ -3,9 +3,11 @@ package io.f7z.spiti.domain.views
 import io.f7z.spiti.domain.markdown.ParsedPropertyValue
 import io.f7z.spiti.domain.markdown.PropertyRegistry
 import io.f7z.spiti.domain.markdown.PropertySchema
+import io.f7z.spiti.domain.markdown.PropertyType
 import io.f7z.spiti.domain.workspace.DomainCollator
 import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.workspace.NotePresenceSummary
+import io.f7z.spiti.domain.workspace.ObservedProperty
 import io.f7z.spiti.domain.workspace.PathMetadataStore
 import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
 import io.f7z.spiti.domain.workspace.WorkspaceItemMetadata
@@ -24,7 +26,7 @@ data class SortableItem(
     val pluginProperties: Map<String, String> = emptyMap(),
     val propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
     val roster: HouseholdRoster? = null,
-    val resolvedProperties: Map<String, String>? = null,
+    val resolvedProperties: Map<String, ObservedProperty>? = null,
 )
 
 class ItemSortContext(
@@ -39,7 +41,7 @@ class ItemSortContext(
         zone: ZoneId = ZoneId.systemDefault(),
         propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
         roster: HouseholdRoster? = null,
-        resolvedPropertiesByPath: Map<String, Map<String, String>> = emptyMap(),
+        resolvedPropertiesByPath: Map<String, Map<String, ObservedProperty>> = emptyMap(),
     ) : this(WorkspaceItemMetadata(presenceByPath, metadata, resolvedPropertiesByPath), zone, propertyRegistry, roster)
 
     fun forEntry(entry: WorkspaceEntrySummary): SortableItem = forPath(
@@ -124,14 +126,16 @@ object ItemSorter {
         SortKey.MatchingCount -> item.matchingCount?.toDouble()?.let { Value.Number(it) }
         is SortKey.Property -> {
             val resolved = item.resolvedProperties
-            val raw = if (resolved != null) resolved[PropertySchema.normalizeKey(key.key)]
+            val observation = resolved?.get(PropertySchema.normalizeKey(key.key))
+            val raw = if (resolved != null) observation?.raw
                 else PropertySchema.valueFromFields(key.key, item.properties) { item.pluginProperties }
-            raw?.trim()?.takeIf { it.isNotEmpty() }?.let { parse(it, key.key, item, zone) }
+            raw?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                parse(it, observation?.type ?: item.propertyRegistry.resolvedType(key.key, raw), item, zone)
+            }
         }
     }
 
-    private fun parse(raw: String, key: String, item: SortableItem, zone: ZoneId): Value {
-        val type = item.propertyRegistry.resolvedType(key, raw)
+    private fun parse(raw: String, type: PropertyType, item: SortableItem, zone: ZoneId): Value {
         return when (val parsed = PropertySchema.parseValue(raw, type, zone)) {
             is ParsedPropertyValue.DateValue -> Value.Date(parsed.date.atStartOfDay(zone).toInstant())
             is ParsedPropertyValue.DateTimeValue -> Value.Date(Instant.ofEpochMilli(parsed.epochMs))

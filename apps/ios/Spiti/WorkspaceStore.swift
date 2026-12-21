@@ -150,7 +150,9 @@ final class WorkspaceStore: ObservableObject {
             activePresencePropertiesByPath = activePropertyByPath
             for path in affected {
                 guard let storagePath = notePath(path), resolvedPropertyRows[storagePath] != nil else { continue }
-                resolvedPropertyRows[storagePath]?[PresenceMetadataField.active] = activePropertyByPath[path]
+                resolvedPropertyRows[storagePath]?[PresenceMetadataField.active] = activePropertyByPath[path].map {
+                    PropertyObservation(raw: $0, propertyType: .string, provider: .presence)
+                }
             }
         }
         groupPresenceTick += 1
@@ -281,9 +283,10 @@ final class WorkspaceStore: ObservableObject {
     private var parsedViewCacheRevisionTick = -1
     private var parsedViewCache: [String: WorkspaceView?] = [:]
     private var resolvedViewCache: [String: ViewResolution] = [:]
-    private var resolvedPropertyRows: [String: [String: String]] = [:]
+    private var resolvedPropertyRows: [String: [String: PropertyObservation]] = [:]
     private var unavailablePropertyKeys: Set<String> = []
     private var archiveAncestors: [String: String] = [:]
+    private var activeFilePaths: Set<String> = []
     private var cachedViewSidebarSummariesKey: ViewSidebarSummariesCacheKey?
     private var cachedViewSidebarSummaries: [ViewSidebarSummary] = []
     #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
@@ -1091,6 +1094,7 @@ final class WorkspaceStore: ObservableObject {
 
     private struct ReloadSnapshot: Sendable {
         let saved: [PeerNote]
+        let visibility: PeerFileVisibility
         let unavailablePropertyKeys: Set<String>
         let remoteRoster: HouseholdRoster?
         let remoteGroupID: UUID?
@@ -1137,6 +1141,7 @@ final class WorkspaceStore: ObservableObject {
         let syncSnapshot = notes.syncSnapshot()
         return ReloadSnapshot(
             saved: workspace.notes,
+            visibility: workspace.visibility,
             unavailablePropertyKeys: Set(workspace.unavailablePropertyKeys),
             remoteRoster: remoteRoster,
             remoteGroupID: remoteGroupID,
@@ -1198,9 +1203,10 @@ final class WorkspaceStore: ObservableObject {
     private func applyReloadSnapshot(_ snapshot: ReloadSnapshot) {
         let saved = snapshot.saved
         let propertyRows = Dictionary(saved.map { ($0.path, $0.resolvedProperties) }, uniquingKeysWith: { first, _ in first })
-        let nextAncestors = Dictionary(saved.compactMap { note in note.archivedAncestorPath.map { (note.path, $0) } }, uniquingKeysWith: { first, _ in first })
-        let archiveScopeChanged = archiveAncestors != nextAncestors
-        archiveAncestors = nextAncestors
+        let nextActivePaths = Set(snapshot.visibility.activePaths)
+        let archiveScopeChanged = archiveAncestors != snapshot.visibility.archiveAncestors || activeFilePaths != nextActivePaths
+        archiveAncestors = snapshot.visibility.archiveAncestors
+        activeFilePaths = nextActivePaths
         let resolvedPropertiesChanged = resolvedPropertyRows != propertyRows || unavailablePropertyKeys != snapshot.unavailablePropertyKeys
         resolvedPropertyRows = propertyRows
         unavailablePropertyKeys = snapshot.unavailablePropertyKeys
@@ -1657,7 +1663,8 @@ final class WorkspaceStore: ObservableObject {
                     currentHiddenSignature.isHidden(scopePath: scopePath)
                 } : nil,
                 pathCatalog: pathCatalog,
-                archiveAncestors: archiveAncestors
+                archiveAncestors: archiveAncestors,
+                activePaths: activeFilePaths
             )
             cachedIndexTick = revisionTick
             cachedIndexAssetTick = assetRevisionTick
@@ -1696,7 +1703,8 @@ final class WorkspaceStore: ObservableObject {
                 hiddenSignature.isHidden(scopePath: scopePath)
             } : nil,
             pathCatalog: pathCatalog,
-            archiveAncestors: archiveAncestors
+            archiveAncestors: archiveAncestors,
+            activePaths: activeFilePaths
         )
         cachedLinkMetadataKey = key
         return cachedLinkMetadata
@@ -2701,7 +2709,10 @@ final class WorkspaceStore: ObservableObject {
             sidebarRevisionTick += 1
         }
         if topologyChanged {
-            if let nextAncestors = try? notes.fileArchiveAncestors() { archiveAncestors = nextAncestors }
+            if let visibility = try? notes.fileVisibility() {
+                archiveAncestors = visibility.archiveAncestors
+                activeFilePaths = Set(visibility.activePaths)
+            }
             directoryTopologyRevision += 1
         }
         if sidebarChanged || frontmatterChanged {

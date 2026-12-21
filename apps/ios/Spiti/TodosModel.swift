@@ -150,6 +150,7 @@ struct WorkspaceTodoSnapshot: Equatable {
                 properties: entry?.frontmatterProperties ?? group.frontmatterProperties,
                 computedProperties: sortContext.computedProperties(forPath: group.pagePath),
                 ownedPropertyKeys: sortContext.ownedPropertyKeys,
+                resolvedProperties: sortContext.resolvedPropertiesByPath[group.pagePath],
                 propertyRegistry: sortContext.propertyRegistry,
                 roster: sortContext.roster
             )
