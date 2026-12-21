@@ -1690,6 +1690,7 @@ struct KnownNoteState {
     unavailable_property_keys: Vec<String>,
     search_roster: Arc<SearchRoster>,
     presence: Option<notes_peer::PeerNotePresence>,
+    related_notes: Vec<notes_peer::SearchNote>,
     last_markdown: String,
     last_saved_ms: Option<i64>,
     last_version: loro::VersionVector,
@@ -1770,6 +1771,14 @@ fn snapshot_known_notes(
             };
         let sha = sha256_hex(&text);
         let frontmatter = hook_frontmatter(&properties);
+        let archived = files.is_archived(&entry.path);
+        let related_notes = if archived {
+            Vec::new()
+        } else {
+            capture_linked_query_notes(
+                peer, store, &files, &projection, entry.path.as_str(), &text,
+            )?
+        };
         map.insert(
             entry.document,
             KnownNoteState {
@@ -1781,10 +1790,11 @@ fn snapshot_known_notes(
                 unavailable_property_keys: unavailable_property_keys.clone(),
                 search_roster: Arc::clone(&search_roster),
                 presence: projection.note_presence(&room, entry.path.as_str()),
+                related_notes,
                 last_markdown: text,
                 last_saved_ms,
                 last_version,
-                archived: files.is_archived(&entry.path),
+                archived,
             },
         );
     }
@@ -2515,17 +2525,7 @@ fn process_ready_note(
         ctx.unavailable_property_keys = prev.unavailable_property_keys;
         ctx.search_roster = prev.search_roster;
         ctx.presence = prev.presence;
-        if !ctx.archived_at_event {
-            let projection = peer.property_read_context(store)?;
-            ctx.related_notes = capture_linked_query_notes(
-                peer,
-                store,
-                files,
-                &projection,
-                &ctx.path,
-                &prev.last_markdown,
-            )?;
-        }
+        ctx.related_notes = prev.related_notes;
         ctx.diff = unified_line_diff(&prev.last_markdown, "");
         ctx.body = Some(prev.last_markdown);
         return Ok(Some(ctx));
@@ -2612,6 +2612,7 @@ fn process_ready_note(
             unavailable_property_keys: ctx.unavailable_property_keys.clone(),
             search_roster: Arc::clone(&ctx.search_roster),
             presence: ctx.presence.clone(),
+            related_notes: ctx.related_notes.clone(),
             last_markdown: ctx.body.clone().unwrap_or_default(),
             last_saved_ms: current_last_saved_ms,
             last_version: current_version,

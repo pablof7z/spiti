@@ -485,7 +485,11 @@ struct ViewDetailView: View {
                 .padding(.vertical, 8)
                 Divider()
             }
-            resultsContent(original: original, activeView: activeView, evaluation: evaluation, resolved: resolved)
+            if let error = evaluation.executionError {
+                ContentUnavailableView("Invalid View", systemImage: "exclamationmark.triangle", description: Text(error))
+            } else {
+                resultsContent(original: original, activeView: activeView, evaluation: evaluation, resolved: resolved)
+            }
         }
         .navigationTitle(activeView.viewAs == .calendar
             ? [activeView.emojiIcon, activeView.title].compactMap { $0 }.joined(separator: " ")

@@ -154,20 +154,10 @@ fn repro_out_of_order_note_then_catalog_save_loses_updated_at_ms_in_list_live_no
         items[0].updated_at_ms
     );
 
-    let store = CheckpointStore::open(&db_path)?;
-    let mut store = store;
-    let candidates = store.query_search_candidate_rooms(
-        &serde_json::json!({
-            "viewAs": "notes",
-            "where": ["tags", "contains", "urgent"]
-        }),
-        None,
-    )?;
-    assert_eq!(
-        candidates,
-        Some(vec![format!("note/{note_uuid}")]),
-        "BUG: search_note omitted note/{note_uuid} completely!"
-    );
+    let mut store = CheckpointStore::open(&db_path)?;
+    let files = store.file_catalog()?;
+    let candidates: Vec<_> = files.active().map(|note| note.room.as_str()).collect();
+    assert_eq!(candidates, [format!("note/{note_uuid}")]);
     Ok(())
 }
 

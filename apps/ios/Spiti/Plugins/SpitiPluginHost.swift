@@ -693,16 +693,16 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         guard let store, let path = store.pathCatalog.resolveStoragePath(forLogical: logicalPath) else {
             return [:]
         }
-        return store.currentItemSortContext.properties(for: path)?.compactMapValues(propertyValue) ?? [:]
+        return store.queryPropertyRows.row(for: path)?.compactMapValues(propertyValue) ?? [:]
     }
 
     func noteBindings(propertyKey: String) -> [(logicalPath: String, value: String)] {
         guard let store else { return [] }
         let key = PropertySchema.normalizeKey(propertyKey)
         guard !key.isEmpty else { return [] }
-        let observations = store.currentItemSortContext
+        let observations = store.queryPropertyRows
         return store.index.activeEntries.compactMap { entry in
-            guard let observation = observations.properties(for: entry.path)?[key],
+            guard let observation = observations.observation(for: key, path: entry.path),
                   let value = propertyValue(observation), !value.isEmpty else { return nil }
             return (store.pathCatalog.logicalPath(forStorage: entry.path), value)
         }

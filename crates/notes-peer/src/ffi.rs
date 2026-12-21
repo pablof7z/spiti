@@ -1400,16 +1400,12 @@ impl LocalNotes {
             let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
             let context = self.property_read_context(&store)?;
             let files = store.file_catalog()?;
-            let checkpoint = store.load(CATALOG_ROOM)?;
-            let catalog = Catalog::load(&checkpoint.document)?;
-            let rooms: Vec<_> = catalog
-                .entries()
-                .map(|entry| (format!("note/{}", entry.document), entry.path))
-                .collect();
             let notes = self.read_notes_from_rooms(
                 &store,
                 &context,
-                rooms.iter().map(|(room, path)| (room.as_str(), path)),
+                files
+                    .editor_notes()
+                    .map(|note| (note.room.as_str(), &note.path)),
             )?;
             Ok(PeerWorkspaceSnapshot {
                 notes,

@@ -82,6 +82,7 @@ struct ViewEvaluationResult: Equatable {
     let matchingNotePaths: Set<String>
     let matchingCount: Int
     let hasUnread: Bool
+    let executionError: String?
 
     init(
         entries: [WorkspaceEntrySummary],
@@ -90,7 +91,8 @@ struct ViewEvaluationResult: Equatable {
         kanbanBoard: KanbanBoardResult? = nil,
         matchingNotePaths: Set<String>,
         matchingCount: Int,
-        hasUnread: Bool
+        hasUnread: Bool,
+        executionError: String? = nil
     ) {
         self.entries = entries
         self.todoGroups = todoGroups
@@ -99,6 +101,7 @@ struct ViewEvaluationResult: Equatable {
         self.matchingNotePaths = matchingNotePaths
         self.matchingCount = matchingCount
         self.hasUnread = hasUnread
+        self.executionError = executionError
     }
 
     static let empty = ViewEvaluationResult(
@@ -291,7 +294,14 @@ enum ViewEvaluator {
         restricting restriction: FilterGroup? = nil,
         context: Context
     ) -> ViewEvaluationResult {
-        guard (try? validate(view, restricting: restriction, registry: context.propertyRegistry, unavailable: context.unavailablePropertyKeys)) != nil else { return .empty }
+        do {
+            try validate(view, restricting: restriction, registry: context.propertyRegistry, unavailable: context.unavailablePropertyKeys)
+        } catch {
+            return ViewEvaluationResult(
+                entries: [], todoGroups: [], calendarItems: [], matchingNotePaths: [],
+                matchingCount: 0, hasUnread: false, executionError: error.localizedDescription
+            )
+        }
         var effectiveGroup = restriction.map { ViewDocument.conjoin(view.filter, $0) } ?? view.filter
         let trimmedExtra = extraSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedExtra.isEmpty {

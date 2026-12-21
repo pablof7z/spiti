@@ -33,6 +33,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -231,6 +232,13 @@ class FileBackedViewTests {
         val source = "---\ntype: view\n---\n# Broken\n\n```spiti-view\n{\"where\":[\"text\",\"contains\"]}\n```\n"
         assertNull(ViewDocument.parseForExecution("views/broken.md", source))
         assertEquals("Broken", ViewDocument.parse("views/broken.md", source)?.title)
+    }
+
+    @Test
+    fun `stored view validates row properties even when not rendered`() {
+        assertNull(ViewDocument.parseBlockForExecution("""{"rowProperties":42}"""))
+        assertNull(ViewDocument.parseBlockForExecution("""{"rowProperties":[42]}"""))
+        assertNotNull(ViewDocument.parseBlockForExecution("""{"rowProperties":["status"]}"""))
     }
 
     @Test

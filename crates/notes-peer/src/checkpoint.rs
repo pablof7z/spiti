@@ -316,6 +316,10 @@ impl FileCatalog {
         })
     }
 
+    pub fn editor_notes(&self) -> impl Iterator<Item = &CatalogNote> {
+        self.notes.iter()
+    }
+
     pub fn active_paths(&self) -> impl Iterator<Item = &WorkspacePath> {
         self.paths.iter().filter(|path| !self.is_archived(path))
     }

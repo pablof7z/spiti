@@ -224,6 +224,11 @@ object ViewDocument {
             val unknown = wire.keys - wireKeys - setOf("title", "icon", "rowProperties", "limit")
             if (unknown.isNotEmpty()) throw SerializationException("Unknown View option: ${unknown.first()}")
             for (key in listOf("title", "icon", "extends")) wire.decode<String>(key)
+            wire["rowProperties"]?.takeUnless { it == JsonNull }?.let { rows ->
+                if (rows !is JsonArray || rows.any { it !is JsonPrimitive || !it.isString }) {
+                    throw SerializationException("Expected View rowProperties strings")
+                }
+            }
         }
         val retiredMode = wire.decode<String>(RETIRED_ARCHIVE_MODE)?.lowercase()
         if (retiredMode != null && retiredMode != "include" && retiredMode != "exclude") {

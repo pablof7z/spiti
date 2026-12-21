@@ -199,14 +199,17 @@ struct SegmentedInlineViewSection: View {
                     if allowsEditing && isSelected {
                         optionsMenuRow(view: view, spec: prepared.spec)
                     }
-                    if view.viewAs == .todos {
+                    if view.viewAs == .todos || view.viewAs == .notes {
                         let evaluation = evaluated(view)
-                        let outline = todoOutline(for: view, evaluation: evaluation)
-                        failedSaveBannerIfNeeded
-                        todoBody(view: view, outline: outline)
-                    } else if view.viewAs == .notes {
-                        let evaluation = evaluated(view)
-                        notesBody(view: view, entries: evaluation.entries)
+                        if let error = evaluation.executionError {
+                            errorCardBody(title: "Invalid Inline View", message: error)
+                        } else if view.viewAs == .todos {
+                            let outline = todoOutline(for: view, evaluation: evaluation)
+                            failedSaveBannerIfNeeded
+                            todoBody(view: view, outline: outline)
+                        } else {
+                            notesBody(view: view, entries: evaluation.entries)
+                        }
                     } else {
                         unsupportedPresentationBody(view: view)
                     }
@@ -745,7 +748,7 @@ struct InlineViewBlockEditorSheet: View {
     @State private var rawJSONModified = false
     @State private var rawJSONError: String?
     @State private var saveRejected = false
-    @State private var cachedPreviewCount: Int?
+    @State private var cachedPreview: ViewEvaluationResult?
 
     private static let customSourceTag = "__custom__"
 
@@ -874,7 +877,7 @@ struct InlineViewBlockEditorSheet: View {
     }
 
     private func recomputePreviewCount() {
-        cachedPreviewCount = previewView.map { store.evaluateView($0).matchingCount }
+        cachedPreview = previewView.map { store.evaluateView($0) }
     }
 
     var body: some View {
@@ -1019,7 +1022,9 @@ struct InlineViewBlockEditorSheet: View {
                     }
                     .foregroundStyle(.primary)
 
-                    if let count = cachedPreviewCount {
+                    if let error = cachedPreview?.executionError {
+                        Text(error).foregroundStyle(.secondary)
+                    } else if let count = cachedPreview?.matchingCount {
                         HStack {
                             Text(presentation == .notes ? "Matching notes" : "Matching items")
                                 .foregroundStyle(.secondary)

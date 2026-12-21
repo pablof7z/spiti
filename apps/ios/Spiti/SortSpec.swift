@@ -734,6 +734,13 @@ struct ItemSortContext: Sendable {
         resolvedPropertiesByPath: [String: [String: PropertyObservation]] = [:],
         livePropertiesByPath: [String: [String: PropertyObservation]]? = nil
     ) {
+        self.init(
+            presenceByPath: presenceByPath, roster: roster,
+            propertyRows: QueryPropertyRows(rows: resolvedPropertiesByPath, liveValues: livePropertiesByPath)
+        )
+    }
+
+    init(presenceByPath: [String: NotePresenceInfo], roster: HouseholdRoster?, propertyRows: QueryPropertyRows) {
         var normalizedPresence: [String: NotePresenceInfo] = [:]
         normalizedPresence.reserveCapacity(presenceByPath.count)
         for (path, info) in presenceByPath {
@@ -741,9 +748,7 @@ struct ItemSortContext: Sendable {
         }
         self.presenceByPath = normalizedPresence
         self.roster = roster
-        self.propertyRows = QueryPropertyRows(
-            rows: resolvedPropertiesByPath, liveValues: livePropertiesByPath
-        )
+        self.propertyRows = propertyRows
     }
 
     func properties(for path: String) -> [String: PropertyObservation]? {

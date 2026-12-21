@@ -1,5 +1,7 @@
 package io.f7z.spiti.state
 
+import io.f7z.spiti.domain.markdown.ParsedPropertyValue
+import io.f7z.spiti.domain.markdown.PropertySchema
 import io.f7z.spiti.domain.markdown.PropertyRegistry
 import io.f7z.spiti.domain.markdown.PropertyType
 import android.content.Context
@@ -23,6 +25,7 @@ import io.f7z.spiti.domain.views.LocalSettingsStore
 import io.f7z.spiti.domain.views.QuickOpenHistoryEntry
 import io.f7z.spiti.domain.views.QuickOpenHistoryStore
 import io.f7z.spiti.domain.views.QuickOpenItem
+import io.f7z.spiti.domain.workspace.WorkspaceItemMetadata
 import io.f7z.spiti.domain.workspace.NotePresenceSummary
 import io.f7z.spiti.domain.views.QuickOpenRanker
 import io.f7z.spiti.domain.views.RecentSearchEntry
@@ -438,46 +441,27 @@ class WorkspaceStore(
                     val storagePath = runCatching {
                         currentPathResolver().resolveLogicalNotePath(logicalPath)
                     }.getOrNull() ?: return emptyMap()
-                    val merged = LinkedHashMap<String, String>()
-                    _uiState.value.index.entry(storagePath)?.frontmatterProperties?.forEach { (k, v) ->
-                        merged[k] = v
+                    val state = _uiState.value
+                    val rows = WorkspaceItemMetadata(state.groupPresenceByPath, state.index.resolvedPropertiesByPath)
+                    return rows.resolvedProperties(storagePath).orEmpty().mapValues { (_, value) ->
+                        displayObservedProperty(value)
                     }
-                    _uiState.value.pathMetadata.fields(storagePath).forEach { field ->
-                        if (field.source is PathMetadataSource.Plugin) {
-                            val text = field.value.displayText().trim()
-                            if (text.isNotEmpty()) {
-                                merged[field.key] = text
-                            }
-                        }
-                    }
-                    return merged
                 }
 
                 override fun noteBindings(propertyKey: String): List<Pair<String, String>> {
-                    val keyLower = propertyKey.trim().lowercase(Locale.ROOT)
-                    if (keyLower.isEmpty()) return emptyList()
+                    val key = PropertySchema.canonicalPropertyKey(propertyKey)
+                    if (key.isEmpty()) return emptyList()
                     val resolver = currentPathResolver()
-                    val results = mutableListOf<Pair<String, String>>()
-                    for (entry in _uiState.value.index.entries) {
-                        val pluginValue = _uiState.value.pathMetadata.fields(entry.path)
-                            .firstOrNull {
-                                it.source is PathMetadataSource.Plugin &&
-                                    it.key.trim().lowercase(Locale.ROOT) == keyLower
-                            }
-                            ?.value
-                            ?.displayText()
-                            ?.trim()
-                            ?.takeIf { it.isNotEmpty() }
-                        val value = pluginValue ?: entry.frontmatterProperties.entries
-                            .firstOrNull { it.key.trim().lowercase(Locale.ROOT) == keyLower }
-                            ?.value
-                            ?.trim()
-                            ?.takeIf { it.isNotEmpty() }
-                            ?: continue
-                        val lp = runCatching { resolver.logicalPathForStorage(entry.path) }.getOrNull() ?: continue
-                        results += lp to value
+                    val state = _uiState.value
+                    val rows = WorkspaceItemMetadata(state.groupPresenceByPath, state.index.resolvedPropertiesByPath)
+                    return state.index.activeEntries.mapNotNull { entry ->
+                        val observation = rows.resolvedProperties(entry.path)?.get(key) ?: return@mapNotNull null
+                        val value = displayObservedProperty(observation).takeIf { it.isNotBlank() }
+                            ?: return@mapNotNull null
+                        val logicalPath = runCatching { resolver.logicalPathForStorage(entry.path) }.getOrNull()
+                            ?: return@mapNotNull null
+                        logicalPath to value
                     }
-                    return results
                 }
 
                 override fun openPath(logicalPath: String) {
@@ -1115,6 +1099,7 @@ class WorkspaceStore(
                             property.raw,
                             checkNotNull(PropertyType.fromWireName(propertyTypeToWire(property.propertyType))),
                             isPresence = property.provider == PropertyProvider.PRESENCE,
+                            isHistory = property.provider == PropertyProvider.HISTORY,
                         )
                     }
                 },
@@ -2802,6 +2787,14 @@ class WorkspaceStore(
                 setError("Couldn't move note.")
             }
         }
+    }
+
+    private fun displayObservedProperty(observation: ObservedProperty): String {
+        if (observation.isHistory && observation.type == PropertyType.ENTITY_MEMBER) {
+            return (PropertySchema.parseValue(observation.raw, observation.type) as? ParsedPropertyValue.EntityMember)
+                ?.fallbackName.orEmpty()
+        }
+        return observation.raw
     }
 
     fun evaluateView(view: WorkspaceView, extraSearch: String = ""): ViewEvaluationResult {

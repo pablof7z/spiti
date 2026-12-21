@@ -703,15 +703,14 @@ final class WorkspaceStore: ObservableObject {
         showHiddenPaths.toggle()
     }
 
+    var queryPropertyRows: QueryPropertyRows {
+        QueryPropertyRows(rows: resolvedPropertyRows, liveValues: liveQueryPropertiesByPath)
+    }
+
     // MARK: - Folder Sort & Archived Visibility
 
     var currentItemSortContext: ItemSortContext {
-        ItemSortContext(
-            presenceByPath: presenceByPath,
-            roster: roster,
-            resolvedPropertiesByPath: resolvedPropertyRows,
-            livePropertiesByPath: liveQueryPropertiesByPath
-        )
+        ItemSortContext(presenceByPath: presenceByPath, roster: roster, propertyRows: queryPropertyRows)
     }
 
     var availableCustomSortOptions: [CustomSortKeyOption] {
