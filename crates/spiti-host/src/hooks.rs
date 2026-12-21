@@ -3221,9 +3221,7 @@ mod tests {
             Ok(())
         })?;
 
-        // After 500ms, fast_hook (0s debounce) must have fired, while slow_hook (2s debounce) must NOT have fired yet.
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        assert!(fast_file.exists(), "0s debounce hook must fire promptly");
+        wait_for_test_lines(&fast_file, 1).await?;
         assert!(
             !slow_file.exists(),
             "2s debounce hook must not fire prematurely because of a 0s debounce sibling hook"
@@ -3799,7 +3797,7 @@ esac
             Ok(())
         })?;
 
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        let log_raw = wait_for_test_lines(&log_file, 1).await?;
         let _ = stop_tx.send(true);
         let _ = handle.await;
 
@@ -3809,7 +3807,6 @@ esac
         assert!(diff.contains("-old line\n"));
         assert!(diff.contains("+PABLO_REPLY_SECRET\n"));
 
-        let log_raw = fs::read_to_string(&log_file)?;
         assert!(!log_raw.contains("PABLO_REPLY_SECRET"));
         Ok(())
     }
