@@ -8,12 +8,12 @@ use anyhow::{Result, bail};
 use iroh::EndpointId;
 use loro::{LoroDoc, VersionVector};
 use notes_peer::{
-    checkpoint::{CheckpointStore, RoomChangeLog, RoomDelta},
+    checkpoint::{CheckpointStore, FileCatalog, RoomChangeLog, RoomDelta},
     group::{PEOPLE_ROOM, People},
     history::{extract_note_changes_with_limit, parse_agent_session_message},
-    logical_path::{LogicalPath, PathResolver},
+    logical_path::LogicalPath,
     plugins::note_data::parse_plugin_data_room,
-    workspace::{CATALOG_ROOM, Catalog},
+    workspace::CATALOG_ROOM,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -91,13 +91,14 @@ struct WatcherState {
     watch_path: LogicalPath,
     ignore_agent_edits: bool,
     known_catalog: HashMap<Uuid, LogicalPath>,
+    known_visible: HashSet<Uuid>,
     known_notes: HashMap<Uuid, WatchedNoteState>,
     catalog_version: VersionVector,
 }
 
 impl WatcherState {
     fn snapshot_initial(
-        store: &CheckpointStore,
+        store: &mut CheckpointStore,
         group_id: String,
         group_name: Option<String>,
         local_endpoint: EndpointId,
@@ -108,10 +109,12 @@ impl WatcherState {
         let change_rx = change_log.subscribe();
         let cursor = change_log.current_seq();
 
-        let catalog = WatchCatalog::load(store, None)?;
+        let files = store.file_catalog()?;
+        let visible = visible_documents(&files, &watch_path);
+        let catalog = WatchCatalog::load(store, &files, None)?;
         let mut known_notes = HashMap::new();
         for (uuid, logical_path) in &catalog.logical_paths {
-            if !logical_path.is_at_or_below(&watch_path) {
+            if !visible.contains(uuid) || !logical_path.is_at_or_below(&watch_path) {
                 continue;
             }
             let room = format!("note/{uuid}");
@@ -137,6 +140,7 @@ impl WatcherState {
             watch_path,
             ignore_agent_edits,
             known_catalog: catalog.logical_paths,
+            known_visible: visible,
             known_notes,
             catalog_version: catalog.version,
         };
@@ -145,7 +149,7 @@ impl WatcherState {
 
     fn process_delta(
         &mut self,
-        store: &CheckpointStore,
+        store: &mut CheckpointStore,
         change_log: &RoomChangeLog,
         prev_cursor: u64,
         delta: RoomDelta,
@@ -187,6 +191,13 @@ impl WatcherState {
             RoomDelta::FullSync { .. } => (true, true, true, HashMap::new(), HashMap::new()),
         };
 
+        if !catalog_changed && note_rooms.is_empty() && plugin_rooms.is_empty() {
+            return Ok(None);
+        }
+
+        let files = store.file_catalog()?;
+        let visible = visible_documents(&files, &self.watch_path);
+        let previous_visibility = std::mem::replace(&mut self.known_visible, visible);
         let note_room_ids: HashSet<Uuid> = note_rooms.keys().copied().collect();
         let mut candidate_notes: HashMap<Uuid, bool> = note_rooms;
         let mut moved_into_watch: HashSet<Uuid> = HashSet::new();
@@ -195,7 +206,7 @@ impl WatcherState {
         let mut catalog_agent_session: Option<String> = None;
 
         if catalog_changed {
-            let catalog = WatchCatalog::load(store, Some(&self.catalog_version))?;
+            let catalog = WatchCatalog::load(store, &files, Some(&self.catalog_version))?;
             let current_catalog = catalog.logical_paths;
             catalog_agent_session = catalog.agent_session;
             new_catalog_version = catalog.version;
@@ -251,7 +262,8 @@ impl WatcherState {
             .into_iter()
             .filter_map(|(uuid, saw_remote)| {
                 let logical = self.known_catalog.get(&uuid)?;
-                if !logical.is_at_or_below(&self.watch_path) {
+                if !self.known_visible.contains(&uuid) || !logical.is_at_or_below(&self.watch_path)
+                {
                     return None;
                 }
                 Some((logical.as_str().to_owned(), uuid, saw_remote))
@@ -377,6 +389,9 @@ impl WatcherState {
         deleted_candidates.sort_by(|a, b| a.1.as_str().cmp(b.1.as_str()));
         for (uuid, old_path) in deleted_candidates {
             self.known_notes.remove(&uuid);
+            if !previous_visibility.contains(&uuid) || files.is_logical_path_archived(&old_path) {
+                continue;
+            }
             if self.ignore_agent_edits && catalog_agent_session.is_some() {
                 continue;
             }
@@ -400,7 +415,8 @@ impl WatcherState {
             .into_iter()
             .filter_map(|(uuid, saw_remote)| {
                 let logical = self.known_catalog.get(&uuid)?;
-                if !logical.is_at_or_below(&self.watch_path) {
+                if !self.known_visible.contains(&uuid) || !logical.is_at_or_below(&self.watch_path)
+                {
                     return None;
                 }
                 Some((logical.as_str().to_owned(), uuid, saw_remote))
@@ -540,17 +556,23 @@ struct WatchCatalog {
 }
 
 impl WatchCatalog {
-    fn load(store: &CheckpointStore, changes_since: Option<&VersionVector>) -> Result<Self> {
+    fn load(
+        store: &CheckpointStore,
+        files: &FileCatalog,
+        changes_since: Option<&VersionVector>,
+    ) -> Result<Self> {
         if !store.contains(CATALOG_ROOM)? {
             return Ok(Self::default());
         }
         let document = store.load(CATALOG_ROOM)?.document;
-        let catalog = Catalog::load(&document)?;
-        let paths: Vec<_> = catalog.entries().map(|entry| entry.path.clone()).collect();
-        let resolver = PathResolver::new(&paths);
-        let logical_paths = catalog
-            .entries()
-            .map(|entry| (entry.document, resolver.logical_for_storage(&entry.path)))
+        let logical_paths = files
+            .winning_claims()
+            .map(|entry| {
+                (
+                    entry.document,
+                    files.resolver().logical_for_storage(&entry.path),
+                )
+            })
             .collect();
         Ok(Self {
             logical_paths,
@@ -559,6 +581,13 @@ impl WatchCatalog {
                 .and_then(|version| agent_only_session_since(&document, version)),
         })
     }
+}
+
+fn visible_documents(files: &FileCatalog, watch_path: &LogicalPath) -> HashSet<Uuid> {
+    files
+        .discoverable_claims(Some(watch_path))
+        .map(|entry| entry.document)
+        .collect()
 }
 
 /// Returns `Some(session_id)` only if every commit since `prev_version` carries an
@@ -605,6 +634,7 @@ fn now_epoch_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use notes_peer::workspace::Catalog;
 
     fn test_endpoint_id() -> EndpointId {
         iroh::SecretKey::from_bytes(&[7u8; 32]).public()
@@ -660,6 +690,66 @@ mod tests {
     }
 
     #[test]
+    fn watch_only_reports_an_archived_document_when_its_exact_path_was_requested() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut store = CheckpointStore::open(&tmp.path().join("state.db")).unwrap();
+        create_note_in_store(
+            &mut store,
+            "project.md",
+            "---\narchived: true\n---\n# Archived project\n",
+            None,
+        );
+        let child = create_note_in_store(&mut store, "project/child.md", "# Child\n", None);
+        let (mut broad, change_log, _rx, cursor) = WatcherState::snapshot_initial(
+            &mut store,
+            "g1".into(),
+            None,
+            test_endpoint_id(),
+            LogicalPath::parse("/project").unwrap(),
+            false,
+        )
+        .unwrap();
+        let (mut exact, _, _rx, _) = WatcherState::snapshot_initial(
+            &mut store,
+            "g1".into(),
+            None,
+            test_endpoint_id(),
+            LogicalPath::parse("/project/child").unwrap(),
+            false,
+        )
+        .unwrap();
+
+        let room = format!("note/{child}");
+        let checkpoint = store.load(&room).unwrap();
+        checkpoint
+            .document
+            .get_text("content")
+            .update("# Updated archived child\n", Default::default())
+            .unwrap();
+        checkpoint.document.commit();
+        store.save(&room, &checkpoint).unwrap();
+
+        let delta = change_log.since(cursor, None);
+        assert!(
+            broad
+                .process_delta(&mut store, &change_log, cursor, delta)
+                .unwrap()
+                .is_none()
+        );
+        let event = exact
+            .process_delta(
+                &mut store,
+                &change_log,
+                cursor,
+                change_log.since(cursor, None),
+            )
+            .unwrap()
+            .expect("exact archived note watch should report the update");
+        assert_eq!(event.event, WatchEventKind::Updated);
+        assert_eq!(event.path, "/project/child");
+    }
+
+    #[test]
     fn full_sync_detects_in_place_edit_on_existing_watched_note() {
         let tmp = tempfile::TempDir::new().unwrap();
         let mut store = CheckpointStore::open(&tmp.path().join("state.db")).unwrap();
@@ -667,7 +757,7 @@ mod tests {
         let noise_id = create_note_in_store(&mut store, "other/noise.md", "# Noise\n", None);
 
         let (mut state, change_log, _rx, prev_cursor) = WatcherState::snapshot_initial(
-            &store,
+            &mut store,
             "g1".into(),
             None,
             test_endpoint_id(),
@@ -707,7 +797,7 @@ mod tests {
         );
 
         let event = state
-            .process_delta(&store, &change_log, prev_cursor, delta)
+            .process_delta(&mut store, &change_log, prev_cursor, delta)
             .unwrap()
             .expect("FullSync must detect in-place edit on existing watched note");
         assert_eq!(event.event, WatchEventKind::Updated);
@@ -727,7 +817,7 @@ mod tests {
         );
 
         let (mut state, change_log, _rx, prev_cursor) = WatcherState::snapshot_initial(
-            &store,
+            &mut store,
             "g1".into(),
             None,
             test_endpoint_id(),
@@ -741,7 +831,7 @@ mod tests {
 
         let delta = change_log.since(prev_cursor, None);
         let event = state
-            .process_delta(&store, &change_log, prev_cursor, delta)
+            .process_delta(&mut store, &change_log, prev_cursor, delta)
             .unwrap()
             .expect("human catalog-only rename of agent-edited note must wake");
         assert_eq!(event.event, WatchEventKind::Updated);
@@ -756,7 +846,7 @@ mod tests {
         let id = create_note_in_store(&mut store, "projects/plan/draft.md", "# Draft\n", None);
 
         let (mut state, change_log, _rx, prev_cursor) = WatcherState::snapshot_initial(
-            &store,
+            &mut store,
             "g1".into(),
             None,
             test_endpoint_id(),
@@ -775,7 +865,7 @@ mod tests {
 
         let delta = change_log.since(prev_cursor, None);
         let event = state
-            .process_delta(&store, &change_log, prev_cursor, delta)
+            .process_delta(&mut store, &change_log, prev_cursor, delta)
             .unwrap();
         assert!(
             event.is_none(),
@@ -797,7 +887,7 @@ mod tests {
             create_note_in_store(&mut store, "outside/human-note.md", "# Human Note\n", None);
 
         let (mut state, change_log, _rx, mut cursor) = WatcherState::snapshot_initial(
-            &store,
+            &mut store,
             "g1".into(),
             None,
             test_endpoint_id(),
@@ -818,7 +908,7 @@ mod tests {
             RoomDelta::Rooms { next_seq, .. } | RoomDelta::FullSync { next_seq } => *next_seq,
         };
         let event = state
-            .process_delta(&store, &change_log, cursor, delta)
+            .process_delta(&mut store, &change_log, cursor, delta)
             .unwrap();
         assert!(
             event.is_none(),
@@ -835,7 +925,7 @@ mod tests {
         );
         let delta = change_log.since(cursor, None);
         let event = state
-            .process_delta(&store, &change_log, cursor, delta)
+            .process_delta(&mut store, &change_log, cursor, delta)
             .unwrap()
             .expect("human catalog-only move into watch must wake");
         assert_eq!(event.event, WatchEventKind::Created);

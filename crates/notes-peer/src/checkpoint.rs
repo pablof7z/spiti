@@ -343,6 +343,21 @@ impl FileCatalog {
         self.winners.values()
     }
 
+    /// Archived claims participate only when the caller supplied their exact logical path.
+    pub fn discoverable_claims<'a>(
+        &'a self,
+        exact: Option<&'a LogicalPath>,
+    ) -> impl Iterator<Item = &'a crate::workspace::CatalogEntry> + 'a {
+        let exact_key = exact.map(LogicalPath::comparison_key);
+        self.winning_claims().filter(move |entry| {
+            let logical = self.resolver.logical_for_storage(&entry.path);
+            exact_key
+                .as_ref()
+                .is_some_and(|key| *key == logical.comparison_key())
+                || !self.is_logical_path_archived(&logical)
+        })
+    }
+
     pub fn exact(&self, path: &WorkspacePath) -> Option<&CatalogNote> {
         self.by_path
             .get(&path.comparison_key())
@@ -386,7 +401,11 @@ impl FileCatalog {
         {
             return true;
         }
-        let mut ancestor = Some(logical);
+        self.is_logical_path_archived(&logical)
+    }
+
+    pub fn is_logical_path_archived(&self, logical: &LogicalPath) -> bool {
+        let mut ancestor = Some(logical.clone());
         while let Some(candidate) = ancestor {
             if self
                 .archived_roots
