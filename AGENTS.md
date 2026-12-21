@@ -9,6 +9,7 @@
 ## Host Rust
 
 - Build host Rust with `tools/bazelw build //...` and run every host Rust test binary with `tools/bazelw test //...`.
+- On M3, `tools/bazelw` acquires the shared `~/.local/bin/build-slot` for `build`, `coverage`, `fetch`, `mobile-install`, `run`, `test`, and `vendor` before checking available disk space. `SPITI_BAZEL_SKIP_DISK_CHECK` only skips the disk check. Run the wrapper directly so it can acquire the slot itself.
 - Check Rust formatting with `tools/bazelw build --config=fmt-check //...`. Do not add Cargo build, test, lint, formatting, install, or release commands for host Rust.
 - Keep `Cargo.toml` and `Cargo.lock` in sync; `MODULE.bazel` and `rust-toolchain.toml` are authoritative for `rules_rust` and Rust toolchain pins (`crate_universe` reads `Cargo.lock`).
 - Mobile Rust cross-compilation is not migrated yet. Keep `apps/ios/scripts/build-notes-peer.sh`, its UniFFI generation, and future Android `cargo-ndk` builds on Cargo until the Apple and Android rules_rust toolchains, native-library packaging, generated bindings, xcodegen, and the Xcode project move together.
