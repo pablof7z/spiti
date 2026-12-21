@@ -2073,13 +2073,15 @@ struct WorkspaceRootView: View {
 
         // 3. Note-only commands (only when an owning note/README exists at this path)
         if let notePath = scopeNotePath {
-            let relativePath = CommandPalettePathFormatter.relativePath(for: notePath)
+            let noteURI = CommandPalettePathFormatter.uri(
+                for: notePath,
+                in: store.pathCatalog,
+                groupName: store.groupName
+            )
             let fullPath = CommandPalettePathFormatter.fullFilePath(
                 for: notePath,
                 mirrorFolderURL: store.markdownFolderURL
             )
-            let wikilink = CommandPalettePathFormatter.wikilink(for: notePath, in: store.pathCatalog)
-            let spitiLink = CommandPalettePathFormatter.spitiLink(for: notePath, groupID: store.groupID)
             let pinned = store.isPinned(path: notePath)
 
             if isActiveNote {
@@ -2148,18 +2150,12 @@ struct WorkspaceRootView: View {
                 commandPalettePageSettingsPath = notePath
             }
 
-            addCopy("copy-relative-path", title: "Copy Relative File Path", systemImage: "doc.on.doc",
-                    keywords: ["copy", "path", "relative", "file", "markdown"],
-                    toast: "Copied relative path") { relativePath }
-            addCopy("copy-full-path", title: "Copy Full File Path", systemImage: "doc.on.clipboard",
-                    keywords: ["copy", "full", "absolute", "path", "mirror", "disk", "file"],
-                    toast: "Copied full file path") { fullPath }
-            addCopy("copy-wikilink", title: "Copy Wikilink", systemImage: "link",
-                    keywords: ["copy", "wiki", "wikilink", "link", "reference"],
-                    toast: "Copied wikilink") { wikilink }
-            addCopy("copy-spiti-link", title: "Copy Spiti Link", systemImage: "link.circle",
-                    keywords: ["copy", "spiti", "deep link", "url", "uri", "link"],
-                    toast: "Copied Spiti link") { spitiLink }
+            addCopy("copy-uri", title: "Copy URI", systemImage: "link",
+                    keywords: ["copy", "uri", "url", "link", "spiti", "path", "relative", "deep link"],
+                    toast: "Copied URI") { noteURI }
+            addCopy("copy-full-path", title: "Copy Absolute Path", systemImage: "doc.on.clipboard",
+                    keywords: ["copy", "absolute", "full", "path", "mirror", "disk", "file"],
+                    toast: "Copied absolute path") { fullPath }
             addCopy("copy-markdown", title: "Copy Markdown Content", systemImage: "doc.plaintext",
                     keywords: ["copy", "markdown", "md", "content", "source", "text"],
                     toast: "Copied Markdown content") { store.text(for: notePath) }

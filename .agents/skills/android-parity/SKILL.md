@@ -53,7 +53,14 @@ Run all Android builds, JVM tests, instrumented tests, and USB installs on M1 us
    ```sh
    python3 apps/android/scripts/check-android-guardrails.py
    ```
-2. Push your branch to `origin` and check it out in a disposable worktree on M1 (`~/Work/household`).
+2. Push your branch to `origin`. On M1, fetch that branch using `~/Work/household` and create the worktree in `/private/tmp`. Set `branch` to the pushed branch name and `revision` to the full commit hash before running these commands:
+   ```sh
+   git -C "$HOME/Work/household" fetch origin "refs/heads/$branch"
+   worktree=$(mktemp -d /private/tmp/spiti-android.XXXXXX)
+   git -C "$HOME/Work/household" worktree add --detach "$worktree" "$revision"
+   cd "$worktree"
+   ```
+   Keep native and Gradle outputs in that worktree or in caches outside the mirrored `~/Work` tree. Copy the logs, test reports, screenshots, and delivery APK to their retained destinations before cleanup.
 3. If `crates/notes-peer` changed, rebuild `libnotes_peer.so` (`arm64-v8a,x86_64`) and Kotlin UniFFI bindings on M1:
    ```sh
    apps/android/scripts/build-notes-peer.sh

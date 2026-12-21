@@ -9,6 +9,7 @@
 ## Host Rust
 
 - Build host Rust with `tools/bazelw build //...` and run every host Rust test binary with `tools/bazelw test //...`.
+- On M3, `tools/bazelw` acquires the shared `~/.local/bin/build-slot` for `build`, `coverage`, `fetch`, `mobile-install`, `run`, `test`, and `vendor` before checking available disk space. `SPITI_BAZEL_SKIP_DISK_CHECK` only skips the disk check. Run the wrapper directly so it can acquire the slot itself.
 - Check Rust formatting with `tools/bazelw build --config=fmt-check //...`. Do not add Cargo build, test, lint, formatting, install, or release commands for host Rust.
 - Keep `Cargo.toml` and `Cargo.lock` in sync; `MODULE.bazel` and `rust-toolchain.toml` are authoritative for `rules_rust` and Rust toolchain pins (`crate_universe` reads `Cargo.lock`).
 - Mobile Rust cross-compilation is not migrated yet. Keep `apps/ios/scripts/build-notes-peer.sh`, its UniFFI generation, and future Android `cargo-ndk` builds on Cargo until the Apple and Android rules_rust toolchains, native-library packaging, generated bindings, xcodegen, and the Xcode project move together.
@@ -16,6 +17,7 @@
 ## Spiti+ for Android
 
 - Run all Android test builds, JVM tests, emulator and device tests, and USB deployments on the M1 laptop. Use the Android section of `~/.agents/skills/m1-simulator-tests/SKILL.md` for the tested SSH, Gradle, emulator, and Daylight workflow.
+- Use `~/Work/household` as the Git anchor on M1. Put disposable Android worktrees and native and Gradle build output outside the mirrored `~/Work` tree. Copy test reports, screenshots, and delivery artifacts to the retained evidence location before removing the worktree.
 - Run `python3 apps/android/scripts/check-android-guardrails.py` locally before committing Android changes. Rebuild `libnotes_peer.so` and the Kotlin bindings on M1 with `apps/android/scripts/build-notes-peer.sh` whenever `crates/notes-peer` changes.
 - Push the revision to this repository's `origin` and fetch it on M1 before testing. Use synthetic data for UI and cross-client tests. Include the commit, target device and Android API, and results when reporting verification.
 

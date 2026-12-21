@@ -28,6 +28,7 @@ import sys
 import time
 import uuid
 
+from build_slot import enter_build_slot, is_m3_host
 from xcode_test_results import missing_test_selectors, test_cases
 
 
@@ -117,22 +118,6 @@ def is_m3_disk_admission_enabled(m3_host: bool) -> bool:
     if force in ("1", "true", "yes"):
         return True
     return m3_host
-
-
-def is_m3_host() -> bool:
-    brand = os.environ.get("SPITI_XCODE_VERIFY_TEST_CPU_BRAND")
-    if brand is None:
-        if sys.platform != "darwin":
-            return False
-        try:
-            brand = subprocess.check_output(
-                ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"],
-                text=True,
-                stderr=subprocess.DEVNULL,
-            ).strip()
-        except Exception:
-            brand = ""
-    return "M3" in brand
 
 
 def min_cold_free_gb() -> float:
@@ -540,33 +525,6 @@ def check_selected_tests(result_bundle: pathlib.Path, selectors: list[str]) -> b
     return not missing
 
 
-def enter_build_slot(argv: list[str]) -> int:
-    coordinator = os.environ.get("SPITI_XCODE_VERIFY_TEST_BUILD_SLOT") or str(
-        pathlib.Path.home() / ".local" / "bin" / "build-slot"
-    )
-    script = pathlib.Path(__file__).resolve()
-    # The coordinator supervises the whole worker, including result checks,
-    # export, and cleanup. The admitted worker is not a second CLI entry point.
-    worker = (
-        "import runpy, sys; "
-        "sys.path.insert(0, sys.argv[1]); "
-        "raise SystemExit(runpy.run_path(sys.argv[2])['main'](sys.argv[3:], admitted=True))"
-    )
-    try:
-        os.execv(
-            coordinator,
-            [coordinator, "run", "--label", "Household Xcode", "--",
-             sys.executable, "-c", worker, str(script.parent), str(script), *argv],
-        )
-    except OSError as exc:
-        print(
-            f"tools/xcode-verify: could not start build-slot at {coordinator}: {exc.strerror}. "
-            "Install the M3 build coordinator before running heavy Xcode commands.",
-            file=sys.stderr,
-        )
-        return 2
-
-
 def main(argv: list[str], *, admitted: bool = False) -> int:
     if not argv or (len(argv) == 1 and argv[0] in ("-h", "--help")):
         print(usage(), end="")
@@ -612,9 +570,12 @@ def main(argv: list[str], *, admitted: bool = False) -> int:
         return 2
 
     inspection = is_inspection_invocation(xcode_args)
-    m3_host = is_m3_host()
+    m3_host = is_m3_host(os.environ.get("SPITI_XCODE_VERIFY_TEST_CPU_BRAND"))
     if m3_host and not inspection and not admitted:
-        return enter_build_slot(argv)
+        return enter_build_slot(
+            pathlib.Path(__file__).resolve(), "Household Xcode",
+            "SPITI_XCODE_VERIFY_TEST_BUILD_SLOT", argv,
+        )
 
     try:
         cache_dir = resolve_cache_dir()

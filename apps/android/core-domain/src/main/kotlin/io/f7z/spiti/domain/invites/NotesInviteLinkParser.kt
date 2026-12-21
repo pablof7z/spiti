@@ -64,6 +64,40 @@ object NotesInviteLinkParser {
         return "spiti://pair#$PAIR_PREFIX$token"
     }
 
+    fun slugifyGroupName(name: String): String {
+        val out = StringBuilder()
+        var prevDash = false
+        for (ch in name) {
+            val isAsciiAlphaNum = ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9'
+            if (isAsciiAlphaNum) {
+                out.append(ch.lowercaseChar())
+                prevDash = false
+            } else if (out.isNotEmpty() && !prevDash) {
+                out.append('-')
+                prevDash = true
+            }
+        }
+        while (out.endsWith("-")) {
+            out.setLength(out.length - 1)
+        }
+        return out.toString()
+    }
+
+    fun buildNoteUri(groupName: String?, logicalPath: String, itemId: String? = null): String? {
+        val trimmed = logicalPath.trim()
+        if (trimmed.isEmpty()) return null
+        val normalizedPath = if (trimmed.startsWith("/")) trimmed else "/$trimmed"
+        val slug = groupName?.let(::slugifyGroupName).orEmpty()
+        val host = slug.ifEmpty { LOCAL_GROUP_TOKEN }
+        val sb = StringBuilder("spiti://")
+        sb.append(host)
+        sb.append(percentEncodeQueryValue(normalizedPath))
+        if (!itemId.isNullOrEmpty()) {
+            sb.append("?item=").append(percentEncodeQueryValue(itemId))
+        }
+        return sb.toString()
+    }
+
     fun buildNoteDeepLinkUrl(groupId: String?, path: String, itemId: String? = null): String? {
         val normalizedPath = WorkspacePath.normalize(path) ?: return null
         val normalizedGroup = when {

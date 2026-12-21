@@ -1,108 +1,108 @@
-#!/bin/sh
-set -eu
+#!/usr/bin/env python3
+"""Run Household Bazel with M3 build admission and a short test TMPDIR."""
 
-workspace=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+from __future__ import annotations
 
-# M3-only cold-build disk admission guard.
-# Advisory admission check only (does not reserve disk space across concurrent
-# cold launches). Unchanged on Linux CI / non-M3 hosts, always allows cleanup &
-# inspection commands, and passes through genuinely warm Bazel output bases.
-python3 - "$workspace" "$@" <<'PY'
-import getpass, hashlib, os, pathlib, shutil, subprocess, sys
+import getpass
+import hashlib
+import os
+import pathlib
+import shutil
+import sys
 
-workspace_raw = sys.argv[1]
-argv = sys.argv[2:]
+from build_slot import enter_build_slot, is_m3_host
 
-if os.environ.get("SPITI_BAZEL_SKIP_DISK_CHECK", "").strip() in ("1", "true", "yes"):
-    sys.exit(0)
 
-force = os.environ.get("SPITI_BAZEL_ADMISSION_FORCE", "").strip()
-if force in ("0", "false", "no"):
-    sys.exit(0)
-if force not in ("1", "true", "yes"):
-    if sys.platform != "darwin":
-        sys.exit(0)
-    brand = os.environ.get("SPITI_BAZEL_TEST_CPU_BRAND")
-    if brand is None:
-        try:
-            brand = subprocess.check_output(
-                ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"],
-                text=True,
-                stderr=subprocess.DEVNULL,
-            ).strip()
-        except Exception:
-            brand = ""
-    if "M3" not in brand:
-        sys.exit(0)
-
+# Value-taking startup flags from Bazel's client parser. A space-separated
+# value can look like a subcommand, so identify it before classifying the run.
 STARTUP_VALUE_FLAGS = {
-    "--output_base",
-    "--output_user_root",
-    "--install_base",
     "--bazelrc",
     "--blazerc",
-    "--max_idle_secs",
+    "--command_port",
     "--connect_timeout_secs",
-    "--local_startup_timeout_secs",
-    "--host_jvm_args",
-    "--server_javabase",
-    "--failure_detail_out",
     "--digest_function",
-    "--macos_qos_class",
-    "--unix_digest_hash_attribute_name",
+    "--experimental_cgroup_parent",
+    "--extra_classpath",
+    "--failure_detail_out",
+    "--host_jvm_args",
+    "--host_jvm_profile",
+    "--install_base",
+    "--invocation_policy",
     "--io_nice_level",
+    "--local_startup_timeout_secs",
+    "--macos_qos_class",
+    "--max_idle_secs",
+    "--output_base",
+    "--output_user_root",
+    "--server_javabase",
+    "--server_jvm_out",
+    "--unix_digest_hash_attribute_name",
 }
-ALLOCATING_COMMANDS = {"build", "test", "run", "coverage"}
+ALLOCATING_COMMANDS = {"build", "coverage", "fetch", "mobile-install", "run", "test", "vendor"}
 
-output_base_arg = None
-output_user_root_arg = None
-command = None
 
-i = 0
-while i < len(argv):
-    tok = argv[i]
-    if tok == "--":
+def parse_startup(argv: list[str]) -> tuple[str | None, str | None, str | None]:
+    output_base_arg = None
+    output_user_root_arg = None
+    command = None
+
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--":
+            break
+        if tok.startswith("-"):
+            if tok.startswith("--output_base="):
+                output_base_arg = tok.split("=", 1)[1]
+            elif tok == "--output_base" and i + 1 < len(argv):
+                output_base_arg = argv[i + 1]
+                i += 1
+            elif tok.startswith("--output_user_root="):
+                output_user_root_arg = tok.split("=", 1)[1]
+            elif tok == "--output_user_root" and i + 1 < len(argv):
+                output_user_root_arg = argv[i + 1]
+                i += 1
+            elif tok in STARTUP_VALUE_FLAGS and i + 1 < len(argv):
+                i += 1
+            i += 1
+            continue
+        command = tok
         break
-    if tok.startswith("-"):
-        if tok.startswith("--output_base="):
-            output_base_arg = tok.split("=", 1)[1]
-        elif tok == "--output_base" and i + 1 < len(argv):
-            output_base_arg = argv[i + 1]
-            i += 1
-        elif tok.startswith("--output_user_root="):
-            output_user_root_arg = tok.split("=", 1)[1]
-        elif tok == "--output_user_root" and i + 1 < len(argv):
-            output_user_root_arg = argv[i + 1]
-            i += 1
-        elif tok in STARTUP_VALUE_FLAGS and i + 1 < len(argv):
-            i += 1
-        i += 1
-        continue
-    command = tok
-    break
 
-# Always allow cleanup, inspection, and unknown/help invocations without blocking.
-if command not in ALLOCATING_COMMANDS:
-    sys.exit(0)
+    return command, output_base_arg, output_user_root_arg
 
-workspace_real = os.path.realpath(workspace_raw)
-if output_base_arg:
-    ob_path = pathlib.Path(output_base_arg).expanduser()
-    if not ob_path.is_absolute():
-        ob_path = pathlib.Path(workspace_real) / ob_path
-    output_base = pathlib.Path(os.path.realpath(str(ob_path)))
-else:
-    if output_user_root_arg:
-        our_path = pathlib.Path(output_user_root_arg).expanduser()
-        if not our_path.is_absolute():
-            our_path = pathlib.Path(workspace_real) / our_path
-        output_user_root = pathlib.Path(os.path.realpath(str(our_path)))
+
+def disk_admission_enabled(m3_host: bool) -> bool:
+    if os.environ.get("SPITI_BAZEL_SKIP_DISK_CHECK", "").strip() in ("1", "true", "yes"):
+        return False
+    force = os.environ.get("SPITI_BAZEL_ADMISSION_FORCE", "").strip()
+    if force in ("0", "false", "no"):
+        return False
+    return force in ("1", "true", "yes") or m3_host
+
+
+def resolve_output_base(
+    workspace_real: str, output_base_arg: str | None, output_user_root_arg: str | None
+) -> pathlib.Path:
+    if output_base_arg:
+        ob_path = pathlib.Path(output_base_arg).expanduser()
+        if not ob_path.is_absolute():
+            ob_path = pathlib.Path(workspace_real) / ob_path
+        output_base = pathlib.Path(os.path.realpath(str(ob_path)))
     else:
-        output_user_root = (
-            pathlib.Path.home() / "Library" / "Caches" / "bazel" / f"_bazel_{getpass.getuser()}"
-        )
-    digest = hashlib.md5(workspace_real.encode("utf-8")).hexdigest()
-    output_base = output_user_root / digest
+        if output_user_root_arg:
+            our_path = pathlib.Path(output_user_root_arg).expanduser()
+            if not our_path.is_absolute():
+                our_path = pathlib.Path(workspace_real) / our_path
+            output_user_root = pathlib.Path(os.path.realpath(str(our_path)))
+        else:
+            output_user_root = (
+                pathlib.Path.home() / "Library" / "Caches" / "bazel" / f"_bazel_{getpass.getuser()}"
+            )
+        digest = hashlib.md5(workspace_real.encode("utf-8")).hexdigest()
+        output_base = output_user_root / digest
+
+    return output_base
 
 
 def is_genuinely_warm(ob: pathlib.Path) -> bool:
@@ -128,43 +128,53 @@ def is_genuinely_warm(ob: pathlib.Path) -> bool:
     return False
 
 
-if is_genuinely_warm(output_base):
-    sys.exit(0)
+def check_disk(command: str, output_base: pathlib.Path) -> int:
+    if is_genuinely_warm(output_base):
+        return 0
 
-try:
-    min_free_gb = float(os.environ.get("SPITI_BAZEL_MIN_COLD_FREE_GB", "60"))
-except ValueError:
-    min_free_gb = 60.0
-min_free_bytes = max(0, int(min_free_gb * 1024 * 1024 * 1024))
+    try:
+        min_free_gb = float(os.environ.get("SPITI_BAZEL_MIN_COLD_FREE_GB", "60"))
+    except ValueError:
+        min_free_gb = 60.0
+    min_free_bytes = max(0, int(min_free_gb * 1024 * 1024 * 1024))
 
-override_free = os.environ.get("SPITI_BAZEL_TEST_FREE_BYTES")
-if override_free is not None:
-    avail_bytes = max(0, int(override_free))
-else:
-    probe = output_base
-    while not probe.exists() and probe != probe.parent:
-        probe = probe.parent
-    avail_bytes = shutil.disk_usage(probe).free
+    override_free = os.environ.get("SPITI_BAZEL_TEST_FREE_BYTES")
+    if override_free is not None:
+        avail_bytes = max(0, int(override_free))
+    else:
+        probe = output_base
+        while not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+        avail_bytes = shutil.disk_usage(probe).free
 
-if avail_bytes < min_free_bytes:
-    avail_gb = avail_bytes / (1024 ** 3)
-    print(
-        f"tools/bazelw: refusing cold Bazel `{command}` on M3: {avail_gb:.1f} GiB free < "
-        f"{min_free_gb:g} GiB reserve (output_base={output_base} has no reusable warm cache). "
-        f"Reuse an existing warm checkout, reclaim stopped worktrees via tools/worktree-rm, "
-        f"or set SPITI_BAZEL_SKIP_DISK_CHECK=1 to override.",
-        file=sys.stderr,
-        flush=True,
-    )
-    sys.exit(2)
-PY
+    if avail_bytes < min_free_bytes:
+        avail_gb = avail_bytes / (1024 ** 3)
+        print(
+            f"tools/bazelw: refusing cold Bazel `{command}` on M3: {avail_gb:.1f} GiB free < "
+            f"{min_free_gb:g} GiB reserve (output_base={output_base} has no reusable warm cache). "
+            f"Reuse an existing warm checkout, reclaim stopped worktrees via tools/worktree-rm, "
+            f"or set SPITI_BAZEL_SKIP_DISK_CHECK=1 to override.",
+            file=sys.stderr,
+            flush=True,
+        )
+        return 2
+    return 0
 
+
+# Keep the existing foreground Bazel client, SDK setup, and short socket paths.
+# This shell runs inside the supervised worker and retains the caller's stdin.
+BAZEL_WORKER = r"""set -eu
+workspace=$1
+shift
 # Keep macOS Unix-domain socket paths below SUN_LEN inside test sandboxes.
 task_tmp=$(mktemp -d /tmp/spiti-bazel.XXXXXX)
 cleanup() {
   rm -rf -- "$task_tmp"
 }
-trap cleanup EXIT HUP INT TERM
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 export TMPDIR="$task_tmp"
 
 if [ "$(uname -s)" = Darwin ]; then
@@ -180,5 +190,25 @@ if [ "$(uname -s)" = Darwin ]; then
   export BAZEL_LINKOPTS="-isysroot:$spiti_macos_sdk${BAZEL_LINKOPTS:+:$BAZEL_LINKOPTS}"
 fi
 
-cd "$workspace"
+cd -- "$workspace"
 "${SPITI_BAZEL_BIN:-bazel}" "$@"
+"""
+
+
+def main(argv: list[str], *, admitted: bool = False) -> int:
+    script = pathlib.Path(__file__).resolve()
+    workspace = str(script.parent.parent)
+    command, output_base, output_user_root = parse_startup(argv)
+    if command in ALLOCATING_COMMANDS:
+        m3_host = is_m3_host(os.environ.get("SPITI_BAZEL_TEST_CPU_BRAND"))
+        if m3_host and not admitted:
+            return enter_build_slot(script, "Household Bazel", "SPITI_BAZEL_TEST_BUILD_SLOT", argv)
+        if disk_admission_enabled(m3_host):
+            result = check_disk(command, resolve_output_base(workspace, output_base, output_user_root))
+            if result:
+                return result
+    os.execv("/bin/sh", ["/bin/sh", "-c", BAZEL_WORKER, str(script), workspace, *argv])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

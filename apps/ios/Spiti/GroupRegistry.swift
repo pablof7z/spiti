@@ -177,6 +177,24 @@ struct GroupRegistry: Codable, Equatable {
         groups.first { $0.groupID == groupID }
     }
 
+    func entry(matchingGroupName name: String) -> JoinedGroupEntry? {
+        let slug = SpitiNoteDeepLink.slugifyGroupName(name)
+        return sortedGroups.first { entry in
+            entry.name.localizedCaseInsensitiveCompare(name) == .orderedSame
+                || (!slug.isEmpty && SpitiNoteDeepLink.slugifyGroupName(entry.name) == slug)
+        }
+    }
+
+    func entry(matching deepLink: SpitiNoteDeepLink) -> JoinedGroupEntry? {
+        if let groupID = deepLink.groupID {
+            return entry(forGroupID: groupID)
+        }
+        if let groupName = deepLink.groupName {
+            return entry(matchingGroupName: groupName)
+        }
+        return nil
+    }
+
     func entry(forLocation location: WorkspaceLocation) -> JoinedGroupEntry? {
         groups.first { $0.location == location }
     }
