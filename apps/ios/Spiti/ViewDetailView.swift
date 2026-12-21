@@ -417,7 +417,7 @@ struct ViewDetailView: View {
         let message: String
 
         private var configuration: UIContentUnavailableConfiguration {
-            let configuration = UIContentUnavailableConfiguration.empty()
+            var configuration = UIContentUnavailableConfiguration.empty()
             configuration.image = UIImage(systemName: "exclamationmark.triangle")
             configuration.text = "Invalid View"
             configuration.secondaryText = message

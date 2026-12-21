@@ -25,7 +25,7 @@ use crate::{
         evaluate_search_query,
     },
     outline::OrderedPatches,
-    search_engine::{SearchEngineRequest, SearchRoster},
+    search_engine::{SearchEngineRequest, SearchRoster, engine_presence},
     tree_edit,
     workspace_peer::ReadNoteOutcome,
     write_tx::EditSession,
@@ -656,23 +656,7 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                     let presence_json: Vec<serde_json::Value> = search_notes
                         .presence
                         .into_iter()
-                        .map(|item| {
-                            serde_json::json!({
-                                "path": item.path,
-                                "activeCount": item.active.len(),
-                                "lastSeenMs": item.last_seen_ms,
-                                "lastEndpoint": item.last_endpoint,
-                                "lastPresentity": item.last_presentity,
-                                "lastName": item.last_name,
-                                "active": item.active.into_iter().map(|p| serde_json::json!({
-                                    "endpoint": p.endpoint,
-                                    "presentity": p.presentity,
-                                    "name": p.name,
-                                    "editing": p.editing,
-                                    "activity": p.activity,
-                                })).collect::<Vec<_>>(),
-                            })
-                        })
+                        .map(engine_presence)
                         .collect();
                     let mut body = serde_json::json!(SearchEngineRequest {
                         group_id: group_id_str,

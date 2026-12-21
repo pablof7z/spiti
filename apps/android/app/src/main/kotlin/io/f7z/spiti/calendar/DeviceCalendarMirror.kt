@@ -137,9 +137,9 @@ class DeviceCalendarMirror(
                 if (saveMode(key, CalendarMirrorMode.REMOVE_PENDING)) removePending(key)
                 return
             }
-            val unavailable = ViewEvaluator.unavailableProperty(view, state.index)
-            if (unavailable != null) {
-                setMessage(key, "Property '$unavailable' is unavailable. The calendar has kept its last events.")
+            val validationError = ViewEvaluator.validationError(view, state.index)
+            if (validationError != null) {
+                setMessage(key, "$validationError The calendar has kept its last events.")
                 return
             }
             if (!hasPermissions()) {

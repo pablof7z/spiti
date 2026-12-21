@@ -1815,7 +1815,7 @@ enum ViewDocument {
             showMatchingCount = try c.decodeIfPresent(Bool.self, forKey: .showMatchingCount)
             showUnreadIndicator = try c.decodeIfPresent(Bool.self, forKey: .showUnreadIndicator)
             rowProperties = try RowPropertyKey.unique(c.decodeIfPresent([RowPropertyKey].self, forKey: .rowProperties))
-            limit = try c.decodeIfPresent(Int.self, forKey: .limit)
+            limit = try SortSpec.validatedLimit(c.decodeIfPresent(Int.self, forKey: .limit))
         }
 
         func encode(to encoder: Encoder) throws {
@@ -1991,6 +1991,11 @@ enum ViewDocument {
             fallbackIcon: icon,
             inheritBaseIcon: false
         )
+    }
+
+    static func executionSourceView(path: String, markdown: String) throws -> WorkspaceView {
+        let (payload, title, icon) = try executionDefinition(path: path, markdown: markdown)
+        return materialize(payload, path: path, title: title, icon: icon)
     }
 
     private static func executionDefinition(

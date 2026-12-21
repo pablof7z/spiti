@@ -114,6 +114,7 @@ def verify(cli: Path, engine: Path, root: Path) -> None:
         spiti("edit", "/views/visible", "--content-file", "-", "--prop", "type=view",
               body='```spiti-view\n{}\n```\n')
         assert spiti("ls", "--view", "/views/derived") == "/views/visible"
+        assert set(spiti("ls").splitlines()) == set(spiti("ls", "--sort=title").splitlines())
 
         spiti("edit", "/archive.md", "--content-file", "-", body="# Active second suffix\n")
         spiti("edit", "/collision-host", "--content-file", "-", body="# Host\n\n- [Literal](archive.md)\n")

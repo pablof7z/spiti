@@ -40,22 +40,49 @@ data class ViewEvaluationResult(
 }
 
 object ViewEvaluator {
-    fun unavailableProperty(view: WorkspaceView, index: WorkspaceIndex): String? {
+    fun validationError(view: WorkspaceView, index: WorkspaceIndex): String? {
         val unavailable = index.unavailablePropertyKeys
-        if (unavailable.isEmpty()) return null
-        fun firstUnavailable(group: FilterGroup): String? = group.children.firstNotNullOfOrNull { node ->
+        fun firstInvalid(group: FilterGroup): String? = group.children.firstNotNullOfOrNull { node ->
             when (node) {
-                is FilterNode.Group -> firstUnavailable(node.group)
-                is FilterNode.Rule -> (node.rule.field as? FilterField.Property)?.key
-                    ?.takeIf { PropertySchema.normalizeKey(it) in unavailable }
+                is FilterNode.Group -> firstInvalid(node.group)
+                is FilterNode.Rule -> {
+                    val key = (node.rule.field as? FilterField.Property)?.key
+                    if (key == null) null else validateProperty(key, node.rule, index)
+                }
             }
         }
-        val columnProperty = if (view.viewAs == ViewPresentation.KANBAN) {
-            view.effectiveKanbanConfig.columns.filterNot { it.isFallback }.firstNotNullOfOrNull { firstUnavailable(it.filter) }
+        val columnError = if (view.viewAs == ViewPresentation.KANBAN) {
+            view.effectiveKanbanConfig.columns.filterNot { it.isFallback }.firstNotNullOfOrNull { firstInvalid(it.filter) }
         } else null
-        return firstUnavailable(view.filter) ?: columnProperty ?: view.sort.clauses.firstNotNullOfOrNull { clause ->
+        return firstInvalid(view.filter) ?: columnError ?: view.sort.clauses.firstNotNullOfOrNull { clause ->
             (clause.key as? SortKey.Property)?.key?.takeIf { PropertySchema.normalizeKey(it) in unavailable }
+                ?.let { "Property ‘$it’ is unavailable in this group." }
         }
+    }
+
+    private fun validateProperty(key: String, rule: FilterRule, index: WorkspaceIndex): String? {
+        if (PropertySchema.normalizeKey(key) in index.unavailablePropertyKeys) {
+            return "Property ‘$key’ is unavailable in this group."
+        }
+        val type = index.propertyRegistry.explicitType(key) ?: return null
+        val op = rule.op
+        if (op == FilterOperator.EXISTS || op == FilterOperator.IS_EMPTY) return null
+        val equality = op in setOf(FilterOperator.EQUALS, FilterOperator.NOT_EQUALS, FilterOperator.IN_LIST, FilterOperator.NOT_IN_LIST)
+        val ordered = op in setOf(FilterOperator.LESS_THAN, FilterOperator.LESS_THAN_OR_EQUAL, FilterOperator.GREATER_THAN, FilterOperator.GREATER_THAN_OR_EQUAL)
+        val allowed = when (type) {
+            PropertyType.NUMBER -> equality || ordered
+            PropertyType.BOOLEAN, PropertyType.ENTITY_MEMBER -> equality
+            PropertyType.DATE, PropertyType.DATETIME, PropertyType.DATE_RANGE -> ordered ||
+                op == FilterOperator.EQUALS || op == FilterOperator.NOT_EQUALS
+            PropertyType.PATH -> equality || op == FilterOperator.STARTS_WITH
+            PropertyType.STRING -> equality || op == FilterOperator.CONTAINS || op == FilterOperator.STARTS_WITH
+        }
+        if (!allowed) return "This operator cannot be used with ‘$key’."
+        if (type == PropertyType.NUMBER && (rule.value.listValue.isEmpty() ||
+                rule.value.listValue.any { it.trim().toDoubleOrNull()?.isFinite() != true })) {
+            return "Property ‘$key’ requires a finite numeric operand."
+        }
+        return null
     }
 
     class Context(
@@ -81,7 +108,7 @@ object ViewEvaluator {
         extraSearchText: String = "",
         context: Context
     ): ViewEvaluationResult {
-        if (unavailableProperty(view, context.index) != null) {
+        if (validationError(view, context.index) != null) {
             return ViewEvaluationResult.EMPTY
         }
         var effectiveGroup = view.filter

@@ -1022,8 +1022,8 @@ private fun WorkspaceViewContent(
     },
     resolve: (WorkspaceView) -> ViewResolution = { draft ->
         val resolution = state.resolveViewForExecution(draft)
-        val unavailable = resolution.resolvedView?.let { ViewEvaluator.unavailableProperty(it, state.index) }
-        if (unavailable == null) resolution else ViewResolution.InvalidDefinition("Property ‘$unavailable’ is unavailable in this group.")
+        val validationError = resolution.resolvedView?.let { ViewEvaluator.validationError(it, state.index) }
+        if (validationError == null) resolution else ViewResolution.InvalidDefinition(validationError)
     },
 ) {
     ViewScreen(

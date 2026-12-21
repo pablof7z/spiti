@@ -43,6 +43,20 @@ pub struct PeerNotePresence {
     pub last_name: String,
 }
 
+impl PeerNotePresence {
+    fn from_summary(path: String, summary: &crate::presence::NotePresenceSummary) -> Self {
+        Self {
+            path,
+            properties: summary.properties(),
+            active: summary.active.clone(),
+            last_seen_ms: summary.last_seen_ms,
+            last_endpoint: summary.last_endpoint.clone(),
+            last_presentity: summary.last_presentity.clone(),
+            last_name: summary.last_name.clone(),
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum WorkspaceError {
     #[error("Could not open notes storage")]
@@ -140,6 +154,12 @@ impl PropertyReadContext {
     pub fn people(&self) -> Option<&People> {
         self.people.as_ref()
     }
+
+    pub fn note_presence(&self, room: &str, path: &str) -> Option<PeerNotePresence> {
+        self.presence
+            .get(room)
+            .map(|summary| PeerNotePresence::from_summary(path.to_owned(), summary))
+    }
 }
 
 pub struct SearchNoteSnapshot {
@@ -152,6 +172,7 @@ pub struct SearchNoteSnapshot {
     pub notes: Vec<SearchNote>,
 }
 
+#[derive(Clone, Debug)]
 pub struct SearchNote {
     pub path: String,
     pub markdown: String,
@@ -1928,15 +1949,7 @@ impl LocalNotes {
             .into_iter()
             .filter_map(|summary| {
                 let path = notes.get(summary.room.as_str())?.as_str().to_owned();
-                Some(PeerNotePresence {
-                    path,
-                    properties: summary.properties(),
-                    active: summary.active,
-                    last_seen_ms: summary.last_seen_ms,
-                    last_endpoint: summary.last_endpoint,
-                    last_presentity: summary.last_presentity,
-                    last_name: summary.last_name,
-                })
+                Some(PeerNotePresence::from_summary(path, &summary))
             })
             .collect()
     }

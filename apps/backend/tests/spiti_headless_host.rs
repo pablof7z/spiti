@@ -114,6 +114,8 @@ fn make_ctx(
         properties: Default::default(),
         unavailable_property_keys: Vec::new(),
         search_roster: Default::default(),
+        related_notes: Vec::new(),
+        presence: None,
         body: Some("# Note\n".to_owned()),
         diff: None,
         archived_at_event: false,

@@ -47,7 +47,7 @@ struct Query {
 }
 
 impl Query {
-    fn notes(args: NoteQueryArgs, prefix: Option<&str>) -> Result<Self> {
+    fn notes(args: NoteQueryArgs, prefix: Option<&str>, include_view_notes: bool) -> Result<Self> {
         let mut rules = Vec::new();
         if let Some(prefix) = prefix {
             rules.push(json!(["path", "under", prefix]));
@@ -72,6 +72,7 @@ impl Query {
                 "filter": {"all": rules},
                 "sort": args.sort,
                 "limit": args.limit,
+                "includeViewNotes": include_view_notes,
             })),
         })
     }
@@ -81,7 +82,7 @@ pub(crate) async fn list_query(socket: &Path, group: Option<&str>, args: ListArg
     let evaluated = evaluate(
         socket,
         group,
-        Query::notes(args.query, args.prefix.as_deref())?,
+        Query::notes(args.query, args.prefix.as_deref(), true)?,
     )
     .await?;
     let notes = evaluated.list()?;
@@ -101,7 +102,7 @@ pub(crate) async fn read_query(socket: &Path, group: Option<&str>, args: ReadArg
         "use either a note path or query options"
     );
     ensure!(args.depth.is_none(), "--depth requires an exact note path");
-    let evaluated = evaluate(socket, group, Query::notes(args.query, None)?).await?;
+    let evaluated = evaluate(socket, group, Query::notes(args.query, None, false)?).await?;
     match evaluated.read(args.json)? {
         QueryRead::Json(note) => print_json(&note)?,
         QueryRead::Markdown(text) => print!("{text}"),

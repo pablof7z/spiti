@@ -129,6 +129,7 @@ enum ViewEvaluator {
         let propertyRows: QueryPropertyRows
         let unavailablePropertyKeys: Set<String>
         let candidatePath: String?
+        let includeViewNotes: Bool
 
         init(
             index: WorkspaceIndex,
@@ -145,7 +146,8 @@ enum ViewEvaluator {
             isScopeHidden: ((String) -> Bool)? = nil,
             livePropertiesByPath: [String: [String: PropertyObservation]]? = nil,
             unavailablePropertyKeys: Set<String> = [],
-            candidatePath: String? = nil
+            candidatePath: String? = nil,
+            includeViewNotes: Bool = false
         ) {
             self.index = index
             self.textForPath = textForPath
@@ -173,6 +175,7 @@ enum ViewEvaluator {
             )
             self.unavailablePropertyKeys = unavailablePropertyKeys
             self.candidatePath = candidatePath
+            self.includeViewNotes = includeViewNotes
         }
 
         var itemSortContext: ItemSortContext {
@@ -237,8 +240,15 @@ enum ViewEvaluator {
                 if unavailable.contains(PropertySchema.normalizeKey(key)) {
                     throw ViewQueryError.invalid("Property '\(key)' is unavailable in this group.")
                 }
-                guard registry.registeredType(forKey: key) == .number,
-                      rule.op.requiresValue else { continue }
+                guard let type = registry.registeredType(forKey: key) else { continue }
+                let allowed = rule.field.allowedOperators(for: type)
+                let scalarMembership = (type == .number || type == .boolean)
+                    && (rule.op == .inList || rule.op == .notInList)
+                let negatedDate = type.isTemporal && rule.op == .notEquals
+                guard allowed.contains(rule.op) || scalarMembership || negatedDate else {
+                    throw ViewQueryError.invalid("Operator '\(rule.op.label)' cannot be used with '\(key)'.")
+                }
+                guard type == .number, rule.op.requiresValue else { continue }
                 guard !rule.value.listValue.isEmpty,
                       rule.value.listValue.allSatisfy({
                           if case .number = PropertySchema.parseValue($0, as: .number) { return true }
@@ -894,7 +904,7 @@ enum ViewEvaluator {
 
         var matched: [WorkspaceEntrySummary] = []
         var matchingPaths = Set<String>()
-        let includeViewNotes = explicitlyQueriesViewNotes(group)
+        let includeViewNotes = context.includeViewNotes || explicitlyQueriesViewNotes(group)
         var candidateIDs = searchIndex.planEntryCandidates(
             group: group,
             contactsOnlyDefault: contactsOnlyDefault,
@@ -1500,8 +1510,11 @@ enum ViewEvaluator {
                   case .number(let actualNum, _) = PropertySchema.parseValue(trimmedActual, as: .number) else {
                 return op == .notEquals || op == .notInList
             }
-            let wantedNums = value.listValue.compactMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-            guard let targetNum = wantedNums.first else { return false }
+            let wantedNums = value.listValue.compactMap { raw -> Double? in
+                guard case .number(let number, _) = PropertySchema.parseValue(raw, as: .number) else { return nil }
+                return number
+            }
+            guard wantedNums.count == value.listValue.count, let targetNum = wantedNums.first else { return false }
             switch op {
             case .equals, .inList: return wantedNums.contains(actualNum)
             case .notEquals, .notInList: return !wantedNums.contains(actualNum)
@@ -1509,7 +1522,7 @@ enum ViewEvaluator {
             case .lessThanOrEqual: return actualNum <= targetNum
             case .greaterThan: return actualNum > targetNum
             case .greaterThanOrEqual: return actualNum >= targetNum
-            default: return true
+            default: return false
             }
 
         case .boolean:
@@ -1524,11 +1537,11 @@ enum ViewEvaluator {
                 default: return nil
                 }
             }
-            guard !wantedBools.isEmpty else { return false }
+            guard !wantedBools.isEmpty, wantedBools.count == value.listValue.count else { return false }
             switch op {
             case .equals, .inList: return wantedBools.contains(actualBool)
             case .notEquals, .notInList: return !wantedBools.contains(actualBool)
-            default: return true
+            default: return false
             }
 
         case .entityMember:

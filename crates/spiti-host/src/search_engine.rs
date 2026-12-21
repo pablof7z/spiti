@@ -206,6 +206,24 @@ impl EvaluatedSearch {
     }
 }
 
+pub(crate) fn engine_presence(item: notes_peer::PeerNotePresence) -> Value {
+    serde_json::json!({
+        "path": item.path,
+        "activeCount": item.active.len(),
+        "lastSeenMs": item.last_seen_ms,
+        "lastEndpoint": item.last_endpoint,
+        "lastPresentity": item.last_presentity,
+        "lastName": item.last_name,
+        "active": item.active.into_iter().map(|peer| serde_json::json!({
+            "endpoint": peer.endpoint,
+            "presentity": peer.presentity,
+            "name": peer.name,
+            "editing": peer.editing,
+            "activity": peer.activity,
+        })).collect::<Vec<_>>(),
+    })
+}
+
 /// Wire request shared by CLI search and hook evaluation.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

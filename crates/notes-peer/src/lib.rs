@@ -19,9 +19,9 @@ pub mod markdown;
 pub mod pairing;
 pub use ffi::{
     LocalNotes, LogicalPathMapping, PeerAssetMeta, PeerAttachmentKind, PeerDevice, PeerInviteInfo,
-    PeerNoteChange, PeerNoteWrite, PeerRoster, PeerWorkspaceMoveResult, PropertyReadContext,
-    ResolvedWorkspaceLink, SearchNote, SearchNoteSnapshot, WorkspaceError, inspect_invite,
-    linked_devices_at_state_path, remove_device_at_state_path,
+    PeerNoteChange, PeerNotePresence, PeerNoteWrite, PeerRoster, PeerWorkspaceMoveResult,
+    PropertyReadContext, ResolvedWorkspaceLink, SearchNote, SearchNoteSnapshot, WorkspaceError,
+    inspect_invite, linked_devices_at_state_path, remove_device_at_state_path,
 };
 pub use pairing::{
     DevicePairingHost, PairedGroupResult, PairingTransferResult, is_valid_pairing_token,

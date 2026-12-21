@@ -3256,7 +3256,7 @@ final class WorkspaceStore: ObservableObject {
 
     var allViews: [WorkspaceView] {
         linkMetadata.entries
-            .filter(\.isView)
+            .filter { $0.isView && activeFilePaths.contains($0.path) }
             .compactMap { view(at: $0.path) }
             .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
@@ -3269,6 +3269,11 @@ final class WorkspaceStore: ObservableObject {
             return logical
         }
         return nil
+    }
+
+    func viewDefinitionForInlineExecution(at path: String) -> WorkspaceView? {
+        guard let storage = resolveViewPath(path) else { return nil }
+        return try? ViewDocument.executionSourceView(path: storage, markdown: text(for: storage))
     }
 
     func view(at path: String) -> WorkspaceView? {

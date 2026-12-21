@@ -131,6 +131,7 @@ object ViewDocument {
     enum class Option(val wireKey: String) {
         FILTER("where"),
         SORT("sort"),
+        LIMIT("limit"),
         PRESENTATION("viewAs"),
         NOTES_LAYOUT("notesLayout"),
         TODO_LAYOUT("todoLayout"),
@@ -161,7 +162,8 @@ object ViewDocument {
     ) {
         internal val authoredOptions: Set<Option> get() = buildSet {
             if (filter != null) add(Option.FILTER)
-            if (sort != null || limit != null) add(Option.SORT)
+            if (sort != null) add(Option.SORT)
+            if (limit != null) add(Option.LIMIT)
             if (viewAs != null) add(Option.PRESENTATION)
             if (notesLayout != null) add(Option.NOTES_LAYOUT)
             if (todoLayout != null) add(Option.TODO_LAYOUT)
@@ -188,6 +190,8 @@ object ViewDocument {
 
     private fun WorkspaceView.blockPayload(): BlockPayload {
         val fields = authoredOptions
+        val explicitLimit = if (fields?.contains(Option.LIMIT) == true) sort.limit?.toInt() else null
+        val ordering = if (explicitLimit != null) sort.copy(limit = null) else sort
         fun <T> option(key: Option, value: T, isDefault: Boolean): T? =
             if (fields == null || key in fields || !isDefault) value else null
         return BlockPayload(
@@ -195,7 +199,7 @@ object ViewDocument {
             icon = icon,
             extendsPath = extendsPath,
             filter = option(Option.FILTER, filter, filter.isEmpty),
-            sort = option(Option.SORT, sort, sort == SortSpec.DEFAULT_RECENT),
+            sort = option(Option.SORT, ordering, ordering == SortSpec.DEFAULT_RECENT),
             viewAs = option(Option.PRESENTATION, viewAs, viewAs == ViewPresentation.NOTES),
             notesLayout = option(Option.NOTES_LAYOUT, notesLayout, notesLayout == NotesViewLayout.LIST),
             todoLayout = option(Option.TODO_LAYOUT, todoLayout, todoLayout == TodoViewLayout.NESTED),
@@ -203,7 +207,7 @@ object ViewDocument {
             kanbanConfig = kanbanConfig,
             showMatchingCount = option(Option.SHOW_COUNT, showMatchingCount, showMatchingCount),
             showUnreadIndicator = option(Option.SHOW_UNREAD, showUnreadIndicator, !showUnreadIndicator),
-            limit = null,
+            limit = explicitLimit,
         )
     }
 
@@ -238,7 +242,7 @@ object ViewDocument {
             kanbanConfig = wire.decodeKanban(strict),
             showMatchingCount = wire.decode<Boolean>("showMatchingCount"),
             showUnreadIndicator = wire.decode<Boolean>("showUnreadIndicator"),
-            limit = wire.decode<Int>("limit"),
+            limit = SortSpec.validatedLimit(wire.decode<Int>("limit")?.toLong())?.toInt(),
         )
     }.getOrNull()
 
@@ -393,6 +397,7 @@ object ViewDocument {
             val previous = priorFields[Option.SORT.wireKey].takeIf { sort == priorPayload?.sort }
             fields[Option.SORT.wireKey] = previous ?: ViewQueryWire.encodeSort(sort)
         }
+        payload.limit?.let { fields[Option.LIMIT.wireKey] = JsonPrimitive(it) }
         payload.viewAs?.let { fields[Option.PRESENTATION.wireKey] = wireJson.encodeToJsonElement(it) }
         payload.notesLayout?.let { fields[Option.NOTES_LAYOUT.wireKey] = wireJson.encodeToJsonElement(it) }
         payload.todoLayout?.let { fields[Option.TODO_LAYOUT.wireKey] = wireJson.encodeToJsonElement(it) }

@@ -33,7 +33,8 @@ use crate::{
     config::{HookConfig, HookEvent, slugify_group_name},
     hook_store::ActiveHookSnapshot,
     search_engine::{
-        SearchEngineNote, SearchEngineRequest, SearchRoster, resolve_search_engine_path,
+        SearchEngineNote, SearchEngineRequest, SearchRoster, engine_presence,
+        resolve_search_engine_path,
     },
     workspace_peer::FolderWorkspace,
     write_tx::sha256_hex,
@@ -426,7 +427,8 @@ pub struct NoteEventContext {
     pub properties: HashMap<String, notes_peer::property_schema::PropertyObservation>,
     pub unavailable_property_keys: Vec<String>,
     pub search_roster: Arc<SearchRoster>,
-    related_notes: Vec<SearchEngineNote>,
+    pub related_notes: Vec<notes_peer::SearchNote>,
+    pub presence: Option<notes_peer::PeerNotePresence>,
     pub body: Option<String>,
     pub diff: Option<String>,
     pub archived_at_event: bool,
@@ -695,13 +697,18 @@ fn build_search_engine_payload<'a>(
         group_id: ctx.group_id.to_string(),
         member_id,
         members: roster.members.clone(),
-        presence: None,
+        presence: ctx.presence.clone().map(|note| vec![engine_presence(note)]),
         property_types: roster.property_types.clone(),
         unavailable_property_keys: ctx.unavailable_property_keys.clone(),
         match_only: Some(true),
         match_path: Some(ctx.path.clone()),
         notes: std::iter::once(note)
-            .chain(ctx.related_notes.iter().cloned())
+            .chain(
+                ctx.related_notes
+                    .iter()
+                    .cloned()
+                    .map(SearchEngineNote::from),
+            )
             .filter(|note| {
                 !scope
                     .view_definitions
@@ -1521,6 +1528,7 @@ fn build_note_context(
             unavailable_property_keys,
             search_roster,
             related_notes: Vec::new(),
+            presence: None,
             body: None,
             diff: None,
             archived_at_event: false,
@@ -1584,6 +1592,7 @@ fn build_note_context(
         .as_deref()
         .and_then(|prev| unified_line_diff(prev, &text));
 
+    let presence = projection.note_presence(&room, &path);
     Ok(NoteEventContext {
         event,
         group_id,
@@ -1608,6 +1617,7 @@ fn build_note_context(
         unavailable_property_keys,
         search_roster,
         related_notes: linked_notes,
+        presence,
         body: Some(text),
         diff,
         archived_at_event: false,
@@ -1621,7 +1631,7 @@ fn capture_linked_query_notes(
     projection: &notes_peer::PropertyReadContext,
     parent_path: &str,
     markdown: &str,
-) -> Result<Vec<SearchEngineNote>> {
+) -> Result<Vec<notes_peer::SearchNote>> {
     let source = WorkspacePath::parse(parent_path)?;
     let mut seen = HashSet::from([source.comparison_key()]);
     let mut notes = Vec::new();
@@ -1643,7 +1653,7 @@ fn capture_linked_query_notes(
         let markdown = document.get_text("content").to_string();
         let (properties, history) =
             peer.project_note_properties(store, projection, &candidate.room, &markdown, document)?;
-        notes.push(SearchEngineNote {
+        notes.push(notes_peer::SearchNote {
             path: candidate.path.as_str().to_owned(),
             markdown,
             properties: properties.values,
@@ -1679,6 +1689,7 @@ struct KnownNoteState {
     properties: HashMap<String, notes_peer::property_schema::PropertyObservation>,
     unavailable_property_keys: Vec<String>,
     search_roster: Arc<SearchRoster>,
+    presence: Option<notes_peer::PeerNotePresence>,
     last_markdown: String,
     last_saved_ms: Option<i64>,
     last_version: loro::VersionVector,
@@ -1769,6 +1780,7 @@ fn snapshot_known_notes(
                 properties,
                 unavailable_property_keys: unavailable_property_keys.clone(),
                 search_roster: Arc::clone(&search_roster),
+                presence: projection.note_presence(&room, entry.path.as_str()),
                 last_markdown: text,
                 last_saved_ms,
                 last_version,
@@ -2502,6 +2514,7 @@ fn process_ready_note(
         ctx.properties = prev.properties;
         ctx.unavailable_property_keys = prev.unavailable_property_keys;
         ctx.search_roster = prev.search_roster;
+        ctx.presence = prev.presence;
         if !ctx.archived_at_event {
             let projection = peer.property_read_context(store)?;
             ctx.related_notes = capture_linked_query_notes(
@@ -2598,6 +2611,7 @@ fn process_ready_note(
             properties: ctx.properties.clone(),
             unavailable_property_keys: ctx.unavailable_property_keys.clone(),
             search_roster: Arc::clone(&ctx.search_roster),
+            presence: ctx.presence.clone(),
             last_markdown: ctx.body.clone().unwrap_or_default(),
             last_saved_ms: current_last_saved_ms,
             last_version: current_version,
@@ -2697,6 +2711,7 @@ mod tests {
             unavailable_property_keys: Vec::new(),
             search_roster: Default::default(),
             related_notes: Vec::new(),
+            presence: None,
             body: Some("---\nworkflow: '@tango-agy'\n---\nSECRET PRIVATE BODY".to_owned()),
             diff: Some("@@ -1,1 +1,1 @@\n-old\n+SECRET PRIVATE DIFF\n".to_owned()),
             archived_at_event: false,

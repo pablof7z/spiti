@@ -959,7 +959,7 @@ extension InlineViewBlockSpec {
     func resolve(in store: WorkspaceStore, hostPath: String) -> InlineViewResolution {
         resolve(
             hostPath: hostPath,
-            lookupView: { store.resolveView(at: $0)?.resolvedView },
+            lookupView: { store.viewDefinitionForInlineExecution(at: $0) },
             resolveRelativePath: { rawTarget, fromPath in
                 store.pathCatalog.resolveNoteLink(rawTarget, from: fromPath)
             }

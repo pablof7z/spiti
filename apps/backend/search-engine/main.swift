@@ -45,6 +45,7 @@ private struct PresenceInput: Decodable {
 }
 
 private struct NoteQueryOverlay: Decodable {
+    let includeViewNotes: Bool?
     let filter: FilterGroup
     let sort: [SortClause]
     let limit: Int?
@@ -321,7 +322,8 @@ private func evaluate(_ request: Request) throws -> Response {
         presenceByPath: presenceByPath,
         propertyRegistry: propertyRegistry,
         now: request.nowMs.map(date(milliseconds:)) ?? Date(),
-        candidatePath: request.matchPath
+        candidatePath: request.matchPath,
+        includeViewNotes: request.noteQuery?.includeViewNotes == true
     )
     var activeView: WorkspaceView
     if let rawViewPath = request.viewPath?.trimmingCharacters(in: .whitespacesAndNewlines),

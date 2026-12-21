@@ -386,15 +386,18 @@ struct SortSpec: Codable, Equatable, Hashable, Sendable {
                 }
                 parsed.append(clause)
             }
-            let decodedLimit = try container.decodeIfPresent(Int.self, forKey: .limit)
-            if let decodedLimit, decodedLimit <= 0 {
-                throw ViewQueryError.invalid("Sort limit must be greater than 0.")
-            }
             self.clauses = parsed
-            self.limit = decodedLimit
+            self.limit = try Self.validatedLimit(container.decodeIfPresent(Int.self, forKey: .limit))
             return
         }
         throw ViewQueryError.invalid("Expected a sort string such as -updatedAt, an array of sort clauses, or {\"by\": ..., \"limit\": ...}.")
+    }
+
+    static func validatedLimit(_ limit: Int?) throws -> Int? {
+        if let limit, limit <= 0 {
+            throw ViewQueryError.invalid("Sort limit must be greater than 0.")
+        }
+        return limit
     }
 
     func encode(to encoder: Encoder) throws {

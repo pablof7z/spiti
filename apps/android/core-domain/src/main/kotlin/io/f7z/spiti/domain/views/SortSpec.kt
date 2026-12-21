@@ -127,7 +127,7 @@ data class SortSpec(
 ) {
     init {
         require(clauses.isNotEmpty()) { "SortSpec must contain at least one clause." }
-        require(limit == null || limit > 0) { "Sort limit must be greater than zero." }
+        validatedLimit(limit)
     }
 
     constructor(key: SortKey, direction: SortDirection) : this(listOf(SortClause(key, direction)))
@@ -149,6 +149,11 @@ data class SortSpec(
     }
 
     companion object {
+        internal fun validatedLimit(limit: Long?): Long? {
+            require(limit == null || limit > 0) { "Sort limit must be greater than zero." }
+            return limit
+        }
+
         val DEFAULT_TITLE = SortSpec(SortKey.Title, SortDirection.ASCENDING)
         val DEFAULT_FOLDER = DEFAULT_TITLE
         val DEFAULT_RECENT = SortSpec(SortKey.UpdatedAt, SortDirection.DESCENDING)
