@@ -193,6 +193,41 @@ final class ViewQueryTests: XCTestCase {
         }
     }
 
+    func testMemberPropertyAcceptsUnboundLabelsWithoutUsingAmbiguousOrEditableLabelsAsIdentity() {
+        let current = HouseholdMember(id: UUID(), name: "Alex", detail: "Home", active: true)
+        let other = HouseholdMember(id: UUID(), name: "Alex", detail: "Work", active: true)
+        let roster = HouseholdRoster(currentMemberID: current.id, members: [current, other])
+        let assignees = [
+            "current.md": current.reference,
+            "ambiguous.md": "Alex",
+            "other.md": "[@dev-agent](\(HouseholdMember.memberDestination(for: other.id)))",
+            "label-only.md": "dev-agent",
+        ]
+        let read: (String) -> String = { _ in "# Task" }
+        let index = WorkspaceIndex.build(
+            paths: assignees.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in .distantPast },
+            roster: roster, resolvedPropertiesByPath: assignees.mapValues {
+                ["assigned_to": PropertyObservation(raw: $0, propertyType: .entityMember, provider: .authored)]
+            }
+        )
+        let context = ViewEvaluator.Context(
+            index: index, textForPath: read, currentMemberID: current.id, roster: roster,
+            currentMemberNames: [current.name]
+        )
+        let expected: [(String, Set<String>)] = [
+            ("me", ["current.md"]), ("Alex", []),
+            (other.choiceLabel(in: roster), ["other.md"]), ("dev-agent", ["label-only.md"]),
+        ]
+        for (person, paths) in expected {
+            for op in [FilterOperator.equals, .notEquals] {
+                let rule = FilterRule(field: .property("assigned_to"), op: op, value: .string(person))
+                let view = WorkspaceView(title: "Assignees", filter: FilterGroup(children: [.rule(rule)]))
+                let matches = op == .equals ? paths : Set(assignees.keys).subtracting(paths)
+                XCTAssertEqual(ViewEvaluator.evaluate(view: view, context: context).matchingNotePaths, matches, person)
+            }
+        }
+    }
+
     func testCanonicalArchivedModesAndRecursiveInheritance() throws {
         let now = Date()
         let texts = [
