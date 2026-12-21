@@ -890,6 +890,23 @@ enum WorkspaceSidebarTree {
         )
     }
 
+    /// Returns the first existing note's storage path in depth-first sidebar order across `nodes`.
+    static func firstExistingNotePath(
+        in nodes: [WorkspaceSidebarNode],
+        catalog: LogicalPathCatalog
+    ) -> String? {
+        for node in nodes {
+            if let storagePath = catalog.resolveStoragePath(forLogical: node.logicalPath) {
+                return storagePath
+            }
+            if let children = node.children,
+               let match = firstExistingNotePath(in: children, catalog: catalog) {
+                return match
+            }
+        }
+        return nil
+    }
+
     private static func findNode(
         forLogicalDirectory logicalDirectory: String,
         in nodes: [WorkspaceSidebarNode]

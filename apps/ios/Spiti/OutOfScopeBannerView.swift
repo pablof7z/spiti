@@ -31,6 +31,21 @@ struct OutOfScopeBannerView: UIViewRepresentable {
         uiView.configure(layoutName: layoutName, suggestedRootTitle: suggestedRootTitle)
     }
 
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        uiView: BannerContainerView,
+        context: Context
+    ) -> CGSize? {
+        let rawWidth = proposal.width ?? 320
+        let width = rawWidth.isFinite ? max(1, rawWidth) : 320
+        let fitting = uiView.systemLayoutSizeFitting(
+            CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel
+        )
+        return CGSize(width: width, height: max(44, ceil(fitting.height)))
+    }
+
     final class Coordinator {
         var onAddRoot: () -> Void
         var onSwitchToDefault: () -> Void

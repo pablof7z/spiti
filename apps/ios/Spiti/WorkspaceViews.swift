@@ -1849,6 +1849,18 @@ struct WorkspaceRootView: View {
         }
         let fallbackSelection: WorkspaceSidebarSelection = {
             let def = store.layout(id: resolvedTarget)
+            guard !def.rootPaths.isEmpty else { return .home }
+            let projected = WorkspaceSidebarTree.project(
+                tree: store.sidebarTree,
+                rootPaths: def.rootPaths,
+                hoistState: WorkspaceSidebarHoistState()
+            )
+            if let firstNote = WorkspaceSidebarTree.firstExistingNotePath(
+                in: projected.nodes,
+                catalog: store.pathCatalog
+            ) {
+                return .note(path: firstNote)
+            }
             if let firstRoot = def.rootPaths.first,
                let storagePath = store.pathCatalog.resolveStoragePath(forLogical: firstRoot) {
                 return .note(path: storagePath)

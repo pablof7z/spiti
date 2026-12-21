@@ -219,4 +219,72 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
         XCTAssertTrue(ids.contains("out-of-scope-add-root"), "OutOfScopeBannerView must mount native Add Root UIButton")
         XCTAssertTrue(ids.contains("out-of-scope-switch-default"), "OutOfScopeBannerView must mount native Switch to Default UIButton")
     }
+
+    func testOutOfScopeBannerInSafeAreaInsetStaysCompactAndDoesNotCoverContent() {
+        let view = Color.clear
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                OutOfScopeBannerView(
+                    layoutName: "Health",
+                    suggestedRootTitle: nil,
+                    onAddRoot: {},
+                    onSwitchToDefault: {}
+                )
+            }
+        let (window, host) = mountInWindow(view, size: CGSize(width: 900, height: 800))
+        defer { window.isHidden = true }
+
+        let banners = collectSubviews(ofType: OutOfScopeBannerView.BannerContainerView.self, in: host.view)
+        let banner = try? XCTUnwrap(banners.first)
+        XCTAssertNotNil(banner, "OutOfScopeBannerView must mount inside safeAreaInset")
+        if let banner {
+            XCTAssertGreaterThanOrEqual(banner.bounds.height, 44, "Banner must be at least 44pt tall")
+            XCTAssertLessThanOrEqual(
+                banner.bounds.height,
+                80,
+                "Banner inside safeAreaInset must stay compact instead of expanding to fill the pane (got \(banner.bounds.height)pt)"
+            )
+            XCTAssertEqual(banner.bounds.width, 900, accuracy: 1, "Banner should span the pane width")
+        }
+    }
+
+    func testFirstExistingNotePathDescendsIntoPureFolderRoot() {
+        let catalog = LogicalPathCatalog(storagePaths: [
+            "README.md",
+            "books/atomic-habits.md",
+            "books/deep-work.md",
+        ])
+        let tree: [WorkspaceSidebarNode] = [
+            WorkspaceSidebarNode(
+                id: "dir:books",
+                title: "Books",
+                notePath: "books/README.md",
+                logicalPath: "/books",
+                childDirectory: "books",
+                isDirectory: true,
+                iconKind: .folder,
+                icon: nil,
+                children: [
+                    WorkspaceSidebarNode(
+                        id: "books/atomic-habits.md",
+                        title: "Atomic Habits",
+                        notePath: "books/atomic-habits.md",
+                        logicalPath: "/books/atomic-habits",
+                        childDirectory: "",
+                        isDirectory: false,
+                        iconKind: .document,
+                        icon: nil,
+                        children: nil
+                    ),
+                ]
+            ),
+        ]
+        let projected = WorkspaceSidebarTree.project(
+            tree: tree,
+            rootPaths: ["/books"],
+            hoistState: WorkspaceSidebarHoistState()
+        )
+        let firstNote = WorkspaceSidebarTree.firstExistingNotePath(in: projected.nodes, catalog: catalog)
+        XCTAssertEqual(firstNote, "books/atomic-habits.md")
+    }
 }
