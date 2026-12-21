@@ -129,7 +129,7 @@ def verify(cli: Path, engine: Path, root: Path) -> None:
         spiti("edit", "/plus-checklist", "--content-file", "-", body="# Todo\n\n+ [ ] Item\n")
         plus = json.loads(spiti("search", "--view", "-", body='{"viewAs":"notes","where":["type","=","todo"]}'))
         assert "/plus-checklist" in plus["matchingNotePaths"], plus
-        spiti("edit", "/offline", "--content-file", "-", body="---\npresence: quiet\n---\n# Offline\n")
+        spiti("edit", "/offline", "--content-file", "-", "--prop", "presence=quiet", body="# Offline\n")
         offline = json.loads(spiti("search", "--view", "-", body='{"where":["presence","empty"]}'))
         assert "/offline" in offline["matchingNotePaths"], offline
 
