@@ -183,7 +183,7 @@ enum WorkspaceTodoExtractor {
                 pagePath: group.pagePath,
                 title: group.title,
                 icon: group.icon,
-                isContact: group.isContact,
+                documentKind: group.documentKind,
                 directoryLabel: group.directoryLabel,
                 topLevelFolder: group.topLevelFolder,
                 updatedAt: group.updatedAt,
