@@ -1924,7 +1924,8 @@ enum LauncherRanker {
             }
         }
         // An inferred host yields to matching notes and commands.
-        if scopeDirectory.isEmpty, let target = context.bareURL {
+        let bareTarget = scopeDirectory.isEmpty ? context.bareURL : nil
+        if let target = bareTarget {
             let actions = LauncherURLAction.available(for: target).map { LauncherItem(kind: .urlAction($0)) }
             if results.contains(where: { !$0.isFolder }) {
                 let visibleActions = actions.prefix(max(0, context.limit - 1))
@@ -1968,6 +1969,8 @@ enum LauncherRanker {
             let hasPrimaryMatch = results.contains { !$0.isFolder }
             if !hasPrimaryMatch {
                 results.insert(contentsOf: creationGroup, at: 0)
+            } else if bareTarget != nil {
+                results.append(contentsOf: creationGroup.prefix(max(0, context.limit - results.count)))
             } else {
                 let overflow = max(0, (results.count + creationGroup.count) - context.limit)
                 if overflow > 0 {
