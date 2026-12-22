@@ -25,7 +25,7 @@ jobs:
             -only-testing:SpitiTests/LauncherTests/testOmniboxClassifiesExplicitURLsAndUnambiguousBareHosts \
             -only-testing:SpitiTests/LauncherTests/testOmniboxRanksExplicitURLsFirstAndPreservesLocalNotePrecedenceForBareHosts \
             -only-testing:SpitiTests/LauncherTests/testOmniboxProjectsPluginAndSystemActionsAndSuppressesInvalidURLs \
-            -only-testing:SpitiTests/WorkspaceNavigatorTests/testUnclaimedNoteURLUsesTheSystemHandler \
+            -only-testing:SpitiTests/WorkspaceNavigatorTests/testAbsoluteNoteURLUsesSystemHandlerEvenWithoutAValidSource \
             -only-testing:SpitiTests/WorkspaceNavigatorTests/testOpenResolvedURLUsesThePluginPaneAndOriginalURLForExternalOpen \
             -only-testing:SpitiTests/WorkspaceNavigatorTests/testDeclinedSystemURLReportsFailure \
             -resultBundlePath "$RUNNER_TEMP/OmnibarUnit.xcresult" CODE_SIGNING_ALLOWED=NO
