@@ -38,7 +38,7 @@ enum LinkPresentationTitle {
 // MARK: - Shared Spiti Brand Icon
 
 enum SpitiBrandIcon {
-    static var linkIcon: PluginNoteIcon? {
+    static var linkIcon: PluginIcon? {
         guard let image = UIImage(named: "AppLogo") else { return nil }
         return .image(cacheKey: "spiti-app-logo", image: image)
     }
@@ -49,7 +49,7 @@ enum SpitiBrandIcon {
 final class InlineLinkIconAttachment: NSTextAttachment {
     static let trailingGap: CGFloat = 4
 
-    let icon: PluginNoteIcon
+    let icon: PluginIcon
     let fontPointSize: CGFloat
     let tintColor: UIColor
     let interfaceStyle: UIUserInterfaceStyle
@@ -57,7 +57,7 @@ final class InlineLinkIconAttachment: NSTextAttachment {
     private let resolvedTintRGBA: (CGFloat, CGFloat, CGFloat, CGFloat)
 
     init(
-        icon: PluginNoteIcon,
+        icon: PluginIcon,
         font: UIFont,
         tintColor: UIColor,
         traitCollection: UITraitCollection = .current
@@ -130,7 +130,7 @@ final class InlineLinkIconAttachment: NSTextAttachment {
     }
 
     private static func renderImage(
-        icon: PluginNoteIcon,
+        icon: PluginIcon,
         font: UIFont,
         tintColor: UIColor,
         traitCollection: UITraitCollection
@@ -198,7 +198,7 @@ final class InlineLinkIconAttachment: NSTextAttachment {
 
 // MARK: - SwiftUI Icon Rendering Helper
 
-extension PluginNoteIcon {
+extension PluginIcon {
     @ViewBuilder
     func swiftUIIconView(size: CGFloat, cornerRadius: CGFloat = 4) -> some View {
         switch self {

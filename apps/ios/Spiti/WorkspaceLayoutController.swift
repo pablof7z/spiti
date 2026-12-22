@@ -518,6 +518,8 @@ final class WorkspaceLayoutController: ObservableObject {
         case (.newDraft(let a), .newDraft(let b)):
             guard let pathA = a.explicitPath, let pathB = b.explicitPath else { return false }
             return pathA.caseInsensitiveCompare(pathB) == .orderedSame
+        case (.pluginPane(let a), .pluginPane(let b)):
+            return a.pluginID == b.pluginID && a.paneKind == b.paneKind && a.payloadJSON == b.payloadJSON
         default:
             return lhs == rhs
         }

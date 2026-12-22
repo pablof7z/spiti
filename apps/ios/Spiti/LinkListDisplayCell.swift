@@ -234,7 +234,7 @@ struct LinkListDisplayRow: Equatable {
 
     let title: String
     let subtitle: String?
-    let icon: PluginNoteIcon?
+    let icon: PluginIcon?
     var fallbackSystemSymbol: String? = nil
     let statusBadge: String?
     let isExternal: Bool
@@ -296,14 +296,14 @@ struct LinkListDisplayRow: Equatable {
         missingIconBehavior: MissingIconBehavior = .systemSymbol,
         accessibilityIdentifier: String
     ) -> LinkListDisplayRow {
-        let icon: PluginNoteIcon? = {
+        let icon: PluginIcon? = {
             if let iconImage {
                 return .image(cacheKey: entry?.path ?? title, image: iconImage)
             }
             if let emoji = emojiIcon(from: entry?.icon) {
                 return .text(emoji)
             }
-            return entry?.documentKind.typeSpecificSystemIcon.map(PluginNoteIcon.systemSymbol)
+            return entry?.documentKind.typeSpecificSystemIcon.map(PluginIcon.systemSymbol)
         }()
         let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: entry)
         let subtitle = descriptions.short ?? descriptions.long

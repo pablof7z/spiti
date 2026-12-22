@@ -2433,6 +2433,18 @@ struct SegmentedProseTextView: UIViewRepresentable {
                         openLinkInSplit(webURL.absoluteString, disposition)
                     }
                     return UIMenu(children: pluginMenuElements + [UIMenu(options: .displayInline, children: webActions)] + suggestedActions + [editAction])
+                } else if let hoverTarget = parent.resolveHoverTarget?("link-menu", link.target),
+                          case .navigable(_, let supported) = hoverTarget.support,
+                          supported.contains(.split(.right)) || supported.contains(.newTab) {
+                    let dispositions: [OpenDisposition] = [.split(.right), .split(.down), .newTab, .newWindow].filter { supported.contains($0) }
+                    let linkActions = WorkspaceNavigator.openDispositionContextActions(
+                        dispositions: dispositions,
+                        surface: .note,
+                        support: hoverTarget.support
+                    ) { disposition in
+                        openLinkInSplit(link.target, disposition)
+                    }
+                    return UIMenu(children: pluginMenuElements + [UIMenu(options: .displayInline, children: linkActions)] + suggestedActions + [editAction])
                 } else if !WorkspacePath.isExternalURL(link.target),
                           !link.target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("file:") {
                     let noteActions = WorkspaceNavigator.openDispositionContextActions(

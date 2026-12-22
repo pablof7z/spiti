@@ -401,7 +401,7 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
         }
         let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
         #if targetEnvironment(macCatalyst)
-        let fallbackModifiers = MacKeyModifiers.current.union(MacKeyModifiers.currentHardwareModifiers())
+        let fallbackModifiers = MacKeyModifiers.current
         let modifierMap = KeymapStore.shared.navigationModifiers
         #else
         let fallbackModifiers: NavigationModifiers = []

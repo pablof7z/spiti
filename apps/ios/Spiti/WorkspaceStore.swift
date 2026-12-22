@@ -286,7 +286,14 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var propertyRegistry: PropertyRegistry = .empty
     private var cachedIndexPropertyRegistry: PropertyRegistry?
     private(set) var pathMetadata = PathMetadataStore()
-    let pluginHost = SpitiPluginHost()
+    private static var defaultSidebarAccessoriesEnabled: Bool {
+        let env = ProcessInfo.processInfo.environment
+        return !ProcessInfo.isBenchmarkIsolated
+            && env["XCTestConfigurationFilePath"] == nil
+            && env["SPITI_UI_REVIEW_ID"] == nil
+    }
+
+    let pluginHost = SpitiPluginHost(sidebarAccessoriesEnabled: WorkspaceStore.defaultSidebarAccessoriesEnabled)
 
     func setPropertyType(_ type: PropertyType?, forKey key: String) throws {
         let normalized = PropertySchema.normalizeKey(key)
@@ -2598,7 +2605,7 @@ final class WorkspaceStore: ObservableObject {
         return image(forNormalizedAssetPath: assetPath)
     }
 
-    func pluginNoteIcon(forPath path: String, frontmatterIcon: String? = nil) -> PluginNoteIcon? {
+    func pluginNoteIcon(forPath path: String, frontmatterIcon: String? = nil) -> PluginIcon? {
         switch resolvedNoteIcon(forPath: path, frontmatterIcon: frontmatterIcon) {
         case .text(let value):
             return .text(value)
@@ -2618,7 +2625,7 @@ final class WorkspaceStore: ObservableObject {
         if !WorkspacePath.isExternalURL(trimmed) {
             guard let entry = linkedNoteSummary(trimmed, from: sourcePath) else { return nil }
             let icon = pluginNoteIcon(forPath: entry.path, frontmatterIcon: entry.icon)
-                ?? entry.documentKind.typeSpecificSystemIcon.map(PluginNoteIcon.systemSymbol)
+                ?? entry.documentKind.typeSpecificSystemIcon.map(PluginIcon.systemSymbol)
             let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: entry)
             let subtitle = descriptions.short ?? descriptions.long
             return PluginLinkPresentation(title: entry.title, subtitle: subtitle, icon: icon)
@@ -2631,7 +2638,7 @@ final class WorkspaceStore: ObservableObject {
                deepLink.matches(groupID: groupID, groupName: groupName, matchesLocalWhenUnspecified: true),
                let entry = linkedNoteSummary(deepLink.path, from: sourcePath) {
                 let noteIcon = pluginNoteIcon(forPath: entry.path, frontmatterIcon: entry.icon)
-                    ?? entry.documentKind.typeSpecificSystemIcon.map(PluginNoteIcon.systemSymbol)
+                    ?? entry.documentKind.typeSpecificSystemIcon.map(PluginIcon.systemSymbol)
                 let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: entry)
                 let subtitle = descriptions.short ?? descriptions.long
                 return PluginLinkPresentation(

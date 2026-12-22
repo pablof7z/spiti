@@ -339,7 +339,7 @@ private final class WorkspaceSceneCommandBridge: WorkspaceCommandDispatcher, Com
     var pluginToken: UUID = UUID()
     var onOpenPluginPath: ((String, PluginOpenDisposition?) -> Void)?
     var onOpenPluginURL: ((URL) -> Void)?
-    var onOpenPluginPane: ((PluginPaneDescriptor, PluginOpenDisposition?) -> Void)?
+    var onOpenPluginTarget: ((PluginNavigationTarget, PluginOpenDisposition?, Bool) -> Void)?
     var onUpdatePluginPane: ((UUID, String?, String?) -> Void)?
     var onOwnsPane: ((UUID) -> Bool)?
     var onSelectedLogicalPath: (() -> String?)?
@@ -354,8 +354,8 @@ private final class WorkspaceSceneCommandBridge: WorkspaceCommandDispatcher, Com
             openURL: { [weak self] url in
                 self?.onOpenPluginURL?(url)
             },
-            openPluginPane: { [weak self] descriptor, disposition in
-                self?.onOpenPluginPane?(descriptor, disposition)
+            openPluginTarget: { [weak self] target, disposition, revealIfOpen in
+                self?.onOpenPluginTarget?(target, disposition, revealIfOpen)
             },
             updatePluginPane: { [weak self] paneID, title, payloadJSON in
                 self?.onUpdatePluginPane?(paneID, title, payloadJSON)
@@ -726,12 +726,12 @@ struct WorkspaceRootView: View {
             let sceneOpenURL: (URL) -> Void = { url in
                 openPluginExternalURL(url)
             }
-            let sceneOpenPluginPane: (PluginPaneDescriptor, PluginOpenDisposition?) -> Void = { descriptor, disposition in
-                openPluginPaneTarget(descriptor, disposition: disposition)
+            let sceneOpenPluginTarget: (PluginNavigationTarget, PluginOpenDisposition?, Bool) -> Void = { target, disposition, revealIfOpen in
+                openPluginTarget(target, disposition: disposition, revealIfOpen: revealIfOpen)
             }
             commandBridge.onOpenPluginPath = sceneOpenPath
             commandBridge.onOpenPluginURL = sceneOpenURL
-            commandBridge.onOpenPluginPane = sceneOpenPluginPane
+            commandBridge.onOpenPluginTarget = sceneOpenPluginTarget
             commandBridge.onUpdatePluginPane = { paneID, title, payloadJSON in
                 #if targetEnvironment(macCatalyst)
                 layoutController.updatePluginPane(id: paneID, title: title, payloadJSON: payloadJSON)
@@ -755,7 +755,7 @@ struct WorkspaceRootView: View {
             }
             sceneNavigationBox.onOpenPath = sceneOpenPath
             sceneNavigationBox.onOpenURL = sceneOpenURL
-            sceneNavigationBox.onOpenPluginPane = sceneOpenPluginPane
+            sceneNavigationBox.onOpenPluginTarget = sceneOpenPluginTarget
             compactNavigationBox.onOpenPath = { logicalPath, _ in
                 switch store.resolveTarget(forLogicalPath: logicalPath) {
                 case .root:
@@ -771,7 +771,7 @@ struct WorkspaceRootView: View {
                 }
             }
             compactNavigationBox.onOpenURL = sceneOpenURL
-            compactNavigationBox.onOpenPluginPane = sceneOpenPluginPane
+            compactNavigationBox.onOpenPluginTarget = sceneOpenPluginTarget
         }()
 
         let workspace = Group {
@@ -1394,7 +1394,11 @@ struct WorkspaceRootView: View {
                         return true
                     },
                     openPluginPane: { pane in
-                        openPluginPaneTarget(pane.descriptor, disposition: pane.disposition)
+                        openPluginTarget(
+                            pane.navigationTarget,
+                            disposition: disposition?.pluginOpenDisposition,
+                            revealIfOpen: false
+                        )
                     },
                     completion: completion
                 )
@@ -1587,6 +1591,8 @@ struct WorkspaceRootView: View {
         WorkspaceNavigator.openExternalURL(
             url,
             surface: .note,
+            pluginHost: store.pluginHost,
+            pluginNavigation: sceneNavigationBox,
             openURL: openURL,
             openWebLink: { webURL, disposition in
                 WorkspaceNavigator.execute(
@@ -1604,24 +1610,27 @@ struct WorkspaceRootView: View {
             }
         )
         #else
-        WorkspaceNavigator.openExternalURL(url, surface: .note, openURL: openURL)
+        WorkspaceNavigator.openExternalURL(
+            url,
+            surface: .note,
+            pluginHost: store.pluginHost,
+            pluginNavigation: sceneNavigationBox,
+            openURL: openURL
+        )
         #endif
     }
 
-    private func openPluginPaneTarget(_ descriptor: PluginPaneDescriptor, disposition: PluginOpenDisposition?) {
-        let target = WorkspaceSidebarSelection.pluginPane(descriptor)
+    private func openPluginTarget(
+        _ target: PluginNavigationTarget,
+        disposition: PluginOpenDisposition?,
+        revealIfOpen: Bool
+    ) {
         #if targetEnvironment(macCatalyst)
-        let modifiers = disposition == nil ? MacKeyModifiers.consumeCurrent() : []
-        let resolvedDisposition = WorkspaceNavigationPolicy.resolve(
-            selection: target,
+        WorkspaceNavigator.openPluginTarget(
+            target,
+            disposition: disposition,
+            revealIfOpen: revealIfOpen,
             surface: .note,
-            modifiers: modifiers,
-            modifierMap: KeymapStore.shared.navigationModifiers,
-            explicitDisposition: disposition?.openDisposition
-        )
-        WorkspaceNavigator.execute(
-            selection: target,
-            disposition: resolvedDisposition,
             sourcePaneID: layoutController.activePaneID,
             controller: layoutController,
             availableSize: macSplitContainerSize.width > 0 ? macSplitContainerSize : nil,
@@ -1632,9 +1641,10 @@ struct WorkspaceRootView: View {
         )
         sidebarSelection = layoutController.activeSelection
         #else
+        let selection = WorkspaceSidebarSelection.pluginPane(target.descriptor)
         compactNavPath = []
         splitDetailNavPath = []
-        navigateSidebar(to: target)
+        navigateSidebar(to: selection)
         #endif
     }
 
@@ -4047,6 +4057,7 @@ struct WorkspaceDocumentScreen: View {
     @Environment(\.workspaceConsumeAutoFocus) private var consumeAutoFocus
 
     @Environment(\.openURL) private var openURL
+    @Environment(\.pluginNavigation) private var pluginNavigation
     @Environment(\.activeWorkspaceLayoutID) private var activeWorkspaceLayoutID
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceOpenInNewWindow) private var openInNewWindow
@@ -5499,6 +5510,7 @@ struct WorkspaceDocumentScreen: View {
             store: store,
             surface: .note,
             disposition: disposition,
+            pluginNavigation: pluginNavigation,
             openURL: openURL,
             openWebLink: webHandler,
             onOpenNote: { resolved, resolvedDisposition in

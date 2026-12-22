@@ -89,7 +89,14 @@ public final class TerminalUIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginL
             title: title,
             systemImage: "terminal"
         )
-        context.navigation.openPluginPane(descriptor, disposition: disposition)
+        context.navigation.openPluginTarget(
+            PluginNavigationTarget(
+                descriptor: descriptor,
+                dispositionSupport: .allPaneTargets(default: .newTab)
+            ),
+            disposition: disposition,
+            revealIfOpen: false
+        )
     }
 
     // MARK: - PluginPaneProviding
@@ -117,34 +124,16 @@ public final class TerminalUIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginL
         #endif
     }
 
-    public func makePaneToolbar(
+    public func panePresentation(
         paneID: UUID,
         descriptor: PluginPaneDescriptor,
-        maxWidth: CGFloat,
         context: any PluginHostContext
-    ) -> AnyView? {
-        guard descriptor.pluginID == pluginID, descriptor.paneKind == Self.paneKind else {
-            return nil
-        }
+    ) -> PluginPanePresentation {
         let payload = TerminalPanePayload.decode(from: descriptor.payloadJSON)
-        let displayCwd = payload.map { abbreviateHome($0.workingDirectory) } ?? descriptor.title
-        return AnyView(
-            HStack(spacing: 6) {
-                Image(systemName: "terminal")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text(descriptor.title)
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
-                if displayCwd != descriptor.title {
-                    Text(displayCwd)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
-            .frame(maxWidth: max(120, maxWidth - 40), alignment: .leading)
+        let displayCwd = payload.map { abbreviateHome($0.workingDirectory) }
+        return PluginPanePresentation(
+            subtitle: displayCwd != descriptor.title ? displayCwd : nil,
+            icon: .systemSymbol(descriptor.systemImage)
         )
     }
 

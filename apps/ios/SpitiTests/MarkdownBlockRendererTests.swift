@@ -174,7 +174,7 @@ final class MarkdownBlockRendererTests: XCTestCase {
                     return PluginLinkPresentation(
                         title: entry.title,
                         subtitle: entry.shortDescription,
-                        icon: entry.icon.map(PluginNoteIcon.text)
+                        icon: entry.icon.map(PluginIcon.text)
                     )
                 },
                 onOpenLink: { _, _ in }

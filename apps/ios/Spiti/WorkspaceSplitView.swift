@@ -115,6 +115,7 @@ struct WorkspaceSplitView: View {
     @State private var toolbarActions = WorkspaceSplitToolbarActionsBox()
     #if targetEnvironment(macCatalyst)
     @State private var macTopBarHeight: CGFloat = 0
+    @State private var macBottomAccessoryHeight: CGFloat = 0
     @State private var macSplitContainerSize: CGSize = .zero
     @StateObject private var hookErrorMonitor = MacHookErrorMonitor()
     #endif
@@ -444,7 +445,7 @@ struct WorkspaceSplitView: View {
         let customLayouts = store.layouts.filter { !$0.id.isDefault }
 
         #if targetEnvironment(macCatalyst)
-        let extraInsets = UIEdgeInsets(top: macTopBarHeight, left: 0, bottom: 0, right: 0)
+        let extraInsets = UIEdgeInsets(top: macTopBarHeight, left: 0, bottom: macBottomAccessoryHeight, right: 0)
         #else
         let extraInsets: UIEdgeInsets = .zero
         #endif
@@ -605,6 +606,12 @@ struct WorkspaceSplitView: View {
                 .padding(.top, 2)
                 .padding(.bottom, 4)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { macTopBarHeight = $0 }
+            }
+            .safeAreaBar(edge: .bottom, spacing: 0) {
+                SidebarAccessoriesHostView(
+                    pluginHost: store.pluginHost,
+                    onHeightChange: { macBottomAccessoryHeight = $0 }
+                )
             }
         #else
         outline
@@ -1108,10 +1115,16 @@ struct WorkspaceSplitView: View {
             }
         }
         detailPaneNavBox.onOpenURL = { url in
-            WorkspaceNavigator.openExternalURL(url, surface: .note, openURL: openURL)
+            WorkspaceNavigator.openExternalURL(
+                url,
+                surface: .note,
+                pluginHost: store.pluginHost,
+                pluginNavigation: detailPaneNavBox,
+                openURL: openURL
+            )
         }
-        detailPaneNavBox.onOpenPluginPane = { descriptor, _ in
-            onSelectHistoryTarget(.pluginPane(descriptor))
+        detailPaneNavBox.onOpenPluginTarget = { target, _, _ in
+            onSelectHistoryTarget(.pluginPane(target.descriptor))
         }
         return detailPaneNavBox
     }
@@ -1161,25 +1174,20 @@ struct WorkspaceSplitView: View {
             WorkspaceNavigator.openExternalURL(
                 url,
                 surface: .note,
+                pluginHost: store.pluginHost,
+                pluginNavigation: box,
                 openURL: openURL,
                 openWebLink: { webURL, disposition in
                     handleMacOpenWebLink(url: webURL, disposition: disposition, sourcePaneID: paneID)
                 }
             )
         }
-        box.onOpenPluginPane = { descriptor, disposition in
-            let target = WorkspaceSidebarSelection.pluginPane(descriptor)
-            let modifiers = disposition == nil ? MacKeyModifiers.consumeCurrent() : []
-            let resolvedDisposition = WorkspaceNavigationPolicy.resolve(
-                selection: target,
+        box.onOpenPluginTarget = { target, disposition, revealIfOpen in
+            WorkspaceNavigator.openPluginTarget(
+                target,
+                disposition: disposition,
+                revealIfOpen: revealIfOpen,
                 surface: .note,
-                modifiers: modifiers,
-                modifierMap: KeymapStore.shared.navigationModifiers,
-                explicitDisposition: disposition?.openDisposition
-            )
-            WorkspaceNavigator.execute(
-                selection: target,
-                disposition: resolvedDisposition,
                 sourcePaneID: paneID,
                 controller: controller,
                 availableSize: macSplitContainerSize.width > 0 ? macSplitContainerSize : nil,
@@ -1585,12 +1593,17 @@ struct WorkspaceSplitView: View {
         sourcePaneID: UUID?,
         controller: WorkspaceLayoutController
     ) {
+        let navBox = configuredMacPaneNavigationBox(
+            for: sourcePaneID ?? controller.activePaneID,
+            controller: controller
+        )
         WorkspaceNavigator.openWorkspaceLink(
             target,
             from: fromPath,
             store: store,
             surface: .note,
             disposition: disposition,
+            pluginNavigation: navBox,
             openURL: openURL,
             onOpenWebURL: { webURL in
                 handleMacOpenWebLink(url: webURL, disposition: disposition, sourcePaneID: sourcePaneID)
@@ -1896,6 +1909,13 @@ struct WorkspaceSplitView: View {
                let crumbs = macBreadcrumbs(for: destination, inPane: pane.id, controller: controller) {
                 macBreadcrumbTitle(crumbs)
                     .font(.footnote)
+            } else if let descriptor = pane.selection.pluginPaneDescriptor {
+                let presentation = store.pluginHost.panePresentation(paneID: pane.id, descriptor: descriptor)
+                MacPaneTitleRow(
+                    title: descriptor.title,
+                    subtitle: presentation.subtitle,
+                    icon: presentation.icon
+                )
             } else {
                 Text(pane.displayTitle(using: store))
                     .font(.footnote.weight(.semibold))
@@ -2307,19 +2327,22 @@ struct WorkspaceSplitView: View {
             )
         }
         if let descriptor = pane.selection.pluginPaneDescriptor {
-            if let toolbar = store.pluginHost.makePaneToolbar(
+            let presentation = store.pluginHost.panePresentation(
                 paneID: pane.id,
-                descriptor: descriptor,
-                maxWidth: maxWidth
-            ) {
-                let identity = "pluginPane|\(pane.id.uuidString)|\(descriptor.pluginID)|\(descriptor.title)|w=\(Int(maxWidth))"
-                return EquatableToolbarContent(identity: identity, view: toolbar)
-            }
-            return macBreadcrumbToolbarContent(
-                [MacBreadcrumb(title: descriptor.title, open: nil)],
-                paneID: pane.id,
-                targetIdentity: "pluginPane|\(pane.id.uuidString)|\(descriptor.title)",
-                maxWidth: maxWidth
+                descriptor: descriptor
+            )
+            let subtitleKey = presentation.subtitle ?? ""
+            let identity = "pluginPane|\(pane.id.uuidString)|\(descriptor.pluginID)|\(descriptor.title)|\(subtitleKey)|\(presentation.icon.cacheKey)|w=\(Int(maxWidth))"
+            return EquatableToolbarContent(
+                identity: identity,
+                view: AnyView(
+                    MacPaneTitleRow(
+                        title: descriptor.title,
+                        subtitle: presentation.subtitle,
+                        icon: presentation.icon,
+                        maxWidth: maxWidth
+                    )
+                )
             )
         }
         if let destination = macBreadcrumbDestination(for: pane.selection),
@@ -2442,7 +2465,8 @@ struct MacWorkspaceTabStripBar: View {
     let onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool, String?) -> Void)?
 
     private func resolvedIcon(
-        for selection: WorkspaceSidebarSelection
+        for selection: WorkspaceSidebarSelection,
+        paneID: UUID
     ) -> (systemImage: String, emoji: String?, image: UIImage?, cacheKey: String?) {
         let _ = store.assetRevisionTick
         switch selection {
@@ -2467,7 +2491,15 @@ struct MacWorkspaceTabStripBar: View {
             }
             return ("globe", nil, nil, nil)
         case .pluginPane(let descriptor):
-            return (descriptor.systemImage, nil, nil, nil)
+            let presentation = store.pluginHost.panePresentation(paneID: paneID, descriptor: descriptor)
+            switch presentation.icon {
+            case .systemSymbol(let name):
+                return (name, nil, nil, presentation.icon.cacheKey)
+            case .text(let emoji):
+                return (descriptor.systemImage, emoji, nil, presentation.icon.cacheKey)
+            case .image(_, let img):
+                return (descriptor.systemImage, nil, img, presentation.icon.cacheKey)
+            }
         case .empty:
             return ("doc.text", nil, nil, nil)
         case .whatsNew:
@@ -2483,7 +2515,7 @@ struct MacWorkspaceTabStripBar: View {
             let isActive = tab.id == controller.activeTabID
             let nextIsActive = (index + 1 < tabs.count) && (tabs[index + 1].id == controller.activeTabID)
             let isLast = index == tabs.count - 1
-            let icon = resolvedIcon(for: tab.activePane.selection)
+            let icon = resolvedIcon(for: tab.activePane.selection, paneID: tab.activePane.id)
             return WorkspaceTabStripItem(
                 id: tab.id,
                 title: tab.displayTitle(using: store),
@@ -2782,3 +2814,233 @@ struct InspectorTabHostView: View {
         }
     }
 }
+
+#if targetEnvironment(macCatalyst)
+/// Shared host-owned pane title row matching `macBreadcrumbRow`'s typography and icon metrics,
+/// used by both `macLeadingToolbarView` and split-pane `macPaneHeaderLeading`.
+private struct MacPaneTitleRow: View {
+    let title: String
+    let subtitle: String?
+    let icon: PluginIcon
+    var maxWidth: CGFloat? = nil
+
+    var body: some View {
+        let row = HStack(spacing: 6) {
+            iconView
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(1)
+            if let subtitle, !subtitle.isEmpty, subtitle != title {
+                Text(subtitle)
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .layoutPriority(0)
+            }
+        }
+        .padding(.horizontal, 4)
+
+        if let maxWidth {
+            row.frame(maxWidth: maxWidth, minHeight: 28, maxHeight: 32, alignment: .leading)
+        } else {
+            row.frame(maxWidth: .infinity, minHeight: 28, maxHeight: 32, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private var iconView: some View {
+        switch icon {
+        case .image(_, let image):
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 16, height: 16)
+                .clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+                .accessibilityHidden(true)
+        case .text(let emoji):
+            Text(emoji)
+                .font(.system(size: 13))
+                .accessibilityHidden(true)
+        case .systemSymbol(let name):
+            Image(systemName: name)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 16, height: 16)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+/// Isolated leaf view subscribing to `SpitiPluginHost.sidebarAccessoriesSubject` (non-`@Published`)
+/// so high-frequency updates (such as audio playback progress) never re-render `WorkspaceSplitView`
+/// or note editors.
+private struct SidebarAccessoriesHostView: View {
+    let pluginHost: SpitiPluginHost
+    let onHeightChange: (CGFloat) -> Void
+
+    @Environment(\.pluginNavigation) private var pluginNavigation
+    @State private var accessories: [HostSidebarAccessory] = []
+
+    var body: some View {
+        Group {
+            if !accessories.isEmpty {
+                VStack(spacing: 6) {
+                    ForEach(accessories) { item in
+                        SidebarAccessoryCardView(
+                            accessory: item.accessory,
+                            onPrimaryTap: {
+                                if let target = item.accessory.primaryTarget {
+                                    pluginNavigation.openPluginTarget(target, disposition: nil, revealIfOpen: true)
+                                }
+                            }
+                        )
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeightChange($0) }
+            } else {
+                Color.clear
+                    .frame(height: 0)
+                    .onAppear { onHeightChange(0) }
+            }
+        }
+        .onReceive(pluginHost.sidebarAccessoriesSubject) { next in
+            accessories = next
+            if next.isEmpty {
+                onHeightChange(0)
+            }
+        }
+        .task(id: ObjectIdentifier(pluginHost)) {
+            pluginHost.acquireSidebarAccessoryObserver()
+            defer { pluginHost.releaseSidebarAccessoryObserver() }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3600))
+            }
+        }
+    }
+}
+
+private struct SidebarAccessoryCardView: View {
+    let accessory: PluginSidebarAccessory
+    let onPrimaryTap: () -> Void
+    @Environment(\.pluginNavigation) private var pluginNavigation
+
+    var body: some View {
+        let primaryButton = Button(action: onPrimaryTap) {
+            HStack(spacing: 8) {
+                accessoryIcon
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(accessory.title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if let subtitle = accessory.subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 4)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(accessory.primaryTarget == nil)
+
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                if let target = accessory.primaryTarget {
+                    primaryButton
+                        .navigationHoverTarget(
+                            NavigationHoverTarget.pluginTarget(
+                                id: "sidebar-accessory-\(accessory.id)",
+                                title: accessory.title,
+                                support: target.dispositionSupport.dispositionSupport,
+                                surface: .sidebar,
+                                visibility: .modifiersOnly
+                            )
+                        )
+                        .contextMenu {
+                            OpenDispositionContextMenuButtons(
+                                dispositions: [.split(.right), .split(.down), .newTab, .newWindow],
+                                surface: .sidebar,
+                                support: target.dispositionSupport.dispositionSupport
+                            ) { disposition in
+                                pluginNavigation.openPluginTarget(
+                                    target,
+                                    disposition: disposition.pluginOpenDisposition,
+                                    revealIfOpen: false
+                                )
+                            }
+                        }
+                } else {
+                    primaryButton
+                }
+
+                ForEach(Array(accessory.actions.prefix(2))) { action in
+                    Button(action: action.perform) {
+                        Image(systemName: action.systemImage)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(action.accessibilityLabel)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+
+            if let progress = accessory.progress {
+                GeometryReader { geo in
+                    let clamped = min(max(progress, 0), 1)
+                    ZStack(alignment: .leading) {
+                        Rectangle()
+                            .fill(Color.primary.opacity(0.08))
+                        Rectangle()
+                            .fill(Color.primary.opacity(0.4))
+                            .frame(width: geo.size.width * clamped)
+                    }
+                }
+                .frame(height: 2)
+            }
+        }
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("sidebar-accessory-\(accessory.id)")
+    }
+
+    @ViewBuilder
+    private var accessoryIcon: some View {
+        switch accessory.icon {
+        case .image(_, let image):
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 26, height: 26)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        case .text(let emoji):
+            Text(emoji)
+                .font(.system(size: 16))
+                .frame(width: 26, height: 26)
+        case .systemSymbol(let name):
+            Image(systemName: name)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 26, height: 26)
+        }
+    }
+}
+#endif

@@ -862,8 +862,15 @@ struct LauncherItem: Identifiable, Equatable {
         case .note, .folder:
             return .allPaneTargets(default: .currentPane)
         case .urlAction(let action):
-            guard action.operation == .open, action.target.destination == .browser else { return .none }
-            return .webLink(surface: .launcher)
+            guard action.operation == .open else { return .none }
+            switch action.target.destination {
+            case .browser:
+                return .webLink(surface: .launcher)
+            case .plugin(let pane):
+                return pane.dispositionSupport.dispositionSupport
+            case .system:
+                return .none
+            }
         case .command(let descriptor, _):
             return descriptor.dispositionSupport
         case .create:

@@ -16,9 +16,18 @@ import TTS29PlayerBridge
 /// player + attachment pane, no item list or queue) pinned to a specific
 /// `itemID` opened from `tts29://<id>` links.
 @MainActor
-public final class TTS29UIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginURLHandling, PluginLinkPresentationProviding {
+public final class TTS29UIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginURLHandling, PluginLinkPresentationProviding, PluginSidebarAccessoryProviding {
     public static let id = "tts29"
     public static let paneKind = "player"
+
+    public static var brandIcon: PluginIcon {
+        #if canImport(TTS29PlaybackUI) && canImport(UIKit)
+        if let image = TTS29AppIcon.uiImage {
+            return .image(cacheKey: TTS29AppIcon.cacheKey, image: image)
+        }
+        #endif
+        return .systemSymbol("waveform")
+    }
 
     @MainActor
     public final class ProcessState {
@@ -27,10 +36,85 @@ public final class TTS29UIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginURLH
         var failedItemIDsAt: [String: TimeInterval] = [:]
 
         #if targetEnvironment(macCatalyst) && canImport(TTS29PlayerBridge)
+        let transport: PlayerBridgeTransport
         var clients: [UUID: RemotePlayerClient] = [:]
+        private var sidebarSinks: [UUID: PluginSidebarAccessorySink] = [:]
+        private var activePlaybackSubID: UUID?
+        private var lastActivePlayback: ActivePlaybackSnapshot?
 
         var isBridgeAvailable: Bool {
             PlayerBridgeDiscovery.readEndpoint() != nil
+        }
+
+        func registerSidebarSink(id: UUID, sink: PluginSidebarAccessorySink) {
+            sidebarSinks[id] = sink
+            sink.replaceAccessories(Self.makeSidebarAccessories(for: lastActivePlayback, transport: transport))
+            if activePlaybackSubID == nil {
+                activePlaybackSubID = transport.subscribeActivePlayback { [weak self] snapshot in
+                    guard let self else { return }
+                    self.lastActivePlayback = snapshot
+                    let accessories = Self.makeSidebarAccessories(for: snapshot, transport: self.transport)
+                    for activeSink in self.sidebarSinks.values {
+                        activeSink.replaceAccessories(accessories)
+                    }
+                }
+            }
+        }
+
+        func unregisterSidebarSink(id: UUID) {
+            sidebarSinks.removeValue(forKey: id)
+            if sidebarSinks.isEmpty, let subID = activePlaybackSubID {
+                activePlaybackSubID = nil
+                lastActivePlayback = nil
+                transport.unsubscribeActivePlayback(id: subID)
+            }
+        }
+
+        private static func makeSidebarAccessories(
+            for snapshot: ActivePlaybackSnapshot?,
+            transport: PlayerBridgeTransport
+        ) -> [PluginSidebarAccessory] {
+            guard let snapshot, snapshot.phase != .idle, snapshot.phase != .completed else {
+                return []
+            }
+            let payload = TTS29PanePayload(itemID: snapshot.rootItemID)
+            let descriptor = PluginPaneDescriptor(
+                pluginID: TTS29UIPlugin.id,
+                paneKind: TTS29UIPlugin.paneKind,
+                payloadJSON: payload.encodedJSON(),
+                title: snapshot.subject.isEmpty ? "TTS29" : snapshot.subject,
+                systemImage: "waveform"
+            )
+            let isPlayingOrLoading = (snapshot.phase == .playing || snapshot.phase == .loading)
+            let toggleAction = PluginSidebarAccessoryAction(
+                id: "toggle-playback",
+                systemImage: isPlayingOrLoading ? "pause.fill" : "play.fill",
+                accessibilityLabel: isPlayingOrLoading ? "Pause TTS29" : "Resume TTS29",
+                perform: {
+                    if isPlayingOrLoading {
+                        transport.send(.pause)
+                    } else {
+                        transport.send(.play(itemID: snapshot.activeItemID))
+                    }
+                }
+            )
+            let progress: Double? = snapshot.duration > 0
+                ? min(max(snapshot.currentTime / snapshot.duration, 0), 1)
+                : nil
+            return [
+                PluginSidebarAccessory(
+                    id: "miniplayer",
+                    title: snapshot.subject.isEmpty ? "TTS29" : snapshot.subject,
+                    subtitle: snapshot.subtitle,
+                    icon: TTS29UIPlugin.brandIcon,
+                    progress: progress,
+                    primaryTarget: PluginNavigationTarget(
+                        descriptor: descriptor,
+                        dispositionSupport: .allPaneTargets(default: .newTab)
+                    ),
+                    actions: [toggleAction]
+                ),
+            ]
         }
 
         func clientSnapshot(for paneID: UUID) -> (
@@ -55,18 +139,52 @@ public final class TTS29UIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginURLH
         func sendPause(paneID: UUID) {
             clients[paneID]?.send(.pause)
         }
-        #endif
 
+        public init(transport: PlayerBridgeTransport? = nil) {
+            self.transport = transport ?? .shared
+        }
+        #else
         public init() {}
+        #endif
     }
 
     public let pluginID = TTS29UIPlugin.id
     public let displayName = "TTS29"
 
     private let processState: ProcessState
+    private let registrationID = UUID()
 
     public init(processState: ProcessState? = nil) {
         self.processState = processState ?? ProcessState()
+    }
+
+    deinit {
+        #if targetEnvironment(macCatalyst) && canImport(TTS29PlayerBridge)
+        let id = registrationID
+        let state = processState
+        Task { @MainActor in
+            state.unregisterSidebarSink(id: id)
+        }
+        #endif
+    }
+
+    // MARK: - PluginSidebarAccessoryProviding
+
+    public func onSidebarAccessoryLifecycleChanged(
+        active: Bool,
+        context: any PluginHostContext,
+        sink: PluginSidebarAccessorySink
+    ) {
+        #if targetEnvironment(macCatalyst) && canImport(TTS29PlayerBridge)
+        if active {
+            processState.registerSidebarSink(id: registrationID, sink: sink)
+        } else {
+            processState.unregisterSidebarSink(id: registrationID)
+            sink.replaceAccessories([])
+        }
+        #else
+        sink.replaceAccessories([])
+        #endif
     }
 
     // MARK: - PluginLinkPresentationProviding
@@ -81,7 +199,7 @@ public final class TTS29UIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginURLH
         return PluginLinkPresentation(
             title: cachedTitle,
             subtitle: nil,
-            icon: .systemSymbol("waveform")
+            icon: Self.brandIcon
         )
         #else
         return nil
@@ -89,12 +207,14 @@ public final class TTS29UIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginURLH
     }
 
     private func resolvedCachedTitle(for itemID: String) -> String? {
-        if let cached = processState.cachedTitlesByItemID[itemID], !cached.isEmpty {
+        let canonical = TTS29PanePayload.canonicalItemID(itemID)
+        if let cached = processState.cachedTitlesByItemID[canonical], !cached.isEmpty {
             return cached
         }
         #if targetEnvironment(macCatalyst) && canImport(TTS29PlayerBridge)
         for client in processState.clients.values {
-            if client.pinnedItemID == itemID, let subject = client.rootItem?.subject, !subject.isEmpty {
+            if TTS29PanePayload.canonicalItemID(client.pinnedItemID) == canonical,
+               let subject = client.rootItem?.subject, !subject.isEmpty {
                 return subject
             }
         }
@@ -104,25 +224,26 @@ public final class TTS29UIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginURLH
 
     private func scheduleTitleFetchIfNeeded(for itemID: String, context: any PluginHostContext) {
         #if targetEnvironment(macCatalyst) && canImport(TTS29PlayerBridge)
-        guard !processState.inFlightItemIDs.contains(itemID) else { return }
+        let canonical = TTS29PanePayload.canonicalItemID(itemID)
+        guard !processState.inFlightItemIDs.contains(canonical) else { return }
         let now = Date().timeIntervalSinceReferenceDate
-        if let failedAt = processState.failedItemIDsAt[itemID], now - failedAt < 15 {
+        if let failedAt = processState.failedItemIDsAt[canonical], now - failedAt < 15 {
             return
         }
-        processState.inFlightItemIDs.insert(itemID)
+        processState.inFlightItemIDs.insert(canonical)
         Task.detached(priority: .utility) { [weak self, weak context] in
-            let title = await Self.fetchItemTitleFromBridge(itemID: itemID)
+            let title = await Self.fetchItemTitleFromBridge(itemID: canonical)
             await MainActor.run {
                 guard let self else { return }
-                self.processState.inFlightItemIDs.remove(itemID)
+                self.processState.inFlightItemIDs.remove(canonical)
                 if let title, !title.isEmpty {
-                    self.processState.failedItemIDsAt.removeValue(forKey: itemID)
-                    if self.processState.cachedTitlesByItemID[itemID] != title {
-                        self.processState.cachedTitlesByItemID[itemID] = title
+                    self.processState.failedItemIDsAt.removeValue(forKey: canonical)
+                    if self.processState.cachedTitlesByItemID[canonical] != title {
+                        self.processState.cachedTitlesByItemID[canonical] = title
                         context?.invalidateLinkPresentations()
                     }
                 } else {
-                    self.processState.failedItemIDsAt[itemID] = Date().timeIntervalSinceReferenceDate
+                    self.processState.failedItemIDsAt[canonical] = Date().timeIntervalSinceReferenceDate
                 }
             }
         }
@@ -207,6 +328,8 @@ public final class TTS29UIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginURLH
                                         finish(subject?.isEmpty == false ? subject : nil)
                                         return
                                     }
+                                case .activePlayback:
+                                    break
                                 }
                             }
                         }
@@ -243,7 +366,7 @@ public final class TTS29UIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginURLH
         return .pane(PluginURLPane(
             descriptor: descriptor,
             actionTitle: String(localized: "Open in TTS29 Tab"),
-            disposition: .newTab
+            dispositionSupport: .allPaneTargets(default: .newTab)
         ))
         #else
         return .system
@@ -317,26 +440,12 @@ public final class TTS29UIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginURLH
         #endif
     }
 
-    public func makePaneToolbar(
+    public func panePresentation(
         paneID: UUID,
         descriptor: PluginPaneDescriptor,
-        maxWidth: CGFloat,
         context: any PluginHostContext
-    ) -> AnyView? {
-        guard descriptor.pluginID == pluginID, descriptor.paneKind == Self.paneKind else {
-            return nil
-        }
-        return AnyView(
-            HStack(spacing: 6) {
-                Image(systemName: "waveform")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text(descriptor.title)
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: maxWidth, alignment: .leading)
-        )
+    ) -> PluginPanePresentation {
+        PluginPanePresentation(subtitle: nil, icon: Self.brandIcon)
     }
 
     public func duplicateDescriptorForSplit(
@@ -366,7 +475,7 @@ public final class TTS29UIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginURLH
             return existing
         }
         processState.clients[paneID]?.stop()
-        let client = RemotePlayerClient(itemID: itemID)
+        let client = RemotePlayerClient(itemID: itemID, transport: processState.transport)
         client.start()
         processState.clients[paneID] = client
         return client

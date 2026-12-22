@@ -323,8 +323,8 @@ private final class FakeTerminalNavigationHost: PluginNavigationHost {
 
     func openPath(_ logicalPath: String, disposition: PluginOpenDisposition?) {}
     func openURL(_ url: URL) { openedURLs.append(url) }
-    func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginOpenDisposition?) {
-        openedPanes.append((descriptor, disposition))
+    func openPluginTarget(_ target: PluginNavigationTarget, disposition: PluginOpenDisposition?, revealIfOpen: Bool) {
+        openedPanes.append((target.descriptor, disposition))
     }
 }
 

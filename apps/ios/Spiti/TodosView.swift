@@ -24,6 +24,7 @@ struct TodosView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
     @Environment(\.openURL) private var openURL
+    @Environment(\.pluginNavigation) private var pluginNavigation
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceOpenWebLink) private var openWebLink
     @Environment(\.workspaceOpenResolvedNote) private var openResolvedNote
@@ -705,6 +706,7 @@ struct TodosView: View {
             from: sourcePath,
             store: store,
             surface: .note,
+            pluginNavigation: pluginNavigation,
             openURL: openURL,
             openWebLink: webLinkHandler,
             onOpenNote: { resolved, disposition in

@@ -1437,7 +1437,7 @@ enum MarkdownProseStyler {
         var strongDelimiters: [MarkdownEditingProjection.Delimiters] = []
         var headings: [(range: NSRange, level: Int, delimiters: [NSRange])] = []
         var links: [(range: NSRange, label: String, target: String, usesWikilink: Bool, leadingAttachmentCount: Int)] = []
-        var linkIconsBySourceRange: [NSRange: PluginNoteIcon] = [:]
+        var linkIconsBySourceRange: [NSRange: PluginIcon] = [:]
         var mentionSourceRanges: [NSRange] = []
         var excludedForHashtags: [NSRange] = []
         var styledFencedBlockIndices = Set<Int>()

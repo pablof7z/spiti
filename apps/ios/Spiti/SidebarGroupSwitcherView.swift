@@ -224,8 +224,7 @@ struct SidebarGroupSwitcherView: View {
                             onSelectGroup: { entry in
                                 isDropdownPresented = false
                                 #if targetEnvironment(macCatalyst)
-                                let mods = MacKeyModifiers.currentHardwareModifiers()
-                                    .union(MacKeyModifiers.consumeCurrent())
+                                let mods = MacKeyModifiers.consumeCurrent()
                                 let disposition = WorkspaceNavigationPolicy.resolve(
                                     support: .windowOnly,
                                     surface: .sidebar,

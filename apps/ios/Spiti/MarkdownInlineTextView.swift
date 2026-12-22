@@ -4,7 +4,7 @@ import UIKit
 
 enum MarkdownInlineRun {
     case text(AttributedString)
-    case link(icon: PluginNoteIcon?, text: AttributedString, fontPointSize: CGFloat, isStrikethrough: Bool)
+    case link(icon: PluginIcon?, text: AttributedString, fontPointSize: CGFloat, isStrikethrough: Bool)
 }
 
 @MainActor
@@ -167,7 +167,7 @@ struct MarkdownInlineTextView: View {
     }
 
     private func inlineIconText(
-        for icon: PluginNoteIcon?,
+        for icon: PluginIcon?,
         fontPointSize: CGFloat,
         isStrikethrough: Bool
     ) -> Text? {

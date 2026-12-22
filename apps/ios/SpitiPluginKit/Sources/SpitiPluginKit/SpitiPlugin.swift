@@ -825,7 +825,7 @@ public final class NoopPluginEditorHost: PluginEditorHost {
     public func invalidateEditorToolbar() {}
 }
 
-/// Unified open disposition for plugin navigation (`openPath`, `openPluginPane`).
+/// Unified open disposition for plugin navigation (`openPath`, `openPluginTarget`).
 public enum PluginOpenDisposition: String, Hashable, Sendable {
     case currentPane
     case splitRight
@@ -833,6 +833,21 @@ public enum PluginOpenDisposition: String, Hashable, Sendable {
     case newTab
     case backgroundTab
     case newWindow
+}
+
+/// Declarative plugin pane navigation target pairing a serializable pane descriptor
+/// with the open dispositions it supports.
+public struct PluginNavigationTarget: Equatable, Hashable, Sendable {
+    public let descriptor: PluginPaneDescriptor
+    public let dispositionSupport: PluginDispositionSupport
+
+    public init(
+        descriptor: PluginPaneDescriptor,
+        dispositionSupport: PluginDispositionSupport = .allPaneTargets()
+    ) {
+        self.descriptor = descriptor
+        self.dispositionSupport = dispositionSupport
+    }
 }
 
 /// Single navigation protocol:
@@ -843,9 +858,13 @@ public enum PluginOpenDisposition: String, Hashable, Sendable {
 public protocol PluginNavigationHost: AnyObject {
     /// Passing `disposition: nil` honors live Mac modifier keys via `WorkspaceNavigationPolicy`.
     func openPath(_ logicalPath: String, disposition: PluginOpenDisposition?)
-    /// Routes through `WorkspaceNavigator.openExternalURL` (Mac modifier web-pane -> system openURL).
+    /// Routes through `WorkspaceNavigator.openExternalURL` (plugin URL -> Mac modifier web-pane -> system openURL).
     func openURL(_ url: URL)
-    func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginOpenDisposition?)
+    func openPluginTarget(
+        _ target: PluginNavigationTarget,
+        disposition: PluginOpenDisposition?,
+        revealIfOpen: Bool
+    )
 }
 
 public extension PluginNavigationHost {
@@ -853,8 +872,12 @@ public extension PluginNavigationHost {
         openPath(logicalPath, disposition: nil)
     }
 
-    func openPluginPane(_ descriptor: PluginPaneDescriptor) {
-        openPluginPane(descriptor, disposition: nil)
+    func openPluginTarget(
+        _ target: PluginNavigationTarget,
+        disposition: PluginOpenDisposition? = nil,
+        revealIfOpen: Bool = false
+    ) {
+        openPluginTarget(target, disposition: disposition, revealIfOpen: revealIfOpen)
     }
 }
 
@@ -863,60 +886,55 @@ public final class NoopPluginNavigationHost: PluginNavigationHost {
     nonisolated public init() {}
     public func openPath(_ logicalPath: String, disposition: PluginOpenDisposition?) {}
     public func openURL(_ url: URL) {}
-    public func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginOpenDisposition?) {}
+    public func openPluginTarget(
+        _ target: PluginNavigationTarget,
+        disposition: PluginOpenDisposition?,
+        revealIfOpen: Bool
+    ) {}
 }
 
 public extension EnvironmentValues {
     @Entry var pluginNavigation: any PluginNavigationHost = NoopPluginNavigationHost()
 }
 
-public enum PluginNoteIcon: Equatable, Hashable, Sendable {
+/// Unified icon representation across notes, links, plugin panes, and sidebar accessories.
+public enum PluginIcon: Equatable, Hashable, Sendable {
     case text(String)
     case systemSymbol(String)
     #if canImport(UIKit)
-    /// Decoded `UIImage` backed by `WorkspaceMedia`'s in-memory cache (loads from local asset cache on cold miss,
-    /// never re-encodes image bytes). Equatable/Hashable compares `cacheKey` (normalized asset path + revision).
+    /// Decoded `UIImage` backed by an in-memory cache (never re-encodes image bytes).
+    /// Equatable/Hashable compares `cacheKey`.
     case image(cacheKey: String, image: UIImage)
     #endif
 
-    public static func == (lhs: PluginNoteIcon, rhs: PluginNoteIcon) -> Bool {
-        switch (lhs, rhs) {
-        case let (.text(a), .text(b)):
-            return a == b
-        case let (.systemSymbol(a), .systemSymbol(b)):
-            return a == b
+    public var cacheKey: String {
+        switch self {
+        case let .text(value):
+            return "text:\(value)"
+        case let .systemSymbol(name):
+            return "symbol:\(name)"
         #if canImport(UIKit)
-        case let (.image(aKey, _), .image(bKey, _)):
-            return aKey == bKey
+        case let .image(cacheKey, _):
+            return "image:\(cacheKey)"
         #endif
-        default:
-            return false
         }
     }
 
+    public static func == (lhs: PluginIcon, rhs: PluginIcon) -> Bool {
+        lhs.cacheKey == rhs.cacheKey
+    }
+
     public func hash(into hasher: inout Hasher) {
-        switch self {
-        case let .text(value):
-            hasher.combine(0)
-            hasher.combine(value)
-        case let .systemSymbol(name):
-            hasher.combine(2)
-            hasher.combine(name)
-        #if canImport(UIKit)
-        case let .image(cacheKey, _):
-            hasher.combine(1)
-            hasher.combine(cacheKey)
-        #endif
-        }
+        hasher.combine(cacheKey)
     }
 }
 
 public struct PluginLinkPresentation: Equatable, Hashable, Sendable {
     public let title: String?
     public let subtitle: String?
-    public let icon: PluginNoteIcon?
+    public let icon: PluginIcon?
 
-    public init(title: String? = nil, subtitle: String? = nil, icon: PluginNoteIcon? = nil) {
+    public init(title: String? = nil, subtitle: String? = nil, icon: PluginIcon? = nil) {
         self.title = title
         self.subtitle = subtitle
         self.icon = icon
@@ -973,7 +991,7 @@ public protocol PluginWorkspaceHost: AnyObject {
     func noteBody(for logicalPath: String) -> String?
     func noteBindings(propertyKey: String) -> [(logicalPath: String, value: String)]
     func resolveNote(target: String, relativeTo sourceLogicalPath: String) -> PluginNoteSummary?
-    func noteIcon(for logicalPath: String) -> PluginNoteIcon?
+    func noteIcon(for logicalPath: String) -> PluginIcon?
     func searchNotes(query: String, limit: Int) -> [PluginNoteSummary]
 
     /// Throws `PluginWorkspaceError` on missing note, uneditable frontmatter, system/plugin-owned key, or save failure.
@@ -999,7 +1017,7 @@ public final class NoopPluginWorkspaceHost: PluginWorkspaceHost {
     public func noteBody(for logicalPath: String) -> String? { nil }
     public func noteBindings(propertyKey: String) -> [(logicalPath: String, value: String)] { [] }
     public func resolveNote(target: String, relativeTo sourceLogicalPath: String) -> PluginNoteSummary? { nil }
-    public func noteIcon(for logicalPath: String) -> PluginNoteIcon? { nil }
+    public func noteIcon(for logicalPath: String) -> PluginIcon? { nil }
     public func searchNotes(query: String, limit: Int) -> [PluginNoteSummary] { [] }
     public func setNoteProperty(for logicalPath: String, key: String, value: String) throws {
         throw PluginWorkspaceError.noteNotFound(logicalPath)
@@ -1466,6 +1484,19 @@ public struct PluginPaneDescriptor: Codable, Hashable, Sendable {
     }
 }
 
+/// Host-rendered chrome metadata for a plugin-owned workspace pane.
+/// `PluginPaneDescriptor.title` remains the single source of truth for pane titles;
+/// `PluginPanePresentation` supplies the optional secondary subtitle and typed icon.
+public struct PluginPanePresentation: Equatable, Hashable, Sendable {
+    public let subtitle: String?
+    public let icon: PluginIcon
+
+    public init(subtitle: String? = nil, icon: PluginIcon) {
+        self.subtitle = subtitle
+        self.icon = icon
+    }
+}
+
 /// Opt-in capability for plugins that contribute first-class workspace panes (tabs & splits).
 @MainActor
 public protocol PluginPaneProviding: SpitiUIPlugin {
@@ -1476,12 +1507,11 @@ public protocol PluginPaneProviding: SpitiUIPlugin {
         context: any PluginHostContext
     ) -> AnyView?
 
-    func makePaneToolbar(
+    func panePresentation(
         paneID: UUID,
         descriptor: PluginPaneDescriptor,
-        maxWidth: CGFloat,
         context: any PluginHostContext
-    ) -> AnyView?
+    ) -> PluginPanePresentation
 
     func duplicateDescriptorForSplit(
         sourcePaneID: UUID,
@@ -1493,12 +1523,13 @@ public protocol PluginPaneProviding: SpitiUIPlugin {
 }
 
 public extension PluginPaneProviding {
-    func makePaneToolbar(
+    func panePresentation(
         paneID: UUID,
         descriptor: PluginPaneDescriptor,
-        maxWidth: CGFloat,
         context: any PluginHostContext
-    ) -> AnyView? { nil }
+    ) -> PluginPanePresentation {
+        PluginPanePresentation(subtitle: nil, icon: .systemSymbol(descriptor.systemImage))
+    }
 
     func duplicateDescriptorForSplit(
         sourcePaneID: UUID,
@@ -1513,12 +1544,20 @@ public extension PluginPaneProviding {
 public struct PluginURLPane: Equatable, Sendable {
     public let descriptor: PluginPaneDescriptor
     public let actionTitle: String
-    public let disposition: PluginOpenDisposition
+    public let dispositionSupport: PluginDispositionSupport
 
-    public init(descriptor: PluginPaneDescriptor, actionTitle: String, disposition: PluginOpenDisposition) {
+    public var navigationTarget: PluginNavigationTarget {
+        PluginNavigationTarget(descriptor: descriptor, dispositionSupport: dispositionSupport)
+    }
+
+    public init(
+        descriptor: PluginPaneDescriptor,
+        actionTitle: String,
+        dispositionSupport: PluginDispositionSupport = .allPaneTargets(default: .newTab)
+    ) {
         self.descriptor = descriptor
         self.actionTitle = actionTitle
-        self.disposition = disposition
+        self.dispositionSupport = dispositionSupport
     }
 }
 
@@ -1529,10 +1568,86 @@ public enum PluginURLResolution: Equatable, Sendable {
     case pane(PluginURLPane)
 }
 
-/// Resolves URLs without opening a pane or performing I/O.
+/// Resolves URLs declaratively into targets without opening a pane or performing I/O.
 @MainActor
 public protocol PluginURLHandling: SpitiUIPlugin {
     func resolveURL(_ url: URL) -> PluginURLResolution
+}
+
+/// Compact trailing action button inside a host-rendered sidebar accessory (host caps at 2).
+public struct PluginSidebarAccessoryAction: Identifiable {
+    public let id: String
+    public let systemImage: String
+    public let accessibilityLabel: String
+    public let perform: @MainActor () -> Void
+
+    public init(
+        id: String,
+        systemImage: String,
+        accessibilityLabel: String,
+        perform: @escaping @MainActor () -> Void
+    ) {
+        self.id = id
+        self.systemImage = systemImage
+        self.accessibilityLabel = accessibilityLabel
+        self.perform = perform
+    }
+}
+
+/// Declarative persistent widget contributed by a plugin into the host-owned sidebar footer.
+/// `id` is plugin-local; the host scopes it with `pluginID` into `PluginScopedID`.
+public struct PluginSidebarAccessory: Identifiable {
+    public let id: String
+    public let title: String
+    public let subtitle: String?
+    public let icon: PluginIcon
+    public let progress: Double?
+    public let primaryTarget: PluginNavigationTarget?
+    public let actions: [PluginSidebarAccessoryAction]
+
+    public init(
+        id: String,
+        title: String,
+        subtitle: String? = nil,
+        icon: PluginIcon,
+        progress: Double? = nil,
+        primaryTarget: PluginNavigationTarget? = nil,
+        actions: [PluginSidebarAccessoryAction] = []
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.icon = icon
+        self.progress = progress
+        self.primaryTarget = primaryTarget
+        self.actions = actions
+    }
+}
+
+/// Host-scoped write sink bound to one plugin ID so a plugin can only update its own sidebar accessories.
+public struct PluginSidebarAccessorySink: @unchecked Sendable {
+    private let replaceHandler: @MainActor ([PluginSidebarAccessory]) -> Void
+
+    public init(replaceHandler: @escaping @MainActor ([PluginSidebarAccessory]) -> Void) {
+        self.replaceHandler = replaceHandler
+    }
+
+    @MainActor
+    public func replaceAccessories(_ accessories: [PluginSidebarAccessory]) {
+        replaceHandler(accessories)
+    }
+}
+
+/// Opt-in capability for plugins that contribute persistent compact sidebar widgets
+/// (for example, an active playback miniplayer). The host activates the lifecycle only
+/// while a sidebar observer is mounted and sidebar accessories are enabled.
+@MainActor
+public protocol PluginSidebarAccessoryProviding: SpitiUIPlugin {
+    func onSidebarAccessoryLifecycleChanged(
+        active: Bool,
+        context: any PluginHostContext,
+        sink: PluginSidebarAccessorySink
+    )
 }
 
 /// Opt-in capability for plugins that supply display titles, subtitles, and icons

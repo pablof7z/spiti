@@ -278,7 +278,6 @@ enum WorkspaceNavigationPolicy {
         hoverPreview?.clear()
         let modifiers = trackedModifiers
             .union(MacKeyModifiers.consumeCurrent())
-            .union(MacKeyModifiers.currentHardwareModifiers())
         let effectiveModifiers = excludedModifiers.contains(modifiers) ? [] : modifiers
         return resolve(
             support: support,
@@ -492,6 +491,24 @@ struct NavigationHoverTarget: Equatable, Hashable, Sendable {
         )
     }
 
+    static func pluginTarget(
+        id: String,
+        title: String,
+        support: DispositionSupport,
+        surface: NavigationSurface,
+        visibility: NavigationHoverVisibility = .always,
+        excludedModifiers: Set<NavigationModifiers> = []
+    ) -> NavigationHoverTarget {
+        NavigationHoverTarget(
+            id: id,
+            destinationLabel: title,
+            support: support,
+            surface: surface,
+            visibility: visibility,
+            excludedModifiers: excludedModifiers
+        )
+    }
+
     @MainActor
     static func workspaceLink(
         id: String,
@@ -516,6 +533,15 @@ struct NavigationHoverTarget: Equatable, Hashable, Sendable {
             return .webURL(
                 id: id,
                 url: url,
+                surface: surface,
+                visibility: visibility,
+                excludedModifiers: excludedModifiers
+            )
+        case .pluginPane(let pane, let url):
+            return NavigationHoverTarget(
+                id: id,
+                destinationLabel: pane.descriptor.title.isEmpty ? url.absoluteString : pane.descriptor.title,
+                support: pane.dispositionSupport.dispositionSupport,
                 surface: surface,
                 visibility: visibility,
                 excludedModifiers: excludedModifiers
@@ -642,10 +668,11 @@ struct NavigationHoverPreview: Equatable, Hashable, Sendable {
     let disposition: OpenDisposition
 }
 
-/// Pure classification result shared by `WorkspaceNavigator.openWorkspaceLink` and
-/// `NavigationHoverTarget.workspaceLink`.
+/// Pure classification result shared by `WorkspaceNavigator.openWorkspaceLink`,
+/// `WorkspaceNavigator.dispositionSupport`, and `NavigationHoverTarget.workspaceLink`.
 enum WorkspaceClassifiedLink: Equatable, Sendable {
     case webURL(URL)
+    case pluginPane(PluginURLPane, URL)
     case externalURL(URL)
     case note(storagePath: String)
     case attachment(assetPath: String, displayName: String)
@@ -656,6 +683,8 @@ enum WorkspaceClassifiedLink: Equatable, Sendable {
             return .allPaneTargets()
         case .webURL:
             return .webLink(surface: surface)
+        case .pluginPane(let pane, _):
+            return pane.dispositionSupport.dispositionSupport
         case .externalURL, .attachment:
             return .navigable(default: .externalApp, supported: [.externalApp])
         }
@@ -756,7 +785,7 @@ extension PluginDispositionSupport {
 final class PluginNavigationBox: PluginNavigationHost {
     var onOpenPath: ((String, PluginOpenDisposition?) -> Void)?
     var onOpenURL: ((URL) -> Void)?
-    var onOpenPluginPane: ((PluginPaneDescriptor, PluginOpenDisposition?) -> Void)?
+    var onOpenPluginTarget: ((PluginNavigationTarget, PluginOpenDisposition?, Bool) -> Void)?
 
     func openPath(_ logicalPath: String, disposition: PluginOpenDisposition?) {
         onOpenPath?(logicalPath, disposition)
@@ -766,8 +795,12 @@ final class PluginNavigationBox: PluginNavigationHost {
         onOpenURL?(url)
     }
 
-    func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginOpenDisposition?) {
-        onOpenPluginPane?(descriptor, disposition)
+    func openPluginTarget(
+        _ target: PluginNavigationTarget,
+        disposition: PluginOpenDisposition?,
+        revealIfOpen: Bool
+    ) {
+        onOpenPluginTarget?(target, disposition, revealIfOpen)
     }
 }
 
@@ -889,7 +922,7 @@ enum WorkspaceNavigator {
             return .webURL(webURL)
         }
         if WorkspacePath.isExternalURL(target), let url = URL(string: target) {
-            return .externalURL(url)
+            return classifyExternalURL(url, pluginHost: store.pluginHost)
         }
         guard let link = store.pathCatalog.resolveWorkspaceLink(target, from: sourcePath) else { return nil }
         switch link {
@@ -898,7 +931,7 @@ enum WorkspaceNavigator {
                 return .webURL(webURL)
             }
             guard let url = URL(string: rawURL) else { return nil }
-            return .externalURL(url)
+            return classifyExternalURL(url, pluginHost: store.pluginHost)
         case .note(let resolved):
             return .note(storagePath: resolved)
         case .attachment(let assetPath, _):
@@ -907,17 +940,67 @@ enum WorkspaceNavigator {
         }
     }
 
+    private static func classifyExternalURL(_ url: URL, pluginHost: SpitiPluginHost) -> WorkspaceClassifiedLink? {
+        guard let resolved = resolveURL(url.absoluteString, pluginHost: pluginHost) else { return nil }
+        switch resolved.destination {
+        case .browser:
+            return .webURL(resolved.url)
+        case .plugin(let pane):
+            return .pluginPane(pane, resolved.url)
+        case .system:
+            return .externalURL(resolved.url)
+        }
+    }
+
+    static func dispositionSupport(
+        forLinkTarget target: String,
+        from sourcePath: String,
+        store: WorkspaceStore,
+        surface: NavigationSurface = .note
+    ) -> DispositionSupport? {
+        guard let classified = classifyWorkspaceLink(target, from: sourcePath, store: store) else {
+            return nil
+        }
+        switch classified {
+        case .note, .webURL, .pluginPane:
+            return classified.dispositionSupport(for: surface)
+        case .externalURL, .attachment:
+            return nil
+        }
+    }
+
     static func openExternalURL(
         _ url: URL,
         surface: NavigationSurface = .note,
         disposition: OpenDisposition? = nil,
+        pluginHost: SpitiPluginHost? = nil,
+        pluginNavigation: (any PluginNavigationHost)? = nil,
         openURL: OpenURLAction,
         openWebLink: ((URL, OpenDisposition) -> Void)? = nil
     ) {
-        guard let resolved = resolveURL(url.absoluteString) else { return }
-        openResolvedURL(resolved, openURL: openURL, openBrowser: { webURL in
-            openBrowserLink(webURL, surface: surface, disposition: disposition, openWebLink: openWebLink)
-        })
+        guard WorkspacePath.isExternalURL(url.absoluteString) else { return }
+        let resolved: ResolvedWorkspaceURL? = if let pluginHost {
+            resolveURL(url.absoluteString, pluginHost: pluginHost)
+        } else {
+            resolveURL(url.absoluteString)
+        }
+        guard let resolved else { return }
+        openResolvedURL(
+            resolved,
+            externally: disposition == .externalApp,
+            openURL: openURL,
+            openBrowser: { webURL in
+                openBrowserLink(webURL, surface: surface, disposition: disposition, openWebLink: openWebLink)
+            },
+            openPluginPane: { pane in
+                let nav = pluginNavigation ?? pluginHost?.navigation
+                nav?.openPluginTarget(
+                    pane.navigationTarget,
+                    disposition: disposition?.pluginOpenDisposition,
+                    revealIfOpen: false
+                )
+            }
+        )
     }
 
     private static func openBrowserLink(
@@ -951,6 +1034,7 @@ enum WorkspaceNavigator {
         store: WorkspaceStore,
         surface: NavigationSurface = .note,
         disposition: OpenDisposition? = nil,
+        pluginNavigation: (any PluginNavigationHost)? = nil,
         openURL: OpenURLAction,
         openWebLink: ((URL, OpenDisposition) -> Void)? = nil,
         onOpenWebURL: ((URL) -> Bool)? = nil,
@@ -966,7 +1050,7 @@ enum WorkspaceNavigator {
         switch classified {
         case .webURL(let webURL):
             guard let resolved = resolveURL(webURL.absoluteString, pluginHost: store.pluginHost) else { return }
-            openResolvedURL(resolved, openURL: openURL, openBrowser: { browserURL in
+            openResolvedURL(resolved, externally: resolvedDisposition == .externalApp, openURL: openURL, openBrowser: { browserURL in
                 openBrowserLink(
                     browserURL,
                     surface: surface,
@@ -974,22 +1058,28 @@ enum WorkspaceNavigator {
                     openWebLink: openWebLink,
                     override: onOpenWebURL
                 )
-            }, openPluginPane: { pane in
-                store.pluginHost.navigation.openPluginPane(pane.descriptor, disposition: pane.disposition)
             })
+        case .pluginPane(let pane, let url):
+            if resolvedDisposition == .externalApp {
+                openURL(url)
+                return
+            }
+            let nav = pluginNavigation ?? store.pluginHost.navigation
+            nav.openPluginTarget(
+                pane.navigationTarget,
+                disposition: resolvedDisposition.pluginOpenDisposition,
+                revealIfOpen: false
+            )
         case .externalURL(let url):
-            guard let resolved = resolveURL(url.absoluteString, pluginHost: store.pluginHost) else { return }
-            openResolvedURL(resolved, openURL: openURL, openBrowser: { browserURL in
-                openBrowserLink(
-                    browserURL,
-                    surface: surface,
-                    disposition: resolvedDisposition,
-                    openWebLink: openWebLink,
-                    override: onOpenWebURL
-                )
-            }, openPluginPane: { pane in
-                store.pluginHost.navigation.openPluginPane(pane.descriptor, disposition: pane.disposition)
-            })
+            openExternalURL(
+                url,
+                surface: surface,
+                disposition: resolvedDisposition,
+                pluginHost: store.pluginHost,
+                pluginNavigation: pluginNavigation,
+                openURL: openURL,
+                openWebLink: openWebLink
+            )
         case .note(let resolved):
             onOpenNote(resolved, resolvedDisposition)
         case .attachment(let assetPath, _):
@@ -1083,6 +1173,43 @@ extension WorkspaceNavigator {
             }
             return false
         }
+    }
+
+    /// Single Mac Catalyst execution path for `PluginNavigationTarget` (shared by
+    /// `WorkspaceSplitView` pane boxes and `WorkspaceViews` scene router).
+    @discardableResult
+    static func openPluginTarget(
+        _ target: PluginNavigationTarget,
+        disposition: PluginOpenDisposition?,
+        revealIfOpen: Bool,
+        surface: NavigationSurface = .note,
+        sourcePaneID: UUID?,
+        controller: WorkspaceLayoutController,
+        availableSize: CGSize?,
+        openExternalURL: (URL) -> Void,
+        openInNewWindow: ((WorkspaceSidebarSelection, Bool) -> Void)? = nil
+    ) -> Bool {
+        let selection = WorkspaceSidebarSelection.pluginPane(target.descriptor)
+        let modifiers = disposition == nil ? MacKeyModifiers.consumeCurrent() : []
+        if revealIfOpen, disposition == nil, modifiers.isEmpty, controller.revealSelectionIfOpen(selection) {
+            return true
+        }
+        let resolvedDisposition = WorkspaceNavigationPolicy.resolve(
+            support: target.dispositionSupport.dispositionSupport,
+            surface: surface,
+            modifiers: modifiers,
+            modifierMap: KeymapStore.shared.navigationModifiers,
+            explicitDisposition: disposition?.openDisposition
+        )
+        return execute(
+            selection: selection,
+            disposition: resolvedDisposition,
+            sourcePaneID: sourcePaneID,
+            controller: controller,
+            availableSize: availableSize,
+            openExternalURL: openExternalURL,
+            openInNewWindow: openInNewWindow
+        )
     }
 
     static func openDispositionContextActions(

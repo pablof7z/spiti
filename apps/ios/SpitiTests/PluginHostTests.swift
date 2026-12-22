@@ -511,7 +511,7 @@ final class PluginHostTests: XCTestCase {
             router: ScenePluginRouter(
                 openPath: { _, _ in },
                 openURL: { _ in },
-                openPluginPane: { _, _ in },
+                openPluginTarget: { _, _, _ in },
                 updatePluginPane: { _, _, _ in },
                 ownsPane: { _ in false },
                 selectedLogicalPath: { logicalPath },
@@ -1088,7 +1088,7 @@ final class PluginHostTests: XCTestCase {
             router: ScenePluginRouter(
                 openPath: { _, _ in },
                 openURL: { _ in },
-                openPluginPane: { _, _ in },
+                openPluginTarget: { _, _, _ in },
                 updatePluginPane: { _, _, _ in },
                 ownsPane: { _ in false },
                 selectedLogicalPath: { "/review" },
@@ -1117,7 +1117,7 @@ final class PluginHostTests: XCTestCase {
             router: ScenePluginRouter(
                 openPath: { _, _ in },
                 openURL: { _ in },
-                openPluginPane: { descriptor, _ in sceneAOpened.append(descriptor) },
+                openPluginTarget: { target, _, _ in sceneAOpened.append(target.descriptor) },
                 updatePluginPane: { _, _, _ in },
                 ownsPane: { _ in false },
                 selectedLogicalPath: { "/a" },
@@ -1130,7 +1130,7 @@ final class PluginHostTests: XCTestCase {
             router: ScenePluginRouter(
                 openPath: { _, _ in },
                 openURL: { _ in },
-                openPluginPane: { descriptor, _ in sceneBOpened.append(descriptor) },
+                openPluginTarget: { target, _, _ in sceneBOpened.append(target.descriptor) },
                 updatePluginPane: { _, _, _ in },
                 ownsPane: { _ in false },
                 selectedLogicalPath: { "/b" },
@@ -1151,7 +1151,11 @@ final class PluginHostTests: XCTestCase {
             systemImage: "terminal"
         )
         host.withActiveScene("scene-b") {
-            host.navigation.openPluginPane(descriptor, disposition: .newTab)
+            host.navigation.openPluginTarget(
+                PluginNavigationTarget(descriptor: descriptor, dispositionSupport: .allPaneTargets(default: .newTab)),
+                disposition: .newTab,
+                revealIfOpen: false
+            )
         }
 
         XCTAssertTrue(sceneAOpened.isEmpty, "Non-invoking scene must not receive openPluginPane")
@@ -2483,5 +2487,77 @@ final class PluginHostTests: XCTestCase {
         let reloaded = try WorkspaceStore(rootDirectory: dir)
         reloaded.pluginHost.attach(store: reloaded)
         XCTAssertTrue(reloaded.pluginHost.mountPoints.isEmpty)
+    }
+
+    func testSidebarAccessoryLifecycleAndHostScopingAndShutdown() throws {
+        @MainActor
+        final class FakeAccessoryPlugin: SpitiUIPlugin, PluginSidebarAccessoryProviding {
+            let pluginID = "fake-audio"
+            let displayName = "Fake Audio"
+            var activeHistory: [Bool] = []
+            var currentSink: PluginSidebarAccessorySink?
+
+            func onSidebarAccessoryLifecycleChanged(
+                active: Bool,
+                context: any PluginHostContext,
+                sink: PluginSidebarAccessorySink
+            ) {
+                activeHistory.append(active)
+                currentSink = active ? sink : nil
+                if active {
+                    sink.replaceAccessories([
+                        PluginSidebarAccessory(
+                            id: "miniplayer",
+                            title: "Now Playing",
+                            subtitle: "Episode 1",
+                            icon: .systemSymbol("waveform"),
+                            progress: 0.5
+                        ),
+                    ])
+                } else {
+                    sink.replaceAccessories([])
+                }
+            }
+        }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+
+        // Disabled host never activates plugin lifecycle even when an observer mounts.
+        let disabledPlugin = FakeAccessoryPlugin()
+        let disabledHost = SpitiPluginHost(
+            store: store,
+            uiPlugins: [disabledPlugin],
+            sidebarAccessoriesEnabled: false
+        )
+        disabledHost.acquireSidebarAccessoryObserver()
+        XCTAssertTrue(disabledPlugin.activeHistory.isEmpty)
+        XCTAssertTrue(disabledHost.sidebarAccessoriesSubject.value.isEmpty)
+
+        // Enabled host activates on first observer mount, scopes IDs by pluginID, and tears down on shutdown.
+        let plugin = FakeAccessoryPlugin()
+        let host = SpitiPluginHost(
+            store: store,
+            uiPlugins: [plugin],
+            sidebarAccessoriesEnabled: true
+        )
+        XCTAssertTrue(plugin.activeHistory.isEmpty)
+        host.acquireSidebarAccessoryObserver()
+        XCTAssertEqual(plugin.activeHistory, [true])
+        XCTAssertEqual(host.sidebarAccessoriesSubject.value.count, 1)
+        XCTAssertEqual(
+            host.sidebarAccessoriesSubject.value.first?.id,
+            PluginScopedID(pluginID: "fake-audio", id: "miniplayer")
+        )
+
+        host.shutdown()
+        XCTAssertEqual(plugin.activeHistory, [true, false])
+        XCTAssertTrue(host.sidebarAccessoriesSubject.value.isEmpty)
+
+        // Late observer mount after shutdown is ignored.
+        host.acquireSidebarAccessoryObserver()
+        XCTAssertEqual(plugin.activeHistory, [true, false])
     }
 }

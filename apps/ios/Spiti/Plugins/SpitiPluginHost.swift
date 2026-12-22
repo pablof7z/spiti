@@ -23,12 +23,19 @@ struct IdentifiedPluginSheet: Identifiable {
     let view: AnyView
 }
 
+/// Host-scoped sidebar accessory wrapper ensuring globally unique IDs across plugins.
+struct HostSidebarAccessory: Identifiable {
+    let id: PluginScopedID
+    let pluginID: String
+    let accessory: PluginSidebarAccessory
+}
+
 /// Per-scene navigation and sheet routing registered by each `WorkspaceRootView`.
 @MainActor
 struct ScenePluginRouter {
     let openPath: (_ logicalPath: String, _ disposition: PluginOpenDisposition?) -> Void
     let openURL: (_ url: URL) -> Void
-    let openPluginPane: (_ descriptor: PluginPaneDescriptor, _ disposition: PluginOpenDisposition?) -> Void
+    let openPluginTarget: (_ target: PluginNavigationTarget, _ disposition: PluginOpenDisposition?, _ revealIfOpen: Bool) -> Void
     let updatePluginPane: (_ paneID: UUID, _ title: String?, _ payloadJSON: String?) -> Void
     let ownsPane: (_ paneID: UUID) -> Bool
     let selectedLogicalPath: () -> String?
@@ -46,6 +53,9 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     @Published private(set) var noteDataRevision: Int = 0
     @Published private(set) var editorDecorationsRevision: Int = 0
     let linkPresentationInvalidator = LinkPresentationInvalidator()
+    /// Non-`@Published` publisher so high-frequency accessory updates (e.g. playback progress)
+    /// only re-render the isolated leaf `SidebarAccessoriesHostView`, never `WorkspaceSplitView` or editors.
+    let sidebarAccessoriesSubject = CurrentValueSubject<[HostSidebarAccessory], Never>([])
 
     enum EditorPaneCommand {
         case scrollToSourceRange(Range<Int>, pulseHighlight: Bool)
@@ -64,6 +74,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     private let uiPlugins: [any SpitiUIPlugin]
+    private let sidebarAccessoriesEnabled: Bool
     private weak var store: WorkspaceStore?
     private let sceneRegistry = SceneRegistry<ScenePluginRouter>()
     private var activeSceneOverrideID: String?
@@ -72,6 +83,10 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     private var lastSyncedPeerID: ObjectIdentifier?
     private var localConfigObserver: NSObjectProtocol?
     private var activeComputedMetadataPluginIDs: Set<String> = []
+    private var activeSidebarAccessoryPluginIDs: Set<String> = []
+    private var sidebarAccessoriesByPlugin: [String: [HostSidebarAccessory]] = [:]
+    private var mountedSidebarObserverCount: Int = 0
+    private var isShutDown: Bool = false
     var editorPanes: [UUID: EditorPaneBinding] = [:]
 
     private lazy var workspaceBridge: SpitiPluginWorkspaceBridge = SpitiPluginWorkspaceBridge(host: self)
@@ -86,17 +101,19 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     init(
         store: WorkspaceStore? = nil,
-        uiPlugins: [any SpitiUIPlugin]? = nil
+        uiPlugins: [any SpitiUIPlugin]? = nil,
+        sidebarAccessoriesEnabled: Bool = true
     ) {
         self.store = store
         self.uiPlugins = uiPlugins ?? GeneratedPluginRegistry.compiledUIPlugins()
+        self.sidebarAccessoriesEnabled = sidebarAccessoriesEnabled
         self.localConfigObserver = NotificationCenter.default.addObserver(
             forName: Notification.Name("SpitiPluginLocalConfigDidChange"),
             object: nil,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.store?.notes != nil else { return }
+                guard let self, !self.isShutDown, self.store?.notes != nil else { return }
                 self.bumpEditorDecorationsRevision()
                 for plugin in self.uiPlugins {
                     plugin.onHostAttached(context: self)
@@ -112,7 +129,97 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         }
     }
 
+    /// Explicit `@MainActor` teardown invoked by `WorkspacePool.teardownSession(_:)` when a
+    /// session is evicted, replaced, or left. Guards against late observer or `.task` callbacks.
+    func shutdown() {
+        guard !isShutDown else { return }
+        isShutDown = true
+        noteIndexCancellable?.cancel()
+        noteIndexCancellable = nil
+        if let observer = localConfigObserver {
+            NotificationCenter.default.removeObserver(observer)
+            localConfigObserver = nil
+        }
+        mountedSidebarObserverCount = 0
+        syncSidebarAccessoryLifecycle()
+        for plugin in uiPlugins {
+            guard let provider = plugin as? any PluginComputedPropertyProviding else { continue }
+            let pluginID = plugin.pluginID
+            if activeComputedMetadataPluginIDs.remove(pluginID) != nil {
+                provider.onComputedMetadataLifecycleChanged(
+                    enabled: false,
+                    context: self,
+                    sink: makeMetadataSink(for: pluginID)
+                )
+            }
+        }
+        computedPluginMetadataByPlugin.removeAll()
+        persistedPluginMetadataByPlugin.removeAll()
+    }
+
+    func acquireSidebarAccessoryObserver() {
+        guard !isShutDown else { return }
+        mountedSidebarObserverCount += 1
+        syncSidebarAccessoryLifecycle()
+    }
+
+    func releaseSidebarAccessoryObserver() {
+        mountedSidebarObserverCount = max(0, mountedSidebarObserverCount - 1)
+        syncSidebarAccessoryLifecycle()
+    }
+
+    private func makeSidebarAccessorySink(for pluginID: String) -> PluginSidebarAccessorySink {
+        PluginSidebarAccessorySink { [weak self] accessories in
+            guard let self, !self.isShutDown else { return }
+            let scoped = accessories.map { item in
+                HostSidebarAccessory(
+                    id: PluginScopedID(pluginID: pluginID, id: item.id),
+                    pluginID: pluginID,
+                    accessory: item
+                )
+            }
+            if scoped.isEmpty {
+                self.sidebarAccessoriesByPlugin.removeValue(forKey: pluginID)
+            } else {
+                self.sidebarAccessoriesByPlugin[pluginID] = scoped
+            }
+            self.publishMergedSidebarAccessories()
+        }
+    }
+
+    private func publishMergedSidebarAccessories() {
+        var merged: [HostSidebarAccessory] = []
+        for plugin in uiPlugins {
+            if let slice = sidebarAccessoriesByPlugin[plugin.pluginID] {
+                merged.append(contentsOf: slice)
+            }
+        }
+        sidebarAccessoriesSubject.send(merged)
+    }
+
+    private func syncSidebarAccessoryLifecycle() {
+        let shouldBeActive = sidebarAccessoriesEnabled && !isShutDown && store != nil && mountedSidebarObserverCount > 0
+        for plugin in uiPlugins {
+            guard let provider = plugin as? any PluginSidebarAccessoryProviding else { continue }
+            let pluginID = plugin.pluginID
+            let wasActive = activeSidebarAccessoryPluginIDs.contains(pluginID)
+            let sink = makeSidebarAccessorySink(for: pluginID)
+            if shouldBeActive, !wasActive {
+                activeSidebarAccessoryPluginIDs.insert(pluginID)
+                provider.onSidebarAccessoryLifecycleChanged(active: true, context: self, sink: sink)
+            } else if !shouldBeActive, wasActive {
+                activeSidebarAccessoryPluginIDs.remove(pluginID)
+                provider.onSidebarAccessoryLifecycleChanged(active: false, context: self, sink: sink)
+                sidebarAccessoriesByPlugin.removeValue(forKey: pluginID)
+            }
+        }
+        if !shouldBeActive, !sidebarAccessoriesSubject.value.isEmpty {
+            sidebarAccessoriesSubject.send([])
+        }
+    }
+
     func attach(store: WorkspaceStore) {
+        guard !isShutDown else { return }
         self.store = store
         self.noteIndexCancellable = store.noteIndexDidChange.sink { [weak self] in
             self?.syncComputedMetadataLifecycle(forceNotifyActive: true)
@@ -122,6 +229,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             plugin.onHostAttached(context: self)
         }
         refreshFromStore()
+        syncSidebarAccessoryLifecycle()
     }
 
     @discardableResult
@@ -461,12 +569,12 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         return provider.makePaneView(paneID: paneID, descriptor: descriptor, isActive: isActive, context: self)
     }
 
-    func makePaneToolbar(paneID: UUID, descriptor: PluginPaneDescriptor, maxWidth: CGFloat) -> AnyView? {
+    func panePresentation(paneID: UUID, descriptor: PluginPaneDescriptor) -> PluginPanePresentation {
         guard let plugin = uiPlugins.first(where: { $0.pluginID == descriptor.pluginID }),
               let provider = plugin as? any PluginPaneProviding else {
-            return nil
+            return PluginPanePresentation(subtitle: nil, icon: .systemSymbol(descriptor.systemImage))
         }
-        return provider.makePaneToolbar(paneID: paneID, descriptor: descriptor, maxWidth: maxWidth, context: self)
+        return provider.panePresentation(paneID: paneID, descriptor: descriptor, context: self)
     }
 
     func duplicateDescriptorForSplit(sourcePaneID: UUID, descriptor: PluginPaneDescriptor) -> PluginPaneDescriptor? {
@@ -1497,7 +1605,7 @@ final class SpitiPluginWorkspaceBridge: PluginWorkspaceHost {
         return summary(forStoragePath: targetStoragePath, in: store)
     }
 
-    func noteIcon(for logicalPath: String) -> PluginNoteIcon? {
+    func noteIcon(for logicalPath: String) -> PluginIcon? {
         guard let store = host?.hostStore,
               let storagePath = store.pathCatalog.resolveStoragePath(forLogical: logicalPath) else {
             return nil
@@ -1665,7 +1773,11 @@ final class SpitiPluginSceneNavigationBridge: PluginNavigationHost {
         host?.activeSceneRouter?.openURL(url)
     }
 
-    func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginOpenDisposition?) {
-        host?.activeSceneRouter?.openPluginPane(descriptor, disposition)
+    func openPluginTarget(
+        _ target: PluginNavigationTarget,
+        disposition: PluginOpenDisposition?,
+        revealIfOpen: Bool
+    ) {
+        host?.activeSceneRouter?.openPluginTarget(target, disposition, revealIfOpen)
     }
 }

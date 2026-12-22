@@ -45,7 +45,7 @@ final class TTS29PluginTests: XCTestCase {
             }
             XCTAssertEqual(pane.descriptor.pluginID, TTS29UIPlugin.id)
             XCTAssertEqual(pane.descriptor.paneKind, TTS29UIPlugin.paneKind)
-            XCTAssertEqual(pane.disposition, .newTab)
+            XCTAssertEqual(pane.dispositionSupport, .allPaneTargets(default: .newTab))
             let payload = try XCTUnwrap(TTS29PanePayload.decode(from: pane.descriptor.payloadJSON))
             XCTAssertEqual(payload.itemID, itemID)
             if itemID == "triple-42" { XCTAssertEqual(pane.descriptor.title, "Known title") }
@@ -72,7 +72,7 @@ final class TTS29PluginTests: XCTestCase {
         let context = StubHostContext()
         #if canImport(TTS29PlaybackUI)
         let presentation = try XCTUnwrap(plugin.linkPresentation(for: tripleSlash, context: context))
-        XCTAssertEqual(presentation.icon, .systemSymbol("waveform"))
+        XCTAssertEqual(presentation.icon, TTS29UIPlugin.brandIcon)
         XCTAssertEqual(presentation.title, "Known title")
         #else
         XCTAssertNil(plugin.linkPresentation(for: tripleSlash, context: context))

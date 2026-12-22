@@ -1008,7 +1008,7 @@ struct LauncherView: View {
             MacKeyModifiers.clear()
             modifiers = explicitModifiers
         } else {
-            modifiers = MacKeyModifiers.consumeCurrent().union(MacKeyModifiers.currentHardwareModifiers())
+            modifiers = MacKeyModifiers.consumeCurrent()
         }
         #else
         modifiers = []
@@ -1702,7 +1702,7 @@ struct LauncherView: View {
             MacKeyModifiers.clear()
             modifiers = explicitModifiers
         } else {
-            modifiers = MacKeyModifiers.consumeCurrent().union(MacKeyModifiers.currentHardwareModifiers())
+            modifiers = MacKeyModifiers.consumeCurrent()
         }
         #else
         modifiers = []

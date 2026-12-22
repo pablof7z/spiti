@@ -1307,7 +1307,7 @@ final class LauncherTests: XCTestCase {
         let pane = PluginURLPane(
             descriptor: PluginPaneDescriptor(pluginID: "test", paneKind: "item", payloadJSON: "{}", title: "Item", systemImage: "link"),
             actionTitle: "Open Item Tab",
-            disposition: .newTab
+            dispositionSupport: .allPaneTargets(default: .newTab)
         )
         let input = LauncherRanker.resolveInput("test://update") { address, inferred in
             WorkspaceNavigator.resolveURL(address, inferring: inferred) { _ in .pane(pane) }
@@ -1320,7 +1320,7 @@ final class LauncherTests: XCTestCase {
         let updatedPane = PluginURLPane(
             descriptor: PluginPaneDescriptor(pluginID: "test", paneKind: "item", payloadJSON: "{ }", title: "Resolved title", systemImage: "link"),
             actionTitle: pane.actionTitle,
-            disposition: pane.disposition
+            dispositionSupport: pane.dispositionSupport
         )
         let updated = LauncherRanker.resolveInput("test://update") { address, inferred in
             WorkspaceNavigator.resolveURL(address, inferring: inferred) { _ in .pane(updatedPane) }

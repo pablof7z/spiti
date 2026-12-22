@@ -722,6 +722,17 @@ struct MarkdownCardsGridView: View {
                             ) { disposition in
                                 openLinkInSplit(webURL.absoluteString, disposition)
                             }
+                        } else if let hoverSupport = hoverTarget?.support,
+                                  case .navigable(_, let supported) = hoverSupport,
+                                  supported.contains(.split(.right)) || supported.contains(.newTab) {
+                            let dispositions: [OpenDisposition] = [.split(.right), .split(.down), .newTab, .newWindow].filter { supported.contains($0) }
+                            OpenDispositionContextMenuButtons(
+                                dispositions: dispositions,
+                                surface: .note,
+                                support: hoverSupport
+                            ) { disposition in
+                                openLinkInSplit(resolved.target, disposition)
+                            }
                         } else if !resolved.isExternal {
                             OpenDispositionContextMenuButtons(
                                 dispositions: [.split(.right), .split(.down), .newTab, .newWindow],
@@ -768,7 +779,7 @@ private struct ResolvedMarkdownCard {
     let target: String
     let title: String
     let subtitle: String?
-    let icon: PluginNoteIcon?
+    let icon: PluginIcon?
     let isExternal: Bool
     let accentColor: CardColorSpec?
 }

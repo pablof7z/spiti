@@ -1475,23 +1475,36 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
 
                 var openActions: [UIMenuElement] = [
                     UIAction(title: "Open", image: UIImage(systemName: isExternal ? "arrow.up.right" : "doc.text")) { _ in
-                        self.controller.onOpenLink(item.target, .currentPane)
+                        self.controller.onOpenLink(item.target, isExternal ? nil : .currentPane)
                     }
                 ]
                 #if targetEnvironment(macCatalyst)
                 if let url = WorkspacePath.webURL(from: item.target), let openWebLink = self.controller.openWebLink {
                     openActions.append(contentsOf: WorkspaceNavigator.openDispositionContextActions(
-                        dispositions: [.split(.right), .newTab, .newWindow, .externalApp],
+                        dispositions: [.split(.right), .split(.down), .newTab, .newWindow, .externalApp],
                         surface: .note,
                         support: .webLink(surface: .note)
                     ) { disposition in
                         openWebLink(url, disposition)
                     })
-                } else if !isExternal, let openLinkInSplit = self.controller.openLinkInSplit {
-                    openActions.append(contentsOf: WorkspaceNavigator.workspaceNoteContextActions(
-                        target: item.target,
-                        openLinkInSplit: openLinkInSplit
-                    ))
+                } else if let openLinkInSplit = self.controller.openLinkInSplit,
+                          let store = self.controller.store,
+                          let support = WorkspaceNavigator.dispositionSupport(
+                              forLinkTarget: item.target,
+                              from: self.controller.parentPath,
+                              store: store,
+                              surface: .note
+                          ),
+                          case .navigable(_, let supported) = support,
+                          supported.contains(.split(.right)) || supported.contains(.newTab) {
+                    let dispositions: [OpenDisposition] = [.split(.right), .split(.down), .newTab, .newWindow].filter { supported.contains($0) }
+                    openActions.append(contentsOf: WorkspaceNavigator.openDispositionContextActions(
+                        dispositions: dispositions,
+                        surface: .note,
+                        support: support
+                    ) { disposition in
+                        openLinkInSplit(item.target, disposition)
+                    })
                 }
                 #endif
                 sections.append(UIMenu(options: .displayInline, children: openActions))
@@ -1656,7 +1669,7 @@ private struct SegmentedLinkListEditCellView: View {
     }
 
     private func inlineEditRow(
-        icon: PluginNoteIcon?,
+        icon: PluginIcon?,
         statusBadge: String?,
         isExternal: Bool
     ) -> some View {
@@ -1884,7 +1897,7 @@ private struct SegmentedLinkListEditCellView: View {
     }
 
     @ViewBuilder
-    private func iconSlot(icon: PluginNoteIcon?, isExternal: Bool, pointSize: CGFloat) -> some View {
+    private func iconSlot(icon: PluginIcon?, isExternal: Bool, pointSize: CGFloat) -> some View {
         ZStack {
             if let icon {
                 icon.swiftUIIconView(size: pointSize, cornerRadius: 6)

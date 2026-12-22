@@ -24,7 +24,7 @@ private final class MockMosaicoWorkspaceHost: PluginWorkspaceHost {
         owner.bindingsByPropertyKey[propertyKey] ?? []
     }
     func resolveNote(target: String, relativeTo sourceLogicalPath: String) -> PluginNoteSummary? { nil }
-    func noteIcon(for logicalPath: String) -> PluginNoteIcon? { nil }
+    func noteIcon(for logicalPath: String) -> PluginIcon? { nil }
     func searchNotes(query: String, limit: Int) -> [PluginNoteSummary] { [] }
     func setNoteProperty(for logicalPath: String, key: String, value: String) throws {}
     func removeNoteProperty(for logicalPath: String, key: String) throws {}
@@ -43,7 +43,7 @@ private final class MockMosaicoNavigationHost: PluginNavigationHost {
         owner.openedDispositions.append(disposition)
     }
     func openURL(_ url: URL) {}
-    func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginOpenDisposition?) {}
+    func openPluginTarget(_ target: PluginNavigationTarget, disposition: PluginOpenDisposition?, revealIfOpen: Bool) {}
 }
 
 @MainActor
