@@ -683,6 +683,8 @@ private struct WorkspaceWindowHost: View {
     @State private var loadState: AppLoadState = .loading
     @State private var incomingURL: URL?
     @State private var pendingDeepLink: SpitiNoteDeepLink?
+    @State private var pendingURITarget: WorkspacePool.PendingURIDelivery.Target?
+    @State private var uriErrorAlert: String?
     @State private var activeLocation: WorkspaceLocation = .legacyRoot
     @State private var showingSettings = false
     @State private var showingAddDevice = false
@@ -798,11 +800,43 @@ private struct WorkspaceWindowHost: View {
             }
             #endif
         }
+        .onChange(of: pool.pendingURIDelivery) { _, delivery in
+            guard let delivery, delivery.windowID == windowID else { return }
+            pool.consumePendingURIDelivery(delivery.token)
+            closeSettings()
+            switch delivery.target {
+            case .incomingURL(let url):
+                incomingURL = url
+            case .web, .plugin:
+                pendingURITarget = delivery.target
+            }
+            #if targetEnvironment(macCatalyst)
+            if delivery.activate, let hostedScene {
+                UIApplication.shared.requestSceneSessionActivation(
+                    hostedScene.session,
+                    userActivity: nil,
+                    options: nil,
+                    errorHandler: nil
+                )
+            }
+            #endif
+        }
         #if targetEnvironment(macCatalyst)
         .onChange(of: pool.pendingDetachedOpen) { _, pending in
             guard let pending, pending.windowID == windowID else { return }
             pool.consumePendingDetachedOpen(pending.token)
             openWindow(id: "detached", value: pending.target)
+        }
+        .alert(
+            "Couldn’t Open Link",
+            isPresented: Binding(
+                get: { uriErrorAlert != nil },
+                set: { if !$0 { uriErrorAlert = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(uriErrorAlert ?? "")
         }
         #endif
         .onChange(of: phase) { _, newPhase in
@@ -854,69 +888,15 @@ private struct WorkspaceWindowHost: View {
 
     #if targetEnvironment(macCatalyst)
     private func handleIncomingURL(_ url: URL) {
-        if let folderLink = SpitiFolderDeepLink(url: url) {
-            Task {
-                _ = await pool.handleCommand(.openFolder(MacAppOpenFolderCommand(
-                    folder: folderLink.folderPath,
-                    path: folderLink.relativePath,
-                    createIfMissing: folderLink.createIfMissing,
-                    disposition: folderLink.disposition,
-                    activate: true
-                )))
-            }
-            return
-        }
-        guard let deepLink = SpitiNoteDeepLink(url: url) else {
-            incomingURL = url
-            return
-        }
-        let targetLocation: WorkspaceLocation? = {
-            if deepLink.groupID != nil || deepLink.groupName != nil {
-                return pool.groupRegistry.entry(matching: deepLink)?.location
-            }
-            return activeLocation
-        }()
-        guard let targetLocation else {
-            incomingURL = url
-            return
-        }
-        if deepLink.disposition == .newWindow {
-            openDeepLinkInNewWindow(deepLink, location: targetLocation)
-            return
-        }
-        let targetWindowID = pool.preferredWindowID(for: targetLocation, fallback: windowID)
-        if targetWindowID != windowID {
-            pool.routeDeepLink(deepLink, toWindowID: targetWindowID)
-            return
-        }
-        incomingURL = url
-    }
-
-    private func openDeepLinkInNewWindow(_ deepLink: SpitiNoteDeepLink, location: WorkspaceLocation) {
         Task {
-            let session: WorkspaceSession?
-            if let warm = pool.cachedSession(for: location) {
-                session = warm
-            } else {
-                session = try? await pool.openSession(for: location, priority: .userInitiated)
+            let response = await pool.handleOpenURICommand(MacAppOpenURICommand(
+                uri: url.absoluteString,
+                disposition: nil,
+                activate: true
+            ))
+            if !response.ok {
+                uriErrorAlert = response.error ?? "Could not open \(url.absoluteString)."
             }
-            guard let session,
-                  let selection = session.store.resolveSelection(forDeepLinkPath: deepLink.path)
-            else {
-                return
-            }
-            let isDraft: Bool
-            if case .newDraft = selection {
-                isDraft = true
-            } else {
-                isDraft = false
-            }
-            let request = DetachedWindowTarget(
-                location: location,
-                sidebarSelection: selection,
-                autoFocus: isDraft
-            )
-            openWindow(id: "detached", value: request)
         }
     }
 
@@ -995,6 +975,7 @@ private struct WorkspaceWindowHost: View {
                 sync: sync,
                 incomingURL: $incomingURL,
                 pendingDeepLink: $pendingDeepLink,
+                pendingURITarget: $pendingURITarget,
                 joinedGroups: pool.groupRegistry.sortedGroups,
                 activeGroupLocation: activeLocation,
                 windowSceneID: windowSceneID,
@@ -1446,6 +1427,7 @@ private struct SpitiRoot: View {
     @ObservedObject var sync: WorkspaceSyncCoordinator
     @Binding var incomingURL: URL?
     @Binding var pendingDeepLink: SpitiNoteDeepLink?
+    @Binding var pendingURITarget: WorkspacePool.PendingURIDelivery.Target?
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation
     var windowSceneID: String? = nil
@@ -1499,6 +1481,7 @@ private struct SpitiRoot: View {
                     onActiveLayoutChanged: onActiveLayoutChanged,
                     tryFocusOtherWindowOwningLayout: tryFocusOtherWindowOwningLayout,
                     pendingDeepLink: $pendingDeepLink,
+                    pendingURITarget: $pendingURITarget,
                     onDeepLinkNoteMissing: {
                         alertState = RootAlert(
                             title: "Note Unavailable",

@@ -44,6 +44,22 @@ struct MacAppOpenFolderCommand: Equatable, Sendable {
     }
 }
 
+struct MacAppOpenURICommand: Equatable, Sendable {
+    let uri: String
+    let disposition: OpenDisposition?
+    let activate: Bool
+
+    init(
+        uri: String,
+        disposition: OpenDisposition? = nil,
+        activate: Bool = true
+    ) {
+        self.uri = uri
+        self.disposition = disposition
+        self.activate = activate
+    }
+}
+
 struct MacAppRunCommand: Equatable, Sendable {
     let id: String
     let activate: Bool
@@ -82,6 +98,7 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
     case listCommands
     case navigate(MacAppNavigateCommand)
     case openFolder(MacAppOpenFolderCommand)
+    case openURI(MacAppOpenURICommand)
     case run(MacAppRunCommand)
 
     private enum CodingKeys: String, CodingKey {
@@ -104,11 +121,31 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
         let activate: Bool?
     }
 
+    private struct RawOpenURIParams: Decodable {
+        let uri: String?
+        let disposition: String?
+        let activate: Bool?
+    }
+
     private struct RawRunParams: Decodable {
         let id: String?
         let activate: Bool?
         let path: String?
         let payload: String?
+    }
+
+    private static func parseDisposition(_ raw: String?) throws -> OpenDisposition? {
+        guard let raw else { return nil }
+        let trimmed = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if trimmed.isEmpty {
+            return nil
+        }
+        guard let parsed = SpitiNoteDeepLink.parseDisposition(trimmed) else {
+            throw MacAppCommandError.invalidParameter("Invalid disposition: \(trimmed)")
+        }
+        return parsed
     }
 
     init(from decoder: Decoder) throws {
@@ -127,22 +164,7 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
                 throw MacAppCommandError.invalidParameter("Missing or invalid 'path' parameter.")
             }
 
-            let disposition: OpenDisposition?
-            if let rawDisposition = rawParams?.disposition {
-                let trimmed = rawDisposition
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .lowercased()
-                if trimmed.isEmpty {
-                    disposition = nil
-                } else {
-                    guard let parsed = SpitiNoteDeepLink.parseDisposition(trimmed) else {
-                        throw MacAppCommandError.invalidParameter("Invalid disposition: \(trimmed)")
-                    }
-                    disposition = parsed
-                }
-            } else {
-                disposition = nil
-            }
+            let disposition = try Self.parseDisposition(rawParams?.disposition)
 
             let groupID: UUID?
             if let rawGroup = rawParams?.group {
@@ -172,27 +194,26 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
             else {
                 throw MacAppCommandError.invalidParameter("Missing or invalid 'folder' parameter.")
             }
-            let disposition: OpenDisposition?
-            if let rawDisposition = rawParams?.disposition {
-                let trimmed = rawDisposition
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .lowercased()
-                if trimmed.isEmpty {
-                    disposition = nil
-                } else {
-                    guard let parsed = SpitiNoteDeepLink.parseDisposition(trimmed) else {
-                        throw MacAppCommandError.invalidParameter("Invalid disposition: \(trimmed)")
-                    }
-                    disposition = parsed
-                }
-            } else {
-                disposition = nil
-            }
+            let disposition = try Self.parseDisposition(rawParams?.disposition)
             let trimmedPath = rawParams?.path?.trimmingCharacters(in: .whitespacesAndNewlines)
             self = .openFolder(MacAppOpenFolderCommand(
                 folder: rawFolder,
                 path: (trimmedPath?.isEmpty == false) ? trimmedPath : nil,
                 createIfMissing: rawParams?.createIfMissing ?? false,
+                disposition: disposition,
+                activate: rawParams?.activate ?? true
+            ))
+        case "open-uri":
+            let rawParams = try container.decodeIfPresent(RawOpenURIParams.self, forKey: .params)
+            guard let trimmedURI = rawParams?.uri?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmedURI.isEmpty,
+                  OpenableWorkspaceAddress.parse(trimmedURI) != nil
+            else {
+                throw MacAppCommandError.invalidParameter("Missing or invalid 'uri' parameter.")
+            }
+            let disposition = try Self.parseDisposition(rawParams?.disposition)
+            self = .openURI(MacAppOpenURICommand(
+                uri: trimmedURI,
                 disposition: disposition,
                 activate: rawParams?.activate ?? true
             ))

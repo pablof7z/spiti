@@ -301,15 +301,15 @@ pub(crate) enum Command {
         action: PropCommand,
     },
 
-    /// Open a path in the Spiti+ Mac app
+    /// Open a path or URI in the Spiti+ Mac app
     #[command(
         display_order = 108,
-        long_about = "Open any logical Spiti+ path (note, View, root `/`, or a not-yet-created path) in the Spiti+ Mac app.\n\nDefaults to revealing an already-open tab or pane for that path in the matching group's window. Opening a path that does not exist yet opens an empty draft buffer that is created only when you write to it.",
+        long_about = "Open any logical Spiti+ path, local file/folder, or URI (`spiti://`, `file://`, `https://`, plugin URIs, or OS-handled URIs like `mailto:`) in the Spiti+ Mac app.\n\nDefaults to revealing an already-open tab or pane for workspace paths. Opening a path that does not exist yet opens an empty draft buffer that is created only when you write to it.",
         after_long_help = styled_examples(&[
             "spiti open /projects/spiti -g personal",
+            "spiti open spiti://personal/projects/spiti --new-tab",
+            "spiti open https://example.com --split=right",
             "spiti open /views/todos --new-tab -g personal",
-            "spiti open /inbox/scratch --new-window -g personal",
-            "spiti open /projects/spiti --split=right --background -g personal",
         ])
     )]
     Open(OpenArgs),
@@ -455,7 +455,7 @@ impl OpenSplitDirection {
         .multiple(false)
 ))]
 pub(crate) struct OpenArgs {
-    /// Logical Spiti+ path (e.g. `/`, `/projects/spiti`) or local directory/file (e.g. `.`, `~/src`, `file.md`)
+    /// Logical Spiti+ path (e.g. `/`, `/projects/spiti`), local path (e.g. `.`, `~/src`, `file.md`), or URI (`spiti://`, `file://`, `https://`, plugin URIs, etc.)
     #[arg(value_name = "PATH")]
     pub(crate) path: String,
 

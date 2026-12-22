@@ -1,5 +1,6 @@
 import Foundation
 import NotesPeer
+import SpitiPluginKit
 import XCTest
 @testable import Spiti
 
@@ -170,6 +171,178 @@ final class LocalDirectoryWorkspaceTests: XCTestCase {
                 disposition: .newTab,
                 activate: false
             ))
+        )
+    }
+
+    func testMacAppCommandDecodesOpenURIAndRejectsDisallowedOrInvalidInputs() throws {
+        let cases: [(String, MacAppOpenURICommand)] = [
+            (
+                #"{"command":"open-uri","params":{"uri":"spiti://personal/projects/spiti","disposition":"new-tab","activate":false}}"#,
+                MacAppOpenURICommand(uri: "spiti://personal/projects/spiti", disposition: .newTab, activate: false)
+            ),
+            (
+                #"{"command":"open-uri","params":{"uri":"https://example.com/docs?q=1","disposition":"split-right"}}"#,
+                MacAppOpenURICommand(uri: "https://example.com/docs?q=1", disposition: .split(.right), activate: true)
+            ),
+            (
+                #"{"command":"open-uri","params":{"uri":"tts29://item/00000000-0000-0000-0000-000000000001"}}"#,
+                MacAppOpenURICommand(uri: "tts29://item/00000000-0000-0000-0000-000000000001", disposition: nil, activate: true)
+            ),
+            (
+                #"{"command":"open-uri","params":{"uri":"mailto:alice@example.com","activate":false}}"#,
+                MacAppOpenURICommand(uri: "mailto:alice@example.com", disposition: nil, activate: false)
+            ),
+        ]
+        for (json, expected) in cases {
+            let decoded = try JSONDecoder().decode(MacAppCommand.self, from: Data(json.utf8))
+            XCTAssertEqual(decoded, .openURI(expected))
+        }
+
+        let rejected = [
+            #"{"command":"open-uri","params":{"uri":"javascript:alert(1)"}}"#,
+            #"{"command":"open-uri","params":{"uri":"data:text/html,<h1>hi</h1>"}}"#,
+            #"{"command":"open-uri","params":{"uri":"   "}}"#,
+            #"{"command":"open-uri","params":{}}"#,
+            #"{"command":"open-uri","params":{"uri":"https://example.com","disposition":"bogus"}}"#,
+        ]
+        for json in rejected {
+            XCTAssertThrowsError(
+                try JSONDecoder().decode(MacAppCommand.self, from: Data(json.utf8)),
+                "Expected rejection for \(json)"
+            )
+        }
+    }
+
+    @MainActor
+    func testWorkspacePoolHandleOpenURICommandRouting() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-open-uri-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let pool = WorkspacePool(storageDirectory: dir, sharingEnabled: false)
+        var openedSystemURLs: [URL] = []
+        var systemOpenResult = true
+        pool.openSystemURL = { url in
+            openedSystemURLs.append(url)
+            return systemOpenResult
+        }
+
+        // 1. System URI succeeds and fails cleanly with ZERO open windows (never opens a window).
+        let mailOK = await pool.handleCommand(.openURI(MacAppOpenURICommand(
+            uri: "mailto:alice@example.com",
+            activate: false
+        )))
+        XCTAssertTrue(mailOK.ok)
+        XCTAssertEqual(openedSystemURLs.map(\.absoluteString), ["mailto:alice@example.com"])
+        XCTAssertNil(pool.pendingURIDelivery)
+        XCTAssertNil(pool.pendingDeepLinkDelivery)
+
+        systemOpenResult = false
+        let mailFail = await pool.handleCommand(.openURI(MacAppOpenURICommand(
+            uri: "mailto:bob@example.com",
+            activate: false
+        )))
+        XCTAssertFalse(mailFail.ok)
+        XCTAssertTrue(mailFail.error?.contains("No handler available") == true)
+        systemOpenResult = true
+        openedSystemURLs.removeAll()
+
+        // 2. Unknown/unsupported spiti:// URI is rejected without calling openSystemURL.
+        let unsupported = await pool.handleCommand(.openURI(MacAppOpenURICommand(
+            uri: "spiti://folder",
+            activate: false
+        )))
+        XCTAssertFalse(unsupported.ok)
+        XCTAssertTrue(openedSystemURLs.isEmpty)
+
+        // Register a primary window for in-app routing tests.
+        let primaryID = UUID()
+        pool.registerWindow(primaryID, location: .legacyRoot, isActive: true, isDetached: false)
+
+        // 3. Explicit unlinked workspace returns failure instead of falling back to active workspace.
+        let unlinked = await pool.handleCommand(.openURI(MacAppOpenURICommand(
+            uri: "spiti://unlinked-group/projects/spiti",
+            activate: false
+        )))
+        XCTAssertFalse(unlinked.ok)
+        XCTAssertTrue(unlinked.error?.contains("not linked") == true)
+
+        // 4. Local spiti:// note link preserves itemID and applies command disposition override.
+        let noteResp = await pool.handleCommand(.openURI(MacAppOpenURICommand(
+            uri: "spiti://local/projects/spiti?item=todo-42&disposition=split-left",
+            disposition: .newTab,
+            activate: false
+        )))
+        XCTAssertTrue(noteResp.ok)
+        XCTAssertEqual(pool.pendingDeepLinkDelivery?.windowID, primaryID)
+        XCTAssertEqual(pool.pendingDeepLinkDelivery?.deepLink.path, "/projects/spiti")
+        XCTAssertEqual(pool.pendingDeepLinkDelivery?.deepLink.itemID, "todo-42")
+        XCTAssertEqual(pool.pendingDeepLinkDelivery?.deepLink.disposition, .newTab)
+
+        // 5. Web URI routes to in-app browser (.web) and --new-window routes to detached open.
+        let webResp = await pool.handleCommand(.openURI(MacAppOpenURICommand(
+            uri: "https://example.com/docs",
+            disposition: .split(.right),
+            activate: false
+        )))
+        XCTAssertTrue(webResp.ok)
+        XCTAssertEqual(pool.pendingURIDelivery?.windowID, primaryID)
+        XCTAssertEqual(
+            pool.pendingURIDelivery?.target,
+            .web(URL(string: "https://example.com/docs")!, .split(.right))
+        )
+
+        let webNewWin = await pool.handleCommand(.openURI(MacAppOpenURICommand(
+            uri: "https://example.com/window",
+            disposition: .newWindow,
+            activate: false
+        )))
+        XCTAssertTrue(webNewWin.ok)
+        XCTAssertEqual(pool.pendingDetachedOpen?.windowID, primaryID)
+        XCTAssertEqual(
+            pool.pendingDetachedOpen?.target.selection,
+            .web(url: "https://example.com/window")
+        )
+
+        // 6. Plugin URI routes to .plugin delivery (and --new-window to detached plugin pane).
+        let stubPane = PluginURLPane(
+            descriptor: PluginPaneDescriptor(
+                pluginID: "demo-plugin",
+                paneKind: "item",
+                payloadJSON: #"{"id":"abc"}"#,
+                title: "Demo Item",
+                systemImage: "sparkles"
+            ),
+            actionTitle: "Open Demo"
+        )
+        pool.resolveWorkspaceURL = { address, _ in
+            WorkspaceNavigator.resolveURL(address) { url in
+                url.scheme == "demo" ? .pane(stubPane) : .unhandled
+            }
+        }
+        let pluginResp = await pool.handleCommand(.openURI(MacAppOpenURICommand(
+            uri: "demo://item/abc",
+            disposition: .newTab,
+            activate: false
+        )))
+        XCTAssertTrue(pluginResp.ok)
+        XCTAssertEqual(pool.pendingURIDelivery?.windowID, primaryID)
+        XCTAssertEqual(
+            pool.pendingURIDelivery?.target,
+            .plugin(stubPane.navigationTarget, .newTab)
+        )
+
+        let pluginNewWin = await pool.handleCommand(.openURI(MacAppOpenURICommand(
+            uri: "demo://item/abc",
+            disposition: .newWindow,
+            activate: false
+        )))
+        XCTAssertTrue(pluginNewWin.ok)
+        XCTAssertEqual(pool.pendingDetachedOpen?.windowID, primaryID)
+        XCTAssertEqual(
+            pool.pendingDetachedOpen?.target.selection,
+            .pluginPane(stubPane.descriptor)
         )
     }
     #endif

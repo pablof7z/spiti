@@ -407,6 +407,7 @@ struct WorkspaceRootView: View {
     var onActiveLayoutChanged: ((WorkspaceLayoutID) -> Void)? = nil
     var tryFocusOtherWindowOwningLayout: ((WorkspaceLayoutID) -> Bool)? = nil
     @Binding var pendingDeepLink: SpitiNoteDeepLink?
+    @Binding var pendingURITarget: WorkspacePool.PendingURIDelivery.Target?
     var onDeepLinkNoteMissing: (() -> Void)? = nil
     var showsSidebar: Bool = true
     var initialDetachedTarget: DetachedWindowTarget? = nil
@@ -431,6 +432,7 @@ struct WorkspaceRootView: View {
         onActiveLayoutChanged: ((WorkspaceLayoutID) -> Void)? = nil,
         tryFocusOtherWindowOwningLayout: ((WorkspaceLayoutID) -> Bool)? = nil,
         pendingDeepLink: Binding<SpitiNoteDeepLink?> = .constant(nil),
+        pendingURITarget: Binding<WorkspacePool.PendingURIDelivery.Target?> = .constant(nil),
         onDeepLinkNoteMissing: (() -> Void)? = nil,
         showsSidebar: Bool = true,
         initialDetachedTarget: DetachedWindowTarget? = nil,
@@ -448,6 +450,7 @@ struct WorkspaceRootView: View {
         self.onActiveLayoutChanged = onActiveLayoutChanged
         self.tryFocusOtherWindowOwningLayout = tryFocusOtherWindowOwningLayout
         self._pendingDeepLink = pendingDeepLink
+        self._pendingURITarget = pendingURITarget
         self.onDeepLinkNoteMissing = onDeepLinkNoteMissing
         self.showsSidebar = showsSidebar
         self.initialDetachedTarget = initialDetachedTarget
@@ -1116,6 +1119,9 @@ struct WorkspaceRootView: View {
         #endif
         .onChange(of: pendingDeepLink) { _, _ in
             consumePendingDeepLink()
+        }
+        .onChange(of: pendingURITarget, initial: true) { _, _ in
+            consumePendingURITarget()
         }
 
         return workspace
@@ -1838,6 +1844,25 @@ struct WorkspaceRootView: View {
         showingTreeSheet = false
         launcherSession.dismiss()
         openDeepLinkSelection(target, disposition: deepLink.disposition)
+    }
+
+    private func consumePendingURITarget() {
+        guard let target = pendingURITarget else { return }
+        pendingURITarget = nil
+        showingTreeSheet = false
+        launcherSession.dismiss()
+        switch target {
+        case .web(let url, let disposition):
+            openInAppBrowser(url: url, disposition: disposition)
+        case .plugin(let pluginTarget, let disposition):
+            openPluginTarget(
+                pluginTarget,
+                disposition: disposition?.pluginOpenDisposition,
+                revealIfOpen: false
+            )
+        case .incomingURL:
+            break
+        }
     }
 
     private func openDeepLinkSelection(

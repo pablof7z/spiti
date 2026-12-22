@@ -17,7 +17,8 @@ use spiti_host::{
     control_socket::ControlRequest,
     local_workspaces,
     open_resolver::{
-        KnownWorkspaceRoot, OpenResolveInput, ResolvedOpenTarget, resolve_open_target,
+        KnownWorkspaceRoot, OpenResolveInput, ResolvedOpenTarget, needs_default_workspace_probe,
+        resolve_open_target,
     },
 };
 use tokio::{
@@ -59,6 +60,14 @@ struct OpenFolderParams<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     path: Option<&'a str>,
     create_if_missing: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    disposition: Option<&'static str>,
+    activate: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct OpenUriParams<'a> {
+    uri: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     disposition: Option<&'static str>,
     activate: bool,
@@ -114,25 +123,7 @@ pub(crate) async fn open(
         .map(PathBuf::from);
     let known_roots = collect_known_workspace_roots();
 
-    // Only touch the daemon for default-workspace prefix probing when no explicit CLI selector
-    // was given and the path does not already exist on disk.
-    let raw_trimmed = args.path.trim();
-    let candidate_exists_on_disk = if raw_trimmed.is_empty() {
-        false
-    } else if raw_trimmed.starts_with('/') {
-        std::fs::metadata(raw_trimmed).is_ok()
-    } else {
-        std::fs::metadata(cwd.join(raw_trimmed)).is_ok()
-    };
-    let needs_default_probe = explicit_flag.is_none()
-        && !candidate_exists_on_disk
-        && raw_trimmed != "/"
-        && !raw_trimmed.starts_with("./")
-        && !raw_trimmed.starts_with("../")
-        && !raw_trimmed.starts_with("~/")
-        && raw_trimmed != "."
-        && raw_trimmed != ".."
-        && raw_trimmed != "~";
+    let needs_default_probe = needs_default_workspace_probe(&args.path, &cwd, explicit_flag);
 
     let (default_group_id, default_logical_paths) = if needs_default_probe {
         probe_default_workspace_paths(socket, env_selector).await
@@ -235,6 +226,31 @@ pub(crate) async fn open(
             let _ = send_app_command(&request, args.background, "open").await?;
             Ok(())
         }
+        ResolvedOpenTarget::Uri { uri } => {
+            if args.print_url {
+                let printed = format_uri_for_print(&uri, disposition);
+                writeln!(stdout().lock(), "{printed}")?;
+                return Ok(());
+            }
+
+            let request = AppCommandRequest {
+                command: "open-uri",
+                params: Some(OpenUriParams {
+                    uri: &uri,
+                    disposition,
+                    activate: !args.background,
+                }),
+            };
+            let _ = send_app_command(&request, args.background, "open").await?;
+            Ok(())
+        }
+    }
+}
+
+fn format_uri_for_print(uri: &str, disposition: Option<&str>) -> String {
+    match disposition {
+        Some(disp) => notes_peer::workspace_url::apply_spiti_uri_disposition(uri, disp),
+        None => uri.to_owned(),
     }
 }
 
@@ -980,7 +996,10 @@ async fn send_app_command<P: Serialize>(
 
 #[cfg(test)]
 mod tests {
+    use clap::Parser;
+
     use super::*;
+    use crate::spiti_cli::{Cli, Command, OpenSplitDirection};
 
     #[test]
     fn builds_canonical_logical_path_url() {
@@ -996,5 +1015,54 @@ mod tests {
             build_open_url("family-notes", "/notes/my doc & more", Some("split-right")),
             "spiti://family-notes/notes/my%20doc%20%26%20more?disposition=split-right"
         );
+    }
+
+    #[test]
+    fn formats_uri_for_print_with_and_without_disposition() {
+        assert_eq!(
+            format_uri_for_print("spiti://personal/projects/spiti", Some("new-tab")),
+            "spiti://personal/projects/spiti?disposition=new-tab"
+        );
+        assert_eq!(
+            format_uri_for_print(
+                "spiti://personal/projects/spiti?disposition=split-left&item=abc#top",
+                Some("new-window")
+            ),
+            "spiti://personal/projects/spiti?item=abc&disposition=new-window#top"
+        );
+        assert_eq!(
+            format_uri_for_print("spiti://invite#secret", Some("new-tab")),
+            "spiti://invite#secret"
+        );
+        assert_eq!(
+            format_uri_for_print("spiti://pair#pair.token", Some("new-tab")),
+            "spiti://pair#pair.token"
+        );
+        assert_eq!(
+            format_uri_for_print("https://example.com/docs", Some("new-tab")),
+            "https://example.com/docs"
+        );
+        assert_eq!(
+            format_uri_for_print("https://example.com/docs", None),
+            "https://example.com/docs"
+        );
+    }
+
+    #[test]
+    fn cli_parses_open_with_uri_and_flags() {
+        let parsed = Cli::try_parse_from([
+            "spiti",
+            "open",
+            "https://example.com/docs?q=1",
+            "--split=right",
+            "--print-url",
+        ])
+        .unwrap();
+        let Some(Command::Open(args)) = parsed.command else {
+            panic!("expected open subcommand");
+        };
+        assert_eq!(args.path, "https://example.com/docs?q=1");
+        assert_eq!(args.split, Some(OpenSplitDirection::Right));
+        assert!(args.print_url);
     }
 }

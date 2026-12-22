@@ -52,6 +52,30 @@ struct SpitiNoteDeepLink: Equatable, Hashable, Sendable {
         return matchesLocalWhenUnspecified
     }
 
+    func withDisposition(_ disposition: OpenDisposition?) -> SpitiNoteDeepLink {
+        SpitiNoteDeepLink(
+            resolvedGroupID: groupID,
+            resolvedGroupName: groupName,
+            normalizedPath: path,
+            itemID: itemID,
+            disposition: disposition
+        )
+    }
+
+    private init(
+        resolvedGroupID: UUID?,
+        resolvedGroupName: String?,
+        normalizedPath: String,
+        itemID: String?,
+        disposition: OpenDisposition?
+    ) {
+        self.groupID = resolvedGroupID
+        self.groupName = resolvedGroupName
+        self.path = normalizedPath
+        self.itemID = itemID
+        self.disposition = disposition
+    }
+
     init?(
         groupID: UUID?,
         path: String,
