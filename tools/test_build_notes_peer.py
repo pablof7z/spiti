@@ -11,15 +11,24 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 
 from test_bazelw import make_fake_slot
 
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tools.run_test_wrapper import load_wrapper
+
+
+RUN_TEST_WRAPPER = REPO_ROOT / "tools" / "run_test_wrapper.py"
 BUILD_SCRIPT = REPO_ROOT / "apps" / "ios" / "scripts" / "build-notes-peer.sh"
 
 
@@ -101,8 +110,14 @@ def make_fake_worktree(base: pathlib.Path, name: str) -> pathlib.Path:
         shutil.copy2(script, scripts_dir)
     tools_dir = wt / "tools"
     tools_dir.mkdir()
-    for name in ("build_notes_peer.py", "build_slot.py"):
-        shutil.copy2(REPO_ROOT / "tools" / name, tools_dir)
+    shutil.copy2(REPO_ROOT / "tools" / "build_slot.py", tools_dir)
+    controller = tools_dir / "build_notes_peer_real.py"
+    shutil.copy2(REPO_ROOT / "tools" / "build_notes_peer.py", controller)
+    (tools_dir / "build_notes_peer.py").write_text(
+        f"import os, sys\nos.execv(sys.executable, "
+        f"[sys.executable, {str(RUN_TEST_WRAPPER)!r}, {str(controller)!r}, *sys.argv[1:]])\n",
+        encoding="utf-8",
+    )
     return wt
 
 
@@ -123,7 +138,7 @@ class BuildNotesPeerTests(unittest.TestCase):
         env = os.environ.copy()
         env["PATH"] = f"{self.bin_dir}:{env.get('PATH', '')}"
         env["SPITI_NOTES_PEER_CARGO_TARGET_DIR"] = str(self.shared_target)
-        env["SPITI_NOTES_PEER_TEST_CPU_BRAND"] = "Apple M1 Pro"
+        env["SPITI_TEST_HOST_IS_M3"] = "0"
         env["BUILD_SLOT_STATE_DIR"] = str(self.root / "slot-state")
         env["SPITI_NOTES_PEER_TEST_BUILD_SLOT"] = str(self.fake_slot)
         env["SPITI_NOTES_PEER_TEST_FREE_BYTES"] = str(60 * 1024 * 1024 * 1024)
@@ -137,6 +152,33 @@ class BuildNotesPeerTests(unittest.TestCase):
         env.pop("SPITI_NOTES_PEER_SKIP_DISK_CHECK", None)
         env.update(extra)
         return env
+
+    def seed_warm_target(self) -> None:
+        debug_dir = self.shared_target / "debug"
+        debug_dir.mkdir(parents=True, exist_ok=True)
+        (debug_dir / "libspiti_host.dylib").write_bytes(b"warm-dylib")
+        for triple in ("aarch64-apple-ios", "aarch64-apple-ios-sim", "aarch64-apple-ios-macabi"):
+            d = self.shared_target / triple / "release"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "libspiti_host.a").write_bytes(b"warm")
+
+    def test_cpu_brand_environment_cannot_bypass_m3_detection(self) -> None:
+        module = load_wrapper((REPO_ROOT / "tools" / "build_notes_peer.py"), "_notes_peer_cpu_bypass_test")
+        env = self.base_env(
+            SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M1 Pro",
+            SPITI_NOTES_PEER_TEST_FREE_BYTES=str(50 * 1024**3),
+        )
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(module, "is_m3_host", return_value=True) as detect,
+            mock.patch.object(module, "enter_build_slot", return_value=73) as enter,
+        ):
+            returncode = module.main([])
+
+        self.assertEqual(returncode, 73)
+        detect.assert_called_once_with(None)
+        enter.assert_called_once()
+        self.assertNotIn("SPITI_NOTES_PEER_TEST_CPU_BRAND", (REPO_ROOT / "tools" / "build_notes_peer.py").read_text())
 
     def seed_warm_target(self) -> None:
         debug_dir = self.shared_target / "debug"
@@ -175,7 +217,7 @@ class BuildNotesPeerTests(unittest.TestCase):
             [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
             env=self.base_env(
                 FAKE_LOG=str(log),
-                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
+                SPITI_TEST_HOST_IS_M3="1",
                 SPITI_NOTES_PEER_TEST_BUILD_SLOT=str(self.root / "missing-slot"),
                 SPITI_NOTES_PEER_SKIP_DISK_CHECK="1",
             ),
@@ -225,22 +267,24 @@ else:
                     HOLDER_READY=str(ready),
                     HOLDER_RELEASE=str(release),
                     SPITI_XCODEBUILD_BIN=str(holder_tool),
-                    SPITI_XCODE_VERIFY_TEST_CPU_BRAND="Apple M3 Max",
+                    SPITI_TEST_HOST_IS_M3="1",
                     SPITI_XCODE_VERIFY_TEST_BUILD_SLOT=slot,
                     SPITI_XCODE_VERIFY_CACHE_DIR=str(wt / "xcode-cache"),
                     SPITI_XCODE_VERIFY_ADMISSION_FORCE="0",
                     SPITI_BAZEL_BIN=str(holder_tool),
-                    SPITI_BAZEL_TEST_CPU_BRAND="Apple M3 Max",
                     SPITI_BAZEL_TEST_BUILD_SLOT=slot,
                     SPITI_BAZEL_SKIP_DISK_CHECK="1",
                 )
                 notes_peer_env = self.base_env(
                     FAKE_LOG=str(log),
-                    SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
+                    SPITI_TEST_HOST_IS_M3="1",
                     SPITI_NOTES_PEER_TEST_BUILD_SLOT=slot,
-                    SPITI_NOTES_PEER_TEST_FREE_BYTES=str(15 * 1024**3),
+                    SPITI_NOTES_PEER_TEST_FREE_BYTES=str(40 * 1024**3),
                 )
-                holder = subprocess.Popen([str(REPO_ROOT / "tools" / tool), *args], env=holder_env)
+                holder = subprocess.Popen(
+                    [sys.executable, str(RUN_TEST_WRAPPER), str(REPO_ROOT / "tools" / tool), *args],
+                    env=holder_env,
+                )
                 build = None
                 try:
                     self.wait_for(lambda: ready.exists() or holder.poll() is not None, tool)
@@ -328,7 +372,7 @@ for _ in range(500):
                     ready, stopping, release = (temp / name for name in ("ready", "stopping", "release"))
                     m3 = slot == installed
                     env = self.base_env(
-                        SPITI_NOTES_PEER_TEST_CPU_BRAND=brand,
+                        SPITI_TEST_HOST_IS_M3="1" if m3 else "0",
                         SPITI_NOTES_PEER_TEST_BUILD_SLOT=slot,
                         BUILD_SLOT_STATE_DIR=str(state),
                         COMPILER_READY=str(ready),
@@ -445,7 +489,7 @@ for _ in range(500):
         # 15 GiB free: below cold (25 GiB) but above warm (10 GiB) -> admitted.
         res_ok = subprocess.run(
             [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
-            env=self.base_env(SPITI_NOTES_PEER_TEST_FREE_BYTES=str(15 * 1024 * 1024 * 1024)),
+            env=self.base_env(SPITI_NOTES_PEER_TEST_FREE_BYTES=str(40 * 1024 * 1024 * 1024)),
             capture_output=True,
             text=True,
         )
@@ -475,7 +519,7 @@ for _ in range(500):
             [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
             env=self.base_env(
                 FAKE_LOG=str(log_m3_cold),
-                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
+                SPITI_TEST_HOST_IS_M3="1",
                 SPITI_NOTES_PEER_TEST_FREE_BYTES=str(55 * 1024 * 1024 * 1024),
             ),
             capture_output=True,
@@ -490,7 +534,7 @@ for _ in range(500):
         res_m1 = subprocess.run(
             [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
             env=self.base_env(
-                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M1 Pro",
+                SPITI_TEST_HOST_IS_M3="0",
                 SPITI_NOTES_PEER_TEST_FREE_BYTES=str(30 * 1024 * 1024 * 1024),
             ),
             capture_output=True,
@@ -498,12 +542,12 @@ for _ in range(500):
         )
         self.assertEqual(res_m1.returncode, 0, res_m1.stderr)
 
-        # M3 with warm target and 15 GiB free -> admitted (>= 10 GiB warm threshold).
+        # M3 with a warm target and 40 GiB free -> admitted at the warm floor.
         res_m3_warm = subprocess.run(
             [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
             env=self.base_env(
-                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
-                SPITI_NOTES_PEER_TEST_FREE_BYTES=str(15 * 1024 * 1024 * 1024),
+                SPITI_TEST_HOST_IS_M3="1",
+                SPITI_NOTES_PEER_TEST_FREE_BYTES=str(40 * 1024 * 1024 * 1024),
             ),
             capture_output=True,
             text=True,
@@ -518,7 +562,7 @@ for _ in range(500):
         res_empty = subprocess.run(
             [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
             env=self.base_env(
-                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
+                SPITI_TEST_HOST_IS_M3="1",
                 SPITI_NOTES_PEER_TEST_FREE_BYTES=str(55 * 1024 * 1024 * 1024),
             ),
             capture_output=True,
@@ -533,7 +577,7 @@ for _ in range(500):
         res_partial = subprocess.run(
             [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
             env=self.base_env(
-                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
+                SPITI_TEST_HOST_IS_M3="1",
                 SPITI_NOTES_PEER_TEST_FREE_BYTES=str(55 * 1024 * 1024 * 1024),
             ),
             capture_output=True,
@@ -547,7 +591,7 @@ for _ in range(500):
         res_zero = subprocess.run(
             [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
             env=self.base_env(
-                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
+                SPITI_TEST_HOST_IS_M3="1",
                 SPITI_NOTES_PEER_TEST_FREE_BYTES=str(55 * 1024 * 1024 * 1024),
             ),
             capture_output=True,
@@ -562,7 +606,7 @@ for _ in range(500):
         res_no_dylib = subprocess.run(
             [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
             env=self.base_env(
-                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
+                SPITI_TEST_HOST_IS_M3="1",
                 SPITI_NOTES_PEER_TEST_FREE_BYTES=str(55 * 1024 * 1024 * 1024),
             ),
             capture_output=True,
@@ -581,7 +625,7 @@ for _ in range(500):
             [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
             env=self.base_env(
                 SPITI_NOTES_PEER_CLEAN="1",
-                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
+                SPITI_TEST_HOST_IS_M3="1",
                 SPITI_NOTES_PEER_TEST_FREE_BYTES=str(55 * 1024 * 1024 * 1024),
             ),
             capture_output=True,
@@ -597,7 +641,7 @@ for _ in range(500):
             [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
             env=self.base_env(
                 SPITI_NOTES_PEER_MAX_CACHE_GB="0.000001",
-                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
+                SPITI_TEST_HOST_IS_M3="1",
                 SPITI_NOTES_PEER_TEST_FREE_BYTES=str(55 * 1024 * 1024 * 1024),
             ),
             capture_output=True,
@@ -630,8 +674,8 @@ for _ in range(500):
             env=self.base_env(
                 FAKE_LOG=str(log),
                 SPITI_NOTES_PEER_MAX_CACHE_GB="0.000002",  # ~2 KiB: over with temps, under without temps
-                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
-                SPITI_NOTES_PEER_TEST_FREE_BYTES=str(49 * 1024 * 1024 * 1024),  # < 60 GiB cold, >= 10 GiB warm
+                SPITI_TEST_HOST_IS_M3="1",
+                SPITI_NOTES_PEER_TEST_FREE_BYTES=str(49 * 1024 * 1024 * 1024),  # < 60 GiB cold, >= 40 GiB warm
             ),
             capture_output=True,
             text=True,
