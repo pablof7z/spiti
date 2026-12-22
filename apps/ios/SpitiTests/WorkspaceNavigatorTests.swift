@@ -41,7 +41,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
             actionTitle: "Open Update",
             disposition: .newTab
         )
-        let resolved = WorkspaceNavigator.resolveURL(url) { .pane(pane) }
+        let resolved = try XCTUnwrap(WorkspaceNavigator.resolveURL(url.absoluteString) { _ in .pane(pane) })
         var dispatched: [URL] = []
         var opened: [PluginURLPane] = []
         let system = OpenURLAction { dispatched.append($0); return .handled }
@@ -56,10 +56,10 @@ final class WorkspaceNavigatorTests: XCTestCase {
     }
 
     func testDeclinedSystemURLReportsFailure() async throws {
-        let url = try XCTUnwrap(URL(string: "unclaimed-test://sample"))
+        let target = try XCTUnwrap(WorkspaceNavigator.resolveURL("unclaimed-test://sample"))
         let accepted: Bool = await withCheckedContinuation { continuation in
             WorkspaceNavigator.openResolvedURL(
-                WorkspaceNavigator.resolveURL(url),
+                target,
                 openURL: OpenURLAction { _ in .discarded }
             ) { continuation.resume(returning: $0) }
         }
