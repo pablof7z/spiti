@@ -3,16 +3,25 @@ import Foundation
 import PackageDescription
 
 let packageDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-let siblingTTS29 = packageDir
-    .deletingLastPathComponent() // plugins/tts29
-    .deletingLastPathComponent() // plugins
-    .deletingLastPathComponent() // household
-    .deletingLastPathComponent() // Work
-    .appendingPathComponent("tts29")
 
-let hasLocalTTS29 = FileManager.default.fileExists(
-    atPath: siblingTTS29.appendingPathComponent("Package.swift").path
-)
+// Resolve sibling `tts29` checkout whether building from the main checkout
+// (`Work/household`) or an isolated git worktree (`Work/household/.worktrees/<name>`).
+func resolveLocalTTS29Path(from dir: URL) -> String? {
+    var cursor = dir
+    for depth in 1...8 {
+        cursor = cursor.deletingLastPathComponent()
+        let candidate = cursor.appendingPathComponent("tts29")
+        if FileManager.default.fileExists(atPath: candidate.appendingPathComponent("Package.swift").path) {
+            return Array(repeating: "..", count: depth).joined(separator: "/") + "/tts29"
+        }
+        if cursor.path == "/" {
+            break
+        }
+    }
+    return nil
+}
+
+let localTTS29RelativePath = resolveLocalTTS29Path(from: packageDir)
 
 var packageDependencies: [Package.Dependency] = [
     .package(path: "../../../apps/ios/SpitiPluginKit"),
@@ -21,8 +30,8 @@ var targetDependencies: [Target.Dependency] = [
     "SpitiPluginKit",
 ]
 
-if hasLocalTTS29 {
-    packageDependencies.append(.package(path: "../../../../tts29"))
+if let localTTS29RelativePath {
+    packageDependencies.append(.package(path: localTTS29RelativePath))
     targetDependencies.append(.product(name: "TTS29PlaybackUI", package: "tts29"))
     targetDependencies.append(.product(name: "TTS29PlayerBridge", package: "tts29"))
 }
