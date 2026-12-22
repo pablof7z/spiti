@@ -660,7 +660,12 @@ mod tests {
         let connect =
             async { Ok::<_, anyhow::Error>(sender.connect(receiver.addr(), BLOB_ALPN_V2).await?) };
         let (outbound, inbound) = tokio::try_join!(connect, accepted)?;
-        let receiver_task = tokio::spawn(serve_blob_connection(inbound, receiver_store.clone(), Arc::new(|_, _, _| true), Arc::new(|_| {})));
+        let receiver_task = tokio::spawn(serve_blob_connection(
+            inbound,
+            receiver_store.clone(),
+            Arc::new(|_, _, _| true),
+            Arc::new(|_| {}),
+        ));
 
         assert!(push_blob_to_peer(&outbound, &sender_store, hash, len).await?);
         assert_eq!(fs::read(receiver_store.blob_path(&hash))?, payload);
@@ -784,7 +789,12 @@ mod tests {
         let connect =
             async { Ok::<_, anyhow::Error>(sender.connect(receiver.addr(), BLOB_ALPN).await?) };
         let (outbound, inbound) = tokio::try_join!(connect, accepted)?;
-        let receiver_task = tokio::spawn(serve_blob_connection(inbound, receiver_store.clone(), Arc::new(|_, _, _| true), Arc::new(|_| {})));
+        let receiver_task = tokio::spawn(serve_blob_connection(
+            inbound,
+            receiver_store.clone(),
+            Arc::new(|_, _, _| true),
+            Arc::new(|_| {}),
+        ));
 
         assert!(push_blob_to_peer(&outbound, &sender_store, hash, len).await?);
         assert_eq!(fs::read(receiver_store.blob_path(&hash))?, payload);

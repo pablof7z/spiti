@@ -1949,7 +1949,9 @@ impl LocalNotes {
         let map = update(store, &matching, people.as_ref())?;
         crate::workspace_ops::write_settings_for_path(
             store,
-            self.folder.as_deref().filter(|_| own_scope.is_unrestricted()),
+            self.folder
+                .as_deref()
+                .filter(|_| own_scope.is_unrestricted()),
             people.is_some(),
             requested_path,
             map,
@@ -2265,7 +2267,10 @@ impl LocalNotes {
         };
         let mut available = Vec::new();
         for (room, path) in rooms {
-            if scoped_resolver.as_ref().is_some_and(|resolver| !own_scope.matches_workspace_path(path, resolver)) {
+            if scoped_resolver
+                .as_ref()
+                .is_some_and(|resolver| !own_scope.matches_workspace_path(path, resolver))
+            {
                 continue;
             }
             if store.has_document(room)? {
@@ -2324,11 +2329,11 @@ impl LocalNotes {
         let roster = self.roster_from_people(group.people.as_ref(), group.local_npub.as_deref());
         let catalog = store.file_catalog()?;
         let own_scope = self.own_scope_locked(&store)?;
-        let mut presence = Self::active_presence(&catalog, group.presence.values().cloned().collect());
+        let mut presence =
+            Self::active_presence(&catalog, group.presence.values().cloned().collect());
         presence.retain(|entry| {
-            WorkspacePath::parse_normalized(&entry.path).is_ok_and(|path| {
-                own_scope.matches_workspace_path(&path, catalog.resolver())
-            })
+            WorkspacePath::parse_normalized(&entry.path)
+                .is_ok_and(|path| own_scope.matches_workspace_path(&path, catalog.resolver()))
         });
         let view_definitions = view_path
             .map(|path| {
@@ -2352,7 +2357,9 @@ impl LocalNotes {
         for entry in catalog.active() {
             let room = &entry.room;
             let path = entry.path.as_str();
-            if definition_paths.contains(path) || !own_scope.matches_workspace_path(&entry.path, catalog.resolver()) {
+            if definition_paths.contains(path)
+                || !own_scope.matches_workspace_path(&entry.path, catalog.resolver())
+            {
                 continue;
             }
             let checkpoint = store.load(room).map_err(|_| WorkspaceError::Read)?;

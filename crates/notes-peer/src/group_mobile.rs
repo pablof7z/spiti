@@ -33,7 +33,9 @@ use crate::{
     },
     presence::{self, Presence},
     property_schema::PROPERTY_SCHEMA_ROOM,
-    session::{RoomAccess, RoomDeclined, accept_join, accept_next_join, exchange, receive_document},
+    session::{
+        RoomAccess, RoomDeclined, accept_join, accept_next_join, exchange, receive_document,
+    },
     transport::{ALPN, BLOB_ALPN, BLOB_ALPN_V2, PeerNetwork},
     workspace::{
         ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, SETTINGS_ROOM, SettingsCatalog,
@@ -2247,7 +2249,14 @@ async fn serve_documents(
         receive_document(join, &mut rooms, |rooms, room, auth| {
             if auth != group_id.as_bytes() {
                 if let Some(Ok(signed)) = crate::nostr_identity::SignedJoinAuth::decode(auth) {
-                    return nostr_room_permission(rooms.store, group_id, own, remote, room, &signed);
+                    return nostr_room_permission(
+                        rooms.store,
+                        group_id,
+                        own,
+                        remote,
+                        room,
+                        &signed,
+                    );
                 }
                 return Ok(RoomAccess::Denied);
             }
