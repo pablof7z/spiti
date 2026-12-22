@@ -1433,6 +1433,7 @@ mod tests {
         (dir, notes)
     }
 
+    #[cfg(feature = "bundled-plugins")]
     #[test]
     fn mount_editor_owns_creation_and_rejects_repointed_bindings() {
         let (_dir, notes) = test_local_notes_with_plugins(vec![Arc::new(
