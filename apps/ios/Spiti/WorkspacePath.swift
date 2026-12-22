@@ -102,7 +102,7 @@ struct LogicalPathCatalog {
 
     func containingDirectory(forStorage path: String) -> CanonicalLogicalPath? {
         guard !path.isEmpty else { return nil }
-        return canonicalLogicalPath(forStorage: path).ancestors.dropLast().last
+        return logicalParentPath(logicalPath: logicalPath(forStorage: path)).map { CanonicalLogicalPath($0) }
     }
 
     func scope(forStorageDirectory directory: String) -> CanonicalLogicalPath {
