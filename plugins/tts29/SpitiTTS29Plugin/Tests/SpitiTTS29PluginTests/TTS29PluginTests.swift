@@ -13,6 +13,7 @@ final class TTS29PluginTests: XCTestCase {
     private final class StubNavigationHost: PluginNavigationHost {
         var openedPanes: [(PluginPaneDescriptor, PluginOpenDisposition?)] = []
         func openPath(_ logicalPath: String, disposition: PluginOpenDisposition?) {}
+        func openURL(_ url: URL) {}
         func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginOpenDisposition?) {
             openedPanes.append((descriptor, disposition))
         }

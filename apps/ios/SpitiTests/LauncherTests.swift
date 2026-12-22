@@ -1650,7 +1650,7 @@ final class LauncherTests: XCTestCase {
                 onCreateNote: { _ in },
                 onOpenWebURL: { _, _ in },
                 globalCommandsProvider: { [] },
-                scopedCommandsProvider: { _, _ in [] },
+                scopedCommandsProvider: { _ in [] },
                 resolveCommandForTarget: { _ in nil },
                 onRunCommand: { _, _, _ in },
                 onRunPromptCommand: { _, _, _ in },

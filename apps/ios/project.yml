@@ -16,6 +16,9 @@ packages:
     path: ../../plugins/pad/SpitiPadPlugin
   SpitiTerminalPlugin:
     path: ../../plugins/terminal/SpitiTerminalPlugin
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm.git
+    exactVersion: 1.5.1
   SpitiTTS29Plugin:
     path: ../../plugins/tts29/SpitiTTS29Plugin
 configs:
@@ -52,6 +55,9 @@ targets:
         product: SpitiPadPlugin
       - package: SpitiTerminalPlugin
         product: SpitiTerminalPlugin
+        platformFilter: macOS
+      - package: SwiftTerm
+        product: SwiftTerm
         platformFilter: macOS
       - package: SpitiTTS29Plugin
         product: SpitiTTS29Plugin
@@ -142,6 +148,9 @@ targets:
         product: SpitiPadPlugin
       - package: SpitiTerminalPlugin
         product: SpitiTerminalPlugin
+        platformFilter: macOS
+      - package: SwiftTerm
+        product: SwiftTerm
         platformFilter: macOS
       - package: SpitiTTS29Plugin
         product: SpitiTTS29Plugin
