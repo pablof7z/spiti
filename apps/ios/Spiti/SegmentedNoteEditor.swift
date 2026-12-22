@@ -1912,10 +1912,16 @@ struct SegmentedEditorToolbarModifier: ViewModifier {
             .toolbar {
                 #if targetEnvironment(macCatalyst)
                 if showsTopBar {
-                    ToolbarItemGroup(placement: .secondaryAction) {
-                        if let descriptor = activeDescriptor {
-                            pluginToolbarControls(descriptor: descriptor)
-                        } else {
+                    if let descriptor = activeDescriptor {
+                        ToolbarItemGroup(placement: .secondaryAction) {
+                            pluginToolbarItemButtons(descriptor: descriptor)
+                        }
+                        ToolbarSpacer(.fixed, placement: .secondaryAction)
+                        ToolbarItem(placement: .secondaryAction) {
+                            pluginToolbarCloseButton(descriptor: descriptor)
+                        }
+                    } else {
+                        ToolbarItemGroup(placement: .secondaryAction) {
                             editingToolbarControls(state: state)
                         }
                     }
@@ -1923,7 +1929,11 @@ struct SegmentedEditorToolbarModifier: ViewModifier {
                 #else
                 if let descriptor = activeDescriptor {
                     ToolbarItemGroup(placement: .bottomBar) {
-                        pluginToolbarControls(descriptor: descriptor)
+                        pluginToolbarItemButtons(descriptor: descriptor)
+                    }
+                    ToolbarSpacer(.fixed, placement: .bottomBar)
+                    ToolbarItem(placement: .bottomBar) {
+                        pluginToolbarCloseButton(descriptor: descriptor)
                     }
                 } else if state.allowsDocumentEditing {
                     ToolbarItem(placement: .keyboard) {
@@ -1943,7 +1953,7 @@ struct SegmentedEditorToolbarModifier: ViewModifier {
     }
 
     @ViewBuilder
-    private func pluginToolbarControls(descriptor: PluginEditorToolbarDescriptor) -> some View {
+    private func pluginToolbarItemButtons(descriptor: PluginEditorToolbarDescriptor) -> some View {
         ForEach(descriptor.items) { item in
             switch item.kind {
             case .action(let perform):
@@ -1975,7 +1985,9 @@ struct SegmentedEditorToolbarModifier: ViewModifier {
                 }
             }
         }
-        Divider()
+    }
+
+    private func pluginToolbarCloseButton(descriptor: PluginEditorToolbarDescriptor) -> some View {
         Button {
             presentedPopoverItemID = nil
             onDismissPluginToolbarMode()
