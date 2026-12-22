@@ -234,7 +234,9 @@ final class TerminalPluginTests: XCTestCase {
         XCTAssertFalse(view.showsVerticalScrollIndicator)
         XCTAssertNil(view.inputAccessoryView)
         XCTAssertEqual(view.inlinePredictionType, .no)
-        XCTAssertEqual(view.writingToolsBehavior, .none)
+        if #available(macCatalyst 18.0, *) {
+            XCTAssertEqual(view.writingToolsBehavior, .none)
+        }
 
         // Control keys need priority over Catalyst's system keyboard bindings.
         let commands = view.keyCommands ?? []
