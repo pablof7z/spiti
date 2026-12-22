@@ -868,9 +868,9 @@ impl LogicalPathResolver {
         raw_target: String,
         from_storage_path: String,
     ) -> Option<ResolvedWorkspaceLink> {
-        let from = WorkspacePath::parse_normalized(&from_storage_path).ok()?;
+        let from = WorkspacePath::parse_normalized(&from_storage_path).ok();
         self.inner
-            .resolve_workspace_link(&raw_target, &from, &self.live_assets)
+            .resolve_workspace_link(&raw_target, from.as_ref(), &self.live_assets)
             .map(convert_resolved_link)
     }
 

@@ -593,11 +593,11 @@ impl PathResolver {
     }
 
     /// Single unified Markdown link resolver across notes, live attachments, and external URLs.
-    /// Checks external URLs first, then live workspace attachments, then logical/storage notes.
+    /// Absolute URIs do not need a source note. Workspace paths resolve relative to the source.
     pub fn resolve_workspace_link(
         &self,
         raw_target: &str,
-        from_storage: &WorkspacePath,
+        from_storage: Option<&WorkspacePath>,
         live_assets_by_key: &HashMap<String, AssetPath>,
     ) -> Option<WorkspaceLinkTarget> {
         let target = raw_target.trim();
@@ -607,7 +607,7 @@ impl PathResolver {
         if has_uri_scheme(target) {
             return Some(WorkspaceLinkTarget::External(target.to_owned()));
         }
-        let (stack, trailing_slash) = prepare_markdown_target(target, from_storage)?;
+        let (stack, trailing_slash) = prepare_markdown_target(target, from_storage?)?;
 
         if stack.is_empty() {
             let root = LogicalPath::root();
@@ -672,7 +672,7 @@ impl PathResolver {
         from_storage: &WorkspacePath,
     ) -> Option<WorkspacePath> {
         let empty = HashMap::new();
-        match self.resolve_workspace_link(raw_target, from_storage, &empty)? {
+        match self.resolve_workspace_link(raw_target, Some(from_storage), &empty)? {
             WorkspaceLinkTarget::Note(path) => Some(path),
             WorkspaceLinkTarget::External(_) | WorkspaceLinkTarget::Attachment { .. } => None,
         }

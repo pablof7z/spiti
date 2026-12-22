@@ -8,7 +8,7 @@ import XCTest
 @MainActor
 final class WorkspaceNavigatorTests: XCTestCase {
 
-    func testUnclaimedNoteURLUsesTheSystemHandler() throws {
+    func testAbsoluteNoteURLUsesSystemHandlerEvenWithoutAValidSource() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -21,7 +21,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
         XCTAssertNil(WorkspacePath.webURL(from: target))
         WorkspaceNavigator.openWorkspaceLink(
             target,
-            from: WorkspacePath.rootStoragePath,
+            from: "invalid:source",
             store: store,
             openURL: OpenURLAction { url in
                 openedURL = url

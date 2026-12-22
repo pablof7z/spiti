@@ -216,7 +216,7 @@ fn markdown_link_resolution_supports_storage_and_logical_targets() {
 
     let empty_assets = std::collections::HashMap::new();
     let resolve_note = |raw: &str, from: &WorkspacePath| -> Option<WorkspacePath> {
-        match resolver.resolve_workspace_link(raw, from, &empty_assets) {
+        match resolver.resolve_workspace_link(raw, Some(from), &empty_assets) {
             Some(notes_peer::logical_path::WorkspaceLinkTarget::Note(wp)) => Some(wp),
             _ => None,
         }
@@ -263,7 +263,7 @@ fn absolute_uri_scheme_contract_matches_workspace_resolution() {
             absolute,
             "{input}"
         );
-        let resolved = resolver.resolve_workspace_link(input, &source, &Default::default());
+        let resolved = resolver.resolve_workspace_link(input, Some(&source), &Default::default());
         assert_eq!(
             matches!(
                 resolved,
@@ -311,13 +311,13 @@ fn absolute_uris_must_be_openable_before_mobile_dispatch() {
 }
 
 #[test]
-fn tts29_links_resolve_externally() {
+fn tts29_links_resolve_externally_without_a_source_note() {
     let source = wp("README.md");
     let resolver = PathResolver::new(std::slice::from_ref(&source));
     let target = "tts29://transport-first";
 
     assert_eq!(
-        resolver.resolve_workspace_link(target, &source, &Default::default()),
+        resolver.resolve_workspace_link(target, None, &Default::default()),
         Some(notes_peer::logical_path::WorkspaceLinkTarget::External(
             target.to_owned()
         ))
