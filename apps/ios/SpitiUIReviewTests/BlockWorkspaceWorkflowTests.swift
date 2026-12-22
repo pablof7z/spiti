@@ -708,6 +708,27 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    private func setPinned(_ pinned: Bool, in app: XCUIApplication) {
+        let menu = app.buttons["note-actions"]
+        if !app.buttons["note-settings-action"].firstMatch.exists {
+            XCTAssertTrue(menu.waitForExistence(timeout: 5))
+            menu.tap()
+        }
+        let settings = app.buttons["note-settings-action"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 5), app.debugDescription)
+        settings.tap()
+        let general = app.buttons["path-settings-general-row"].firstMatch
+        XCTAssertTrue(general.waitForExistence(timeout: 5), app.debugDescription)
+        general.tap()
+        let toggle = app.switches["note-pin-action"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5), app.debugDescription)
+        let isOn = (toggle.value as? String) == "1"
+        if isOn != pinned {
+            toggle.tap()
+        }
+        app.buttons["path-settings-close"].firstMatch.tap()
+    }
+
     private func openHomeTab(_ app: XCUIApplication) {
         let notesTab = app.tabBars.buttons["Notes"].firstMatch.exists
             ? app.tabBars.buttons["Notes"].firstMatch
@@ -1222,11 +1243,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
         XCTAssertLessThan(menu.frame.minX, app.buttons["new-note-button"].frame.minX)
         menu.tap()
-        let pin = app.buttons["Pin"].firstMatch
-        XCTAssertTrue(pin.waitForExistence(timeout: 5), app.debugDescription)
         capture("Note actions", in: app)
-        pin.tap()
-        _ = pin.waitForNonExistence(timeout: 3)
+        setPinned(true, in: app)
 
         menu.tap()
         let properties = app.buttons["Properties"].firstMatch
@@ -1256,10 +1274,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
         pinned.tap()
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
-        menu.tap()
-        let unpin = app.buttons["Unpin"].firstMatch
-        XCTAssertTrue(unpin.waitForExistence(timeout: 5))
-        unpin.tap()
+        setPinned(false, in: app)
         let backButton = app.buttons["nav-back-button"].firstMatch
         XCTAssertTrue(backButton.waitForExistence(timeout: 5))
         backButton.tap()
@@ -1273,8 +1288,18 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(scrollToFind(due, in: app, maxSwipes: 5))
         due.tap()
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
-        menu.tap()
-        app.buttons["Delete"].firstMatch.tap()
+        if !app.buttons["note-settings-action"].firstMatch.exists {
+            menu.tap()
+        }
+        let settings = app.buttons["note-settings-action"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 5), app.debugDescription)
+        settings.tap()
+        let general = app.buttons["path-settings-general-row"].firstMatch
+        XCTAssertTrue(general.waitForExistence(timeout: 5), app.debugDescription)
+        general.tap()
+        let delete = app.buttons["note-delete-action"].firstMatch
+        XCTAssertTrue(delete.waitForExistence(timeout: 5), app.debugDescription)
+        delete.tap()
         app.buttons["Delete Note"].firstMatch.tap()
         XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["widget-due-3.md"].exists)
@@ -1450,10 +1475,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         // Pin Project 1 -> appears in Pinned sidebar section before Notes tree
         let menu = app.buttons["note-actions"]
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
-        menu.tap()
-        let pin = app.buttons["Pin"].firstMatch
-        XCTAssertTrue(pin.waitForExistence(timeout: 5))
-        pin.tap()
+        setPinned(true, in: app)
 
         let pinnedHeader = app.descendants(matching: .any)["sidebar-section-pinned"].firstMatch
         let notesHeader = app.descendants(matching: .any)["sidebar-section-notes"].firstMatch

@@ -74,7 +74,9 @@ struct PathSettingsSheet: View {
     private var showsGeneralSection: Bool {
         let history = notePath.map { store.exists($0) && store.supportsChangeHistory } ?? false
         let archive = capabilities.contains(.archive) && notePath != nil
-        return history || archive || showsTitleProperties
+        let pin = capabilities.contains(.pin) && notePath != nil
+        let delete = capabilities.contains(.delete) && notePath != nil
+        return history || archive || pin || delete || showsTitleProperties
     }
 
     private var showsAdvancedSection: Bool {
@@ -321,7 +323,7 @@ struct PathSettingsSheet: View {
     }
 }
 
-/// Host General section: changes, archive, and the keys shown under document titles.
+/// Host General section: changes, pin, archive, subtitle keys, and delete.
 private struct PathGeneralChangesContentView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
@@ -333,7 +335,10 @@ private struct PathGeneralChangesContentView: View {
     let onRestoredVersion: () -> Void
     let onOpenPath: ((String) -> Void)?
 
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.activeWorkspaceLayoutID) private var activeWorkspaceLayoutID
     @State private var failure: String?
+    @State private var confirmDelete = false
 
     var body: some View {
         Form {
@@ -354,25 +359,67 @@ private struct PathGeneralChangesContentView: View {
                     .accessibilityIdentifier("note-changes")
                 }
             }
-            if let notePath, capabilities.contains(.archive) {
+            if let notePath, capabilities.contains(.pin) || capabilities.contains(.archive) {
                 Section {
-                    archiveControl(for: notePath)
+                    if capabilities.contains(.pin) {
+                        Toggle("Pinned", isOn: Binding(
+                            get: { store.isPinned(path: notePath, in: activeWorkspaceLayoutID) },
+                            set: { setPinned($0, path: notePath) }
+                        ))
+                        .toggleStyle(.switch)
+                        .accessibilityIdentifier("note-pin-action")
+                    }
+                    if capabilities.contains(.archive) {
+                        Toggle("Archived", isOn: Binding(
+                            get: { store.isDirectlyArchived(path: notePath) },
+                            set: { setArchived($0, path: notePath) }
+                        ))
+                        .toggleStyle(.switch)
+                        .accessibilityIdentifier("note-archive-action")
+                        if let ancestor = store.archivedAncestorPath(for: notePath) {
+                            Button("Show archived parent") {
+                                onOpenPath?(ancestor)
+                            }
+                            .accessibilityIdentifier("note-open-archived-parent-action")
+                        }
+                    }
                 }
             }
             if showsTitleProperties {
                 Section {
                     FolderTitleKeysEditor(store: store, sync: sync, target: target)
                 } header: {
-                    Text("Show under title")
+                    Text("Subtitle")
                 } footer: {
-                    Text("Properties shown beneath document titles in this folder and its subfolders.")
+                    Text("Keys included in the subtitle for notes in this folder.")
+                }
+            }
+            if let notePath, capabilities.contains(.delete) {
+                Section {
+                    Button("Delete", role: .destructive) {
+                        confirmDelete = true
+                    }
+                    .accessibilityIdentifier("note-delete-action")
                 }
             }
         }
         .formStyle(.grouped)
+        .confirmationDialog(
+            "Delete this note?",
+            isPresented: $confirmDelete,
+            titleVisibility: .visible
+        ) {
+            Button("Delete Note", role: .destructive) {
+                if let notePath {
+                    deleteNote(notePath)
+                }
+            }
+        } message: {
+            Text("Linked notes will stay in the workspace.")
+        }
         .navigationTitle("General")
         .navigationBarTitleDisplayMode(.inline)
-        .alert("Couldn't update archive", isPresented: Binding(
+        .alert("Couldn't update", isPresented: Binding(
             get: { failure != nil },
             set: { if !$0 { failure = nil } }
         )) {
@@ -382,38 +429,24 @@ private struct PathGeneralChangesContentView: View {
         }
     }
 
-    @ViewBuilder
-    private func archiveControl(for path: String) -> some View {
-        let action = NoteArchiveMenuAction.resolve(
-            path: path,
-            hasSavedDocument: store.exists(path),
-            isDirectlyArchived: store.isDirectlyArchived(path: path),
-            archivedAncestorPath: store.archivedAncestorPath(for: path)
-        )
-        switch action {
-        case .none:
-            EmptyView()
-        case .archive:
-            Button {
-                setArchived(true, path: path)
-            } label: {
-                Label("Archive", systemImage: "archivebox")
-            }
-            .accessibilityIdentifier("note-archive-action")
-        case .unarchive:
-            Button {
-                setArchived(false, path: path)
-            } label: {
-                Label("Unarchive", systemImage: "tray.and.arrow.up")
-            }
-            .accessibilityIdentifier("note-unarchive-action")
-        case .openArchivedParent(let ancestor):
-            Button {
-                onOpenPath?(ancestor)
-            } label: {
-                Label("Open Archived Parent", systemImage: "arrow.up.forward.square")
-            }
-            .accessibilityIdentifier("note-open-archived-parent-action")
+    private func setPinned(_ pinned: Bool, path: String) {
+        let shellTarget = PathActionPolicy.target(for: path, in: store)
+        guard PathActionPolicy.authorize(.pin, for: shellTarget, in: store) else { return }
+        do {
+            try store.setPinned(pinned, path: path, in: activeWorkspaceLayoutID)
+        } catch {
+            failure = error.localizedDescription
+        }
+    }
+
+    private func deleteNote(_ path: String) {
+        let shellTarget = PathActionPolicy.target(for: path, in: store)
+        guard PathActionPolicy.authorize(.delete, for: shellTarget, in: store) else { return }
+        do {
+            try store.softDelete(path)
+            dismiss()
+        } catch {
+            failure = error.localizedDescription
         }
     }
 

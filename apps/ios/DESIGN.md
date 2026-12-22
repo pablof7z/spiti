@@ -28,13 +28,13 @@ Type, Tags, Todo Status, and Assigned to use independent native switches in the 
 
 ## Document title properties
 
-Open a folder's Settings and choose **Show under title**. The checks edit the same shared ordered list as the folder's `.settings.json`.
+Open a folder's Settings. **Subtitle** edits the same shared ordered list as the folder's `.settings.json`.
 
 ```json
 {"title_properties":["phase","status","mosaico-agent","updated_at","updated_by"]}
 ```
 
-A document uses its nearest folder selection. An omitted setting inherits, and an empty array hides the summary for the folder and its descendants. Use **Use inherited settings** to remove a folder override. The summary wraps beneath the in-content title and skips unavailable values. The author comes from the existing `updated_by` metadata.
+A document uses its nearest folder selection. An omitted setting inherits, and an empty array hides the subtitle for the folder and its descendants. The subtitle wraps beneath the in-content title and skips unavailable values. The author comes from the existing `updated_by` metadata.
 
 ## Review a running build
 
