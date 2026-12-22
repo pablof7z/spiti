@@ -395,6 +395,27 @@ final class SegmentedEditorSession {
     @ObservationIgnored var onOpenPendingSubNote: ((MarkdownBlock) -> Void)?
     @ObservationIgnored var onDismissKeyboard: (() -> Void)?
     @ObservationIgnored var onRequestActiveField: ((SegmentedNoteEditor.ActiveField?) -> Void)?
+    @ObservationIgnored private(set) var suppressesKeyboardEditingToolbar: Bool = false
+    @ObservationIgnored private var keyboardToolbarSuppressionObservers: [UUID: (Bool) -> Void] = [:]
+
+    func setKeyboardEditingToolbarSuppressed(_ suppressed: Bool) {
+        guard suppressesKeyboardEditingToolbar != suppressed else { return }
+        suppressesKeyboardEditingToolbar = suppressed
+        for observer in keyboardToolbarSuppressionObservers.values {
+            observer(suppressed)
+        }
+    }
+
+    @discardableResult
+    func registerKeyboardToolbarSuppressionObserver(_ observer: @escaping (Bool) -> Void) -> UUID {
+        let id = UUID()
+        keyboardToolbarSuppressionObservers[id] = observer
+        return id
+    }
+
+    func unregisterKeyboardToolbarSuppressionObserver(_ id: UUID) {
+        keyboardToolbarSuppressionObservers.removeValue(forKey: id)
+    }
 
     var isInChecklist: Bool {
         focusedItemID != nil

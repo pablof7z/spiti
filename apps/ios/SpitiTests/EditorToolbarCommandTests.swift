@@ -126,28 +126,35 @@ struct EditorToolbarCommandTests {
         #expect(target.canEdit == false)
     }
 
-    @Test("Mac toolbar visibility requires active editing focus in Top Bar and Floating Left Rail modes")
+    @Test("Mac toolbar slot resolution respects editing focus and substitutes plugin toolbar modes cleanly")
     func macToolbarVisibilityRequiresEditingFocus() {
         let unfocused = SegmentedToolbarState(allowsDocumentEditing: true, hasEditingFocus: false)
         let focused = SegmentedToolbarState(allowsDocumentEditing: true, hasEditingFocus: true)
         let readOnly = SegmentedToolbarState(allowsDocumentEditing: false, hasEditingFocus: true)
 
-        // Unfocused note never shows Top Bar or Floating Left Rail
-        #expect(MacEditorToolbarPlacement.topBar.shouldShowTopBar(isActiveWorkspacePane: true, toolbarState: unfocused) == false)
-        #expect(MacEditorToolbarPlacement.floatingLeftRail.shouldShowFloatingLeftRail(isActiveWorkspacePane: true, toolbarState: unfocused, paneWidth: 700) == false)
+        // Unfocused note never shows editing toolbar
+        #expect(MacEditorToolbarPlacement.topBar.resolvedSlot(isActiveWorkspacePane: true, toolbarState: unfocused, hasPluginToolbarMode: false, paneWidth: 700) == .none)
+        #expect(MacEditorToolbarPlacement.floatingLeftRail.resolvedSlot(isActiveWorkspacePane: true, toolbarState: unfocused, hasPluginToolbarMode: false, paneWidth: 700) == .none)
 
         // Focused note shows only the selected visible mode on the active pane
-        #expect(MacEditorToolbarPlacement.hidden.shouldShowTopBar(isActiveWorkspacePane: true, toolbarState: focused) == false)
-        #expect(MacEditorToolbarPlacement.hidden.shouldShowFloatingLeftRail(isActiveWorkspacePane: true, toolbarState: focused, paneWidth: 700) == false)
-        #expect(MacEditorToolbarPlacement.topBar.shouldShowTopBar(isActiveWorkspacePane: true, toolbarState: focused) == true)
-        #expect(MacEditorToolbarPlacement.topBar.shouldShowTopBar(isActiveWorkspacePane: false, toolbarState: focused) == false)
-        #expect(MacEditorToolbarPlacement.floatingLeftRail.shouldShowFloatingLeftRail(isActiveWorkspacePane: true, toolbarState: focused, paneWidth: 700) == true)
-        #expect(MacEditorToolbarPlacement.floatingLeftRail.shouldShowFloatingLeftRail(isActiveWorkspacePane: true, toolbarState: focused, paneWidth: 420) == false)
-        #expect(MacEditorToolbarPlacement.floatingLeftRail.shouldShowFloatingLeftRail(isActiveWorkspacePane: false, toolbarState: focused, paneWidth: 700) == false)
+        #expect(MacEditorToolbarPlacement.hidden.resolvedSlot(isActiveWorkspacePane: true, toolbarState: focused, hasPluginToolbarMode: false, paneWidth: 700) == .none)
+        #expect(MacEditorToolbarPlacement.topBar.resolvedSlot(isActiveWorkspacePane: true, toolbarState: focused, hasPluginToolbarMode: false, paneWidth: 700) == .topBar)
+        #expect(MacEditorToolbarPlacement.topBar.resolvedSlot(isActiveWorkspacePane: false, toolbarState: focused, hasPluginToolbarMode: false, paneWidth: 700) == .none)
+        #expect(MacEditorToolbarPlacement.floatingLeftRail.resolvedSlot(isActiveWorkspacePane: true, toolbarState: focused, hasPluginToolbarMode: false, paneWidth: 700) == .floatingLeftRail)
+        #expect(MacEditorToolbarPlacement.floatingLeftRail.resolvedSlot(isActiveWorkspacePane: true, toolbarState: focused, hasPluginToolbarMode: false, paneWidth: 420) == .none)
+        #expect(MacEditorToolbarPlacement.floatingLeftRail.resolvedSlot(isActiveWorkspacePane: false, toolbarState: focused, hasPluginToolbarMode: false, paneWidth: 700) == .none)
 
-        // Read-only note never shows either mode
-        #expect(MacEditorToolbarPlacement.topBar.shouldShowTopBar(isActiveWorkspacePane: true, toolbarState: readOnly) == false)
-        #expect(MacEditorToolbarPlacement.floatingLeftRail.shouldShowFloatingLeftRail(isActiveWorkspacePane: true, toolbarState: readOnly, paneWidth: 700) == false)
+        // Read-only note never shows editing toolbar
+        #expect(MacEditorToolbarPlacement.topBar.resolvedSlot(isActiveWorkspacePane: true, toolbarState: readOnly, hasPluginToolbarMode: false, paneWidth: 700) == .none)
+        #expect(MacEditorToolbarPlacement.floatingLeftRail.resolvedSlot(isActiveWorkspacePane: true, toolbarState: readOnly, hasPluginToolbarMode: false, paneWidth: 700) == .none)
+
+        // Active plugin toolbar mode substitutes topBar -> topBar, floatingLeftRail -> floatingLeftRail,
+        // hidden -> floatingLeftRail (falling back to topBar when narrow), even when unfocused or read-only
+        #expect(MacEditorToolbarPlacement.topBar.resolvedSlot(isActiveWorkspacePane: true, toolbarState: unfocused, hasPluginToolbarMode: true, paneWidth: 700) == .topBar)
+        #expect(MacEditorToolbarPlacement.floatingLeftRail.resolvedSlot(isActiveWorkspacePane: true, toolbarState: unfocused, hasPluginToolbarMode: true, paneWidth: 700) == .floatingLeftRail)
+        #expect(MacEditorToolbarPlacement.hidden.resolvedSlot(isActiveWorkspacePane: true, toolbarState: unfocused, hasPluginToolbarMode: true, paneWidth: 700) == .floatingLeftRail)
+        #expect(MacEditorToolbarPlacement.hidden.resolvedSlot(isActiveWorkspacePane: true, toolbarState: readOnly, hasPluginToolbarMode: true, paneWidth: 420) == .topBar)
+        #expect(MacEditorToolbarPlacement.hidden.resolvedSlot(isActiveWorkspacePane: false, toolbarState: focused, hasPluginToolbarMode: true, paneWidth: 700) == .none)
     }
 
     @Test("SegmentedEditorSession toolbarState.hasEditingFocus tracks cursor placement and dismissal")
