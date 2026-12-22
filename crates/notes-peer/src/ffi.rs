@@ -631,6 +631,11 @@ pub fn format_markdown_destination(relative_path: String) -> String {
 }
 
 #[uniffi::export]
+pub fn is_external_url(target: String) -> bool {
+    crate::logical_path::is_external_url(&target)
+}
+
+#[uniffi::export]
 pub fn parse_standalone_attachment_line(line: String) -> Option<ParsedAttachmentLine> {
     core_parse_standalone_attachment_line(&line)
         .map(|(label, target)| ParsedAttachmentLine { label, target })

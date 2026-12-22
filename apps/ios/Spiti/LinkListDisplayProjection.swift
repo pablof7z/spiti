@@ -1,5 +1,6 @@
 import Foundation
 import NotesPeer
+import SpitiPluginKit
 
 /// Note-level link-list display options shared by `SegmentedEditorSession` and `SegmentedLinkListSection`.
 struct LinkListDisplayOptions: Equatable {
@@ -22,11 +23,19 @@ struct LinkListProjection: Equatable {
 /// keyboard navigation, multi-row selection, off-screen `LazyVStack` blocks,
 /// headless tests, and `SegmentedLinkListSection` always observe identical row order.
 enum LinkListDisplayProjection {
+    static func displayTitle(for item: SegmentedLinkListItem, presentation: PluginLinkPresentation?) -> String {
+        LinkPresentationTitle.resolve(
+            presentation: presentation,
+            usesWikilink: item.usesWikilink,
+            alias: item.alias,
+            label: item.label,
+            target: item.target
+        )
+    }
+
     static func displayTitle(for item: SegmentedLinkListItem, resolved: WorkspaceEntrySummary?) -> String {
-        if item.usesWikilink {
-            return item.alias ?? resolved?.title ?? item.label
-        }
-        return item.label.isEmpty ? (resolved?.title ?? WorkspacePath.displayName(for: item.target)) : item.label
+        let presentation = resolved.map { PluginLinkPresentation(title: $0.title) }
+        return displayTitle(for: item, presentation: presentation)
     }
 
     @MainActor
@@ -63,9 +72,10 @@ enum LinkListDisplayProjection {
             let sortContext = store.currentItemSortContext
             sorted = ItemSorter.sort(visible, by: options.folderSort) { item in
                 let resolved = store.linkedNoteSummary(item.target, from: parentPath)
+                let presentation = store.linkPresentation(for: item.target, from: parentPath)
                 let itemPath = resolved?.path ?? item.target
                 return SortableItem(
-                    title: displayTitle(for: item, resolved: resolved),
+                    title: displayTitle(for: item, presentation: presentation),
                     canonicalPath: itemPath,
                     createdAt: resolved?.createdAt,
                     updatedAt: resolved?.updatedAt,

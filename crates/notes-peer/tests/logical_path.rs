@@ -251,14 +251,25 @@ fn markdown_link_resolution_supports_storage_and_logical_targets() {
 fn tts29_links_resolve_externally() {
     let source = wp("README.md");
     let resolver = PathResolver::new(std::slice::from_ref(&source));
-    let target = "tts29://transport-first";
+    for target in [
+        "tts29://transport-first",
+        "tts29:///transport-first",
+        "custom-plugin://item/42",
+        "spiti://personal/books",
+        "mailto:test@example.com",
+    ] {
+        assert_eq!(
+            resolver.resolve_workspace_link(target, &source, &Default::default()),
+            Some(notes_peer::logical_path::WorkspaceLinkTarget::External(
+                target.to_owned()
+            )),
+            "expected {target} to resolve externally"
+        );
+    }
 
-    assert_eq!(
-        resolver.resolve_workspace_link(target, &source, &Default::default()),
-        Some(notes_peer::logical_path::WorkspaceLinkTarget::External(
-            target.to_owned()
-        ))
-    );
+    assert!(!notes_peer::logical_path::is_external_url("dir/a:b.md"));
+    assert!(!notes_peer::logical_path::is_external_url("2026:notes"));
+    assert!(!notes_peer::logical_path::is_external_url("books"));
 }
 
 #[test]

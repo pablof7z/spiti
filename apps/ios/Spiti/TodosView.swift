@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 
@@ -709,7 +710,8 @@ struct TodosView: View {
                     storeID: ObjectIdentifier(store),
                     sourcePath: item.pagePath,
                     linkMetadataTick: store.linkMetadataTick,
-                    resolveLinkedEntry: { store.linkedNoteSummary($0, from: item.pagePath) },
+                    linkPresentationRevision: store.pluginHost.linkPresentationInvalidator.revision,
+                    resolveLinkPresentation: { store.linkPresentation(for: $0, from: item.pagePath) },
                     onOpenLink: { openInlineLink($0, from: item.pagePath) },
                     onTapNonLink: { openTodoRow(row) }
                 )
@@ -915,10 +917,11 @@ private struct TodoUnfocusedTextBody: View {
     let roster: HouseholdRoster?
     let storeID: ObjectIdentifier
     let linkMetadataTick: Int
+    var linkPresentationRevision: Int = 0
     let accessibilityValue: String
     let accessibilityHint: String
     let accessibilityID: String
-    let resolveLinkedEntry: (String) -> WorkspaceEntrySummary?
+    let resolveLinkPresentation: (String) -> PluginLinkPresentation?
     let onOpenInlineLink: (String) -> Void
     let onTapNonLink: () -> Void
 
@@ -933,7 +936,8 @@ private struct TodoUnfocusedTextBody: View {
                 storeID: storeID,
                 sourcePath: row.item.pagePath,
                 linkMetadataTick: linkMetadataTick,
-                resolveLinkedEntry: resolveLinkedEntry,
+                linkPresentationRevision: linkPresentationRevision,
+                resolveLinkPresentation: resolveLinkPresentation,
                 onOpenLink: onOpenInlineLink,
                 onTapNonLink: onTapNonLink
             )
@@ -1260,13 +1264,14 @@ private struct TodoUnfocusedItemRow: View {
                 roster: store.roster,
                 storeID: ObjectIdentifier(store),
                 linkMetadataTick: store.linkMetadataTick,
+                linkPresentationRevision: store.pluginHost.linkPresentationInvalidator.revision,
                 accessibilityValue: [
                     row.parentTitle.map { "Child of \($0)" },
                     isNonMatching ? "No longer matches filter" : nil
                 ].compactMap { $0 }.joined(separator: ", "),
                 accessibilityHint: "Tap to edit or add to \(sectionTitle)",
                 accessibilityID: "todo-row-\(item.pagePath)-\(rowID)",
-                resolveLinkedEntry: { store.linkedNoteSummary($0, from: item.pagePath) },
+                resolveLinkPresentation: { store.linkPresentation(for: $0, from: item.pagePath) },
                 onOpenInlineLink: onOpenInlineLink,
                 onTapNonLink: {
                     if editable && !isRecentlyCompleted {
@@ -1409,13 +1414,14 @@ private struct TodoFlatItemRow: View {
                     roster: store.roster,
                     storeID: ObjectIdentifier(store),
                     linkMetadataTick: store.linkMetadataTick,
+                    linkPresentationRevision: store.pluginHost.linkPresentationInvalidator.revision,
                     accessibilityValue: [
                         row.parentTitle.map { "Child of \($0)" },
                         isNonMatching ? "No longer matches filter" : nil
                     ].compactMap { $0 }.joined(separator: ", "),
                     accessibilityHint: "Tap to edit or add to \(sectionTitle)",
                     accessibilityID: "todo-row-\(item.pagePath)-\(rowID)",
-                    resolveLinkedEntry: { store.linkedNoteSummary($0, from: item.pagePath) },
+                    resolveLinkPresentation: { store.linkPresentation(for: $0, from: item.pagePath) },
                     onOpenInlineLink: onOpenInlineLink,
                     onTapNonLink: {
                         if editable && !isRecentlyCompleted {

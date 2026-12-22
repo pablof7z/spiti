@@ -325,10 +325,7 @@ enum WorkspacePath {
     }
 
     static func isExternalURL(_ target: String) -> Bool {
-        let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let colon = trimmed.firstIndex(of: ":") else { return false }
-        let scheme = trimmed[..<colon].lowercased()
-        return ["http", "https", "mailto", "tel", "sms", "household-member", "spiti", "tts29"].contains(scheme)
+        isExternalUrl(target: target)
     }
 
     /// Returns a validated `http` or `https` URL with a non-empty host.

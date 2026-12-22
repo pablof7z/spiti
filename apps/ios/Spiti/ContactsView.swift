@@ -645,11 +645,12 @@ struct ContactDetailView: View {
                 accentUIColor: UIColor(accent),
                 appearance: appearance,
                 workspaceRevisionTick: store.linkMetadataTick,
+                linkPresentationRevision: store.pluginHost.linkPresentationInvalidator.revision,
                 liveMarkers: liveMarkers,
                 liveHighlights: liveHighlights,
                 roster: store.roster,
-                resolveLinkedEntry: { target in
-                    store.index.checklistLinkedNote(target, from: path)
+                resolveLinkPresentation: { target in
+                    store.linkPresentation(for: target, from: path)
                 },
                 onOpenLink: { target in
                     onOpenLinkedTarget(target)

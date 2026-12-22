@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 import XCTest
@@ -139,7 +140,7 @@ final class SegmentedEditorTests: XCTestCase {
     private func makeProseHarness(
         initialMarkdown: String,
         isEditable: Bool = true,
-        resolveLinkedEntry: @escaping (String) -> WorkspaceEntrySummary? = { _ in nil },
+        resolveLinkPresentation: @escaping (String) -> PluginLinkPresentation? = { _ in nil },
         onOpenLink: @escaping (String) -> Void = { _ in },
         onOpenTag: @escaping (String) -> Void = { _ in },
         onSpawnChecklist: @escaping (String, String, String) -> Void = { _, _, _ in }
@@ -153,7 +154,7 @@ final class SegmentedEditorTests: XCTestCase {
             accentUIColor: .systemBlue,
             requestFocusToken: 0,
             workspaceRevisionTick: 0,
-            resolveLinkedEntry: resolveLinkedEntry,
+            resolveLinkPresentation: resolveLinkPresentation,
             onFocusChanged: { _ in },
             onActiveStateChanged: { _ in },
             onOpenLink: onOpenLink,
@@ -496,7 +497,9 @@ final class SegmentedEditorTests: XCTestCase {
         )
         let (tv, coord, getMD) = makeProseHarness(
             initialMarkdown: original,
-            resolveLinkedEntry: { index.entry(forPath: $0) }
+            resolveLinkPresentation: { target in
+                index.entry(forPath: target).map { PluginLinkPresentation(title: $0.title) }
+            }
         )
         XCTAssertEqual(tv.attributedText.string, "• " + WorkspacePath.displayName(for: "projects/spiti.md"))
         coord.textViewDidChange(tv)
@@ -1007,7 +1010,7 @@ final class SegmentedEditorTests: XCTestCase {
             accentUIColor: .systemBlue,
             requestFocusToken: 0,
             workspaceRevisionTick: 0,
-            resolveLinkedEntry: { _ in nil },
+            resolveLinkPresentation: { _ in nil },
             onFocusChanged: { _ in },
             onActiveStateChanged: { _ in },
             onOpenLink: { _ in },
@@ -3224,7 +3227,7 @@ final class SegmentedEditorTests: XCTestCase {
                     roster: nil,
                     workspaceRevisionTick: 0,
                     allowsEditing: true,
-                    resolveLinkedEntry: { _ in
+                    resolveLinkPresentation: { _ in
                         onResolve(gen)
                         return nil
                     },
@@ -3252,7 +3255,7 @@ final class SegmentedEditorTests: XCTestCase {
                         roster: nil,
                         workspaceRevisionTick: 0,
                         allowsEditing: false,
-                        resolveLinkedEntry: { _ in nil },
+                        resolveLinkPresentation: { _ in nil },
                         onOpenLink: { _ in },
                         onOpenTag: { _ in },
                         onUpdate: { _, _ in },
@@ -3279,7 +3282,7 @@ final class SegmentedEditorTests: XCTestCase {
                             roster: nil,
                             workspaceRevisionTick: 0,
                             allowsEditing: false,
-                            resolveLinkedEntry: { _ in
+                            resolveLinkPresentation: { _ in
                                 onProbeResolve()
                                 return nil
                             },

@@ -825,6 +825,7 @@ public extension EnvironmentValues {
 
 public enum PluginNoteIcon: Equatable, Hashable, Sendable {
     case text(String)
+    case systemSymbol(String)
     #if canImport(UIKit)
     /// Decoded `UIImage` backed by `WorkspaceMedia`'s in-memory cache (loads from local asset cache on cold miss,
     /// never re-encodes image bytes). Equatable/Hashable compares `cacheKey` (normalized asset path + revision).
@@ -834,6 +835,8 @@ public enum PluginNoteIcon: Equatable, Hashable, Sendable {
     public static func == (lhs: PluginNoteIcon, rhs: PluginNoteIcon) -> Bool {
         switch (lhs, rhs) {
         case let (.text(a), .text(b)):
+            return a == b
+        case let (.systemSymbol(a), .systemSymbol(b)):
             return a == b
         #if canImport(UIKit)
         case let (.image(aKey, _), .image(bKey, _)):
@@ -849,12 +852,27 @@ public enum PluginNoteIcon: Equatable, Hashable, Sendable {
         case let .text(value):
             hasher.combine(0)
             hasher.combine(value)
+        case let .systemSymbol(name):
+            hasher.combine(2)
+            hasher.combine(name)
         #if canImport(UIKit)
         case let .image(cacheKey, _):
             hasher.combine(1)
             hasher.combine(cacheKey)
         #endif
         }
+    }
+}
+
+public struct PluginLinkPresentation: Equatable, Hashable, Sendable {
+    public let title: String?
+    public let subtitle: String?
+    public let icon: PluginNoteIcon?
+
+    public init(title: String? = nil, subtitle: String? = nil, icon: PluginNoteIcon? = nil) {
+        self.title = title
+        self.subtitle = subtitle
+        self.icon = icon
     }
 }
 
@@ -975,6 +993,7 @@ public protocol PluginHostContext: AnyObject {
     func invokeVirtualAction(at logicalPath: String, actionID: String, payloadJSON: String) async throws -> PluginActionResult
     func pollVirtualDelta(at logicalPath: String, sinceCursor: String?, timeoutMs: UInt32) async throws -> PluginProviderDelta?
     func updatePluginPane(paneID: UUID, title: String?, payloadJSON: String?)
+    func invalidateLinkPresentations()
     var workspace: any PluginWorkspaceHost { get }
     var navigation: any PluginNavigationHost { get }
     var noteData: any PluginNoteDataHost { get }
@@ -1012,6 +1031,7 @@ public extension PluginHostContext {
     func presentSheet(_ view: AnyView) {}
     func dismissSheet() {}
     func updatePluginPane(paneID: UUID, title: String?, payloadJSON: String?) {}
+    func invalidateLinkPresentations() {}
 }
 
 /// Root UI protocol implemented by every compiled Swift plugin package.
@@ -1389,4 +1409,15 @@ public extension PluginPaneProviding {
 @MainActor
 public protocol PluginURLHandling: SpitiUIPlugin {
     func handleURL(_ url: URL, context: any PluginHostContext) -> Bool
+}
+
+/// Opt-in capability for plugins that supply display titles, subtitles, and icons
+/// for custom-scheme links (for example, `tts29://<id>` or `tts29:///<id>`).
+///
+/// Implementations MUST stay non-blocking on `@MainActor`: return cached or static
+/// presentation immediately, resolve missing metadata off `@MainActor`, cache it,
+/// and call `context.invalidateLinkPresentations()` when ready.
+@MainActor
+public protocol PluginLinkPresentationProviding: SpitiUIPlugin {
+    func linkPresentation(for url: URL, context: any PluginHostContext) -> PluginLinkPresentation?
 }

@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 
@@ -233,8 +234,7 @@ struct LinkListDisplayRow: Equatable {
 
     let title: String
     let subtitle: String?
-    let emojiIcon: String?
-    let iconImage: UIImage?
+    let icon: PluginNoteIcon?
     var fallbackSystemSymbol: String? = nil
     let statusBadge: String?
     let isExternal: Bool
@@ -255,6 +255,37 @@ struct LinkListDisplayRow: Equatable {
     }
 
     @MainActor
+    static func forPresentation(
+        _ presentation: PluginLinkPresentation?,
+        entry: WorkspaceEntrySummary?,
+        title: String,
+        isExternal: Bool,
+        isDimmed: Bool = false,
+        listHasAnyIcon: Bool,
+        missingIconBehavior: MissingIconBehavior = .systemSymbol,
+        accessibilityIdentifier: String
+    ) -> LinkListDisplayRow {
+        let subtitle = presentation?.subtitle ?? {
+            let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: entry)
+            return descriptions.short ?? descriptions.long
+        }()
+        let statusBadge = entry?.isArchived == true ? "Archived" : nil
+        return LinkListDisplayRow(
+            title: title,
+            subtitle: subtitle,
+            icon: presentation?.icon,
+            fallbackSystemSymbol: isExternal ? nil : entry?.defaultSystemIcon,
+            statusBadge: statusBadge,
+            isExternal: isExternal,
+            isArchived: entry?.isArchived == true,
+            isDimmed: isDimmed,
+            listHasAnyIcon: listHasAnyIcon,
+            missingIconBehavior: missingIconBehavior,
+            accessibilityIdentifier: accessibilityIdentifier
+        )
+    }
+
+    @MainActor
     static func forEntry(
         _ entry: WorkspaceEntrySummary?,
         title: String,
@@ -265,15 +296,22 @@ struct LinkListDisplayRow: Equatable {
         missingIconBehavior: MissingIconBehavior = .systemSymbol,
         accessibilityIdentifier: String
     ) -> LinkListDisplayRow {
-        let emoji = iconImage == nil ? emojiIcon(from: entry?.icon) : nil
+        let icon: PluginNoteIcon? = {
+            if let iconImage {
+                return .image(cacheKey: entry?.path ?? title, image: iconImage)
+            }
+            if let emoji = emojiIcon(from: entry?.icon) {
+                return .text(emoji)
+            }
+            return entry?.documentKind.typeSpecificSystemIcon.map(PluginNoteIcon.systemSymbol)
+        }()
         let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: entry)
         let subtitle = descriptions.short ?? descriptions.long
         let statusBadge = entry?.isArchived == true ? "Archived" : nil
         return LinkListDisplayRow(
             title: title,
             subtitle: subtitle,
-            emojiIcon: emoji,
-            iconImage: iconImage,
+            icon: icon,
             fallbackSystemSymbol: isExternal ? nil : entry?.defaultSystemIcon,
             statusBadge: statusBadge,
             isExternal: isExternal,
@@ -288,7 +326,7 @@ struct LinkListDisplayRow: Equatable {
 
 /// Shared pure-UIKit cell powering both read-only (`NativeMarkdownLinkListView`)
 /// and editable (`NativeEditableLinkListCollectionView`) non-editing link rows.
-final class LinkListDisplayCell: UICollectionViewListCell {
+final class LinkListDisplayCell: UICollectionViewListCell, UIPointerInteractionDelegate {
     static let verticalRowPadding: CGFloat = 10
     static let imageToTextPadding: CGFloat = 16
 
@@ -308,6 +346,32 @@ final class LinkListDisplayCell: UICollectionViewListCell {
             unreadDot.widthAnchor.constraint(equalToConstant: dotDiameter),
             unreadDot.heightAnchor.constraint(equalToConstant: dotDiameter)
         ])
+        #if targetEnvironment(macCatalyst)
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+        addGestureRecognizer(hover)
+        #else
+        addInteraction(UIPointerInteraction(delegate: self))
+        #endif
+    }
+
+    #if targetEnvironment(macCatalyst)
+    @objc private func handleHover(_ gesture: UIHoverGestureRecognizer) {
+        switch gesture.state {
+        case .began, .changed:
+            MacLinkHoverCursor.set(.pointingHand)
+        case .ended, .cancelled, .failed:
+            MacLinkHoverCursor.set(.arrow)
+        default:
+            break
+        }
+    }
+    #endif
+
+    func pointerInteraction(
+        _ interaction: UIPointerInteraction,
+        styleFor region: UIPointerRegion
+    ) -> UIPointerStyle? {
+        UIPointerStyle(effect: .hover(UITargetedPreview(view: self), preferredTintMode: .overlay, prefersShadow: false, prefersScaledContent: false))
     }
 
     @available(*, unavailable)
@@ -364,30 +428,42 @@ final class LinkListDisplayCell: UICollectionViewListCell {
 
         let iconPointSize = Self.iconPointSize(isAccessibilitySize: isAccessibilitySize)
         let iconSize = CGSize(width: iconPointSize, height: iconPointSize)
-        if let iconImage = row.iconImage {
+        switch row.icon {
+        case .image(_, let iconImage):
             content.image = Self.scaledIcon(iconImage, pointSize: iconPointSize, cornerRadius: 6)
             content.imageProperties.maximumSize = iconSize
             content.imageProperties.reservedLayoutSize = iconSize
-        } else if let emojiIcon = row.emojiIcon {
+        case .text(let emojiIcon):
             content.image = Self.emojiImage(emojiIcon, pointSize: iconPointSize * 0.82)
             content.imageProperties.maximumSize = iconSize
             content.imageProperties.reservedLayoutSize = iconSize
-        } else if row.listHasAnyIcon {
-            switch row.missingIconBehavior {
-            case .blankPlaceholder:
-                content.image = Self.placeholderIcon(pointSize: iconPointSize)
-            case .systemSymbol:
-                content.image = Self.fallbackSymbolIcon(
-                    isExternal: row.isExternal,
-                    customSymbol: row.fallbackSystemSymbol,
-                    pointSize: iconPointSize
-                )
-                content.imageProperties.tintColor = .secondaryLabel
-            }
+        case .systemSymbol(let symbolName):
+            content.image = Self.fallbackSymbolIcon(
+                isExternal: false,
+                customSymbol: symbolName,
+                pointSize: iconPointSize
+            )
+            content.imageProperties.tintColor = .secondaryLabel
             content.imageProperties.maximumSize = iconSize
             content.imageProperties.reservedLayoutSize = iconSize
-        } else {
-            content.image = nil
+        case nil:
+            if row.listHasAnyIcon {
+                switch row.missingIconBehavior {
+                case .blankPlaceholder:
+                    content.image = Self.placeholderIcon(pointSize: iconPointSize)
+                case .systemSymbol:
+                    content.image = Self.fallbackSymbolIcon(
+                        isExternal: row.isExternal,
+                        customSymbol: row.fallbackSystemSymbol,
+                        pointSize: iconPointSize
+                    )
+                    content.imageProperties.tintColor = .secondaryLabel
+                }
+                content.imageProperties.maximumSize = iconSize
+                content.imageProperties.reservedLayoutSize = iconSize
+            } else {
+                content.image = nil
+            }
         }
 
         content.directionalLayoutMargins = NSDirectionalEdgeInsets(

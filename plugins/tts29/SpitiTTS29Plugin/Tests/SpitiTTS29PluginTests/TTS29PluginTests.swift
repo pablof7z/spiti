@@ -61,12 +61,25 @@ final class TTS29PluginTests: XCTestCase {
         let secondPayload = try XCTUnwrap(TTS29PanePayload.decode(from: context.openedPanes[1].0.payloadJSON))
         XCTAssertEqual(secondPayload.itemID, "xyz-789")
 
+        // Triple-slash tts29:///<id> URLs must also resolve cleanly.
+        let tripleSlashURL = try XCTUnwrap(URL(string: "tts29:///triple-42"))
+        XCTAssertTrue(plugin.handleURL(tripleSlashURL, context: context))
+        XCTAssertEqual(context.openedPanes.count, 3)
+        let thirdPayload = try XCTUnwrap(TTS29PanePayload.decode(from: context.openedPanes[2].0.payloadJSON))
+        XCTAssertEqual(thirdPayload.itemID, "triple-42")
+
+        // Link presentation returns the waveform icon for both double- and triple-slash URLs.
+        let pres = try XCTUnwrap(plugin.linkPresentation(for: tripleSlashURL, context: context))
+        XCTAssertEqual(pres.icon, .systemSymbol("waveform"))
+
         // App-level routes and non-tts29 schemes are not intercepted as item tabs.
         let appRoute = try XCTUnwrap(URL(string: "tts29://app/open"))
         XCTAssertFalse(plugin.handleURL(appRoute, context: context))
+        XCTAssertNil(plugin.linkPresentation(for: appRoute, context: context))
         let webURL = try XCTUnwrap(URL(string: "https://example.com"))
         XCTAssertFalse(plugin.handleURL(webURL, context: context))
-        XCTAssertEqual(context.openedPanes.count, 2)
+        XCTAssertNil(plugin.linkPresentation(for: webURL, context: context))
+        XCTAssertEqual(context.openedPanes.count, 3)
     }
 
     func testDuplicateDescriptorPreservesPinnedItemID() throws {

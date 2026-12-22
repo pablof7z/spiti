@@ -792,13 +792,26 @@ fn compute_info(
     }
 }
 
-fn is_external_url(target: &str) -> bool {
-    let Some((scheme, _)) = target.split_once(':') else {
+pub fn is_external_url(target: &str) -> bool {
+    let trimmed = target.trim();
+    let Some((scheme, rest)) = trimmed.split_once(':') else {
         return false;
     };
+    let mut chars = scheme.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_alphabetic()
+        || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    {
+        return false;
+    }
+    if rest.starts_with("//") {
+        return true;
+    }
     matches!(
         scheme.to_ascii_lowercase().as_str(),
-        "http" | "https" | "mailto" | "tel" | "sms" | "household-member" | "spiti" | "tts29"
+        "mailto" | "tel" | "sms" | "household-member"
     )
 }
 

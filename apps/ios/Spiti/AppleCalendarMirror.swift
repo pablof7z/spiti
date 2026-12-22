@@ -37,6 +37,21 @@ struct SpitiNoteDeepLink: Equatable, Hashable, Sendable {
         return out
     }
 
+    func matches(groupID: UUID?, groupName: String?, matchesLocalWhenUnspecified: Bool) -> Bool {
+        if let targetGroupID = self.groupID {
+            return targetGroupID == groupID
+        }
+        if let targetGroupName = self.groupName {
+            guard let groupName else { return false }
+            if groupName.localizedCaseInsensitiveCompare(targetGroupName) == .orderedSame {
+                return true
+            }
+            let targetSlug = Self.slugifyGroupName(targetGroupName)
+            return !targetSlug.isEmpty && Self.slugifyGroupName(groupName) == targetSlug
+        }
+        return matchesLocalWhenUnspecified
+    }
+
     init?(
         groupID: UUID?,
         path: String,

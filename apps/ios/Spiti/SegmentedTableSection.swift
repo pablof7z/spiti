@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 
@@ -9,9 +10,10 @@ struct SegmentedTableSection: View {
     let roster: HouseholdRoster?
     var storeID: ObjectIdentifier? = nil
     let workspaceRevisionTick: Int
+    var linkPresentationRevision: Int = 0
     let allowsEditing: Bool
     var sourcePath: String = ""
-    let resolveLinkedEntry: (String) -> WorkspaceEntrySummary?
+    let resolveLinkPresentation: (String) -> PluginLinkPresentation?
     let onOpenLink: (String) -> Void
     let onOpenTag: (String) -> Void
 
@@ -166,7 +168,8 @@ struct SegmentedTableSection: View {
                     storeID: storeID,
                     sourcePath: sourcePath,
                     linkMetadataTick: workspaceRevisionTick,
-                    resolveLinkedEntry: resolveLinkedEntry,
+                    linkPresentationRevision: linkPresentationRevision,
+                    resolveLinkPresentation: resolveLinkPresentation,
                     onOpenLink: onOpenLink,
                     onOpenTag: onOpenTag,
                     onTapNonLink: allowsEditing ? {

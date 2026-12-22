@@ -1,8 +1,21 @@
 import Combine
 import Foundation
 import NotesPeer
+import Observation
 import SpitiPluginKit
 import SwiftUI
+
+/// Fine-grained `@Observable` revision holder so SwiftUI link surfaces re-render when
+/// async plugin link presentations arrive without firing `SpitiPluginHost.objectWillChange`.
+@Observable
+@MainActor
+final class LinkPresentationInvalidator {
+    private(set) var revision: Int = 0
+
+    func invalidate() {
+        revision &+= 1
+    }
+}
 
 /// Identifiable sheet wrapper for plugin-presented native SwiftUI views.
 struct IdentifiedPluginSheet: Identifiable {
@@ -32,6 +45,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     @Published private(set) var virtualChildrenByPath: [String: [PluginVirtualNode]] = [:]
     @Published private(set) var noteDataRevision: Int = 0
     @Published private(set) var editorDecorationsRevision: Int = 0
+    let linkPresentationInvalidator = LinkPresentationInvalidator()
 
     enum EditorPaneCommand {
         case scrollToSourceRange(Range<Int>, pulseHighlight: Bool)
@@ -457,6 +471,20 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             }
         }
         return false
+    }
+
+    func linkPresentation(for url: URL) -> PluginLinkPresentation? {
+        for plugin in uiPlugins {
+            guard let provider = plugin as? any PluginLinkPresentationProviding else { continue }
+            if let presentation = provider.linkPresentation(for: url, context: self) {
+                return presentation
+            }
+        }
+        return nil
+    }
+
+    func invalidateLinkPresentations() {
+        linkPresentationInvalidator.invalidate()
     }
 
     func acceptsBlockFocus(language: String, source: String, allowsEditing: Bool) -> Bool {
@@ -1349,20 +1377,7 @@ final class SpitiPluginWorkspaceBridge: PluginWorkspaceHost {
             return nil
         }
         let entry = store.linkMetadataEntry(forPath: storagePath)
-        switch store.resolvedNoteIcon(forPath: storagePath, frontmatterIcon: entry?.icon) {
-        case .text(let value):
-            return .text(value)
-        case .imageAsset(let assetPath):
-            #if canImport(UIKit)
-            guard let image = store.image(for: assetPath) else { return nil }
-            let cacheKey = "\(WorkspaceMedia.cacheKey(namespace: store.cacheNamespace, assetPath: assetPath))@\(store.assetRevisionTick)"
-            return .image(cacheKey: cacheKey, image: image)
-            #else
-            return nil
-            #endif
-        case nil:
-            return nil
-        }
+        return store.pluginNoteIcon(forPath: storagePath, frontmatterIcon: entry?.icon)
     }
 
     func searchNotes(query: String, limit: Int) -> [PluginNoteSummary] {

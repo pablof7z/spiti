@@ -1,4 +1,5 @@
 import Observation
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 
@@ -53,10 +54,7 @@ struct SegmentedLinkListSection: View {
 
     private func computeHasAnyIcon(for visibleItems: [SegmentedLinkListItem]) -> Bool {
         visibleItems.contains { item in
-            guard let resolved = store.linkedNoteSummary(item.target, from: parentPath) else {
-                return false
-            }
-            return store.hasNoteIcon(forPath: resolved.path, frontmatterIcon: resolved.icon)
+            store.linkPresentation(for: item.target, from: parentPath)?.icon != nil
         }
     }
 
@@ -108,6 +106,7 @@ struct SegmentedLinkListSection: View {
 
     var body: some View {
         let _ = store.linkMetadataTick
+        let linkPresentationRevision = store.pluginHost.linkPresentationInvalidator.revision
         let currentVisibleItems = projection.displayed
         let collapsedCount = projection.collapsedCount
         let showsFolderSortControls = projection.showsFolderSortControls
@@ -170,6 +169,7 @@ struct SegmentedLinkListSection: View {
                 selectedRowIDs: selectedRowIDs,
                 hasAnyIcon: currentHasAnyIcon,
                 linkMetadataTick: store.linkMetadataTick,
+                linkPresentationRevision: linkPresentationRevision,
                 isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
             )
 
@@ -980,6 +980,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
     let selectedRowIDs: Set<UUID>
     let hasAnyIcon: Bool
     let linkMetadataTick: Int
+    let linkPresentationRevision: Int
     let isAccessibilitySize: Bool
 
     func makeCoordinator() -> Coordinator {
@@ -1034,6 +1035,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             selectedRowIDs: selectedRowIDs,
             hasAnyIcon: hasAnyIcon,
             linkMetadataTick: linkMetadataTick,
+            linkPresentationRevision: linkPresentationRevision,
             isAccessibilitySize: isAccessibilitySize,
             to: collectionView
         )
@@ -1066,6 +1068,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             selectedRowIDs: selectedRowIDs,
             hasAnyIcon: hasAnyIcon,
             linkMetadataTick: linkMetadataTick,
+            linkPresentationRevision: linkPresentationRevision,
             isAccessibilitySize: isAccessibilitySize,
             to: collectionView
         )
@@ -1103,6 +1106,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
 
         private var lastParentPath: String = ""
         private var lastLinkMetadataTick: Int = -1
+        private var lastLinkPresentationRevision: Int = -1
         private var lastEffectiveEditingID: UUID? = nil
         private var dataSource: UICollectionViewDiffableDataSource<Section, UUID>?
 
@@ -1116,11 +1120,12 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                       let item = self.visibleItems.first(where: { $0.id == itemID }) else { return }
                 let store = self.controller.store
                 let resolved = self.entry(for: item)
-                let iconImage = resolved.flatMap { store?.noteIconImage(forPath: $0.path, frontmatterIcon: $0.icon) }
-                let row = LinkListDisplayRow.forEntry(
-                    resolved,
-                    title: self.controller.displayTitle(for: item, resolved: resolved),
-                    iconImage: iconImage,
+                let presentation = store?.linkPresentation(for: item.target, from: self.controller.parentPath)
+                let title = LinkListDisplayProjection.displayTitle(for: item, presentation: presentation)
+                let row = LinkListDisplayRow.forPresentation(
+                    presentation,
+                    entry: resolved,
+                    title: title,
                     isExternal: WorkspacePath.isExternalURL(item.target),
                     listHasAnyIcon: self.hasAnyIcon,
                     missingIconBehavior: .systemSymbol,
@@ -1167,6 +1172,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             selectedRowIDs: Set<UUID>,
             hasAnyIcon: Bool,
             linkMetadataTick: Int,
+            linkPresentationRevision: Int,
             isAccessibilitySize: Bool,
             to collectionView: SelfSizingLinkListCollectionView
         ) {
@@ -1180,6 +1186,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                 || (self.allowsEditing != allowsEditing)
                 || (self.hasAnyIcon != hasAnyIcon)
                 || (self.lastLinkMetadataTick != linkMetadataTick)
+                || (self.lastLinkPresentationRevision != linkPresentationRevision)
                 || (self.isAccessibilitySize != isAccessibilitySize)
 
             let previousEditingID = self.lastEffectiveEditingID
@@ -1191,6 +1198,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             self.allowsEditing = allowsEditing
             self.hasAnyIcon = hasAnyIcon
             self.lastLinkMetadataTick = linkMetadataTick
+            self.lastLinkPresentationRevision = linkPresentationRevision
             self.isAccessibilitySize = isAccessibilitySize
             self.lastEffectiveEditingID = effectiveEditingID
 
@@ -1564,23 +1572,21 @@ private struct SegmentedLinkListEditCellView: View {
 
     var body: some View {
         let store = controller.store
+        let _ = store?.pluginHost.linkPresentationInvalidator.revision
         let resolved = store?.linkedNoteSummary(item.target, from: controller.parentPath)
-        let iconImage = resolved.flatMap { store?.noteIconImage(forPath: $0.path, frontmatterIcon: $0.icon) }
-        let emojiIcon = iconImage == nil ? LinkListDisplayRow.emojiIcon(from: resolved?.icon) : nil
+        let presentation = store?.linkPresentation(for: item.target, from: controller.parentPath)
         let statusBadge = resolved?.isArchived == true ? "Archived" : nil
         let isExternal = WorkspacePath.isExternalURL(item.target)
 
         inlineEditRow(
-            emojiIcon: emojiIcon,
-            iconImage: iconImage,
+            icon: presentation?.icon,
             statusBadge: statusBadge,
             isExternal: isExternal
         )
     }
 
     private func inlineEditRow(
-        emojiIcon: String?,
-        iconImage: UIImage?,
+        icon: PluginNoteIcon?,
         statusBadge: String?,
         isExternal: Bool
     ) -> some View {
@@ -1595,7 +1601,7 @@ private struct SegmentedLinkListEditCellView: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center, spacing: LinkListDisplayCell.imageToTextPadding) {
                 if hasAnyIcon {
-                    iconSlot(iconImage: iconImage, emojiIcon: emojiIcon, isExternal: isExternal, pointSize: iconPointSize)
+                    iconSlot(icon: icon, isExternal: isExternal, pointSize: iconPointSize)
                 }
 
                 VStack(alignment: .leading, spacing: 3) {
@@ -1808,17 +1814,11 @@ private struct SegmentedLinkListEditCellView: View {
     }
 
     @ViewBuilder
-    private func iconSlot(iconImage: UIImage?, emojiIcon: String?, isExternal: Bool, pointSize: CGFloat) -> some View {
+    private func iconSlot(icon: PluginNoteIcon?, isExternal: Bool, pointSize: CGFloat) -> some View {
         ZStack {
-            if let iconImage {
-                Image(uiImage: iconImage)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: pointSize, height: pointSize)
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            } else if let emojiIcon {
-                Text(emojiIcon)
-                    .font(.system(size: pointSize * 0.72))
+            if let icon {
+                icon.swiftUIIconView(size: pointSize, cornerRadius: 6)
+                    .foregroundStyle(.secondary)
             } else {
                 Image(systemName: isExternal ? "link" : "doc.text")
                     .font(.system(size: pointSize * 0.56))
