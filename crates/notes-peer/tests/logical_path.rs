@@ -301,6 +301,7 @@ fn absolute_uris_must_be_openable_before_mobile_dispatch() {
         "data:text/plain,test",
         "file:///test",
         "javascript:test",
+        "household-member:8080",
         "other-app://a b",
     ] {
         assert!(

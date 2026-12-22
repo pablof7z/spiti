@@ -43,7 +43,10 @@ pub fn workspace_link_openable_uri(target: String) -> Option<String> {
 }
 
 fn is_document_local_scheme(scheme: &str) -> bool {
-    matches!(scheme, "about" | "blob" | "data" | "file" | "javascript")
+    matches!(
+        scheme,
+        "about" | "blob" | "data" | "file" | "household-member" | "javascript"
+    )
 }
 
 pub(crate) fn has_uri_scheme(target: &str) -> bool {
