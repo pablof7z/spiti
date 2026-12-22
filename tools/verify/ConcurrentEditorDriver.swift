@@ -210,7 +210,7 @@ let asciiKeyMap: [Character: KeyStroke] = {
     return m
 }()
 
-func mainWindowInfo(for pid: pid_t) -> (id: UInt32, rect: CGRect)? {
+func mainWindowInfo(for pid: pid_t, foremost: Bool = false) -> (id: UInt32, rect: CGRect)? {
     guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
         return nil
     }
@@ -222,6 +222,7 @@ func mainWindowInfo(for pid: pid_t) -> (id: UInt32, rect: CGRect)? {
         guard let boundsDict = win[kCGWindowBounds as String] as? [String: Any],
               let rect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
               rect.width >= 300, rect.height >= 200 else { continue }
+        if foremost { return (wid, rect) }
         if best == nil || (rect.width * rect.height) > (best!.1.width * best!.1.height) {
             best = (wid, rect)
         }
@@ -421,6 +422,7 @@ final class HumanInputWatcher {
     private var lastHumanMousePos: CGPoint?
     private var tap: CFMachPort?
     private var thread: Thread?
+    private let tapStarted = DispatchSemaphore(value: 0)
 
     var reason: String? {
         lock.lock()
@@ -479,15 +481,23 @@ final class HumanInputWatcher {
                 eventsOfInterest: mask,
                 callback: cb,
                 userInfo: refcon
-            ) else { return }
+            ) else {
+                self.tapStarted.signal()
+                return
+            }
             self.tap = port
             let src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
             CFRunLoopAddSource(CFRunLoopGetCurrent(), src, .commonModes)
             CGEvent.tapEnable(tap: port, enable: true)
+            self.tapStarted.signal()
             CFRunLoopRun()
         }
         t.start()
         self.thread = t
+    }
+
+    func waitUntilReady() -> Bool {
+        tapStarted.wait(timeout: .now() + .seconds(2)) == .success && tap != nil
     }
 
     func stop() {
@@ -709,8 +719,8 @@ func runSelectAllDelete(pid: pid_t, logPath: String?) -> Int32 {
     return 0
 }
 
-func runScreenshot(pid: pid_t, outPath: String) -> Int32 {
-    guard let win = mainWindowInfo(for: pid) else {
+func runScreenshot(pid: pid_t, outPath: String, foremost: Bool = false) -> Int32 {
+    guard let win = mainWindowInfo(for: pid, foremost: foremost) else {
         fputs("window_not_found\n", stderr)
         return 7
     }
@@ -724,6 +734,186 @@ func runScreenshot(pid: pid_t, outPath: String) -> Int32 {
     } catch {
         fputs("screencapture_failed: \(error)\n", stderr)
         return 8
+    }
+}
+
+
+private struct SidebarCheck: Encodable {
+    let name: String
+    let observed: String
+}
+
+private struct PinnedSidebarResult: Encodable {
+    let passed: Bool
+    let checks: [SidebarCheck]
+    let screenshots: [String]
+    let failure: String?
+    let visibleIdentifiers: [String]
+}
+
+private struct SidebarFailure: Error, CustomStringConvertible {
+    let description: String
+    init(_ description: String) { self.description = description }
+}
+
+private func firstAXElement(
+    under root: AXUIElement, matching: (AXUIElement) -> Bool
+) -> AXUIElement? {
+    var queue = [root]
+    var index = 0
+    while index < queue.count && index < 4000 {
+        let element = queue[index]
+        index += 1
+        if matching(element) { return element }
+        queue.append(contentsOf: axChildren(element))
+    }
+    return nil
+}
+
+private func runPinnedSidebar(pid: pid_t, outputDirectory: String) -> Int32 {
+    let app = AXUIElementCreateApplication(pid)
+    let watcher = HumanInputWatcher()
+    watcher.start()
+    defer { watcher.stop() }
+
+    let source = CGEventSource(stateID: .privateState)
+    let hoistHeader = "sidebar-hoist-root-projects/spiti.md"
+    let settings = "sidebar-settings-button"
+    let identifierAttribute = kAXIdentifierAttribute as String
+    var checks: [SidebarCheck] = []
+    var screenshots: [String] = []
+
+    func find(_ identifier: String, prefix: Bool = false) -> AXUIElement? {
+        firstAXElement(under: app) { element in
+            guard let actual = axString(element, identifierAttribute) else { return false }
+            return prefix ? actual.hasPrefix(identifier) : actual == identifier
+        }
+    }
+
+    func checkInput() throws {
+        if let reason = watcher.reason { throw SidebarFailure(reason) }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+            throw SidebarFailure("Spiti lost focus")
+        }
+    }
+
+    func waitFor<Value>(_ description: String, observe: () -> Value?) throws -> Value {
+        let deadline = ProcessInfo.processInfo.systemUptime + 10
+        repeat {
+            try checkInput()
+            if let value = observe() { return value }
+            Thread.sleep(forTimeInterval: 0.1)
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        throw SidebarFailure("Timed out waiting for \(description)")
+    }
+
+    func click(_ identifier: String, prefix: Bool = false) throws {
+        let point: CGPoint = try waitFor("visible click target \(identifier)") {
+            guard let element = find(identifier, prefix: prefix),
+                  let frame = axFrame(element),
+                  let window = mainWindowInfo(for: pid) else { return nil }
+            let visible = frame.intersection(window.rect)
+            guard !visible.isEmpty else { return nil }
+            return CGPoint(x: visible.midX, y: visible.midY)
+        }
+        try checkInput()
+        postClick(pid: pid, source: source, point: point)
+        checks.append(SidebarCheck(name: "clicked", observed: identifier))
+    }
+
+    func requireElement(_ identifier: String) throws {
+        let _: AXUIElement = try waitFor(identifier) { find(identifier) }
+        checks.append(SidebarCheck(name: "present", observed: identifier))
+    }
+
+    func requireAbsent(_ identifier: String) throws {
+        let _: Bool = try waitFor("absence of \(identifier)") {
+            find(identifier) == nil ? true : nil
+        }
+        checks.append(SidebarCheck(name: "absent", observed: identifier))
+    }
+
+    func requireBody(_ text: String) throws {
+        let observed: String = try waitFor("visible note text containing ‘\(text)’") {
+            guard let window = mainWindowInfo(for: pid) else { return nil }
+            let areas = discoverEditorElements(for: pid).areas
+            return areas.first {
+                $0.value.contains(text) && $0.frame?.intersects(window.rect) == true
+            }?.value
+        }
+        checks.append(SidebarCheck(name: "note body", observed: observed))
+    }
+
+    func capture(_ name: String) throws {
+        try checkInput()
+        let path = URL(fileURLWithPath: outputDirectory).appendingPathComponent(name).path
+        let code = runScreenshot(pid: pid, outPath: path, foremost: true)
+        guard code == 0, FileManager.default.fileExists(atPath: path) else {
+            throw SidebarFailure("Could not capture \(name) (exit \(code))")
+        }
+        screenshots.append(name)
+    }
+
+    do {
+        guard watcher.waitUntilReady() else {
+            throw SidebarFailure("Could not monitor physical input. Check macOS Input Monitoring permission.")
+        }
+        if let reason = watcher.reason { throw SidebarFailure(reason) }
+        guard currentHIDIdleSeconds() >= 120 else {
+            throw SidebarFailure("Mac is no longer idle")
+        }
+        guard ensureFrontmost(pid: pid) else {
+            throw SidebarFailure("Could not activate Spiti")
+        }
+        try requireElement(settings)
+        try requireAbsent("sidebar-footer-search-button")
+        try requireAbsent("sidebar-footer-launcher-button")
+        try click("sidebar-pinned-projects/spiti.md")
+        try requireElement(hoistHeader)
+        try requireAbsent("sidebar-hoist-crumb-home")
+        try requireAbsent("sidebar-hoist-crumb-projects.md")
+        try capture("01-scoped-sidebar.png")
+
+        try click("link-list-row-", prefix: true)
+        try requireBody("Outside the pinned projects.")
+        try requireElement("sidebar-note-personal-notes.md")
+        try requireAbsent(hoistHeader)
+        try capture("02-workspace-restored.png")
+
+        try click("mac-history-back")
+        try requireElement(hoistHeader)
+        try click("sidebar-note-projects/spiti/work.md")
+        try click("sidebar-note-projects/spiti/work/editor.md")
+        try click("sidebar-note-projects/spiti/work/editor/mac-editor-toolbar.md")
+        try requireBody("Configurable editor toolbar notes for Mac Catalyst verification.")
+        try requireElement(hoistHeader)
+        try capture("03-descendant.png")
+
+        try click(settings)
+        try requireElement("settings-groups-row")
+        try capture("04-settings.png")
+
+        printJSON(PinnedSidebarResult(
+            passed: true, checks: checks, screenshots: screenshots,
+            failure: nil, visibleIdentifiers: []
+        ))
+        return 0
+    } catch {
+        var identifiers: [String] = []
+        if watcher.reason == nil, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
+            _ = firstAXElement(under: app) { element in
+                if let identifier = axString(element, identifierAttribute), !identifier.isEmpty {
+                    identifiers.append(identifier)
+                }
+                return identifiers.count >= 100
+            }
+            try? capture("failure.png")
+        }
+        printJSON(PinnedSidebarResult(
+            passed: false, checks: checks, screenshots: screenshots,
+            failure: String(describing: error), visibleIdentifiers: identifiers
+        ))
+        return 1
     }
 }
 
@@ -765,6 +955,7 @@ func main() -> Int32 {
         case "--type-stream": mode = "type-stream"
         case "--select-all-delete": mode = "select-all-delete"
         case "--screenshot": mode = "screenshot"
+        case "--pinned-sidebar": mode = "pinned-sidebar"
         case "--pid": i += 1; if i < args.count { pid = pid_t(args[i]) ?? 0 }
         case "--caret": i += 1; if i < args.count { caret = args[i] }
         case "--text": i += 1; if i < args.count { text = args[i] }
@@ -787,6 +978,9 @@ func main() -> Int32 {
         return runTypeStream(pid: pid, text: text, cadenceMs: cadenceMs, logPath: logPath)
     case "select-all-delete":
         return runSelectAllDelete(pid: pid, logPath: logPath)
+    case "pinned-sidebar":
+        guard let outPath else { fputs("Missing --out\n", stderr); return 1 }
+        return runPinnedSidebar(pid: pid, outputDirectory: outPath)
     case "screenshot":
         guard let outPath else { fputs("Missing --out\n", stderr); return 1 }
         return runScreenshot(pid: pid, outPath: outPath)

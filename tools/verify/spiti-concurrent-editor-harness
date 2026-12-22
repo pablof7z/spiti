@@ -21,6 +21,8 @@ Runs three real-input concurrent scenarios using `ConcurrentEditorDriver.swift`:
 Captures screenshots (before/during/after), UTC & monotonic timestamps, CLI receipts
 (`change_id`, `status`, `exit`), overlap windows, AX caret ranges, and final readbacks
 from both peers into `/tmp/spiti-concurrent-evidence/<YYYYMMDDTHHMMSSZ>-<label>/`.
+
+Use `--pinned-sidebar` for the standalone Mac workflow with onscreen clicks and synthetic notes.
 """
 
 import argparse
@@ -35,6 +37,7 @@ import tempfile
 import threading
 import time
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -358,8 +361,96 @@ def open_note_in_mac_app(app_sock: Path, group_id: str, logical_path: str) -> di
     })
 
 
+def verify_mac_ready(driver_bin: Path) -> None:
+    code, preflight = run_driver(driver_bin, ["--preflight"])
+    if (
+        code != 0
+        or not isinstance(preflight, dict)
+        or not preflight.get("ready")
+        or preflight.get("hid_idle_s", 0) < 120
+    ):
+        raise RuntimeError(f"Mac GUI preflight failed: {preflight}")
+    print(f"[harness] Preflight OK: {json.dumps(preflight)}", flush=True)
+
+
+@dataclass(frozen=True)
+class MacReview:
+    driver_bin: Path
+    app_exec: Path
+    runtime_dir: Path
+    review_id: str
+    out_dir: Path
+
+    @property
+    def app_path(self) -> Path:
+        return self.app_exec.parents[2]
+
+    def launch(self, environment: dict[str, str], app_log) -> subprocess.Popen:
+        verify_mac_ready(self.driver_bin)
+        environment["SPITI_UI_REVIEW_ID"] = self.review_id
+        # The exported app can still reference the shared build slot in LC_RPATH.
+        environment["DYLD_FRAMEWORK_PATH"] = str(self.app_path.resolve() / "Contents" / "Frameworks")
+        print(f"[harness] Launching Mac Catalyst Spiti.app (review_id={self.review_id})", flush=True)
+        return subprocess.Popen([str(self.app_exec)], env=environment, stdout=app_log, stderr=subprocess.STDOUT)
+
+
+def stop_process(process: subprocess.Popen | None) -> None:
+    if process is not None and process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def app_revision(args: argparse.Namespace) -> str:
+    return args.app_revision or subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True
+    ).strip()
+
+
+def run_pinned_sidebar(args: argparse.Namespace, review: MacReview) -> int:
+    storage_dir = review.runtime_dir / "workspace"
+    storage_dir.mkdir()
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("SPITI_")}
+    environment.update(
+        SPITI_BENCHMARK_ISOLATED="1",
+        SPITI_BENCHMARK_STORAGE_DIR=str(storage_dir),
+        SPITI_BENCHMARK_SUITE_ID=review.review_id,
+        SPITI_UI_REVIEW_SCENARIO="pinned-hoist-showcase",
+    )
+    report = {
+        "timestamp_utc": utc_now(),
+        "git_rev": app_revision(args),
+        "macOS": subprocess.check_output(["sw_vers", "-productVersion"], text=True).strip(),
+        "architecture": os.uname().machine,
+        "review_id": review.review_id,
+        "scenario": "pinned-sidebar",
+        "overall_passed": False,
+    }
+    app_proc = None
+    try:
+        with (review.out_dir / "app.log").open("w") as app_log:
+            app_proc = review.launch(environment, app_log)
+            code, result = run_driver(
+                review.driver_bin,
+                ["--pinned-sidebar", "--pid", str(app_proc.pid), "--out", str(review.out_dir)],
+            )
+        report["driver"] = result
+        report["driver_exit_code"] = code
+        report["overall_passed"] = code == 0 and isinstance(result, dict) and result.get("passed") is True
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+        report["failure"] = str(error)
+    finally:
+        stop_process(app_proc)
+        (review.out_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(f"[harness] Pinned sidebar passed={report['overall_passed']}; report: {review.out_dir / 'report.json'}", flush=True)
+    return 0 if report["overall_passed"] else 1
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Paired Mac Catalyst + CLI daemon concurrent editing harness")
+    parser = argparse.ArgumentParser(description="Drive Spiti Mac Catalyst through paired editing or pinned sidebar workflows")
     parser.add_argument("--app", type=Path, default=None, help="Prebuilt Mac Catalyst Spiti.app path")
     parser.add_argument("--spiti-bin", type=str, default=shutil.which("spiti") or "spiti", help="Path to spiti CLI binary")
     parser.add_argument("--fixture-bin", type=Path,
@@ -369,25 +460,28 @@ def main() -> int:
     parser.add_argument("--label", type=str, default="run", help="Label for evidence directory")
     parser.add_argument("--out", type=Path, default=None, help="Explicit evidence output directory")
     parser.add_argument("--burst-interval", type=float, default=2.0, help="Seconds between CLI burst edits (default 2.0)")
-    parser.add_argument("--scenarios", type=str, default="disjoint-paragraphs,same-paragraph,clear-during-burst",
-                        help="Comma-separated list of scenarios to run")
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument("--scenarios", default="disjoint-paragraphs,same-paragraph,clear-during-burst",
+                          help="Comma-separated list of concurrent editor scenarios to run")
+    scenario.add_argument("--pinned-sidebar", action="store_true", help="Drive the pinned sidebar UI without a CLI peer")
     parser.add_argument("--keep-runtime", action="store_true", help="Keep temporary runtime dirs for inspection")
     args = parser.parse_args()
     if args.app and not args.app_revision:
         parser.error("--app requires --app-revision for the evidence report")
-    if not args.fixture_bin.is_file():
-        parser.error("Build //tools/verify:concurrent_editor_fixture or pass --fixture-bin")
+    if not args.pinned_sidebar:
+        if not args.fixture_bin.is_file():
+            parser.error("Build //tools/verify:concurrent_editor_fixture or pass --fixture-bin")
 
-    selected_scenarios = [s.strip() for s in args.scenarios.split(",") if s.strip()]
-    if not selected_scenarios or set(selected_scenarios) - {"disjoint-paragraphs", "same-paragraph", "clear-during-burst"}:
-        parser.error("Choose at least one known scenario")
+        selected_scenarios = [s.strip() for s in args.scenarios.split(",") if s.strip()]
+        if not selected_scenarios or set(selected_scenarios) - {"disjoint-paragraphs", "same-paragraph", "clear-during-burst"}:
+            parser.error("Choose at least one known scenario")
     driver_bin = compile_driver()
 
-    code, pre = run_driver(driver_bin, ["--preflight"])
-    if code != 0 or not isinstance(pre, dict) or not pre.get("ready") or pre.get("hid_idle_s", 0) < 120:
-        print(f"[harness] ERROR: Mac GUI preflight failed: {pre}", file=sys.stderr)
+    try:
+        verify_mac_ready(driver_bin)
+    except RuntimeError as error:
+        print(f"[harness] ERROR: {error}", file=sys.stderr)
         return 2
-    print(f"[harness] Preflight OK: {json.dumps(pre)}", flush=True)
 
     ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_dir = args.out if args.out else (EVIDENCE_ROOT / f"{ts}-{args.label}")
@@ -395,21 +489,45 @@ def main() -> int:
     print(f"[harness] Evidence dir: {out_dir}", flush=True)
 
     runtime_dir = Path(tempfile.mkdtemp(prefix="spiti-concurrent-run-", dir="/tmp"))
-    owned_app_dir = None
-    if args.app:
+    review_dir = None
+    try:
         app_path = args.app
-    else:
-        owned_app_dir = runtime_dir / "built-app"
-        owned_app_dir.mkdir(parents=True, exist_ok=True)
-        app_path = build_mac_catalyst_app(owned_app_dir / "Spiti.app")
-    app_exec = app_path / "Contents/MacOS/Spiti"
-    if not app_exec.exists():
-        raise RuntimeError(f"Spiti executable not found at {app_exec}")
+        if app_path is None:
+            owned_app_dir = runtime_dir / "built-app"
+            owned_app_dir.mkdir(parents=True, exist_ok=True)
+            app_path = build_mac_catalyst_app(owned_app_dir / "Spiti.app")
+        app_exec = app_path / "Contents/MacOS/Spiti"
+        if not app_exec.is_file():
+            raise RuntimeError(f"Spiti executable not found at {app_exec}")
 
-    review_id = str(uuid.uuid4())
-    ns_temp = resolve_nstempdir()
-    app_review_dir = ns_temp / "SpitiUIReview" / review_id
-    app_review_dir.mkdir(parents=True, exist_ok=True)
+        review_id = str(uuid.uuid4()).upper()
+        review = MacReview(
+            driver_bin=driver_bin,
+            app_exec=app_exec,
+            runtime_dir=runtime_dir,
+            review_id=review_id,
+            out_dir=out_dir,
+        )
+        if args.pinned_sidebar:
+            return run_pinned_sidebar(args, review)
+        app_review_dir = resolve_nstempdir() / "SpitiUIReview" / review_id
+        app_review_dir.mkdir(parents=True)
+        review_dir = app_review_dir
+        return run_concurrent_editor(args, review, app_review_dir, selected_scenarios)
+    finally:
+        if not args.keep_runtime:
+            shutil.rmtree(runtime_dir, ignore_errors=True)
+            if review_dir is not None:
+                shutil.rmtree(review_dir, ignore_errors=True)
+
+
+def run_concurrent_editor(
+    args: argparse.Namespace, review: MacReview, app_review_dir: Path, selected_scenarios: list[str]
+) -> int:
+    runtime_dir = review.runtime_dir
+    review_id = review.review_id
+    driver_bin = review.driver_bin
+    out_dir = review.out_dir
 
     daemon_state = runtime_dir / "daemon-state"
     daemon_state.mkdir(parents=True, exist_ok=True)
@@ -574,10 +692,6 @@ def main() -> int:
 
         # 6. Launch real Mac Catalyst Spiti.app in isolated review storage with live loopback sync
         app_env = os.environ.copy()
-        # A Debug export can still list the shared Xcode build slot before its
-        # embedded packages in LC_RPATH. Another build can reuse that slot.
-        app_env["DYLD_FRAMEWORK_PATH"] = str(app_path.resolve() / "Contents" / "Frameworks")
-        app_env["SPITI_UI_REVIEW_ID"] = review_id
         app_env["SPITI_PEER_REVIEW"] = "1"
         app_env["SPITI_APP_SOCKET"] = str(app_sock)
         app_env["SPITI_PERF_METRICS_OUT"] = str(perf_out)
@@ -587,11 +701,7 @@ def main() -> int:
         app_env.pop("SPITI_BENCHMARK_STORAGE_DIR", None)
         app_env.pop("SPITI_UI_REVIEW_SCENARIO", None)
 
-        code, pre = run_driver(driver_bin, ["--preflight"])
-        if code != 0 or not isinstance(pre, dict) or not pre.get("ready") or pre.get("hid_idle_s", 0) < 120:
-            raise RuntimeError(f"Mac is no longer ready for synthetic input: {pre}")
-        print(f"[harness] Launching real Mac Catalyst Spiti.app (review_id={review_id})...", flush=True)
-        app_proc = subprocess.Popen([str(app_exec)], env=app_env, stdout=app_log, stderr=subprocess.STDOUT)
+        app_proc = review.launch(app_env, app_log)
 
         # Wait for Mac Catalyst app command socket + P2P sync of seeded notes
         app_notes_dir = app_review_dir / "notes"
@@ -632,12 +742,10 @@ def main() -> int:
         report = {
             "timestamp_utc": utc_now(),
             "label": args.label,
-            "git_rev": args.app_revision or subprocess.check_output(
-                ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True
-            ).strip(),
+            "git_rev": app_revision(args),
             "macOS": subprocess.check_output(["sw_vers", "-productVersion"], text=True).strip(),
             "architecture": os.uname().machine,
-            "app_path": str(app_path),
+            "app_path": str(review.app_path),
             "spiti_bin": args.spiti_bin,
             "group_id": group_id,
             "group_slug": group_slug,
@@ -1030,23 +1138,10 @@ def main() -> int:
         return 0 if report["overall_passed"] else 1
 
     finally:
-        if app_proc and app_proc.poll() is None:
-            app_proc.terminate()
-            try:
-                app_proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                app_proc.kill()
-        if daemon_proc and daemon_proc.poll() is None:
-            daemon_proc.terminate()
-            try:
-                daemon_proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                daemon_proc.kill()
+        stop_process(app_proc)
+        stop_process(daemon_proc)
         daemon_log.close()
         app_log.close()
-        if not args.keep_runtime:
-            shutil.rmtree(runtime_dir, ignore_errors=True)
-            shutil.rmtree(app_review_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

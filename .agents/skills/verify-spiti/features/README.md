@@ -14,15 +14,15 @@ This directory is the maintained source for verifying the user-facing behavior a
 
 - Start every recipe from a passing `doctor` check.
 - Drive features with `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive <feature> [--platform ios|mac] [--config Debug|Release]`.
-- Prefer Release configuration (`--config Release`) when reporting latency numbers; use Debug for fast iteration and UI review scenarios.
+- Use `drive prose-typing` for typing lag in the visible Mac app. Use `drive prose-typing-components` for editor operation timings and correctness.
 - Prefer stable accessibility identifiers (`note-edit-toggle`, `note-actions`, `settings-devices-row`, `settings-appearance-row`) and accessible names over screen coordinates.
 - Run `.agents/skills/verify-spiti/scripts/verify-spiti.sh cleanup` after every run. Never delete `/tmp/verify-spiti-evidence/`.
 
 ## Proof and skip reporting
 
-- Every `verify-spiti.sh drive` iOS/Mac run writes `summary.json`, `xcodebuild.log`, `guardrails.log`, and `nsfontmanager-check.log` to `/tmp/verify-spiti-evidence/<timestamp>-<feature>/`. (`android-iphone-parity` delegates to `scripts/verify-cross-platform-sync.sh` and writes its own parity log/`xcresult`/marker bundle into that directory; `tools/perf/spiti-typing-bench` writes `report.json`, `typing-metrics.json`, `sample.txt`, and `sample-summary.json` to `/tmp/spiti-typing-bench-evidence/`.)
-- Each iOS or Mac feature drive retains its XCTest result bundle at the path recorded in `summary.json`.
-- Performance claims must include the exact `PERF_BENCHMARK_*` line, build configuration (`Debug` vs `Release`), and platform (`ios` vs `mac`).
+- XCTest drives write `summary.json`, `xcodebuild.log`, `guardrails.log`, and `nsfontmanager-check.log` to `/tmp/verify-spiti-evidence/<timestamp>-<feature>/`. The summary gives the path to the XCTest result bundle.
+- Mac `prose-typing` and `pinned-sidebar` drives write `report.json` and app evidence to the same evidence root. Android and iPhone parity uses its own log, result bundle, and markers in that root.
+- Report the Mac typing benchmark's configuration, corpus, and measured latency from `report.json`. For component timings, report the exact `PERF_BENCHMARK_*` line, build configuration, and platform.
 - Report any skipped platform or unreachable UI entry point with the attempted command and unmet precondition; never report a skipped entry point as verified.
 
 ## Feature entry contract
