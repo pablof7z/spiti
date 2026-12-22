@@ -128,6 +128,19 @@ def check_no_deleted_subsystems(errors: list[str]) -> None:
             re.compile(r"\b(?:EditorInteractionMode|EditorMode)\b"),
             "Spiti+ uses an always-live editor (7f539ed3); do not re-introduce EditorMode or EditorInteractionMode",
         ),
+        (
+            "no-per-group-plugin-enablement",
+            re.compile(
+                r"\b(?:enabledInGroup|enabledPluginIds|enabledUIPlugins|PluginGroupConfig|FfiUnavailableReason|PluginDefaultSettingsView)\b"
+                r"|Enable\s+(?:[A-Za-z0-9_$ ]+\s+)?in\s+[Tt]his\s+Group"
+            ),
+            "Compiled plugins are active app-wide (55eab5cd); do not re-introduce per-group enablement toggles, FfiUnavailableReason, or PluginDefaultSettingsView",
+        ),
+        (
+            "no-duplicate-nostr-plugin-settings",
+            re.compile(r"Device Nostr Connection|set in Settings → Nostr"),
+            "Nostr relay and signing key configuration belongs exclusively in Settings → Nostr; do not duplicate Nostr summaries inside plugin Settings views",
+        ),
     ]
     for kt in iter_kotlin_files():
         for idx, line in enumerate(kt.read_text(encoding="utf-8").splitlines(), start=1):
