@@ -26,6 +26,8 @@ struct SegmentedLinkListSection: View {
     let onCreateNoteForTitle: (String) -> String?
     let onUpdateItem: (SegmentedLinkListItem) -> Void
     let onRemoveItems: (Set<UUID>) -> Void
+    var deletionCandidates: Set<String> = []
+    var onDeleteLinkedNote: ((SegmentedLinkListItem, WorkspaceStore.LinkedNoteDeletion) throws -> Bool)? = nil
     var onSelectRow: (UUID) -> Void = { _ in }
     var onExtendRowSelection: (UUID) -> Void = { _ in }
     var onToggleRowSelection: (UUID) -> Void = { _ in }
@@ -85,6 +87,7 @@ struct SegmentedLinkListSection: View {
         controller.onCreateNoteForTitle = onCreateNoteForTitle
         controller.onUpdateItem = onUpdateItem
         controller.onRemoveItems = onRemoveItems
+        controller.deletionCandidates = deletionCandidates
         controller.onSelectRow = onSelectRow
         controller.onExtendRowSelection = onExtendRowSelection
         controller.onToggleRowSelection = onToggleRowSelection
@@ -228,6 +231,35 @@ struct SegmentedLinkListSection: View {
             if !editable {
                 controller.endAllEditing()
             }
+        }
+        .alert(
+            "Delete note?",
+            isPresented: Binding(
+                get: { controller.pendingNoteDeletion != nil },
+                set: { if !$0 { controller.pendingNoteDeletion = nil } }
+            ),
+            presenting: controller.pendingNoteDeletion
+        ) { deletion in
+            Button("Delete", role: .destructive) {
+                do {
+                    if try onDeleteLinkedNote?(deletion.item, deletion.target) != true {
+                        controller.removalIssue = "The note or its links changed. Swipe the row again for the available action."
+                    }
+                } catch {
+                    controller.removalIssue = error.localizedDescription
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { deletion in
+            Text("Delete “\(deletion.title)” from the workspace and remove its link here?")
+        }
+        .alert("Couldn’t delete note", isPresented: Binding(
+            get: { controller.removalIssue != nil },
+            set: { if !$0 { controller.removalIssue = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(controller.removalIssue ?? "")
         }
         .confirmationDialog(
             "Remove link?",
@@ -422,6 +454,9 @@ final class SegmentedLinkListController {
     var activeField: ActiveField? = nil
     var focusToken: Int = 0
     var confirmsRemovalID: UUID? = nil
+    var pendingNoteDeletion: (item: SegmentedLinkListItem, target: WorkspaceStore.LinkedNoteDeletion, title: String)?
+    var removalIssue: String?
+    @ObservationIgnored var deletionCandidates: Set<String> = []
     var observedHasAnyIcon: Bool = false
 
     var isListFocused: Bool {
@@ -1292,13 +1327,37 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
 
         func trailingSwipeActions(at indexPath: IndexPath) -> UISwipeActionsConfiguration? {
             guard allowsEditing,
-                  let itemID = dataSource?.itemIdentifier(for: indexPath) else { return nil }
-            let removeAction = UIContextualAction(style: .destructive, title: "Remove") { [weak self] _, _, complete in
-                complete(false)
-                self?.controller.confirmsRemovalID = itemID
+                  let itemID = dataSource?.itemIdentifier(for: indexPath),
+                  controller.editingItemID != itemID,
+                  let item = visibleItems.first(where: { $0.id == itemID }) else { return nil }
+            let resolved = entry(for: item)
+            let action: UIContextualAction
+            if let resolved, controller.deletionCandidates.contains(resolved.path) {
+                let title = controller.displayTitle(for: item, resolved: resolved)
+                action = UIContextualAction(style: .destructive, title: "Delete") { [weak self] _, _, complete in
+                    complete(false)
+                    guard let self, self.allowsEditing, self.visibleItems.contains(item),
+                          let target = self.controller.store?.linkedNoteDeletion(for: resolved.path) else { return }
+                    self.controller.pendingNoteDeletion = (item, target, title)
+                }
+            } else if resolved != nil {
+                action = UIContextualAction(style: .normal, title: "Unlink") { [weak self] _, _, complete in
+                    guard let self, self.allowsEditing, self.visibleItems.contains(item) else {
+                        complete(false)
+                        return
+                    }
+                    complete(true)
+                    self.controller.onRemoveItems([itemID])
+                }
+                action.backgroundColor = .systemGray
+            } else {
+                action = UIContextualAction(style: .destructive, title: "Remove") { [weak self] _, _, complete in
+                    complete(false)
+                    self?.controller.confirmsRemovalID = itemID
+                }
+                action.image = UIImage(systemName: "trash")
             }
-            removeAction.image = UIImage(systemName: "trash")
-            let config = UISwipeActionsConfiguration(actions: [removeAction])
+            let config = UISwipeActionsConfiguration(actions: [action])
             config.performsFirstActionWithFullSwipe = false
             return config
         }

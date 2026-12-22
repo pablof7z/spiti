@@ -564,6 +564,12 @@ fn find_matching_paren(line: &str, open_paren: usize) -> Option<usize> {
     None
 }
 
+fn is_bare_file_link(label: &str, suffix: Option<&u8>) -> bool {
+    !label.contains(['[', ']'])
+        && label.to_ascii_lowercase().ends_with(".md")
+        && !matches!(suffix, Some(b'(' | b'[' | b':'))
+}
+
 fn rewrite_inline_line(
     line: &str,
     old_source: &WorkspacePath,
@@ -701,13 +707,7 @@ fn rewrite_inline_line(
                         i = close_paren + 1;
                         continue;
                     }
-                } else if !is_image
-                    && !label.contains('[')
-                    && label.to_ascii_lowercase().ends_with(".md")
-                    && !label.contains(']')
-                    && (close_bracket + 1 >= bytes.len()
-                        || !matches!(bytes[close_bracket + 1], b'(' | b'[' | b':'))
-                {
+                } else if !is_image && is_bare_file_link(label, bytes.get(close_bracket + 1)) {
                     // Bare title-less file link: [path/to/file.md] (skip `[ref.md]: url`)
                     if let Some(rewritten) = rewrite_note_target(
                         label,
@@ -931,6 +931,21 @@ fn extract_internal_links_in_line(line: &str, out: &mut Vec<ExtractedLink>) {
                 i = close_paren + 1;
                 continue;
             }
+            if !is_image && let Some(close) = find_matching_bracket(line, bracket_start) {
+                let target = &line[bracket_start + 1..close];
+                if is_bare_file_link(target, bytes.get(close + 1))
+                    && !is_external_or_special_target(target)
+                {
+                    out.push(ExtractedLink {
+                        kind: ExtractedLinkKind::Markdown,
+                        raw_syntax: line[i..=close].to_owned(),
+                        target_path: target.to_owned(),
+                        label: None,
+                    });
+                    i = close + 1;
+                    continue;
+                }
+            }
         }
 
         let ch = line[i..].chars().next().unwrap();
@@ -954,6 +969,40 @@ pub fn extract_internal_links(markdown: &str) -> Vec<ExtractedLink> {
         extract_internal_links_in_line(trimmed_eol, &mut out);
     }
     out
+}
+
+/// Include reference definitions when deciding whether it is safe to delete a target.
+pub(crate) fn reference_link_targets(markdown: &str) -> Vec<String> {
+    let (_, body) = split_verbatim_frontmatter(markdown);
+    let mut fence = None;
+    let mut lines = body.lines().peekable();
+    let mut targets = Vec::new();
+    while let Some(line) = lines.next() {
+        let line = line.trim_start_matches(|c: char| c.is_whitespace() || c == '>');
+        if inside_fenced_code(line, &mut fence) || !line.starts_with('[') {
+            continue;
+        }
+        let Some(end) = find_matching_bracket(line, 0) else {
+            continue;
+        };
+        let Some(raw) = line[end + 1..].strip_prefix(':') else {
+            continue;
+        };
+        let raw = if raw.trim().is_empty() {
+            lines.peek().copied().unwrap_or_default()
+        } else {
+            raw
+        };
+        let (destination, _) = split_destination_and_title(raw.trim());
+        let target = destination
+            .trim()
+            .trim_start_matches('<')
+            .trim_end_matches('>');
+        if !is_external_or_special_target(target) && !target.is_empty() {
+            targets.push(target.to_owned());
+        }
+    }
+    targets
 }
 
 /// Returns the comparison keys of all live workspace assets referenced in the Markdown

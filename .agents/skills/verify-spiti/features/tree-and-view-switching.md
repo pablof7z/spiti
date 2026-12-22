@@ -7,6 +7,7 @@ Tree and view switching lets a household member navigate nested folders and note
 - `sidebar-tree-navigation` builds nested folder/note hierarchies across `.top` (`Home`, `Search`), `.pinned`, and `.notes`, renders continuous vertical guides and icons, handles compact drawer mode, and persists note moves and pins.
 - `views-switching` evaluates personal and household file-backed Views (`Todos`, `Calendar`, `Contacts`, `Kanban`) with nested predicates, `@me` / mention filters, sticky todo retention, and sort options.
 - `kanban-nested-notes` configures Kanban boards with `Separate`, `Grouped`, or `Hidden` nested-child modes via an Apple-style schematic + segmented picker, renders direct depth-1 children as native `UICollectionViewListCell` rows (capped at 5 with `Show N more`), resolves per-column `childPropertyKey` badges (including `assigned_to` roster names), and moves grouped parent cards without modifying children.
+- `linked-note-swipe` offers Unlink when a reference will remain and confirms Delete when the swiped row is the only incoming link.
 - `large-workspace-snapshot-isolation` benchmarks navigation against a read-only `sqlite3 .backup` snapshot of a large workspace without ever touching `~/Library/Containers/app.pfer.spiti/`.
 
 ## How to get to it (user POV)
@@ -29,6 +30,7 @@ Preconditions:
 - **Run tree and Views suite.** Run `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive tree-and-view-switching --platform ios --config Debug`. All `WorkspaceSidebarTreeTests`, `ViewsTests`, `KanbanTests`, `TodosTests`, and `CalendarTests` pass (`tests_failed: 0`).
 - **Verify interactive UI navigation (optional simulator UI pass).** Run `tools/xcode-verify test -project apps/ios/Spiti.xcodeproj -scheme SpitiUIReview -configuration Debug -destination "platform=iOS Simulator,id=<SIM_ID>" -only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests` with `SPITI_UI_REVIEW_ID=$(uuidgen)` and export screenshots from `.xcresult` into `/tmp/verify-spiti-evidence/`.
 - **Verify path depth disclosure.** Run the same UI review with `-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testSearchPathDepthIsDisclosedAfterSelectingPath`. Check the screenshots before selection, with Path Options open, and with an active limit.
+- **Verify linked-note swipes.** Run the iPhone UI review with `-only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testLinkedBulletSwipeUnlinksSharedNoteAndDeletesSoleReference`. Check the Unlink and Delete labels, cancellation, and the remaining rows in the result bundle. Run the notes-peer history tests for a reference added before confirmation.
 - **Inspect proof artifacts and clean up.** Read `/tmp/verify-spiti-evidence/<timestamp>-tree-and-view-switching/summary.json`, run `.agents/skills/verify-spiti/scripts/verify-spiti.sh cleanup` (which removes `/tmp/verify-spiti-dd` and `/tmp/verify-spiti-scratch-db-*`), and verify the evidence directory still exists.
 
 ## Gotchas

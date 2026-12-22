@@ -6,10 +6,13 @@ use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 use crate::{
-    checkpoint::CheckpointStore,
+    checkpoint::{CheckpointStore, RoomCheckpoint},
     folder::{FolderProjection, prepare_blob_asset},
     frontmatter::set_boolean_property,
-    link_rewrite::{referenced_asset_keys_in_body, rewrite_links_for_move},
+    link_rewrite::{
+        extract_internal_links, reference_link_targets, referenced_asset_keys_in_body,
+        rewrite_links_for_move,
+    },
     linked_checklist::{
         CHECKED_PROPERTY_KEY, diff_linked_checklist_states, read_checked_property,
         rewrite_backlinking_checklists,
@@ -35,7 +38,11 @@ fn live_assets_map(store: &CheckpointStore) -> Result<HashMap<String, AssetPath>
     if !store.contains(ASSETS_ROOM)? {
         return Ok(HashMap::new());
     }
-    let catalog = AssetsCatalog::load(&store.load(ASSETS_ROOM)?.document)?;
+    live_assets_in_checkpoint(&store.load(ASSETS_ROOM)?)
+}
+
+fn live_assets_in_checkpoint(checkpoint: &RoomCheckpoint) -> Result<HashMap<String, AssetPath>> {
+    let catalog = AssetsCatalog::load(&checkpoint.document)?;
     Ok(catalog
         .entries()
         .map(|entry| (entry.path.comparison_key(), entry.path))
@@ -51,6 +58,85 @@ fn load_all_live_notes(store: &CheckpointStore) -> Result<BTreeMap<String, Strin
         out.insert(entry.path.as_str().to_owned(), text);
     }
     Ok(out)
+}
+
+/// Return destinations with exactly one incoming link, from the supplied source.
+pub(crate) fn solely_linked_notes(
+    read_room: impl Fn(&str) -> Result<Option<RoomCheckpoint>>,
+    source: &WorkspacePath,
+    replacement: Option<&str>,
+) -> Result<HashSet<WorkspacePath>> {
+    let Some(catalog) = read_room(CATALOG_ROOM)? else {
+        return Ok(HashSet::new());
+    };
+    let catalog = Catalog::load(&catalog.document)?;
+    let entries: Vec<_> = catalog.entries().collect();
+    if entries.len() != catalog.claims().len() {
+        return Ok(HashSet::new());
+    }
+    let Some(source_entry) = entries.iter().find(|entry| entry.path == *source) else {
+        return Ok(HashSet::new());
+    };
+    let source_room = format!("note/{}", source_entry.document);
+    let Some(source_note) = read_room(&source_room)? else {
+        return Ok(HashSet::new());
+    };
+    let paths: Vec<_> = entries.iter().map(|entry| entry.path.clone()).collect();
+    let resolver = PathResolver::new(&paths);
+    let assets = read_room(ASSETS_ROOM)?
+        .map(|checkpoint| live_assets_in_checkpoint(&checkpoint))
+        .transpose()?
+        .unwrap_or_default();
+    let note_targets = |body: &str, from: &WorkspacePath| {
+        extract_internal_links(body)
+            .into_iter()
+            .map(|link| link.target_path)
+            .chain(reference_link_targets(body))
+            .filter_map(
+                |target| match resolver.resolve_workspace_link(&target, from, &assets) {
+                    Some(crate::logical_path::WorkspaceLinkTarget::Note(path)) => Some(path),
+                    _ => None,
+                },
+            )
+            .collect::<Vec<_>>()
+    };
+    let body = crate::workspace::read_note_content(&source_note.document);
+    let mut counts = HashMap::new();
+    for target in note_targets(&body, source) {
+        *counts.entry(target).or_insert(0_u32) += 1;
+    }
+    let paths: HashSet<_> = paths.into_iter().collect();
+    let mut candidates: HashSet<_> = counts
+        .into_iter()
+        .filter_map(|(path, count)| {
+            (count == 1
+                && path != *source
+                && paths.contains(&path)
+                && !resolver.logical_for_storage(&path).is_root())
+            .then_some(path)
+        })
+        .collect();
+    if let Some(replacement) = replacement {
+        for target in note_targets(replacement, source) {
+            candidates.remove(&target);
+        }
+    }
+    for entry in entries {
+        if candidates.is_empty() || entry.path == *source {
+            continue;
+        }
+        let room = format!("note/{}", entry.document);
+        let Some(note) = read_room(&room)? else {
+            return Ok(HashSet::new());
+        };
+        let body = crate::workspace::read_note_content(&note.document);
+        for target in note_targets(&body, &entry.path) {
+            if target != entry.path {
+                candidates.remove(&target);
+            }
+        }
+    }
+    Ok(candidates)
 }
 
 fn key_fold(s: &str) -> String {
@@ -529,6 +615,97 @@ pub fn move_note_tree(
     })
 }
 
+pub(crate) struct DeletedNoteAssets {
+    pub checkpoint: crate::checkpoint::RoomCheckpoint,
+    files: Vec<(AssetPath, [u8; 32])>,
+}
+
+impl DeletedNoteAssets {
+    pub(crate) fn remove_materialized(
+        self,
+        store: &CheckpointStore,
+        folder: Option<&MarkdownRoot>,
+    ) {
+        for (path, hash) in self.files {
+            store.blob_store().remove_materialized(&path);
+            if let Some(folder) = folder {
+                let _ = folder.remove_asset_if_unmodified(&path, blake3::Hash::from_bytes(hash));
+            }
+        }
+    }
+}
+
+fn plan_deleted_note_assets(
+    store: &CheckpointStore,
+    all_notes: &BTreeMap<String, String>,
+    resolver: &PathResolver,
+    deleted: &[WorkspacePath],
+) -> Result<Option<DeletedNoteAssets>> {
+    if !store.contains(ASSETS_ROOM)? {
+        return Ok(None);
+    }
+    let prefixes: Vec<_> = deleted
+        .iter()
+        .map(|path| resolver.companion_dir_for_storage(path))
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| format!("{}/", key_fold(&dir)))
+        .collect();
+    let checkpoint = store.load(ASSETS_ROOM)?;
+    let catalog = AssetsCatalog::load(&checkpoint.document)?;
+    let owned: Vec<_> = catalog
+        .entries()
+        .filter(|entry| {
+            prefixes
+                .iter()
+                .any(|prefix| entry.path.comparison_key().starts_with(prefix))
+        })
+        .collect();
+    if owned.is_empty() {
+        return Ok(None);
+    }
+    let live_assets = live_assets_map(store)?;
+    let deleted_keys: HashSet<_> = deleted.iter().map(WorkspacePath::comparison_key).collect();
+    let mut referenced = HashSet::new();
+    for (path, body) in all_notes {
+        if let Ok(path) = WorkspacePath::parse(path)
+            && !deleted_keys.contains(&path.comparison_key())
+        {
+            referenced.extend(referenced_asset_keys_in_body(
+                body,
+                &path,
+                resolver,
+                &live_assets,
+            ));
+        }
+    }
+    let mut files = Vec::new();
+    for entry in owned {
+        if !referenced.contains(&entry.path.comparison_key()) {
+            catalog.tombstone(&checkpoint.document, entry.document)?;
+            files.push((entry.path, entry.blake3_hash));
+        }
+    }
+    Ok((!files.is_empty()).then_some(DeletedNoteAssets { checkpoint, files }))
+}
+
+pub(crate) fn plan_linked_deletion_assets(
+    store: &CheckpointStore,
+    source: &WorkspacePath,
+    replacement: &str,
+    deleted: &[WorkspacePath],
+) -> Result<Option<DeletedNoteAssets>> {
+    if !store.contains(ASSETS_ROOM)? {
+        return Ok(None);
+    }
+    let mut notes = load_all_live_notes(store)?;
+    let paths: Vec<_> = notes
+        .keys()
+        .filter_map(|path| WorkspacePath::parse(path).ok())
+        .collect();
+    notes.insert(source.as_str().to_owned(), replacement.to_owned());
+    plan_deleted_note_assets(store, &notes, &PathResolver::new(&paths), deleted)
+}
+
 /// Atomically tombstones the specified notes AND tombstones any companion-directory assets
 /// owned by those notes that are not referenced in any remaining live note.
 /// When `scope` is restricted, out-of-scope note paths are rejected and companion asset
@@ -546,10 +723,9 @@ pub fn delete_notes_with_assets(
         .filter_map(|p| WorkspacePath::parse(p).ok())
         .collect();
     let resolver = PathResolver::new(&existing_note_paths);
-    let live_assets = live_assets_map(store)?;
 
     let mut delete_note_keys = HashSet::new();
-    let mut companion_prefixes = Vec::new();
+    let mut deleted = Vec::new();
     for raw in raw_paths {
         let Ok(wp) = WorkspacePath::parse_normalized(raw) else {
             continue;
@@ -567,30 +743,17 @@ pub fn delete_notes_with_assets(
             continue;
         }
         delete_note_keys.insert(wp.comparison_key());
-        let companion = resolver.companion_dir_for_storage(&wp);
-        if !companion.is_empty() {
-            companion_prefixes.push(format!("{}/", key_fold(&companion)));
-        }
+        deleted.push(wp);
     }
     if delete_note_keys.is_empty() {
         return Ok(());
     }
 
-    // Collect asset keys referenced by any remaining live note (only when unrestricted;
-    // restricted peers do not have out-of-scope note bodies locally).
-    let mut referenced_elsewhere = HashSet::new();
-    if scope.is_unrestricted() {
-        for (note_path, body) in &all_notes {
-            if delete_note_keys.contains(&key_fold(note_path)) {
-                continue;
-            }
-            if let Ok(wp) = WorkspacePath::parse(note_path) {
-                for key in referenced_asset_keys_in_body(body, &wp, &resolver, &live_assets) {
-                    referenced_elsewhere.insert(key);
-                }
-            }
-        }
-    }
+    let assets = if scope.is_unrestricted() {
+        plan_deleted_note_assets(store, &all_notes, &resolver, &deleted)?
+    } else {
+        None
+    };
 
     // Tombstone deleted notes.
     let catalog_doc = store.load(CATALOG_ROOM)?;
@@ -605,28 +768,13 @@ pub fn delete_notes_with_assets(
             }
         }
     }
-    store.save(CATALOG_ROOM, &catalog_doc)?;
-
-    // Tombstone unreferenced companion-directory assets only when unrestricted.
-    let mut removed_assets = Vec::new();
-    if scope.is_unrestricted() && !companion_prefixes.is_empty() && store.contains(ASSETS_ROOM)? {
-        let blobs = store.blob_store().clone();
-        let assets_doc = store.load(ASSETS_ROOM)?;
-        let assets_catalog = AssetsCatalog::load(&assets_doc.document)?;
-        let mut mutated = false;
-        for entry in assets_catalog.entries() {
-            let key = entry.path.comparison_key();
-            let in_deleted_companion = companion_prefixes.iter().any(|p| key.starts_with(p));
-            if in_deleted_companion && !referenced_elsewhere.contains(&key) {
-                assets_catalog.tombstone(&assets_doc.document, entry.document)?;
-                blobs.remove_materialized(&entry.path);
-                removed_assets.push((entry.path.clone(), entry.blake3_hash));
-                mutated = true;
-            }
-        }
-        if mutated {
-            store.save(ASSETS_ROOM, &assets_doc)?;
-        }
+    let mut writes = vec![(CATALOG_ROOM, &catalog_doc)];
+    if let Some(assets) = &assets {
+        writes.push((ASSETS_ROOM, &assets.checkpoint));
+    }
+    store.save_all(&writes)?;
+    if let Some(assets) = assets {
+        assets.remove_materialized(store, folder);
     }
 
     if scope.is_unrestricted() {
@@ -644,9 +792,6 @@ pub fn delete_notes_with_assets(
         let mut projection = FolderProjection::new(store, files);
         for (room, path) in removed_notes {
             let _ = projection.remove_deleted_note(&room, &path);
-        }
-        for (asset_path, hash) in removed_assets {
-            let _ = files.remove_asset_if_unmodified(&asset_path, blake3::Hash::from_bytes(hash));
         }
     }
 

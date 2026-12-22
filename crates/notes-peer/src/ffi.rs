@@ -79,6 +79,11 @@ pub enum WorkspaceError {
 enum NoteWriteCondition<'a> {
     Missing,
     Unchanged(&'a str),
+    EditorBase(&'a PeerNoteEditSnapshot),
+    ExclusiveLink {
+        source: &'a WorkspacePath,
+        replacement: &'a str,
+    },
 }
 
 struct DraftNoteWrite<'a> {
@@ -1809,6 +1814,70 @@ impl LocalNotes {
         Ok(deleted)
     }
 
+    pub fn solely_linked_notes(&self, source: String) -> Result<Vec<String>, WorkspaceError> {
+        let source = WorkspacePath::parse(&source).map_err(|_| WorkspaceError::Read)?;
+        let mut reader = {
+            let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+            let scope = self
+                .own_scope_locked(&store)
+                .map_err(|_| WorkspaceError::Read)?;
+            if !scope.is_unrestricted() {
+                return Ok(Vec::new());
+            }
+            store.open_reader().map_err(|_| WorkspaceError::Read)?
+        };
+        let paths = reader
+            .with_read_transaction(|snapshot| {
+                workspace_ops::solely_linked_notes(
+                    |room| {
+                        snapshot
+                            .contains(room)?
+                            .then(|| snapshot.load(room))
+                            .transpose()
+                    },
+                    &source,
+                    None,
+                )
+            })
+            .map_err(|_| WorkspaceError::Read)?;
+        Ok(paths
+            .into_iter()
+            .map(|path| path.as_str().to_owned())
+            .collect())
+    }
+
+    /// Save the source edit and tombstone its former destination in one checkpoint write.
+    pub fn delete_linked_note(
+        &self,
+        source: String,
+        source_base: PeerNoteEditSnapshot,
+        updated_source: String,
+        target: String,
+        target_base: PeerNoteEditSnapshot,
+    ) -> Result<bool, WorkspaceError> {
+        let source_path = WorkspacePath::parse(&source).map_err(|_| WorkspaceError::Save)?;
+        let writes = [(source, updated_source)];
+        let (saved, _) = self
+            .save_notes_inner(
+                &writes,
+                std::slice::from_ref(&target),
+                None,
+                &[
+                    (&writes[0].0, NoteWriteCondition::EditorBase(&source_base)),
+                    (&target, NoteWriteCondition::EditorBase(&target_base)),
+                    (
+                        &target,
+                        NoteWriteCondition::ExclusiveLink {
+                            source: &source_path,
+                            replacement: &writes[0].1,
+                        },
+                    ),
+                ],
+            )
+            .map_err(|_| WorkspaceError::Save)?;
+        Ok(saved)
+    }
+
     pub fn create_note_if_absent(
         &self,
         path: String,
@@ -3325,12 +3394,56 @@ impl LocalNotes {
                     store.contains(&room)?
                         && store.load(&room)?.document.get_text("content").to_string() == *expected
                 }
+                (NoteWriteCondition::EditorBase(snapshot), Some(entry))
+                    if entry.path == path
+                        && entry.document == snapshot.base.note_id
+                        && matching.next().is_none() =>
+                {
+                    let room = format!("note/{}", entry.document);
+                    store.contains(&room)?
+                        && store.load(&room)?.document.get_text("content").to_string()
+                            == snapshot.markdown
+                }
+                (
+                    NoteWriteCondition::ExclusiveLink {
+                        source,
+                        replacement,
+                    },
+                    _,
+                ) => {
+                    own_scope.is_unrestricted()
+                        && workspace_ops::solely_linked_notes(
+                            |room| store.contains(room)?.then(|| store.load(room)).transpose(),
+                            source,
+                            Some(replacement),
+                        )?
+                        .contains(&path)
+                }
                 _ => false,
             };
             if !allowed {
                 return Ok((NoteWriteOutcome::Rejected, Vec::new()));
             }
         }
+        let linked_source = conditions
+            .iter()
+            .find_map(|(_, condition)| match condition {
+                NoteWriteCondition::ExclusiveLink {
+                    source,
+                    replacement,
+                } => Some((*source, *replacement)),
+                _ => None,
+            });
+        let deleted_assets = if let Some((source, replacement)) = linked_source {
+            workspace_ops::plan_linked_deletion_assets(
+                &store,
+                source,
+                replacement,
+                &parsed_deletes,
+            )?
+        } else {
+            None
+        };
         let _ = crate::folder::resolve_catalog_conflicts_in_doc(
             &mut store,
             &catalog_doc,
@@ -3472,12 +3585,15 @@ impl LocalNotes {
         if catalog_doc.document.oplog_vv() != catalog_version {
             writes.push((CATALOG_ROOM, &catalog_doc));
         }
+        if let Some(assets) = &deleted_assets {
+            writes.push((ASSETS_ROOM, &assets.checkpoint));
+        }
         if writes.is_empty() {
             return Ok((outcome, Vec::new()));
         }
         let mut extra_reconciled: Vec<PeerNoteWrite> = Vec::new();
         if own_scope.is_unrestricted()
-            && matches!(outcome, NoteWriteOutcome::CreatedDraft(_))
+            && (matches!(outcome, NoteWriteOutcome::CreatedDraft(_)) || linked_source.is_some())
             && let Some(folder) = &self.folder
         {
             let (room, path, checkpoint) = changed.first().context("missing draft write")?;
@@ -3515,6 +3631,23 @@ impl LocalNotes {
                     }
                 }
             }
+        }
+        if linked_source.is_some() {
+            if let Some(assets) = deleted_assets {
+                assets.remove_materialized(&store, self.folder.as_deref());
+            }
+            if let Some(folder) = &self.folder {
+                let mut projection = FolderProjection::new(&mut store, folder);
+                for (room, path) in deleted_entries {
+                    let _ = projection.remove_deleted_note(&room, &path);
+                }
+            }
+            let _ = workspace_ops::reconcile_deleted_layout_paths(
+                &mut store,
+                self.folder.as_deref(),
+                deletes,
+            );
+            return Ok((outcome, Vec::new()));
         }
         let mut planned = crate::workspace_ops::plan_checked_sync_updates(
             &mut store,

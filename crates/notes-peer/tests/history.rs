@@ -300,6 +300,101 @@ fn conditional_deletion_preserves_a_newer_note() -> Result<()> {
 }
 
 #[test]
+fn linked_note_delete_rechecks_references_before_committing_both_changes() -> Result<()> {
+    let fixture = tempdir()?;
+    let peer = LocalNotes::open(
+        fixture
+            .path()
+            .join("linked-delete.sqlite")
+            .to_string_lossy()
+            .into_owned(),
+    )?;
+    peer.create_group("Home".into(), "Pablo".into(), true)?;
+    let source = "topics/hub.md";
+    let target = "topics/shared note.md";
+    let target_text = "# Shared note\n\nKeep this body.\n";
+    let source_text = "# Hub\n\n- [[shared note|Shared]]\n";
+    let updated = "# Hub\n";
+    let other = "notes/other.md";
+    peer.save_note(source.into(), source_text.into())?;
+    peer.save_note(target.into(), target_text.into())?;
+    let source_base = peer.note_edit_snapshot(source.into())?;
+    let target_base = peer.note_edit_snapshot(target.into())?;
+    let eligible = || -> Result<bool> {
+        Ok(peer
+            .solely_linked_notes(source.into())?
+            .iter()
+            .any(|path| path == target))
+    };
+    let confirm = |source_base: &_, target_base: &_, replacement: &str| {
+        peer.delete_linked_note(
+            source.into(),
+            Clone::clone(source_base),
+            replacement.into(),
+            target.into(),
+            Clone::clone(target_base),
+        )
+    };
+    assert!(eligible()?);
+
+    for other_text in [
+        "# Other\n\n- [[../topics/shared note|Another link]]\n",
+        "# Other\n\nSee [this note](../topics/shared%20note.md#details) in prose.\n",
+        "---\narchived: true\n---\n# Archived\n\n- [../topics/shared note.md]\n",
+        "# Reference\n\n[Read the note][shared]\n\n[shared]: <../topics/shared note.md>\n",
+    ] {
+        peer.save_note(other.into(), other_text.into())?;
+        assert!(!eligible()?);
+        assert!(!confirm(&source_base, &target_base, updated)?);
+        let notes = peer.local_editor_snapshot()?.notes;
+        for (path, markdown) in [
+            (source, source_text),
+            (target, target_text),
+            (other, other_text),
+        ] {
+            assert!(
+                notes
+                    .iter()
+                    .any(|note| note.path == path && note.markdown == markdown)
+            );
+        }
+    }
+
+    assert!(
+        peer.delete_note_if_unchanged(
+            other.into(),
+            peer.local_editor_snapshot()?
+                .notes
+                .into_iter()
+                .find(|note| note.path == other)
+                .unwrap()
+                .markdown
+        )?
+    );
+    let repeat = "# Hub\n\n- [[shared note|Shared]]\n\nSee [[shared note]] again.\n";
+    peer.save_note(source.into(), repeat.into())?;
+    assert!(!eligible()?);
+    let repeated_base = peer.note_edit_snapshot(source.into())?;
+    assert!(!confirm(&repeated_base, &target_base, updated)?);
+    assert!(!confirm(&source_base, &target_base, updated)?);
+    peer.save_note(source.into(), source_text.into())?;
+
+    assert!(!confirm(&source_base, &target_base, source_text)?);
+    assert!(peer.delete_note_if_unchanged(target.into(), target_text.into())?);
+    peer.save_note(target.into(), target_text.into())?;
+    assert!(!confirm(&source_base, &target_base, updated)?);
+    assert_eq!(peer.notes()?.len(), 2);
+
+    let new_target = peer.note_edit_snapshot(target.into())?;
+    assert!(confirm(&source_base, &new_target, updated)?);
+    let notes = peer.notes()?;
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].path, source);
+    assert_eq!(notes[0].markdown, updated);
+    Ok(())
+}
+
+#[test]
 fn companion_creation_requires_the_original_parent_and_an_unused_child_path() -> Result<()> {
     let fixture = tempdir()?;
     let peer = LocalNotes::open(

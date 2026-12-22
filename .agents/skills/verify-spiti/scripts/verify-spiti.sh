@@ -50,7 +50,7 @@ is_m3_host() {
 
 resolve_simulator_id() {
   local requested="${1:-}"
-  local shared_m3_review="$2"
+  local shared_m3_review="${2:-0}"
   if [[ -n "$requested" && "$shared_m3_review" == 0 ]]; then
     printf '%s\n' "$requested"
     return 0

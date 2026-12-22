@@ -1078,6 +1078,11 @@ impl CheckpointStore {
         Ok(Some(!coverage.includes_vv(&applied)))
     }
 
+    pub(crate) fn open_reader(&self) -> Result<CheckpointReader> {
+        let path = self.db.path().context("missing checkpoint database path")?;
+        CheckpointReader::open(Path::new(path))
+    }
+
     pub fn load(&self, room: &str) -> Result<RoomCheckpoint> {
         load_room_from_conn(&self.db, self.author, room)
     }

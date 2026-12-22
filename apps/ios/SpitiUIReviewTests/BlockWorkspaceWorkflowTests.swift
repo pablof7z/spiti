@@ -540,7 +540,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
-    func testMarkdownBulletRowsRevealRemove() throws {
+    func testLinkedBulletSwipeUnlinksSharedNoteAndDeletesSoleReference() throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("Exercises compact row swipes") }
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -548,19 +548,36 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "link-list-showcase"
         app.launch()
 
-        let linkListRows = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH %@", "link-list-row-"))
-        let linked = linkListRows.firstMatch
-        XCTAssertTrue(linked.waitForExistence(timeout: 10), app.debugDescription)
-        swipeRow(in: app, at: linked)
-        let remove = app.buttons["Remove"].firstMatch
-        XCTAssertTrue(remove.waitForExistence(timeout: 5), app.debugDescription)
-        capture("Linked bullet with Remove swipe action", in: app)
-        remove.tap()
-        let confirmation = app.sheets["Remove link?"]
+        let rows = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH %@", "link-list-row-"))
+        let shared = rows.matching(NSPredicate(format: "label BEGINSWITH %@", "Spiti+")).firstMatch
+        let sole = rows.matching(NSPredicate(format: "label BEGINSWITH %@", "Pod0")).firstMatch
+        XCTAssertTrue(shared.waitForExistence(timeout: 10), app.debugDescription)
+        swipeRow(in: app, at: shared)
+        let unlink = app.buttons["Unlink"].firstMatch
+        XCTAssertTrue(unlink.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Shared linked note with Unlink", in: app)
+        unlink.tap()
+        XCTAssertTrue(shared.waitForNonExistence(timeout: 5))
+
+        XCTAssertTrue(sole.waitForExistence(timeout: 5))
+        swipeRow(in: app, at: sole)
+        let delete = app.buttons["Delete"].firstMatch
+        XCTAssertTrue(delete.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Sole linked note with Delete", in: app)
+        delete.tap()
+        let confirmation = app.alerts["Delete note?"]
         XCTAssertTrue(confirmation.waitForExistence(timeout: 5), app.debugDescription)
-        confirmation.buttons["Remove"].tap()
-        XCTAssertTrue(linked.waitForExistence(timeout: 5))
-        XCTAssertTrue(linked.label.contains("Pod0"), app.debugDescription)
+        capture("Delete note confirmation", in: app)
+        confirmation.buttons["Cancel"].tap()
+        XCTAssertTrue(sole.waitForExistence(timeout: 5))
+
+        swipeRow(in: app, at: sole)
+        XCTAssertTrue(delete.waitForExistence(timeout: 5), app.debugDescription)
+        delete.tap()
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        confirmation.buttons["Delete"].tap()
+        XCTAssertTrue(sole.waitForNonExistence(timeout: 5), app.debugDescription)
+        capture("Remaining linked rows", in: app)
     }
 
     private func swipeRow(in app: XCUIApplication, at row: XCUIElement, toLeft: Bool = true) {

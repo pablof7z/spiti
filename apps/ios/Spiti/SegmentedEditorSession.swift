@@ -2987,11 +2987,51 @@ final class SegmentedEditorSession {
         persist(scope: .document)
     }
 
+    /// Remove rows from the document while preserving the identities of surviving blocks.
+    private static func removeLinkRows(
+        _ ids: Set<UUID>, at index: Int, in document: inout SegmentedDocument
+    ) -> Bool {
+        guard case .linkList(let blockID, var items) = document.blocks[index] else { return false }
+        items.removeAll { ids.contains($0.id) }
+        if items.isEmpty {
+            document.blocks.remove(at: index)
+            mergeAdjacentProseBlocks(&document.blocks)
+            return true
+        }
+        document.blocks[index] = .linkList(id: blockID, items: items)
+        return false
+    }
+
+    func deleteLinkedNote(
+        blockID: UUID, item: SegmentedLinkListItem, target: WorkspaceStore.LinkedNoteDeletion
+    ) throws -> Bool {
+        flushPendingPersist()
+        guard allowsEditing, pendingPersistScope == nil,
+              let store, let base = editSnapshot,
+              NoteDocument(base.markdown).body.utf16.elementsEqual(persistedBody.utf16),
+              store.pathCatalog.resolveNoteLink(item.target, from: path) == target.path,
+              linkListProjection(for: blockID).displayed.contains(item),
+              let index = parsed.blocks.firstIndex(where: { $0.id == blockID }) else { return false }
+        var document = parsed
+        _ = Self.removeLinkRows([item.id], at: index, in: &document)
+        let body = SegmentedDocumentCodec.applyingChanges(
+            from: persistedDocument, to: document, in: persistedBody, pluginFenceLanguages: pluginFenceLanguages
+        )
+        guard let saved = try store.deleteLinkedNote(target, from: path, base: base, body: body)
+        else { return false }
+
+        // Text undo cannot restore a deleted destination.
+        closeOpenTypingUndoGroupIfNeeded()
+        undoManager.removeAllActions()
+        loadFromBody(saved)
+        return true
+    }
+
     func removeLinkListItems(blockID: UUID, itemIDs: Set<UUID>) {
         guard allowsEditing,
               !itemIDs.isEmpty,
               let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
-              case .linkList(let id, var items) = parsed.blocks[blockIndex] else { return }
+              case .linkList(_, let items) = parsed.blocks[blockIndex] else { return }
         flushPendingPersist()
 
         // Reconcile against currently displayed items so hidden/archived rows are never silently deleted.
@@ -3029,27 +3069,15 @@ final class SegmentedEditorSession {
         }()
 
         let firstRemovedDisplayedIdx = displayedBefore.firstIndex(where: { targetIDs.contains($0.id) }) ?? 0
-        items.removeAll(where: { targetIDs.contains($0.id) })
 
         let hadPrevProse: (id: UUID, length: Int)? = {
             guard blockIndex > 0, case .prose(let prevID, let prevText) = parsed.blocks[blockIndex - 1] else { return nil }
             return (prevID, (prevText as NSString).length)
         }()
-        let hadNextProse: Bool = {
-            guard blockIndex + 1 < parsed.blocks.count, case .prose = parsed.blocks[blockIndex + 1] else { return false }
-            return true
-        }()
-
         let actionName = targetIDs.count == 1 ? "Remove Link" : "Remove \(targetIDs.count) Links"
 
-        if items.isEmpty {
-            parsed.blocks.remove(at: blockIndex)
-            if let prev = hadPrevProse, hadNextProse {
-                mergeAdjacentProseBlocks()
-                let afterSel = UndoSelection.prose(blockIndex: blockIndex - 1, range: NSRange(location: prev.length, length: 0))
-                persist(scope: .document, undoActionName: actionName, isStructural: true, selectionBefore: beforeSelection, selectionAfter: afterSel)
-                focusProseBlock(prev.id, at: prev.length)
-            } else if let prev = hadPrevProse {
+        if Self.removeLinkRows(targetIDs, at: blockIndex, in: &parsed) {
+            if let prev = hadPrevProse {
                 let afterSel = UndoSelection.prose(blockIndex: blockIndex - 1, range: NSRange(location: prev.length, length: 0))
                 persist(scope: .document, undoActionName: actionName, isStructural: true, selectionBefore: beforeSelection, selectionAfter: afterSel)
                 focusProseBlock(prev.id, at: prev.length)
@@ -3071,7 +3099,6 @@ final class SegmentedEditorSession {
             return
         }
 
-        parsed.blocks[blockIndex] = .linkList(id: id, items: items)
         let remainingDisplayed = linkListProjection(for: blockID).displayed
         let afterSelection: UndoSelection
         let nextRowSelection: LinkRowSelection?

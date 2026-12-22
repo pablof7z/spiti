@@ -2928,6 +2928,48 @@ final class WorkspaceStore: ObservableObject {
         return (try? String(contentsOf: fileURL, encoding: .utf8)) ?? fallback
     }
 
+    struct LinkedNoteDeletion {
+        let path: String
+        let base: PeerNoteEditSnapshot
+    }
+
+    func solelyLinkedNotes(from source: String) async -> Set<String> {
+        let notes = notes
+        return await Task.detached(priority: .utility) {
+            Set((try? notes.solelyLinkedNotes(source: source)) ?? [])
+        }.value
+    }
+
+    func linkedNoteDeletion(for target: String) -> LinkedNoteDeletion? {
+        guard failedDrafts.isEmpty,
+              let base = try? notes.noteEditSnapshot(path: target) else { return nil }
+        return LinkedNoteDeletion(path: target, base: base)
+    }
+
+    func deleteLinkedNote(
+        _ target: LinkedNoteDeletion, from source: String, base: PeerNoteEditSnapshot, body: String
+    ) throws -> String? {
+        guard failedDrafts.isEmpty else { return nil }
+        let updated = NoteDocument(base.markdown).replacingBody(with: body)
+        try beforeSave?(updated)
+        guard try notes.deleteLinkedNote(
+            source: source,
+            sourceBase: base,
+            updatedSource: updated,
+            target: target.path,
+            targetBase: target.base
+        ) else { return nil }
+
+        localWriteGeneration &+= 1
+        let saved = (try? notes.noteEditSnapshot(path: source))?.markdown ?? updated
+        folderWatcher?.recordLocalWrite(relativePath: source, expectedByteCount: saved.utf8.count)
+        if (try? reload()) == nil {
+            scheduleReconcileFolder()
+        }
+        didSave?()
+        return NoteDocument(saved).body
+    }
+
     func softDelete(_ rawPath: String) throws {
         try softDelete([rawPath])
     }
