@@ -1,3 +1,4 @@
+import NotesPeer
 import XCTest
 @testable import Spiti
 
@@ -742,6 +743,47 @@ final class WorkspaceStoreTests: XCTestCase {
         }
         XCTAssertEqual(objectWillChangeCount, 0)
         XCTAssertEqual(store.indexBuildCount, indexBuildsBefore)
+    }
+
+    func testGroupPresenceUpdatePublishesOneAtomicWorkspaceChange() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try WorkspaceStore(rootDirectory: root)
+        var objectWillChangeCount = 0
+        let cancellable = store.objectWillChange.sink { _ in
+            objectWillChangeCount += 1
+        }
+        defer { cancellable.cancel() }
+
+        let presence = NotePresenceInfo(activeCount: 1, lastSeenAt: Date())
+        let peer = PeerPresence(
+            endpoint: "alice-mac",
+            presentity: .member,
+            name: "Alice",
+            editing: true,
+            activity: .editing,
+            selectionStart: 0,
+            selectionEnd: 0
+        )
+        let activePresence = ["work/note.md": [peer]]
+        store.updateGroupPresence(
+            infoByPath: ["work/note.md": presence],
+            activeByPath: activePresence
+        )
+
+        XCTAssertEqual(objectWillChangeCount, 1)
+        XCTAssertEqual(store.presenceByPath, ["work/note.md": presence])
+        XCTAssertEqual(store.activePresenceByPath, activePresence)
+        XCTAssertEqual(store.groupPresenceTick, 1)
+
+        store.updateGroupPresence(
+            infoByPath: ["work/note.md": presence],
+            activeByPath: activePresence
+        )
+        XCTAssertEqual(objectWillChangeCount, 1)
+        XCTAssertEqual(store.groupPresenceTick, 1)
     }
 
     func testUpdatedAtSortedAncestorSkipsRebuildForReadmeCompanionHiddenAndContactNotes() throws {

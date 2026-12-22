@@ -184,9 +184,19 @@ final class WorkspaceStore: ObservableObject {
     private var hasPendingReconcile = false
     private var pendingReconcileForceReload = false
     private var pendingReconcileNotifyExternalEdit = false
-    @Published private(set) var presenceByPath: [String: NotePresenceInfo] = [:]
-    @Published private(set) var activePresenceByPath: [String: [PeerPresence]] = [:]
-    @Published private(set) var groupPresenceTick = 0
+
+    private struct GroupPresenceSnapshot {
+        let infoByPath: [String: NotePresenceInfo]
+        let activeByPath: [String: [PeerPresence]]
+        let revision: Int
+
+        static let empty = GroupPresenceSnapshot(infoByPath: [:], activeByPath: [:], revision: 0)
+    }
+
+    @Published private var groupPresence = GroupPresenceSnapshot.empty
+    var presenceByPath: [String: NotePresenceInfo] { groupPresence.infoByPath }
+    var activePresenceByPath: [String: [PeerPresence]] { groupPresence.activeByPath }
+    var groupPresenceTick: Int { groupPresence.revision }
     private var activePresencePropertiesByPath: [String: [String: PropertyObservation]] = [:]
     private var livePluginPropertiesByProvider: [String: [String: [String: PropertyObservation]]] = [:]
 
@@ -217,11 +227,7 @@ final class WorkspaceStore: ObservableObject {
         let propertiesChanged = activePresencePropertiesByPath != normalizedProperties
         guard infoChanged || activeChanged || propertiesChanged else { return }
         if infoChanged {
-            presenceByPath = infoByPath
             pinnedViewSummariesTick += 1
-        }
-        if activeChanged {
-            activePresenceByPath = activeByPath
         }
         if propertiesChanged {
             activePresencePropertiesByPath = normalizedProperties
@@ -239,7 +245,11 @@ final class WorkspaceStore: ObservableObject {
             pathMetadata.replaceSource(.presence, byPath: fieldsByPath)
             pinnedViewSummariesTick += 1
         }
-        groupPresenceTick += 1
+        groupPresence = GroupPresenceSnapshot(
+            infoByPath: infoByPath,
+            activeByPath: activeByPath,
+            revision: groupPresence.revision + 1
+        )
     }
 
     private var markdown: [String: String] = [:]
