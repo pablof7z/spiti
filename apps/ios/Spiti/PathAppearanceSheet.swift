@@ -336,6 +336,7 @@ private struct PathGeneralChangesContentView: View {
     let onOpenPath: ((String) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.activeWorkspaceLayoutID) private var activeWorkspaceLayoutID
     @State private var failure: String?
     @State private var confirmDelete = false
 
@@ -362,7 +363,7 @@ private struct PathGeneralChangesContentView: View {
                 Section {
                     if capabilities.contains(.pin) {
                         Toggle("Pinned", isOn: Binding(
-                            get: { store.isPinned(path: notePath) },
+                            get: { store.isPinned(path: notePath, in: activeWorkspaceLayoutID) },
                             set: { setPinned($0, path: notePath) }
                         ))
                         .toggleStyle(.switch)
@@ -432,7 +433,7 @@ private struct PathGeneralChangesContentView: View {
         let shellTarget = PathActionPolicy.target(for: path, in: store)
         guard PathActionPolicy.authorize(.pin, for: shellTarget, in: store) else { return }
         do {
-            try sync.setPinned(pinned, path: path)
+            try store.setPinned(pinned, path: path, in: activeWorkspaceLayoutID)
         } catch {
             failure = error.localizedDescription
         }
