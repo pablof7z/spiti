@@ -118,7 +118,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(app.buttons["Invite Link Copied"].firstMatch.exists || copy.label == "Invite Link Copied")
         try Data().write(to: exchange.appendingPathComponent("iphone-invite-copied"))
 
-        for title in ["Invite Member", "Members", "Mobile Exchange Review", "Groups"] {
+        for title in ["Invite Member", "Members", "Mobile Exchange Review", "Workspaces"] {
             let bar = app.navigationBars[title]
             XCTAssertTrue(bar.waitForExistence(timeout: 10), title)
             bar.buttons.element(boundBy: 0).tap()
@@ -1800,9 +1800,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launch()
 
         openSettings(app)
-        app.buttons["Join a Group"].tap()
+        app.buttons["Join a Workspace"].tap()
         XCTAssertTrue(app.textFields["Invite link"].waitForExistence(timeout: 5))
-        capture("Join a group", in: app)
+        capture("Join a workspace", in: app)
         let inviteURL = try XCTUnwrap(URL(string: invite))
         UIPasteboard.general.url = inviteURL
         let paste = app.buttons["Paste invite link"]
@@ -2245,7 +2245,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "invite-welcome"
         app.launch()
 
-        XCTAssertTrue(app.navigationBars["Join a Group"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Join a Workspace"].waitForExistence(timeout: 10))
         try audit(app)
 
         app.terminate()
@@ -2326,7 +2326,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
 
         // iOS Settings removes Create a Group and Notes Folder
-        XCTAssertFalse(app.buttons["Create a Group"].exists)
+        XCTAssertFalse(app.buttons["Create a Workspace"].exists)
         XCTAssertFalse(app.staticTexts["Notes Folder"].exists)
         XCTAssertFalse(app.staticTexts["Notes folder"].exists)
         capture("Linked Settings", in: app)
@@ -2362,13 +2362,13 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         groupRow.tap()
         let membersRow = app.buttons["group-members-row"]
         XCTAssertTrue(membersRow.waitForExistence(timeout: 5))
-        capture("Group Settings", in: app)
+        capture("Workspace Settings", in: app)
         try audit(app, types: .all.subtracting(.dynamicType))
         membersRow.tap()
         XCTAssertTrue(app.navigationBars["Members"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Pablo"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Casey"].waitForExistence(timeout: 5))
-        capture("Group Members", in: app)
+        capture("Workspace Members", in: app)
         try audit(app)
 
         // Blank name is rejected and preserves the saved display name when navigating back
@@ -2420,7 +2420,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let yourName = app.textFields["create-group-display-name"]
         yourName.tap()
         yourName.typeText("Alex")
-        capture("Create a group", in: app)
+        capture("Create a workspace", in: app)
         app.buttons["create-group-submit"].tap()
 
         // 3. Write a note inside the created group
@@ -2440,7 +2440,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         // 4. Settings > Groups > Active Group > Members > + Invite Member
         openHomeTab(app)
         openSettings(app)
-        XCTAssertFalse(app.buttons["Create a Group"].exists)
+        XCTAssertFalse(app.buttons["Create a Workspace"].exists)
         XCTAssertFalse(app.staticTexts["Notes Folder"].exists)
 
         let groupsRow = app.buttons["settings-groups-row"]
@@ -2486,7 +2486,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         leaveAction.tap()
         let confirmation = app.alerts.buttons["Leave"]
         XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
-        capture("Leave group confirmation", in: app)
+        capture("Leave workspace confirmation", in: app)
         confirmation.tap()
 
         XCTAssertTrue(create.waitForExistence(timeout: 10))
@@ -2498,7 +2498,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.buttons["onboarding-join-group"].tap()
         XCTAssertTrue(app.textFields["Invite link"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Paste invite link"].exists)
-        capture("Join a group", in: app)
+        capture("Join a workspace", in: app)
         try audit(app)
     }
 
@@ -3289,7 +3289,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let addGroupButton = app.buttons["settings-add-group-button"].firstMatch
         XCTAssertTrue(addGroupButton.waitForExistence(timeout: 5), app.debugDescription)
         addGroupButton.tap()
-        let createOption = app.buttons["Create a Group"].firstMatch
+        let createOption = app.buttons["Create a Workspace"].firstMatch
         XCTAssertTrue(createOption.waitForExistence(timeout: 5), app.debugDescription)
         createOption.tap()
 

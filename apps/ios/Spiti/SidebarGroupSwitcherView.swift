@@ -198,13 +198,13 @@ struct SidebarGroupSwitcherView: View {
             )
             .accessibilityLabel(headerTitle)
             .accessibilityValue(hasUnreadRoot ? "Unread changes" : "")
-            .accessibilityHint("Shows your groups and layouts to switch workspaces")
+            .accessibilityHint("Shows your layouts and workspaces")
             .accessibilityIdentifier(accessibilityID)
 
             Spacer(minLength: 0)
         }
         .padding(.horizontal, style == .compactDrawer ? 8 : 0)
-        .alert("Couldn’t switch groups", isPresented: Binding(
+        .alert("Couldn’t switch workspaces", isPresented: Binding(
             get: { switchErrorMessage != nil },
             set: { if !$0 { switchErrorMessage = nil } }
         )) {
@@ -375,7 +375,7 @@ private struct SidebarGroupSwitcherDropdownCard: View {
                         .font(.subheadline)
                         .foregroundStyle(isManageHovered ? Color(.label) : Color(.secondaryLabel))
                         .accessibilityHidden(true)
-                    Text("Manage Groups…")
+                    Text("Manage Workspaces…")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(isManageHovered ? Color(.label) : Color(.secondaryLabel))
                         .lineLimit(1)

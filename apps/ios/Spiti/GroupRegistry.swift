@@ -8,9 +8,9 @@ enum GroupSwitchError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .unsavedDraft:
-            return "Save or resolve your unsaved note before switching groups."
+            return "Save or resolve your unsaved note before switching workspaces."
         case .workspaceUnavailable:
-            return "Couldn’t open this group on this device."
+            return "Couldn’t open this workspace on this device."
         case .alreadyInGroup(let name):
             return "You’re already in “\(name)”."
         }

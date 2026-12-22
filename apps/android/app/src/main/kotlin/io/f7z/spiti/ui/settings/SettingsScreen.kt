@@ -406,7 +406,7 @@ private fun SettingsRootPage(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Groups",
+                            text = "Workspaces",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -538,7 +538,7 @@ private fun SettingsRootPage(
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
-                                    text = if (isEnabled) "Enabled in this group" else "Off in this group",
+                                    text = if (isEnabled) "Enabled in this workspace" else "Off in this workspace",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -869,7 +869,7 @@ private fun ProfileEditorPage(
                         if (nameTooLong) {
                             "Shorten your display name to 120 bytes or fewer."
                         } else {
-                            "Changes propagate across all your joined groups."
+                            "Changes propagate across all your joined workspaces."
                         }
                     )
                 },
@@ -896,7 +896,7 @@ private fun GroupsManagementPage(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Groups") },
+                title = { Text("Workspaces") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -908,21 +908,21 @@ private fun GroupsManagementPage(
                             onClick = { addMenuExpanded = true },
                             modifier = Modifier.testTag("settings-groups-add"),
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = "Create or join group")
+                            Icon(Icons.Default.Add, contentDescription = "Create or join workspace")
                         }
                         DropdownMenu(
                             expanded = addMenuExpanded,
                             onDismissRequest = { addMenuExpanded = false },
                         ) {
                             DropdownMenuItem(
-                                text = { Text("Create a Group") },
+                                text = { Text("Create a Workspace") },
                                 onClick = {
                                     addMenuExpanded = false
                                     onOpenCreateGroup()
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text("Join a Group") },
+                                text = { Text("Join a Workspace") },
                                 onClick = {
                                     addMenuExpanded = false
                                     onOpenJoinGroup()
@@ -982,7 +982,7 @@ private fun GroupsManagementPage(
                             )
                         }
                         if (isActive) {
-                            Icon(Icons.Default.ChevronRight, contentDescription = "Group settings")
+                            Icon(Icons.Default.ChevronRight, contentDescription = "Workspace settings")
                         }
                     }
                 }
@@ -1032,7 +1032,7 @@ private fun GroupDetailPage(
             OutlinedTextField(
                 value = groupNameInput,
                 onValueChange = { groupNameInput = it },
-                label = { Text("Group name") },
+                label = { Text("Workspace name") },
                 enabled = state.canMutateGroupSettings,
                 singleLine = true,
                 modifier = Modifier
@@ -1044,7 +1044,7 @@ private fun GroupDetailPage(
                     onClick = { store.renameGroup(groupNameInput) },
                     modifier = Modifier.align(Alignment.End),
                 ) {
-                    Text("Save Group Name")
+                    Text("Save Workspace Name")
                 }
             }
 
@@ -1091,7 +1091,7 @@ private fun GroupDetailPage(
                 ) {
                     Icon(Icons.Default.Tune, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Group Properties", style = MaterialTheme.typography.titleMedium)
+                        Text("Workspace Properties", style = MaterialTheme.typography.titleMedium)
                         Text(
                             text = "${state.autoHidePropertyKeys.size} auto-hidden in note reading",
                             style = MaterialTheme.typography.bodySmall,
@@ -1110,7 +1110,7 @@ private fun GroupDetailPage(
                     .fillMaxWidth()
                     .testTag("group-leave-button"),
             ) {
-                Text("Leave Group", color = MaterialTheme.colorScheme.error)
+                Text("Leave Workspace", color = MaterialTheme.colorScheme.error)
             }
         }
     }
@@ -1454,7 +1454,7 @@ private fun GroupPropertiesPage(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Group Properties") },
+                title = { Text("Workspace Properties") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -1472,7 +1472,7 @@ private fun GroupPropertiesPage(
         ) {
             item(key = "header-desc") {
                 Text(
-                    text = "Hide these frontmatter property keys by default in note reading mode for everyone in this group.",
+                    text = "Hide these frontmatter property keys by default in note reading mode for everyone in this workspace.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1569,7 +1569,7 @@ private fun GroupPropertiesPage(
                 item(key = "suggested-keys") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "Used in This Group",
+                            text = "Used in This Workspace",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

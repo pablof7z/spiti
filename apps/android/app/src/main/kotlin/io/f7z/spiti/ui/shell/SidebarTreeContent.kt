@@ -733,7 +733,7 @@ private fun GroupSwitcherHeader(
             }
             Icon(
                 imageVector = Icons.Default.UnfoldMore,
-                contentDescription = "Switch group",
+                contentDescription = "Switch workspace",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp),
             )
@@ -775,7 +775,7 @@ private fun GroupSwitcherHeader(
             }
             HorizontalDivider()
             DropdownMenuItem(
-                text = { Text("Manage Groups\u2026") },
+                text = { Text("Manage Workspaces\u2026") },
                 leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
                 onClick = {
                     menuExpanded = false

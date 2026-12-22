@@ -42,7 +42,7 @@ struct OnboardingView: View {
                                     create: createGroup
                                 )
                             } label: {
-                                Label("Create a Group", systemImage: "plus.circle.fill")
+                                Label("Create a Workspace", systemImage: "plus.circle.fill")
                                     .font(.body.weight(.semibold))
                                     .foregroundStyle(.white)
                                     .frame(maxWidth: .infinity)
@@ -64,12 +64,12 @@ struct OnboardingView: View {
                                 .disabled(joining)
                                 .safeAreaInset(edge: .bottom) {
                                     if joining {
-                                        ProgressView("Joining group…")
+                                        ProgressView("Joining workspace…")
                                             .padding()
                                     }
                                 }
                             } label: {
-                                Label("Join a Group", systemImage: "qrcode.viewfinder")
+                                Label("Join a Workspace", systemImage: "qrcode.viewfinder")
                                     .font(.body.weight(.semibold))
                                     .foregroundStyle(.primary)
                                     .frame(maxWidth: .infinity)
@@ -104,7 +104,7 @@ struct OnboardingView: View {
                         .frame(maxWidth: 360)
 
                         if joining {
-                            ProgressView("Joining group…")
+                            ProgressView("Joining workspace…")
                                 .padding(.top, 8)
                         }
 
@@ -179,7 +179,7 @@ struct CreateGroupView: View {
     var body: some View {
         Form {
             Section {
-                TextField("Group name", text: $name)
+                TextField("Workspace name", text: $name)
                     .textInputAutocapitalization(.words)
                     .submitLabel(needsProfileName ? .next : .done)
                     .focused($focusedField, equals: .groupName)
@@ -192,12 +192,12 @@ struct CreateGroupView: View {
                     }
                     .accessibilityIdentifier("create-group-name")
                 if groupNameTooLong {
-                    Text("Shorten the group name to continue.")
+                    Text("Shorten the workspace name to continue.")
                         .font(.footnote)
                         .foregroundStyle(HighContrastTint.secondaryText)
                 }
             } header: {
-                Text("Group")
+                Text("Workspace")
                     .foregroundStyle(HighContrastTint.secondaryText)
             }
 
@@ -219,12 +219,12 @@ struct CreateGroupView: View {
                     Text("Your Profile")
                         .foregroundStyle(HighContrastTint.secondaryText)
                 } footer: {
-                    Text("Used across all your groups in member rosters, changes, and live editing.")
+                    Text("Used across all your workspaces in member rosters, changes, and live editing.")
                         .foregroundStyle(HighContrastTint.secondaryText)
                 }
             }
         }
-        .navigationTitle("Create a Group")
+        .navigationTitle("Create a Workspace")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             if focusedField == nil {
@@ -238,12 +238,12 @@ struct CreateGroupView: View {
                     .accessibilityIdentifier("create-group-submit")
             }
         }
-        .alert("Couldn’t create the group", isPresented: $failed) {
+        .alert("Couldn’t create the workspace", isPresented: $failed) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(needsProfileName
-                ? "Check the group name and your name, then try again."
-                : "Check the group name, then try again.")
+                ? "Check the workspace name and your name, then try again."
+                : "Check the workspace name, then try again.")
         }
     }
 

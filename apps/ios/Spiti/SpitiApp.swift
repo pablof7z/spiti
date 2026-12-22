@@ -662,7 +662,7 @@ struct SpitiApp: App {
                 }
             )
         } else {
-            ContentUnavailableView("No Active Group", systemImage: "house")
+            ContentUnavailableView("No Active Workspace", systemImage: "house")
         }
     }
 }
@@ -1525,7 +1525,7 @@ private struct SpitiRoot: View {
             Text(alertState?.message ?? "")
         }
         .alert(
-            "Join “\(pendingExternalJoin?.groupName ?? "Group")”?",
+            "Join “\(pendingExternalJoin?.groupName ?? "Workspace")”?",
             isPresented: Binding(
                 get: { pendingExternalJoin != nil },
                 set: { if !$0 { pendingExternalJoin = nil } }
@@ -1541,23 +1541,23 @@ private struct SpitiRoot: View {
                 pendingExternalJoin = nil
             }
         } message: {
-            Text("You’ll switch to “\(pendingExternalJoin?.groupName ?? "this group")” while keeping your other groups in Settings.")
+            Text("You’ll switch to “\(pendingExternalJoin?.groupName ?? "this workspace")” while keeping your other workspaces in Settings.")
         }
         .alert(
-            "You’re already in “\(pendingExternalSwitch?.name ?? "Group")”",
+            "You’re already in “\(pendingExternalSwitch?.name ?? "Workspace")”",
             isPresented: Binding(
                 get: { pendingExternalSwitch != nil },
                 set: { if !$0 { pendingExternalSwitch = nil } }
             )
         ) {
-            Button("Switch to Group") {
+            Button("Switch to Workspace") {
                 if let entry = pendingExternalSwitch {
                     pendingExternalSwitch = nil
                     Task {
                         do {
                             try await switchGroup(entry)
                         } catch {
-                            alertState = RootAlert(title: "Couldn’t Switch Group", message: error.localizedDescription)
+                            alertState = RootAlert(title: "Couldn’t Switch Workspace", message: error.localizedDescription)
                         }
                     }
                 }
@@ -1566,7 +1566,7 @@ private struct SpitiRoot: View {
                 pendingExternalSwitch = nil
             }
         } message: {
-            Text("Switch to “\(pendingExternalSwitch?.name ?? "this group")” now?")
+            Text("Switch to “\(pendingExternalSwitch?.name ?? "this workspace")” now?")
         }
     }
 
@@ -1598,7 +1598,7 @@ private struct SpitiRoot: View {
             if targetGroupID != currentGroupID {
                 guard let entry = joinedGroups.first(where: { $0.groupID == targetGroupID }) else {
                     alertState = RootAlert(
-                        title: "Group Not Linked",
+                        title: "Workspace Not Linked",
                         message: "That household isn’t linked on this device."
                     )
                     return
@@ -1624,7 +1624,7 @@ private struct SpitiRoot: View {
                         || (!targetSlug.isEmpty && SpitiNoteDeepLink.slugifyGroupName($0.name) == targetSlug)
                 }) else {
                     alertState = RootAlert(
-                        title: "Group Not Linked",
+                        title: "Workspace Not Linked",
                         message: "That household isn’t linked on this device."
                     )
                     return
@@ -1675,7 +1675,7 @@ private struct SpitiRoot: View {
             }
             return
         }
-        pendingExternalJoin = (invite, info?.groupName ?? "this group")
+        pendingExternalJoin = (invite, info?.groupName ?? "this workspace")
     }
 
     @discardableResult
@@ -1703,7 +1703,7 @@ private struct SpitiRoot: View {
                 if added == 0 {
                     alertState = RootAlert(
                         title: "Link Device",
-                        message: "This device is already linked to all of those groups."
+                        message: "This device is already linked to all of those workspaces."
                     )
                 }
             } catch let switchError as GroupSwitchError {
@@ -1729,14 +1729,14 @@ private struct SpitiRoot: View {
             } catch WorkspaceError.ApprovalRequired {
                 alertState = RootAlert(
                     title: "Spiti+ Invite",
-                    message: "This invite may have been removed from the group. Try again when a group member is online."
+                    message: "This invite may have been removed from the workspace. Try again when a member is online."
                 )
             } catch let switchError as GroupSwitchError {
-                alertState = RootAlert(title: "Spiti+ Invite", message: switchError.errorDescription ?? "Couldn’t join group.")
+                alertState = RootAlert(title: "Spiti+ Invite", message: switchError.errorDescription ?? "Couldn’t join workspace.")
             } catch {
                 alertState = RootAlert(
                     title: "Spiti+ Invite",
-                    message: "Couldn’t reach anyone in this group. Try again when a member has Spiti+ open."
+                    message: "Couldn’t reach anyone in this workspace. Try again when a member has Spiti+ open."
                 )
             }
         }

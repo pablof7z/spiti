@@ -134,7 +134,7 @@ private struct InviteQRCode: View {
 }
 
 struct DirectQRScannerSheet: View {
-    var title: String = "Join a Group"
+    var title: String = "Join a Workspace"
     let accept: (URL) -> Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -325,7 +325,7 @@ struct InviteWelcomeView: View {
                 }
             }
         }
-        .navigationTitle("Join a Group")
+        .navigationTitle("Join a Workspace")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if !manualLink.isEmpty {

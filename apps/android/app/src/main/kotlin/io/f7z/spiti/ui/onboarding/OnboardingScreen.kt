@@ -191,7 +191,7 @@ private fun WelcomeStep(
                             modifier = Modifier.size(20.dp),
                         )
                         Spacer(Modifier.size(8.dp))
-                        Text("Create a Group")
+                        Text("Create a Workspace")
                     }
 
                     FilledTonalButton(
@@ -208,7 +208,7 @@ private fun WelcomeStep(
                             modifier = Modifier.size(20.dp),
                         )
                         Spacer(Modifier.size(8.dp))
-                        Text("Join a Group")
+                        Text("Join a Workspace")
                     }
                 }
 
@@ -218,7 +218,7 @@ private fun WelcomeStep(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
-                        Text("Joining group\u2026", style = MaterialTheme.typography.bodyMedium)
+                        Text("Joining workspace\u2026", style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
@@ -253,7 +253,7 @@ fun CreateGroupScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Create a Group") },
+                title = { Text("Create a Workspace") },
                 navigationIcon = {
                     IconButton(onClick = onBack, enabled = !isBusy) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -281,19 +281,19 @@ fun CreateGroupScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
-                text = "Group",
+                text = "Workspace",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             OutlinedTextField(
                 value = groupName,
                 onValueChange = { groupName = it },
-                label = { Text("Group name") },
+                label = { Text("Workspace name") },
                 singleLine = true,
                 enabled = !isBusy,
                 isError = groupTooLong,
                 supportingText = if (groupTooLong) {
-                    { Text("Shorten the group name to continue.") }
+                    { Text("Shorten the workspace name to continue.") }
                 } else {
                     null
                 },
@@ -329,7 +329,7 @@ fun CreateGroupScreen(
                             if (displayTooLong) {
                                 "Shorten your display name to continue."
                             } else {
-                                "Used across all your groups in member rosters, changes, and live editing."
+                                "Used across all your workspaces in member rosters, changes, and live editing."
                             }
                         )
                     },
@@ -354,7 +354,7 @@ fun CreateGroupScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
-                    Text("Creating group\u2026", style = MaterialTheme.typography.bodyMedium)
+                    Text("Creating workspace\u2026", style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
@@ -375,7 +375,7 @@ fun JoinGroupScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Join a Group") },
+                title = { Text("Join a Workspace") },
                 navigationIcon = {
                     IconButton(onClick = onBack, enabled = !isBusy) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
