@@ -27,7 +27,7 @@ struct SegmentedLinkListSection: View {
     let onUpdateItem: (SegmentedLinkListItem) -> Void
     let onRemoveItems: (Set<UUID>) -> Void
     var deletionCandidates: Set<String> = []
-    var onDeleteLinkedNote: ((SegmentedLinkListItem, WorkspaceStore.LinkedNoteDeletion) throws -> Bool)? = nil
+    var onDeleteLinkedNote: ((SegmentedLinkListItem, WorkspaceStore.LinkedNoteDeletion) async throws -> Bool)? = nil
     var onSelectRow: (UUID) -> Void = { _ in }
     var onExtendRowSelection: (UUID) -> Void = { _ in }
     var onToggleRowSelection: (UUID) -> Void = { _ in }
@@ -241,12 +241,16 @@ struct SegmentedLinkListSection: View {
             presenting: controller.pendingNoteDeletion
         ) { deletion in
             Button("Delete", role: .destructive) {
-                do {
-                    if try onDeleteLinkedNote?(deletion.item, deletion.target) != true {
-                        controller.removalIssue = "The note or its links changed. Swipe the row again for the available action."
+                controller.isDeletingNote = true
+                Task { @MainActor in
+                    defer { controller.isDeletingNote = false }
+                    do {
+                        if try await onDeleteLinkedNote?(deletion.item, deletion.target) != true {
+                            controller.removalIssue = "The note or its links changed. Swipe the row again for the available action."
+                        }
+                    } catch {
+                        controller.removalIssue = error.localizedDescription
                     }
-                } catch {
-                    controller.removalIssue = error.localizedDescription
                 }
             }
             Button("Cancel", role: .cancel) {}
@@ -456,6 +460,7 @@ final class SegmentedLinkListController {
     var confirmsRemovalID: UUID? = nil
     var pendingNoteDeletion: (item: SegmentedLinkListItem, target: WorkspaceStore.LinkedNoteDeletion, title: String)?
     var removalIssue: String?
+    @ObservationIgnored var isDeletingNote = false
     @ObservationIgnored var deletionCandidates: Set<String> = []
     var observedHasAnyIcon: Bool = false
 
@@ -1327,6 +1332,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
 
         func trailingSwipeActions(at indexPath: IndexPath) -> UISwipeActionsConfiguration? {
             guard allowsEditing,
+                  !controller.isDeletingNote,
                   let itemID = dataSource?.itemIdentifier(for: indexPath),
                   controller.editingItemID != itemID,
                   let item = visibleItems.first(where: { $0.id == itemID }) else { return nil }

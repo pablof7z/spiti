@@ -810,7 +810,7 @@ struct SegmentedNoteEditor: View {
                                     },
                                     deletionCandidates: deletionCandidates.path == path ? deletionCandidates.targets : [],
                                     onDeleteLinkedNote: { item, target in
-                                        let saved = try session.deleteLinkedNote(blockID: blockID, item: item, target: target)
+                                        let saved = try await session.deleteLinkedNote(blockID: blockID, item: item, target: target)
                                         deletionCandidates.targets.remove(target.path)
                                         return saved
                                     },

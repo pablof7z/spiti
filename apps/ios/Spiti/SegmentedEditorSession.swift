@@ -3004,7 +3004,7 @@ final class SegmentedEditorSession {
 
     func deleteLinkedNote(
         blockID: UUID, item: SegmentedLinkListItem, target: WorkspaceStore.LinkedNoteDeletion
-    ) throws -> Bool {
+    ) async throws -> Bool {
         flushPendingPersist()
         guard allowsEditing, pendingPersistScope == nil,
               let store, let base = editSnapshot,
@@ -3017,13 +3017,20 @@ final class SegmentedEditorSession {
         let body = SegmentedDocumentCodec.applyingChanges(
             from: persistedDocument, to: document, in: persistedBody, pluginFenceLanguages: pluginFenceLanguages
         )
-        guard let saved = try store.deleteLinkedNote(target, from: path, base: base, body: body)
+        let source = path
+        guard let saved = try await store.deleteLinkedNote(target, from: source, base: base, body: body)
         else { return false }
 
-        // Text undo cannot restore a deleted destination.
-        closeOpenTypingUndoGroupIfNeeded()
-        undoManager.removeAllActions()
-        loadFromBody(saved)
+        if path == source {
+            // Text undo cannot restore a deleted destination.
+            closeOpenTypingUndoGroupIfNeeded()
+            undoManager.removeAllActions()
+            if pendingPersistScope == nil {
+                loadFromBody(saved)
+            } else {
+                receiveExternalBody(saved)
+            }
+        }
         return true
     }
 

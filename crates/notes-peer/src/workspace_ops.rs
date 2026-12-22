@@ -6,13 +6,10 @@ use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 use crate::{
-    checkpoint::{CheckpointStore, RoomCheckpoint},
+    checkpoint::{CheckpointRead, CheckpointStore, RoomCheckpoint},
     folder::{FolderProjection, prepare_blob_asset},
     frontmatter::set_boolean_property,
-    link_rewrite::{
-        extract_internal_links, reference_link_targets, referenced_asset_keys_in_body,
-        rewrite_links_for_move,
-    },
+    link_rewrite::{note_reference_targets, referenced_asset_keys_in_body, rewrite_links_for_move},
     linked_checklist::{
         CHECKED_PROPERTY_KEY, diff_linked_checklist_states, read_checked_property,
         rewrite_backlinking_checklists,
@@ -62,10 +59,11 @@ fn load_all_live_notes(store: &CheckpointStore) -> Result<BTreeMap<String, Strin
 
 /// Return destinations with exactly one incoming link, from the supplied source.
 pub(crate) fn solely_linked_notes(
-    read_room: impl Fn(&str) -> Result<Option<RoomCheckpoint>>,
+    store: &impl CheckpointRead,
     source: &WorkspacePath,
     replacement: Option<&str>,
 ) -> Result<HashSet<WorkspacePath>> {
+    let read_room = |room| store.contains(room)?.then(|| store.load(room)).transpose();
     let Some(catalog) = read_room(CATALOG_ROOM)? else {
         return Ok(HashSet::new());
     };
@@ -88,10 +86,7 @@ pub(crate) fn solely_linked_notes(
         .transpose()?
         .unwrap_or_default();
     let note_targets = |body: &str, from: &WorkspacePath| {
-        extract_internal_links(body)
-            .into_iter()
-            .map(|link| link.target_path)
-            .chain(reference_link_targets(body))
+        note_reference_targets(body)
             .filter_map(
                 |target| match resolver.resolve_workspace_link(&target, from, &assets) {
                     Some(crate::logical_path::WorkspaceLinkTarget::Note(path)) => Some(path),

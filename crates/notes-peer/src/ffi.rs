@@ -1828,16 +1828,7 @@ impl LocalNotes {
         };
         let paths = reader
             .with_read_transaction(|snapshot| {
-                workspace_ops::solely_linked_notes(
-                    |room| {
-                        snapshot
-                            .contains(room)?
-                            .then(|| snapshot.load(room))
-                            .transpose()
-                    },
-                    &source,
-                    None,
-                )
+                workspace_ops::solely_linked_notes(snapshot, &source, None)
             })
             .map_err(|_| WorkspaceError::Read)?;
         Ok(paths
@@ -3412,12 +3403,8 @@ impl LocalNotes {
                     _,
                 ) => {
                     own_scope.is_unrestricted()
-                        && workspace_ops::solely_linked_notes(
-                            |room| store.contains(room)?.then(|| store.load(room)).transpose(),
-                            source,
-                            Some(replacement),
-                        )?
-                        .contains(&path)
+                        && workspace_ops::solely_linked_notes(&*store, source, Some(replacement))?
+                            .contains(&path)
                 }
                 _ => false,
             };

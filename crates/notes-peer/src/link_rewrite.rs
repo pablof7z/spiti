@@ -808,7 +808,11 @@ pub struct ExtractedLink {
     pub label: Option<String>,
 }
 
-fn extract_internal_links_in_line(line: &str, out: &mut Vec<ExtractedLink>) {
+fn extract_internal_links_in_line(
+    line: &str,
+    out: &mut Vec<ExtractedLink>,
+    include_bare_file_links: bool,
+) {
     let bytes = line.as_bytes();
     let mut i = 0;
 
@@ -931,7 +935,10 @@ fn extract_internal_links_in_line(line: &str, out: &mut Vec<ExtractedLink>) {
                 i = close_paren + 1;
                 continue;
             }
-            if !is_image && let Some(close) = find_matching_bracket(line, bracket_start) {
+            if include_bare_file_links
+                && !is_image
+                && let Some(close) = find_matching_bracket(line, bracket_start)
+            {
                 let target = &line[bracket_start + 1..close];
                 if is_bare_file_link(target, bytes.get(close + 1))
                     && !is_external_or_special_target(target)
@@ -958,6 +965,17 @@ fn extract_internal_links_in_line(line: &str, out: &mut Vec<ExtractedLink>) {
 /// blocks, inline code spans, image embeds (`![...]`), external URI schemes, and `#fragment`-only
 /// links.
 pub fn extract_internal_links(markdown: &str) -> Vec<ExtractedLink> {
+    collect_internal_links(markdown, false)
+}
+
+pub(crate) fn note_reference_targets(markdown: &str) -> impl Iterator<Item = String> {
+    collect_internal_links(markdown, true)
+        .into_iter()
+        .map(|link| link.target_path)
+        .chain(reference_link_targets(markdown))
+}
+
+fn collect_internal_links(markdown: &str, include_bare_file_links: bool) -> Vec<ExtractedLink> {
     let (_, body) = split_verbatim_frontmatter(markdown);
     let mut out = Vec::new();
     let mut open_fence: Option<(u8, usize)> = None;
@@ -966,13 +984,13 @@ pub fn extract_internal_links(markdown: &str) -> Vec<ExtractedLink> {
         if inside_fenced_code(trimmed_eol, &mut open_fence) {
             continue;
         }
-        extract_internal_links_in_line(trimmed_eol, &mut out);
+        extract_internal_links_in_line(trimmed_eol, &mut out, include_bare_file_links);
     }
     out
 }
 
 /// Include reference definitions when deciding whether it is safe to delete a target.
-pub(crate) fn reference_link_targets(markdown: &str) -> Vec<String> {
+fn reference_link_targets(markdown: &str) -> Vec<String> {
     let (_, body) = split_verbatim_frontmatter(markdown);
     let mut fence = None;
     let mut lines = body.lines().peekable();
