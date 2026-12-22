@@ -839,10 +839,29 @@ enum WorkspaceSidebarTree {
         let hoistRootPath: String?
         let isMultiRoot: Bool
         let isMissingAllConfiguredRoots: Bool
+        let scopedRootDirectory: String?
+        let scopedRootNodeID: String?
+
+        init(
+            nodes: [WorkspaceSidebarNode],
+            hoistRootPath: String?,
+            isMultiRoot: Bool,
+            isMissingAllConfiguredRoots: Bool,
+            scopedRootDirectory: String? = nil,
+            scopedRootNodeID: String? = nil
+        ) {
+            self.nodes = nodes
+            self.hoistRootPath = hoistRootPath
+            self.isMultiRoot = isMultiRoot
+            self.isMissingAllConfiguredRoots = isMissingAllConfiguredRoots
+            self.scopedRootDirectory = scopedRootDirectory
+            self.scopedRootNodeID = scopedRootNodeID
+        }
     }
 
     /// Single owning projection boundary for both `Default` (single `/` with optional pinned auto-hoist)
-    /// and custom multi-root layouts (ordered list of explicit directory roots with auto-hoist disabled).
+    /// and custom layouts (single-root layouts flatten their root's children to depth 0; multi-root layouts
+    /// render an ordered list of explicit directory roots with auto-hoist disabled).
     static func project(
         tree: [WorkspaceSidebarNode],
         rootPaths: [String],
@@ -854,6 +873,33 @@ enum WorkspaceSidebarTree {
                 nodes: tree,
                 hoistRootPath: hoistState.hoistRootPath,
                 isMultiRoot: false,
+                isMissingAllConfiguredRoots: false
+            )
+        }
+
+        if cleanedRoots.count == 1 {
+            guard let match = findNode(forLogicalDirectory: cleanedRoots[0], in: tree) else {
+                return SidebarTreeProjection(
+                    nodes: [],
+                    hoistRootPath: nil,
+                    isMultiRoot: true,
+                    isMissingAllConfiguredRoots: true
+                )
+            }
+            if let children = match.children, !children.isEmpty {
+                return SidebarTreeProjection(
+                    nodes: children,
+                    hoistRootPath: nil,
+                    isMultiRoot: true,
+                    isMissingAllConfiguredRoots: false,
+                    scopedRootDirectory: match.childDirectory,
+                    scopedRootNodeID: match.id
+                )
+            }
+            return SidebarTreeProjection(
+                nodes: [match],
+                hoistRootPath: nil,
+                isMultiRoot: true,
                 isMissingAllConfiguredRoots: false
             )
         }

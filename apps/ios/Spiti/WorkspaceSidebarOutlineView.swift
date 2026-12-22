@@ -28,6 +28,8 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     var scrollToSelectionToken: Int = 0
     var selectedFilterPaths: Set<String> = []
     var isMultiRoot: Bool = false
+    var scopedRootDirectory: String? = nil
+    var scopedRootNodeID: String? = nil
     var emptyRootsLayoutName: String? = nil
     var onAddRootsForEmptyLayout: (() -> Void)? = nil
     var onSwitchToDefaultLayout: (() -> Void)? = nil
@@ -105,6 +107,8 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             scrollToSelectionToken: scrollToSelectionToken,
             selectedFilterPaths: selectedFilterPaths,
             isMultiRoot: isMultiRoot,
+            scopedRootDirectory: scopedRootDirectory,
+            scopedRootNodeID: scopedRootNodeID,
             emptyRootsLayoutName: emptyRootsLayoutName,
             hoistRootPath: hoistRootPath,
             extraContentInsets: extraContentInsets
@@ -161,6 +165,8 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             scrollToSelectionToken: scrollToSelectionToken,
             selectedFilterPaths: selectedFilterPaths,
             isMultiRoot: isMultiRoot,
+            scopedRootDirectory: scopedRootDirectory,
+            scopedRootNodeID: scopedRootNodeID,
             emptyRootsLayoutName: emptyRootsLayoutName,
             hoistRootPath: hoistRootPath,
             extraContentInsets: extraContentInsets
@@ -1314,6 +1320,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     }
     private var selectedFilterPathsLower: Set<String> = []
     private var isMultiRoot: Bool = false
+    private var scopedRootDirectory: String? = nil
+    private var scopedRootNodeID: String? = nil
     private var emptyRootsLayoutName: String? = nil
     var onAddRootsForEmptyLayout: (() -> Void)?
     var onSwitchToDefaultLayout: (() -> Void)?
@@ -1570,6 +1578,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         scrollToSelectionToken: Int = 0,
         selectedFilterPaths: Set<String> = [],
         isMultiRoot: Bool = false,
+        scopedRootDirectory: String? = nil,
+        scopedRootNodeID: String? = nil,
         emptyRootsLayoutName: String? = nil,
         hoistRootPath: String? = nil,
         extraContentInsets: UIEdgeInsets = .zero
@@ -1577,8 +1587,11 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         let groupTitleChanged = (groupTitle != self.groupTitle)
         self.groupTitle = groupTitle
         let isMultiRootChanged = (isMultiRoot != self.isMultiRoot)
+        let scopedRootChanged = (scopedRootDirectory != self.scopedRootDirectory || scopedRootNodeID != self.scopedRootNodeID)
         let emptyRootsChanged = (emptyRootsLayoutName != self.emptyRootsLayoutName)
         self.isMultiRoot = isMultiRoot
+        self.scopedRootDirectory = scopedRootDirectory
+        self.scopedRootNodeID = scopedRootNodeID
         self.emptyRootsLayoutName = emptyRootsLayoutName
         desiredExtraContentInsets = extraContentInsets
         applyExtraContentInsetsIfNeeded()
@@ -1610,7 +1623,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         let scrollRequested = (scrollToSelectionToken != currentScrollToSelectionToken)
         currentScrollToSelectionToken = scrollToSelectionToken
 
-        guard modeChanged || groupTitleChanged || treeChanged || hoistChanged || pinnedChanged || expandedChanged || selectionChanged || unseenChanged || recentlyOpenedChanged || selectedFilterPathsChanged || scrollRequested || isMultiRootChanged || emptyRootsChanged else { return }
+        guard modeChanged || groupTitleChanged || treeChanged || hoistChanged || pinnedChanged || expandedChanged || selectionChanged || unseenChanged || recentlyOpenedChanged || selectedFilterPathsChanged || scrollRequested || isMultiRootChanged || scopedRootChanged || emptyRootsChanged else { return }
         let previousUnseenByNode = unseenKindByNodeID
         let previousUnseenLower = self.unseenPathsLower
         let previousSelectedFilterPathsLower = self.selectedFilterPathsLower
@@ -2942,7 +2955,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             func appendNodes(_ nodes: [WorkspaceSidebarNode], to parent: RowID?, parentKey: String, directory: String) {
                 let displayNodes: [WorkspaceSidebarNode]
                 let collapsedCount: Int
-                let allowLeafCollapse = shouldCollapseLeaves && !(isMultiRoot && parent == nil)
+                let allowLeafCollapse = shouldCollapseLeaves && !(isMultiRoot && scopedRootDirectory == nil && parent == nil)
                 if allowLeafCollapse {
                     let window = collapseWindowForDirectory?(directory) ?? .default
                     let partition = WorkspaceSidebarTree.partitionSiblingsForDisplay(
@@ -2978,8 +2991,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                     }
                 }
             }
-            let rootKey = activeHoistContext?.rootNode.id ?? "__root__"
-            let rootDirectory = activeHoistContext?.childDirectory ?? ""
+            let rootKey = activeHoistContext?.rootNode.id ?? scopedRootNodeID ?? "__root__"
+            let rootDirectory = activeHoistContext?.childDirectory ?? scopedRootDirectory ?? ""
             appendNodes(nodesToShow, to: nil, parentKey: rootKey, directory: rootDirectory)
         }
         dataSource.apply(notesSnapshot, to: .notes, animatingDifferences: false)
@@ -3739,8 +3752,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             payload: payload,
             target: target,
             pinnedPathsLower: pinnedPathsLower,
-            notesRootDirectory: activeHoistContext?.childDirectory ?? "",
-            notesRootNodeID: activeHoistContext?.rootNode.id
+            notesRootDirectory: activeHoistContext?.childDirectory ?? scopedRootDirectory ?? "",
+            notesRootNodeID: activeHoistContext?.rootNode.id ?? scopedRootNodeID
         ) else {
             clearDropHighlights()
             return UICollectionViewDropProposal(operation: .cancel)
@@ -3800,8 +3813,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             payload: payload,
             target: target,
             pinnedPathsLower: pinnedPathsLower,
-            notesRootDirectory: activeHoistContext?.childDirectory ?? "",
-            notesRootNodeID: activeHoistContext?.rootNode.id
+            notesRootDirectory: activeHoistContext?.childDirectory ?? scopedRootDirectory ?? "",
+            notesRootNodeID: activeHoistContext?.rootNode.id ?? scopedRootNodeID
         ) else {
             return
         }

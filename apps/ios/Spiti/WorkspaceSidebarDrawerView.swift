@@ -134,6 +134,8 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     expandedNodeIDs: $expandedNodeIDs,
                     scrollToSelectionToken: scrollToSelectionToken,
                     isMultiRoot: projection.isMultiRoot,
+                    scopedRootDirectory: projection.scopedRootDirectory,
+                    scopedRootNodeID: projection.scopedRootNodeID,
                     emptyRootsLayoutName: projection.isMissingAllConfiguredRoots ? activeLayout.name : nil,
                     onAddRootsForEmptyLayout: onEditLayout.map { handler in
                         { handler(activeLayout) }
@@ -356,6 +358,9 @@ struct WorkspaceSidebarDrawerOverlay: View {
             accessibilityID: "sidebar-drawer-header",
             layouts: store.layouts,
             activeLayoutID: activeLayoutID,
+            sidebarTree: store.sidebarTree,
+            folderIconImage: { store.folderIconImage(forDirectory: $0) },
+            noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
             onSelectLayout: onSelectLayout,
             onSwitchGroup: onSwitchGroup,
             onOpenSettings: onOpenSettings

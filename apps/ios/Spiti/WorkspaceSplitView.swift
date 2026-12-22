@@ -462,6 +462,8 @@ struct WorkspaceSplitView: View {
             selection: $selection,
             expandedNodeIDs: sidebarExpandedBinding,
             isMultiRoot: projection.isMultiRoot,
+            scopedRootDirectory: projection.scopedRootDirectory,
+            scopedRootNodeID: projection.scopedRootNodeID,
             emptyRootsLayoutName: projection.isMissingAllConfiguredRoots ? activeLayout.name : nil,
             onAddRootsForEmptyLayout: projection.isMissingAllConfiguredRoots ? { onEditLayout?(activeLayout) } : nil,
             onSwitchToDefaultLayout: projection.isMissingAllConfiguredRoots ? { onSelectLayout?(.default) } : nil,
@@ -578,6 +580,9 @@ struct WorkspaceSplitView: View {
                     accessibilityID: "sidebar-group-switcher",
                     layouts: store.layouts,
                     activeLayoutID: resolvedActiveLayoutID,
+                    sidebarTree: tree,
+                    folderIconImage: { store.folderIconImage(forDirectory: $0) },
+                    noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
                     onSelectLayout: onSelectLayout,
                     onSwitchGroup: onSwitchGroup,
                     onOpenSettings: onShowSettings,
@@ -616,6 +621,7 @@ struct WorkspaceSplitView: View {
                     SidebarLayoutsMenuSection(
                         layouts: store.layouts,
                         activeLayoutID: resolvedActiveLayoutID,
+                        sidebarTree: tree,
                         onSelectLayout: onSelectLayout
                     )
                 }

@@ -189,6 +189,32 @@ final class WorkspaceLayoutTests: XCTestCase {
             children: [mosaicoNode, favaNode, spitiNode]
         )
 
+        let singleRootProjection = WorkspaceSidebarTree.project(
+            tree: [projectsNode],
+            rootPaths: ["/projects"],
+            hoistState: WorkspaceSidebarHoistState(hoistRootPath: "projects/README.md")
+        )
+        XCTAssertTrue(singleRootProjection.isMultiRoot)
+        XCTAssertFalse(singleRootProjection.isMissingAllConfiguredRoots)
+        XCTAssertNil(singleRootProjection.hoistRootPath)
+        XCTAssertEqual(
+            singleRootProjection.nodes.map(\.id),
+            [mosaicoNode.id, favaNode.id, spitiNode.id],
+            "Single-root custom layout must flatten the root's children to depth 0 instead of nesting them under the root"
+        )
+        XCTAssertEqual(singleRootProjection.scopedRootDirectory, "projects")
+        XCTAssertEqual(singleRootProjection.scopedRootNodeID, projectsNode.id)
+
+        let emptySingleRootProjection = WorkspaceSidebarTree.project(
+            tree: [projectsNode],
+            rootPaths: ["/projects/fava"],
+            hoistState: WorkspaceSidebarHoistState()
+        )
+        XCTAssertTrue(emptySingleRootProjection.isMultiRoot)
+        XCTAssertFalse(emptySingleRootProjection.isMissingAllConfiguredRoots)
+        XCTAssertEqual(emptySingleRootProjection.nodes.map(\.id), [favaNode.id])
+        XCTAssertNil(emptySingleRootProjection.scopedRootDirectory)
+
         let projection = WorkspaceSidebarTree.project(
             tree: [projectsNode],
             rootPaths: ["/projects/mosaico", "/projects/fava"],
@@ -197,6 +223,7 @@ final class WorkspaceLayoutTests: XCTestCase {
         XCTAssertTrue(projection.isMultiRoot)
         XCTAssertFalse(projection.isMissingAllConfiguredRoots)
         XCTAssertNil(projection.hoistRootPath)
+        XCTAssertNil(projection.scopedRootDirectory)
         XCTAssertEqual(projection.nodes.map(\.id), [mosaicoNode.id, favaNode.id])
 
         let missingProjection = WorkspaceSidebarTree.project(

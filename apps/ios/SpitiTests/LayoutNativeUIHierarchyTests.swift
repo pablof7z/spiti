@@ -54,6 +54,51 @@ final class LayoutNativeUIHierarchyTests: XCTestCase {
             ),
             "🧩"
         )
+
+        // Single-root layout with nil icon inherits emoji or image icon from its root path.
+        let projectsID = WorkspaceLayoutID(rawValue: "projects")
+        let inheritedLayouts: [WorkspaceLayoutDefinition] = [
+            .makeDefault(),
+            WorkspaceLayoutDefinition(id: projectsID, order: 1, name: "Projects", icon: nil, rootPaths: ["/projects"], pinnedPaths: []),
+        ]
+        let projectsTree = [
+            WorkspaceSidebarNode(
+                id: "projects/README.md",
+                title: "Projects",
+                notePath: "projects/README.md",
+                logicalPath: "/projects",
+                childDirectory: "projects",
+                isDirectory: true,
+                iconKind: .folder,
+                icon: "🛠️",
+                children: nil
+            )
+        ]
+        XCTAssertEqual(
+            SidebarSwitcherLayoutPresentation.headerIcon(
+                layouts: inheritedLayouts,
+                activeLayoutID: projectsID,
+                sidebarTree: projectsTree
+            ),
+            "🛠️"
+        )
+        XCTAssertEqual(
+            SidebarSwitcherLayoutPresentation.displayLabel(
+                for: inheritedLayouts[1],
+                sidebarTree: projectsTree
+            ),
+            "🛠️ Projects"
+        )
+        let sampleImage = UIImage(systemName: "star.fill")!
+        XCTAssertEqual(
+            SidebarSwitcherLayoutPresentation.resolvedHeaderIcon(
+                layouts: inheritedLayouts,
+                activeLayoutID: projectsID,
+                sidebarTree: projectsTree,
+                folderIconImage: { $0 == "projects" ? sampleImage : nil }
+            ),
+            .image(sampleImage)
+        )
         let view = SidebarGroupSwitcherView(
             groupTitle: "Personal",
             joinedGroups: [],

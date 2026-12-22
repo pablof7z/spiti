@@ -937,14 +937,26 @@ struct WorkspaceRootView: View {
             }
         }
         .sheet(item: $layoutEditorPresentation) { presentation in
+            let initialRootNode: WorkspaceSidebarNode? = presentation.initialRootPath.flatMap { rootPath in
+                WorkspaceSidebarTree.node(forLogicalPath: rootPath, in: store.sidebarTree)
+            }
             let initialName: String? = presentation.initialRootPath.map { rootPath in
-                WorkspaceSidebarTree.node(forLogicalPath: rootPath, in: store.sidebarTree)?.title
+                initialRootNode?.title
                     ?? WorkspacePath.displayName(forDirectory: CanonicalLogicalPath(rootPath).relativeDirectoryPath)
             }
+            let initialIcon: String? = {
+                guard let raw = initialRootNode?.icon?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !raw.isEmpty,
+                      WorkspacePath.attachmentKind(for: raw) != .image else {
+                    return nil
+                }
+                return raw
+            }()
             let initialRoots: [String] = presentation.initialRootPath.map { [$0] } ?? []
             LayoutEditorSheet(
                 existingLayout: presentation.existingLayout,
                 initialName: initialName,
+                initialIcon: initialIcon,
                 initialRootPaths: initialRoots,
                 nextOrder: store.nextCustomLayoutOrder,
                 sidebarTree: store.sidebarTree,
