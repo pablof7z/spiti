@@ -769,7 +769,7 @@ struct WorkspaceRootView: View {
             compactNavigationBox.onOpenPluginPane = sceneOpenPluginPane
         }()
 
-        return Group {
+        let workspace = Group {
             #if DEBUG && targetEnvironment(simulator)
             let _ = IdleRenderReview.record("workspace")
             #endif
@@ -1103,6 +1103,8 @@ struct WorkspaceRootView: View {
         .onChange(of: pendingDeepLink) { _, _ in
             consumePendingDeepLink()
         }
+
+        return workspace
         .sheet(isPresented: compactLauncherSheetBinding, onDismiss: {
             let action = pendingLauncherAction
             pendingLauncherAction = nil
