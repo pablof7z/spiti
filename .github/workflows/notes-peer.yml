@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   kind2-release:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     env:
       SOURCE_COMMIT: ${{ inputs.source_commit }}
     steps:
@@ -24,11 +24,16 @@ jobs:
           repository-cache: true
       - run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          getconf GNU_LIBC_VERSION
+          swift --version
           tools/bazelw build -c opt //apps/backend:spiti
           apps/backend/scripts/build-search-engine.sh
           swift test --package-path build/spiti-search -c release --jobs 4
+          swift build --package-path build/spiti-search -c release --jobs 4 --static-swift-stdlib
           spiti_bin="$(tools/bazelw info bazel-bin -c opt)/apps/backend/spiti"
           engine="$(swift build --package-path build/spiti-search -c release --show-bin-path)/spiti-search-engine"
+          ldd "$spiti_bin"
+          ldd "$engine"
           python3 apps/backend/tests/search_cli.py "$spiti_bin" "$engine"
           bundle="$RUNNER_TEMP/spiti-linux-x86_64"
           mkdir "$bundle"
