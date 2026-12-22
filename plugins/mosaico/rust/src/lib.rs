@@ -236,11 +236,19 @@ impl SpitiRustPlugin for MosaicoPlugin {
                 key: MOSAICO_ENABLED_PROP,
                 label: "Mosaico",
                 kind: PluginPropertyKind::Boolean,
+                live_only: false,
             },
             PluginPropertyDescriptor {
                 key: MOSAICO_AGENT_PROP,
                 label: "Mosaico Agent",
                 kind: PluginPropertyKind::Text,
+                live_only: false,
+            },
+            PluginPropertyDescriptor {
+                key: "mosaico:unanswered-questions",
+                label: "Unanswered Questions",
+                kind: PluginPropertyKind::Boolean,
+                live_only: true,
             },
         ]
     }

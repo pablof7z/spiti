@@ -24,6 +24,7 @@ sealed interface ViewResolution {
     data class UnresolvedBase(val missingPath: String) : ViewResolution
     data class ChainedExtensionNotAllowed(val basePath: String) : ViewResolution
     data class InvalidFilterPath(val operand: String) : ViewResolution
+    data class InvalidDefinition(val message: String) : ViewResolution
 }
 
 object ViewDocument {
@@ -129,8 +130,8 @@ object ViewDocument {
 
     enum class Option(val wireKey: String) {
         FILTER("where"),
-        ARCHIVED("archived"),
         SORT("sort"),
+        LIMIT("limit"),
         PRESENTATION("viewAs"),
         NOTES_LAYOUT("notesLayout"),
         TODO_LAYOUT("todoLayout"),
@@ -140,7 +141,8 @@ object ViewDocument {
         SHOW_UNREAD("showUnreadIndicator"),
     }
 
-    private val wireKeys = Option.entries.mapTo(mutableSetOf("extends")) { it.wireKey }
+    private const val RETIRED_ARCHIVE_MODE = "archived"
+    private val wireKeys = Option.entries.mapTo(mutableSetOf("extends", RETIRED_ARCHIVE_MODE)) { it.wireKey }
 
     /** A fence distinguishes an unset field from a deliberate override of its default. */
     data class BlockPayload(
@@ -148,7 +150,6 @@ object ViewDocument {
         val icon: String?,
         val extendsPath: String?,
         val filter: FilterGroup?,
-        val archived: ArchiveFilterMode?,
         val sort: SortSpec?,
         val viewAs: ViewPresentation?,
         val notesLayout: NotesViewLayout?,
@@ -161,8 +162,8 @@ object ViewDocument {
     ) {
         internal val authoredOptions: Set<Option> get() = buildSet {
             if (filter != null) add(Option.FILTER)
-            if (archived != null) add(Option.ARCHIVED)
             if (sort != null) add(Option.SORT)
+            if (limit != null) add(Option.LIMIT)
             if (viewAs != null) add(Option.PRESENTATION)
             if (notesLayout != null) add(Option.NOTES_LAYOUT)
             if (todoLayout != null) add(Option.TODO_LAYOUT)
@@ -174,8 +175,9 @@ object ViewDocument {
 
         internal fun applyTo(defaults: WorkspaceView) = defaults.copy(
             filter = filter?.let { conjoin(defaults.filter, it) } ?: defaults.filter,
-            archived = archived ?: defaults.archived,
-            sort = sort ?: defaults.sort,
+            sort = (sort ?: defaults.sort).let { ordering ->
+                ordering.copy(limit = limit?.toLong() ?: ordering.limit)
+            },
             viewAs = viewAs ?: defaults.viewAs,
             notesLayout = notesLayout ?: defaults.notesLayout,
             todoLayout = todoLayout ?: defaults.todoLayout,
@@ -188,6 +190,8 @@ object ViewDocument {
 
     private fun WorkspaceView.blockPayload(): BlockPayload {
         val fields = authoredOptions
+        val explicitLimit = if (fields?.contains(Option.LIMIT) == true) sort.limit?.toInt() else null
+        val ordering = if (explicitLimit != null) sort.copy(limit = null) else sort
         fun <T> option(key: Option, value: T, isDefault: Boolean): T? =
             if (fields == null || key in fields || !isDefault) value else null
         return BlockPayload(
@@ -195,8 +199,7 @@ object ViewDocument {
             icon = icon,
             extendsPath = extendsPath,
             filter = option(Option.FILTER, filter, filter.isEmpty),
-            archived = option(Option.ARCHIVED, archived, archived == ArchiveFilterMode.EXCLUDE),
-            sort = option(Option.SORT, sort, sort == SortSpec.DEFAULT_RECENT),
+            sort = option(Option.SORT, ordering, ordering == SortSpec.DEFAULT_RECENT),
             viewAs = option(Option.PRESENTATION, viewAs, viewAs == ViewPresentation.NOTES),
             notesLayout = option(Option.NOTES_LAYOUT, notesLayout, notesLayout == NotesViewLayout.LIST),
             todoLayout = option(Option.TODO_LAYOUT, todoLayout, todoLayout == TodoViewLayout.NESTED),
@@ -204,34 +207,55 @@ object ViewDocument {
             kanbanConfig = kanbanConfig,
             showMatchingCount = option(Option.SHOW_COUNT, showMatchingCount, showMatchingCount),
             showUnreadIndicator = option(Option.SHOW_UNREAD, showUnreadIndicator, !showUnreadIndicator),
-            limit = null,
+            limit = explicitLimit,
         )
     }
 
     fun extractViewBlockJSON(body: String): String? =
         MarkdownFence.find(body, FENCE_LANGUAGE)?.body?.substring(body)
 
-    fun parseBlock(json: String): BlockPayload? = runCatching {
+    fun parseBlock(json: String): BlockPayload? = decodeBlock(json, strict = false)
+
+    fun parseBlockForExecution(json: String): BlockPayload? = decodeBlock(json, strict = true)
+
+    private fun decodeBlock(json: String, strict: Boolean): BlockPayload? = runCatching {
         val wire = wireJson.parseToJsonElement(json) as? JsonObject ?: throw SerializationException("Expected view object")
+        if (strict) {
+            val unknown = wire.keys - wireKeys - setOf("title", "icon", "rowProperties", "limit")
+            if (unknown.isNotEmpty()) throw SerializationException("Unknown View option: ${unknown.first()}")
+            for (key in listOf("title", "icon", "extends")) wire.decode<String>(key)
+            wire["rowProperties"]?.takeUnless { it == JsonNull }?.let { rows ->
+                if (rows !is JsonArray || rows.any { it !is JsonPrimitive || !it.isString }) {
+                    throw SerializationException("Expected View rowProperties strings")
+                }
+            }
+        }
+        val retiredMode = wire.decode<String>(RETIRED_ARCHIVE_MODE)?.lowercase()
+        if (retiredMode != null && retiredMode != "include" && retiredMode != "exclude") {
+            throw SerializationException("This View uses an unsupported archived mode. Open archived notes by exact path.")
+        }
         BlockPayload(
             title = wire.nonEmptyString("title"),
             icon = wire.nonEmptyString("icon"),
             extendsPath = wire.nonEmptyString("extends"),
-            filter = wire["where"]?.takeUnless { it == JsonNull }?.let(ViewQueryWire::decodeFilter),
-            archived = wire.decode<ArchiveFilterMode>("archived"),
+            filter = wire["where"]?.takeUnless { it == JsonNull }?.let { ViewQueryWire.decodeFilter(it, strict) },
             sort = wire["sort"]?.takeUnless { it == JsonNull }?.let(ViewQueryWire::decodeSort),
             viewAs = wire.decode<ViewPresentation>("viewAs"),
             notesLayout = wire.decode<NotesViewLayout>("notesLayout"),
             todoLayout = wire.decode<TodoViewLayout>("todoLayout"),
             calendarLayout = wire.decode<CalendarViewLayout>("calendarLayout"),
-            kanbanConfig = wire.decodeKanban(),
+            kanbanConfig = wire.decodeKanban(strict),
             showMatchingCount = wire.decode<Boolean>("showMatchingCount"),
             showUnreadIndicator = wire.decode<Boolean>("showUnreadIndicator"),
-            limit = wire.decode<Int>("limit"),
+            limit = SortSpec.validatedLimit(wire.decode<Int>("limit")?.toLong())?.toInt(),
         )
     }.getOrNull()
 
-    fun parse(path: String, markdown: String): WorkspaceView? {
+    fun parse(path: String, markdown: String): WorkspaceView? = parseDocument(path, markdown, requiresDefinition = false)
+
+    fun parseForExecution(path: String, markdown: String): WorkspaceView? = parseDocument(path, markdown, requiresDefinition = true)
+
+    private fun parseDocument(path: String, markdown: String, requiresDefinition: Boolean): WorkspaceView? {
         val doc = NoteDocument(markdown)
         if (!doc.isView) return null
         val title = doc.title?.takeUnless { it.isBlank() } ?: WorkspacePath.displayName(path)
@@ -240,7 +264,8 @@ object ViewDocument {
             id = path, title = title, icon = icon, isPinned = false,
             filter = FilterGroup(id = "where"), authoredOptions = emptySet(),
         )
-        val payload = extractViewBlockJSON(doc.body)?.let(::parseBlock) ?: return defaults
+        val payload = extractViewBlockJSON(doc.body)?.let { decodeBlock(it, strict = requiresDefinition) }
+            ?: return defaults.takeUnless { requiresDefinition }
         return payload.applyTo(defaults).copy(
             extendsPath = payload.extendsPath,
             authoredOptions = payload.authoredOptions,
@@ -288,14 +313,29 @@ object ViewDocument {
         }
         if (authored !is ViewResolution.Resolved) return authored
         return try {
-            val filter = authored.view.filter.bindPathOperands { operand ->
-                bindPath(operand, directory) ?: throw InvalidPathOperand(operand)
-            }
+            val filter = bindFilter(authored.view.filter, directory, bindPath)
             authored.copy(view = authored.view.copy(filter = filter))
         } catch (error: InvalidPathOperand) {
             ViewResolution.InvalidFilterPath(error.operand)
         }
     }
+
+    fun resolveForExecution(
+        view: WorkspaceView,
+        catalog: WorkspacePath.Catalog,
+        directoryForDefinition: (String) -> String?,
+        bindPath: (String, String?) -> String?,
+        lookupView: (String) -> WorkspaceView?,
+    ): ViewResolution = try {
+        fun bound(definition: WorkspaceView): WorkspaceView =
+            definition.copy(filter = bindFilter(definition.filter, directoryForDefinition(definition.id), bindPath))
+        resolve(bound(view)) { target -> resolvePath(target, view.id, catalog, lookupView)?.let(::bound) }
+    } catch (error: InvalidPathOperand) {
+        ViewResolution.InvalidFilterPath(error.operand)
+    }
+
+    private fun bindFilter(filter: FilterGroup, directory: String?, bindPath: (String, String?) -> String?): FilterGroup =
+        filter.bindPathOperands { operand -> bindPath(operand, directory) ?: throw InvalidPathOperand(operand) }
 
     private class InvalidPathOperand(val operand: String) : Exception()
 
@@ -358,11 +398,11 @@ object ViewDocument {
             val previous = priorFields[Option.FILTER.wireKey].takeIf { filter == priorPayload?.filter }
             fields[Option.FILTER.wireKey] = previous ?: ViewQueryWire.encodeFilter(filter)
         }
-        payload.archived?.let { fields[Option.ARCHIVED.wireKey] = wireJson.encodeToJsonElement(it) }
         payload.sort?.let { sort ->
             val previous = priorFields[Option.SORT.wireKey].takeIf { sort == priorPayload?.sort }
             fields[Option.SORT.wireKey] = previous ?: ViewQueryWire.encodeSort(sort)
         }
+        payload.limit?.let { fields[Option.LIMIT.wireKey] = JsonPrimitive(it) }
         payload.viewAs?.let { fields[Option.PRESENTATION.wireKey] = wireJson.encodeToJsonElement(it) }
         payload.notesLayout?.let { fields[Option.NOTES_LAYOUT.wireKey] = wireJson.encodeToJsonElement(it) }
         payload.todoLayout?.let { fields[Option.TODO_LAYOUT.wireKey] = wireJson.encodeToJsonElement(it) }
@@ -455,17 +495,27 @@ object ViewDocument {
         return ViewResolution.Resolved(merge(base), base.id)
     }
 
-    private fun JsonObject.decodeKanban(): KanbanBoardConfig? {
-        val data = this["kanbanConfig"]?.takeUnless { it == JsonNull } as? JsonObject ?: return null
+    private val kanbanConfigKeys = setOf("columns", "childNotes", "openTarget")
+    private val kanbanColumnKeys = setOf("id", "title", "color", "startsFolded", "isFallback", "filter", "childPropertyKey")
+
+    private fun JsonObject.decodeKanban(strict: Boolean): KanbanBoardConfig? {
+        val config = this["kanbanConfig"]?.takeUnless { it == JsonNull } ?: return null
+        val data = config as? JsonObject ?: throw SerializationException("Expected Kanban configuration")
+        if (strict && data.keys.any { it !in kanbanConfigKeys }) {
+            throw SerializationException("Unknown Kanban configuration option")
+        }
         val rawColumns = data["columns"] as? JsonArray ?: throw SerializationException("Expected Kanban columns")
         val columns = rawColumns.map { rawColumn ->
             val raw = rawColumn as? JsonObject ?: throw SerializationException("Expected a Kanban column")
+            if (strict && raw.keys.any { it !in kanbanColumnKeys }) {
+                throw SerializationException("Unknown Kanban column option")
+            }
             val fallback = raw.flexibleBoolean("isFallback")
             val id = raw.string("id") ?: throw SerializationException("Expected Kanban column id")
             val title = raw.string("title") ?: ""
             val color = raw.decode<KanbanColumnColor>("color") ?: KanbanColumnColor.BLUE
             val startsFolded = raw.flexibleBoolean("startsFolded")
-            val filter = if (fallback) FilterGroup(id = "where") else ViewQueryWire.decodeFilter(raw["filter"])
+            val filter = if (fallback) FilterGroup(id = "where") else ViewQueryWire.decodeFilter(raw["filter"], strict)
             val childPropertyKey = raw.string("childPropertyKey")?.trim()?.takeIf(String::isNotEmpty)
             KanbanColumn(
                 id = id,
@@ -492,11 +542,10 @@ object ViewDocument {
     private fun encodeKanban(config: KanbanBoardConfig, previous: JsonObject?): JsonObject {
         val previousColumns = (previous?.get("columns") as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
             .associateBy { it.string("id") }
-        val knownColumnKeys = setOf("id", "title", "color", "startsFolded", "isFallback", "filter", "childPropertyKey")
         val columns = config.columns.map { column ->
             val childPropertyKey = column.childPropertyKey?.trim()?.takeIf(String::isNotEmpty)
             JsonObject(buildMap {
-                previousColumns[column.id]?.filterKeys { it !in knownColumnKeys }?.let { putAll(it) }
+                previousColumns[column.id]?.filterKeys { it !in kanbanColumnKeys }?.let { putAll(it) }
                 put("id", JsonPrimitive(column.id))
                 put("title", JsonPrimitive(column.title))
                 put("color", wireJson.encodeToJsonElement(column.color))
@@ -511,7 +560,7 @@ object ViewDocument {
                 }
             })
         }
-        val knownConfigKeys = setOf("columns", "childNotes", "openTarget", "showMaybeColumn", "maybeStartsFolded")
+        val knownConfigKeys = kanbanConfigKeys + setOf("showMaybeColumn", "maybeStartsFolded")
         return JsonObject(buildMap {
             previous?.filterKeys { it !in knownConfigKeys }?.let { putAll(it) }
             put("columns", JsonArray(columns))

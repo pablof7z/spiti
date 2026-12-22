@@ -813,7 +813,7 @@ fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_
     assert_eq!(dup_readme_json["title"], "Dup Readme");
 
     // 7. Bare `--force` is rejected with scoped edit/apply force options.
-    let (code, _, bare_err) = d.run_spiti(&["apply", "--force"], Some("{}"), Some("s-readme"));
+    let (code, _, bare_err) = d.run_spiti(&["apply", "--force"], None, Some("s-readme"));
     assert_eq!(code, 2);
     assert!(bare_err.contains("skip-read-check"), "got: {bare_err}");
     assert!(
@@ -1210,7 +1210,7 @@ fn cli_mv_preserves_content_rewrites_links_and_moves_children() {
             "content": "# Work\n\n## Active\n\n- [ ] [Templates](work/item-2.md)\n- [ ] Keep me\n"
         },
         "projects/spiti/work/item-2": {
-            "properties": { "created_at": "2026-12-16T12:16:08Z" },
+            "properties": { "planned_at": "2026-12-16T12:16:08Z" },
             "content": "# Templates\n\nIdea body with ![shot](img.png) and [child](item-2/detail.md).\n\n```md\n[code](item-2.md)\n```"
         },
         "projects/spiti/work/item-2/detail": {
@@ -1283,7 +1283,7 @@ fn cli_mv_preserves_content_rewrites_links_and_moves_children() {
     );
     let moved_md = d.read_disk("projects/spiti/ideas/templates.md").unwrap();
     assert!(
-        moved_md.contains("created_at: 2026-12-16T12:16:08Z"),
+        moved_md.contains("planned_at: 2026-12-16T12:16:08Z"),
         "frontmatter lost: {moved_md}"
     );
     assert!(
@@ -1358,7 +1358,7 @@ fn cli_mv_preserves_content_rewrites_links_and_moves_children() {
     );
     let case_md = d.read_disk("projects/spiti/ideas/Templates.md").unwrap();
     assert!(
-        case_md.contains("created_at: 2026-12-16T12:16:08Z"),
+        case_md.contains("planned_at: 2026-12-16T12:16:08Z"),
         "case-only rename lost content: {case_md}"
     );
 
@@ -2031,7 +2031,7 @@ fn plugin_owned_properties_cli_roundtrip_and_move_lifecycle() {
         .expect("note_id must be present")
         .to_string();
     assert_eq!(read_json["status"], "in-progress");
-    assert_eq!(read_json["mosaico"], "true");
+    assert_eq!(read_json["mosaico"], true);
     assert_eq!(read_json["mosaico-agent"], "vale-700-agy");
 
     // Mutating ONLY a plugin-owned property leaves Markdown byte-for-byte identical.
@@ -2055,7 +2055,7 @@ fn plugin_owned_properties_cli_roundtrip_and_move_lifecycle() {
     let (code, stdout, _) = d.run_spiti(&["read", "/work/beta", "--json"], None, Some("s1"));
     assert_eq!(code, 0);
     let moved_json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(moved_json["mosaico"], "true");
+    assert_eq!(moved_json["mosaico"], true);
     assert_eq!(moved_json["mosaico-agent"], "flint-138-agy");
 
     // A fresh note created at the old path inherits nothing.
@@ -2120,4 +2120,27 @@ fn exact_replacement_can_target_a_note_created_earlier_in_the_batch() {
     let (code, markdown, error) = daemon.run_spiti(&["read", "/new"], None, Some("create-replace"));
     assert_eq!(code, 0, "{error}");
     assert_eq!(markdown.trim_end(), "🌱 [burst] [cli anchor] tail");
+}
+
+#[test]
+fn property_get_uses_the_registered_type_with_bom_frontmatter() -> anyhow::Result<()> {
+    let daemon = TestDaemon::start();
+    let database = daemon
+        .state_dir
+        .join("groups")
+        .join(&daemon.group_id)
+        .join("workspace.sqlite");
+    let peer = notes_peer::LocalNotes::open(database.to_string_lossy().into_owned())?;
+    peer.set_property_type("serial".into(), Some("string".into()))?;
+    peer.save_note(
+        "specimen.md".into(),
+        "\u{feff}---\nserial: 42\n---\n# Specimen\n".into(),
+    )?;
+
+    let (code, output, error) =
+        daemon.run_spiti(&["prop", "get", "/specimen", "serial"], None, None);
+    assert_eq!(code, 0, "{error}");
+    let result: Value = serde_json::from_str(&output)?;
+    assert_eq!(result["properties"][0]["value"], "42");
+    Ok(())
 }

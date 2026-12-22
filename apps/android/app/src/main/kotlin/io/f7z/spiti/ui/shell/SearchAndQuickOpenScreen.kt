@@ -91,7 +91,6 @@ import io.f7z.spiti.domain.views.SortKey
 import io.f7z.spiti.domain.views.ViewStickyRetention
 import io.f7z.spiti.domain.views.TodoViewLayout
 import io.f7z.spiti.domain.workspace.HouseholdRoster
-import io.f7z.spiti.domain.workspace.PathMetadataStore
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
 import io.f7z.spiti.ui.commands.LauncherMode
 import io.f7z.spiti.ui.editor.LocalResolveEmbedAsset
@@ -115,7 +114,6 @@ fun SearchAndQuickOpenScreen(
     roster: HouseholdRoster? = null,
     unseenPaths: Set<String> = emptySet(),
     groupPresenceByPath: Map<String, NotePresenceSummary> = emptyMap(),
-    pathMetadata: PathMetadataStore = PathMetadataStore(),
     sidebarNodes: List<WorkspaceSidebarNode> = emptyList(),
     activeFolder: String? = null,
     activeScope: WorkspaceScope = WorkspaceScope.home,
@@ -220,7 +218,7 @@ fun SearchAndQuickOpenScreen(
         )
     }
 
-    val evalContext = remember(index, notesMap, roster, unseenPaths, groupPresenceByPath, pathMetadata) {
+    val evalContext = remember(index, notesMap, roster, unseenPaths, groupPresenceByPath) {
         ViewEvaluator.Context(
             index = index,
             textForPath = { notesMap[it].orEmpty() },
@@ -228,7 +226,6 @@ fun SearchAndQuickOpenScreen(
             roster = roster,
             unseenPaths = unseenPaths,
             groupPresenceByPath = groupPresenceByPath,
-            pathMetadata = pathMetadata,
         )
     }
 

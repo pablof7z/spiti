@@ -6,6 +6,7 @@ public struct MosaicoIndexListView: View {
     public let logicalPath: String
     public let title: String
     public let context: any PluginHostContext
+    @Environment(\.pluginNavigation) private var pluginNavigation
     @State private var nodes: [PluginVirtualNode]?
     @State private var errorMessage: String?
     @State private var isLoading: Bool
@@ -34,7 +35,7 @@ public struct MosaicoIndexListView: View {
                     Section(title) {
                         ForEach(nodes) { node in
                             Button {
-                                context.openPath(node.logicalPath)
+                                pluginNavigation.openPath(node.logicalPath)
                             } label: {
                                 LabeledContent(node.title, value: node.badgeText ?? "")
                             }

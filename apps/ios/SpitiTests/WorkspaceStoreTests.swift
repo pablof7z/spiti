@@ -1,3 +1,4 @@
+import NotesPeer
 import XCTest
 @testable import Spiti
 
@@ -686,7 +687,7 @@ final class WorkspaceStoreTests: XCTestCase {
         var callbackCount = 0
         store.onWorkspaceIndexDidChange = {
             callbackCount += 1
-            _ = store.pluginHost.noteBindings(propertyKey: "mosaico-agent")
+            _ = store.pluginHost.workspace.noteBindings(propertyKey: "mosaico-agent")
         }
 
         // Plain-prose edit must NOT fire onWorkspaceIndexDidChange or rebuild store.index.
@@ -694,10 +695,180 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(callbackCount, 0)
         XCTAssertEqual(store.indexBuildCount, indexBuildsBefore)
 
-        // Frontmatter change MUST fire onWorkspaceIndexDidChange, and noteBindings must still avoid store.index.
+        // Frontmatter change MUST fire onWorkspaceIndexDidChange AFTER revisionTick increments,
+        // so store.index and noteProperties see the committed edit, and noteBindings avoids store.index.
+        let revBeforeFrontmatter = store.revisionTick
+        var revSeenInCallback = -1
+        store.onWorkspaceIndexDidChange = {
+            callbackCount += 1
+            revSeenInCallback = store.revisionTick
+            _ = store.pluginHost.workspace.noteBindings(propertyKey: "mosaico-agent")
+        }
         store.edit("notes/agent.md", text: "---\nmosaico-agent: beta\n---\n# Agent\nTyping prose.\n")
         XCTAssertEqual(callbackCount, 1)
+        XCTAssertGreaterThan(revSeenInCallback, revBeforeFrontmatter)
         XCTAssertEqual(store.indexBuildCount, indexBuildsBefore)
+    }
+
+    func testPlainProseEditDoesNotEmitObjectWillChangeOrInvalidatePropertyFilteredNotesView() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try WorkspaceStore(rootDirectory: root)
+        store.edit("work/active.md", text: "---\nstatus: in-progress\n---\n# Active\nLine 1.\n")
+        _ = store.sidebarTree
+        _ = store.index
+        let indexBuildsBefore = store.indexBuildCount
+
+        let view = WorkspaceView(
+            title: "In Progress",
+            filter: FilterGroup(
+                match: .all,
+                children: [.rule(FilterRule(field: .property("status"), op: .equals, value: .string("in-progress")))]
+            ),
+            sort: SortSpec(clauses: [SortClause(key: .title, direction: .ascending)]),
+            viewAs: .notes
+        )
+        let keyBefore = store.viewEvaluationKey(for: view)
+
+        var objectWillChangeCount = 0
+        let cancellable = store.objectWillChange.sink { _ in
+            objectWillChangeCount += 1
+        }
+        defer { cancellable.cancel() }
+
+        for i in 2...6 {
+            store.edit("work/active.md", text: "---\nstatus: in-progress\n---\n# Active\nLine \(i).\n")
+            XCTAssertEqual(store.viewEvaluationKey(for: view), keyBefore)
+        }
+        XCTAssertEqual(objectWillChangeCount, 0)
+        XCTAssertEqual(store.indexBuildCount, indexBuildsBefore)
+    }
+
+    func testGroupPresenceUpdatePublishesOneAtomicWorkspaceChange() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try WorkspaceStore(rootDirectory: root)
+        var objectWillChangeCount = 0
+        let cancellable = store.objectWillChange.sink { _ in
+            objectWillChangeCount += 1
+        }
+        defer { cancellable.cancel() }
+
+        let presence = NotePresenceInfo(activeCount: 1, lastSeenAt: Date())
+        let peer = PeerPresence(
+            endpoint: "alice-mac",
+            presentity: .member,
+            name: "Alice",
+            editing: true,
+            activity: .editing,
+            selectionStart: 0,
+            selectionEnd: 0
+        )
+        let activePresence = ["work/note.md": [peer]]
+        store.updateGroupPresence(
+            infoByPath: ["work/note.md": presence],
+            activeByPath: activePresence
+        )
+
+        XCTAssertEqual(objectWillChangeCount, 1)
+        XCTAssertEqual(store.presenceByPath, ["work/note.md": presence])
+        XCTAssertEqual(store.activePresenceByPath, activePresence)
+        XCTAssertEqual(store.groupPresenceTick, 1)
+
+        store.updateGroupPresence(
+            infoByPath: ["work/note.md": presence],
+            activeByPath: activePresence
+        )
+        XCTAssertEqual(objectWillChangeCount, 1)
+        XCTAssertEqual(store.groupPresenceTick, 1)
+    }
+
+    func testUpdatedAtSortedAncestorSkipsRebuildForReadmeCompanionHiddenAndContactNotes() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try WorkspaceStore(rootDirectory: root)
+        store.edit("work/sub/README.md", text: "# Sub\nFolder readme.\n")
+        store.edit("work/sub/child.md", text: "# Child\nBody.\n")
+        Thread.sleep(forTimeInterval: 0.01)
+        store.edit("work/newest.md", text: "# Newest\nBody.\n")
+        store.edit("alice.md", text: "---\ntype: contact\n---\n# Alice\nNotes.\n")
+
+        try store.setPersonalPathFolderSort(
+            SortSpec(clauses: [SortClause(key: .updatedAt, direction: .descending)]),
+            forScopePath: "/work"
+        )
+        try store.setPersonalPathFolderSort(
+            SortSpec(clauses: [SortClause(key: .updatedAt, direction: .descending)]),
+            forScopePath: "/"
+        )
+        _ = store.sidebarTree
+
+        let sidebarBefore = store.sidebarRevisionTick
+        let linkBefore = store.linkMetadataTick
+        for i in 1...3 {
+            store.edit("work/sub/child.md", text: "# Child\nBody edit \(i).\n")
+            store.edit("alice.md", text: "---\ntype: contact\n---\n# Alice\nNotes \(i).\n")
+        }
+        XCTAssertEqual(store.sidebarRevisionTick, sidebarBefore)
+        XCTAssertEqual(store.linkMetadataTick, linkBefore)
+    }
+
+    func testSkippingSidebarRebuildOnIndexZeroEditPatchesCachedNodeUpdatedAt() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try WorkspaceStore(rootDirectory: root)
+        store.edit("work/active.md", text: "# Active\nBody.\n")
+        for i in 1...6 {
+            store.edit("work/n\(i).md", text: "# N\(i)\nBody.\n")
+        }
+        try store.setPersonalPathFolderSort(
+            SortSpec(clauses: [SortClause(key: .updatedAt, direction: .descending)]),
+            forScopePath: "/work"
+        )
+        let twoHoursAgo = Date().addingTimeInterval(-7200)
+        for path in ["work/active.md", "work/n1.md", "work/n2.md", "work/n3.md", "work/n4.md", "work/n5.md", "work/n6.md"] {
+            store.setReviewModifiedAt(twoHoursAgo.addingTimeInterval(path == "work/active.md" ? 60 : 0), for: path)
+        }
+        let initialWork = try XCTUnwrap(store.sidebarTree.first(where: { $0.logicalPath == "/work" }))
+        XCTAssertEqual(initialWork.children?.first?.notePath, "work/active.md")
+
+        let tickBefore = store.sidebarRevisionTick
+        store.edit("work/active.md", text: "# Active\nFreshly edited body.\n")
+        XCTAssertEqual(store.sidebarRevisionTick, tickBefore)
+
+        let updatedWork = try XCTUnwrap(store.sidebarTree.first(where: { $0.logicalPath == "/work" }))
+        let partition = WorkspaceSidebarTree.partitionSiblingsForDisplay(
+            updatedWork.children ?? [],
+            isExpanded: false,
+            activeNotePaths: [],
+            unseenPaths: [],
+            liveUpdatedAtForPath: { store.modifiedAt(for: $0) }
+        )
+        XCTAssertTrue(partition.visibleNodes.contains(where: { $0.notePath == "work/active.md" }))
+    }
+
+    func testSidebarSignatureInvalidatesOnPathCatalogChangeAndContactLinkSwap() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try WorkspaceStore(rootDirectory: root)
+        store.edit("alice.md", text: "---\ntype: contact\n---\n# Alice\n")
+        store.edit("bob.md", text: "# Bob\n")
+        store.edit("other.md", text: "# Other\n")
+        store.edit("hub.md", text: "# Hub\n[Alice](alice.md)\n[Other](other.md)\n")
+
+        let beforeIcon = store.sidebarTree.first(where: { $0.notePath == "hub.md" })?.iconKind
+        XCTAssertEqual(beforeIcon, .document)
+
+        // Swapping contact link for non-contact link must invalidate signature and switch icon to .folder.
+        store.edit("hub.md", text: "# Hub\n[Bob](bob.md)\n[Other](other.md)\n")
+        let afterIcon = store.sidebarTree.first(where: { $0.notePath == "hub.md" })?.iconKind
+        XCTAssertEqual(afterIcon, .folder)
     }
 
     func testNoteSummaryCacheInvalidatesOnRevisionTick() throws {
@@ -872,7 +1043,7 @@ final class WorkspaceStoreTests: XCTestCase {
             viewAs: .notes
         )
         try store.saveViewNote(textView, at: viewPath)
-        try store.setPinned(true, path: viewPath)
+        try store.setPinned(true, path: viewPath, in: .default)
 
         // Prime sidebar summary cache.
         XCTAssertEqual(store.sidebarPinnedViewSummariesByPath[viewPath.lowercased()]?.matchingCount, 0)
@@ -1228,7 +1399,7 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertGreaterThan(store.directoryTopologyRevision, lastTopology)
         lastTopology = store.directoryTopologyRevision
 
-        // showHiddenPaths, per-path hidden, folder sort, folder collapse window, showArchived all bump directoryTopologyRevision.
+        // showHiddenPaths, per-path hidden, folder sort, folder collapse window all bump directoryTopologyRevision.
         store.toggleShowHiddenPaths()
         XCTAssertGreaterThan(store.directoryTopologyRevision, lastTopology)
         lastTopology = store.directoryTopologyRevision
@@ -1245,10 +1416,6 @@ final class WorkspaceStoreTests: XCTestCase {
         lastTopology = store.directoryTopologyRevision
 
         try store.setPersonalPathFolderCollapseWindow(.oneWeek, forScopePath: "/projects/spiti")
-        XCTAssertGreaterThan(store.directoryTopologyRevision, lastTopology)
-        lastTopology = store.directoryTopologyRevision
-
-        store.setShowArchived(true, forScopePath: "/projects/spiti")
         XCTAssertGreaterThan(store.directoryTopologyRevision, lastTopology)
         lastTopology = store.directoryTopologyRevision
 
@@ -1297,6 +1464,21 @@ final class WorkspaceStoreTests: XCTestCase {
             ).value
             XCTAssertEqual(sig.isHidden(scopePath: path), expected, "Mismatch for \(path)")
         }
+    }
+
+    @MainActor
+    func testStoredViewRejectsInvalidRuleInsteadOfReturningEveryNote() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("spiti-invalid-view-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("note.md", text: "# Ordinary note\n")
+        store.edit("views/broken.md", text: "---\ntype: view\n---\n# Broken\n\n```spiti-view\n{\"where\":[\"text\",\"contains\"]}\n```\n")
+
+        guard case .invalidDefinition = store.resolveView(at: "views/broken.md") else {
+            return XCTFail("Expected the stored View to reject a rule with no operand")
+        }
+        XCTAssertNotNil(store.view(at: "views/broken.md"))
     }
 
     @MainActor

@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Result, bail, ensure};
-use loro::{ExportMode, VersionVector};
+use loro::VersionVector;
 use uuid::Uuid;
 
 use crate::{
@@ -44,6 +44,22 @@ impl CatalogCache {
             .entry(key)
             .or_default()
             .push(CatalogEntry { document: id, path });
+    }
+
+    fn record_move(&mut self, id: Uuid, old_path: &WorkspacePath, new_path: WorkspacePath) {
+        let old_key = old_path.comparison_key();
+        if let Some(group) = self.claims.get_mut(&old_key) {
+            group.retain(|entry| entry.document != id);
+            if group.is_empty() {
+                self.claims.remove(&old_key);
+            }
+        }
+        let new_key = new_path.comparison_key();
+        self.catalog.record_move(id, new_path.clone());
+        self.claims.entry(new_key).or_default().push(CatalogEntry {
+            document: id,
+            path: new_path,
+        });
     }
 
     fn record_delete(&mut self, id: Uuid, path: &WorkspacePath) {
@@ -170,7 +186,9 @@ impl<'a> FolderProjection<'a> {
         ensure_unrestricted_folder_scope(self.store)?;
         let local_unlinked = self.files.uses_ignore_rules() && !self.store.contains(PEOPLE_ROOM)?;
         let (mut changed, paths, mut catalog_vv) = self.prepare_reconcile_notes()?;
-        changed |= self.reconcile_note_batch(&paths, &mut catalog_vv)?;
+        let mut pending_checked = Vec::new();
+        changed |= self.reconcile_note_batch(&paths, &mut catalog_vv, &mut pending_checked)?;
+        changed |= self.flush_pending_checked_sync(&pending_checked)?;
         if !local_unlinked {
             changed |= self.reconcile_assets()?;
             changed |= self.reconcile_settings()?;
@@ -208,11 +226,21 @@ impl<'a> FolderProjection<'a> {
             FolderProjection::new(&mut guard, files)
                 .prepare_reconcile_notes_with_disk_paths(disk.notes)?
         };
+        let mut pending_checked = Vec::new();
         for chunk in paths.chunks(RECONCILE_CHUNK_SIZE) {
             std::thread::yield_now();
             let mut guard = store.lock().map_err(|_| lock_err())?;
+            changed |= FolderProjection::new(&mut guard, files).reconcile_note_batch(
+                chunk,
+                &mut catalog_vv,
+                &mut pending_checked,
+            )?;
+        }
+        if !pending_checked.is_empty() {
+            std::thread::yield_now();
+            let mut guard = store.lock().map_err(|_| lock_err())?;
             changed |= FolderProjection::new(&mut guard, files)
-                .reconcile_note_batch(chunk, &mut catalog_vv)?;
+                .flush_pending_checked_sync(&pending_checked)?;
         }
         if !local_unlinked {
             let (assets_changed, asset_paths, mut assets_vv) = {
@@ -311,6 +339,91 @@ impl<'a> FolderProjection<'a> {
         Ok(changed)
     }
 
+    /// Reconciles active catalog entries whose path changed in place (remote or conflict moves)
+    /// against `file_projection` BEFORE `reconcile_note_batch` runs, so moved notes are never
+    /// tombstoned as missing disk files or duplicated at their old path.
+    ///
+    /// Runs in two phases (unlink all old paths first, then project all new paths) so A<->B
+    /// swaps and A->B->C rename chains never collide on disk.
+    fn reconcile_remote_moves(&mut self) -> Result<bool> {
+        let mut changed = false;
+        let catalog = Catalog::load(&self.store.load(CATALOG_ROOM)?.document)?;
+        let entries: Vec<_> = catalog.entries().collect();
+
+        // Track which disk paths are already owned by another active note's current projection
+        // so we never merge or unlink a sibling active note's file.
+        let mut active_disk_owners: BTreeMap<String, String> = BTreeMap::new();
+        for entry in &entries {
+            let room = format!("note/{}", entry.document);
+            if let Some(job) = self.store.projection(&room)?
+                && job.path == entry.path.as_str()
+                && job.expected.is_some()
+            {
+                active_disk_owners.insert(entry.path.comparison_key(), room);
+            }
+        }
+
+        let mut staged_moves: Vec<(FileProjection, RoomCheckpoint)> = Vec::new();
+        for entry in entries {
+            let room = format!("note/{}", entry.document);
+            let Some(mut job) = self.store.projection(&room)? else {
+                continue;
+            };
+            if job.path == entry.path.as_str() {
+                continue;
+            }
+            let Ok(old_path) = WorkspacePath::parse(&job.path) else {
+                continue;
+            };
+            let checkpoint = self.store.load(&room)?;
+            let old_key = old_path.comparison_key();
+            let owned_by_other_active = active_disk_owners
+                .get(&old_key)
+                .is_some_and(|owner| owner != &room);
+            if job.expected.is_some() && !owned_by_other_active {
+                let old_disk = self.files.read(&old_path)?;
+                if let Some(disk_text) = old_disk.as_deref() {
+                    let observed_hash = blake3::hash(disk_text.as_bytes());
+                    let observed = observed_hash.to_hex().to_string();
+                    if job.expected.as_deref() != Some(observed.as_str()) {
+                        // Preserve any local external edit made at the old path before moving it.
+                        let base = VersionVector::decode(&job.expected_version).unwrap_or_default();
+                        let _ = crate::workspace::apply_note_edit_at_version(
+                            self.store,
+                            &checkpoint.document,
+                            &base,
+                            None,
+                            disk_text,
+                            unix_timestamp_ms(),
+                        )?;
+                        self.store.save(&room, &checkpoint)?;
+                    }
+                    // Unlink old path first (required on case-insensitive APFS for case-only
+                    // renames where RENAME_SWAP preserves old casing and RENAME_EXCL fails).
+                    match self.files.remove_if_unmodified(&old_path, observed_hash) {
+                        Ok(true) => {}
+                        Ok(false) | Err(_) => {
+                            // File changed concurrently between read and unlink; defer to next pass.
+                            continue;
+                        }
+                    }
+                }
+            }
+            job.path = entry.path.as_str().to_owned();
+            job.expected = None;
+            job.expected_version = checkpoint.document.oplog_vv().encode();
+            job.pending = true;
+            self.store.save_with_projection(&[], Some(&job))?;
+            staged_moves.push((job, checkpoint));
+            changed = true;
+        }
+
+        for (job, checkpoint) in staged_moves {
+            self.finish_projection(job, &checkpoint)?;
+        }
+        Ok(changed)
+    }
+
     pub(crate) fn prepare_reconcile_notes(&mut self) -> Result<(bool, Vec<String>, Vec<u8>)> {
         let disk_paths = self.files.list()?;
         self.prepare_reconcile_notes_with_disk_paths(disk_paths)
@@ -337,6 +450,7 @@ impl<'a> FolderProjection<'a> {
 
         changed |= self.resolve_catalog_conflicts()?;
         changed |= self.cleanup_tombstoned_notes()?;
+        changed |= self.reconcile_remote_moves()?;
 
         let catalog_doc = self.store.load(CATALOG_ROOM)?;
         let catalog_vv = catalog_doc.document.oplog_vv().encode();
@@ -360,6 +474,7 @@ impl<'a> FolderProjection<'a> {
         &mut self,
         paths: &[String],
         catalog_vv: &mut Vec<u8>,
+        pending_checked: &mut Vec<(WorkspacePath, Option<String>, String)>,
     ) -> Result<bool> {
         ensure_unrestricted_folder_scope(self.store)?;
         let mut changed = false;
@@ -367,11 +482,12 @@ impl<'a> FolderProjection<'a> {
         if current_vv != *catalog_vv {
             changed |= self.resolve_catalog_conflicts()?;
             changed |= self.cleanup_tombstoned_notes()?;
+            changed |= self.reconcile_remote_moves()?;
         }
         let mut cache: Option<CatalogCache> = None;
         for path in paths {
             let parsed = WorkspacePath::parse(path)?;
-            match self.reconcile_external_with_cache(&parsed, &mut cache) {
+            match self.reconcile_external_with_cache(&parsed, &mut cache, pending_checked) {
                 Ok(did_change) => changed |= did_change,
                 Err(_) => {
                     cache = None;
@@ -384,6 +500,30 @@ impl<'a> FolderProjection<'a> {
             None => self.store.load(CATALOG_ROOM)?.document.oplog_vv().encode(),
         };
         Ok(changed)
+    }
+
+    fn flush_pending_checked_sync(
+        &mut self,
+        pending_checked: &[(WorkspacePath, Option<String>, String)],
+    ) -> Result<bool> {
+        if pending_checked.is_empty() {
+            return Ok(false);
+        }
+        let planned = crate::workspace_ops::plan_checked_sync_updates(
+            self.store,
+            pending_checked,
+            &[],
+            &std::collections::BTreeMap::new(),
+        )?;
+        if planned.is_empty() {
+            return Ok(false);
+        }
+        let applied = crate::workspace_ops::apply_checked_sync_updates(
+            self.store,
+            Some(self.files),
+            &planned,
+        )?;
+        Ok(!applied.is_empty())
     }
 
     /// Deterministically resolves concurrent catalog conflicts (multiple active
@@ -1254,13 +1394,19 @@ impl<'a> FolderProjection<'a> {
     pub fn reconcile_external(&mut self, path: &WorkspacePath) -> Result<bool> {
         ensure_unrestricted_folder_scope(self.store)?;
         let mut cache = None;
-        self.reconcile_external_with_cache(path, &mut cache)
+        let mut pending_checked = Vec::new();
+        let mut changed =
+            self.reconcile_external_with_cache(path, &mut cache, &mut pending_checked)?;
+        drop(cache);
+        changed |= self.flush_pending_checked_sync(&pending_checked)?;
+        Ok(changed)
     }
 
     fn reconcile_external_with_cache(
         &mut self,
         path: &WorkspacePath,
         cache: &mut Option<CatalogCache>,
+        pending_checked: &mut Vec<(WorkspacePath, Option<String>, String)>,
     ) -> Result<bool> {
         let contents = self.files.read(path)?;
         if cache.is_none() {
@@ -1284,6 +1430,9 @@ impl<'a> FolderProjection<'a> {
                 note_map.insert("created", true)?;
                 note_map.insert("created_at_ms", now_ms)?;
                 note_map.insert("updated_at_ms", now_ms)?;
+                if let Some(kp) = crate::group_mobile::load_store_nostr_keypair(self.store) {
+                    note_map.insert("created_by", kp.npub())?;
+                }
                 checkpoint.document.get_text("content").insert(0, &text)?;
                 checkpoint.document.commit();
                 let projection = FileProjection {
@@ -1299,6 +1448,7 @@ impl<'a> FolderProjection<'a> {
                     Some(&projection),
                 )?;
                 cache.record_insert(id, path.clone());
+                pending_checked.push((path.clone(), None, text));
                 return Ok(true);
             }
             return Ok(false);
@@ -1331,9 +1481,8 @@ impl<'a> FolderProjection<'a> {
                 if !self.files.has_exact_casing(path)? {
                     return Ok(false);
                 }
-                // Case-only rename on disk (e.g. APFS `Notes.md` -> `notes.md`).
-                // Preserve `Catalog::validate_successor` by tombstoning the old UUID
-                // and creating a new entry with the observed casing.
+                // Case-only rename on disk (e.g. APFS `Notes.md` -> `notes.md`):
+                // update `Catalog::paths[uuid]` in place so UUID, history, and `created_by` survive.
                 let observed = blake3::hash(disk_text.as_bytes()).to_hex().to_string();
                 let merged_text =
                     if projection.as_ref().and_then(|p| p.expected.as_ref()) == Some(&observed) {
@@ -1345,77 +1494,46 @@ impl<'a> FolderProjection<'a> {
                             .transpose()?
                             .unwrap_or_default();
                         if checkpoint.document.oplog_vv().includes_vv(&base) {
-                            let branch = checkpoint
-                                .document
-                                .fork_at(&checkpoint.document.vv_to_frontiers(&base))?;
-                            branch
-                                .get_text("content")
-                                .update(&disk_text, Default::default())?;
-                            branch.commit();
-                            checkpoint
-                                .document
-                                .import(&branch.export(ExportMode::updates(&base))?)?;
+                            let _ = crate::workspace::apply_note_edit_at_version(
+                                self.store,
+                                &checkpoint.document,
+                                &base,
+                                None,
+                                &disk_text,
+                                unix_timestamp_ms(),
+                            )?;
                             checkpoint.document.get_text("content").to_string()
                         } else {
                             disk_text.clone()
                         }
                     };
 
-                let new_id = Uuid::new_v4();
-                let new_room = format!("note/{new_id}");
-                let new_checkpoint = self.store.load(&new_room)?;
-                let now_ms = unix_timestamp_ms();
-                let preserved_created_at_ms =
-                    crate::history::note_created_at_ms(&checkpoint.document);
-                let note_map = new_checkpoint.document.get_map("note");
-                note_map.insert("created", true)?;
-                note_map.insert(
-                    "created_at_ms",
-                    if preserved_created_at_ms > 0 {
-                        preserved_created_at_ms
-                    } else {
-                        now_ms
-                    },
-                )?;
-                note_map.insert("updated_at_ms", now_ms)?;
-                new_checkpoint
-                    .document
-                    .get_text("content")
-                    .insert(0, &merged_text)?;
-                new_checkpoint.document.commit();
+                cache
+                    .catalog
+                    .move_path(&cache.doc.document, entry.document, path, None)?;
 
-                cache.catalog.delete(&cache.doc.document, entry.document)?;
-                cache.catalog.insert(&cache.doc.document, new_id, path)?;
-
-                if let Some(mut old_job) = projection {
-                    old_job.expected = None;
-                    old_job.pending = false;
-                    self.store.save_with_projection(&[], Some(&old_job))?;
-                }
-
-                let new_job = FileProjection {
-                    room: new_room.clone(),
+                let updated_job = FileProjection {
+                    room: room.clone(),
                     path: path.as_str().to_owned(),
                     job: Uuid::new_v4(),
                     expected: Some(observed),
-                    expected_version: new_checkpoint.document.oplog_vv().encode(),
+                    expected_version: checkpoint.document.oplog_vv().encode(),
                     pending: merged_text != disk_text,
                 };
                 self.store.save_with_projection(
-                    &[(CATALOG_ROOM, &cache.doc), (&new_room, &new_checkpoint)],
-                    Some(&new_job),
+                    &[(CATALOG_ROOM, &cache.doc), (&room, &checkpoint)],
+                    Some(&updated_job),
                 )?;
-                cache.record_delete(entry.document, &entry.path);
-                cache.record_insert(new_id, path.clone());
+                cache.record_move(entry.document, &entry.path, path.clone());
                 if merged_text != disk_text {
-                    self.finish_projection(new_job, &new_checkpoint)?;
+                    self.finish_projection(updated_job, &checkpoint)?;
                 }
                 return Ok(true);
             }
         }
         let Some(mut text) = contents else {
             if let Some(mut job) = projection {
-                if job.expected.is_some() {
+                if job.expected.is_some() && job.path == entry.path.as_str() {
                     cache.catalog.delete(&cache.doc.document, entry.document)?;
                     job.expected = None;
                     job.pending = false;
@@ -1487,6 +1605,7 @@ impl<'a> FolderProjection<'a> {
             self.store.save_with_projection(&[], Some(&projection))?;
             return Ok(false);
         }
+        let before_markdown = checkpoint.document.get_text("content").to_string();
         let base = projection
             .as_ref()
             .map(|job| VersionVector::decode(&job.expected_version))
@@ -1500,6 +1619,7 @@ impl<'a> FolderProjection<'a> {
             &text,
             unix_timestamp_ms(),
         )?;
+        let after_markdown = checkpoint.document.get_text("content").to_string();
         let job = FileProjection {
             room,
             path: path.as_str().to_owned(),
@@ -1513,6 +1633,9 @@ impl<'a> FolderProjection<'a> {
         self.finish_projection(job, &checkpoint)?;
         if let Some((id, hash)) = displaced_edit {
             self.files.remove_displaced(path, id, hash)?;
+        }
+        if before_markdown != after_markdown {
+            pending_checked.push((path.clone(), Some(before_markdown), after_markdown));
         }
         Ok(true)
     }
@@ -1538,11 +1661,32 @@ impl<'a> FolderProjection<'a> {
         path: &WorkspacePath,
         checkpoint: &RoomCheckpoint,
     ) -> Result<()> {
+        let _ = self.project_or_reconcile_room_at_path_no_checked_sync(room, path, checkpoint)?;
+        Ok(())
+    }
+
+    /// Non-flushing projection used by `save_notes_inner`, `apply_note_edit_inner`, and
+    /// `apply_checked_sync_updates`. Never re-enters checked-sync propagation; returns
+    /// `Some(merged_markdown)` when an external disk edit was merged during projection.
+    pub(crate) fn project_or_reconcile_room_at_path_no_checked_sync(
+        &mut self,
+        room: &str,
+        path: &WorkspacePath,
+        checkpoint: &RoomCheckpoint,
+    ) -> Result<Option<String>> {
         let previous = self.store.projection(room)?;
         let disk_missing = self.files.read(path)?.is_none();
         if previous.as_ref().is_some_and(|job| job.pending) && !disk_missing {
-            let _ = self.reconcile_external(path)?;
-            return Ok(());
+            let mut cache = None;
+            let mut ignored_pending = Vec::new();
+            let changed =
+                self.reconcile_external_with_cache(path, &mut cache, &mut ignored_pending)?;
+            return Ok(changed.then(|| {
+                self.store
+                    .load(room)
+                    .map(|cp| cp.document.get_text("content").to_string())
+                    .unwrap_or_default()
+            }));
         }
         let expected_str = if disk_missing {
             None
@@ -1571,7 +1715,8 @@ impl<'a> FolderProjection<'a> {
                 job.expected = Some(blake3::hash(text.as_bytes()).to_hex().to_string());
                 job.expected_version = checkpoint.document.oplog_vv().encode();
                 job.pending = false;
-                self.store.save_with_projection(&[], Some(&job))
+                self.store.save_with_projection(&[], Some(&job))?;
+                Ok(None)
             }
             ProjectionOutcome::ExternalEdit => {
                 if self.files.read(path)?.is_none() {
@@ -1583,15 +1728,32 @@ impl<'a> FolderProjection<'a> {
                         job.expected = Some(blake3::hash(text.as_bytes()).to_hex().to_string());
                         job.expected_version = checkpoint.document.oplog_vv().encode();
                         job.pending = false;
-                        return self.store.save_with_projection(&[], Some(&job));
+                        self.store.save_with_projection(&[], Some(&job))?;
+                        return Ok(None);
                     }
                 }
-                let _ = self.reconcile_external(path)?;
-                Ok(())
+                let mut cache = None;
+                let mut ignored_pending = Vec::new();
+                let changed =
+                    self.reconcile_external_with_cache(path, &mut cache, &mut ignored_pending)?;
+                Ok(changed.then(|| {
+                    self.store
+                        .load(room)
+                        .map(|cp| cp.document.get_text("content").to_string())
+                        .unwrap_or_default()
+                }))
             }
             ProjectionOutcome::DisplacedExternalEdit { .. } => {
-                let _ = self.reconcile_external(path)?;
-                Ok(())
+                let mut cache = None;
+                let mut ignored_pending = Vec::new();
+                let changed =
+                    self.reconcile_external_with_cache(path, &mut cache, &mut ignored_pending)?;
+                Ok(changed.then(|| {
+                    self.store
+                        .load(room)
+                        .map(|cp| cp.document.get_text("content").to_string())
+                        .unwrap_or_default()
+                }))
             }
         }
     }
@@ -1751,45 +1913,10 @@ pub(crate) fn resolve_catalog_conflicts_in_doc(
             let disambiguated = disambiguated_note_path(&loser.path, loser.document, &used_keys)?;
             used_keys.insert(disambiguated.comparison_key());
 
-            let mut new_id = deterministic_conflict_uuid("spiti-conflict-note", loser.document);
-            if catalog.entries().any(|e| e.document == new_id)
-                || catalog.tombstoned_entries().any(|e| e.document == new_id)
-            {
-                new_id = Uuid::new_v4();
-            }
+            catalog.move_path(&catalog_doc.document, loser.document, &disambiguated, None)?;
+            catalog.record_move(loser.document, disambiguated);
 
-            let loser_checkpoint = store.load(&loser_room)?;
-            let loser_text = loser_checkpoint.document.get_text("content").to_string();
-            let new_room = format!("note/{new_id}");
-            let new_checkpoint = store.load(&new_room)?;
-            if new_checkpoint.document.oplog_vv().is_empty() {
-                let now_ms = unix_timestamp_ms();
-                let preserved_created_at_ms =
-                    crate::history::note_created_at_ms(&loser_checkpoint.document);
-                let note_map = new_checkpoint.document.get_map("note");
-                note_map.insert("created", true)?;
-                note_map.insert(
-                    "created_at_ms",
-                    if preserved_created_at_ms > 0 {
-                        preserved_created_at_ms
-                    } else {
-                        now_ms
-                    },
-                )?;
-                note_map.insert("updated_at_ms", now_ms)?;
-                new_checkpoint
-                    .document
-                    .get_text("content")
-                    .insert(0, &loser_text)?;
-                new_checkpoint.document.commit();
-            }
-
-            catalog.delete(&catalog_doc.document, loser.document)?;
-            catalog.insert(&catalog_doc.document, new_id, &disambiguated)?;
-            catalog.record_delete(loser.document);
-            catalog.record_insert(new_id, disambiguated);
-
-            store.save_all(&[(CATALOG_ROOM, catalog_doc), (&new_room, &new_checkpoint)])?;
+            store.save(CATALOG_ROOM, catalog_doc)?;
             changed = true;
         }
     }
@@ -1801,13 +1928,6 @@ fn unix_timestamp_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as i64)
         .unwrap_or(0)
-}
-
-fn deterministic_conflict_uuid(namespace: &str, original: Uuid) -> Uuid {
-    let hash = blake3::hash(format!("{namespace}:{original}").as_bytes());
-    let mut bytes = [0u8; 16];
-    bytes.copy_from_slice(&hash.as_bytes()[..16]);
-    Uuid::from_bytes(bytes)
 }
 
 fn disambiguated_note_path(
@@ -1863,8 +1983,11 @@ mod tests {
         let first_chunk = chunks.next().expect("first chunk");
         let second_chunk = chunks.next().expect("second chunk");
 
-        FolderProjection::new(&mut store, &root)
-            .reconcile_note_batch(first_chunk, &mut catalog_vv)?;
+        FolderProjection::new(&mut store, &root).reconcile_note_batch(
+            first_chunk,
+            &mut catalog_vv,
+            &mut Vec::new(),
+        )?;
 
         // Simulate a remote peer tombstoning `note-0069.md` in CATALOG_ROOM between chunks.
         let catalog_doc = store.load(CATALOG_ROOM)?;
@@ -1876,8 +1999,11 @@ mod tests {
         catalog.delete(&catalog_doc.document, target.document)?;
         store.save(CATALOG_ROOM, &catalog_doc)?;
 
-        FolderProjection::new(&mut store, &root)
-            .reconcile_note_batch(second_chunk, &mut catalog_vv)?;
+        FolderProjection::new(&mut store, &root).reconcile_note_batch(
+            second_chunk,
+            &mut catalog_vv,
+            &mut Vec::new(),
+        )?;
 
         let after_catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
         let resurrected: Vec<_> = after_catalog

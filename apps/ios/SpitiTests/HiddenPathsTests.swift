@@ -269,10 +269,10 @@ final class HiddenPathsTests: XCTestCase {
         store.edit("projects/spiti.md", text: "# Spiti\n")
         store.edit("views/todos.md", text: "---\ntype: view\nview_as: todos\n---\n# Todos\n")
         store.edit("views/work-board.md", text: "---\ntype: view\nview_as: kanban\n---\n# Work Board\n")
-        try store.setPinned(true, path: "views/todos.md")
+        try store.setPinned(true, path: "views/todos.md", in: .default)
 
         XCTAssertTrue(store.sidebarTree.contains(where: { $0.childDirectory.lowercased() == "views" }))
-        XCTAssertTrue(store.pinnedEntries.contains(where: { $0.path == "views/todos.md" }))
+        XCTAssertTrue(store.pinnedEntries(for: .default).contains(where: { $0.path == "views/todos.md" }))
         XCTAssertFalse(store.hasAnyHiddenPaths)
 
         // Hide /views (shared .settings.json)
@@ -289,7 +289,7 @@ final class HiddenPathsTests: XCTestCase {
             "/views should disappear from Notes tree when hidden"
         )
         XCTAssertTrue(
-            store.pinnedEntries.contains(where: { $0.path == "views/todos.md" }),
+            store.pinnedEntries(for: .default).contains(where: { $0.path == "views/todos.md" }),
             "Pinned views inside /views must remain visible in Pinned"
         )
         XCTAssertTrue(

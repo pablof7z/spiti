@@ -478,8 +478,7 @@ struct LauncherReservedKeys {
         case moveUp
         case moveDown
         case shiftSubmit
-        case commandSubmit
-        case commandShiftSubmit
+        case dispositionSubmit(NavigationModifierAction)
     }
 
     struct Entry: Equatable, Sendable {
@@ -488,7 +487,10 @@ struct LauncherReservedKeys {
         let title: String
     }
 
-    static func entries(isMac: Bool) -> [Entry] {
+    static func entries(
+        isMac: Bool,
+        modifierMap: NavigationModifierMap = .defaults
+    ) -> [Entry] {
         var list: [Entry] = [
             Entry(binding: HotkeyBinding(key: .character("1"), modifiers: .command), action: .selectTab(.pinned), title: "Launcher: Pinned Tab"),
             Entry(binding: HotkeyBinding(key: .character("2"), modifiers: .command), action: .selectTab(.recent), title: "Launcher: Recent Tab"),
@@ -496,21 +498,40 @@ struct LauncherReservedKeys {
             Entry(binding: HotkeyBinding(key: .character("4"), modifiers: .command), action: .selectTab(.paths), title: "Launcher: Paths Tab"),
             Entry(binding: HotkeyBinding(key: .character("p"), modifiers: .control), action: .moveUp, title: "Launcher: Previous Result"),
             Entry(binding: HotkeyBinding(key: .character("n"), modifiers: .control), action: .moveDown, title: "Launcher: Next Result"),
-            Entry(binding: HotkeyBinding(key: .returnKey, modifiers: .shift), action: .shiftSubmit, title: "Launcher: Alternate Submit"),
         ]
+        if !isMac || modifierMap.action(for: .shift) == nil {
+            list.append(Entry(
+                binding: HotkeyBinding(key: .returnKey, modifiers: .shift),
+                action: .shiftSubmit,
+                title: "Launcher: Alternate Submit"
+            ))
+        }
         if isMac {
-            list.append(Entry(binding: HotkeyBinding(key: .returnKey, modifiers: .command), action: .commandSubmit, title: "Launcher: Open in New Tab"))
-            list.append(Entry(binding: HotkeyBinding(key: .returnKey, modifiers: [.command, .shift]), action: .commandShiftSubmit, title: "Launcher: Open in Split"))
+            for action in NavigationModifierAction.allCases {
+                guard let mods = modifierMap.modifiers(for: action), !mods.isEmpty else { continue }
+                list.append(Entry(
+                    binding: HotkeyBinding(key: .returnKey, modifiers: mods),
+                    action: .dispositionSubmit(action),
+                    title: "Launcher: Open \(action.feedforwardSuffix)"
+                ))
+            }
         }
         return list
     }
 
-    static func bindingSet(isMac: Bool) -> Set<HotkeyBinding> {
-        Set(entries(isMac: isMac).map(\.binding))
+    static func bindingSet(
+        isMac: Bool,
+        modifierMap: NavigationModifierMap = .defaults
+    ) -> Set<HotkeyBinding> {
+        Set(entries(isMac: isMac, modifierMap: modifierMap).map(\.binding))
     }
 
-    static func reservedEntry(for binding: HotkeyBinding, isMac: Bool) -> Entry? {
-        entries(isMac: isMac).first(where: { $0.binding == binding })
+    static func reservedEntry(
+        for binding: HotkeyBinding,
+        isMac: Bool,
+        modifierMap: NavigationModifierMap = .defaults
+    ) -> Entry? {
+        entries(isMac: isMac, modifierMap: modifierMap).first(where: { $0.binding == binding })
     }
 }
 
@@ -664,6 +685,21 @@ enum CommandRegistry {
             category: .navigation, scope: .global, host: .viewLocal, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("t"), modifiers: [.command, .shift]),
             iPadDefault: HotkeyBinding(key: .character("t"), modifiers: .command)
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.layoutNew, title: "Layout: New Layout…", subtitle: "Create a live workspace layout",
+            category: .navigation, scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
+            macDefault: nil, iPadDefault: nil
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.layoutEditCurrent, title: "Layout: Edit Current Layout…", subtitle: "Rename, change icon, or edit workspace roots",
+            category: .navigation, scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
+            macDefault: nil, iPadDefault: nil
+        ),
+        BuiltInCommandDefinition(
+            id: CommandID.layoutDeleteCurrent, title: "Layout: Delete Current Layout…", subtitle: "Remove the active custom layout",
+            category: .navigation, scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
+            macDefault: nil, iPadDefault: nil
         ),
 
         // Tabs (Mac)
@@ -840,6 +876,14 @@ enum CommandRegistry {
 }
 
 /// Entry rendered in `CommandMenu("Shortcuts")` for user-bound non-menu targets.
+struct DynamicLayoutCommand: Identifiable, Equatable, Sendable {
+    let layoutID: WorkspaceLayoutID
+    let title: String
+
+    var id: String { CommandID.switchLayout(id: layoutID) }
+    var target: CommandTarget { .command(id: id) }
+}
+
 struct CustomShortcutEntry: Identifiable, Equatable, Sendable {
     let target: CommandTarget
     let binding: HotkeyBinding
@@ -871,6 +915,7 @@ enum KeymapConflict: Equatable, Sendable {
 final class KeymapStore: ObservableObject {
     static let shared = KeymapStore()
     static let storageKey = "spiti.keymap.v2"
+    static let navigationModifiersStorageKey = "spiti.navigationModifierMap.v1"
 
     private struct PersistedPayload: Codable {
         struct OverrideRecord: Codable {
@@ -886,6 +931,8 @@ final class KeymapStore: ObservableObject {
 
     @Published private(set) var overrides: [CommandTarget: KeymapOverride] = [:]
     @Published private(set) var presets: [LauncherPreset] = []
+    @Published private(set) var dynamicLayoutCommands: [DynamicLayoutCommand] = []
+    @Published private(set) var navigationModifiers: NavigationModifierMap = .defaults
 
     /// True while the user is actively recording a hotkey in Settings or Launcher.
     /// While true, app-level menu shortcuts are temporarily suspended so any
@@ -904,6 +951,7 @@ final class KeymapStore: ObservableObject {
         let loaded = Self.load(from: defaults)
         self.overrides = loaded.overrides
         self.presets = loaded.presets
+        self.navigationModifiers = Self.loadNavigationModifiers(from: defaults)
     }
 
     // MARK: - Built-In Queries
@@ -960,7 +1008,7 @@ final class KeymapStore: ObservableObject {
         guard !isRecording else { return nil }
         guard let bound = binding(for: target) else { return nil }
         if isLauncherOpen && CommandRegistry.scope(for: target) == .global {
-            if LauncherReservedKeys.bindingSet(isMac: isMac).contains(bound) {
+            if LauncherReservedKeys.bindingSet(isMac: isMac, modifierMap: navigationModifiers).contains(bound) {
                 return nil
             }
             if activeLauncherScopedBindings().contains(where: { $0.binding == bound }) {
@@ -990,8 +1038,12 @@ final class KeymapStore: ObservableObject {
         overrides[target] != nil
     }
 
+    var hasCustomizedNavigationModifiers: Bool {
+        navigationModifiers != .defaults
+    }
+
     var hasCustomizations: Bool {
-        !overrides.isEmpty
+        !overrides.isEmpty || hasCustomizedNavigationModifiers
     }
 
     /// User-bound targets that are not already hosted in `File`/`Edit`/`Go`, view-local toolbars, or Launcher.
@@ -1020,7 +1072,11 @@ final class KeymapStore: ObservableObject {
         let scope = CommandRegistry.scope(for: target)
 
         if scope == .launcher,
-           let reserved = LauncherReservedKeys.reservedEntry(for: candidate, isMac: isMac) {
+           let reserved = LauncherReservedKeys.reservedEntry(
+               for: candidate,
+               isMac: isMac,
+               modifierMap: navigationModifiers
+           ) {
             return .launcherReserved(title: reserved.title)
         }
 
@@ -1051,6 +1107,9 @@ final class KeymapStore: ObservableObject {
     func title(for target: CommandTarget) -> String {
         if let def = CommandRegistry.definition(for: target) {
             return def.title
+        }
+        if let layoutCmd = dynamicLayoutCommands.first(where: { $0.target == target }) {
+            return layoutCmd.title
         }
         if case .launcherPreset(let id) = target,
            let preset = preset(id: id) {
@@ -1108,9 +1167,61 @@ final class KeymapStore: ObservableObject {
         persistAndNotify()
     }
 
+    func pruneOverride(for target: CommandTarget) {
+        guard overrides.removeValue(forKey: target) != nil else { return }
+        persistAndNotify()
+    }
+
+    func syncDynamicLayoutCommands(_ layouts: [WorkspaceLayoutDefinition]) {
+        let next = layouts.map { layout in
+            DynamicLayoutCommand(
+                layoutID: layout.id,
+                title: "Layout: Switch to \(layout.name)"
+            )
+        }
+        if dynamicLayoutCommands != next {
+            dynamicLayoutCommands = next
+        }
+        var didUpdateOverride = false
+        for cmd in next {
+            if case .custom(let binding, let oldTitle) = overrides[cmd.target],
+               oldTitle != cmd.title {
+                overrides[cmd.target] = .custom(binding: binding, lastKnownTitle: cmd.title)
+                didUpdateOverride = true
+            }
+        }
+        if didUpdateOverride {
+            persistAndNotify()
+        }
+    }
+
+    func setNavigationModifiers(_ modifiers: NavigationModifiers?, for action: NavigationModifierAction) {
+        var next = navigationModifiers
+        next.set(modifiers, for: action)
+        guard next != navigationModifiers else { return }
+        navigationModifiers = next
+        Self.saveNavigationModifiers(next, to: defaults)
+        notifyMenuSystemChanged()
+    }
+
+    func resetNavigationModifiers() {
+        guard navigationModifiers != .defaults else { return }
+        navigationModifiers = .defaults
+        Self.saveNavigationModifiers(.defaults, to: defaults)
+        notifyMenuSystemChanged()
+    }
+
     func resetAll() {
-        guard !overrides.isEmpty else { return }
-        overrides.removeAll()
+        let hadOverrides = !overrides.isEmpty
+        let hadNavModifiers = navigationModifiers != .defaults
+        guard hadOverrides || hadNavModifiers else { return }
+        if hadOverrides {
+            overrides.removeAll()
+        }
+        if hadNavModifiers {
+            navigationModifiers = .defaults
+            Self.saveNavigationModifiers(.defaults, to: defaults)
+        }
         persistAndNotify()
     }
 
@@ -1185,6 +1296,27 @@ final class KeymapStore: ObservableObject {
         encoder.outputFormatting = [.sortedKeys]
         if let data = try? encoder.encode(payload) {
             defaults.set(data, forKey: storageKey)
+        }
+    }
+
+    private static func loadNavigationModifiers(from defaults: UserDefaults) -> NavigationModifierMap {
+        guard let data = defaults.data(forKey: navigationModifiersStorageKey),
+              let decoded = try? JSONDecoder().decode(NavigationModifierMap.self, from: data)
+        else {
+            return .defaults
+        }
+        return decoded
+    }
+
+    private static func saveNavigationModifiers(_ map: NavigationModifierMap, to defaults: UserDefaults) {
+        if map == .defaults {
+            defaults.removeObject(forKey: navigationModifiersStorageKey)
+            return
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        if let data = try? encoder.encode(map) {
+            defaults.set(data, forKey: navigationModifiersStorageKey)
         }
     }
 }

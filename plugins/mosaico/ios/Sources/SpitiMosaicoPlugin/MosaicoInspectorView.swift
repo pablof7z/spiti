@@ -85,7 +85,7 @@ public struct MosaicoNoteBindingControlsView: View {
 
     @MainActor
     private func syncFromContext() {
-        let props = context.noteProperties(for: noteLogicalPath)
+        let props = context.workspace.noteSummary(for: noteLogicalPath)?.properties ?? [:]
         isEnabled = props["mosaico"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "true"
         let currentAgent = MosaicoUIPlugin.normalizeAgentHandle(props["mosaico-agent"] ?? "")
         boundAgent = currentAgent
@@ -237,7 +237,7 @@ public struct MosaicoInspectorView: View {
     private func reload() async {
         isLoading = true
         defer { isLoading = false }
-        let props = context.noteProperties(for: noteLogicalPath)
+        let props = context.workspace.noteSummary(for: noteLogicalPath)?.properties ?? [:]
         guard let rawHandle = props["mosaico-agent"]?.trimmingCharacters(in: .whitespacesAndNewlines),
               !rawHandle.isEmpty else {
             errorMessage = "No `mosaico-agent` assigned to this note."

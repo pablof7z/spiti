@@ -35,7 +35,7 @@ final class PluginHostTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
-        store.pluginHost.attach(store: store, openPathHandler: { _ in })
+        store.pluginHost.attach(store: store)
 
         let compiledIDs = GeneratedPluginRegistry.compiledUIPlugins().map(\.pluginID)
         let entries = store.pluginHost.appSettingsEntries()
@@ -102,7 +102,7 @@ final class PluginHostTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
-        store.pluginHost.attach(store: store, openPathHandler: { _ in })
+        store.pluginHost.attach(store: store)
 
         XCTAssertTrue(store.pluginHost.enabledPluginIDs.isEmpty)
         try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
@@ -178,7 +178,7 @@ final class PluginHostTests: XCTestCase {
     func testEditorDecorationsCacheAvoidsRepeatedPluginCallsUntilRevisionChanges() {
         final class CountingDecorationPlugin:
             SpitiUIPlugin,
-            PluginFencedBlockProviding,
+            PluginBlockProviding,
             PluginEditorDecorationProviding
         {
             let pluginID = "counting-deco"
@@ -188,13 +188,12 @@ final class PluginHostTests: XCTestCase {
             var decorationCount = 1
             var bumpOnCall = false
 
-            func makeFencedBlockView(
-                language: String,
-                source: String,
-                noteLogicalPath: String,
+            func makeBlockView(
+                input: PluginBlockInput,
+                actions: PluginBlockActions,
                 context: any PluginHostContext
             ) -> AnyView? {
-                AnyView(Text(source))
+                AnyView(Text(input.source))
             }
 
             func editorDecorations(
@@ -223,8 +222,37 @@ final class PluginHostTests: XCTestCase {
 
         XCTAssertEqual(host.registeredFenceLanguages(for: []), [])
         XCTAssertEqual(host.registeredFenceLanguages(for: [plugin.pluginID]), ["countinglang"])
-        XCTAssertNotNil(host.makeFencedBlockView(language: "CountingLang", source: "x", noteLogicalPath: "/note"))
-        XCTAssertNil(host.makeFencedBlockView(language: "unknown", source: "x", noteLogicalPath: "/note"))
+        let noopActions = PluginBlockActions(
+            updateSource: { _, _ in },
+            claimFocus: {},
+            releaseFocus: {},
+            exitFocus: { _ in },
+            requestBlockSelection: {}
+        )
+        XCTAssertNotNil(host.makeBlockView(
+            input: PluginBlockInput(
+                language: "CountingLang",
+                source: "x",
+                noteLogicalPath: "/note",
+                isSelected: false,
+                isFocused: false,
+                allowsEditing: true,
+                focusRequest: nil
+            ),
+            actions: noopActions
+        ))
+        XCTAssertNil(host.makeBlockView(
+            input: PluginBlockInput(
+                language: "unknown",
+                source: "x",
+                noteLogicalPath: "/note",
+                isSelected: false,
+                isFocused: false,
+                allowsEditing: true,
+                focusRequest: nil
+            ),
+            actions: noopActions
+        ))
 
         let first = host.editorDecorations(for: "/note")
         let second = host.editorDecorations(for: "/note")
@@ -300,7 +328,7 @@ final class PluginHostTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = try WorkspaceStore(rootDirectory: dir)
-        store.pluginHost.attach(store: store, openPathHandler: { _ in })
+        store.pluginHost.attach(store: store)
         try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
         try store.pluginHost.upsertMount(
             PluginMountBinding(
@@ -314,8 +342,8 @@ final class PluginHostTests: XCTestCase {
         let commands = store.pluginHost.launcherCommands()
         XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.command.title == "Mosaico: Mount Mosaico View" && $0.command.acceptsPathInput })
         XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.command.title == "Mosaico: Open Channels" })
-        XCTAssertTrue(store.pluginHost.pathExists("/projects/spiti/mosaico"))
-        XCTAssertFalse(store.pluginHost.pathExists("/projects/spiti/brand-new-mount"))
+        XCTAssertTrue(store.pluginHost.workspace.pathExists("/projects/spiti/mosaico"))
+        XCTAssertFalse(store.pluginHost.workspace.pathExists("/projects/spiti/brand-new-mount"))
     }
 
     func testPadPluginCreatesDecoratesAndFocusesAnchoredCard() async throws {
@@ -325,7 +353,7 @@ final class PluginHostTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
-        store.pluginHost.attach(store: store, openPathHandler: { _ in })
+        store.pluginHost.attach(store: store)
         try store.pluginHost.setPluginEnabled("pad", enabled: true)
 
         let markdown = "# Review Note\n\n🚀 Launch plan needs review.\n"
@@ -478,15 +506,32 @@ final class PluginHostTests: XCTestCase {
         let tabs = store.pluginHost.inspectorTabs(for: logicalPath)
         XCTAssertFalse(tabs.contains { $0.id == "pad" }, "Pad must not contribute an Inspector tab")
 
+        var presentedSheet: IdentifiedPluginSheet?
+        let sceneToken = store.pluginHost.registerScene(
+            sceneID: "test-pad-scene",
+            router: ScenePluginRouter(
+                openPath: { _, _ in },
+                openURL: { _ in },
+                openPluginPane: { _, _ in },
+                updatePluginPane: { _, _, _ in },
+                ownsPane: { _ in false },
+                selectedLogicalPath: { logicalPath },
+                presentSheet: { presentedSheet = $0 },
+                dismissSheet: { presentedSheet = nil }
+            )
+        )
+        defer { store.pluginHost.unregisterScene(sceneID: "test-pad-scene", token: sceneToken) }
+
         let overflowActions = store.pluginHost.pathOverflowActions(
             for: PluginResourceKind.note,
             logicalPath: logicalPath
         )
         let commentsAction = try XCTUnwrap(overflowActions.first { $0.id == "pad.comments" && $0.title == "Annotations…" })
-        XCTAssertNil(store.pluginHost.presentedSheet)
+        XCTAssertNil(presentedSheet)
         commentsAction.perform()
-        XCTAssertNotNil(store.pluginHost.presentedSheet, "Annotations… must present the Pad sheet")
+        XCTAssertNotNil(presentedSheet, "Annotations… must present the Pad sheet")
         store.pluginHost.dismissSheet()
+        XCTAssertNil(presentedSheet)
 
         // Anchored card and overlay composer views resolve cleanly
         XCTAssertNotNil(
@@ -510,7 +555,6 @@ final class PluginHostTests: XCTestCase {
         )
 
         // Launcher commands expose Comment Here and Annotations
-        store.pluginHost.selectedLogicalPathProvider = { logicalPath }
         let commands = store.pluginHost.launcherCommands()
         XCTAssertTrue(commands.contains { $0.pluginID == "pad" && $0.command.title == "Pad: Comment Here" })
         XCTAssertTrue(commands.contains { $0.pluginID == "pad" && $0.command.title == "Pad: Annotations" })
@@ -679,6 +723,7 @@ final class PluginHostTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
+        try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
         try store.notes.saveNote(
             path: "projects/spiti/work/alpha.md",
             markdown: "---\nmosaico-agent: flint-138-agy\nstatus: in-progress\n---\n# Alpha\n"
@@ -794,13 +839,13 @@ final class PluginHostTests: XCTestCase {
             markdown: "---\nmosaico-agent: spoofed-in-yaml\n---\n# Alpha\n"
         )
         try store.reload()
-        store.pluginHost.attach(store: store, openPathHandler: { _ in })
+        store.pluginHost.attach(store: store)
 
         XCTAssertTrue(store.pluginHost.computedPropertyDescriptors.isEmpty)
         XCTAssertTrue(store.pluginHost.pluginOwnedPropertyKeys.contains("mosaico"))
         XCTAssertTrue(store.pluginHost.pluginOwnedPropertyKeys.contains("mosaico-agent"))
         // Raw YAML cannot shadow plugin-owned `mosaico-agent`.
-        XCTAssertTrue(store.pluginHost.noteBindings(propertyKey: "mosaico-agent").isEmpty)
+        XCTAssertTrue(store.pluginHost.workspace.noteBindings(propertyKey: "mosaico-agent").isEmpty)
 
         try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
         _ = try store.notes.invokePluginNoteAction(
@@ -813,7 +858,7 @@ final class PluginHostTests: XCTestCase {
         )
         store.pluginHost.bumpNoteDataRevision()
 
-        let bindings = store.pluginHost.noteBindings(propertyKey: "mosaico-agent")
+        let bindings = store.pluginHost.workspace.noteBindings(propertyKey: "mosaico-agent")
         XCTAssertEqual(bindings.count, 1)
         XCTAssertEqual(bindings[0].logicalPath, "/projects/spiti/work/alpha")
         XCTAssertEqual(bindings[0].value, "flint-138-agy")
@@ -851,6 +896,7 @@ final class PluginHostTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
+        try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
         try store.notes.saveNote(
             path: "projects/spiti/work/alpha.md",
             markdown: "---\nmosaico-agent: flint-138-agy\n---\n# Alpha\n"
@@ -876,7 +922,7 @@ final class PluginHostTests: XCTestCase {
             viewAs: .notes
         )
         try store.saveViewNote(view, at: viewPath)
-        try store.setPinned(true, path: viewPath)
+        try store.setPinned(true, path: viewPath, in: .default)
 
         let initialSummary = try XCTUnwrap(
             store.sidebarPinnedViewSummariesByPath[viewPath.lowercased()]
@@ -934,7 +980,7 @@ final class PluginHostTests: XCTestCase {
             markdown: "---\nmosaico-agent: flint-138-agy\n---\n# Alpha\n"
         )
         try store.reload()
-        store.pluginHost.attach(store: store, openPathHandler: { _ in })
+        store.pluginHost.attach(store: store)
 
         try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
         let capturedSink = store.pluginHost.makeMetadataSink(for: "mosaico")
@@ -966,8 +1012,21 @@ final class PluginHostTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         try store.notes.saveNote(path: "review.md", markdown: "# Review\n")
         try store.reload()
-        store.pluginHost.attach(store: store, openPathHandler: { _ in })
-        store.pluginHost.selectedLogicalPathProvider = { "/review" }
+        store.pluginHost.attach(store: store)
+        let reviewSceneToken = store.pluginHost.registerScene(
+            sceneID: "test-review-scene",
+            router: ScenePluginRouter(
+                openPath: { _, _ in },
+                openURL: { _ in },
+                openPluginPane: { _, _ in },
+                updatePluginPane: { _, _, _ in },
+                ownsPane: { _ in false },
+                selectedLogicalPath: { "/review" },
+                presentSheet: { _ in },
+                dismissSheet: {}
+            )
+        )
+        defer { store.pluginHost.unregisterScene(sceneID: "test-review-scene", token: reviewSceneToken) }
         try store.pluginHost.setPluginEnabled("pad", enabled: true)
         try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
 
@@ -978,6 +1037,57 @@ final class PluginHostTests: XCTestCase {
         XCTAssertTrue(ids.contains("plugin.mosaico.mount-view"), "Expected plugin.mosaico.mount-view in \(ids)")
         XCTAssertFalse(ids.contains("plugin.mosaico.mosaico.mount-view"), "Double-prefixed mosaico ID must not appear")
         XCTAssertEqual(Set(ids).count, ids.count, "Canonical plugin command IDs must be unique")
+    }
+
+    func testWithActiveSceneRoutesOpenPluginPaneToInvokingScene() {
+        let host = SpitiPluginHost(uiPlugins: [])
+        var sceneAOpened: [PluginPaneDescriptor] = []
+        var sceneBOpened: [PluginPaneDescriptor] = []
+
+        let tokenA = host.registerScene(
+            sceneID: "scene-a",
+            router: ScenePluginRouter(
+                openPath: { _, _ in },
+                openURL: { _ in },
+                openPluginPane: { descriptor, _ in sceneAOpened.append(descriptor) },
+                updatePluginPane: { _, _, _ in },
+                ownsPane: { _ in false },
+                selectedLogicalPath: { "/a" },
+                presentSheet: { _ in },
+                dismissSheet: {}
+            )
+        )
+        let tokenB = host.registerScene(
+            sceneID: "scene-b",
+            router: ScenePluginRouter(
+                openPath: { _, _ in },
+                openURL: { _ in },
+                openPluginPane: { descriptor, _ in sceneBOpened.append(descriptor) },
+                updatePluginPane: { _, _, _ in },
+                ownsPane: { _ in false },
+                selectedLogicalPath: { "/b" },
+                presentSheet: { _ in },
+                dismissSheet: {}
+            )
+        )
+        defer {
+            host.unregisterScene(sceneID: "scene-a", token: tokenA)
+            host.unregisterScene(sceneID: "scene-b", token: tokenB)
+        }
+
+        let descriptor = PluginPaneDescriptor(
+            pluginID: "terminal",
+            paneKind: "terminal",
+            payloadJSON: "{}",
+            title: "Terminal",
+            systemImage: "terminal"
+        )
+        host.withActiveScene("scene-b") {
+            host.navigation.openPluginPane(descriptor, disposition: .newTab)
+        }
+
+        XCTAssertTrue(sceneAOpened.isEmpty, "Non-invoking scene must not receive openPluginPane")
+        XCTAssertEqual(sceneBOpened, [descriptor], "Invoking scene must receive openPluginPane")
     }
 
     func testRegistryContractRejectsAlreadyQualifiedLocalActionID() throws {
@@ -993,7 +1103,7 @@ final class PluginHostTests: XCTestCase {
                         title: "Bad Action",
                         subtitle: nil,
                         systemImage: "hammer",
-                        perform: { _ in .handled }
+                        perform: { _, _ in .handled }
                     )
                 ]
             }
@@ -1005,7 +1115,7 @@ final class PluginHostTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
-        store.pluginHost.attach(store: store, openPathHandler: { _ in })
+        store.pluginHost.attach(store: store)
 
         XCTAssertThrowsError(
             try SpitiPluginHost.validatedLauncherCommands(
@@ -1177,7 +1287,7 @@ final class PluginHostTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         try store.notes.saveNote(path: notePath, markdown: markdown)
         try store.reload()
-        store.pluginHost.attach(store: store, openPathHandler: { _ in })
+        store.pluginHost.attach(store: store)
         try store.pluginHost.setPluginEnabled("pad", enabled: true)
 
         let logicalPath = store.pathCatalog.logicalPath(forStorage: notePath)
@@ -1607,7 +1717,7 @@ final class PluginHostTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
-        store.pluginHost.attach(store: store, openPathHandler: { _ in })
+        store.pluginHost.attach(store: store)
         try store.notes.saveNote(path: "sample.md", markdown: "# Sample\nBody")
         for plugin in GeneratedPluginRegistry.compiledUIPlugins() {
             try store.pluginHost.setPluginEnabled(plugin.pluginID, enabled: true)
@@ -1644,7 +1754,25 @@ final class PluginHostTests: XCTestCase {
         XCTAssertNil(identityHost.makeResourceView(for: "any.kind", logicalPath: "/any"))
         XCTAssertNil(identityHost.makeMountEditorView(for: "identity-only", binding: nil, suggestedMountPath: "/m", onSave: { _ in }, onCancel: {}))
         XCTAssertEqual(identityHost.registeredFenceLanguages, [])
-        XCTAssertNil(identityHost.makeFencedBlockView(language: "mosaico", source: "", noteLogicalPath: "/note"))
+        let noopBlockActions = PluginBlockActions(
+            updateSource: { _, _ in },
+            claimFocus: {},
+            releaseFocus: {},
+            exitFocus: { _ in },
+            requestBlockSelection: {}
+        )
+        XCTAssertNil(identityHost.makeBlockView(
+            input: PluginBlockInput(
+                language: "mosaico",
+                source: "",
+                noteLogicalPath: "/note",
+                isSelected: false,
+                isFocused: false,
+                allowsEditing: true,
+                focusRequest: nil
+            ),
+            actions: noopBlockActions
+        ))
         XCTAssertTrue(identityHost.inspectorTabs(for: "/note").isEmpty)
         XCTAssertTrue(identityHost.mentionEntities(query: "").isEmpty)
         XCTAssertTrue(identityHost.launcherCommands().isEmpty)
@@ -1675,7 +1803,7 @@ final class PluginHostTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         try store.notes.saveNote(path: "alpha.md", markdown: "# Alpha\n")
         try store.reload()
-        store.pluginHost.attach(store: store, openPathHandler: { _ in })
+        store.pluginHost.attach(store: store)
 
         XCTAssertFalse(store.pluginHost.isPluginEnabled("mosaico"))
         XCTAssertNotNil(
@@ -1702,7 +1830,18 @@ final class PluginHostTests: XCTestCase {
         try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
         XCTAssertNotNil(store.pluginHost.makeResourceView(for: "mosaico.channel", logicalPath: "/mosaico/channels/general"))
         XCTAssertEqual(store.pluginHost.registeredFenceLanguages, ["mosaico"])
-        XCTAssertNotNil(store.pluginHost.makeFencedBlockView(language: "mosaico", source: "", noteLogicalPath: "/alpha"))
+        XCTAssertNotNil(store.pluginHost.makeBlockView(
+            input: PluginBlockInput(
+                language: "mosaico",
+                source: "",
+                noteLogicalPath: "/alpha",
+                isSelected: false,
+                isFocused: false,
+                allowsEditing: true,
+                focusRequest: nil
+            ),
+            actions: noopBlockActions
+        ))
         XCTAssertTrue(store.pluginHost.inspectorTabs(for: "/alpha").contains { $0.id == "mosaico" })
 
         // 3. Computed-property lifecycle invokes activation & cleanup callbacks and clears stored metadata on disable and detach.
@@ -1754,7 +1893,7 @@ final class PluginHostTests: XCTestCase {
 
         let spy = LifecycleSpyPlugin()
         let spyHost = SpitiPluginHost(store: spyStore, uiPlugins: [spy])
-        spyHost.attach(store: spyStore, openPathHandler: { _ in })
+        spyHost.attach(store: spyStore)
 
         try spyHost.setPluginEnabled("mosaico", enabled: true)
         XCTAssertEqual(spy.lifecycleEvents, [true])
@@ -1792,7 +1931,7 @@ final class PluginHostTests: XCTestCase {
         var ephemeralStore: WorkspaceStore? = try WorkspaceStore(rootDirectory: detachDir)
         let detachSpy = LifecycleSpyPlugin()
         let detachHost = SpitiPluginHost(store: ephemeralStore, uiPlugins: [detachSpy])
-        detachHost.attach(store: ephemeralStore!, openPathHandler: { _ in })
+        detachHost.attach(store: ephemeralStore!)
         try detachHost.setPluginEnabled("mosaico", enabled: true)
         XCTAssertEqual(detachSpy.lifecycleEvents, [true])
         ephemeralStore = nil
@@ -1947,5 +2086,207 @@ final class PluginHostTests: XCTestCase {
             presented,
             "Tapping a Pad highlighted passage on compact iPhone must present the comment card"
         )
+    }
+
+    func testPluginWorkspaceHostCRUDResolutionSearchIconsAndMetadataRevisions() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-plugin-workspace-host-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("README.md", text: "# Home\n")
+        let ws = store.pluginHost.workspace
+
+        var observedRevisions: [Int] = []
+        var hostObjectWillChangeCount = 0
+        let revSub = ws.metadataRevisionPublisher.sink { observedRevisions.append($0) }
+        let hostSub = store.pluginHost.objectWillChange.sink { hostObjectWillChangeCount += 1 }
+        defer {
+            revSub.cancel()
+            hostSub.cancel()
+        }
+
+        // Create note via logical path
+        let createdPath = try ws.createNote(
+            at: "/projects/alpha",
+            content: "---\nicon: 🚀\nstatus: active\n---\n\n# Alpha\nBody text\n"
+        )
+        XCTAssertEqual(createdPath, "/projects/alpha")
+        XCTAssertTrue(ws.pathExists("/projects/alpha"))
+        XCTAssertEqual(ws.noteIcon(for: "/projects/alpha"), .text("🚀"))
+
+        // Duplicate create throws .noteAlreadyExists
+        XCTAssertThrowsError(try ws.createNote(at: "/projects/alpha", content: "# Dup\n")) { error in
+            XCTAssertEqual(error as? PluginWorkspaceError, .noteAlreadyExists("/projects/alpha"))
+        }
+
+        // Property set / remove + read-only system key rejection
+        try ws.setNoteProperty(for: "/projects/alpha", key: "short-description", value: "First launch")
+        XCTAssertEqual(ws.noteSummary(for: "/projects/alpha")?.properties["short-description"], "First launch")
+        XCTAssertThrowsError(try ws.setNoteProperty(for: "/projects/alpha", key: "archived", value: "true")) { error in
+            if case .readOnlyPropertyKey = error as? PluginWorkspaceError {
+                // expected
+            } else {
+                XCTFail("Expected readOnlyPropertyKey, got \(error)")
+            }
+        }
+        try ws.removeNoteProperty(for: "/projects/alpha", key: "short-description")
+        XCTAssertNil(ws.noteSummary(for: "/projects/alpha")?.properties["short-description"])
+
+        // Relative resolution works from an unsaved draft logical path
+        let resolvedFromDraft = ws.resolveNote(target: "alpha", relativeTo: "/projects/unsaved-draft")
+        XCTAssertEqual(resolvedFromDraft?.logicalPath, "/projects/alpha")
+
+        // Search matches logical path and title
+        let searchHits = ws.searchNotes(query: "alpha", limit: 10)
+        XCTAssertEqual(searchHits.map(\.logicalPath), ["/projects/alpha"])
+
+        // Root cannot be archived; non-root can
+        XCTAssertFalse(ws.canArchive("/"))
+        XCTAssertThrowsError(try ws.setArchived(true, for: "/")) { error in
+            XCTAssertEqual(error as? PluginWorkspaceError, .cannotArchive("/"))
+        }
+        XCTAssertTrue(ws.canArchive("/projects/alpha"))
+        try ws.setArchived(true, for: "/projects/alpha")
+        XCTAssertEqual(ws.noteSummary(for: "/projects/alpha")?.isArchived, true)
+
+        // Metadata revisions emitted without firing PluginHostContext.objectWillChange
+        XCTAssertFalse(observedRevisions.isEmpty)
+        XCTAssertEqual(hostObjectWillChangeCount, 0)
+
+        // Interrogate regressions: unslashed literal .md deep-link opens existing workout.md.md;
+        // pathExists("/") is true even without README.md, and invalid virtual traversal is false.
+        store.edit("projects/workout.md.md", text: "# Workout\n")
+        XCTAssertEqual(
+            store.resolveSelection(forDeepLinkPath: "projects/workout.md"),
+            .note(path: "projects/workout.md.md")
+        )
+        XCTAssertTrue(ws.pathExists("/"))
+        XCTAssertFalse(ws.pathExists("/mosaico/../escape"))
+    }
+
+    func testSceneRegistryTokenGuardsOverlappingUnregisterAndTracksMRU() {
+        let tracker = ActiveSceneTracker()
+        let registry = SceneRegistry<String>(tracker: tracker)
+
+        let tokenA = registry.register(sceneID: "scene-1", entry: "old-view")
+        let tokenB = registry.register(sceneID: "scene-1", entry: "new-view")
+        // Outgoing view's stale token must NOT remove the incoming view's registration.
+        registry.unregister(sceneID: "scene-1", token: tokenA)
+        XCTAssertEqual(registry.entry(for: "scene-1"), "new-view")
+
+        let token2 = registry.register(sceneID: "scene-2", entry: "window-2")
+        tracker.markActive(sceneID: "scene-2")
+        XCTAssertEqual(registry.activeEntry, "window-2")
+        tracker.markActive(sceneID: "scene-1")
+        XCTAssertEqual(registry.activeEntry, "new-view")
+
+        registry.unregister(sceneID: "scene-1", token: tokenB)
+        XCTAssertEqual(registry.activeEntry, "window-2")
+        registry.unregister(sceneID: "scene-2", token: token2)
+        XCTAssertNil(registry.activeEntry)
+    }
+
+    func testPluginBlockProvidingDirectionalFocusFallbackAndUndo() throws {
+        final class InteractiveBlockPlugin: SpitiUIPlugin, PluginBlockProviding {
+            let pluginID = "interactive-test"
+            let displayName = "Interactive Test"
+            let registeredFenceLanguages: Set<String> = ["interactive"]
+
+            func acceptsBlockFocus(language: String, source: String, allowsEditing: Bool) -> Bool {
+                allowsEditing && language == "interactive"
+            }
+
+            func makeBlockView(
+                input: PluginBlockInput,
+                actions: PluginBlockActions,
+                context: any PluginHostContext
+            ) -> AnyView? {
+                AnyView(Text(input.source))
+            }
+        }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-plugin-block-focus-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let host = SpitiPluginHost(uiPlugins: [InteractiveBlockPlugin()], enabledPluginIDs: ["interactive-test"])
+        try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
+
+        let markdown = "# Doc\n\nAbove\n\n```mosaico\nitem-1\n```\n\nBelow\n"
+        store.edit("doc.md", text: markdown)
+        let session = SegmentedEditorSession()
+        session.store = store
+        session.path = "doc.md"
+        session.allowsEditing = true
+        session.onEdit = { _, updated in
+            store.edit("doc.md", text: updated)
+            return true
+        }
+        session.loadFromBody(markdown)
+        guard let blockIndex = session.parsed.blocks.firstIndex(where: {
+            if case .pluginBlock(_, let lang, _, _) = $0 { return lang == "mosaico" }
+            return false
+        }) else {
+            XCTFail("Expected plugin block")
+            return
+        }
+        let blockID = session.parsed.blocks[blockIndex].id
+
+        // Pure navigation algebra enters .pluginBlockFocus with directional edges when acceptsBlockFocus returns true
+        let fromAbove = SegmentedEditorNavigation.enterBlock(
+            at: blockIndex,
+            edge: .start,
+            in: session.parsed.blocks,
+            displayedLinkItemIDs: { _ in [] },
+            acceptsPluginBlockFocus: { _, src in host.acceptsBlockFocus(language: "interactive", source: src, allowsEditing: true) }
+        )
+        XCTAssertEqual(fromAbove, NavigationDestination.pluginBlockFocus(blockID: blockID, edge: .start))
+
+        let fromBelow = SegmentedEditorNavigation.enterBlock(
+            at: blockIndex,
+            edge: .end,
+            in: session.parsed.blocks,
+            displayedLinkItemIDs: { _ in [] },
+            acceptsPluginBlockFocus: { _, src in host.acceptsBlockFocus(language: "interactive", source: src, allowsEditing: true) }
+        )
+        XCTAssertEqual(fromBelow, NavigationDestination.pluginBlockFocus(blockID: blockID, edge: .end))
+
+        // Focus entry arms fallback responder; horizontal arrows ignored; Escape reclaims atomicBlock
+        session.focusPluginBlock(blockID: blockID, edge: .start)
+        XCTAssertEqual(session.selection, EditorSelection.pluginBlockFocus(blockID: blockID))
+        XCTAssertFalse(session.pluginClaimedFocus)
+        XCTAssertEqual(session.pluginBlockFocusRequest(for: blockID)?.edge, PluginBlockEdge.start)
+        XCTAssertFalse(session.handleResponderMove(direction: .down, axis: .horizontal, extendingSelection: false))
+        session.handleResponderEscape()
+        XCTAssertEqual(session.selection, EditorSelection.atomicBlock(blockID: blockID))
+
+        // Claim focus, update source, and verify document-level Undo restores original source
+        session.claimPluginBlockFocus(blockID: blockID)
+        XCTAssertTrue(session.pluginClaimedFocus)
+        session.updatePluginBlockSource(blockID: blockID, newSource: "item-1\nitem-2", undoActionName: "Add Item")
+        if case .pluginBlock(_, _, let updatedCode, _) = session.parsed.blocks[blockIndex] {
+            XCTAssertEqual(updatedCode, "item-1\nitem-2")
+        } else {
+            XCTFail("Expected pluginBlock after update")
+        }
+        session.undo()
+        if case .pluginBlock(_, _, let undoneCode, _) = session.parsed.blocks[blockIndex] {
+            XCTAssertEqual(undoneCode, "item-1")
+        } else {
+            XCTFail("Expected pluginBlock after undo")
+        }
+
+        // Direct exit from blockID's index works even if selection wasn't .pluginBlockFocus
+        session.setSelection(nil)
+        session.exitPluginBlockFocus(blockID: blockID, direction: .down)
+        if case .prose(let belowID) = session.selection {
+            XCTAssertEqual(belowID, session.parsed.blocks[blockIndex + 1].id)
+        } else {
+            XCTFail("Expected exitFocus(.down) to land in prose below, got \(String(describing: session.selection))")
+        }
     }
 }

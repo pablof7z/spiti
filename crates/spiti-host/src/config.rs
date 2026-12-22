@@ -27,9 +27,6 @@ pub enum HookEvent {
     /// Triggered when a note is deleted
     #[serde(rename = "note.deleted")]
     NoteDeleted,
-    /// Triggered when a note's per-plugin CRDT sidecar data changes
-    #[serde(rename = "plugin.updated")]
-    PluginUpdated,
 }
 
 impl HookEvent {
@@ -39,7 +36,6 @@ impl HookEvent {
             Self::NoteUpdated => "note.updated",
             Self::NoteSaved => "note.saved",
             Self::NoteDeleted => "note.deleted",
-            Self::PluginUpdated => "plugin.updated",
         }
     }
 
@@ -49,9 +45,8 @@ impl HookEvent {
             "note.updated" => Ok(Self::NoteUpdated),
             "note.saved" => Ok(Self::NoteSaved),
             "note.deleted" => Ok(Self::NoteDeleted),
-            "plugin.updated" => Ok(Self::PluginUpdated),
             other => anyhow::bail!(
-                "unknown hook event '{other}' (expected note.created, note.updated, note.saved, note.deleted, or plugin.updated)"
+                "unknown hook event '{other}' (expected note.created, note.updated, note.saved, or note.deleted)"
             ),
         }
     }
@@ -97,7 +92,7 @@ pub struct HookConfig {
 
 impl HookConfig {
     pub fn has_search_query(&self) -> bool {
-        self.where_clause.is_some() || self.view_path.is_some()
+        self.where_clause.is_some() || self.view_path.is_some() || !self.frontmatter.is_empty()
     }
 }
 
@@ -164,9 +159,13 @@ pub fn validate_hooks(hooks: &[HookConfig]) -> Result<()> {
             );
         }
         if let Some(as_member) = &hook.as_member {
-            Uuid::parse_str(as_member.trim()).with_context(|| {
-                format!("hook '{id}' as_member '{as_member}' must be a valid UUID")
-            })?;
+            let trimmed = as_member.trim();
+            let valid = notes_peer::nostr_identity::is_valid_npub(trimmed)
+                || Uuid::parse_str(trimmed).is_ok();
+            ensure!(
+                valid,
+                "hook '{id}' as_member '{as_member}' must be a valid npub or UUID"
+            );
         }
     }
     Ok(())
@@ -542,6 +541,9 @@ mod tests {
         assert_eq!(resolved.hooks[0].events, vec![HookEvent::NoteUpdated]);
         assert_eq!(HookEvent::parse("note.saved")?, HookEvent::NoteSaved);
         assert_eq!(HookEvent::NoteSaved.as_str(), "note.saved");
+        assert!(HookEvent::parse("plugin.updated").is_err());
+        let bad_json = serde_json::from_str::<HookEvent>("\"plugin.updated\"");
+        assert!(bad_json.is_err());
         assert_eq!(resolved.hooks[1].id, "companion-hook");
         assert_eq!(resolved.hooks_log_path, dir.path().join("hooks.log.jsonl"));
 

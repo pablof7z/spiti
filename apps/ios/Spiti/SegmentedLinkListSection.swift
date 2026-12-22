@@ -17,10 +17,8 @@ struct SegmentedLinkListSection: View {
     var selectedRowIDs: Set<UUID> = []
     var folderSort: SortSpec = .defaultFolder
     var collapseWindow: FolderCollapseWindow = .default
-    var showArchived: Bool = false
     var onChangeFolderSort: ((SortSpec) -> Void)? = nil
     var onChangeCollapseWindow: ((FolderCollapseWindow) -> Void)? = nil
-    var onToggleShowArchived: (() -> Void)? = nil
     var onToggleExpanded: (() -> Void)? = nil
 
     let onOpenLink: (String) -> Void
@@ -147,15 +145,11 @@ struct SegmentedLinkListSection: View {
                     FolderSortMenuButton(
                         sort: folderSort,
                         collapseWindow: collapseWindow,
-                        showArchived: showArchived,
                         propertyOptions: store.availableCustomSortOptions,
                         onSelectSort: { newSort in
                             onChangeFolderSort?(newSort)
                         },
-                        onSelectCollapseWindow: onChangeCollapseWindow,
-                        onToggleShowArchived: {
-                            onToggleShowArchived?()
-                        }
+                        onSelectCollapseWindow: onChangeCollapseWindow
                     )
                 }
                 .padding(.horizontal, 20)

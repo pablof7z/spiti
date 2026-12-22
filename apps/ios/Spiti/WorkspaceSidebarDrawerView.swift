@@ -32,7 +32,11 @@ struct WorkspaceSidebarDrawerOverlay: View {
     var onOpenSearch: (() -> Void)? = nil
     var onOpenLauncher: (() -> Void)? = nil
     let onOpenSettings: () -> Void
-    var onOpenPageSettings: ((String) -> Void)? = nil
+    var activeLayoutID: WorkspaceLayoutID = .default
+    var onSelectLayout: ((WorkspaceLayoutID) -> Void)? = nil
+    var onCreateLayout: (() -> Void)? = nil
+    var onEditLayout: ((WorkspaceLayoutDefinition) -> Void)? = nil
+    var onSwitchToDefaultLayout: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expandedNodeIDs: Set<String> = []
@@ -64,7 +68,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
     }
 
     private var pinnedPathsLower: Set<String> {
-        Set(store.pinnedEntries.map { $0.path.lowercased() })
+        Set(store.pinnedEntries(for: activeLayoutID).map { $0.path.lowercased() })
     }
 
     private var drawerSelection: Binding<WorkspaceSidebarSelection?> {
@@ -80,6 +84,12 @@ struct WorkspaceSidebarDrawerOverlay: View {
     var body: some View {
         let _ = store.revisionTick
         let tree = store.sidebarTree
+        let activeLayout = store.layout(id: activeLayoutID)
+        let projection = WorkspaceSidebarTree.project(
+            tree: tree,
+            rootPaths: activeLayout.rootPaths,
+            hoistState: hoistState
+        )
         let rootIcon = store.rootNoteIcon
 
         GeometryReader { geo in
@@ -104,9 +114,9 @@ struct WorkspaceSidebarDrawerOverlay: View {
 
                 WorkspaceSidebarOutlineView(
                     mode: .compactDrawer,
-                    tree: tree,
+                    tree: projection.nodes,
                     pinnedViewSummariesByPath: store.sidebarPinnedViewSummariesByPath,
-                    pinnedItems: store.pinnedEntries,
+                    pinnedItems: store.pinnedEntries(for: activeLayoutID),
                     rootIcon: rootIcon,
                     assetRevisionTick: store.assetRevisionTick,
                     quickActionsRevisionTick: store.quickActionsRevisionTick,
@@ -116,6 +126,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
                         let scope = dir.isEmpty ? "/" : "/\(dir)"
                         return store.folderCollapseWindow(forScopePath: scope)
                     },
+                    liveUpdatedAtForPath: { store.modifiedAt(for: $0) },
                     folderIconImage: { store.folderIconImage(forDirectory: $0) },
                     noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
                     quickActionsForPath: { path in
@@ -124,8 +135,15 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     selection: drawerSelection,
                     expandedNodeIDs: $expandedNodeIDs,
                     scrollToSelectionToken: scrollToSelectionToken,
-                    hoistRootPath: hoistState.hoistRootPath,
+                    isMultiRoot: projection.isMultiRoot,
+                    emptyRootsLayoutName: projection.isMissingAllConfiguredRoots ? activeLayout.name : nil,
+                    onAddRootsForEmptyLayout: onEditLayout.map { handler in
+                        { handler(activeLayout) }
+                    },
+                    onSwitchToDefaultLayout: onSwitchToDefaultLayout,
+                    hoistRootPath: projection.hoistRootPath,
                     onSelectHoistRoot: { targetRootPath in
+                        guard !projection.isMultiRoot else { return }
                         hoistState.applyNavigation(
                             selection: currentSelection,
                             origin: .breadcrumbOverride(targetRootPath),
@@ -142,28 +160,32 @@ struct WorkspaceSidebarDrawerOverlay: View {
                         }
                     },
                     onSelect: { target in
-                        hoistState.applyNavigation(
-                            selection: target,
-                            origin: .sidebar,
-                            tree: tree,
-                            pinnedPathsLower: pinnedPathsLower
-                        )
+                        if !projection.isMultiRoot {
+                            hoistState.applyNavigation(
+                                selection: target,
+                                origin: .sidebar,
+                                tree: tree,
+                                pinnedPathsLower: pinnedPathsLower
+                            )
+                        }
                         onSelectDestination(target)
                     },
                     onOpenPinned: { entry in
                         let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(entry.path)
                             ? .home
                             : .note(path: entry.path)
-                        hoistState.applyNavigation(
-                            selection: target,
-                            origin: .sidebar,
-                            tree: tree,
-                            pinnedPathsLower: pinnedPathsLower
-                        )
+                        if !projection.isMultiRoot {
+                            hoistState.applyNavigation(
+                                selection: target,
+                                origin: .sidebar,
+                                tree: tree,
+                                pinnedPathsLower: pinnedPathsLower
+                            )
+                        }
                         onSelectDestination(target)
                     },
                     onSetPinned: { path, isPinned in
-                        try? store.setPinned(isPinned, path: path)
+                        try? store.setPinned(isPinned, path: path, in: activeLayoutID)
                     },
                     onCreateNote: { directory in
                         dismissDrawer()
@@ -347,6 +369,9 @@ struct WorkspaceSidebarDrawerOverlay: View {
             activeGroupLocation: activeGroupLocation,
             hasUnreadRoot: isRootUnseen,
             accessibilityID: "sidebar-drawer-header",
+            layouts: store.layouts,
+            activeLayoutID: activeLayoutID,
+            onSelectLayout: onSelectLayout,
             onSwitchGroup: onSwitchGroup,
             onOpenSettings: onOpenSettings
         )
@@ -387,22 +412,6 @@ struct WorkspaceSidebarDrawerOverlay: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Launcher")
                 .accessibilityIdentifier("sidebar-drawer-launcher-button")
-            }
-
-            if let path = currentSelection.activeNotePath, let onOpenPageSettings {
-                Button {
-                    dismissDrawer()
-                    onOpenPageSettings(path)
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.body)
-                        .foregroundStyle(Color(.secondaryLabel))
-                        .frame(width: 40, height: 40)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Page Settings")
-                .accessibilityIdentifier("sidebar-page-settings-button")
             }
 
             Button(action: onOpenSettings) {

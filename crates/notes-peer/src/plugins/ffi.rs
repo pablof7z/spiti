@@ -1247,8 +1247,14 @@ impl LocalNotes {
                 detail: format!("Plugin `{plugin_id}` is not enabled for this group"),
             });
         }
+        let commit_message = if role.eq_ignore_ascii_case("agent") && !author.trim().is_empty() {
+            Some(crate::history::format_agent_session_message(&author, None))
+        } else {
+            None
+        };
         let note_store =
-            LoroPluginNoteStore::new(self.store_mutex(), note_id, canonical_path.clone());
+            LoroPluginNoteStore::new(self.store_mutex(), note_id, canonical_path.clone())
+                .with_commit_message(commit_message);
         let ctx = PluginNoteActionContext {
             group_id,
             logical_path: canonical_path,

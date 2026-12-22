@@ -1,4 +1,5 @@
 import Foundation
+import NotesPeer
 
 struct KanbanChildCardItem: Equatable, Identifiable {
     let entry: WorkspaceEntrySummary
@@ -81,6 +82,7 @@ struct ViewEvaluationResult: Equatable {
     let matchingNotePaths: Set<String>
     let matchingCount: Int
     let hasUnread: Bool
+    let executionError: String?
 
     init(
         entries: [WorkspaceEntrySummary],
@@ -89,7 +91,8 @@ struct ViewEvaluationResult: Equatable {
         kanbanBoard: KanbanBoardResult? = nil,
         matchingNotePaths: Set<String>,
         matchingCount: Int,
-        hasUnread: Bool
+        hasUnread: Bool,
+        executionError: String? = nil
     ) {
         self.entries = entries
         self.todoGroups = todoGroups
@@ -98,6 +101,7 @@ struct ViewEvaluationResult: Equatable {
         self.matchingNotePaths = matchingNotePaths
         self.matchingCount = matchingCount
         self.hasUnread = hasUnread
+        self.executionError = executionError
     }
 
     static let empty = ViewEvaluationResult(
@@ -120,13 +124,15 @@ enum ViewEvaluator {
         let currentMemberNames: Set<String>
         let unseenPaths: Set<String>
         let presenceByPath: [String: NotePresenceInfo]
-        let pluginPropertiesByPath: [String: [String: String]]
-        let pluginOwnedPropertyKeys: Set<String>
         let propertyRegistry: PropertyRegistry
         let now: Date
         let calendar: Calendar
         let includeHidden: Bool
         let isScopeHidden: ((String) -> Bool)?
+        let propertyRows: QueryPropertyRows
+        let unavailablePropertyKeys: Set<String>
+        let candidatePath: String?
+        let includeViewNotes: Bool
 
         init(
             index: WorkspaceIndex,
@@ -136,13 +142,15 @@ enum ViewEvaluator {
             currentMemberNames: Set<String> = [],
             unseenPaths: Set<String> = [],
             presenceByPath: [String: NotePresenceInfo] = [:],
-            pluginPropertiesByPath: [String: [String: String]] = [:],
-            pluginOwnedPropertyKeys: Set<String> = [],
             propertyRegistry: PropertyRegistry = .empty,
             now: Date = Date(),
             calendar: Calendar = .current,
             includeHidden: Bool = false,
-            isScopeHidden: ((String) -> Bool)? = nil
+            isScopeHidden: ((String) -> Bool)? = nil,
+            livePropertiesByPath: [String: [String: PropertyObservation]]? = nil,
+            unavailablePropertyKeys: Set<String> = [],
+            candidatePath: String? = nil,
+            includeViewNotes: Bool = false
         ) {
             self.index = index
             self.textForPath = textForPath
@@ -160,32 +168,36 @@ enum ViewEvaluator {
                 normalizedPresence[path.lowercased()] = info
             }
             self.presenceByPath = normalizedPresence
-            var normalizedPluginProps: [String: [String: String]] = [:]
-            normalizedPluginProps.reserveCapacity(pluginPropertiesByPath.count)
-            for (path, props) in pluginPropertiesByPath {
-                normalizedPluginProps[path.lowercased()] = props
-            }
-            self.pluginPropertiesByPath = normalizedPluginProps
-            self.pluginOwnedPropertyKeys = Set(pluginOwnedPropertyKeys.map { PropertySchema.normalizeKey($0) })
             self.propertyRegistry = propertyRegistry
             self.now = now
             self.calendar = calendar
             self.includeHidden = includeHidden
             self.isScopeHidden = isScopeHidden
+            self.propertyRows = QueryPropertyRows(
+                rows: index.resolvedPropertiesByPath, liveValues: livePropertiesByPath
+            )
+            self.unavailablePropertyKeys = unavailablePropertyKeys
+            self.candidatePath = candidatePath
+            self.includeViewNotes = includeViewNotes
         }
 
         var itemSortContext: ItemSortContext {
             ItemSortContext(
-                pluginPropertiesByPath: pluginPropertiesByPath,
                 presenceByPath: presenceByPath,
-                propertyRegistry: propertyRegistry,
-                roster: roster
+                roster: roster,
+                propertyRows: propertyRows
             )
         }
     }
 
     /// Rewrites only the executable copy of the filter. All query stages consume it.
     static func prepare(_ view: WorkspaceView, directory: CanonicalLogicalPath?) throws -> WorkspaceView {
+        var bound = view
+        bound.filter = try prepare(view.filter, directory: directory)
+        return bound
+    }
+
+    static func prepare(_ filter: FilterGroup, directory: CanonicalLogicalPath?) throws -> FilterGroup {
         func bind(_ group: FilterGroup) throws -> FilterGroup {
             var bound = group
             bound.children = try group.children.map { node in
@@ -215,17 +227,81 @@ enum ViewEvaluator {
             return bound
         }
 
-        var prepared = view
-        prepared.filter = try bind(view.filter)
-        return prepared
+        return try bind(filter)
+    }
+
+    static func validateOperands(
+        _ group: FilterGroup, registry: PropertyRegistry, unavailable: Set<String>
+    ) throws {
+        for node in group.children {
+            switch node {
+            case .group(let child):
+                try validateOperands(child, registry: registry, unavailable: unavailable)
+            case .rule(let rule):
+                guard case .property(let key) = rule.field else { continue }
+                if unavailable.contains(PropertySchema.normalizeKey(key)) {
+                    throw ViewQueryError.invalid("Property '\(key)' is unavailable in this group.")
+                }
+                guard let type = registry.registeredType(forKey: key) else { continue }
+                let allowed = rule.field.allowedOperators(for: type)
+                let scalarMembership = (type == .number || type == .boolean)
+                    && (rule.op == .inList || rule.op == .notInList)
+                let negatedDate = type.isTemporal && rule.op == .notEquals
+                guard allowed.contains(rule.op) || scalarMembership || negatedDate else {
+                    throw ViewQueryError.invalid("Operator '\(rule.op.label)' cannot be used with '\(key)'.")
+                }
+                guard type == .number, rule.op.requiresValue else { continue }
+                guard !rule.value.listValue.isEmpty,
+                      rule.value.listValue.allSatisfy({
+                          if case .number = PropertySchema.parseValue($0, as: .number) { return true }
+                          return false
+                      }) else {
+                    throw ViewQueryError.invalid("Property '\(key)' requires a finite numeric operand.")
+                }
+            }
+        }
+    }
+
+    static func validate(
+        _ view: WorkspaceView,
+        restricting restriction: FilterGroup? = nil,
+        registry: PropertyRegistry,
+        unavailable: Set<String>,
+        usesSort: Bool = true
+    ) throws {
+        try validateOperands(view.filter, registry: registry, unavailable: unavailable)
+        if let restriction {
+            try validateOperands(restriction, registry: registry, unavailable: unavailable)
+        }
+        if view.viewAs == .kanban {
+            for column in view.effectiveKanbanConfig.columns where !column.isFallback {
+                try validateOperands(column.filter, registry: registry, unavailable: unavailable)
+            }
+        }
+        if usesSort {
+            for clause in view.sort.clauses {
+                if case .property(let key) = clause.key, unavailable.contains(PropertySchema.normalizeKey(key)) {
+                    throw ViewQueryError.invalid("Property '\(key)' is unavailable in this group.")
+                }
+            }
+        }
     }
 
     static func evaluate(
         view: WorkspaceView,
         extraSearchText: String = "",
+        restricting restriction: FilterGroup? = nil,
         context: Context
     ) -> ViewEvaluationResult {
-        var effectiveGroup = view.filter
+        do {
+            try validate(view, restricting: restriction, registry: context.propertyRegistry, unavailable: context.unavailablePropertyKeys)
+        } catch {
+            return ViewEvaluationResult(
+                entries: [], todoGroups: [], calendarItems: [], matchingNotePaths: [],
+                matchingCount: 0, hasUnread: false, executionError: error.localizedDescription
+            )
+        }
+        var effectiveGroup = restriction.map { ViewDocument.conjoin(view.filter, $0) } ?? view.filter
         let trimmedExtra = extraSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedExtra.isEmpty {
             let textRule = FilterNode.rule(
@@ -242,17 +318,14 @@ enum ViewEvaluator {
             }
         }
 
-        let effectiveArchived = effectiveArchiveMode(for: view.archived, group: effectiveGroup)
-
         switch view.viewAs {
         case .todos:
-            return evaluateTodos(group: effectiveGroup, archived: effectiveArchived, sort: view.sort, context: context)
+            return evaluateTodos(group: effectiveGroup, sort: view.sort, context: context)
         case .calendar:
-            return evaluateCalendar(group: effectiveGroup, archived: effectiveArchived, sort: view.sort, context: context)
+            return evaluateCalendar(group: effectiveGroup, sort: view.sort, context: context)
         case .contacts, .notes:
             return evaluateEntries(
                 group: effectiveGroup,
-                archived: effectiveArchived,
                 sort: view.sort,
                 contactsOnlyDefault: view.viewAs == .contacts,
                 context: context
@@ -260,26 +333,10 @@ enum ViewEvaluator {
         case .kanban:
             return evaluateKanban(
                 group: effectiveGroup,
-                archived: effectiveArchived,
                 sort: view.sort,
                 config: view.effectiveKanbanConfig,
                 context: context
             )
-        }
-    }
-
-    static func effectiveArchiveMode(for declared: ArchiveFilterMode, group: FilterGroup) -> ArchiveFilterMode {
-        if declared == .exclude && explicitlyQueriesArchivedProperty(group) {
-            return .include
-        }
-        return declared
-    }
-
-    private static func matchesArchiveMode(_ isArchived: Bool, mode: ArchiveFilterMode) -> Bool {
-        switch mode {
-        case .exclude: return !isArchived
-        case .include: return true
-        case .only: return isArchived
         }
     }
 
@@ -323,33 +380,14 @@ enum ViewEvaluator {
         return false
     }
 
-    private static func explicitlyQueriesArchivedProperty(_ group: FilterGroup) -> Bool {
-        for node in group.children {
-            switch node {
-            case .rule(let rule):
-                if case .property(let key) = rule.field,
-                   NoteDocument.normalizedKey(key) == "archived" {
-                    return true
-                }
-            case .group(let sub):
-                if explicitlyQueriesArchivedProperty(sub) {
-                    return true
-                }
-            }
-        }
-        return false
-    }
-
-    static func evaluateKanban(
+    private static func evaluateKanban(
         group: FilterGroup,
-        archived: ArchiveFilterMode = .exclude,
         sort: SortSpec,
         config: KanbanBoardConfig,
         context: Context
     ) -> ViewEvaluationResult {
         let base = evaluateEntries(
             group: group,
-            archived: archived,
             sort: sort,
             contactsOnlyDefault: false,
             context: context
@@ -544,16 +582,11 @@ enum ViewEvaluator {
         in entry: WorkspaceEntrySummary,
         context: Context
     ) -> String? {
-        let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return nil }
-
-        guard let raw = frontmatterPropertyValue(forKey: key, in: entry)?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty else {
-            return nil
-        }
-        let resolvedType = context.propertyRegistry.resolvedType(forKey: key, sampleRawValue: raw)
-        let parsed = PropertySchema.parseValue(raw, as: resolvedType)
+        let key = PropertySchema.normalizeKey(rawKey)
+        guard let observation = context.propertyRows.observation(for: key, path: entry.path) else { return nil }
+        let raw = observation.raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+        let parsed = PropertySchema.parseValue(raw, as: PropertyType(ffi: observation.propertyType))
         let formatted = PropertySchema.formattedSummaryValue(parsed, raw: raw, roster: context.roster)
         return formatted.isEmpty ? raw : formatted
     }
@@ -561,21 +594,12 @@ enum ViewEvaluator {
     static func firstMatchingColumn(
         for entry: WorkspaceEntrySummary,
         in columns: [KanbanColumn],
-        currentMemberID: UUID?,
-        currentMemberNames: Set<String> = [],
-        context: Context? = nil
+        context: Context
     ) -> KanbanColumn? {
-        let evalContext = context ?? Context(
-            index: WorkspaceIndex(entries: [entry], allTags: [], contactTags: []),
-            textForPath: { _ in "" },
-            currentMemberID: currentMemberID,
-            roster: nil,
-            currentMemberNames: currentMemberNames
-        )
         return firstMatchingColumnInternal(
             for: entry,
             in: columns,
-            context: evalContext,
+            context: context,
             todoGroupsByPath: [:],
             calendarPathsLower: [],
             typoCache: TypoQueryCache()
@@ -610,18 +634,6 @@ enum ViewEvaluator {
         return nil
     }
 
-    private static func frontmatterPropertyValue(
-        forKey key: String,
-        in entry: WorkspaceEntrySummary
-    ) -> String? {
-        let normalizedTarget = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        for (existingKey, value) in entry.frontmatterProperties {
-            if existingKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalizedTarget {
-                return value
-            }
-        }
-        return nil
-    }
 
     private static func makeEntryEvalTarget(
         entry: WorkspaceEntrySummary,
@@ -690,10 +702,10 @@ enum ViewEvaluator {
 
         let candidateLogical: String
         if let catalog {
-            candidateLogical = catalog.logicalPath(forStorage: candidatePath).lowercased()
+            candidateLogical = WorkspaceSearchIndex.pathComparisonKey(catalog.logicalPath(forStorage: candidatePath))
         } else {
             let single = LogicalPathCatalog(storagePaths: [candidatePath])
-            candidateLogical = single.logicalPath(forStorage: candidatePath).lowercased()
+            candidateLogical = WorkspaceSearchIndex.pathComparisonKey(single.logicalPath(forStorage: candidatePath))
         }
 
         if candidateLogical == logicalPrefix { return maxDepth == nil }
@@ -708,8 +720,9 @@ enum ViewEvaluator {
 
     private static func evaluateTodos(
         group: FilterGroup,
-        archived: ArchiveFilterMode = .exclude,
         sort: SortSpec,
+        includeHidden: Bool? = nil,
+        useLinkedProperties: Bool = true,
         context: Context
     ) -> ViewEvaluationResult {
         var matchedGroups: [WorkspaceTodoPageGroup] = []
@@ -719,16 +732,15 @@ enum ViewEvaluator {
         let needsPageText = containsTextRule(group)
         let candidateGroupIDs = context.index.searchIndex.planTodoGroupCandidates(
             group: group,
-            archived: archived,
             context: context
         )
         let sourceGroups = context.index.todos.sourceGroups
-        let includeHidden = shouldIncludeHidden(for: group, context: context)
+        let includeHidden = includeHidden ?? shouldIncludeHidden(for: group, context: context)
         let typoCache = TypoQueryCache()
         for gid in candidateGroupIDs {
             let pageGroup = sourceGroups[Int(gid)]
+            guard context.candidatePath.map({ $0 == pageGroup.pagePath }) ?? true else { continue }
             let entry = context.index.entry(forPath: pageGroup.pagePath)
-            guard matchesArchiveMode(entry?.isArchived ?? false, mode: archived) else { continue }
             guard includeHidden || !(entry?.isHidden ?? false) else { continue }
             let createdAt = entry?.createdAt
             let hasCalendarDate = context.index.searchIndex.calendarLowerPaths.contains(pageGroup.pagePath.lowercased())
@@ -756,8 +768,9 @@ enum ViewEvaluator {
                     mentionedMemberIDs: metadata.mentionedMemberIDs,
                     createdAt: createdAt,
                     updatedAt: pageGroup.updatedAt,
-                    properties: metadata.properties,
-                    fallbackPageText: pageText
+                    properties: useLinkedProperties ? metadata.properties : pageGroup.frontmatterProperties,
+                    fallbackPageText: pageText,
+                    linkedPropertyPath: useLinkedProperties ? metadata.propertySourcePath : nil
                 )
                 if evaluateGroup(group, against: target, context: context, typoCache: typoCache) {
                     if item.isChecked {
@@ -829,7 +842,6 @@ enum ViewEvaluator {
 
     private static func evaluateCalendar(
         group: FilterGroup,
-        archived: ArchiveFilterMode = .exclude,
         sort: SortSpec,
         context: Context
     ) -> ViewEvaluationResult {
@@ -838,7 +850,6 @@ enum ViewEvaluator {
 
         let candidateItemIDs = context.index.searchIndex.planCalendarItemCandidates(
             group: group,
-            archived: archived,
             context: context
         )
         let allCalendarItems = context.index.calendar.items
@@ -846,8 +857,8 @@ enum ViewEvaluator {
         let typoCache = TypoQueryCache()
         for cid in candidateItemIDs {
             let item = allCalendarItems[Int(cid)]
+            guard context.candidatePath.map({ $0 == item.pagePath }) ?? true else { continue }
             let entry = context.index.entry(forPath: item.pagePath)
-            guard matchesArchiveMode(entry?.isArchived ?? false, mode: archived) else { continue }
             guard includeHidden || !(entry?.isHidden ?? false) else { continue }
             let target = EvalTarget(
                 itemKind: .calendar,
@@ -866,31 +877,7 @@ enum ViewEvaluator {
                 fallbackPageText: nil
             )
             if evaluateGroup(group, against: target, context: context, typoCache: typoCache) {
-                if entry?.isArchived == true {
-                    let archivedItem = WorkspaceCalendarItem(
-                        id: item.id,
-                        pagePath: item.pagePath,
-                        title: WorkspaceArchiveDisplay.titled(item.title, isArchived: true),
-                        icon: item.icon,
-                        isContact: item.isContact,
-                        directoryLabel: item.directoryLabel,
-                        topLevelFolder: item.topLevelFolder,
-                        updatedAt: item.updatedAt,
-                        propertyKey: item.propertyKey,
-                        propertyType: item.propertyType,
-                        startDate: item.startDate,
-                        endDate: item.endDate,
-                        isAllDay: item.isAllDay,
-                        effectiveTags: item.effectiveTags,
-                        memberEntityIDs: item.memberEntityIDs,
-                        mentionedMemberIDs: item.mentionedMemberIDs,
-                        mentionedFallbackNames: item.mentionedFallbackNames,
-                        frontmatterProperties: item.frontmatterProperties
-                    )
-                    matched.append(archivedItem)
-                } else {
-                    matched.append(item)
-                }
+                matched.append(item)
                 matchingPaths.insert(item.pagePath.lowercased())
             }
         }
@@ -911,25 +898,24 @@ enum ViewEvaluator {
 
     private static func evaluateEntries(
         group: FilterGroup,
-        archived: ArchiveFilterMode = .exclude,
         sort: SortSpec,
         contactsOnlyDefault: Bool,
         context: Context
     ) -> ViewEvaluationResult {
+        let includeHidden = shouldIncludeHidden(for: group, context: context)
         let searchIndex = context.index.searchIndex
         let todoGroupsByPath = searchIndex.todoGroupByLowerPath
         let calendarPathsLower = searchIndex.calendarLowerPaths
         let shouldUnionTodos = !contactsOnlyDefault && !group.isEmpty && !containsNegatedRule(group)
         let todoMatchedPaths: Set<String> = shouldUnionTodos
-            ? evaluateTodos(group: group, archived: archived, sort: sort, context: context).matchingNotePaths
+            ? evaluateTodos(group: group, sort: sort, includeHidden: includeHidden, useLinkedProperties: false, context: context).matchingNotePaths
             : []
 
         var matched: [WorkspaceEntrySummary] = []
         var matchingPaths = Set<String>()
-        let includeViewNotes = explicitlyQueriesViewNotes(group)
+        let includeViewNotes = context.includeViewNotes || explicitlyQueriesViewNotes(group)
         var candidateIDs = searchIndex.planEntryCandidates(
             group: group,
-            archived: archived,
             contactsOnlyDefault: contactsOnlyDefault,
             includeViewNotes: includeViewNotes,
             context: context
@@ -949,13 +935,10 @@ enum ViewEvaluator {
         }
 
         let entries = context.index.entries
-        let includeHidden = shouldIncludeHidden(for: group, context: context)
         let typoCache = TypoQueryCache()
         for docID in candidateIDs {
             let entry = entries[Int(docID)]
-            if !matchesArchiveMode(entry.isArchived, mode: archived) {
-                continue
-            }
+            guard context.candidatePath.map({ $0 == entry.path }) ?? true else { continue }
             if !includeHidden && entry.isHidden {
                 continue
             }
@@ -1055,6 +1038,7 @@ enum ViewEvaluator {
         let updatedAt: Date
         let properties: [String: String]
         let fallbackPageText: String?
+        var linkedPropertyPath: String? = nil
     }
 
     private final class TypoQueryCache {
@@ -1143,7 +1127,7 @@ enum ViewEvaluator {
                 op: rule.op,
                 value: rule.value,
                 path: target.path,
-                properties: target.properties,
+                linkedPath: target.linkedPropertyPath,
                 context: context
             )
         }
@@ -1203,10 +1187,8 @@ enum ViewEvaluator {
     private static func matchesCurrentUserPropertyValue(_ rawValue: String, context: Context) -> Bool {
         let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        if let currentMemberID = context.currentMemberID,
-           let memberID = HouseholdMember.id(for: trimmed),
-           memberID == currentMemberID {
-            return true
+        if let memberID = HouseholdMember.id(for: trimmed) {
+            return memberID == context.currentMemberID
         }
         if context.currentMemberNames.contains(trimmed.lowercased()) {
             return true
@@ -1246,8 +1228,8 @@ enum ViewEvaluator {
                 guard let currentMemberID else { return false }
                 return target.mentionedMemberIDs.contains(currentMemberID)
             }
-            if let uuid = UUID(uuidString: token) {
-                return target.mentionedMemberIDs.contains(uuid)
+            if let id = PropertySchema.memberID(token) {
+                return target.mentionedMemberIDs.contains(id)
             }
             return false
         }
@@ -1480,16 +1462,14 @@ enum ViewEvaluator {
         op: FilterOperator,
         value: FilterValue,
         path: String,
-        properties: [String: String],
+        linkedPath: String?,
         context: Context
     ) -> Bool {
         let normalizedKey = PropertySchema.normalizeKey(key)
-        let actual: String?
-        if PropertySchema.isPluginComputedKey(key) || context.pluginOwnedPropertyKeys.contains(normalizedKey) {
-            actual = context.pluginPropertiesByPath[path.lowercased()]?[normalizedKey]
-        } else {
-            actual = context.pluginPropertiesByPath[path.lowercased()]?[normalizedKey] ?? properties[normalizedKey]
-        }
+        guard context.propertyRows.rows[path] != nil else { return false }
+        let observation = linkedPath.flatMap { context.propertyRows.observation(for: normalizedKey, path: $0) }
+            ?? context.propertyRows.observation(for: normalizedKey, path: path)
+        let actual = observation?.raw
         let trimmedActual = actual?.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasValue = !(trimmedActual?.isEmpty ?? true)
         switch op {
@@ -1501,7 +1481,8 @@ enum ViewEvaluator {
             break
         }
 
-        let resolvedType = context.propertyRegistry.resolvedType(forKey: normalizedKey, sampleRawValue: trimmedActual)
+        let resolvedType = observation.map { PropertyType(ffi: $0.propertyType) }
+            ?? context.propertyRegistry.resolvedType(forKey: normalizedKey, sampleRawValue: trimmedActual)
 
         switch resolvedType {
         case .date, .datetime, .dateRange:
@@ -1538,8 +1519,11 @@ enum ViewEvaluator {
                   case .number(let actualNum, _) = PropertySchema.parseValue(trimmedActual, as: .number) else {
                 return op == .notEquals || op == .notInList
             }
-            let wantedNums = value.listValue.compactMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-            guard let targetNum = wantedNums.first else { return true }
+            let wantedNums = value.listValue.compactMap { raw -> Double? in
+                guard case .number(let number, _) = PropertySchema.parseValue(raw, as: .number) else { return nil }
+                return number
+            }
+            guard wantedNums.count == value.listValue.count, let targetNum = wantedNums.first else { return false }
             switch op {
             case .equals, .inList: return wantedNums.contains(actualNum)
             case .notEquals, .notInList: return !wantedNums.contains(actualNum)
@@ -1547,7 +1531,7 @@ enum ViewEvaluator {
             case .lessThanOrEqual: return actualNum <= targetNum
             case .greaterThan: return actualNum > targetNum
             case .greaterThanOrEqual: return actualNum >= targetNum
-            default: return true
+            default: return false
             }
 
         case .boolean:
@@ -1562,45 +1546,58 @@ enum ViewEvaluator {
                 default: return nil
                 }
             }
-            guard !wantedBools.isEmpty else { return true }
+            guard !wantedBools.isEmpty, wantedBools.count == value.listValue.count else { return false }
             switch op {
             case .equals, .inList: return wantedBools.contains(actualBool)
             case .notEquals, .notInList: return !wantedBools.contains(actualBool)
-            default: return true
+            default: return false
             }
 
         case .entityMember:
             guard let trimmedActual, !trimmedActual.isEmpty else {
                 return op == .notEquals || op == .notInList
             }
-            let parsed = PropertySchema.parseValue(trimmedActual, as: .entityMember)
-            let wanted = value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-            guard !wanted.isEmpty else { return true }
-            func matchesMemberToken(_ token: String) -> Bool {
-                let lower = token.lowercased()
-                if lower == ViewAssigneeToken.currentUser || lower == "me" {
-                    return matchesCurrentUserPropertyValue(trimmedActual, context: context)
+            let wanted = value.trimmedListValue
+            enum MemberBinding {
+                case identified(UUID)
+                case ambiguous
+                case unbound
+            }
+            func memberBinding(_ raw: String) -> MemberBinding {
+                if let identifier = PropertySchema.memberID(raw) ?? HouseholdMember.id(for: raw) {
+                    return .identified(identifier)
                 }
-                if let uuid = UUID(uuidString: token) {
-                    if case .entityMember(let actualID, _) = parsed {
-                        return actualID == uuid
-                    }
-                    return false
+                guard let roster = context.roster else { return .unbound }
+                let matching = roster.members.filter {
+                    $0.name.caseInsensitiveCompare(raw) == .orderedSame
+                        || $0.choiceLabel(in: roster).caseInsensitiveCompare(raw) == .orderedSame
                 }
-                if case .entityMember(let actualID, let fallback) = parsed {
-                    if let member = context.roster?.members.first(where: { $0.id == actualID }),
-                       member.name.caseInsensitiveCompare(token) == .orderedSame {
-                        return true
-                    }
-                    if let fallback, fallback.caseInsensitiveCompare(token) == .orderedSame {
-                        return true
-                    }
+                switch matching.count {
+                case 0: return .unbound
+                case 1: return .identified(matching[0].id)
+                default: return .ambiguous
                 }
-                return trimmedActual.caseInsensitiveCompare(token) == .orderedSame
             }
             switch op {
-            case .equals, .inList: return wanted.contains(where: matchesMemberToken)
-            case .notEquals, .notInList: return !wanted.contains(where: matchesMemberToken)
+            case .equals, .inList, .notEquals, .notInList:
+                guard !wanted.isEmpty else { return false }
+                let actualMember = memberBinding(trimmedActual)
+                let matches = wanted.contains { token in
+                    let lower = token.lowercased()
+                    if lower == ViewAssigneeToken.currentUser || lower == "me" {
+                        switch actualMember {
+                        case .identified(let actualID): return actualID == context.currentMemberID
+                        case .ambiguous: return false
+                        case .unbound: return matchesCurrentUserPropertyValue(trimmedActual, context: context)
+                        }
+                    }
+                    switch (actualMember, memberBinding(token)) {
+                    case (.identified(let actualID), .identified(let targetID)): return actualID == targetID
+                    case (.unbound, .unbound): return trimmedActual.caseInsensitiveCompare(token) == .orderedSame
+                    default: return false
+                    }
+                }
+                return op == .equals || op == .inList ? matches : !matches
             case .contains: return wanted.contains { trimmedActual.localizedCaseInsensitiveContains($0) }
             default: return true
             }
@@ -1686,9 +1683,7 @@ enum ViewEvaluator {
                 updatedAt: group.updatedAt,
                 lastPresence: sortContext.lastPresence(forPath: group.pagePath),
                 matchingCount: group.items.count,
-                properties: entry?.frontmatterProperties ?? [:],
-                pluginProperties: sortContext.pluginProperties(forPath: group.pagePath),
-                propertyRegistry: sortContext.propertyRegistry,
+                resolvedProperties: sortContext.properties(for: group.pagePath),
                 roster: sortContext.roster
             )
         }
@@ -1709,9 +1704,7 @@ enum ViewEvaluator {
                 updatedAt: item.updatedAt,
                 lastPresence: sortContext.lastPresence(forPath: item.pagePath),
                 matchingCount: nil,
-                properties: entry?.frontmatterProperties ?? [:],
-                pluginProperties: sortContext.pluginProperties(forPath: item.pagePath),
-                propertyRegistry: sortContext.propertyRegistry,
+                resolvedProperties: sortContext.properties(for: item.pagePath),
                 roster: sortContext.roster
             )
         }
@@ -1728,25 +1721,25 @@ struct ViewStickyRetention: Equatable {
     struct ResetKey: Equatable {
         let viewID: String
         let filter: FilterGroup
-        let archived: ArchiveFilterMode
         let viewAs: ViewPresentation
         let searchQuery: String
         let kanbanConfig: KanbanBoardConfig?
+        let layoutScope: WorkspaceLayoutScope
 
         init(
             viewID: String,
             filter: FilterGroup,
-            archived: ArchiveFilterMode = .exclude,
             viewAs: ViewPresentation,
             searchQuery: String = "",
-            kanbanConfig: KanbanBoardConfig? = nil
+            kanbanConfig: KanbanBoardConfig? = nil,
+            layoutScope: WorkspaceLayoutScope = .fullVault
         ) {
             self.viewID = viewID
             self.filter = filter
-            self.archived = archived
             self.viewAs = viewAs
             self.searchQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
             self.kanbanConfig = viewAs == .kanban ? kanbanConfig : nil
+            self.layoutScope = layoutScope
         }
     }
 
@@ -1835,7 +1828,7 @@ struct ViewStickyRetention: Equatable {
         seenTodos = reconciledTodos
 
         // Entries: prune deleted notes before unioning live matches
-        let existingEntryPaths = Set(index.entries.map { $0.path.lowercased() })
+        let existingEntryPaths = Set(index.activeEntries.lazy.map { $0.path.lowercased() })
         seenEntryPaths = seenEntryPaths.intersection(existingEntryPaths).union(liveEntryPaths)
 
         // Calendar: reconcile (handles property-kind changes like due -> date and prunes deletions), then union live matches
@@ -1926,7 +1919,7 @@ struct ViewStickyRetention: Equatable {
             resolvedEntries = evaluation.entries
             nonMatchingEntryPaths = []
         } else {
-            let surviving = index.entries.filter { candidateStaleEntryPaths.contains($0.path.lowercased()) }
+            let surviving = index.activeEntries.filter { candidateStaleEntryPaths.contains($0.path.lowercased()) }
             if surviving.isEmpty {
                 resolvedEntries = evaluation.entries
                 nonMatchingEntryPaths = []
@@ -1988,7 +1981,7 @@ struct ViewStickyRetention: Equatable {
     private func reconcileTodos(against index: WorkspaceIndex) -> [RetainedTodo] {
         guard !seenTodos.isEmpty else { return [] }
         var currentByPage: [String: [WorkspaceTodoItem]] = [:]
-        for group in index.todos.sourceGroups {
+        for group in index.activeTodoGroups {
             currentByPage[group.pagePath.lowercased()] = group.allItems
         }
 
@@ -2052,7 +2045,7 @@ struct ViewStickyRetention: Equatable {
 
     private func reconcileCalendarItems(against index: WorkspaceIndex) -> [RetainedCalendarItem] {
         guard !seenCalendarItems.isEmpty else { return [] }
-        let currentItems = index.calendar.items
+        let currentItems = index.activeCalendarItems
         var claimedIDs = Set<String>()
         var matched: [Int: RetainedCalendarItem] = [:]
 

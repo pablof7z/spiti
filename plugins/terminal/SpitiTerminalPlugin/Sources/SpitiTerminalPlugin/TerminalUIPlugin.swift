@@ -52,39 +52,20 @@ public final class TerminalUIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginL
     public func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand] {
         [
             PluginLauncherCommand(
-                id: "new-tab",
-                title: "New Terminal Tab",
-                subtitle: "Open a persistent terminal tab in the active project directory",
+                id: "new",
+                title: "New Terminal",
+                subtitle: "Open a persistent terminal in the active project directory",
                 systemImage: "terminal",
-                perform: { [weak self] _ in
-                    self?.openTerminal(disposition: .newTab, context: context)
-                    return .handled
-                }
-            ),
-            PluginLauncherCommand(
-                id: "split-right",
-                title: "Split Right with Terminal",
-                subtitle: "Open a terminal pane to the right",
-                systemImage: "rectangle.split.2x1",
-                perform: { [weak self] _ in
-                    self?.openTerminal(disposition: .splitRight, context: context)
-                    return .handled
-                }
-            ),
-            PluginLauncherCommand(
-                id: "split-below",
-                title: "Split Below with Terminal",
-                subtitle: "Open a terminal pane below",
-                systemImage: "rectangle.split.1x2",
-                perform: { [weak self] _ in
-                    self?.openTerminal(disposition: .splitBelow, context: context)
+                dispositionSupport: .allPaneTargets(default: .newTab),
+                perform: { [weak self] _, disposition in
+                    self?.openTerminal(disposition: disposition ?? .newTab, context: context)
                     return .handled
                 }
             ),
         ]
     }
 
-    private func openTerminal(disposition: PluginPaneOpenDisposition, context: any PluginHostContext) {
+    private func openTerminal(disposition: PluginOpenDisposition, context: any PluginHostContext) {
         let cwd = TerminalCwdResolver.resolve(
             selectedLogicalPath: context.selectedLogicalPath,
             context: context,
@@ -109,7 +90,7 @@ public final class TerminalUIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginL
             title: title,
             systemImage: "terminal"
         )
-        context.openPluginPane(descriptor, disposition: disposition)
+        context.navigation.openPluginPane(descriptor, disposition: disposition)
     }
 
     // MARK: - PluginPaneProviding

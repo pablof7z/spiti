@@ -1,8 +1,9 @@
 package io.f7z.spiti.domain
 
+import io.f7z.spiti.domain.views.ViewStickyRetention
 import io.f7z.spiti.domain.markdown.MarkdownFence
 import io.f7z.spiti.domain.markdown.NoteDocument
-import io.f7z.spiti.domain.views.ArchiveFilterMode
+import io.f7z.spiti.domain.markdown.PropertyType
 import io.f7z.spiti.domain.views.DateWindowDirection
 import io.f7z.spiti.domain.views.FilterDateValue
 import io.f7z.spiti.domain.views.FilterField
@@ -23,6 +24,7 @@ import io.f7z.spiti.domain.views.ViewResolution
 import io.f7z.spiti.domain.views.SortSpec
 import io.f7z.spiti.domain.views.SettingsNode
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
+import io.f7z.spiti.domain.workspace.ObservedProperty
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -31,6 +33,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -54,7 +57,6 @@ class FileBackedViewTests {
         assertEquals("Projects", view.title)
         assertEquals("rectangle.split.3x1", view.icon)
         assertEquals(ViewPresentation.KANBAN, view.viewAs)
-        assertEquals(ArchiveFilterMode.INCLUDE, view.archived)
         assertEquals(SortSpec.DEFAULT_RECENT, view.sort)
         assertFalse(view.isPinned)
         assertEquals(listOf("not-now", "__maybe__", "done"), view.effectiveKanbanConfig.columns.map { it.id })
@@ -148,7 +150,6 @@ class FileBackedViewTests {
         val view = checkNotNull(result.resolvedView)
         assertEquals("views/child.md", view.id)
         assertEquals(3, view.filter.ruleCount)
-        assertEquals(ArchiveFilterMode.INCLUDE, view.archived)
         assertEquals(ViewResolution.UnresolvedBase("views/base"), ViewDocument.resolve(child) { null })
         assertEquals(
             ViewResolution.ChainedExtensionNotAllowed("views/base.md"),
@@ -227,6 +228,103 @@ class FileBackedViewTests {
     }
 
     @Test
+    fun `missing rule operand rejects a stored view`() {
+        val source = "---\ntype: view\n---\n# Broken\n\n```spiti-view\n{\"where\":[\"text\",\"contains\"]}\n```\n"
+        assertNull(ViewDocument.parseForExecution("views/broken.md", source))
+        assertEquals("Broken", ViewDocument.parse("views/broken.md", source)?.title)
+    }
+
+    @Test
+    fun `stored view validates row properties even when not rendered`() {
+        assertNull(ViewDocument.parseBlockForExecution("""{"rowProperties":42}"""))
+        assertNull(ViewDocument.parseBlockForExecution("""{"rowProperties":[42]}"""))
+        assertNull(ViewDocument.parseBlockForExecution("""{"where":["created_at",">","garbage"]}"""))
+        assertNull(ViewDocument.parseBlockForExecution("""{"where":["property:deadline",">","garbage"]}"""))
+        assertNotNull(ViewDocument.parseBlockForExecution("""{"where":["property:effort",">","2"]}"""))
+        assertNotNull(ViewDocument.parseBlockForExecution("""{"rowProperties":["status"]}"""))
+    }
+
+    @Test
+    fun `view uses the checkpoint property and archive observations`() {
+        val notes = mapOf(
+            "note.md" to "---\npriority: guessed\n---\n# Note\n",
+            "archive/child.md" to "# Child\n",
+        )
+        val projection = notes.keys.associateWith {
+            mapOf("priority" to ObservedProperty("confirmed", PropertyType.STRING), "rank" to ObservedProperty("12.0", PropertyType.NUMBER))
+        }
+        val index = WorkspaceIndex.PageCache().build(
+            paths = notes.keys.toList(), textForPath = notes::getValue, modifiedAtMsForPath = { 0L },
+            resolvedPropertiesByPath = projection,
+            archiveAncestors = mapOf("archive/child.md" to "archive.md"),
+            activePaths = setOf("note.md"),
+        )
+        val filter = ViewQueryWire.decodeFilter(Json.parseToJsonElement(
+            """{"all":[["property:priority","=","confirmed"],["property:rank",">","10"]]}""",
+        ))
+        val context = ViewEvaluator.Context(index, notes::getValue, null)
+        val view = WorkspaceView(title = "Confirmed", filter = filter)
+        assertEquals(setOf("note.md"), ViewEvaluator.evaluate(view, context = context).matchingNotePaths)
+    }
+
+    @Test
+    fun `live plugin rows provide typed values without reopening archived notes`() {
+        val key = "test:ready"
+        val notes = mapOf("active.md" to "# Active", "archived.md" to "# Archived")
+        val checkpoint = WorkspaceIndex.PageCache().build(
+            paths = notes.keys.toList(), textForPath = notes::getValue, modifiedAtMsForPath = { 0L },
+            resolvedPropertiesByPath = notes.keys.associateWith { emptyMap() },
+            activePaths = setOf("active.md"),
+            unavailablePropertyKeys = setOf(key),
+        )
+        val filter = ViewQueryWire.decodeFilter(Json.parseToJsonElement("""["property:test:ready","=","true"]"""))
+        val view = WorkspaceView(title = "Ready", filter = filter)
+        assertNotNull(ViewEvaluator.validationError(view, checkpoint))
+        val properties = notes.keys.associateWith { mapOf(key to ObservedProperty("true", PropertyType.BOOLEAN)) }
+        val index = checkpoint.withLiveProperties(properties, setOf(key))
+        assertNull(ViewEvaluator.validationError(view, index))
+        val context = ViewEvaluator.Context(index, notes::getValue, null)
+        assertEquals(setOf("active.md"), ViewEvaluator.evaluate(view, context = context).matchingNotePaths)
+    }
+
+    @Test
+    fun `an archived shadowed readme leaves the sibling branch active`() {
+        val notes = mapOf(
+            "work.md" to "# Work\n",
+            "work/README.md" to "---\narchived: true\n---\n# Old overview\n#retired\n- [ ] Archived task\n",
+            "work/child.md" to "# Active child\n#live\n- [ ] Active task\n",
+        )
+        val index = WorkspaceIndex.PageCache().build(
+            notes.keys.toList(), notes::getValue, { 0L },
+            activePaths = setOf("work.md", "work/child.md"),
+        )
+
+        assertEquals(true, index.entry("work/README.md")?.isArchived)
+        assertEquals(false, index.entry("work/child.md")?.isArchived)
+        assertEquals(listOf("work/child.md"), index.todos.sourceGroups.map { it.pagePath })
+        assertEquals(listOf("live"), index.allTags.map { it.tag })
+    }
+
+    @Test
+    fun `retained view results drop files that become archived`() {
+        val path = "note.md"
+        val markdown = "---\ndate: 2026-12-21\n---\n# Note\n- [ ] Task\n"
+        val active = WorkspaceIndex.build(listOf(path), { markdown })
+        val archivedMarkdown = NoteDocument(markdown).settingArchived(true)
+        val archived = WorkspaceIndex.PageCache().build(listOf(path), { archivedMarkdown }, { 0L }, activePaths = emptySet())
+        for (presentation in listOf(ViewPresentation.NOTES, ViewPresentation.TODOS, ViewPresentation.CALENDAR)) {
+            val view = WorkspaceView(title = "View", viewAs = presentation)
+            val retention = ViewStickyRetention()
+            val key = ViewStickyRetention.ResetKey(view.id, view.filter, view.viewAs)
+            val before = ViewEvaluator.evaluate(view, context = ViewEvaluator.Context(active, { markdown }, null))
+            assertTrue(before.matchingNotePaths.contains(path))
+            retention.sync(before, key, active)
+            val after = ViewEvaluator.evaluate(view, context = ViewEvaluator.Context(archived, { archivedMarkdown }, null))
+            assertTrue(retention.resolved(after, key, view, archived).isEmpty(presentation))
+        }
+    }
+
+    @Test
     fun `view evaluation distinguishes mentions and assignments and hides archive descendants`() {
         val member = "11111111-1111-4111-8111-111111111111"
         val ref = "[@Alice](household-member:$member)"
@@ -237,16 +335,20 @@ class FileBackedViewTests {
             "archive/child.md" to "# Child",
             "views/query.md" to "---\ntype: view\n---\n# View",
         )
-        val index = WorkspaceIndex.build(notes.keys.toList(), notes::getValue)
+        val index = WorkspaceIndex.PageCache().build(
+            notes.keys.toList(), notes::getValue, { 0L },
+            archiveAncestors = mapOf("archive/child.md" to "archive.md"),
+            activePaths = setOf("assigned.md", "mentioned.md", "views/query.md"),
+        )
         val context = ViewEvaluator.Context(index, notes::getValue, member)
-        fun paths(query: String? = null, archive: ArchiveFilterMode = ArchiveFilterMode.EXCLUDE): Set<String> {
+        fun paths(query: String? = null): Set<String> {
             val filter = ViewQueryWire.decodeFilter(query?.let { Json.parseToJsonElement(it) })
-            return ViewEvaluator.evaluate(WorkspaceView(title = "View", filter = filter, archived = archive), context = context).matchingNotePaths
+            return ViewEvaluator.evaluate(WorkspaceView(title = "View", filter = filter), context = context).matchingNotePaths
         }
         assertEquals(setOf("assigned.md", "mentioned.md"), paths())
         assertEquals(setOf("assigned.md"), paths("""["assigned","in",["current_user"]]"""))
         assertEquals(setOf("mentioned.md"), paths("""["mentions","in",["current_user"]]"""))
-        assertEquals(setOf("archive.md", "archive/child.md"), paths(archive = ArchiveFilterMode.ONLY))
+        assertNull(ViewDocument.parseBlockForExecution("""{"archived":"only"}"""))
         assertEquals(setOf("views/query.md"), paths("""["type","=","view"]"""))
         assertEquals("archive.md", index.entry("archive/child.md")?.archivedAncestorPath)
     }
@@ -276,16 +378,13 @@ class FileBackedViewTests {
     }
 
     @Test
-    fun `explicitly empty pins are distinct from unset pins and keep other settings intact`() {
+    fun `default views seeded flag preserves unknown settings keys`() {
         val original = checkNotNull(SettingsNode.fromJson(
-            """{"pinned_by_person":{"friend":["old.md"],"extra":{"keep":true}},"appearance":{"font":"serif"}}"""
+            """{"extra":{"keep":true},"appearance":{"font":"serif"}}"""
         ))
-        assertNull(original.pinnedPathsForPerson("local"))
-        val updated = original.withPinnedPathsForPerson("local", emptyList())
-        assertEquals(emptyList<String>(), updated.pinnedPathsForPerson("local"))
-        assertEquals(listOf("old.md"), updated.pinnedPathsForPerson("friend"))
+        val updated = original.withDefaultViewsSeeded(true)
         assertEquals(
-            Json.parseToJsonElement("""{"pinned_by_person":{"friend":["old.md"],"extra":{"keep":true},"local":[]},"appearance":{"font":"serif"}}"""),
+            Json.parseToJsonElement("""{"extra":{"keep":true},"appearance":{"font":"serif"},"default_views_seeded":true}"""),
             Json.parseToJsonElement(checkNotNull(updated.toJsonString())),
         )
     }

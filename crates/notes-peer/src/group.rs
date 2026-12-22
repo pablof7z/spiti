@@ -25,6 +25,10 @@ const AVATARS: &str = "avatars";
 const REVOKED_PEOPLE: &str = "revoked_people";
 const REVOKED_PEERS: &str = "revoked_peers";
 const HIDDEN_PEOPLE: &str = "hidden_people";
+const NOSTR_MEMBERS: &str = "nostr_members";
+const NOSTR_MEMBER_ACTIVE: &str = "nostr_member_active";
+const NOSTR_PEERS: &str = "nostr_peers";
+const NOSTR_LORO_PEERS: &str = "nostr_loro_peers";
 const MAX_INVITE: usize = 2048;
 pub const MAX_AVATAR_BYTES: usize = 128 * 1024;
 pub const DEFAULT_AUTO_HIDE_PROPERTIES: &[&str] = &["short-description", "description"];
@@ -730,6 +734,18 @@ pub fn register_fork_author(store: &mut CheckpointStore, fork_peer_id: u64) -> R
     }
     let checkpoint = store.load(PEOPLE_ROOM)?;
     let roster = People::load(&checkpoint.document)?;
+    if let Some(npub) = roster.nostr_loro_peers.get(&author).cloned() {
+        if roster.nostr_loro_peers.get(&fork_peer_id) == Some(&npub) {
+            return Ok(false);
+        }
+        checkpoint
+            .document
+            .get_map(NOSTR_LORO_PEERS)
+            .insert(&fork_peer_id.to_string(), LoroValue::from(npub))?;
+        checkpoint.document.commit();
+        store.save(PEOPLE_ROOM, &checkpoint)?;
+        return Ok(true);
+    }
     let Some(mut peer) = roster
         .peers
         .values()
@@ -772,6 +788,207 @@ pub fn set_peer_path_scope(
     Ok(())
 }
 
+/// Creates a new Nostr-identity group with the founder's `npub`, `endpoint`, and `loro_peer_id`
+/// registered in `PEOPLE_ROOM` (no `FolderPeer` or random member UUID).
+pub fn create_with_nostr(
+    store: &mut CheckpointStore,
+    name: &str,
+    endpoint: EndpointId,
+    founder_npub: &str,
+    display_name: &str,
+) -> Result<Group> {
+    let npub =
+        crate::nostr_identity::normalize_npub(founder_npub).context("invalid founder npub")?;
+    let group = Group {
+        id: Uuid::new_v4(),
+        name: label(name)?.to_owned(),
+    };
+    let checkpoint = store.load(PEOPLE_ROOM)?;
+    People::initialize(&checkpoint.document, &group)?;
+    let member = NostrMember {
+        npub: npub.clone(),
+        name: label(display_name)?.to_owned(),
+        detail: None,
+        is_agent: false,
+    };
+    write(&checkpoint.document, NOSTR_MEMBERS, &npub, &member)?;
+    checkpoint
+        .document
+        .get_map(NOSTR_MEMBER_ACTIVE)
+        .insert(&npub, LoroValue::from(true))?;
+    checkpoint
+        .document
+        .get_map(NOSTR_PEERS)
+        .insert(&endpoint.to_string(), LoroValue::from(npub.clone()))?;
+    let author = store.author();
+    checkpoint
+        .document
+        .get_map(NOSTR_LORO_PEERS)
+        .insert(&author.to_string(), LoroValue::from(npub.clone()))?;
+    for fork_id in store.local_fork_authors()? {
+        if fork_id != author {
+            checkpoint
+                .document
+                .get_map(NOSTR_LORO_PEERS)
+                .insert(&fork_id.to_string(), LoroValue::from(npub.clone()))?;
+        }
+    }
+    checkpoint.document.commit();
+    if store.contains(crate::workspace::CATALOG_ROOM)? {
+        store.save(PEOPLE_ROOM, &checkpoint)?;
+    } else {
+        let catalog = store.load(crate::workspace::CATALOG_ROOM)?;
+        store.save_all(&[
+            (PEOPLE_ROOM, &checkpoint),
+            (crate::workspace::CATALOG_ROOM, &catalog),
+        ])?;
+    }
+    Ok(group)
+}
+
+/// Adds or re-admits a Nostr member (`npub`) to the group. Any active member can add/re-add
+/// any other `npub`. Profile metadata lives in `NOSTR_MEMBERS` and active status in the
+/// independent `NOSTR_MEMBER_ACTIVE` LWW map.
+pub fn add_member_npub(
+    store: &mut CheckpointStore,
+    issuer_endpoint: Option<EndpointId>,
+    issuer_npub: Option<&str>,
+    target_npub: &str,
+    name: &str,
+    detail: Option<&str>,
+    is_agent: bool,
+) -> Result<NostrMember> {
+    ensure!(
+        store.contains(PEOPLE_ROOM)?,
+        "this device is not linked to a group"
+    );
+    let canonical_target =
+        crate::nostr_identity::normalize_npub(target_npub).context("invalid target npub")?;
+    let trimmed_name = label(name)?.to_owned();
+    let trimmed_detail = detail
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| label(s).map(str::to_owned))
+        .transpose()?;
+    let checkpoint = store.load(PEOPLE_ROOM)?;
+    let roster = People::load(&checkpoint.document)?;
+    let caller_active = issuer_npub.is_some_and(|npub| roster.is_active_npub(npub))
+        || issuer_endpoint.is_some_and(|ep| roster.is_active_peer(&ep));
+    ensure!(
+        caller_active,
+        "only an active group member can add a member"
+    );
+    let member = NostrMember {
+        npub: canonical_target.clone(),
+        name: trimmed_name,
+        detail: trimmed_detail,
+        is_agent,
+    };
+    if roster.nostr_members.get(&canonical_target) != Some(&member) {
+        write(
+            &checkpoint.document,
+            NOSTR_MEMBERS,
+            &canonical_target,
+            &member,
+        )?;
+    }
+    if !roster.is_active_npub(&canonical_target) {
+        checkpoint
+            .document
+            .get_map(NOSTR_MEMBER_ACTIVE)
+            .insert(&canonical_target, LoroValue::from(true))?;
+        checkpoint.document.commit();
+    }
+    store.save(PEOPLE_ROOM, &checkpoint)?;
+    Ok(member)
+}
+
+/// Marks a Nostr member (`npub`) inactive (`active = false`) in `NOSTR_MEMBER_ACTIVE` while
+/// preserving their profile record in `NOSTR_MEMBERS` so historical author names still resolve.
+pub fn remove_member_npub(
+    store: &mut CheckpointStore,
+    issuer_endpoint: Option<EndpointId>,
+    issuer_npub: Option<&str>,
+    target_npub: &str,
+) -> Result<()> {
+    ensure!(
+        store.contains(PEOPLE_ROOM)?,
+        "this device is not linked to a group"
+    );
+    let canonical_target =
+        crate::nostr_identity::normalize_npub(target_npub).context("invalid target npub")?;
+    let checkpoint = store.load(PEOPLE_ROOM)?;
+    let roster = People::load(&checkpoint.document)?;
+    let caller_active = issuer_npub.is_some_and(|npub| roster.is_active_npub(npub))
+        || issuer_endpoint.is_some_and(|ep| roster.is_active_peer(&ep));
+    ensure!(
+        caller_active,
+        "only an active group member can remove a member"
+    );
+    if !roster.is_active_npub(&canonical_target) {
+        return Ok(());
+    }
+    checkpoint
+        .document
+        .get_map(NOSTR_MEMBER_ACTIVE)
+        .insert(&canonical_target, LoroValue::from(false))?;
+    checkpoint.document.commit();
+    store.save(PEOPLE_ROOM, &checkpoint)?;
+    Ok(())
+}
+
+/// Idempotently registers `endpoint -> npub` in `NOSTR_PEERS`.
+pub fn register_endpoint_for_npub(
+    store: &mut CheckpointStore,
+    endpoint: EndpointId,
+    npub: &str,
+) -> Result<bool> {
+    if !store.contains(PEOPLE_ROOM)? {
+        return Ok(false);
+    }
+    let canonical = crate::nostr_identity::normalize_npub(npub).context("invalid npub")?;
+    let checkpoint = store.load(PEOPLE_ROOM)?;
+    let roster = People::load(&checkpoint.document)?;
+    if roster.nostr_peers.get(&endpoint).map(String::as_str) == Some(canonical.as_str()) {
+        return Ok(false);
+    }
+    checkpoint
+        .document
+        .get_map(NOSTR_PEERS)
+        .insert(&endpoint.to_string(), LoroValue::from(canonical))?;
+    checkpoint.document.commit();
+    store.save(PEOPLE_ROOM, &checkpoint)?;
+    Ok(true)
+}
+
+/// Idempotently registers `loro_peer_id -> npub` in `NOSTR_LORO_PEERS`.
+pub fn register_loro_peer_for_npub(
+    store: &mut CheckpointStore,
+    loro_peer_id: u64,
+    npub: &str,
+) -> Result<bool> {
+    if !store.contains(PEOPLE_ROOM)? {
+        return Ok(false);
+    }
+    let canonical = crate::nostr_identity::normalize_npub(npub).context("invalid npub")?;
+    let checkpoint = store.load(PEOPLE_ROOM)?;
+    let roster = People::load(&checkpoint.document)?;
+    if roster
+        .nostr_loro_peers
+        .get(&loro_peer_id)
+        .map(String::as_str)
+        == Some(canonical.as_str())
+    {
+        return Ok(false);
+    }
+    checkpoint
+        .document
+        .get_map(NOSTR_LORO_PEERS)
+        .insert(&loro_peer_id.to_string(), LoroValue::from(canonical))?;
+    checkpoint.document.commit();
+    store.save(PEOPLE_ROOM, &checkpoint)?;
+    Ok(true)
+}
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Group {
     pub id: Uuid,
@@ -807,8 +1024,19 @@ pub struct GroupPeer {
     pub device_class: Option<String>,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct NostrMember {
+    pub npub: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_agent: bool,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PeerAuthor<'a> {
+    Nostr(&'a NostrMember),
     Person(&'a GroupPerson),
     FolderPeer,
 }
@@ -846,6 +1074,10 @@ pub struct People {
     pub revoked_people: BTreeSet<Uuid>,
     pub revoked_peers: BTreeSet<EndpointId>,
     pub hidden_people: BTreeSet<Uuid>,
+    pub nostr_members: BTreeMap<String, NostrMember>,
+    pub nostr_member_active: BTreeMap<String, bool>,
+    pub nostr_peers: BTreeMap<EndpointId, String>,
+    pub nostr_loro_peers: BTreeMap<u64, String>,
 }
 
 impl People {
@@ -889,6 +1121,10 @@ impl People {
         loaded.revoked_people = load_revoked_people(document)?;
         loaded.revoked_peers = load_revoked_peers(document)?;
         loaded.hidden_people = hidden_people;
+        loaded.nostr_members = load_nostr_members(document)?;
+        loaded.nostr_member_active = load_nostr_member_active(document)?;
+        loaded.nostr_peers = load_nostr_peers(document)?;
+        loaded.nostr_loro_peers = load_nostr_loro_peers(document)?;
         Ok(loaded)
     }
 
@@ -936,6 +1172,10 @@ impl People {
             revoked_people: BTreeSet::new(),
             revoked_peers: BTreeSet::new(),
             hidden_people,
+            nostr_members: BTreeMap::new(),
+            nostr_member_active: BTreeMap::new(),
+            nostr_peers: BTreeMap::new(),
+            nostr_loro_peers: BTreeMap::new(),
         })
     }
 
@@ -943,6 +1183,39 @@ impl People {
         self.peer_scopes
             .get(endpoint)
             .unwrap_or(&UNRESTRICTED_SCOPE)
+    }
+
+    pub fn is_nostr_group(&self) -> bool {
+        !self.nostr_members.is_empty()
+    }
+
+    pub fn is_active_npub(&self, npub: &str) -> bool {
+        let key = crate::nostr_identity::normalize_npub(npub).unwrap_or_else(|| npub.to_owned());
+        self.nostr_member_active.get(&key).copied().unwrap_or(false)
+    }
+
+    pub fn is_agent_npub(&self, npub: &str) -> bool {
+        let key = crate::nostr_identity::normalize_npub(npub).unwrap_or_else(|| npub.to_owned());
+        self.nostr_members.get(&key).is_some_and(|m| m.is_agent)
+    }
+
+    pub fn npub_for_endpoint(&self, endpoint: &EndpointId) -> Option<&str> {
+        self.nostr_peers.get(endpoint).map(String::as_str)
+    }
+
+    pub fn active_peer_endpoints(&self) -> Vec<EndpointId> {
+        let mut endpoints = BTreeSet::new();
+        for (ep, npub) in &self.nostr_peers {
+            if self.is_active_npub(npub) {
+                endpoints.insert(*ep);
+            }
+        }
+        for ep in self.peers.keys() {
+            if self.is_active_peer(ep) {
+                endpoints.insert(*ep);
+            }
+        }
+        endpoints.into_iter().collect()
     }
 
     pub fn is_active_person(&self, person_id: &Uuid) -> bool {
@@ -956,6 +1229,9 @@ impl People {
     }
 
     pub fn is_active_peer(&self, endpoint: &EndpointId) -> bool {
+        if let Some(npub) = self.nostr_peers.get(endpoint) {
+            return self.is_active_npub(npub);
+        }
         let Some(peer) = self.peers.get(endpoint) else {
             return false;
         };
@@ -1013,6 +1289,11 @@ impl People {
     }
 
     pub fn author_for_peer_id(&self, peer_id: u64) -> Option<PeerAuthor<'_>> {
+        if let Some(npub) = self.nostr_loro_peers.get(&peer_id) {
+            if let Some(member) = self.nostr_members.get(npub) {
+                return Some(PeerAuthor::Nostr(member));
+            }
+        }
         let peer = self.peers.values().find(|peer| {
             peer.loro_peer_id == Some(peer_id) || peer.extra_loro_peer_ids.contains(&peer_id)
         })?;
@@ -1285,6 +1566,12 @@ impl GroupRecord for GroupPeer {
     }
 }
 
+impl GroupRecord for NostrMember {
+    fn key(&self) -> String {
+        self.npub.clone()
+    }
+}
+
 fn load_peer_scopes(document: &LoroDoc) -> Result<BTreeMap<EndpointId, PathScope>> {
     let LoroValue::Map(records) = document.get_map(PEER_SCOPES).get_deep_value() else {
         anyhow::bail!("invalid peer scopes table");
@@ -1384,6 +1671,56 @@ fn load_revoked_peers(document: &LoroDoc) -> Result<BTreeSet<EndpointId>> {
         }
     }
     Ok(revoked)
+}
+
+fn load_nostr_members(document: &LoroDoc) -> Result<BTreeMap<String, NostrMember>> {
+    let raw: Vec<NostrMember> = entries(document, NOSTR_MEMBERS)?;
+    let mut map = BTreeMap::new();
+    for member in raw {
+        map.insert(member.npub.clone(), member);
+    }
+    Ok(map)
+}
+
+fn load_nostr_member_active(document: &LoroDoc) -> Result<BTreeMap<String, bool>> {
+    let LoroValue::Map(records) = document.get_map(NOSTR_MEMBER_ACTIVE).get_deep_value() else {
+        anyhow::bail!("invalid nostr member active table");
+    };
+    let mut map = BTreeMap::new();
+    for (key, value) in records.iter() {
+        if let LoroValue::Bool(active) = value {
+            map.insert(key.clone(), *active);
+        }
+    }
+    Ok(map)
+}
+
+fn load_nostr_peers(document: &LoroDoc) -> Result<BTreeMap<EndpointId, String>> {
+    let LoroValue::Map(records) = document.get_map(NOSTR_PEERS).get_deep_value() else {
+        anyhow::bail!("invalid nostr peers table");
+    };
+    let mut map = BTreeMap::new();
+    for (key, value) in records.iter() {
+        let ep: EndpointId = key.parse()?;
+        if let LoroValue::String(npub) = value {
+            map.insert(ep, npub.to_string());
+        }
+    }
+    Ok(map)
+}
+
+fn load_nostr_loro_peers(document: &LoroDoc) -> Result<BTreeMap<u64, String>> {
+    let LoroValue::Map(records) = document.get_map(NOSTR_LORO_PEERS).get_deep_value() else {
+        anyhow::bail!("invalid nostr loro peers table");
+    };
+    let mut map = BTreeMap::new();
+    for (key, value) in records.iter() {
+        let peer_id: u64 = key.parse()?;
+        if let LoroValue::String(npub) = value {
+            map.insert(peer_id, npub.to_string());
+        }
+    }
+    Ok(map)
 }
 
 fn write(document: &LoroDoc, map: &str, key: &str, value: &impl Serialize) -> Result<()> {

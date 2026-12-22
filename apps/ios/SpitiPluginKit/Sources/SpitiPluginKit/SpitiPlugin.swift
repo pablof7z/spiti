@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 #if canImport(UIKit)
@@ -266,6 +267,34 @@ public enum PluginCommandOutcome: Equatable, Sendable {
     case promptLauncher(PluginLauncherPrompt)
 }
 
+/// Declares which open dispositions a plugin launcher command supports.
+public struct PluginDispositionSupport: Equatable, Hashable, Sendable {
+    public let defaultDisposition: PluginOpenDisposition
+    public let supported: Set<PluginOpenDisposition>
+
+    public init(
+        defaultDisposition: PluginOpenDisposition,
+        supported: Set<PluginOpenDisposition>
+    ) {
+        self.defaultDisposition = defaultDisposition
+        self.supported = supported.union([defaultDisposition])
+    }
+
+    public static func allPaneTargets(
+        default defaultDisposition: PluginOpenDisposition = .currentPane
+    ) -> PluginDispositionSupport {
+        PluginDispositionSupport(
+            defaultDisposition: defaultDisposition,
+            supported: [.currentPane, .backgroundTab, .newTab, .splitRight, .splitBelow, .newWindow]
+        )
+    }
+
+    public static let windowOnly = PluginDispositionSupport(
+        defaultDisposition: .currentPane,
+        supported: [.currentPane, .newWindow]
+    )
+}
+
 /// Command contributed by an enabled plugin to the unified `⌘P` launcher.
 public struct PluginLauncherCommand: Identifiable {
     public let id: String
@@ -273,7 +302,8 @@ public struct PluginLauncherCommand: Identifiable {
     public let subtitle: String?
     public let systemImage: String
     public let acceptsPathInput: Bool
-    public let perform: @MainActor (_ input: String?) -> PluginCommandOutcome
+    public let dispositionSupport: PluginDispositionSupport?
+    public let perform: @MainActor (_ input: String?, _ disposition: PluginOpenDisposition?) -> PluginCommandOutcome
 
     public init(
         id: String,
@@ -281,13 +311,15 @@ public struct PluginLauncherCommand: Identifiable {
         subtitle: String? = nil,
         systemImage: String,
         acceptsPathInput: Bool = false,
-        perform: @escaping @MainActor (_ input: String?) -> PluginCommandOutcome
+        dispositionSupport: PluginDispositionSupport? = nil,
+        perform: @escaping @MainActor (_ input: String?, _ disposition: PluginOpenDisposition?) -> PluginCommandOutcome
     ) {
         self.id = id
         self.title = title
         self.subtitle = subtitle
         self.systemImage = systemImage
         self.acceptsPathInput = acceptsPathInput
+        self.dispositionSupport = dispositionSupport
         self.perform = perform
     }
 }
@@ -688,6 +720,180 @@ public final class NoopPluginEditorHost: PluginEditorHost {
     public func focusEditorDecoration(_ key: PluginScopedID, logicalPath: String) {}
 }
 
+/// Unified open disposition for plugin navigation (`openPath`, `openPluginPane`).
+public enum PluginOpenDisposition: String, Hashable, Sendable {
+    case currentPane
+    case splitRight
+    case splitBelow
+    case newTab
+    case backgroundTab
+    case newWindow
+}
+
+/// Single navigation protocol:
+/// - SwiftUI plugin views (editor blocks, resource views, panes, inspector tabs, sheets) read `@Environment(\.pluginNavigation)`
+///   (automatically pane-scoped inside panes via stable reference boxes, and scene-scoped at `WorkspaceRootView`).
+/// - Non-view hooks (launcher commands, background callbacks) call `context.navigation`.
+@MainActor
+public protocol PluginNavigationHost: AnyObject {
+    /// Passing `disposition: nil` honors live Mac modifier keys via `WorkspaceNavigationPolicy`.
+    func openPath(_ logicalPath: String, disposition: PluginOpenDisposition?)
+    /// Routes through `WorkspaceNavigator.openExternalURL` (Mac modifier web-pane -> system openURL).
+    func openURL(_ url: URL)
+    func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginOpenDisposition?)
+}
+
+public extension PluginNavigationHost {
+    func openPath(_ logicalPath: String) {
+        openPath(logicalPath, disposition: nil)
+    }
+
+    func openPluginPane(_ descriptor: PluginPaneDescriptor) {
+        openPluginPane(descriptor, disposition: nil)
+    }
+}
+
+@MainActor
+public final class NoopPluginNavigationHost: PluginNavigationHost {
+    nonisolated public init() {}
+    public func openPath(_ logicalPath: String, disposition: PluginOpenDisposition?) {}
+    public func openURL(_ url: URL) {}
+    public func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginOpenDisposition?) {}
+}
+
+public extension EnvironmentValues {
+    @Entry var pluginNavigation: any PluginNavigationHost = NoopPluginNavigationHost()
+}
+
+public enum PluginNoteIcon: Equatable, Hashable, Sendable {
+    case text(String)
+    #if canImport(UIKit)
+    /// Decoded `UIImage` backed by `WorkspaceMedia`'s in-memory cache (loads from local asset cache on cold miss,
+    /// never re-encodes image bytes). Equatable/Hashable compares `cacheKey` (normalized asset path + revision).
+    case image(cacheKey: String, image: UIImage)
+    #endif
+
+    public static func == (lhs: PluginNoteIcon, rhs: PluginNoteIcon) -> Bool {
+        switch (lhs, rhs) {
+        case let (.text(a), .text(b)):
+            return a == b
+        #if canImport(UIKit)
+        case let (.image(aKey, _), .image(bKey, _)):
+            return aKey == bKey
+        #endif
+        default:
+            return false
+        }
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        switch self {
+        case let .text(value):
+            hasher.combine(0)
+            hasher.combine(value)
+        #if canImport(UIKit)
+        case let .image(cacheKey, _):
+            hasher.combine(1)
+            hasher.combine(cacheKey)
+        #endif
+        }
+    }
+}
+
+public struct PluginNoteSummary: Identifiable, Equatable, Hashable, Sendable {
+    public var id: String { logicalPath }
+    public let logicalPath: String
+    public let title: String
+    public let properties: [String: String]
+    public let isArchived: Bool
+    public let createdAt: Date?
+    public let updatedAt: Date?
+
+    public init(
+        logicalPath: String,
+        title: String,
+        properties: [String: String] = [:],
+        isArchived: Bool = false,
+        createdAt: Date? = nil,
+        updatedAt: Date? = nil
+    ) {
+        self.logicalPath = logicalPath
+        self.title = title
+        self.properties = properties
+        self.isArchived = isArchived
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+}
+
+public enum PluginWorkspaceError: Error, Equatable, Sendable {
+    case noteNotFound(String)
+    case noteAlreadyExists(String)
+    case invalidLogicalPath(String)
+    case readOnlyPropertyKey(String)
+    case propertiesNotEditable(String)
+    case cannotArchive(String)
+    case saveFailed(String)
+}
+
+@MainActor
+public protocol PluginWorkspaceHost: AnyObject {
+    /// Increments on note metadata, icon, computed-property, or topology changes (never on unsaved prose keystrokes;
+    /// may increment on persisted saves or remote reloads).
+    var metadataRevision: Int { get }
+    /// Non-`@Published` publisher emitting updated `metadataRevision` values (does not fire `PluginHostContext.objectWillChange`).
+    /// Plugin views that read workspace metadata subscribe directly to this publisher.
+    var metadataRevisionPublisher: AnyPublisher<Int, Never> { get }
+
+    func pathExists(_ logicalPath: String) -> Bool
+    func noteSummary(for logicalPath: String) -> PluginNoteSummary?
+    func noteBody(for logicalPath: String) -> String?
+    func noteBindings(propertyKey: String) -> [(logicalPath: String, value: String)]
+    func resolveNote(target: String, relativeTo sourceLogicalPath: String) -> PluginNoteSummary?
+    func noteIcon(for logicalPath: String) -> PluginNoteIcon?
+    func searchNotes(query: String, limit: Int) -> [PluginNoteSummary]
+
+    /// Throws `PluginWorkspaceError` on missing note, uneditable frontmatter, system/plugin-owned key, or save failure.
+    func setNoteProperty(for logicalPath: String, key: String, value: String) throws
+    func removeNoteProperty(for logicalPath: String, key: String) throws
+    /// Creates a new note at `logicalPath` (throws `.noteAlreadyExists` on collision) and returns its canonical logical path.
+    @discardableResult
+    func createNote(at logicalPath: String, content: String) throws -> String
+    func canArchive(_ logicalPath: String) -> Bool
+    /// Throws `.cannotArchive` on root note or `.noteNotFound` on missing note.
+    func setArchived(_ archived: Bool, for logicalPath: String) throws
+}
+
+@MainActor
+public final class NoopPluginWorkspaceHost: PluginWorkspaceHost {
+    public var metadataRevision: Int { 0 }
+    public var metadataRevisionPublisher: AnyPublisher<Int, Never> {
+        Empty(completeImmediately: false).eraseToAnyPublisher()
+    }
+    nonisolated public init() {}
+    public func pathExists(_ logicalPath: String) -> Bool { false }
+    public func noteSummary(for logicalPath: String) -> PluginNoteSummary? { nil }
+    public func noteBody(for logicalPath: String) -> String? { nil }
+    public func noteBindings(propertyKey: String) -> [(logicalPath: String, value: String)] { [] }
+    public func resolveNote(target: String, relativeTo sourceLogicalPath: String) -> PluginNoteSummary? { nil }
+    public func noteIcon(for logicalPath: String) -> PluginNoteIcon? { nil }
+    public func searchNotes(query: String, limit: Int) -> [PluginNoteSummary] { [] }
+    public func setNoteProperty(for logicalPath: String, key: String, value: String) throws {
+        throw PluginWorkspaceError.noteNotFound(logicalPath)
+    }
+    public func removeNoteProperty(for logicalPath: String, key: String) throws {
+        throw PluginWorkspaceError.noteNotFound(logicalPath)
+    }
+    @discardableResult
+    public func createNote(at logicalPath: String, content: String) throws -> String {
+        throw PluginWorkspaceError.saveFailed("Workspace host unavailable")
+    }
+    public func canArchive(_ logicalPath: String) -> Bool { false }
+    public func setArchived(_ archived: Bool, for logicalPath: String) throws {
+        throw PluginWorkspaceError.noteNotFound(logicalPath)
+    }
+}
+
 /// Generic host capabilities exposed to compiled UI plugins (zero plugin-specific methods).
 @MainActor
 public protocol PluginHostContext: AnyObject {
@@ -698,7 +904,6 @@ public protocol PluginHostContext: AnyObject {
     func setPluginEnabled(_ pluginID: String, enabled: Bool) throws
     func setPluginLocalConfig(pluginID: String, configJSON: String) throws
     func queryPlugin(pluginID: String, queryID: String, paramsJSON: String) async throws -> Data
-    func pathExists(_ logicalPath: String) -> Bool
     func mountPoints(for pluginID: String) -> [PluginMountPoint]
     func mountBindings(for pluginID: String) -> [PluginMountBinding]
     func upsertMount(_ binding: PluginMountBinding) throws
@@ -709,16 +914,13 @@ public protocol PluginHostContext: AnyObject {
     func removeGroupMember(id: String) throws
     func presentSheet(_ view: AnyView)
     func dismissSheet()
-    func noteProperties(for logicalPath: String) -> [String: String]
-    func noteBody(for logicalPath: String) -> String?
-    func noteBindings(propertyKey: String) -> [(logicalPath: String, value: String)]
     func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> PluginVirtualPage
     func readVirtualResource(at logicalPath: String) async throws -> PluginArtifactPayload
     func invokeVirtualAction(at logicalPath: String, actionID: String, payloadJSON: String) async throws -> PluginActionResult
     func pollVirtualDelta(at logicalPath: String, sinceCursor: String?, timeoutMs: UInt32) async throws -> PluginProviderDelta?
-    func openPath(_ logicalPath: String)
-    func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginPaneOpenDisposition)
     func updatePluginPane(paneID: UUID, title: String?, payloadJSON: String?)
+    var workspace: any PluginWorkspaceHost { get }
+    var navigation: any PluginNavigationHost { get }
     var noteData: any PluginNoteDataHost { get }
     var editor: any PluginEditorHost { get }
     var localStore: SpitiLocalStore { get }
@@ -728,6 +930,8 @@ public extension PluginHostContext {
     var activeGroupID: String? { nil }
     var selectedLogicalPath: String? { nil }
     var groupMembers: [PluginGroupMember] { [] }
+    var workspace: any PluginWorkspaceHost { NoopPluginWorkspaceHost() }
+    var navigation: any PluginNavigationHost { NoopPluginNavigationHost() }
     var noteData: any PluginNoteDataHost { NoopPluginNoteDataHost() }
     var editor: any PluginEditorHost { NoopPluginEditorHost() }
     var localStore: SpitiLocalStore { .shared }
@@ -737,7 +941,6 @@ public extension PluginHostContext {
     func queryPlugin(pluginID: String, queryID: String, paramsJSON: String) async throws -> Data {
         Data()
     }
-    func pathExists(_ logicalPath: String) -> Bool { false }
     func mountBindings(for pluginID: String) -> [PluginMountBinding] { [] }
     func upsertMount(_ binding: PluginMountBinding) throws {}
     func canonicalMountPath(_ path: String) throws -> String { try canonicalMountPath(path, relativeTo: nil) }
@@ -754,9 +957,6 @@ public extension PluginHostContext {
     func removeGroupMember(id: String) throws {}
     func presentSheet(_ view: AnyView) {}
     func dismissSheet() {}
-    func noteBody(for logicalPath: String) -> String? { nil }
-    func noteBindings(propertyKey: String) -> [(logicalPath: String, value: String)] { [] }
-    func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginPaneOpenDisposition) {}
     func updatePluginPane(paneID: UUID, title: String?, payloadJSON: String?) {}
 }
 
@@ -826,17 +1026,102 @@ public protocol PluginMountEditorProviding: SpitiUIPlugin {
     ) -> AnyView?
 }
 
-/// Opt-in capability for registering and rendering fenced code blocks in notes.
-@MainActor
-public protocol PluginFencedBlockProviding: SpitiUIPlugin {
-    var registeredFenceLanguages: Set<String> { get }
+public enum PluginBlockEdge: Equatable, Hashable, Sendable {
+    case start
+    case end
+}
 
-    func makeFencedBlockView(
+public enum PluginBlockVerticalDirection: Equatable, Hashable, Sendable {
+    case up
+    case down
+}
+
+public struct PluginBlockFocusRequest: Equatable, Hashable, Sendable {
+    public let edge: PluginBlockEdge
+    public let token: Int
+
+    public init(edge: PluginBlockEdge, token: Int) {
+        self.edge = edge
+        self.token = token
+    }
+}
+
+/// Equatable input for a mounted plugin block view.
+/// Excludes live prose text of other blocks, workspace metadata ticks, and ephemeral parser UUIDs.
+public struct PluginBlockInput: Equatable, Hashable, Sendable {
+    public let language: String
+    public let source: String
+    public let noteLogicalPath: String
+    public let isSelected: Bool
+    public let isFocused: Bool
+    public let allowsEditing: Bool
+    public let focusRequest: PluginBlockFocusRequest?
+
+    public init(
         language: String,
         source: String,
         noteLogicalPath: String,
+        isSelected: Bool,
+        isFocused: Bool,
+        allowsEditing: Bool,
+        focusRequest: PluginBlockFocusRequest?
+    ) {
+        self.language = language
+        self.source = source
+        self.noteLogicalPath = noteLogicalPath
+        self.isSelected = isSelected
+        self.isFocused = isFocused
+        self.allowsEditing = allowsEditing
+        self.focusRequest = focusRequest
+    }
+}
+
+/// Editor-scoped callbacks backed by one stable forwarding `PluginBlockCallbackBox` per block ID.
+/// Navigation inside block views uses `@Environment(\.pluginNavigation)`.
+@MainActor
+public struct PluginBlockActions {
+    public let updateSource: (_ newSource: String, _ undoActionName: String?) -> Void
+    public let claimFocus: () -> Void
+    public let releaseFocus: () -> Void
+    public let exitFocus: (_ direction: PluginBlockVerticalDirection) -> Void
+    public let requestBlockSelection: () -> Void
+
+    public init(
+        updateSource: @escaping (_ newSource: String, _ undoActionName: String?) -> Void,
+        claimFocus: @escaping () -> Void,
+        releaseFocus: @escaping () -> Void,
+        exitFocus: @escaping (_ direction: PluginBlockVerticalDirection) -> Void,
+        requestBlockSelection: @escaping () -> Void
+    ) {
+        self.updateSource = updateSource
+        self.claimFocus = claimFocus
+        self.releaseFocus = releaseFocus
+        self.exitFocus = exitFocus
+        self.requestBlockSelection = requestBlockSelection
+    }
+}
+
+/// Opt-in capability for registering and rendering interactive or read-only fenced blocks in notes.
+@MainActor
+public protocol PluginBlockProviding: SpitiUIPlugin {
+    var registeredFenceLanguages: Set<String> { get }
+
+    /// Return `true` if arrowing into this block (when `allowsEditing` is true) should
+    /// immediately focus the block's first/last item without Enter-to-focus.
+    /// Default `false` uses host-owned whole-block `NodeSelection`.
+    func acceptsBlockFocus(language: String, source: String, allowsEditing: Bool) -> Bool
+
+    func makeBlockView(
+        input: PluginBlockInput,
+        actions: PluginBlockActions,
         context: any PluginHostContext
     ) -> AnyView?
+}
+
+public extension PluginBlockProviding {
+    func acceptsBlockFocus(language: String, source: String, allowsEditing: Bool) -> Bool {
+        false
+    }
 }
 
 /// Opt-in capability for contributing a tab to the native path Inspector.
@@ -973,14 +1258,6 @@ public struct PluginPaneDescriptor: Codable, Hashable, Sendable {
         self.title = title
         self.systemImage = systemImage
     }
-}
-
-/// How a plugin requests a new pane to be opened in the workspace layout.
-public enum PluginPaneOpenDisposition: String, Hashable, Sendable {
-    case newTab
-    case splitRight
-    case splitBelow
-    case currentPane
 }
 
 /// Opt-in capability for plugins that contribute first-class workspace panes (tabs & splits).

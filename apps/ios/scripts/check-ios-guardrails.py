@@ -912,7 +912,6 @@ def check_architecture_guardrails(root: pathlib.Path) -> list[str]:
         "apps/ios/Spiti/SpitiApp.swift": 1,
         "apps/ios/Spiti/UserProfile.swift": 3,
         "apps/ios/Spiti/WorkspacePool.swift": 10,
-        "apps/ios/Spiti/WorkspaceStore.swift": 1,
         "crates/notes-peer/src/history.rs": 4,
         "crates/notes-peer/src/pairing.rs": 3,
         "crates/notes-peer/tests/groups.rs": 7,

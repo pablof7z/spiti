@@ -25,7 +25,7 @@ use crate::{
         evaluate_search_query,
     },
     outline::OrderedPatches,
-    search_engine::{SearchEngineRequest, SearchRoster},
+    search_engine::{SearchEngineRequest, SearchRoster, engine_presence},
     tree_edit,
     workspace_peer::ReadNoteOutcome,
     write_tx::EditSession,
@@ -58,11 +58,10 @@ pub enum ControlRequest {
         request: GuardedRequest,
     },
     SearchSnapshot {
-        group_id: Uuid,
         #[serde(default)]
-        view: Option<serde_json::Value>,
+        group: Option<String>,
         #[serde(default)]
-        member_id: Option<String>,
+        view_path: Option<String>,
     },
     VerifyPeer {
         endpoint_id: String,
@@ -203,6 +202,8 @@ pub struct NoteListItem {
     pub path: String,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -619,13 +620,8 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                 },
             }
         }
-        ControlRequest::SearchSnapshot {
-            group_id,
-            view,
-            member_id,
-        } => {
-            let group_id_str = group_id.to_string();
-            let entry = match manager.resolve(Some(&group_id_str)).await {
+        ControlRequest::SearchSnapshot { group, view_path } => {
+            let entry = match manager.resolve(group.as_deref()).await {
                 Ok(entry) => entry,
                 Err(err) => {
                     return ControlResponse::Error {
@@ -635,67 +631,50 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                     };
                 }
             };
+            let group_id_str = entry.group_id.to_string();
+            let group_label = manager.group_label(&entry).await;
             let peer = entry.peer.clone();
             let result = tokio::task::spawn_blocking(move || {
-                let roster_res = peer.roster();
-                let effective_member_id = member_id.or_else(|| {
-                    roster_res
-                        .as_ref()
-                        .ok()
-                        .and_then(|r| r.as_ref())
-                        .and_then(|r| r.current_member_id.clone())
-                });
-                let notes_res =
-                    peer.notes_for_search_view(view.as_ref(), effective_member_id.as_deref());
-                (notes_res, roster_res)
+                peer.notes_for_search_request(view_path.as_deref())
             })
             .await;
             match result {
-                Ok((Ok(search_notes), Ok(roster))) => {
-                    let roster = SearchRoster::from_parts(
-                        roster,
-                        entry.peer.property_registry().unwrap_or_default(),
-                    );
-                    let presence = entry.peer.group_presence().unwrap_or_default();
-                    let presence_json: Vec<serde_json::Value> = presence
+                Ok(Ok(search_notes)) => {
+                    let roster =
+                        SearchRoster::from_parts(search_notes.roster, search_notes.property_types);
+                    let presence_json: Vec<serde_json::Value> = search_notes
+                        .presence
                         .into_iter()
-                        .map(|item| {
-                            serde_json::json!({
-                                "path": item.path,
-                                "activeCount": item.active.len(),
-                                "lastSeenMs": item.last_seen_ms,
-                                "lastEndpoint": item.last_endpoint,
-                                "lastPresentity": item.last_presentity,
-                                "lastName": item.last_name,
-                                "active": item.active.into_iter().map(|p| serde_json::json!({
-                                    "endpoint": p.endpoint,
-                                    "presentity": p.presentity,
-                                    "name": p.name,
-                                    "editing": p.editing,
-                                    "activity": p.activity,
-                                })).collect::<Vec<_>>(),
-                            })
-                        })
+                        .map(engine_presence)
                         .collect();
-                    ControlResponse::Ok {
-                        ok: true,
-                        body: serde_json::json!(SearchEngineRequest {
-                            group_id: group_id_str,
-                            member_id: roster.current_member_id,
-                            members: roster.members,
-                            presence: Some(presence_json),
-                            property_types: roster.property_types,
-                            plugin_owned_property_keys:
-                                notes_peer::plugins::PluginRegistry::compiled()
-                                    .owned_property_keys(),
-                            notes: search_notes.notes.into_iter().map(Into::into).collect(),
-                            catalog_paths: &search_notes.catalog_paths,
-                            view: None,
-                            view_path: None,
-                            time_zone: None,
-                        }),
-                    }
+                    let mut body = serde_json::json!(SearchEngineRequest {
+                        group_id: group_id_str,
+                        member_id: roster.current_member_id,
+                        members: roster.members,
+                        presence: Some(presence_json),
+                        property_types: roster.property_types,
+                        unavailable_property_keys: search_notes.unavailable_property_keys,
+                        match_only: None,
+                        match_path: None,
+                        notes: search_notes.notes.into_iter().map(Into::into).collect(),
+                        catalog_mappings: &search_notes.catalog_mappings,
+                        view_definitions: &search_notes.view_definitions,
+                        view: None,
+                        view_path: search_notes
+                            .view_definitions
+                            .first()
+                            .map(|view| view.path.clone()),
+                        time_zone: None,
+                        now_ms: crate::hooks::now_epoch_ms(),
+                    });
+                    body["group"] = serde_json::Value::String(group_label);
+                    ControlResponse::Ok { ok: true, body }
                 }
+                Ok(Err(error)) => ControlResponse::Error {
+                    ok: false,
+                    error: "read_failed".into(),
+                    message: format!("{error:#}"),
+                },
                 _ => ControlResponse::Error {
                     ok: false,
                     error: "read_failed".into(),
@@ -779,8 +758,15 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                 }
             };
             let workspace = entry.workspace.clone();
+            let peer = entry.peer.clone();
             let outcome = tokio::task::spawn_blocking(move || {
-                workspace.read_note_by_logical_path(&path, session_id.as_deref(), depth, structured)
+                workspace.read_note_by_logical_path(
+                    &path,
+                    session_id.as_deref(),
+                    depth,
+                    structured,
+                    &peer,
+                )
             })
             .await;
             match outcome {
@@ -1335,30 +1321,21 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
             let built = tokio::task::spawn_blocking(move || {
                 workspace.with_checkpoint(|store, _| {
                     let catalog = HookSearchCatalog::load(store)?;
-                    let resolver = workspace.load_path_resolver()?;
                     let (logical, existing, hint) =
-                        resolve_existing_with_hint(&path_for_build, &resolver)?;
-                    let Some(storage) = existing else {
+                        catalog.resolve_note_with_hint(&path_for_build)?;
+                    let Some(claim) = existing else {
                         anyhow::bail!("{}", missing_note_error(&logical, hint.as_ref()));
                     };
-                    let storage_path = storage.as_str().to_owned();
-                    let cat_doc = store.load(notes_peer::workspace::CATALOG_ROOM)?;
-                    let claims = notes_peer::workspace::Catalog::load(&cat_doc.document)?.claims();
-                    let note_uuid = claims
-                        .get(&storage.comparison_key())
-                        .and_then(|entries| entries.first())
-                        .map(|entry| entry.document)
-                        .ok_or_else(|| {
-                            anyhow::anyhow!("{}", missing_note_error(&logical, hint.as_ref()))
-                        })?;
+                    let storage_path = claim.path.as_str().to_owned();
                     let mut ctx = build_note_context_from_store(
+                        &peer,
                         store,
                         &catalog,
                         group_id,
                         group_name,
                         &markdown_dir,
                         local_endpoint,
-                        note_uuid,
+                        claim.document,
                         storage_path.clone(),
                         event,
                         false,
@@ -1388,23 +1365,24 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                             _ => {}
                         }
                     }
-                    let needs_search =
-                        hook_for_build.where_clause.is_some() || hook_for_build.view_path.is_some();
-                    let scope = if needs_search {
-                        Some(catalog.scope(
-                            store,
-                            hook_for_build.view_path.as_deref(),
-                            &storage_path,
-                        )?)
+                    let scope = catalog.scope(
+                        store,
+                        hook_for_build.view_path.as_deref(),
+                        &storage_path,
+                        None,
+                    )?;
+                    let archived = scope.is_archived();
+                    let query = if !archived && hook_for_build.has_search_query() {
+                        Some((scope, ctx.search_roster.clone()))
                     } else {
                         None
                     };
-                    Ok((ctx, scope))
+                    Ok((ctx, query, archived))
                 })
             })
             .await;
 
-            let (ctx, scope) = match built {
+            let (ctx, scope, archived) = match built {
                 Ok(Ok(pair)) => pair,
                 Ok(Err(err)) => {
                     return ControlResponse::Error {
@@ -1424,19 +1402,18 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
 
             let payload = HookPayload::from_context(&hook, &ctx);
             let fast = evaluate_hook(&hook, &ctx);
-            if !fast.matched {
+            if archived || !fast.matched {
                 return ControlResponse::Ok {
                     ok: true,
                     body: serde_json::json!({
                         "matched": false,
-                        "reason": fast.reason.unwrap_or_else(|| "did not match".to_owned()),
+                        "reason": if archived { "note is archived".to_owned() } else { fast.reason.unwrap_or_else(|| "did not match".to_owned()) },
                         "payload": payload,
                     }),
                 };
             }
 
-            if let Some(scope) = scope {
-                let roster = SearchRoster::from_peer(&peer);
+            if let Some((scope, roster)) = scope {
                 match evaluate_search_query(&hook, &ctx, &roster, scope).await {
                     Ok(true) => ControlResponse::Ok {
                         ok: true,

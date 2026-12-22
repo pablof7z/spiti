@@ -152,19 +152,44 @@ pub fn remote_version_token(
     current_member_id: Option<Uuid>,
     people: Option<&People>,
 ) -> String {
+    remote_version_token_with_npub(
+        vv,
+        local_author,
+        local_fork_authors,
+        current_member_id,
+        None,
+        people,
+    )
+}
+
+pub fn remote_version_token_with_npub(
+    vv: &VersionVector,
+    local_author: u64,
+    local_fork_authors: &HashSet<u64>,
+    current_member_id: Option<Uuid>,
+    current_npub: Option<&str>,
+    people: Option<&People>,
+) -> String {
     let mut entries: Vec<(u64, i32)> = vv
         .iter()
         .filter_map(|(&peer_id, &counter)| {
             if counter <= 0 || peer_id == local_author || local_fork_authors.contains(&peer_id) {
                 return None;
             }
-            if let (Some(member_id), Some(people)) = (current_member_id, people)
-                && matches!(
-                    people.author_for_peer_id(peer_id),
-                    Some(PeerAuthor::Person(person)) if person.id == member_id
-                )
-            {
-                return None;
+            if let Some(people) = people {
+                match people.author_for_peer_id(peer_id) {
+                    Some(PeerAuthor::Nostr(member))
+                        if current_npub.is_some_and(|npub| member.npub == npub) =>
+                    {
+                        return None;
+                    }
+                    Some(PeerAuthor::Person(person))
+                        if current_member_id.is_some_and(|id| person.id == id) =>
+                    {
+                        return None;
+                    }
+                    _ => {}
+                }
             }
             Some((peer_id, counter))
         })
@@ -271,6 +296,10 @@ impl Catalog {
         self.paths.insert(id, path);
     }
 
+    pub(crate) fn record_move(&mut self, id: Uuid, new_path: WorkspacePath) {
+        self.paths.insert(id, new_path);
+    }
+
     pub(crate) fn record_delete(&mut self, id: Uuid) {
         self.tombstones.insert(id);
     }
@@ -304,18 +333,35 @@ impl Catalog {
         Ok(Self { paths, tombstones })
     }
 
-    /// Reject changes that try to rewrite a path claim or erase a tombstone.
+    /// Reject changes that erase a tombstone. In-place path updates (`Catalog::move_path`)
+    /// are allowed so moves and renames preserve note UUID, edit history, and `created_by`.
     pub fn validate_successor(&self, candidate: &Self) -> Result<()> {
         ensure!(
             self.tombstones.is_subset(&candidate.tombstones),
             "catalog removed a tombstone"
         );
-        for (id, path) in &self.paths {
-            ensure!(
-                candidate.paths.get(id) == Some(path),
-                "catalog changed an existing path"
-            );
+        Ok(())
+    }
+
+    /// Updates an active document's mounted path in place without changing its UUID.
+    pub fn move_path(
+        &self,
+        document: &LoroDoc,
+        id: Uuid,
+        new_path: &WorkspacePath,
+        commit_message: Option<&str>,
+    ) -> Result<()> {
+        ensure!(
+            self.paths.contains_key(&id) && !self.tombstones.contains(&id),
+            "cannot move unknown or tombstoned workspace document"
+        );
+        document
+            .get_map(PATHS)
+            .insert(&id.to_string(), new_path.as_str())?;
+        if let Some(msg) = commit_message {
+            document.set_next_commit_message(msg);
         }
+        document.commit();
         Ok(())
     }
 

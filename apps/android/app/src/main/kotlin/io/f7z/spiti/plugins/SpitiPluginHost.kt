@@ -119,7 +119,12 @@ interface PluginHostStoreAdapter {
     fun openPath(logicalPath: String)
     fun upsertVirtualMember(stableKey: String, name: String, detail: String?): PluginGroupMember
     fun removeGroupMember(id: String)
-    fun replacePluginMetadata(pluginId: String, byLogicalPath: Map<String, List<PluginNoteMetadataField>>)
+    fun replacePluginMetadata(
+        groupId: String?,
+        peer: LocalNotes?,
+        pluginId: String,
+        byLogicalPath: Map<String, List<PluginNoteMetadataField>>,
+    )
     fun onPluginStateChanged()
 }
 
@@ -310,7 +315,8 @@ class SpitiPluginHost(
         }
 
         val peerIdentity = System.identityHashCode(peer)
-        if (lastPeerIdentity != peerIdentity) {
+        val peerChanged = lastPeerIdentity != peerIdentity
+        if (peerChanged) {
             lastPeerIdentity = peerIdentity
             for (plugin in uiPlugins) {
                 runPluginHookSafely(Unit) { plugin.onHostAttached(this) }
@@ -354,7 +360,7 @@ class SpitiPluginHost(
             )
         }
         adapter?.onPluginStateChanged()
-        syncComputedMetadataLifecycle(forceNotifyActive = false)
+        syncComputedMetadataLifecycle(forceNotifyActive = peerChanged)
     }
 
     fun auditRegistration(
@@ -563,14 +569,22 @@ class SpitiPluginHost(
             runPluginHookSafely(emptyList()) { plugin.computedPropertyDescriptors }
         }
 
+    fun computedPropertyDescriptors(pluginId: String): List<PluginComputedPropertyDescriptor> =
+        enabledUIPlugins.filterIsInstance<PluginComputedPropertyProviding>()
+            .firstOrNull { it.pluginId == pluginId }
+            ?.let { plugin -> runPluginHookSafely(emptyList()) { plugin.computedPropertyDescriptors } }
+            .orEmpty()
+
     private fun syncComputedMetadataLifecycle(forceNotifyActive: Boolean) {
         for (plugin in uiPlugins.filterIsInstance<PluginComputedPropertyProviding>()) {
             val id = plugin.pluginId
-            val isEnabled = isPluginEnabled(id) && adapter?.activePeer != null
+            val peer = adapter?.activePeer
+            val isEnabled = isPluginEnabled(id) && peer != null
             val wasActive = id in activeComputedMetadataPluginIds
+            val groupId = adapter?.activeGroupId
             val sink = PluginMetadataSink { byLogicalPath ->
-                if (!isPluginEnabled(id)) return@PluginMetadataSink
-                adapter?.replacePluginMetadata(id, byLogicalPath)
+                if (!isPluginEnabled(id) || adapter?.activeGroupId != groupId) return@PluginMetadataSink
+                adapter?.replacePluginMetadata(groupId, peer, id, byLogicalPath)
             }
             if (isEnabled) {
                 activeComputedMetadataPluginIds += id
@@ -584,7 +598,7 @@ class SpitiPluginHost(
                 runPluginHookSafely(Unit) {
                     plugin.onComputedMetadataLifecycleChanged(false, this, sink)
                 }
-                adapter?.replacePluginMetadata(id, emptyMap())
+                adapter?.replacePluginMetadata(groupId, peer, id, emptyMap())
             }
         }
     }

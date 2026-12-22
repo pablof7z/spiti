@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::force::ForceOption;
-use crate::frontmatter::{Frontmatter, render_frontmatter};
+use notes_peer::frontmatter::{Frontmatter, render_frontmatter};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ReplaceSpec {
@@ -263,47 +263,10 @@ pub fn resolve_link_target(source: &WorkspacePath, raw_target: &str) -> Option<W
 /// - Standard Markdown link: `[Title](groceries/buy-cheese.md)`
 /// - Wikilink: `[[groceries/buy-cheese.md]]` or `[[groceries/buy-cheese.md|Title]]`
 pub fn parse_item_link(text: &str) -> (Option<String>, Option<String>) {
-    let trimmed = text.trim();
-    // Wikilink: [[target]] or [[target|label]]
-    if let Some(inner) = trimmed
-        .strip_prefix("[[")
-        .and_then(|s| s.strip_suffix("]]"))
-    {
-        if let Some((target, label)) = inner.split_once('|') {
-            return (
-                Some(target.trim().to_owned()),
-                Some(label.trim().to_owned()),
-            );
-        }
-        return (Some(inner.trim().to_owned()), None);
+    match notes_peer::linked_checklist::parse_link_only_content(text) {
+        Some((target, label)) => (Some(target.to_owned()), label.map(str::to_owned)),
+        None => (None, None),
     }
-    // Standard Markdown link: [label](target)
-    if trimmed.starts_with('[')
-        && trimmed.ends_with(')')
-        && let Some(mid) = trimmed.find("](")
-    {
-        let label = trimmed[1..mid].trim();
-        let target = trimmed[mid + 2..trimmed.len() - 1].trim();
-        if !target.is_empty() && !target.contains("://") {
-            return (
-                Some(target.to_owned()),
-                if label.is_empty() {
-                    None
-                } else {
-                    Some(label.to_owned())
-                },
-            );
-        }
-    }
-    // Title-less bracket link: [relPath.md]
-    if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        let inner = inner.trim();
-        if !inner.is_empty() && !inner.contains(']') && inner.to_ascii_lowercase().ends_with(".md")
-        {
-            return (Some(inner.to_owned()), None);
-        }
-    }
-    (None, None)
 }
 
 /// Formats a list item line (always title-less relative link when file-backed).
@@ -604,23 +567,46 @@ impl DocumentOutline {
         })
     }
 
-    /// Renders this outline into the hashless JSON object returned by `spiti read --json`.
-    pub fn to_read_json<F>(&self, depth: u32, read_child: &F) -> Result<Value>
+    pub(crate) fn render_captured_note<F>(
+        path: &WorkspacePath,
+        markdown: &str,
+        depth: u32,
+        resolver: &PathResolver,
+        properties: &ReadProperties,
+        is_active: &impl Fn(&WorkspacePath) -> bool,
+        read_child: &F,
+    ) -> Result<Value>
     where
-        F: Fn(&WorkspacePath) -> Result<Option<String>>,
+        F: Fn(&WorkspacePath) -> Result<Option<CapturedReadNote>>,
+    {
+        Self::parse_with_resolver(path, markdown, Some(resolver))?
+            .to_read_json(depth, resolver, properties, is_active, read_child)
+    }
+
+    /// Renders this outline into the hashless JSON object returned by `spiti read --json`.
+    fn to_read_json<F>(
+        &self,
+        depth: u32,
+        resolver: &PathResolver,
+        properties: &ReadProperties,
+        is_active: &impl Fn(&WorkspacePath) -> bool,
+        read_child: &F,
+    ) -> Result<Value>
+    where
+        F: Fn(&WorkspacePath) -> Result<Option<CapturedReadNote>>,
     {
         let mut obj = Map::new();
         obj.insert("ok".into(), Value::Bool(true));
         obj.insert(
             "path".into(),
-            Value::String(canonical_tree_path(&self.path)),
+            Value::String(canonical_tree_path_with_resolver(&self.path, resolver)),
         );
         if let Some(title) = &self.title {
             obj.insert("title".into(), Value::String(title.clone()));
         }
-        for (k, v) in &self.properties {
-            if !matches!(k.as_str(), "ok" | "path" | "title" | "content") {
-                obj.insert(k.clone(), v.clone());
+        for (key, value) in self.read_properties(properties) {
+            if !is_read_field(&key) {
+                obj.insert(key, value);
             }
         }
         let mut content = Vec::new();
@@ -642,7 +628,11 @@ impl DocumentOutline {
                     sec_obj.insert("id".into(), Value::String(sec.id.clone()));
                     let mut items_json = Vec::new();
                     for item in &sec.items {
-                        items_json.push(item_to_read_json(item, depth, read_child)?);
+                        if let Some(item) =
+                            item_to_read_json(item, depth, resolver, is_active, read_child)?
+                        {
+                            items_json.push(item);
+                        }
                     }
                     sec_obj.insert("items".into(), Value::Array(items_json));
                     content.push(Value::Object(sec_obj));
@@ -654,10 +644,67 @@ impl DocumentOutline {
     }
 }
 
-fn item_to_read_json<F>(item: &ParsedItem, depth: u32, read_child: &F) -> Result<Value>
+fn is_read_field(key: &str) -> bool {
+    matches!(
+        key,
+        "ok" | "path"
+            | "title"
+            | "content"
+            | "note_id"
+            | "exists"
+            | "text"
+            | "created_at_ms"
+            | "updated_at_ms"
+    )
+}
+
+type ReadProperties =
+    std::collections::HashMap<String, notes_peer::property_schema::PropertyObservation>;
+
+pub struct CapturedReadNote {
+    pub markdown: String,
+    pub properties: ReadProperties,
+}
+
+impl DocumentOutline {
+    fn read_properties(&self, observations: &ReadProperties) -> BTreeMap<String, Value> {
+        use notes_peer::property_schema::{PropertyProvider, normalize_property_key_str};
+        let authored_labels: BTreeMap<_, _> = self
+            .properties
+            .keys()
+            .map(|key| (normalize_property_key_str(key), key))
+            .collect();
+        observations
+            .iter()
+            .map(|(key, observation)| {
+                let label = if observation.provider == PropertyProvider::Authored {
+                    authored_labels.get(key).copied().unwrap_or(key)
+                } else {
+                    key
+                };
+                (label.clone(), observation.json_scalar())
+            })
+            .collect()
+    }
+}
+
+fn item_to_read_json<F>(
+    item: &ParsedItem,
+    depth: u32,
+    resolver: &PathResolver,
+    is_active: &impl Fn(&WorkspacePath) -> bool,
+    read_child: &F,
+) -> Result<Option<Value>>
 where
-    F: Fn(&WorkspacePath) -> Result<Option<String>>,
+    F: Fn(&WorkspacePath) -> Result<Option<CapturedReadNote>>,
 {
+    if item
+        .resolved_path
+        .as_ref()
+        .is_some_and(|path| !is_active(path))
+    {
+        return Ok(None);
+    }
     let mut obj = Map::new();
     obj.insert("id".into(), Value::String(item.id.clone()));
     let mut display_title = item.title.clone();
@@ -680,14 +727,24 @@ where
             _ => None,
         };
         if let Some((actual_child_path, child_md)) = loaded_child
-            && let Ok(child_outline) = DocumentOutline::parse(&actual_child_path, &child_md)
+            && let Ok(child_outline) = DocumentOutline::parse_with_resolver(
+                &actual_child_path,
+                &child_md.markdown,
+                Some(resolver),
+            )
         {
             if let Some(h1) = &child_outline.title {
                 display_title = h1.clone();
             }
-            child_props = child_outline.properties.clone();
+            child_props = child_outline.read_properties(&child_md.properties);
             if depth > 0 {
-                let nested = child_outline.to_read_json(depth - 1, read_child)?;
+                let nested = child_outline.to_read_json(
+                    depth - 1,
+                    resolver,
+                    &child_md.properties,
+                    is_active,
+                    read_child,
+                )?;
                 if let Some(c) = nested.get("content") {
                     child_content = Some(c.clone());
                 }
@@ -696,14 +753,20 @@ where
     }
 
     obj.insert("title".into(), Value::String(display_title));
-    if let Some(checked) = item.checked {
-        obj.insert("checked".into(), Value::Bool(checked));
+    if let Some(line_checked) = item.checked {
+        let child_checked = child_props.get("checked").and_then(Value::as_bool);
+        obj.insert(
+            "checked".into(),
+            Value::Bool(child_checked.unwrap_or(line_checked)),
+        );
     }
     for (k, v) in child_props {
-        if !matches!(
-            k.as_str(),
-            "id" | "title" | "checked" | "content" | "children"
-        ) {
+        if !is_read_field(&k)
+            && !matches!(
+                k.as_str(),
+                "id" | "title" | "checked" | "content" | "children"
+            )
+        {
             obj.insert(k, v);
         }
     }
@@ -713,11 +776,13 @@ where
     if !item.children.is_empty() {
         let mut kids = Vec::new();
         for kid in &item.children {
-            kids.push(item_to_read_json(kid, depth, read_child)?);
+            if let Some(kid) = item_to_read_json(kid, depth, resolver, is_active, read_child)? {
+                kids.push(kid);
+            }
         }
         obj.insert("children".into(), Value::Array(kids));
     }
-    Ok(Value::Object(obj))
+    Ok(Some(Value::Object(obj)))
 }
 
 fn parse_item_tree(
@@ -1043,9 +1108,17 @@ pub fn materialize_item_input(
                 }
                 None => ContentInput::Markdown(format!("# {item_title}")),
             };
+            let mut child_props = spec.properties.clone();
+            if checked == Some(true)
+                && !child_props.keys().any(|k| {
+                    notes_peer::property_schema::normalize_property_key_str(k) == "checked"
+                })
+            {
+                child_props.insert("checked".into(), Value::Bool(true));
+            }
             render_note_tree(
                 &child_path,
-                &spec.properties,
+                &child_props,
                 Some(&child_content),
                 existing_keys,
                 out_notes,

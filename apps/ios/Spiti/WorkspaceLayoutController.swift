@@ -5,8 +5,10 @@ import SpitiPluginKit
 
 @MainActor
 final class WorkspaceLayoutController: ObservableObject {
+    @Published private(set) var activeLayoutID: WorkspaceLayoutID
     @Published private(set) var tabs: [WorkspaceTab]
     @Published private(set) var activeTabID: UUID
+    @Published var expandedNodeIDs: Set<String> = []
 
     private let layoutStore: WorkspaceLayoutStore?
     private var paneFlushHandlers: [UUID: (token: UUID, handler: () -> Void)] = [:]
@@ -18,12 +20,15 @@ final class WorkspaceLayoutController: ObservableObject {
 
     init(
         layoutStore: WorkspaceLayoutStore? = nil,
+        initialLayoutID: WorkspaceLayoutID? = nil,
         initialSelection: WorkspaceSidebarSelection = .home,
         initialWebTitle: String? = nil,
         initialAutoFocus: Bool = false
     ) {
         self.layoutStore = layoutStore
-        if let snapshot = layoutStore?.load() {
+        let resolvedLayoutID = initialLayoutID ?? layoutStore?.loadActiveLayoutID() ?? .default
+        self.activeLayoutID = resolvedLayoutID
+        if let snapshot = layoutStore?.load(layoutID: resolvedLayoutID) {
             let restoredTabs = snapshot.tabs.map { $0.toWorkspaceTab() }
             if !restoredTabs.isEmpty {
                 self.tabs = restoredTabs
@@ -32,6 +37,7 @@ final class WorkspaceLayoutController: ObservableObject {
                 } else {
                     self.activeTabID = restoredTabs[0].id
                 }
+                self.expandedNodeIDs = Set(snapshot.expandedNodeIDs)
                 self.lastPersistedSnapshot = snapshot
                 return
             }
@@ -44,6 +50,7 @@ final class WorkspaceLayoutController: ObservableObject {
         let defaultTab = WorkspaceTab(root: .leaf(initialPane), activePaneID: initialPane.id)
         self.tabs = [defaultTab]
         self.activeTabID = defaultTab.id
+        self.expandedNodeIDs = []
     }
 
     deinit {
@@ -616,10 +623,96 @@ final class WorkspaceLayoutController: ObservableObject {
         return didMove
     }
 
+    // MARK: - Layout Switching & Deletion
+
+    func setExpandedNodeIDs(_ updated: Set<String>) {
+        guard expandedNodeIDs != updated else { return }
+        expandedNodeIDs = updated
+        scheduleDebouncedPersist()
+    }
+
+    /// Switches this window to `targetLayoutID`, flushing and persisting the outgoing layout
+    /// without invoking `onPanesClosed` so background panes (such as web or terminal sessions)
+    /// detach cleanly and reattach on return.
+    func switchLayout(
+        to targetLayoutID: WorkspaceLayoutID,
+        fallbackSelection: WorkspaceSidebarSelection = .home
+    ) {
+        guard targetLayoutID != activeLayoutID else { return }
+        flushAllPanes()
+        persistImmediately()
+        paneFlushHandlers.removeAll()
+        activeLayoutID = targetLayoutID
+        lastPersistedSnapshot = nil
+        layoutStore?.saveActiveLayoutID(targetLayoutID)
+
+        if let snapshot = layoutStore?.load(layoutID: targetLayoutID) {
+            let restoredTabs = snapshot.tabs.map { $0.toWorkspaceTab() }
+            if !restoredTabs.isEmpty {
+                tabs = restoredTabs
+                activeTabID = restoredTabs.contains(where: { $0.id == snapshot.activeTabID })
+                    ? snapshot.activeTabID
+                    : restoredTabs[0].id
+                expandedNodeIDs = Set(snapshot.expandedNodeIDs)
+                lastPersistedSnapshot = snapshot
+                return
+            }
+        }
+
+        let initialPane = WorkspacePaneState(selection: fallbackSelection)
+        let freshTab = WorkspaceTab(root: .leaf(initialPane), activePaneID: initialPane.id)
+        tabs = [freshTab]
+        activeTabID = freshTab.id
+        expandedNodeIDs = []
+        persistImmediately()
+    }
+
+    /// Deletes a non-default layout's local snapshot and invokes `onPanesClosed` with all leaf pane IDs
+    /// (whether the layout is currently active or persisted on disk). If active, falls back to `.default`.
+    @discardableResult
+    func deleteLayout(id layoutID: WorkspaceLayoutID) -> Bool {
+        guard !layoutID.isDefault else { return false }
+        let leafIDs: [UUID]
+        if layoutID == activeLayoutID {
+            flushAllPanes()
+            leafIDs = tabs.flatMap { $0.root.allLeaves.map(\.id) }
+            paneFlushHandlers.removeAll()
+            layoutStore?.deleteSnapshot(for: layoutID)
+            activeLayoutID = .default
+            lastPersistedSnapshot = nil
+            layoutStore?.saveActiveLayoutID(.default)
+            if let snapshot = layoutStore?.load(layoutID: .default) {
+                let restoredTabs = snapshot.tabs.map { $0.toWorkspaceTab() }
+                if !restoredTabs.isEmpty {
+                    tabs = restoredTabs
+                    activeTabID = restoredTabs.contains(where: { $0.id == snapshot.activeTabID })
+                        ? snapshot.activeTabID
+                        : restoredTabs[0].id
+                    expandedNodeIDs = Set(snapshot.expandedNodeIDs)
+                    lastPersistedSnapshot = snapshot
+                }
+            } else {
+                let homeTab = WorkspaceTab(selection: .home)
+                tabs = [homeTab]
+                activeTabID = homeTab.id
+                expandedNodeIDs = []
+                persistImmediately()
+            }
+        } else {
+            leafIDs = layoutStore?.persistedLeafPaneIDs(for: layoutID) ?? []
+            layoutStore?.deleteSnapshot(for: layoutID)
+        }
+        if !leafIDs.isEmpty {
+            onPanesClosed?(leafIDs)
+        }
+        return true
+    }
+
     // MARK: - Workspace Reconciliation (Move / Delete / Sanitize)
 
     func remapMovedPaths(_ pathMapping: [String: String]) {
         guard !pathMapping.isEmpty else { return }
+        layoutStore?.remapMovedPaths(pathMapping, excludingLayoutID: activeLayoutID)
         let lowerMap = Dictionary(
             pathMapping.map { ($0.key.lowercased(), $0.value) },
             uniquingKeysWith: { _, latest in latest }
@@ -628,16 +721,13 @@ final class WorkspaceLayoutController: ObservableObject {
         for idx in tabs.indices {
             tabs[idx].root = tabs[idx].root.mappingLeaves { pane in
                 var updated = pane
-                if case .note(let path) = pane.selection,
-                   let remapped = lowerMap[path.lowercased()],
-                   remapped != path {
-                    updated.selection = .note(path: remapped)
+                if let remapped = pane.selection.remappedForMovedPaths(lowerMap) {
+                    updated.selection = remapped
                     changed = true
                 }
                 updated.history = pane.history.map { entry in
-                    if case .note(let path) = entry.selection,
-                       let remapped = lowerMap[path.lowercased()] {
-                        return WorkspaceHistoryEntry(selection: .note(path: remapped))
+                    if let remapped = entry.selection.remappedForMovedPaths(lowerMap) {
+                        return WorkspaceHistoryEntry(selection: remapped)
                     }
                     return entry
                 }
@@ -651,6 +741,7 @@ final class WorkspaceLayoutController: ObservableObject {
 
     func handleDeletedNotes(_ deletedPaths: Set<String>) {
         guard !deletedPaths.isEmpty else { return }
+        layoutStore?.handleDeletedNotes(deletedPaths, excludingLayoutID: activeLayoutID)
         let lowerDeleted = Set(deletedPaths.map { $0.lowercased() })
         var changed = false
         for idx in tabs.indices {
@@ -658,12 +749,10 @@ final class WorkspaceLayoutController: ObservableObject {
                 var updated = pane
                 let previousHistoryCount = updated.history.count
                 let removedBeforeOrAtIndex = updated.history.prefix(updated.historyIndex + 1).filter { entry in
-                    if case .note(let p) = entry.selection { return lowerDeleted.contains(p.lowercased()) }
-                    return false
+                    entry.selection.isDeleted(in: lowerDeleted)
                 }.count
                 updated.history.removeAll { entry in
-                    if case .note(let p) = entry.selection { return lowerDeleted.contains(p.lowercased()) }
-                    return false
+                    entry.selection.isDeleted(in: lowerDeleted)
                 }
                 if updated.history.count != previousHistoryCount {
                     changed = true
@@ -677,8 +766,7 @@ final class WorkspaceLayoutController: ObservableObject {
                         )
                     }
                 }
-                if case .note(let path) = updated.selection,
-                   lowerDeleted.contains(path.lowercased()) {
+                if updated.selection.isDeleted(in: lowerDeleted) {
                     updated.navigate(to: .home, recordHistory: false)
                     changed = true
                 }
@@ -766,7 +854,8 @@ final class WorkspaceLayoutController: ObservableObject {
             : (resolvedTabs.first?.id ?? activeTabID)
         return WorkspaceLayoutSnapshot(
             activeTabID: resolvedActiveID,
-            tabs: resolvedTabs.map { PersistedWorkspaceTab(from: $0) }
+            tabs: resolvedTabs.map { PersistedWorkspaceTab(from: $0) },
+            expandedNodeIDs: expandedNodeIDs.sorted()
         )
     }
 
@@ -776,7 +865,7 @@ final class WorkspaceLayoutController: ObservableObject {
         guard let layoutStore else { return }
         let snapshot = currentSnapshot()
         guard snapshot != lastPersistedSnapshot else { return }
-        if layoutStore.save(snapshot) {
+        if layoutStore.save(snapshot, layoutID: activeLayoutID) {
             lastPersistedSnapshot = snapshot
         }
     }

@@ -7,6 +7,8 @@ struct WorkspaceSearchView: View {
     @Binding var selectedTags: Set<String>
     @Binding var pendingFocus: Bool
     let activeScope: WorkspaceScope
+    var layoutScope: WorkspaceLayoutScope = .fullVault
+    var layoutName: String = "Default"
     let onSelectPath: (String) -> Void
     let onOpenTreeSheet: (() -> Void)?
     let scopeHeaderTitle: (title: String, isFilenameFallback: Bool)?
@@ -17,7 +19,6 @@ struct WorkspaceSearchView: View {
     @State private var compactFilterEditor: CompactFilterEditor?
     @State private var showingSaveViewSheet = false
     @State private var filterGroup = FilterGroup()
-    @State private var archivedFilter: ArchiveFilterMode = .exclude
     @State private var sort = SortSpec.defaultRecent
     @State private var viewAs = ViewPresentation.notes
     @State private var notesLayout = NotesViewLayout.list
@@ -32,6 +33,7 @@ struct WorkspaceSearchView: View {
     @State private var saveErrorMessage: String?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
+    @Environment(\.activeWorkspaceLayoutID) private var activeWorkspaceLayoutID
 
     init(
         store: WorkspaceStore,
@@ -40,6 +42,8 @@ struct WorkspaceSearchView: View {
         selectedTags: Binding<Set<String>>,
         pendingFocus: Binding<Bool> = .constant(false),
         activeScope: WorkspaceScope = .home,
+        layoutScope: WorkspaceLayoutScope = .fullVault,
+        layoutName: String = "Default",
         onSelectPath: @escaping (String) -> Void,
         onOpenTreeSheet: (() -> Void)? = nil,
         scopeHeaderTitle: (title: String, isFilenameFallback: Bool)? = nil,
@@ -51,6 +55,8 @@ struct WorkspaceSearchView: View {
         self._selectedTags = selectedTags
         self._pendingFocus = pendingFocus
         self.activeScope = activeScope
+        self.layoutScope = layoutScope
+        self.layoutName = layoutName
         self.onSelectPath = onSelectPath
         self.onOpenTreeSheet = onOpenTreeSheet
         self.scopeHeaderTitle = scopeHeaderTitle
@@ -79,7 +85,6 @@ struct WorkspaceSearchView: View {
     private var hasActiveSearch: Bool {
         !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !filterGroup.isEmpty
-            || archivedFilter != .exclude
             || viewAs != .notes
             || notesLayout != .list
             || todoLayout != .nested
@@ -88,10 +93,7 @@ struct WorkspaceSearchView: View {
     }
 
     private var englishSummary: String {
-        let base = ViewRuleFormatter.englishSummary(for: filterGroup, query: query, roster: store.roster)
-        guard archivedFilter != .exclude else { return base }
-        if base.isEmpty { return archivedFilter.label }
-        return "\(base) (\(archivedFilter.label.lowercased()))"
+        ViewRuleFormatter.englishSummary(for: filterGroup, query: query, roster: store.roster)
     }
 
     var body: some View {
@@ -101,7 +103,6 @@ struct WorkspaceSearchView: View {
             id: "__search_preview__",
             title: "Search",
             filter: composedFilterGroup(),
-            archived: archivedFilter,
             sort: sort,
             viewAs: viewAs,
             notesLayout: notesLayout,
@@ -109,16 +110,76 @@ struct WorkspaceSearchView: View {
             calendarLayout: calendarLayout,
             kanbanConfig: viewAs == .kanban ? kanbanConfig : nil
         )
-        let evaluation = hasActiveSearch
+        let rawEvaluation = hasActiveSearch
             ? store.evaluateView(previewView, extraSearchText: query)
             : .empty
+        let evaluation: ViewEvaluationResult = {
+            guard hasActiveSearch, !layoutScope.isFullVault else {
+                return rawEvaluation
+            }
+            let strictOnly = true
+            let orderedEntries = layoutScope.applySearchOrdering(
+                rawEvaluation.entries,
+                pathOf: \.path,
+                in: store.pathCatalog,
+                strictOnly: strictOnly
+            )
+            let orderedTodoGroups = layoutScope.applySearchOrdering(
+                rawEvaluation.todoGroups,
+                pathOf: \.pagePath,
+                in: store.pathCatalog,
+                strictOnly: strictOnly
+            )
+            let orderedCalendarItems = layoutScope.applySearchOrdering(
+                rawEvaluation.calendarItems,
+                pathOf: \.pagePath,
+                in: store.pathCatalog,
+                strictOnly: strictOnly
+            )
+            let orderedKanbanBoard: KanbanBoardResult? = rawEvaluation.kanbanBoard.map { board in
+                let scopedBuckets = board.buckets.map { bucket in
+                    let scopedCards = layoutScope.applySearchOrdering(
+                        bucket.cards,
+                        pathOf: { $0.entry.path },
+                        in: store.pathCatalog,
+                        strictOnly: strictOnly
+                    )
+                    return KanbanColumnBucket(
+                        id: bucket.id,
+                        column: bucket.column,
+                        title: bucket.title,
+                        color: bucket.color,
+                        isCatchAll: bucket.isCatchAll,
+                        startsFolded: bucket.startsFolded,
+                        cards: scopedCards
+                    )
+                }
+                let totalVisible = scopedBuckets.reduce(0) { $0 + $1.cards.count }
+                return KanbanBoardResult(buckets: scopedBuckets, totalVisibleCount: totalVisible)
+            }
+            let matchingPaths: Set<String> = strictOnly
+                ? Set(orderedEntries.map(\.path))
+                : rawEvaluation.matchingNotePaths
+            let matchingCount: Int = strictOnly
+                ? orderedEntries.count
+                : rawEvaluation.matchingCount
+            return ViewEvaluationResult(
+                entries: orderedEntries,
+                todoGroups: orderedTodoGroups,
+                calendarItems: orderedCalendarItems,
+                kanbanBoard: orderedKanbanBoard,
+                matchingNotePaths: matchingPaths,
+                matchingCount: matchingCount,
+                hasUnread: rawEvaluation.hasUnread
+            )
+        }()
         let retentionKey = ViewStickyRetention.ResetKey(
             viewID: "__search_preview__",
             filter: previewView.filter,
-            archived: previewView.archived,
             viewAs: viewAs,
             searchQuery: query,
-            kanbanConfig: viewAs == .kanban ? kanbanConfig : nil
+            kanbanConfig: viewAs == .kanban ? kanbanConfig : nil,
+            layoutScope: layoutScope
         )
         let resolved = stickyRetention.resolved(
             against: evaluation,
@@ -160,7 +221,7 @@ struct WorkspaceSearchView: View {
                 } label: {
                     Label(
                         "Filters",
-                        systemImage: (filterGroup.isEmpty && archivedFilter == .exclude)
+                        systemImage: filterGroup.isEmpty
                             ? "line.3.horizontal.decrease.circle"
                             : "line.3.horizontal.decrease.circle.fill"
                     )
@@ -170,7 +231,6 @@ struct WorkspaceSearchView: View {
                     FilterBuilderPopover(
                         store: store,
                         filter: $filterGroup,
-                        archived: $archivedFilter,
                         onFilterChanged: { recordCurrentSearchIfMeaningful() }
                     )
                 }
@@ -211,7 +271,6 @@ struct WorkspaceSearchView: View {
             item: $compactFilterEditor,
             store: store,
             filter: $filterGroup,
-            archived: $archivedFilter,
             onFilterChanged: recordCurrentSearchIfMeaningful
         )
         .sheet(isPresented: $showingSaveViewSheet) {
@@ -220,7 +279,6 @@ struct WorkspaceSearchView: View {
                 var view = WorkspaceView(
                     title: title,
                     filter: composedFilterGroup(includingTextQuery: query),
-                    archived: archivedFilter,
                     sort: sort,
                     viewAs: viewAs,
                     notesLayout: notesLayout,
@@ -229,7 +287,7 @@ struct WorkspaceSearchView: View {
                     kanbanConfig: viewAs == .kanban ? kanbanConfig : nil
                 )
                 do {
-                    let createdPath = try store.createViewNote(view, folder: "views", pinForMe: pinToSidebar)
+                    let createdPath = try store.createViewNote(view, folder: "views", pinForMe: pinToSidebar, pinLayoutID: activeWorkspaceLayoutID)
                     view.id = createdPath
                     onViewCreated?(view)
                 } catch {
@@ -253,11 +311,9 @@ struct WorkspaceSearchView: View {
                 store: store,
                 config: kanbanConfig,
                 viewFilter: filterGroup,
-                archived: archivedFilter,
                 initialSelection: kanbanEditorInitialSelection,
-                onSaveFilter: { updatedFilter, updatedArchived in
+                onSaveFilter: { updatedFilter in
                     filterGroup = updatedFilter
-                    archivedFilter = updatedArchived
                 }
             ) { updatedConfig in
                 kanbanConfig = updatedConfig
@@ -407,14 +463,12 @@ struct WorkspaceSearchView: View {
         resolved: ViewStickyRetention.Resolved
     ) -> some View {
         VStack(spacing: 0) {
-            if (!filterGroup.isEmpty || archivedFilter != .exclude) && viewAs != .notes && viewAs != .kanban {
+            if !filterGroup.isEmpty && viewAs != .notes && viewAs != .kanban {
                 ActiveFilterPillsBar(
                     store: store,
                     filter: $filterGroup,
-                    archived: $archivedFilter,
                     openCompactCriterion: { compactFilterEditor = .criterion($0) },
                     openCompactGroup: { compactFilterEditor = .group($0) },
-                    openCompactArchived: { compactFilterEditor = .archived },
                     onFilterChanged: { recordCurrentSearchIfMeaningful() }
                 )
                 .padding(.horizontal, 16)
@@ -478,15 +532,13 @@ struct WorkspaceSearchView: View {
                         showingFilterPopover = true
                     }
                 },
-                showsFilterBar: !filterGroup.isEmpty || archivedFilter != .exclude
+                showsFilterBar: !filterGroup.isEmpty
             ) {
                 ActiveFilterPillsBar(
                     store: store,
                     filter: $filterGroup,
-                    archived: $archivedFilter,
                     openCompactCriterion: { compactFilterEditor = .criterion($0) },
                     openCompactGroup: { compactFilterEditor = .group($0) },
-                    openCompactArchived: { compactFilterEditor = .archived },
                     onFilterChanged: { recordCurrentSearchIfMeaningful() }
                 )
             }

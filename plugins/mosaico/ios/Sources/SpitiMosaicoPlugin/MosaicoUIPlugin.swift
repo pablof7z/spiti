@@ -8,7 +8,7 @@ public final class MosaicoUIPlugin:
     SpitiUIPlugin,
     PluginResourceProviding,
     PluginMountEditorProviding,
-    PluginFencedBlockProviding,
+    PluginBlockProviding,
     PluginInspectorTabProviding,
     PluginPathSettingsSectionProviding,
     PluginMentionProviding,
@@ -81,7 +81,7 @@ public final class MosaicoUIPlugin:
             return
         }
 
-        let bindings = context.noteBindings(propertyKey: "mosaico-agent")
+        let bindings = context.workspace.noteBindings(propertyKey: "mosaico-agent")
             .compactMap { pair -> MosaicoSessionNoteBinding? in
                 let normalized = Self.normalizeAgentHandle(pair.value)
                 guard !normalized.isEmpty else { return nil }
@@ -194,14 +194,13 @@ public final class MosaicoUIPlugin:
         }
     }
 
-    public func makeFencedBlockView(
-        language: String,
-        source: String,
-        noteLogicalPath: String,
+    public func makeBlockView(
+        input: PluginBlockInput,
+        actions: PluginBlockActions,
         context: any PluginHostContext
     ) -> AnyView? {
-        guard language.lowercased() == "mosaico" else { return nil }
-        return AnyView(MosaicoRosterBlockView(noteLogicalPath: noteLogicalPath, context: context))
+        guard input.language.lowercased() == "mosaico" else { return nil }
+        return AnyView(MosaicoRosterBlockView(noteLogicalPath: input.noteLogicalPath, context: context))
     }
 
     public func makeMountEditorView(
@@ -298,11 +297,11 @@ public final class MosaicoUIPlugin:
                 subtitle: "Attach a live Mosaico view at a new path",
                 systemImage: "plus.rectangle.on.folder",
                 acceptsPathInput: true,
-                perform: { input in
+                perform: { input, _ in
                     let scopePath = context.selectedLogicalPath
                     if let input, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                        let targetPath = try? context.canonicalMountPath(input, relativeTo: scopePath),
-                       !context.pathExists(targetPath) {
+                       !context.workspace.pathExists(targetPath) {
                         context.presentSheet(
                             AnyView(
                                 NavigationStack {
@@ -313,7 +312,7 @@ public final class MosaicoUIPlugin:
                                         onSave: { binding in
                                             context.dismissSheet()
                                             if let path = binding.mountPath {
-                                                context.openPath(path)
+                                                context.navigation.openPath(path)
                                             }
                                         },
                                         onCancel: {
@@ -343,8 +342,9 @@ public final class MosaicoUIPlugin:
                     title: "Open Channels",
                     subtitle: "\(primary.logicalPath)/channels",
                     systemImage: "number",
-                    perform: { _ in
-                        context.openPath("\(primary.logicalPath)/channels")
+                    dispositionSupport: .allPaneTargets(default: .currentPane),
+                    perform: { _, disposition in
+                        context.navigation.openPath("\(primary.logicalPath)/channels", disposition: disposition)
                         return .handled
                     }
                 )
@@ -355,8 +355,9 @@ public final class MosaicoUIPlugin:
                     title: "Open Sessions",
                     subtitle: "\(primary.logicalPath)/sessions",
                     systemImage: "terminal",
-                    perform: { _ in
-                        context.openPath("\(primary.logicalPath)/sessions")
+                    dispositionSupport: .allPaneTargets(default: .currentPane),
+                    perform: { _, disposition in
+                        context.navigation.openPath("\(primary.logicalPath)/sessions", disposition: disposition)
                         return .handled
                     }
                 )
@@ -368,7 +369,7 @@ public final class MosaicoUIPlugin:
                 title: "Refresh Roster",
                 subtitle: "Reload active agents and channels",
                 systemImage: "arrow.clockwise",
-                perform: { [weak self] _ in
+                perform: { [weak self] _, _ in
                     guard let self else { return .handled }
                     let currentMounts = context.mountPoints(for: self.pluginID).filter(\.available)
                     let key = currentMounts.map(\.logicalPath).sorted().joined(separator: "|")

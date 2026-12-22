@@ -90,7 +90,12 @@ struct WorkspaceSplitView: View {
     var windowSceneID: String? = nil
     var iosWebPaneID: UUID = UUID()
     var onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool, String?) -> Void)? = nil
-    var onOpenPageSettings: ((String) -> Void)? = nil
+    var activeLayoutID: WorkspaceLayoutID = .default
+    var onSelectLayout: ((WorkspaceLayoutID) -> Void)? = nil
+    var onCreateLayout: (() -> Void)? = nil
+    var onEditLayout: ((WorkspaceLayoutDefinition) -> Void)? = nil
+    var onAddRootToLayout: ((String, WorkspaceLayoutID) -> Void)? = nil
+    var onOpenFolderInNewLayout: ((String) -> Void)? = nil
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.openURL) private var openURL
@@ -115,8 +120,30 @@ struct WorkspaceSplitView: View {
     @StateObject private var hookErrorMonitor = MacHookErrorMonitor()
     #endif
 
+    private var resolvedActiveLayoutID: WorkspaceLayoutID {
+        layoutController?.activeLayoutID ?? activeLayoutID
+    }
+
+    private var activeLayoutDefinition: WorkspaceLayoutDefinition {
+        store.layout(id: resolvedActiveLayoutID)
+    }
+
+    private var activeLayoutScope: WorkspaceLayoutScope {
+        activeLayoutDefinition.scope
+    }
+
+    private var sidebarExpandedBinding: Binding<Set<String>> {
+        if let layoutController {
+            return Binding(
+                get: { layoutController.expandedNodeIDs },
+                set: { layoutController.setExpandedNodeIDs($0) }
+            )
+        }
+        return $expandedNodeIDs
+    }
+
     private var pinnedPathsLower: Set<String> {
-        Set(store.pinnedEntries.map { $0.path.lowercased() })
+        Set(store.pinnedEntries(for: resolvedActiveLayoutID).map { $0.path.lowercased() })
     }
 
     var body: some View {
@@ -124,10 +151,6 @@ struct WorkspaceSplitView: View {
         let tree = store.sidebarTree
         let _ = {
             toolbarActions.onShowSettings = onShowSettings
-            toolbarActions.onOpenPageSettings = {
-                guard let path = currentPagePath else { return }
-                onOpenPageSettings?(path)
-            }
             toolbarActions.onGoBack = onGoBack
             toolbarActions.onGoForward = onGoForward
         }()
@@ -158,7 +181,7 @@ struct WorkspaceSplitView: View {
             if showsSidebar {
                 let handledBySidebar = pendingSidebarNavigationTarget == newValue
                 pendingSidebarNavigationTarget = nil
-                if !handledBySidebar {
+                if !handledBySidebar && activeLayoutScope.isFullVault {
                     hoistState.applyNavigation(
                         selection: newValue,
                         origin: .detailNavigation,
@@ -277,11 +300,7 @@ struct WorkspaceSplitView: View {
         } message: {
             Text(switchGroupErrorMessage ?? "")
         }
-        .onAppear {
-            attachPluginHost()
-        }
         .onChange(of: store.groupID) { _, _ in
-            attachPluginHost()
             hoistState.reset()
             if showsSidebar {
                 hoistState.applyNavigation(
@@ -298,40 +317,6 @@ struct WorkspaceSplitView: View {
                     store.pluginHost.loadVirtualChildrenIfNeeded(for: virtualPath)
                 }
             }
-        }
-    }
-
-    private func attachPluginHost() {
-        store.pluginHost.attach(store: store) { nextPath in
-            onSelectHistoryTarget(.note(path: nextPath))
-        }
-        store.pluginHost.openPluginPaneHandler = { descriptor, disposition in
-            let target = WorkspaceSidebarSelection.pluginPane(descriptor)
-            #if targetEnvironment(macCatalyst)
-            if let controller = layoutController {
-                let containerSize = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
-                switch disposition {
-                case .newTab:
-                    controller.createTab(opening: target)
-                case .splitRight:
-                    if !controller.splitActivePane(axis: .vertical, opening: target, availableSize: containerSize) {
-                        controller.createTab(opening: target)
-                    }
-                case .splitBelow:
-                    if !controller.splitActivePane(axis: .horizontal, opening: target, availableSize: containerSize) {
-                        controller.createTab(opening: target)
-                    }
-                case .currentPane:
-                    controller.navigatePane(id: controller.activePaneID, to: target)
-                }
-                selection = controller.activeSelection
-                return
-            }
-            #endif
-            onSelectHistoryTarget(target)
-        }
-        store.pluginHost.updatePluginPaneHandler = { paneID, title, payloadJSON in
-            layoutController?.updatePluginPane(id: paneID, title: title, payloadJSON: payloadJSON)
         }
     }
 
@@ -432,6 +417,13 @@ struct WorkspaceSplitView: View {
     private func sidebar(tree: [WorkspaceSidebarNode]) -> some View {
         let rootIcon = store.rootNoteIcon
         let isRootUnseen = store.unseenPaths.contains(WorkspacePath.rootStoragePath.lowercased())
+        let activeLayout = activeLayoutDefinition
+        let projection = WorkspaceSidebarTree.project(
+            tree: tree,
+            rootPaths: activeLayout.rootPaths,
+            hoistState: hoistState
+        )
+        let customLayouts = store.layouts.filter { !$0.id.isDefault }
 
         #if targetEnvironment(macCatalyst)
         let extraInsets = UIEdgeInsets(top: macTopBarHeight, left: 0, bottom: 0, right: 0)
@@ -440,9 +432,9 @@ struct WorkspaceSplitView: View {
         #endif
 
         let outline = WorkspaceSidebarOutlineView(
-            tree: tree,
+            tree: projection.nodes,
             pinnedViewSummariesByPath: store.sidebarPinnedViewSummariesByPath,
-            pinnedItems: store.pinnedEntries,
+            pinnedItems: store.pinnedEntries(for: resolvedActiveLayoutID),
             rootIcon: rootIcon,
             assetRevisionTick: store.assetRevisionTick,
             quickActionsRevisionTick: store.quickActionsRevisionTick,
@@ -452,14 +444,22 @@ struct WorkspaceSplitView: View {
                 let scope = dir.isEmpty ? "/" : "/\(dir)"
                 return store.folderCollapseWindow(forScopePath: scope)
             },
+            liveUpdatedAtForPath: { store.modifiedAt(for: $0) },
             folderIconImage: { store.folderIconImage(forDirectory: $0) },
             noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
             quickActionsForPath: { path in
                 store.resolvedQuickActions(forNotePath: path, surface: .sidebarRow)
             },
             selection: $selection,
-            expandedNodeIDs: $expandedNodeIDs,
-            hoistRootPath: hoistState.hoistRootPath,
+            expandedNodeIDs: sidebarExpandedBinding,
+            isMultiRoot: projection.isMultiRoot,
+            emptyRootsLayoutName: projection.isMissingAllConfiguredRoots ? activeLayout.name : nil,
+            onAddRootsForEmptyLayout: projection.isMissingAllConfiguredRoots ? { onEditLayout?(activeLayout) } : nil,
+            onSwitchToDefaultLayout: projection.isMissingAllConfiguredRoots ? { onSelectLayout?(.default) } : nil,
+            customLayoutsForMenu: customLayouts,
+            onAddFolderToLayout: onAddRootToLayout,
+            onOpenFolderInNewLayout: onOpenFolderInNewLayout,
+            hoistRootPath: projection.hoistRootPath,
             onSelectHoistRoot: { targetRootPath in
                 hoistState.applyNavigation(
                     selection: selection,
@@ -499,7 +499,7 @@ struct WorkspaceSplitView: View {
                 onOpenEntry(entry.path)
             },
             onSetPinned: { path, isPinned in
-                try? sync.setPinned(isPinned, path: path)
+                try? store.setPinned(isPinned, path: path, in: resolvedActiveLayoutID)
             },
             onCreateNote: onCreateNote,
             onCreateContact: onCreateContact,
@@ -571,15 +571,6 @@ struct WorkspaceSplitView: View {
             .toolbar(removing: .sidebarToggle)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if currentPagePath != nil {
-                        Button(action: { toolbarActions.onOpenPageSettings() }) {
-                            Label("Page Settings", systemImage: "slider.horizontal.3")
-                        }
-                        .buttonStyle(.plain)
-                        .help("Page Settings")
-                        .accessibilityLabel("Page Settings")
-                        .accessibilityIdentifier("sidebar-page-settings-button")
-                    }
                     Button(action: onShowSettings) {
                         Label("Settings", systemImage: "gearshape")
                     }
@@ -587,6 +578,18 @@ struct WorkspaceSplitView: View {
                     .help("Settings (⌘,)")
                     .accessibilityLabel("Settings, \(resolvedGroupTitle)")
                     .accessibilityIdentifier("sidebar-settings-button")
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            columnVisibility = (columnVisibility == .detailOnly) ? .all : .detailOnly
+                        }
+                    } label: {
+                        Label("Toggle Sidebar", systemImage: "sidebar.left")
+                    }
+                    .buttonStyle(.plain)
+                    .help("Toggle Sidebar")
+                    .accessibilityLabel("Toggle Sidebar")
+                    .accessibilityIdentifier("mac-toggle-sidebar-button")
                 }
                 .sharedBackgroundVisibility(.hidden)
             }
@@ -599,6 +602,9 @@ struct WorkspaceSplitView: View {
                     hasUnreadRoot: isRootUnseen,
                     style: .macHeader,
                     accessibilityID: "sidebar-group-switcher",
+                    layouts: store.layouts,
+                    activeLayoutID: resolvedActiveLayoutID,
+                    onSelectLayout: onSelectLayout,
                     onSwitchGroup: onSwitchGroup,
                     onOpenSettings: onShowSettings,
                     onOpenGroupInNewWindow: onOpenGroupInNewWindow
@@ -619,15 +625,38 @@ struct WorkspaceSplitView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16)
             }
-            .navigationTitle(resolvedGroupTitle)
+            .navigationTitle(
+                SidebarSwitcherLayoutPresentation.headerTitle(
+                    groupTitle: resolvedGroupTitle,
+                    layouts: store.layouts,
+                    activeLayoutID: resolvedActiveLayoutID,
+                    hasSelectHandler: onSelectLayout != nil
+                )
+            )
             .navigationBarTitleDisplayMode(.inline)
             .toolbarTitleMenu {
+                if SidebarSwitcherLayoutPresentation.showsLayoutsSection(
+                    layouts: store.layouts,
+                    hasSelectHandler: onSelectLayout != nil
+                ), let onSelectLayout {
+                    SidebarLayoutsMenuSection(
+                        layouts: store.layouts,
+                        activeLayoutID: resolvedActiveLayoutID,
+                        onSelectLayout: onSelectLayout
+                    )
+                }
                 if !joinedGroups.isEmpty {
                     ForEach(joinedGroups) { entry in
                         Button {
-                            toolbarGroupSelectionBinding.wrappedValue = entry.location
-                        } label: {
                             if entry.location == activeGroupLocation {
+                                if !resolvedActiveLayoutID.isDefault {
+                                    onSelectLayout?(.default)
+                                }
+                            } else {
+                                toolbarGroupSelectionBinding.wrappedValue = entry.location
+                            }
+                        } label: {
+                            if entry.location == activeGroupLocation && resolvedActiveLayoutID.isDefault {
                                 Label {
                                     Text(entry.name)
                                     if entry.memberCount > 0 {
@@ -647,27 +676,12 @@ struct WorkspaceSplitView: View {
                 } else {
                     Text(resolvedGroupTitle)
                 }
-                if let onOpenGroupInNewWindow, !joinedGroups.isEmpty {
-                    Divider()
-                    Menu {
-                        ForEach(joinedGroups) { entry in
-                            Button(entry.name) {
-                                onOpenGroupInNewWindow(entry)
-                            }
-                        }
-                    } label: {
-                        Label("Open in New Window", systemImage: "macwindow.badge.plus")
-                    }
-                }
                 Divider()
                 Button(action: onShowSettings) {
                     Label("Manage Groups…", systemImage: "gearshape")
                 }
             }
-            .modifier(SidebarSettingsToolbarModifier(
-                actions: toolbarActions,
-                showsPageSettings: currentPagePath != nil
-            ))
+            .modifier(SidebarSettingsToolbarModifier(actions: toolbarActions))
         #endif
     }
 
@@ -960,15 +974,48 @@ struct WorkspaceSplitView: View {
     }
     #endif
 
+    @ViewBuilder
+    private func outOfScopeBanner(for paneSelection: WorkspaceSidebarSelection?) -> some View {
+        let scope = activeLayoutScope
+        if !scope.isFullVault,
+           let notePath = paneSelection?.activeNotePath,
+           !scope.contains(path: notePath, in: store.pathCatalog) {
+            let suggested = scope.suggestedRootToAdd(forOutOfScopePath: notePath, in: store.pathCatalog)
+            let suggestedTitle: String? = suggested.map { rootPath in
+                WorkspaceSidebarTree.node(forLogicalPath: rootPath, in: store.sidebarTree)?.title
+                    ?? WorkspacePath.displayName(forDirectory: CanonicalLogicalPath(rootPath).relativeDirectoryPath)
+            }
+            OutOfScopeBannerView(
+                layoutName: activeLayoutDefinition.name,
+                suggestedRootTitle: suggestedTitle,
+                onAddRoot: {
+                    if let suggested {
+                        onAddRootToLayout?(suggested, resolvedActiveLayoutID)
+                    }
+                },
+                onSwitchToDefault: {
+                    onSelectLayout?(.default)
+                }
+            )
+        }
+    }
+
     #if targetEnvironment(macCatalyst)
     @ViewBuilder
     private func detailPane(leadingToolbar: EquatableToolbarContent? = nil) -> some View {
         detailPaneNavigationStack {
             detailRootContent
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    outOfScopeBanner(for: selection)
+                }
                 .modifier(
                     MacDetailLeadingToolbarModifier(
-                        showsSidebarToggle: showsSidebar,
-                        onToggleSidebar: toggleMacSidebar,
+                        showsSidebarToggle: showsSidebar && columnVisibility == .detailOnly,
+                        onToggleSidebar: {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                columnVisibility = .all
+                            }
+                        },
                         canGoBack: canGoBack,
                         canGoForward: canGoForward,
                         showsLeadingSpacer: canGoBack || canGoForward,
@@ -983,7 +1030,120 @@ struct WorkspaceSplitView: View {
     private var detailPane: some View {
         detailPaneNavigationStack {
             detailRootContent
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    outOfScopeBanner(for: selection)
+                }
         }
+    }
+    #endif
+
+    @State private var detailPaneNavBox = PluginNavigationBox()
+    #if targetEnvironment(macCatalyst)
+    @State private var macPaneNavBoxes = PluginNavigationPaneBoxRegistry()
+    #endif
+
+    private func configuredDetailPaneNavigationBox() -> PluginNavigationBox {
+        #if targetEnvironment(macCatalyst)
+        if let controller = layoutController {
+            return configuredMacPaneNavigationBox(for: controller.activePaneID, controller: controller)
+        }
+        #endif
+        detailPaneNavBox.onOpenPath = { logicalPath, _ in
+            switch store.resolveTarget(forLogicalPath: logicalPath) {
+            case .root:
+                detailNavPath.append(.file(path: WorkspacePath.rootStoragePath, autoFocus: false))
+            case .virtualPlugin(let path):
+                detailNavPath.append(.file(path: path, autoFocus: false))
+            case .note(let storagePath, _):
+                detailNavPath.append(.file(path: storagePath, autoFocus: false))
+            case .folder, .missing, .storageCollision, .invalidPath:
+                break
+            }
+        }
+        detailPaneNavBox.onOpenURL = { url in
+            WorkspaceNavigator.openExternalURL(url, surface: .note, openURL: openURL)
+        }
+        detailPaneNavBox.onOpenPluginPane = { descriptor, _ in
+            onSelectHistoryTarget(.pluginPane(descriptor))
+        }
+        return detailPaneNavBox
+    }
+
+    #if targetEnvironment(macCatalyst)
+    private func configuredMacPaneNavigationBox(
+        for paneID: UUID,
+        controller: WorkspaceLayoutController
+    ) -> PluginNavigationBox {
+        let activePaneIDs = Set(controller.tabs.flatMap { $0.root.allLeaves.map(\.id) })
+        macPaneNavBoxes.prune(keeping: activePaneIDs.union([paneID]))
+        let box = macPaneNavBoxes.box(for: paneID)
+        box.onOpenPath = { logicalPath, disposition in
+            let target: WorkspaceSidebarSelection
+            switch store.resolveTarget(forLogicalPath: logicalPath) {
+            case .root:
+                target = .home
+            case .virtualPlugin(let path):
+                target = .note(path: path)
+            case .note(let storagePath, _):
+                target = .note(path: storagePath)
+            case .folder, .missing, .storageCollision, .invalidPath:
+                return
+            }
+            let modifiers = disposition == nil ? MacKeyModifiers.consumeCurrent() : []
+            let resolvedDisposition = WorkspaceNavigationPolicy.resolve(
+                selection: target,
+                surface: .note,
+                modifiers: modifiers,
+                modifierMap: KeymapStore.shared.navigationModifiers,
+                explicitDisposition: disposition?.openDisposition
+            )
+            WorkspaceNavigator.execute(
+                selection: target,
+                disposition: resolvedDisposition,
+                sourcePaneID: paneID,
+                controller: controller,
+                availableSize: macSplitContainerSize.width > 0 ? macSplitContainerSize : nil,
+                openExternalURL: { openURL($0) },
+                openInNewWindow: onOpenInNewWindow.map { handler in
+                    { sel, autoFocus in handler(sel, autoFocus, nil) }
+                }
+            )
+            selection = controller.activeSelection
+        }
+        box.onOpenURL = { url in
+            WorkspaceNavigator.openExternalURL(
+                url,
+                surface: .note,
+                openURL: openURL,
+                openWebLink: { webURL, disposition in
+                    handleMacOpenWebLink(url: webURL, disposition: disposition, sourcePaneID: paneID)
+                }
+            )
+        }
+        box.onOpenPluginPane = { descriptor, disposition in
+            let target = WorkspaceSidebarSelection.pluginPane(descriptor)
+            let modifiers = disposition == nil ? MacKeyModifiers.consumeCurrent() : []
+            let resolvedDisposition = WorkspaceNavigationPolicy.resolve(
+                selection: target,
+                surface: .note,
+                modifiers: modifiers,
+                modifierMap: KeymapStore.shared.navigationModifiers,
+                explicitDisposition: disposition?.openDisposition
+            )
+            WorkspaceNavigator.execute(
+                selection: target,
+                disposition: resolvedDisposition,
+                sourcePaneID: paneID,
+                controller: controller,
+                availableSize: macSplitContainerSize.width > 0 ? macSplitContainerSize : nil,
+                openExternalURL: { openURL($0) },
+                openInNewWindow: onOpenInNewWindow.map { handler in
+                    { sel, autoFocus in handler(sel, autoFocus, nil) }
+                }
+            )
+            selection = controller.activeSelection
+        }
+        return box
     }
     #endif
 
@@ -991,6 +1151,7 @@ struct WorkspaceSplitView: View {
     private func detailPaneNavigationStack<Root: View>(
         @ViewBuilder root: () -> Root
     ) -> some View {
+        let paneNavBox = configuredDetailPaneNavigationBox()
         NavigationStack(path: $detailNavPath) {
             if showsSidebar {
                 root()
@@ -1010,6 +1171,7 @@ struct WorkspaceSplitView: View {
                     }
             }
         }
+        .environment(\.pluginNavigation, paneNavBox)
         .environment(\.workspaceRunQuickAction, onRunQuickAction.map { handler in
             { resolved in handler(resolved, nil) }
         })
@@ -1145,6 +1307,8 @@ struct WorkspaceSplitView: View {
                 query: $searchQuery,
                 selectedTags: $searchSelectedTags,
                 pendingFocus: $pendingSearchFocus,
+                layoutScope: activeLayoutScope,
+                layoutName: activeLayoutDefinition.name,
                 onSelectPath: handleEntryOpen,
                 onViewCreated: { created in
                     onSelectHistoryTarget(.note(path: created.id))
@@ -1247,8 +1411,6 @@ struct WorkspaceSplitView: View {
         #if targetEnvironment(macCatalyst)
         .modifier(
             MacDetailLeadingToolbarModifier(
-                showsSidebarToggle: showsSidebar,
-                onToggleSidebar: toggleMacSidebar,
                 canGoBack: false,
                 canGoForward: false,
                 showsLeadingSpacer: true,
@@ -1453,7 +1615,8 @@ struct WorkspaceSplitView: View {
         let disposition = WorkspaceNavigationPolicy.resolve(
             selection: target,
             surface: .note,
-            modifiers: modifiers
+            modifiers: modifiers,
+            modifierMap: KeymapStore.shared.navigationModifiers
         )
         guard disposition != .currentPane else { return false }
         return WorkspaceNavigator.execute(
@@ -1465,27 +1628,6 @@ struct WorkspaceSplitView: View {
             openExternalURL: { openURL($0) },
             openInNewWindow: onOpenInNewWindow.map { handler in { sel, focus in handler(sel, focus, nil) } }
         )
-    }
-
-    private var currentPagePath: String? {
-        #if targetEnvironment(macCatalyst)
-        if let layoutController, !layoutController.isSingleTabSinglePane {
-            let pane = layoutController.activePane
-            return Self.pagePath(selection: pane.selection, detail: pane.detailNavPath)
-        }
-        #endif
-        return Self.pagePath(selection: selection, detail: detailNavPath)
-    }
-
-    private static func pagePath(
-        selection: WorkspaceSidebarSelection?,
-        detail: [WorkspaceDestination]
-    ) -> String? {
-        if let last = detail.last {
-            if case .file(let path, _, _) = last { return path }
-            return nil
-        }
-        return selection?.activeNotePath
     }
 
     private func toggleMacSidebar() {
@@ -1696,8 +1838,12 @@ struct WorkspaceSplitView: View {
                     }
                     .modifier(
                         MacDetailLeadingToolbarModifier(
-                            showsSidebarToggle: showsSidebar,
-                            onToggleSidebar: toggleMacSidebar,
+                            showsSidebarToggle: showsSidebar && columnVisibility == .detailOnly,
+                            onToggleSidebar: {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    columnVisibility = .all
+                                }
+                            },
                             canGoBack: canGoBack,
                             canGoForward: canGoForward,
                             showsLeadingSpacer: canGoBack || canGoForward,
@@ -1733,7 +1879,9 @@ struct WorkspaceSplitView: View {
             handleMacOpenWebLink(url: url, disposition: disposition, sourcePaneID: pane.id)
         }
 
+        let paneNavBox = configuredMacPaneNavigationBox(for: pane.id, controller: controller)
         macSplitLeafRootContent(pane: pane, isActive: true, controller: controller)
+        .environment(\.pluginNavigation, paneNavBox)
         .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
         .environment(\.workspaceOpenResolvedNote) { target, disposition in
             handleMacResolvedNoteOpen(target, disposition: disposition, sourcePaneID: pane.id, controller: controller)
@@ -1778,10 +1926,9 @@ struct WorkspaceSplitView: View {
                 },
                 onOpenPluginSettings: onShowSettings
             )
+            .environment(\.pluginNavigation, paneNavBox)
             .modifier(
                 MacDetailLeadingToolbarModifier(
-                    showsSidebarToggle: showsSidebar,
-                    onToggleSidebar: toggleMacSidebar,
                     canGoBack: false,
                     canGoForward: false,
                     showsLeadingSpacer: true,
@@ -1942,6 +2089,9 @@ struct WorkspaceSplitView: View {
         let showsGenericPaneHeader = isMultiPane && !pane.selection.isWeb
         NavigationStack(path: navPathBinding) {
             macSplitLeafRootContent(pane: pane, isActive: isActive, controller: controller)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    outOfScopeBanner(for: pane.selection)
+                }
                 .navigationTitle(paneTitle)
                 .navigationBarTitleDisplayMode(.inline)
                 .safeAreaBar(edge: .top, spacing: 0) {
@@ -1988,6 +2138,7 @@ struct WorkspaceSplitView: View {
                 }
         }
         .environment(\.isActiveWorkspacePane, isActive)
+        .environment(\.pluginNavigation, configuredMacPaneNavigationBox(for: pane.id, controller: controller))
         .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
         .environment(\.workspaceOpenResolvedNote) { target, disposition in
             handleMacResolvedNoteOpen(target, disposition: disposition, sourcePaneID: pane.id, controller: controller)
@@ -2146,6 +2297,8 @@ struct WorkspaceSplitView: View {
                 query: $searchQuery,
                 selectedTags: $searchSelectedTags,
                 pendingFocus: $pendingSearchFocus,
+                layoutScope: activeLayoutScope,
+                layoutName: activeLayoutDefinition.name,
                 onSelectPath: { path in
                     let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(path)
                         ? .home
@@ -2398,26 +2551,15 @@ extension EnvironmentValues {
 @MainActor
 private final class WorkspaceSplitToolbarActionsBox {
     var onShowSettings: () -> Void = {}
-    var onOpenPageSettings: () -> Void = {}
     var onGoBack: () -> Void = {}
     var onGoForward: () -> Void = {}
 }
 
 private struct SidebarSettingsToolbarModifier: ViewModifier {
     let actions: WorkspaceSplitToolbarActionsBox
-    var showsPageSettings: Bool = false
 
     func body(content: Content) -> some View {
         content.toolbar {
-            if showsPageSettings {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(action: { actions.onOpenPageSettings() }) {
-                        Label("Page Settings", systemImage: "slider.horizontal.3")
-                    }
-                    .accessibilityLabel("Page Settings")
-                    .accessibilityIdentifier("sidebar-page-settings-button")
-                }
-            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button(action: { actions.onShowSettings() }) {
                     Label("Settings", systemImage: "gearshape")
@@ -2504,7 +2646,7 @@ final class WorkspacePropertiesInspectorController {
         let pageIcon: String?
         let pageIconImage: UIImage?
         let onSaveIcon: (String?) throws -> Void
-        let onChange: (NotePropertiesView.Change) throws -> Void
+        let onChange: (WorkspacePropertyMutation) throws -> Void
     }
 
     var isPresented: Bool = false
@@ -2556,7 +2698,7 @@ struct InspectorTabHostView: View {
     let isSheetPresentation: Bool
     @Binding var selectedTabID: String
     let onSaveIcon: (String?) throws -> Void
-    let onChange: (NotePropertiesView.Change) throws -> Void
+    let onChange: (WorkspacePropertyMutation) throws -> Void
     let onDismiss: () -> Void
 
     var body: some View {

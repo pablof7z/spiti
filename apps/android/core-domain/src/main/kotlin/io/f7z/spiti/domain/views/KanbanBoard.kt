@@ -2,10 +2,13 @@ package io.f7z.spiti.domain.views
 
 import io.f7z.spiti.domain.markdown.MemberReference
 import io.f7z.spiti.domain.markdown.NoteDocument
+import io.f7z.spiti.domain.markdown.PropertySchema
+import io.f7z.spiti.domain.markdown.PropertyType
 import io.f7z.spiti.domain.markdown.WorkspaceDateRange
 import io.f7z.spiti.domain.workspace.HouseholdMember
 import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
+import io.f7z.spiti.domain.workspace.ObservedProperty
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import java.time.Instant
@@ -77,7 +80,10 @@ object KanbanBoard {
         val fallback = columns.firstOrNull { it.isFallback }
         val uniqueConfig = config.copy(columns = columns)
         val evalContext = context ?: ViewEvaluator.Context(
-            index = WorkspaceIndex(entries = entries, allTags = emptyList(), contactTags = emptyList()),
+            index = WorkspaceIndex(
+                entries = entries, allTags = emptyList(), contactTags = emptyList(),
+                resolvedPropertiesByPath = entries.associate { it.path to ObservedProperty.draft(it.frontmatterProperties) },
+            ),
             textForPath = { "" },
             currentMemberId = identity.memberId,
             roster = roster,
@@ -106,7 +112,7 @@ object KanbanBoard {
         val cards = placements.filter { (entry, _) -> pathKey(entry.path) !in parents }
             .groupBy({ (_, column) -> column.id }) { (entry, column) ->
                 val children = directChildren[pathKey(entry.path)].orEmpty().map { child ->
-                    KanbanChildCard(child, childPropertyValue(column.childPropertyKey, child, roster))
+                    KanbanChildCard(child, childPropertyValue(column.childPropertyKey, child, evalContext))
                 }
                 KanbanCardItem(entry, children)
             }
@@ -141,16 +147,12 @@ object KanbanBoard {
         }
     }
 
-    private fun childPropertyValue(key: String?, entry: WorkspaceEntrySummary, roster: HouseholdRoster?): String? {
-        val property = key?.trim()?.takeIf(String::isNotEmpty) ?: return null
-        val properties = entry.frontmatterProperties
-        if (isAssignee(property)) {
-            val raw = (properties["assigned to"] ?: properties.toSortedMap().entries.firstOrNull { isAssignee(it.key) }?.value)
-                ?.trim()?.takeIf(String::isNotEmpty) ?: return null
-            return roster?.memberForReference(raw)?.name ?: HouseholdMember.fallbackName(raw).trim().ifEmpty { raw }
-        }
-        return (properties[property] ?: properties.entries.firstOrNull { it.key.equals(property, ignoreCase = true) }?.value)
-            ?.trim()?.takeIf(String::isNotEmpty)
+    private fun childPropertyValue(key: String?, entry: WorkspaceEntrySummary, context: ViewEvaluator.Context): String? {
+        val property = key?.let(PropertySchema::normalizeKey)?.takeIf(String::isNotEmpty) ?: return null
+        val observation = context.metadata.resolvedProperties(entry.path)?.get(property) ?: return null
+        val raw = observation.raw.trim().takeIf(String::isNotEmpty) ?: return null
+        if (observation.type != PropertyType.ENTITY_MEMBER) return raw
+        return context.roster?.memberForReference(raw)?.name ?: HouseholdMember.fallbackName(raw).trim().ifEmpty { raw }
     }
 
     fun firstMatchingColumn(
@@ -415,7 +417,6 @@ object KanbanBoard {
         val body = listOf("# $title", description, tags.joinToString(" ") { "#$it" })
             .filter { it.isNotBlank() }.joinToString("\n\n", postfix = "\n")
         var markdown = body
-        if (view.archived == ArchiveFilterMode.ONLY) markdown = NoteDocument(markdown).settingArchived(true)
         for (rule in branch) {
             val document = NoteDocument(markdown)
             val value = rule.value.listValue.singleOrNull()?.trim()?.takeUnless(String::isEmpty)

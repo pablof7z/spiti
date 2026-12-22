@@ -1,7 +1,7 @@
 mod open;
 mod search;
 pub(crate) use open::{open, run_app_command};
-pub(crate) use search::search;
+pub(crate) use search::{list_query, read_query, search};
 
 use std::{
     fs::File,

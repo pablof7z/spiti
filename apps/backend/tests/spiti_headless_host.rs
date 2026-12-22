@@ -100,6 +100,7 @@ fn make_ctx(
         path: "projects/spiti/note.md".to_owned(),
         logical_path: Some("/projects/spiti/note".to_owned()),
         file_path: PathBuf::from("/tmp/projects/spiti/note.md"),
+        note_metadata: Default::default(),
         timestamp_ms: 1_797_360_000_000,
         content_sha256: Some("abc123".to_owned()),
         author_id: Some("person-1".to_owned()),
@@ -110,9 +111,15 @@ fn make_ctx(
         added_lines: 1,
         removed_lines: 0,
         frontmatter: BTreeMap::new(),
-        plugin_properties: std::collections::HashMap::new(),
+        properties: Default::default(),
+        unavailable_property_keys: Vec::new(),
+        search_roster: Default::default(),
+        related_notes: Vec::new(),
+        catalog_mappings_at_deletion: None,
+        presence: None,
         body: Some("# Note\n".to_owned()),
         diff: None,
+        archived_at_event: false,
     }
 }
 

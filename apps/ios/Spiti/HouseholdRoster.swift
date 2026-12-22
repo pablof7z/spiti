@@ -45,13 +45,17 @@ struct HouseholdMember: Codable, Equatable, Identifiable {
         reference(named: choiceLabel(in: roster))
     }
 
+    static func memberDestination(for id: UUID) -> String {
+        "household-member:\(id.uuidString.lowercased())"
+    }
+
     private func reference(named name: String) -> String {
         let label = name
             .replacingOccurrences(of: "[", with: "［")
             .replacingOccurrences(of: "]", with: "］")
             .components(separatedBy: .newlines)
             .joined(separator: " ")
-        return "[@\(label)](household-member:\(id.uuidString.lowercased()))"
+        return "[@\(label)](\(Self.memberDestination(for: id)))"
     }
 
     func choiceLabel(in roster: HouseholdRoster) -> String {

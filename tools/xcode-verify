@@ -107,25 +107,7 @@ def get_flag_value(args: list[str], flag: str) -> str | None:
 
 
 def is_inspection_invocation(xcode_args: list[str]) -> bool:
-    value_flags = {
-        "-arch", "-configuration", "-destination", "-destination-timeout",
-        "-project", "-scheme", "-sdk", "-target", "-workspace", "-xcconfig",
-    }
-    switches = {"-alltargets", "-json", "-quiet", "-verbose"}
-    report_requested = False
-    args = iter(xcode_args)
-    for arg in args:
-        if arg in INSPECTION_FLAGS:
-            report_requested = True
-        elif arg in value_flags:
-            value = next(args, "")
-            if not value or value.startswith("-"):
-                return False
-        elif arg not in switches:
-            name, separator, _value = arg.partition("=")
-            if not separator or (name.startswith("-") and name not in value_flags):
-                return False
-    return report_requested
+    return any(arg in INSPECTION_FLAGS for arg in xcode_args)
 
 
 def is_m3_disk_admission_enabled(m3_host: bool) -> bool:
@@ -544,15 +526,12 @@ def check_selected_tests(result_bundle: pathlib.Path, selectors: list[str]) -> b
     return not missing
 
 
-def main(
-    argv: list[str], *, admitted: bool = False, host_is_m3: bool | None = None
-) -> int:
+def main(argv: list[str], *, admitted: bool = False) -> int:
     if not argv or (len(argv) == 1 and argv[0] in ("-h", "--help")):
         print(usage(), end="")
         return 0 if argv else 2
 
     clean_requested = os.environ.get("SPITI_XCODE_VERIFY_CLEAN", "").strip() in ("1", "true", "yes")
-    explicit_clean = False
     exports: list[tuple[pathlib.PurePosixPath, pathlib.Path]] = []
     xcode_args: list[str] = []
 
@@ -561,7 +540,6 @@ def main(
         while idx < len(argv):
             arg = argv[idx]
             if not xcode_args and arg == "--clean":
-                explicit_clean = True
                 clean_requested = True
                 idx += 1
                 continue
@@ -592,21 +570,9 @@ def main(
         )
         return 2
 
-    xcodebuild_bin = os.environ.get("SPITI_XCODEBUILD_BIN", "xcodebuild")
-    if is_inspection_invocation(xcode_args):
-        if explicit_clean or exports:
-            print("tools/xcode-verify: --clean and --export-product require a build action.", file=sys.stderr)
-            return 2
-        try:
-            os.execvp(xcodebuild_bin, [xcodebuild_bin, *xcode_args])
-        except OSError as exc:
-            print(f"tools/xcode-verify: could not start {xcodebuild_bin}: {exc.strerror}", file=sys.stderr)
-            return 127 if isinstance(exc, FileNotFoundError) else 126
-
-    # Production always classifies the physical host. Tests inject the
-    # classification through the Python entry point, never the environment.
-    m3_host = admitted or (is_m3_host(None) if host_is_m3 is None else host_is_m3)
-    if m3_host and not admitted:
+    inspection = is_inspection_invocation(xcode_args)
+    m3_host = is_m3_host(os.environ.get("SPITI_XCODE_VERIFY_TEST_CPU_BRAND"))
+    if m3_host and not inspection and not admitted:
         return enter_build_slot(
             pathlib.Path(__file__).resolve(), "Household Xcode",
             "SPITI_XCODE_VERIFY_TEST_BUILD_SLOT", argv,
@@ -632,6 +598,7 @@ def main(
     result_path = get_flag_value(xcode_args, "-resultBundlePath")
     result_bundle = pathlib.Path(result_path) if result_path else None
 
+    xcodebuild_bin = os.environ.get("SPITI_XCODEBUILD_BIN", "xcodebuild")
     cmd = [xcodebuild_bin, *xcode_args, "-derivedDataPath", str(slot_dd)]
     if not has_flag(xcode_args, "-clonedSourcePackagesDirPath"):
         cmd.extend(["-clonedSourcePackagesDirPath", str(spm_dir)])
@@ -682,7 +649,7 @@ def main(
         )
         will_reset = clean_requested or oversize_reset
 
-        if is_m3_disk_admission_enabled(m3_host):
+        if not inspection and is_m3_disk_admission_enabled(m3_host):
             target_slice = infer_target_slice(xcode_args)
             warm = (not will_reset) and is_warm_slice(slot_dd, target_slice)
             reserve_gib = M3_MIN_WARM_FREE_GIB if warm else min_cold_free_gb()
@@ -727,7 +694,8 @@ def main(
         slot_dd.mkdir(parents=True, exist_ok=True)
         spm_dir.mkdir(parents=True, exist_ok=True)
 
-        maybe_invalidate_explicit_module_caches(slot_dd, xcode_args)
+        if not inspection:
+            maybe_invalidate_explicit_module_caches(slot_dd, xcode_args)
 
         if selectors and result_bundle is None:
             result_bundle = slot_dd / "Logs" / "Test" / f"targeted-{uuid.uuid4()}.xcresult"

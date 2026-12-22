@@ -1,12 +1,12 @@
 package io.f7z.spiti.domain.views
 
 import io.f7z.spiti.domain.markdown.ParsedPropertyValue
-import io.f7z.spiti.domain.markdown.PropertyRegistry
 import io.f7z.spiti.domain.markdown.PropertySchema
+import io.f7z.spiti.domain.markdown.PropertyType
 import io.f7z.spiti.domain.workspace.DomainCollator
 import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.workspace.NotePresenceSummary
-import io.f7z.spiti.domain.workspace.PathMetadataStore
+import io.f7z.spiti.domain.workspace.ObservedProperty
 import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
 import io.f7z.spiti.domain.workspace.WorkspaceItemMetadata
 import java.time.Instant
@@ -20,32 +20,27 @@ data class SortableItem(
     val updatedAt: Instant? = null,
     val lastPresence: Instant? = null,
     val matchingCount: Int? = null,
-    val properties: Map<String, String> = emptyMap(),
-    val pluginProperties: Map<String, String> = emptyMap(),
-    val propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
     val roster: HouseholdRoster? = null,
+    val resolvedProperties: Map<String, ObservedProperty>? = null,
 )
 
 class ItemSortContext(
     private val metadata: WorkspaceItemMetadata,
     val zone: ZoneId = ZoneId.systemDefault(),
-    private val propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
     private val roster: HouseholdRoster? = null,
 ) {
     constructor(
-        presenceByPath: Map<String, NotePresenceSummary> = emptyMap(),
-        metadata: PathMetadataStore = PathMetadataStore(),
+        presenceByPath: Map<String, NotePresenceSummary>? = null,
         zone: ZoneId = ZoneId.systemDefault(),
-        propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
         roster: HouseholdRoster? = null,
-    ) : this(WorkspaceItemMetadata(presenceByPath, metadata), zone, propertyRegistry, roster)
+        resolvedPropertiesByPath: Map<String, Map<String, ObservedProperty>> = emptyMap(),
+    ) : this(WorkspaceItemMetadata(presenceByPath, resolvedPropertiesByPath), zone, roster)
 
     fun forEntry(entry: WorkspaceEntrySummary): SortableItem = forPath(
         title = entry.title,
         path = entry.path,
         createdAt = entry.createdAt,
         updatedAtMs = entry.updatedAtMs,
-        properties = entry.frontmatterProperties,
     )
 
     fun forPath(
@@ -54,7 +49,6 @@ class ItemSortContext(
         createdAt: Instant? = null,
         updatedAtMs: Long = 0L,
         matchingCount: Int? = null,
-        properties: Map<String, String> = emptyMap(),
     ): SortableItem {
         return SortableItem(
             title = title,
@@ -63,10 +57,8 @@ class ItemSortContext(
             updatedAt = updatedAtMs.takeIf { it > 0L }?.let(Instant::ofEpochMilli),
             lastPresence = metadata.presenceFor(path)?.lastSeenMs?.takeIf { it > 0L }?.let(Instant::ofEpochMilli),
             matchingCount = matchingCount,
-            properties = properties,
-            pluginProperties = metadata.computedProperties(path),
-            propertyRegistry = propertyRegistry,
             roster = roster,
+            resolvedProperties = metadata.resolvedProperties(path),
         )
     }
 }
@@ -120,14 +112,14 @@ object ItemSorter {
         SortKey.LastPresence -> item.lastPresence?.let { Value.Date(it) }
         SortKey.MatchingCount -> item.matchingCount?.toDouble()?.let { Value.Number(it) }
         is SortKey.Property -> {
-            val raw = PropertySchema.valueFromFields(key.key, item.properties) { item.pluginProperties }
-            raw?.trim()?.takeIf { it.isNotEmpty() }?.let { parse(it, key.key, item, zone) }
+            val observation = item.resolvedProperties?.get(PropertySchema.canonicalPropertyKey(key.key))
+            observation?.raw?.trim()?.takeIf(String::isNotEmpty)?.let {
+                parse(it, observation.type, item, zone)
+            }
         }
     }
 
-    private fun parse(raw: String, key: String, item: SortableItem, zone: ZoneId): Value {
-        val type = if (PropertySchema.isPluginComputedKey(key)) PropertySchema.inferType(raw)
-            else item.propertyRegistry.resolvedType(key, raw)
+    private fun parse(raw: String, type: PropertyType, item: SortableItem, zone: ZoneId): Value {
         return when (val parsed = PropertySchema.parseValue(raw, type, zone)) {
             is ParsedPropertyValue.DateValue -> Value.Date(parsed.date.atStartOfDay(zone).toInstant())
             is ParsedPropertyValue.DateTimeValue -> Value.Date(Instant.ofEpochMilli(parsed.epochMs))
@@ -174,5 +166,4 @@ internal fun WorkspaceTodoPageGroup.sortableItem(
     createdAt = entry?.createdAt,
     updatedAtMs = updatedAtMs,
     matchingCount = matchingCount,
-    properties = frontmatterProperties,
 )

@@ -1,4 +1,5 @@
 import Foundation
+import NotesPeer
 
 enum ViewPresentation: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case notes
@@ -141,7 +142,7 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.childPropertyKey = Self.normalizedChildPropertyKey(childPropertyKey)
     }
 
-    private enum CodingKeys: String, CodingKey {
+    private enum CodingKeys: String, CodingKey, CaseIterable {
         case id
         case title
         case color
@@ -152,6 +153,7 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
     }
 
     init(from decoder: Decoder) throws {
+        try decoder.rejectUnknownViewFields(CodingKeys.allCases.map(\.stringValue))
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         title = try c.decode(String.self, forKey: .title)
@@ -361,13 +363,14 @@ struct KanbanBoardConfig: Codable, Equatable, Hashable, Sendable {
         self.openTarget = openTarget
     }
 
-    private enum CodingKeys: String, CodingKey {
+    private enum CodingKeys: String, CodingKey, CaseIterable {
         case columns
         case childNotes
         case openTarget
     }
 
     init(from decoder: Decoder) throws {
+        try decoder.rejectUnknownViewFields(CodingKeys.allCases.map(\.stringValue))
         let c = try decoder.container(keyedBy: CodingKeys.self)
         columns = try c.decode([KanbanColumn].self, forKey: .columns)
         childNotes = try c.decodeIfPresent(KanbanChildNotesMode.self, forKey: .childNotes) ?? .separate
@@ -1392,39 +1395,6 @@ enum ViewAssigneeToken {
     static let currentUser = "current_user"
 }
 
-enum ArchiveFilterMode: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
-    case exclude
-    case include
-    case only
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .exclude: return "Exclude archived"
-        case .include: return "Include archived"
-        case .only: return "Only archived"
-        }
-    }
-
-    var shortLabel: String {
-        switch self {
-        case .exclude: return "Exclude"
-        case .include: return "Include"
-        case .only: return "Only"
-        }
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        let raw = try container.decode(String.self)
-        guard let mode = ArchiveFilterMode(rawValue: raw.lowercased()) else {
-            throw ViewQueryError.invalid("Unknown archived mode '\(raw)'. Use exclude, include, or only.")
-        }
-        self = mode
-    }
-}
-
 struct RowPropertyKey: Hashable, Codable, Sendable {
     let rawValue: String
 
@@ -1471,7 +1441,7 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
     /// Optional path to a base view note (max 1 level of extension).
     var extendsPath: String?
     var filter: FilterGroup
-    var archived: ArchiveFilterMode
+
     var sort: SortSpec
     var viewAs: ViewPresentation
     var notesLayout: NotesViewLayout
@@ -1488,7 +1458,7 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
         icon: String? = nil,
         extendsPath: String? = nil,
         filter: FilterGroup = FilterGroup(),
-        archived: ArchiveFilterMode = .exclude,
+
         sort: SortSpec = .defaultRecent,
         viewAs: ViewPresentation = .notes,
         notesLayout: NotesViewLayout = .list,
@@ -1504,7 +1474,7 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.icon = icon
         self.extendsPath = extendsPath
         self.filter = filter
-        self.archived = archived
+
         self.sort = sort
         self.viewAs = viewAs
         self.notesLayout = notesLayout
@@ -1523,7 +1493,6 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, title, icon
         case extendsPath = "extends"
-        case archived
         case sort, viewAs
         case query = "where"
         case notesLayout, todoLayout, calendarLayout, kanbanConfig
@@ -1536,10 +1505,10 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
             let fields = try decoder.container(keyedBy: ViewQueryKey.self).allKeys
             let unknown = fields.filter { CodingKeys(rawValue: $0.stringValue) == nil }
             if let key = unknown.sorted(by: { $0.stringValue < $1.stringValue }).first {
-                throw ViewQueryError.invalid("Unknown query field '\(key.stringValue)'. Use viewAs, sort, archived, or where.")
+                throw ViewQueryError.invalid("Unknown query field '\(key.stringValue)'. Use viewAs, sort, or where.")
             }
             guard !fields.isEmpty else {
-                throw ViewQueryError.invalid("Expected viewAs, sort, archived, or where in the query.")
+                throw ViewQueryError.invalid("Expected viewAs, sort, or where in the query.")
             }
             id = try c.decodeIfPresent(String.self, forKey: .id) ?? "__cli_search__"
             title = try c.decodeIfPresent(String.self, forKey: .title) ?? "Search"
@@ -1560,7 +1529,7 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
             filter = FilterGroup(id: "where")
         }
         sort = try c.decodeIfPresent(SortSpec.self, forKey: .sort) ?? .defaultRecent
-        archived = try c.decodeIfPresent(ArchiveFilterMode.self, forKey: .archived) ?? .exclude
+
         viewAs = try c.decodeIfPresent(ViewPresentation.self, forKey: .viewAs) ?? .notes
         notesLayout = try c.decodeIfPresent(NotesViewLayout.self, forKey: .notesLayout) ?? .list
         todoLayout = try c.decodeIfPresent(TodoViewLayout.self, forKey: .todoLayout) ?? .nested
@@ -1578,9 +1547,6 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
         try c.encodeIfPresent(icon, forKey: .icon)
         try c.encodeIfPresent(extendsPath, forKey: .extendsPath)
         try c.encode(filter, forKey: .query)
-        if archived != .exclude {
-            try c.encode(archived, forKey: .archived)
-        }
         try c.encode(sort, forKey: .sort)
         try c.encode(viewAs, forKey: .viewAs)
         try c.encode(notesLayout, forKey: .notesLayout)
@@ -1711,6 +1677,7 @@ enum ViewResolution: Equatable {
     case resolved(view: WorkspaceView, basePath: String?)
     case unresolvedBase(missingPath: String)
     case chainedExtensionNotAllowed(basePath: String)
+    case invalidDefinition(String)
 
     var resolvedView: WorkspaceView? {
         if case .resolved(let view, _) = self { return view }
@@ -1733,7 +1700,7 @@ enum ViewDocument {
         var icon: String?
         var extendsPath: String?
         var filter: FilterGroup?
-        var archived: ArchiveFilterMode?
+
         var sort: SortSpec?
         var viewAs: ViewPresentation?
         var notesLayout: NotesViewLayout?
@@ -1750,7 +1717,7 @@ enum ViewDocument {
             icon: String? = nil,
             extendsPath: String? = nil,
             filter: FilterGroup? = nil,
-            archived: ArchiveFilterMode? = nil,
+
             sort: SortSpec? = nil,
             viewAs: ViewPresentation? = nil,
             notesLayout: NotesViewLayout? = nil,
@@ -1766,7 +1733,7 @@ enum ViewDocument {
             self.icon = Self.trimmedNonEmpty(icon)
             self.extendsPath = Self.trimmedNonEmpty(extendsPath)
             self.filter = filter
-            self.archived = archived
+
             self.sort = sort
             self.viewAs = viewAs
             self.notesLayout = notesLayout
@@ -1783,7 +1750,7 @@ enum ViewDocument {
             self.init(
                 extendsPath: view.extendsPath,
                 filter: view.filter,
-                archived: view.archived == .exclude ? nil : view.archived,
+
                 sort: view.sort,
                 viewAs: view.viewAs,
                 notesLayout: view.notesLayout,
@@ -1796,14 +1763,19 @@ enum ViewDocument {
             )
         }
 
-        private enum CodingKeys: String, CodingKey {
+        private enum CodingKeys: String, CodingKey, CaseIterable {
             case title, icon
             case extendsPath = "extends"
             case filter = "where"
-            case archived
+            case retiredArchiveMode = "archived"
             case sort, viewAs, notesLayout, todoLayout, calendarLayout, kanbanConfig
             case showMatchingCount, showUnreadIndicator, rowProperties
             case limit
+        }
+
+        func resolvedSort(inheriting base: SortSpec) -> SortSpec {
+            let ordered = sort ?? base
+            return SortSpec(clauses: ordered.clauses, limit: limit ?? ordered.limit)
         }
 
         private static func trimmedNonEmpty(_ value: String?) -> String? {
@@ -1812,7 +1784,14 @@ enum ViewDocument {
         }
 
         init(from decoder: Decoder) throws {
+            let allowsRetiredArchiveOption = decoder.userInfo[.allowRetiredViewOptions] as? Bool == true
+            let keys = CodingKeys.allCases.filter { allowsRetiredArchiveOption || $0 != .retiredArchiveMode }
+            try decoder.rejectUnknownViewFields(keys.map(\.stringValue))
             let c = try decoder.container(keyedBy: CodingKeys.self)
+            if let retiredMode = try c.decodeIfPresent(String.self, forKey: .retiredArchiveMode),
+               !["include", "exclude"].contains(retiredMode.lowercased()) {
+                throw ViewQueryError.invalid("This View uses an unsupported archived mode. Open archived notes by exact path.")
+            }
             title = Self.trimmedNonEmpty(try c.decodeIfPresent(String.self, forKey: .title))
             icon = Self.trimmedNonEmpty(try c.decodeIfPresent(String.self, forKey: .icon))
             extendsPath = Self.trimmedNonEmpty(try c.decodeIfPresent(String.self, forKey: .extendsPath))
@@ -1826,7 +1805,7 @@ enum ViewDocument {
             } else {
                 filter = nil
             }
-            archived = try c.decodeIfPresent(ArchiveFilterMode.self, forKey: .archived)
+
             sort = try c.decodeIfPresent(SortSpec.self, forKey: .sort)
             viewAs = try c.decodeIfPresent(ViewPresentation.self, forKey: .viewAs)
             notesLayout = try c.decodeIfPresent(NotesViewLayout.self, forKey: .notesLayout)
@@ -1836,7 +1815,7 @@ enum ViewDocument {
             showMatchingCount = try c.decodeIfPresent(Bool.self, forKey: .showMatchingCount)
             showUnreadIndicator = try c.decodeIfPresent(Bool.self, forKey: .showUnreadIndicator)
             rowProperties = try RowPropertyKey.unique(c.decodeIfPresent([RowPropertyKey].self, forKey: .rowProperties))
-            limit = try c.decodeIfPresent(Int.self, forKey: .limit)
+            limit = try SortSpec.validatedLimit(c.decodeIfPresent(Int.self, forKey: .limit))
         }
 
         func encode(to encoder: Encoder) throws {
@@ -1853,7 +1832,7 @@ enum ViewDocument {
             if let filter, !filter.children.isEmpty {
                 try c.encode(filter, forKey: .filter)
             }
-            try c.encodeIfPresent(archived, forKey: .archived)
+
             try c.encodeIfPresent(sort, forKey: .sort)
             try c.encodeIfPresent(viewAs, forKey: .viewAs)
             try c.encodeIfPresent(notesLayout, forKey: .notesLayout)
@@ -1886,7 +1865,7 @@ enum ViewDocument {
                 || calendarLayout != nil
                 || kanbanConfig != nil
                 || sort != nil
-                || archived != nil
+
                 || title != nil
         }
     }
@@ -1943,8 +1922,8 @@ enum ViewDocument {
             icon: payload.icon ?? fallbackIcon ?? (inheritBaseIcon ? base.icon : nil),
             extendsPath: base.id,
             filter: conjoin(base.filter, payload.filter ?? FilterGroup(id: "where")),
-            archived: payload.archived ?? base.archived,
-            sort: payload.sort ?? base.sort,
+
+            sort: payload.resolvedSort(inheriting: base.sort),
             viewAs: payload.viewAs ?? base.viewAs,
             notesLayout: payload.notesLayout ?? base.notesLayout,
             todoLayout: payload.todoLayout ?? base.todoLayout,
@@ -1957,24 +1936,7 @@ enum ViewDocument {
     }
 
     static func extractViewBlockJSON(from body: String) -> String? {
-        let lines = body.components(separatedBy: "\n")
-        var inside = false
-        var collected: [String] = []
-        for rawLine in lines {
-            let line = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : rawLine
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if !inside {
-                if trimmed == "```\(fenceLanguage)" || trimmed == "``` \(fenceLanguage)" {
-                    inside = true
-                }
-            } else {
-                if trimmed == "```" {
-                    return collected.joined(separator: "\n")
-                }
-                collected.append(line)
-            }
-        }
-        return nil
+        readFencedMarkdownBody(markdown: body, language: fenceLanguage)
     }
 
     static func parse(path: String, markdown: String) -> WorkspaceView? {
@@ -1991,6 +1953,86 @@ enum ViewDocument {
             return WorkspaceView(id: path, title: title, icon: icon, filter: FilterGroup(id: "where"))
         }
 
+        return materialize(payload, path: path, title: title, icon: icon)
+    }
+
+    /// Execution keeps absent overrides distinct from presentation defaults and rejects
+    /// malformed definitions. The editor's parse path can still open them for repair.
+    static func executionView(
+        path: String,
+        markdown: String,
+        directory: CanonicalLogicalPath?,
+        lookup: (String) -> (path: String, markdown: String, directory: CanonicalLogicalPath?)?
+    ) throws -> WorkspaceView {
+        let (decoded, title, icon) = try executionDefinition(path: path, markdown: markdown)
+        var payload = decoded
+        if let directory, let filter = payload.filter {
+            payload.filter = try ViewEvaluator.prepare(filter, directory: directory)
+        }
+        guard let basePath = payload.extendsPath else {
+            return materialize(payload, path: path, title: title, icon: icon)
+        }
+        guard let base = lookup(basePath) else {
+            throw ViewQueryError.missingBase(view: path, base: basePath)
+        }
+        let (basePayload, baseTitle, baseIcon) = try executionDefinition(path: base.path, markdown: base.markdown)
+        guard basePayload.extendsPath == nil else {
+            throw ViewQueryError.chainedBase(view: path, base: base.path)
+        }
+        var baseView = materialize(basePayload, path: base.path, title: baseTitle, icon: baseIcon)
+        if let directory = base.directory {
+            baseView = try ViewEvaluator.prepare(baseView, directory: directory)
+        }
+        return merge(
+            base: baseView,
+            override: payload,
+            id: path,
+            fallbackTitle: title,
+            fallbackIcon: icon,
+            inheritBaseIcon: false
+        )
+    }
+
+    static func executionSourceView(path: String, markdown: String) throws -> WorkspaceView {
+        let (payload, title, icon) = try executionDefinition(path: path, markdown: markdown)
+        return materialize(payload, path: path, title: title, icon: icon)
+    }
+
+    private static func executionDefinition(
+        path: String,
+        markdown: String
+    ) throws -> (BlockPayload, String, String?) {
+        let document = NoteDocument(markdown)
+        guard document.isView, let json = extractViewBlockJSON(from: document.body) else {
+            throw ViewQueryError.invalid("View '\(path)' does not contain a spiti-view definition.")
+        }
+        let payload = try decodeExecutionPayload(Data(json.utf8))
+        let summary = NoteSummary(text: document.body, pending: false, blocked: false, showsApproval: false)
+        let title = summary.isUntitled ? WorkspacePath.displayName(for: path) : summary.title
+        return (payload, title, document.rawIconProperty)
+    }
+
+    static func decodeExecutionPayload(_ data: Data) throws -> BlockPayload {
+        let decoder = JSONDecoder()
+        decoder.userInfo[.requireCanonicalViewQuery] = true
+        decoder.userInfo[.allowRetiredViewOptions] = true
+        return try decoder.decode(BlockPayload.self, from: data)
+    }
+
+    static func executionQuery(_ payload: BlockPayload) throws -> WorkspaceView {
+        guard payload.extendsPath == nil else {
+            throw ViewQueryError.invalid("A query file cannot extend a View. Use --view with the workspace View path.")
+        }
+        let view = materialize(payload, path: "__cli_search__", title: payload.title ?? "Search", icon: payload.icon)
+        return try ViewEvaluator.prepare(view, directory: nil)
+    }
+
+    private static func materialize(
+        _ payload: BlockPayload,
+        path: String,
+        title: String,
+        icon: String?
+    ) -> WorkspaceView {
         let trimmedExtends = payload.extendsPath?.trimmingCharacters(in: .whitespacesAndNewlines)
         return WorkspaceView(
             id: path,
@@ -1998,8 +2040,8 @@ enum ViewDocument {
             icon: icon,
             extendsPath: (trimmedExtends?.isEmpty == false) ? trimmedExtends : nil,
             filter: payload.filter ?? FilterGroup(id: "where"),
-            archived: payload.archived ?? .exclude,
-            sort: payload.sort ?? .defaultRecent,
+
+            sort: payload.resolvedSort(inheriting: .defaultRecent),
             viewAs: payload.viewAs ?? .notes,
             notesLayout: payload.notesLayout ?? .list,
             todoLayout: payload.todoLayout ?? .nested,
@@ -2071,31 +2113,6 @@ enum ViewDocument {
             children.append(.group(overlay))
         }
         return FilterGroup(id: "resolved-where", match: .all, children: children)
-    }
-
-    /// Resolves a file-backed view note, applying 1-level `extends` if present.
-    static func resolve(
-        _ view: WorkspaceView,
-        lookupView: (String) -> WorkspaceView?
-    ) -> ViewResolution {
-        switch resolveBase(extendsPath: view.extendsPath, lookupView: lookupView) {
-        case .none:
-            return .resolved(view: view, basePath: nil)
-        case .unresolvedBase(let missingPath):
-            return .unresolvedBase(missingPath: missingPath)
-        case .chainedExtensionNotAllowed(let basePath):
-            return .chainedExtensionNotAllowed(basePath: basePath)
-        case .found(let base):
-            let merged = merge(
-                base: base,
-                override: BlockPayload(from: view),
-                id: view.id,
-                fallbackTitle: view.title,
-                fallbackIcon: view.icon,
-                inheritBaseIcon: false
-            )
-            return .resolved(view: merged, basePath: base.id)
-        }
     }
 }
 
@@ -2830,17 +2847,26 @@ enum ViewRuleFormatter {
 
 extension CodingUserInfoKey {
     static let requireCanonicalViewQuery = CodingUserInfoKey(rawValue: "requireCanonicalViewQuery")!
+    static let allowRetiredViewOptions = CodingUserInfoKey(rawValue: "allowRetiredViewOptions")!
 }
 
 extension Decoder {
     var requiresCanonicalViewQuery: Bool { userInfo[.requireCanonicalViewQuery] as? Bool == true }
+
+    func rejectUnknownViewFields(_ allowed: [String]) throws {
+        guard requiresCanonicalViewQuery else { return }
+        let wire = try container(keyedBy: ViewQueryKey.self)
+        if let key = wire.allKeys.first(where: { !allowed.contains($0.stringValue) }) {
+            throw ViewQueryError.invalid("Unknown View option '\(key.stringValue)'.")
+        }
+    }
 
     // Rule IDs drive the editor, not query evaluation. Positions keep those IDs
     // stable when a synced view is decoded again without storing them in the query.
     var queryNodeID: String { codingPath.map(\.stringValue).joined(separator: "/") }
 }
 
-private struct ViewQueryKey: CodingKey {
+struct ViewQueryKey: CodingKey {
     let stringValue: String
     var intValue: Int? { nil }
     init(stringValue: String) { self.stringValue = stringValue }
@@ -2849,10 +2875,16 @@ private struct ViewQueryKey: CodingKey {
 
 enum ViewQueryError: LocalizedError {
     case invalid(String)
+    case missingBase(view: String, base: String)
+    case chainedBase(view: String, base: String)
 
     var errorDescription: String? {
         switch self {
         case .invalid(let message): return message
+        case .missingBase(let view, let base):
+            return "View '\(view)' extends missing View '\(base)'."
+        case .chainedBase(let view, let base):
+            return "View '\(view)' cannot extend '\(base)' because it already extends a View."
         }
     }
 }

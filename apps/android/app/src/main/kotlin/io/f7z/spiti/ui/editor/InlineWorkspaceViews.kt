@@ -44,15 +44,14 @@ import io.f7z.spiti.domain.views.WorkspaceView
 import io.f7z.spiti.domain.views.todoOutline
 import io.f7z.spiti.domain.views.WorkspaceFilterState
 import io.f7z.spiti.state.WorkspaceUiState
+import io.f7z.spiti.state.workspaceFilterDirectory
+import io.f7z.spiti.state.bindWorkspaceFilterPath
 import io.f7z.spiti.ui.views.InlineKanbanCards
 import io.f7z.spiti.ui.views.TodoItemSwipeRow
 import io.f7z.spiti.ui.views.ViewScreen
 import io.f7z.spiti.ui.views.applyKanbanCardMove
 import io.f7z.spiti.ui.views.rememberTodoSession
 import kotlinx.coroutines.launch
-import uniffi.notes_peer.bindRelativeLogicalPath
-import uniffi.notes_peer.isExplicitRelativePath
-import uniffi.notes_peer.logicalParentPath
 
 data class InlineNoteActions(
     val logicalPathForStorage: (String) -> String?,
@@ -75,7 +74,7 @@ internal fun InlineWorkspaceViewCard(
     val roster = state.roster
     val readOnly = !state.canMutateGroupSettings
     val identity = remember(roster) { KanbanIdentity.fromRoster(roster) }
-    val context = remember(index, state.notesMap, identity, roster, state.groupPresenceByPath, state.pathMetadata) {
+    val context = remember(index, state.notesMap, identity, roster, state.groupPresenceByPath) {
         ViewEvaluator.Context(
             index = index,
             textForPath = { state.notesMap[it].orEmpty() },
@@ -83,16 +82,16 @@ internal fun InlineWorkspaceViewCard(
             currentMemberNames = identity.names,
             roster = roster,
             groupPresenceByPath = state.groupPresenceByPath,
-            pathMetadata = state.pathMetadata,
         )
     }
     val directory = remember(hostPath, index, actions.logicalPathForStorage) {
-        inlineFilterDirectory(hostPath, actions.logicalPathForStorage)
+        workspaceFilterDirectory(hostPath, actions.logicalPathForStorage)
     }
     val content = remember(block, hostPath, directory, context, state.fileViews) {
         block.resolve(
             hostPath, context, directory,
-            bindPath = ::bindInlineFilterPath,
+            bindPath = ::bindWorkspaceFilterPath,
+            directoryForDefinition = { path -> workspaceFilterDirectory(path, actions.logicalPathForStorage) },
             lookupView = state::viewDefinitionForStorage,
         )
     }
@@ -195,16 +194,6 @@ internal fun InlineWorkspaceViewCard(
     }
 }
 
-internal fun inlineFilterDirectory(hostPath: String, logicalPathForStorage: (String) -> String?): String? =
-    logicalPathForStorage(hostPath)?.let(::logicalParentPath)
-
-internal fun bindInlineFilterPath(operand: String, directory: String?): String? =
-    when {
-        !isExplicitRelativePath(operand) -> operand
-        directory == null -> null
-        else -> bindRelativeLogicalPath(operand, directory)
-    }
-
 private fun InlineWorkspaceIssue.message(): String = when (this) {
     InlineWorkspaceIssue.InvalidView -> "The View settings could not be read."
     InlineWorkspaceIssue.InvalidColumn -> "Specify both path and column to embed a Kanban column."
@@ -300,8 +289,7 @@ private fun InlineViewDialog(
                     notesMap = state.notesMap,
                     roster = state.roster,
                     groupPresenceByPath = state.groupPresenceByPath,
-                    pathMetadata = state.pathMetadata,
-                    sidebarNodes = state.sidebarTree,
+                            sidebarNodes = state.sidebarTree,
                     canMutateHouseholdViews = false,
                     isReadOnly = true,
                     onSaveView = { _, _, _ -> "Edit the View in its source note." },
@@ -330,7 +318,7 @@ internal fun InsertInlineWorkspaceBlockDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (chooseBoard != null) {
-                    val resolved = ViewDocument.resolve(chooseBoard) { state.viewDefinition(it, chooseBoard.id) }.resolvedView
+                    val resolved = state.resolveViewForExecution(chooseBoard).resolvedView
                     resolved?.effectiveKanbanConfig?.columns.orEmpty().forEach { column ->
                         TextButton(onClick = {
                             val path = state.index.notePaths.logicalPath(chooseBoard.id)

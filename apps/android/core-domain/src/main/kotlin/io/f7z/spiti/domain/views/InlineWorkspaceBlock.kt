@@ -6,7 +6,7 @@ sealed interface InlineWorkspaceBlock {
 
     companion object {
         fun parse(language: String?, source: String): InlineWorkspaceBlock? = when {
-            language.equals(ViewDocument.FENCE_LANGUAGE, ignoreCase = true) -> View(ViewDocument.parseBlock(source))
+            language.equals(ViewDocument.FENCE_LANGUAGE, ignoreCase = true) -> View(ViewDocument.parseBlockForExecution(source))
             language.equals(InlineKanbanColumn.LANGUAGE, ignoreCase = true) -> Column(InlineKanbanColumn.parse(source))
             else -> null
         }
@@ -17,6 +17,7 @@ sealed interface InlineWorkspaceBlock {
         context: ViewEvaluator.Context,
         directory: String?,
         bindPath: (operand: String, directory: String?) -> String?,
+        directoryForDefinition: (String) -> String? = context.index.notePaths::containingDirectory,
         lookupView: (String) -> WorkspaceView?,
     ): InlineWorkspaceContent {
         val catalog = context.index.notePaths
@@ -31,7 +32,7 @@ sealed interface InlineWorkspaceBlock {
                 val board = ViewDocument.resolvePath(column.path, hostPath, catalog, lookupView)
                     ?: return InlineWorkspaceContent.Unavailable(InlineWorkspaceIssue.MissingBoard)
                 boardPath = board.id
-                ViewDocument.resolve(board) { ViewDocument.resolvePath(it, board.id, catalog, lookupView) }
+                ViewDocument.resolveForExecution(board, catalog, directoryForDefinition, bindPath, lookupView)
             }
         }
         val view = when (resolution) {
@@ -48,13 +49,17 @@ sealed interface InlineWorkspaceBlock {
                 InlineWorkspaceIssue.InvalidFilterPath(resolution.operand),
                 boardPath,
             )
+            is ViewResolution.InvalidDefinition -> return InlineWorkspaceContent.Unavailable(
+                InlineWorkspaceIssue.InvalidView,
+                boardPath,
+            )
         }
         return when (this) {
             is View -> {
                 val base = (resolution as ViewResolution.Resolved).basePath?.let(lookupView)
                 val fullPath = base?.id?.takeIf {
-                    payload?.filter?.isEmpty != false && view.filter == base.filter &&
-                        view.archived == base.archived && (payload?.sort == null || view.sort == base.sort) &&
+                    payload?.filter?.isEmpty != false &&
+                        (payload?.sort == null || view.sort == base.sort) &&
                         view.viewAs == base.viewAs && view.todoLayout == base.todoLayout &&
                         view.notesLayout == base.notesLayout && view.calendarLayout == base.calendarLayout &&
                         view.kanbanConfig == base.kanbanConfig

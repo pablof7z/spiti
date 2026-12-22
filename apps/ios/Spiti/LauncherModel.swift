@@ -658,6 +658,7 @@ struct LauncherCommandDescriptor: Equatable, Hashable {
     let isDestructive: Bool
     let boundTarget: LauncherBoundTarget?
     let footerVerb: String
+    let dispositionSupport: DispositionSupport
 
     init(
         id: String,
@@ -670,7 +671,8 @@ struct LauncherCommandDescriptor: Equatable, Hashable {
         acceptsTypedTitle: Bool = false,
         isDestructive: Bool = false,
         boundTarget: LauncherBoundTarget? = nil,
-        footerVerb: String = "run"
+        footerVerb: String = "run",
+        dispositionSupport: DispositionSupport = .none
     ) {
         self.id = id
         self.target = target ?? .globalCommand(id)
@@ -683,12 +685,13 @@ struct LauncherCommandDescriptor: Equatable, Hashable {
         self.isDestructive = isDestructive
         self.boundTarget = boundTarget
         self.footerVerb = footerVerb
+        self.dispositionSupport = dispositionSupport
     }
 }
 
 struct LauncherCommand {
     let descriptor: LauncherCommandDescriptor
-    let perform: @MainActor (_ typedTitle: String?) -> Void
+    let perform: @MainActor (_ typedTitle: String?, _ disposition: OpenDisposition?) -> Void
 
     var target: CommandTarget { descriptor.target }
 }
@@ -783,6 +786,19 @@ struct LauncherItem: Identifiable, Equatable {
 
     var boundTarget: LauncherBoundTarget? {
         commandDescriptor?.boundTarget
+    }
+
+    var dispositionSupport: DispositionSupport {
+        switch kind {
+        case .note, .folder:
+            return .allPaneTargets(default: .currentPane)
+        case .webURL:
+            return .webLink(surface: .launcher)
+        case .command(let descriptor, _):
+            return descriptor.dispositionSupport
+        case .create:
+            return .none
+        }
     }
 
     var displayTitle: String {

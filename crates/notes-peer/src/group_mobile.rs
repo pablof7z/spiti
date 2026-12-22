@@ -20,7 +20,8 @@ use uuid::Uuid;
 
 use crate::{
     blobs::{
-        BlobOp, LocalBlobStore, fetch_blob_from_peer, push_blob_to_peer, serve_blob_connection,
+        BlobOp, LocalBlobStore, connect_blob, fetch_blob_from_peer, push_blob_to_peer,
+        serve_blob_connection,
     },
     checkpoint::{CheckpointStore, RoomCheckpoint, RoomDelta, RoomStore},
     ffi::{PeerNoteDownload, WorkspaceError},
@@ -35,7 +36,7 @@ use crate::{
     session::{
         RoomAccess, RoomDeclined, accept_join, accept_next_join, exchange, receive_document,
     },
-    transport::{ALPN, BLOB_ALPN, PeerNetwork},
+    transport::{ALPN, BLOB_ALPN, BLOB_ALPN_V2, PeerNetwork},
     workspace::{
         ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, SETTINGS_ROOM, SettingsCatalog,
     },
@@ -43,7 +44,7 @@ use crate::{
 };
 
 const ENDPOINT_KEY: &str = "endpoint_key";
-const LOCAL_FIXTURE: &str = "local-fixture";
+pub(crate) const LOCAL_FIXTURE: &str = "local-fixture";
 const LOCAL_ROUTE: &str = "local-invite-route";
 const INITIAL_SYNC_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_SYNC_BACKOFF: Duration = Duration::from_secs(30);
@@ -417,6 +418,11 @@ impl GroupMobile {
         self.secret_key().public()
     }
 
+    pub async fn local_endpoint_addr(&self) -> Option<EndpointAddr> {
+        let active = self.active.lock().await;
+        active.peer.as_ref().map(|active| active.endpoint.addr())
+    }
+
     pub fn sign_agent_auth(&self, payload: &[u8]) -> Vec<u8> {
         self.secret_key().sign(payload).to_bytes().to_vec()
     }
@@ -425,7 +431,7 @@ impl GroupMobile {
         self.key.read().expect("endpoint key lock").clone()
     }
 
-    pub fn people(store: &CheckpointStore) -> Result<Option<People>> {
+    pub fn people(store: &impl crate::checkpoint::CheckpointRead) -> Result<Option<People>> {
         if store.contains(PEOPLE_ROOM)? {
             Ok(Some(People::load(&store.load(PEOPLE_ROOM)?.document)?))
         } else {
@@ -607,6 +613,103 @@ impl GroupMobile {
         keys: &[String],
     ) -> Result<Vec<String>> {
         group::set_auto_hide_properties(store, self.endpoint_id(), keys)
+    }
+
+    /// Joins an existing Nostr-identity group using the caller's `nsec` (`NostrKeypair`) and
+    /// a contact `EndpointAddr`. Authenticates via `SignedJoinAuth`, runs a 2-pass `PEOPLE_ROOM`
+    /// exchange (registering this device's per-group `EndpointId` and `loro_peer_id` under `npub`)
+    /// BEFORE exchanging `CATALOG_ROOM`, `note/*`, `ASSETS_ROOM`, and `BLOB_ALPN`.
+    pub async fn join_with_nostr(
+        &self,
+        store: &Mutex<CheckpointStore>,
+        group_id: Uuid,
+        keypair: &crate::nostr_identity::NostrKeypair,
+        contact: EndpointAddr,
+        local_fixture: bool,
+    ) -> Result<()> {
+        let own = self.endpoint_id();
+        {
+            let mut storage = lock(store)?;
+            ensure!(
+                !storage.contains(PEOPLE_ROOM)?,
+                "this store already belongs to a group"
+            );
+            save_store_nostr_nsec(&mut storage, &keypair.nsec())?;
+            if local_fixture {
+                storage.set_setting(LOCAL_FIXTURE, b"1")?;
+                if let Some(ip) = contact.ip_addrs().next().copied() {
+                    storage.set_setting(LOCAL_ROUTE, &serde_json::to_vec(&(contact.id, ip))?)?;
+                }
+            }
+        }
+        let key = self.key.read().expect("endpoint key lock").clone();
+        let endpoint = network(local_fixture).bind(key, 0).await?;
+        let conn = dial(&endpoint, contact.clone()).await?;
+        let auth_bytes = build_join_auth(store, group_id, own);
+        let auth = auth_bytes.as_slice();
+        let mut rooms = SharedRooms {
+            store,
+            group_id,
+            joining: None,
+            remote_peer: Some(conn.remote_id()),
+            sync: None,
+        };
+        // Pass 1: Pull PEOPLE_ROOM from contact peer.
+        exchange(&conn, PEOPLE_ROOM, auth, false, &mut rooms).await?;
+        // Pass 2: Register own per-group EndpointId and loro_peer_id under our npub and push back
+        // BEFORE exchanging CATALOG_ROOM, note/*, or opening BLOB_ALPN.
+        {
+            let mut storage = lock(store)?;
+            let npub = keypair.npub();
+            let author = storage.author();
+            let _ = group::register_endpoint_for_npub(&mut storage, own, &npub)?;
+            let _ = group::register_loro_peer_for_npub(&mut storage, author, &npub)?;
+            for fork_id in storage.local_fork_authors()? {
+                let _ = group::register_loro_peer_for_npub(&mut storage, fork_id, &npub)?;
+            }
+        }
+        exchange(&conn, PEOPLE_ROOM, auth, false, &mut rooms).await?;
+        // Now sync CATALOG_ROOM, notes, assets, blobs, settings.
+        exchange(&conn, CATALOG_ROOM, auth, true, &mut rooms).await?;
+        let note_rooms = {
+            let storage = lock(store)?;
+            Catalog::load(&storage.load(CATALOG_ROOM)?.document)?.note_rooms(&storage)?
+        };
+        for (_, room) in note_rooms {
+            if let Err(err) = exchange(&conn, &room, auth, true, &mut rooms).await {
+                if is_room_skipped(&err) {
+                    continue;
+                }
+                return Err(err);
+            }
+        }
+        exchange(&conn, ASSETS_ROOM, auth, true, &mut rooms).await?;
+        let assets = AssetsCatalog::load(&rooms.load_room(ASSETS_ROOM)?.document)?;
+        let mut missing_blobs = Vec::new();
+        let mut local_blobs = Vec::new();
+        for asset in assets.entries() {
+            if self.blobs.has_blob(&asset.blake3_hash) {
+                local_blobs.push((asset.blake3_hash, asset.byte_len));
+            } else {
+                missing_blobs.push((asset.blake3_hash, asset.byte_len));
+            }
+        }
+        if !missing_blobs.is_empty() || !local_blobs.is_empty() {
+            let blob_store = self.blobs.clone();
+            if let Ok(blob_conn) = connect_blob(&endpoint, contact.clone()).await {
+                for (hash, len) in missing_blobs {
+                    if !blob_store.has_blob(&hash) {
+                        let _ = fetch_blob_from_peer(&blob_conn, &blob_store, hash, len).await;
+                    }
+                }
+                for (hash, len) in local_blobs {
+                    let _ = push_blob_to_peer(&blob_conn, &blob_store, hash, len).await;
+                }
+            }
+        }
+        let _ = exchange(&conn, SETTINGS_ROOM, auth, true, &mut rooms).await;
+        endpoint.close().await;
+        Ok(())
     }
 
     pub async fn enroll(
@@ -1148,8 +1251,28 @@ async fn catch_up(
         remote_peer: Some(remote),
         sync: sync.clone(),
     };
-    let auth = group_id.as_bytes();
+    let auth_bytes = build_join_auth(store.as_ref(), group_id, own);
+    let auth = auth_bytes.as_slice();
     exchange(conn, PEOPLE_ROOM, auth, false, &mut rooms).await?;
+    let updated_people = {
+        let mut storage = lock(store)?;
+        if let Some(kp) = load_store_nostr_keypair(&storage) {
+            let npub = kp.npub();
+            let author = storage.author();
+            let mut updated = false;
+            updated |= group::register_endpoint_for_npub(&mut storage, own, &npub)?;
+            updated |= group::register_loro_peer_for_npub(&mut storage, author, &npub)?;
+            for fork_id in storage.local_fork_authors()? {
+                updated |= group::register_loro_peer_for_npub(&mut storage, fork_id, &npub)?;
+            }
+            updated
+        } else {
+            false
+        }
+    };
+    if updated_people {
+        exchange(conn, PEOPLE_ROOM, auth, false, &mut rooms).await?;
+    }
     {
         let storage = lock(store)?;
         let people = GroupMobile::people(&storage)?.context("missing people file")?;
@@ -1281,9 +1404,14 @@ async fn push_rooms(
         ScopeSnapshot::load(&storage, group_id, own, remote)?
             .context("peer was removed from the group")?
     };
-    let auth = group_id.as_bytes();
+    let auth_bytes = build_join_auth(store, group_id, own);
+    let auth = auth_bytes.as_slice();
+    // Always push PEOPLE_ROOM ahead of note/* rooms so remote peers never import a mid-session
+    // fork commit or new agent loro_peer_id before its `loro_peers` entry arrives.
+    let mut ordered_rooms: Vec<&String> = dirty_rooms.iter().collect();
+    ordered_rooms.sort_by_key(|r| if r.as_str() == PEOPLE_ROOM { 0u8 } else { 1u8 });
     let mut pushed_notes = Vec::new();
-    for room in dirty_rooms {
+    for room in ordered_rooms {
         let access = {
             let storage = lock(store)?;
             scope_snapshot.room_access(&storage, room)?
@@ -1793,10 +1921,9 @@ fn routes(
     let local = read_local_route(storage)?;
     let local_fixture = storage.setting(LOCAL_FIXTURE)?.is_some() || local.is_some();
     let addresses = people
-        .peers
-        .keys()
-        .copied()
-        .filter(|peer| *peer != own && people.is_active_peer(peer))
+        .active_peer_endpoints()
+        .into_iter()
+        .filter(|peer| *peer != own)
         .filter_map(|peer| {
             if let Some((id, local)) = local {
                 (id == peer).then(|| EndpointAddr::new(id).with_ip_addr(local))
@@ -1944,7 +2071,7 @@ async fn accept_peers(
                 let blob_permits = blob_permits.clone();
                 connections.spawn(async move {
                     let connection = timeout(Duration::from_secs(5), incoming).await??;
-                    if connection.alpn() == BLOB_ALPN {
+                    if connection.alpn() == BLOB_ALPN || connection.alpn() == BLOB_ALPN_V2 {
                         drop(handshake);
                         let _permit = blob_permits.try_acquire_owned()?;
                         ensure!(
@@ -1989,12 +2116,7 @@ async fn sync_blobs_with_peer(
     missing: Vec<([u8; 32], u64)>,
     local: Vec<([u8; 32], u64)>,
 ) {
-    let Ok(Ok(conn)) = timeout(
-        Duration::from_secs(10),
-        endpoint.connect(peer_addr, BLOB_ALPN),
-    )
-    .await
-    else {
+    let Ok(conn) = connect_blob(&endpoint, peer_addr).await else {
         return;
     };
     let mut downloaded_any = false;
@@ -2125,7 +2247,19 @@ async fn serve_documents(
     };
     loop {
         receive_document(join, &mut rooms, |rooms, room, auth| {
-            if auth != group_id.as_bytes() {
+            let authorized_auth = if auth == group_id.as_bytes() {
+                true
+            } else if let Some(Ok(signed)) = crate::nostr_identity::SignedJoinAuth::decode(auth) {
+                let (authorized, registered) =
+                    authorize_nostr_join_auth(rooms.store, group_id, own, remote, &signed)?;
+                if registered {
+                    cached_scope = None;
+                }
+                authorized
+            } else {
+                false
+            };
+            if !authorized_auth {
                 return Ok(RoomAccess::Denied);
             }
             let storage = lock(rooms.store)?;
@@ -2144,6 +2278,71 @@ async fn serve_documents(
         .await?;
         join = accept_next_join(&connection).await?;
     }
+}
+
+fn authorize_nostr_join_auth(
+    store: &Mutex<CheckpointStore>,
+    group_id: Uuid,
+    own: EndpointId,
+    remote: EndpointId,
+    signed: &crate::nostr_identity::SignedJoinAuth,
+) -> Result<(bool, bool)> {
+    if signed.verify(group_id, remote).is_err() {
+        return Ok((false, false));
+    }
+    let mut storage = lock(store)?;
+    let Some(people) = GroupMobile::people(&storage)? else {
+        return Ok((false, false));
+    };
+    if people.group.id != group_id
+        || !people.is_active_peer(&own)
+        || !people.is_active_npub(&signed.npub)
+    {
+        return Ok((false, false));
+    }
+    let registered_endpoint =
+        group::register_endpoint_for_npub(&mut storage, remote, &signed.npub).unwrap_or(false);
+    let registered_loro =
+        group::register_loro_peer_for_npub(&mut storage, signed.loro_peer_id, &signed.npub)
+            .unwrap_or(false);
+    Ok((true, registered_endpoint || registered_loro))
+}
+
+const STORE_NOSTR_NSEC_KEY: &str = "nostr_nsec";
+
+pub(crate) fn save_store_nostr_nsec(store: &mut CheckpointStore, nsec: &str) -> Result<()> {
+    let kp = crate::nostr_identity::NostrKeypair::from_nsec(nsec)?;
+    store.set_setting(STORE_NOSTR_NSEC_KEY, kp.nsec().as_bytes())
+}
+
+pub(crate) fn load_store_nostr_keypair(
+    store: &impl crate::checkpoint::CheckpointRead,
+) -> Option<crate::nostr_identity::NostrKeypair> {
+    let raw = store.setting(STORE_NOSTR_NSEC_KEY).ok().flatten()?;
+    let text = std::str::from_utf8(&raw).ok()?;
+    crate::nostr_identity::NostrKeypair::from_nsec(text).ok()
+}
+
+fn build_join_auth(store: &Mutex<CheckpointStore>, group_id: Uuid, own: EndpointId) -> Vec<u8> {
+    if let Ok(storage) = lock(store)
+        && let Some(kp) = load_store_nostr_keypair(&storage)
+    {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let signed = crate::nostr_identity::SignedJoinAuth::sign(
+            &kp,
+            group_id,
+            own,
+            storage.author(),
+            now_ms,
+        );
+        if let Ok(encoded) = signed.encode() {
+            return encoded;
+        }
+    }
+    group_id.as_bytes().to_vec()
 }
 
 fn network(local_fixture: bool) -> PeerNetwork {

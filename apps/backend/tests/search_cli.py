@@ -30,6 +30,9 @@ def exercise(cli, engine):
                 ["path", "under", "/nest/README"], ["tags", "in", ["#marked"]],
             ]}},
             {**hook, "id": "marked-view", "view_path": "views/marked-readme.md"},
+            {**hook, "id": "typed-hook", "frontmatter": {"created_by": "me", "Estimate": "5.0"}},
+            {**hook, "id": "linked-todo-hook", "view_as": "todos",
+             "where": ["property:priority", "=", "7"]},
         ]}), encoding="utf-8")
         daemon_flags = ["--config", config, "--state-dir", state, "--socket", socket]
         group = run([local_cli, "group", "create", "Search fixture", "--display-name", "CLI fixture", *daemon_flags]).stdout.strip()
@@ -75,6 +78,8 @@ def exercise_search(cli, socket, group, daemon_flags):
     }
     readme_query = json.dumps({"viewAs": "notes", "where": ["tags", "in", ["#marked"]]})
     patches = {
+        "/linked-task-owner": note("# Checklist\n\n- [ ] [Task](linked-priority.md)\n"),
+        "/linked-priority": note("# Priority source\n", priority=7),
         f"/{prefix}/movers": note(
             "# Movers\n\n- [ ] Call moving company #option1\n- [x] Already booked #option1\n"
             "- [ ] Excluded task #option1 #option3\n",
@@ -160,6 +165,19 @@ def exercise_search(cli, socket, group, daemon_flags):
         assert filtered["matched"], filtered
         assert filtered["payload"]["path"] == "/nest/README", filtered
 
+    for path, should_match in [("utilities", True), ("overdue", False)]:
+        filtered = json.loads(run([
+            cli, "hook", "test", "typed-hook", "--path", f"/{prefix}/{path}", "--dry-run", "--json",
+            "--group", group, *daemon_flags,
+        ]).stdout)
+        assert filtered["matched"] is should_match, filtered
+
+    linked_hook = json.loads(run([
+        cli, "hook", "test", "linked-todo-hook", "--path", "/linked-task-owner", "--dry-run", "--json",
+        "--group", group, *daemon_flags,
+    ]).stdout)
+    assert linked_hook["matched"], linked_hook
+
     board_result = search(["--view", "/views/work-board"])
     projection = board_result["kanbanBoard"]
     assert projection["totalVisibleCount"] == board_result["matchingCount"] == 2, projection
@@ -234,8 +252,8 @@ def exercise_search(cli, socket, group, daemon_flags):
     assert estimates["matchingNotePaths"] == [f"/{prefix}/utilities"], estimates
 
     for invalid, message in [
-        ({"viewAs": "todos", "filter": {}}, "Unknown query field 'filter'"),
-        ({"viewAs": "todos", "wher": {"all": []}}, "Unknown query field"),
+        ({"viewAs": "todos", "filter": {}}, "Unknown View option 'filter'"),
+        ({"viewAs": "todos", "wher": {"all": []}}, "Unknown View option"),
         ({"where": ["property:Inspection day", ">=", "next7Days"]}, "Expected a date"),
         ({"where": ["property:Inspection day", ">=", [7, "days", "forwards"]]}, "for a relative date"),
         ({"where": ["property:Inspection day", ">=", [7, "fortnights", "ago"]]}, "for a relative date"),
@@ -247,12 +265,12 @@ def exercise_search(cli, socket, group, daemon_flags):
         assert rejected.returncode != 0 and not rejected.stdout and message in rejected.stderr, (invalid, rejected)
 
     contacts = search(["--view", "-", "--text", "Niki"], json.dumps(
-        {"id": "contacts", "title": "Contacts", "viewAs": "contacts"}
+        {"title": "Contacts", "viewAs": "contacts"}
     ))
     assert [entry["path"] for entry in contacts["entries"]] == ["/contacts/plumber"], contacts
 
     matching_calendar = search(["--view", "-", "--text", "Utilities", "--time-zone", zone],
-                               json.dumps({"id": "calendar", "title": "Calendar", "viewAs": "calendar"}))
+                               json.dumps({"title": "Calendar", "viewAs": "calendar"}))
     assert matching_calendar["calendarItems"][0]["propertyType"] == "date", matching_calendar
     assert matching_calendar["calendarItems"][0]["startMs"] == int(
         dt.datetime.combine(upcoming, dt.time(), ZoneInfo(zone)).timestamp() * 1000

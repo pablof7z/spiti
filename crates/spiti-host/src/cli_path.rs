@@ -181,13 +181,13 @@ fn rewrite_link_target_field(
         {
             return;
         }
-        let fallback_root = WorkspacePath::parse("README.md").ok();
-        if let Some(source) = from_storage.or(fallback_root.as_ref())
-            && let Some(resolved) = resolver.resolve_note_link(raw, source)
-        {
-            *val = Value::String(resolver.logical_for_storage(&resolved).as_str().to_owned());
-        } else if let Ok(storage) = WorkspacePath::parse_normalized(raw) {
-            *val = Value::String(resolver.logical_for_storage(&storage).as_str().to_owned());
-        }
+        let candidate = from_storage
+            .and_then(|source| resolver.resolve_note_link(raw, source))
+            .or_else(|| WorkspacePath::parse_normalized(raw).ok());
+        *val = candidate
+            .map(|path| resolver.logical_for_storage(&path))
+            .filter(|logical| resolver.resolve_existing(logical).is_some())
+            .map(|logical| Value::String(logical.as_str().to_owned()))
+            .unwrap_or(Value::Null);
     }
 }

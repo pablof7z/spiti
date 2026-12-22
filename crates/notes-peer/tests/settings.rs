@@ -265,7 +265,7 @@ fn pin_uses_live_settings_and_preserves_other_members_after_a_stale_read() {
     });
     peer.set_path_settings("/".into(), Some(original.to_string()))
         .unwrap();
-    let cached = peer.path_settings().unwrap();
+    let _cached = peer.path_settings().unwrap();
 
     // The open app still has the old snapshot while newly synced settings arrive.
     let received = json!({
@@ -278,16 +278,9 @@ fn pin_uses_live_settings_and_preserves_other_members_after_a_stale_read() {
     });
     peer.set_path_settings("/".into(), Some(received.to_string()))
         .unwrap();
-    let snapshot: Value = serde_json::from_str(&cached["/"]).unwrap();
-    let cached_pins = snapshot["pinned_by_person"][&person]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|value| value.as_str().unwrap().to_owned())
-        .collect();
-    peer.set_note_pinned("Project.md".into(), true, cached_pins)
+    peer.set_layout_note_pinned("default".into(), "Project.md".into(), true)
         .unwrap();
-    peer.set_note_pinned("project.md".into(), true, Vec::new())
+    peer.set_layout_note_pinned("default".into(), "project.md".into(), true)
         .unwrap();
 
     let settings: Value = serde_json::from_str(&peer.path_settings().unwrap()["/"]).unwrap();
@@ -297,15 +290,22 @@ fn pin_uses_live_settings_and_preserves_other_members_after_a_stale_read() {
         settings["pinned_by_person"][&other],
         json!(["trips/README.md"])
     );
+    assert!(settings["pinned_by_person"].get(&person).is_none());
+    let layouts = peer.person_layouts().unwrap();
+    assert_eq!(layouts.len(), 1);
+    assert_eq!(layouts[0].id, "default");
     assert_eq!(
-        settings["pinned_by_person"][&person],
-        json!(["views/todos.md", "shopping.md", "Project.md"])
+        layouts[0].pinned_paths,
+        vec!["views/todos.md", "shopping.md", "Project.md"]
     );
 
-    peer.set_note_pinned("PROJECT.md".into(), false, Vec::new())
+    peer.set_layout_note_pinned("default".into(), "PROJECT.md".into(), false)
         .unwrap();
-    let settings: Value = serde_json::from_str(&peer.path_settings().unwrap()["/"]).unwrap();
-    assert_eq!(settings, received);
+    let layouts = peer.person_layouts().unwrap();
+    assert_eq!(
+        layouts[0].pinned_paths,
+        vec!["views/todos.md", "shopping.md"]
+    );
 }
 
 #[test]
@@ -322,24 +322,109 @@ fn folder_pins_use_local_identity_and_keep_an_explicit_empty_list() {
     )
     .unwrap();
 
-    peer.set_note_pinned("README.md".into(), true, vec!["views/todos.md".into()])
+    peer.set_layout_note_pinned("default".into(), "views/todos.md".into(), true)
+        .unwrap();
+    peer.set_layout_note_pinned("default".into(), "README.md".into(), true)
         .unwrap();
     let settings_path = folder.path().join(".settings.json");
     let read = || -> Value {
         serde_json::from_str(&std::fs::read_to_string(&settings_path).unwrap()).unwrap()
     };
     assert_eq!(
-        read()["pinned_by_person"]["local"],
+        read()["layouts_by_person"]["local"]["default"]["pinned_paths"],
         json!(["views/todos.md", "README.md"])
     );
 
-    peer.set_note_pinned("README.md".into(), false, Vec::new())
+    peer.set_layout_note_pinned("default".into(), "README.md".into(), false)
         .unwrap();
-    peer.set_note_pinned("views/todos.md".into(), false, Vec::new())
+    peer.set_layout_note_pinned("default".into(), "views/todos.md".into(), false)
         .unwrap();
-    peer.set_note_pinned("missing.md".into(), false, vec!["views/todos.md".into()])
+    peer.set_layout_note_pinned("default".into(), "missing.md".into(), false)
         .unwrap();
-    assert_eq!(read()["pinned_by_person"]["local"], json!([]));
+    assert_eq!(
+        read()["layouts_by_person"]["local"]["default"]["pinned_paths"],
+        json!([])
+    );
+}
+
+#[test]
+fn person_layouts_upsert_delete_root_normalization_and_move_delete_reconciliation() {
+    let storage = tempdir().unwrap();
+    let folder = tempdir().unwrap();
+    let peer = LocalNotes::open_with_folder(
+        storage
+            .path()
+            .join("workspace.sqlite")
+            .to_string_lossy()
+            .into_owned(),
+        folder.path().to_string_lossy().into_owned(),
+    )
+    .unwrap();
+
+    peer.save_note("projects/mosaico/README.md".into(), "# Mosaico\n".into())
+        .unwrap();
+    peer.save_note("projects/fava/README.md".into(), "# Fava\n".into())
+        .unwrap();
+
+    // Custom layout rejects "/" root path.
+    let bad = notes_peer::WorkspaceLayoutRecord {
+        id: "mosaico".into(),
+        order: 1,
+        name: "Mosaico".into(),
+        icon: Some("🧩".into()),
+        root_paths: vec!["/".into()],
+        pinned_paths: vec![],
+    };
+    assert!(peer.upsert_person_layout(bad).is_err());
+
+    // Valid multi-root layout normalizes directory scopes and note pins.
+    let mosaico = notes_peer::WorkspaceLayoutRecord {
+        id: "mosaico".into(),
+        order: 1,
+        name: "Mosaico".into(),
+        icon: Some("🧩".into()),
+        root_paths: vec!["projects/mosaico".into(), "/projects/fava/".into()],
+        pinned_paths: vec!["projects/mosaico/README.md".into()],
+    };
+    peer.upsert_person_layout(mosaico).unwrap();
+    let layouts = peer.person_layouts().unwrap();
+    assert_eq!(layouts.len(), 2);
+    assert_eq!(layouts[1].id, "mosaico");
+    assert_eq!(
+        layouts[1].root_paths,
+        vec!["/projects/mosaico", "/projects/fava"]
+    );
+    assert_eq!(layouts[1].pinned_paths, vec!["projects/mosaico/README.md"]);
+
+    // Moving directory remaps both root_paths and pinned_paths in SETTINGS_ROOM.
+    peer.move_note_tree(
+        "projects/mosaico/README.md".into(),
+        Some("projects/mosaico".into()),
+        true,
+        "archive".into(),
+    )
+    .unwrap();
+    let after_move = peer.person_layouts().unwrap();
+    assert_eq!(
+        after_move[1].root_paths,
+        vec!["/archive/mosaico", "/projects/fava"]
+    );
+    assert_eq!(
+        after_move[1].pinned_paths,
+        vec!["archive/mosaico/README.md"]
+    );
+
+    // Deleting notes prunes vanished pinned_paths and emptied root_paths.
+    peer.delete_notes_with_assets(vec!["archive/mosaico/README.md".into()])
+        .unwrap();
+    let after_delete = peer.person_layouts().unwrap();
+    assert_eq!(after_delete[1].root_paths, vec!["/projects/fava"]);
+    assert!(after_delete[1].pinned_paths.is_empty());
+
+    // Default layout cannot be deleted; custom layout can.
+    assert!(peer.delete_person_layout("default".into()).is_err());
+    peer.delete_person_layout("mosaico".into()).unwrap();
+    assert_eq!(peer.person_layouts().unwrap().len(), 1);
 }
 
 #[test]

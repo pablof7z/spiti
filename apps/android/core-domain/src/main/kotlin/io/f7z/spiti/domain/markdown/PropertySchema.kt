@@ -50,7 +50,7 @@ sealed interface ParsedPropertyValue {
         val hasTime: Boolean,
         val formatted: String
     ) : ParsedPropertyValue
-    data class EntityMember(val memberId: UUID?, val fallbackName: String?, val raw: String) : ParsedPropertyValue
+    data class EntityMember(val memberId: String?, val fallbackName: String?, val raw: String) : ParsedPropertyValue
     data class PathValue(val logicalPath: String) : ParsedPropertyValue
     data class Mismatch(val raw: String, val expected: PropertyType) : ParsedPropertyValue
 
@@ -64,7 +64,7 @@ data class PropertyRegistry(
     val typesByNormalizedKey: Map<String, PropertyType> = emptyMap()
 ) {
     fun explicitType(key: String): PropertyType? =
-        typesByNormalizedKey[PropertySchema.normalizeKey(key)]
+        typesByNormalizedKey[PropertySchema.canonicalPropertyKey(key)]
 
     fun resolvedType(key: String, sampleRawValue: String?): PropertyType {
         explicitType(key)?.let { return it }
@@ -83,7 +83,7 @@ data class PropertyRegistry(
         fun fromWireMap(wireMap: Map<String, String>): PropertyRegistry {
             val resolved = LinkedHashMap<String, PropertyType>(wireMap.size)
             for ((key, rawType) in wireMap) {
-                val normalized = PropertySchema.normalizeKey(key)
+                val normalized = PropertySchema.canonicalPropertyKey(key)
                 if (normalized.isEmpty()) continue
                 val type = PropertyType.fromWireName(rawType) ?: continue
                 resolved[normalized] = type
@@ -94,30 +94,36 @@ data class PropertyRegistry(
 }
 
 object PropertySchema {
-    private val SYSTEM_KEYS = setOf(
-        "icon",
-        "pinned",
-        "archived",
-        "views",
-        "created_at",
-        "created at",
-        "created_by",
-        "created by",
-        "updated_at",
-        "updated at",
-        "updated_by",
-        "updated by"
-    )
+    private val HISTORY_KEYS = setOf("created at", "created by", "updated at", "updated by")
+    private val SYSTEM_KEYS = HISTORY_KEYS + setOf("icon", "pinned", "archived", "views")
 
     private val MEMBER_MARKDOWN_REGEX = Regex(
-        """^\[\s*@?([^\]]*)\s*\]\(\s*(?:household-member|member):([0-9a-fA-F-]{36})\s*\)$"""
+        """^\[\s*@?([^\]]*)\s*\]\(\s*(?:household-member|member):([0-9a-fA-F-]{36}|npub1[0-9a-z]{58})\s*\)$"""
     )
     private val MEMBER_PREFIX_REGEX = Regex(
-        """^(?:household-member|member):([0-9a-fA-F-]{36})$""",
+        """^(?:household-member|member):([0-9a-fA-F-]{36}|npub1[0-9a-z]{58})$""",
         RegexOption.IGNORE_CASE
     )
     private val ISO_DATE_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
-    private val ISO_DATETIME_REGEX = Regex("""^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})?$""")
+    private val ISO_DATETIME_REGEX = Regex("""^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})?$""")
+
+    fun canonicalPropertyKey(key: String): String {
+        fun Char.isKeySpace() = isWhitespace() || this == '\uFEFF' || this == '\u0085'
+        val normalized = java.text.Normalizer.normalize(key.trim { it.isKeySpace() }, java.text.Normalizer.Form.NFC)
+        val collapsed = buildString(normalized.length) {
+            for (character in normalized) {
+                if (!character.isKeySpace()) append(character)
+                else if (isNotEmpty() && last() != ' ') append(' ')
+            }
+        }.lowercase(Locale.ROOT)
+        return when (collapsed) {
+            "created at", "created-at" -> "created_at"
+            "created by", "created-by" -> "created_by"
+            "updated at", "updated-at" -> "updated_at"
+            "updated by", "updated-by" -> "updated_by"
+            else -> collapsed
+        }
+    }
 
     fun normalizeKey(key: String): String {
         val trimmed = key.trim().lowercase(Locale.ROOT)
@@ -150,10 +156,12 @@ object PropertySchema {
     }
 
     fun valueFromFields(key: String, frontmatter: Map<String, String>, computed: () -> Map<String, String>): String? {
-        val values = if (isPluginComputedKey(key)) computed() else frontmatter
         val canonical = indexKey(key)
-        return values[canonical] ?: values[key.trim().lowercase(Locale.ROOT)]
-            ?: values.entries.firstOrNull { indexKey(it.key) == canonical }?.value
+        val rawKey = key.trim().lowercase(Locale.ROOT)
+        fun find(fields: Map<String, String>) = fields[canonical] ?: fields[rawKey]
+            ?: fields.entries.firstOrNull { indexKey(it.key) == canonical }?.value
+        return find(computed())
+            ?: if (isPluginComputedKey(key) || normalizeKey(key) in HISTORY_KEYS) null else find(frontmatter)
     }
 
     fun isSystemKey(key: String): Boolean {
@@ -188,6 +196,14 @@ object PropertySchema {
             return PropertyType.NUMBER
         }
         return PropertyType.STRING
+    }
+
+    private fun canonicalMemberIdentity(raw: String): String? {
+        val normalized = raw.lowercase(Locale.ROOT)
+        if (normalized.length == 63 && normalized.startsWith("npub1") &&
+            normalized.drop(5).all { it in "qpzry9x8gf2tvdw0s3jn54khce6mua7l" }
+        ) return normalized
+        return runCatching { UUID.fromString(raw).toString() }.getOrNull()
     }
 
     fun parseValue(
@@ -243,15 +259,15 @@ object PropertySchema {
                 val md = MEMBER_MARKDOWN_REGEX.matchEntire(trimmed)
                 if (md != null) {
                     val label = md.groupValues[1].trim().ifEmpty { null }
-                    val uuid = runCatching { UUID.fromString(md.groupValues[2]) }.getOrNull()
+                    val uuid = canonicalMemberIdentity(md.groupValues[2])
                     return ParsedPropertyValue.EntityMember(uuid, label, rawValue)
                 }
                 val prefix = MEMBER_PREFIX_REGEX.matchEntire(trimmed)
                 if (prefix != null) {
-                    val uuid = runCatching { UUID.fromString(prefix.groupValues[1]) }.getOrNull()
+                    val uuid = canonicalMemberIdentity(prefix.groupValues[1])
                     return ParsedPropertyValue.EntityMember(uuid, null, rawValue)
                 }
-                val plainUuid = runCatching { UUID.fromString(trimmed) }.getOrNull()
+                val plainUuid = canonicalMemberIdentity(trimmed)
                 if (plainUuid != null) {
                     return ParsedPropertyValue.EntityMember(plainUuid, null, rawValue)
                 }

@@ -285,7 +285,7 @@ final class KanbanTests: XCTestCase {
         // Standalone view note.
         let viewPath = "views/work-board.md"
         let baseView = WorkspaceView(id: viewPath, title: "Work Board", viewAs: .kanban, kanbanConfig: .fizzyDefaults)
-        try sync.saveViewNote(baseView, at: viewPath)
+        try store.saveViewNote(baseView, at: viewPath)
 
         var updatedConfig = KanbanBoardConfig.fizzyDefaults
         updatedConfig.setColumnFolded(false, forBucketID: KanbanBoardConfig.defaultDoneID)
@@ -328,6 +328,39 @@ final class KanbanTests: XCTestCase {
             }
         }
         return result
+    }
+
+    func testInvalidStoredViewRendersNativeUnavailableState() throws {
+        let directory = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try WorkspaceStore(rootDirectory: directory)
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+        let path = "views/invalid.md"
+        store.edit(path, text: "---\ntype: view\n---\n# Invalid query\n\n```spiti-view\n{\"where\":[\"text\",\"contains\"]}\n```\n")
+        guard case .invalidDefinition(let message) = store.resolveView(at: path) else {
+            return XCTFail("Expected a query diagnostic")
+        }
+        let detail = ViewDetailView(
+            store: store, sync: sync, path: path,
+            onOpenPage: { _ in }, onOpenSubNote: nil, onJumpToHome: {},
+            onOpenTagSearch: { _ in }, onOpenTreeSheet: nil
+        )
+        let (window, host) = mountInWindow(detail)
+        defer { window.isHidden = true }
+
+        var views = [try XCTUnwrap(host.view)]
+        var native: UIContentUnavailableView?
+        while let view = views.popLast() {
+            if let unavailable = view as? UIContentUnavailableView {
+                native = unavailable
+                break
+            }
+            views.append(contentsOf: view.subviews)
+        }
+        let unavailable = try XCTUnwrap(native)
+        let configuration = try XCTUnwrap(unavailable.configuration as? UIContentUnavailableConfiguration)
+        XCTAssertEqual(configuration.text, "Invalid View")
+        XCTAssertEqual(configuration.secondaryText, message)
     }
 
     func testCompactBoardSectionHeadersMountInteractiveExpandCollapseButtons() throws {
@@ -399,7 +432,7 @@ final class KanbanTests: XCTestCase {
         )
 
         let context = ViewEvaluator.Context(
-            index: store.index,
+            index: store.index.withResolvedProperties(store.index.fixtureObservations()),
             textForPath: { store.text(for: $0) },
             currentMemberID: pabloID,
             currentMemberNames: ["pablo"]
@@ -429,8 +462,8 @@ final class KanbanTests: XCTestCase {
         )
         let wrongEntry = try XCTUnwrap(store.index.entries.first(where: { $0.path == "wrong_reviewer.md" }))
         let uuidEntry = try XCTUnwrap(store.index.entries.first(where: { $0.path == "uuid_reviewer.md" }))
-        XCTAssertNil(ViewEvaluator.firstMatchingColumn(for: wrongEntry, in: [reviewerCol], currentMemberID: pabloID, currentMemberNames: ["pablo"]))
-        XCTAssertEqual(ViewEvaluator.firstMatchingColumn(for: uuidEntry, in: [reviewerCol], currentMemberID: pabloID, currentMemberNames: ["pablo"])?.id, "reviewer")
+        XCTAssertNil(ViewEvaluator.firstMatchingColumn(for: wrongEntry, in: [reviewerCol], context: context))
+        XCTAssertEqual(ViewEvaluator.firstMatchingColumn(for: uuidEntry, in: [reviewerCol], context: context)?.id, "reviewer")
     }
 
     func testDuplicateAssigneeAliasCleanupReservedKeysAndDueClear() throws {
@@ -485,7 +518,7 @@ final class KanbanTests: XCTestCase {
             kanbanConfig: KanbanBoardConfig(columns: [colMine])
         )
         try store.saveViewNote(view, at: view.id)
-        try store.setPinned(true, path: view.id)
+        try store.setPinned(true, path: view.id, in: .default)
         XCTAssertEqual(store.pinnedViewSummariesByPath[view.id.lowercased()]?.matchingCount, 0)
 
         try store.setProfile(displayName: "Pablo", avatarData: nil)

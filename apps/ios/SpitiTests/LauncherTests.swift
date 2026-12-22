@@ -107,15 +107,15 @@ final class LauncherTests: XCTestCase {
         )
 
         let agentTarget = LauncherRanker.resolveTarget(forDirectory: "projects/pod0/ideas/agent", entries: entries)
-        let scopedCmdKey = CommandTarget.boundCommand(id: "open-new-window", scopePath: "/projects/pod0/ideas/agent")
+        let scopedCmdKey = CommandTarget.boundCommand(id: "page-settings", scopePath: "/projects/pod0/ideas/agent")
         let scopedCmdDescriptor = LauncherCommandDescriptor(
-            id: "open-new-window",
+            id: "page-settings",
             target: scopedCmdKey,
-            title: "Open in New Window",
+            title: "Page Settings",
             subtitle: nil,
-            category: .window,
-            systemImage: "macwindow.badge.plus",
-            keywords: ["window", "open"],
+            category: .note,
+            systemImage: "slider.horizontal.3",
+            keywords: ["settings", "page"],
             boundTarget: agentTarget
         )
 
@@ -358,24 +358,24 @@ final class LauncherTests: XCTestCase {
                 boundTarget: agentTarget
             ),
             LauncherCommandDescriptor(
-                id: "open-new-window",
-                target: .boundCommand(id: "open-new-window", scopePath: "/\(scope.directoryPath)"),
-                title: "Open in New Window",
-                category: .window,
-                systemImage: "macwindow.badge.plus",
-                keywords: ["window", "detached", "open"],
+                id: "page-settings",
+                target: .boundCommand(id: "page-settings", scopePath: "/\(scope.directoryPath)"),
+                title: "Page Settings",
+                category: .note,
+                systemImage: "slider.horizontal.3",
+                keywords: ["settings", "page", "open"],
                 boundTarget: agentTarget,
                 footerVerb: "open"
             ),
             LauncherCommandDescriptor(
-                id: "open-split-right",
-                target: .boundCommand(id: "open-split-right", scopePath: "/\(scope.directoryPath)"),
-                title: "Open in Split Right",
-                category: .window,
-                systemImage: "rectangle.split.2x1",
-                keywords: ["split", "right", "vertical", "open"],
+                id: "copy-uri",
+                target: .boundCommand(id: "copy-uri", scopePath: "/\(scope.directoryPath)"),
+                title: "Copy URI",
+                category: .clipboard,
+                systemImage: "link",
+                keywords: ["copy", "uri", "open"],
                 boundTarget: agentTarget,
-                footerVerb: "open"
+                footerVerb: "copy"
             ),
             LauncherCommandDescriptor(
                 id: "create-view",
@@ -392,7 +392,7 @@ final class LauncherTests: XCTestCase {
 
         // Typing "open" inside Projects > Pod0 > Ideas > Agent > returns:
         // 1. Matching child path ("Open Questions")
-        // 2. Matching path commands ("Open in New Window", "Open in Split Right")
+        // 2. Matching path commands ("Page Settings", "Copy URI")
         // 3. Matching PathQuickAction ("Open Issue")
         // 4. New Note named "open"
         let scopedOpen = LauncherRanker.rank(
@@ -404,8 +404,8 @@ final class LauncherTests: XCTestCase {
         )
 
         XCTAssertTrue(scopedOpen.contains(where: { $0.notePath == "projects/pod0/ideas/agent/open-questions.md" }))
-        XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.id == "open-new-window" }))
-        XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.id == "open-split-right" }))
+        XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.id == "page-settings" }))
+        XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.id == "copy-uri" }))
         XCTAssertTrue(scopedOpen.contains(where: { $0.commandDescriptor?.id == "quick-action./projects.open-issue" }))
         let createOpen = scopedOpen.first(where: \.isCreate)
         XCTAssertNotNil(createOpen)
@@ -673,8 +673,8 @@ final class LauncherTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let store = try WorkspaceStore(rootDirectory: tempDir)
-        let created = store.createNote(atPath: "projects/Kitchen-Plan.md")
-        XCTAssertEqual(created, "projects/Kitchen-Plan.md")
+        let created = try store.createNote(atLogicalPath: "/projects/Kitchen-Plan", content: "# Kitchen Plan\n")
+        XCTAssertEqual(created, "/projects/Kitchen-Plan")
         XCTAssertTrue(store.exists("projects/Kitchen-Plan.md"))
         XCTAssertTrue(store.text(for: "projects/Kitchen-Plan.md").contains("# Kitchen Plan"))
     }
@@ -1039,13 +1039,13 @@ final class LauncherTests: XCTestCase {
                 historyStore: store.launcherHistory,
                 activeFolder: nil,
                 presentation: binding,
-                onOpenNote: { _ in },
+                onOpenNote: { _, _ in },
                 onCreateNote: { _ in },
-                onOpenWebURL: { _ in },
+                onOpenWebURL: { _, _ in },
                 globalCommandsProvider: { [] },
                 scopedCommandsProvider: { _, _ in [] },
                 resolveCommandForTarget: { _ in nil },
-                onRunCommand: { _, _ in },
+                onRunCommand: { _, _, _ in },
                 onRunPromptCommand: { _, _, _ in },
                 onDismiss: {}
             )
@@ -1545,4 +1545,118 @@ final class LauncherTests: XCTestCase {
             }
         }
     }
+
+    func testLauncherItemDispositionSupportMatchesTargetKinds() {
+        let noteItem = LauncherItem(kind: .note(path: "notes/a.md", title: "A", icon: nil))
+        let folderItem = LauncherItem(kind: .folder(path: "projects"))
+        let createItem = LauncherItem(kind: .create(path: "notes/new.md"))
+        let webItem = LauncherItem(kind: .webURL(URL(string: "https://example.com")!))
+        let terminalCmd = LauncherItem(kind: .command(
+            descriptor: LauncherCommandDescriptor(
+                id: "plugin.terminal.new",
+                title: "Terminal: New Terminal",
+                category: .navigation,
+                systemImage: "terminal",
+                dispositionSupport: .allPaneTargets(default: .newTab)
+            ),
+            typedTitle: nil
+        ))
+        let groupCmd = LauncherItem(kind: .command(
+            descriptor: LauncherCommandDescriptor(
+                id: "switch-group-1",
+                title: "Switch Group: Personal",
+                category: .groups,
+                systemImage: "person.2",
+                dispositionSupport: .windowOnly
+            ),
+            typedTitle: nil
+        ))
+        let copyCmd = LauncherItem(kind: .command(
+            descriptor: LauncherCommandDescriptor(
+                id: "copy-uri",
+                title: "Copy URI",
+                category: .clipboard,
+                systemImage: "link"
+            ),
+            typedTitle: nil
+        ))
+
+        XCTAssertEqual(noteItem.dispositionSupport, .allPaneTargets(default: .currentPane))
+        XCTAssertEqual(folderItem.dispositionSupport, .allPaneTargets(default: .currentPane))
+        XCTAssertEqual(createItem.dispositionSupport, .none)
+        XCTAssertEqual(webItem.dispositionSupport, .webLink(surface: .launcher))
+        XCTAssertEqual(terminalCmd.dispositionSupport, .allPaneTargets(default: .newTab))
+        XCTAssertEqual(groupCmd.dispositionSupport, .windowOnly)
+        XCTAssertEqual(copyCmd.dispositionSupport, .none)
+    }
+
+    #if targetEnvironment(macCatalyst)
+    @MainActor
+    func testLauncherDispositionKeyCommandActivatesSelectedItemWithResolvedDisposition() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-launcher-disp-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = try WorkspaceStore(rootDirectory: tempDir)
+        store.edit("projects/spiti/README.md", text: "# Spiti+\n")
+        try store.reload()
+
+        var state = LauncherPresentationState(
+            spec: LauncherPresetSpec(tab: .paths, scopePath: nil, query: "Spiti"),
+            querySelection: .end,
+            selectionToken: UUID(),
+            commandPrompt: nil
+        )
+        let binding = Binding(get: { state }, set: { state = $0 })
+        var opened: [(String, OpenDisposition?)] = []
+
+        let host = UIHostingController(
+            rootView: LauncherView(
+                store: store,
+                pinStore: store.launcherPins,
+                historyStore: store.launcherHistory,
+                activeFolder: nil,
+                presentation: binding,
+                onOpenNote: { path, disposition in
+                    opened.append((path, disposition))
+                },
+                onCreateNote: { _ in },
+                onOpenWebURL: { _, _ in },
+                globalCommandsProvider: { [] },
+                scopedCommandsProvider: { _, _ in [] },
+                resolveCommandForTarget: { _ in nil },
+                onRunCommand: { _, _, _ in },
+                onRunPromptCommand: { _, _, _ in },
+                onDismiss: {}
+            )
+        )
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 500))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        func findTextField(in root: UIView) -> QuickOpenTextField.KeyCommandTextField? {
+            if let match = root as? QuickOpenTextField.KeyCommandTextField { return match }
+            for sub in root.subviews {
+                if let found = findTextField(in: sub) { return found }
+            }
+            return nil
+        }
+
+        let textField = try XCTUnwrap(findTextField(in: host.view))
+        let newWindowCmd = try XCTUnwrap(
+            textField.keyCommands?.first(where: {
+                ($0.propertyList as? String) == NavigationModifierAction.newWindow.rawValue
+            }),
+            "Expected dynamic disposition UIKeyCommand for .newWindow"
+        )
+        let action = try XCTUnwrap(newWindowCmd.action)
+        textField.perform(action, with: newWindowCmd)
+
+        XCTAssertEqual(opened.count, 1)
+        XCTAssertEqual(opened.first?.0, "projects/spiti/README.md")
+        XCTAssertEqual(opened.first?.1, .newWindow)
+    }
+    #endif
 }

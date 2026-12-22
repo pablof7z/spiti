@@ -24,7 +24,7 @@ PROJECT = ROOT / "apps/ios/Spiti.xcodeproj"
 TEST = "SpitiUIReviewTests/IdleRenderWorkflowTests/testRecordIdleWindows"
 SYNC_NAME = "sync-completed"
 SUBSYSTEM = "app.pfer.spiti.idle-render"
-IDLE_SCREENS = {"home", "contacts", "note", "page-settings"}
+IDLE_SCREENS = {"home", "contacts", "note", "note-actions"}
 
 
 def run(*arguments, capture=False, **kwargs):

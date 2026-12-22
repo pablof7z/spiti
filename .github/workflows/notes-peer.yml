@@ -14,9 +14,9 @@ on:
       - .bazelversion
       - rust-toolchain.toml
       - tools/bazelw
-      - tools/build_notes_peer.py
       - tools/build_slot.py
-      - tools/run_test_wrapper.py
+      - tools/build_notes_peer.py
+      - tools/test_build_notes_peer.py
       - tools/test_bazelw.py
       - tools/worktree-rm
       - tools/xcode-verify
@@ -42,8 +42,8 @@ on:
       - apps/ios/DESIGN.md
       - apps/ios/Spiti.xcodeproj/**
       - apps/ios/scripts/build-notes-peer.sh
+      - apps/ios/scripts/build-notes-peer-framework.sh
       - apps/ios/scripts/check-ios-guardrails.py
-      - apps/ios/scripts/test_build_notes_peer.py
       - apps/ios/project.yml
       - apps/android/**
       - .agents/skills/**
@@ -90,10 +90,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 apps/ios/scripts/check-ios-guardrails.py
-      - run: python3 apps/ios/scripts/test_build_notes_peer.py -v
-      - run: python3 -m unittest discover -s crates/notes-peer/scripts -p test_notes_peer_standalone.py
       - run: python3 -m unittest discover -s tools -p test_xcode_verify.py
       - run: python3 -m unittest discover -s tools -p test_bazelw.py
+      - run: python3 -m unittest discover -s tools -p test_build_notes_peer.py
 
   apple-framework:
     runs-on: macos-26

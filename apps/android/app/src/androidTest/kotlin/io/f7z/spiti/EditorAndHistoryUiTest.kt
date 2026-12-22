@@ -40,6 +40,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import io.f7z.spiti.domain.markdown.ChecklistSegment
 import io.f7z.spiti.domain.markdown.MarkdownBlocks
 import io.f7z.spiti.domain.markdown.NoteDocument
@@ -57,8 +58,8 @@ import io.f7z.spiti.ui.editor.PendingSubNote
 import io.f7z.spiti.ui.editor.PendingSubNoteEditorScreen
 import io.f7z.spiti.ui.editor.PromotedSubNoteResult
 import io.f7z.spiti.ui.editor.SegmentedNoteEditorScreen
-import io.f7z.spiti.ui.editor.bindInlineFilterPath
-import io.f7z.spiti.ui.editor.inlineFilterDirectory
+import io.f7z.spiti.state.bindWorkspaceFilterPath
+import io.f7z.spiti.state.workspaceFilterDirectory
 import io.f7z.spiti.ui.theme.SpitiTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -71,6 +72,8 @@ import java.io.ByteArrayOutputStream
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import uniffi.notes_peer.LogicalPathResolver
+import uniffi.notes_peer.LocalNotes
+import kotlin.io.path.createTempDirectory
 
 @RunWith(AndroidJUnit4::class)
 class EditorAndHistoryUiTest {
@@ -85,12 +88,12 @@ class EditorAndHistoryUiTest {
         val folder = LogicalPathResolver(paths, emptyList())
         val collision = LogicalPathResolver(paths + "Straße.md", emptyList())
 
-        assertEquals("/", inlineFilterDirectory("README.md", collision::logicalPathForStorage))
-        assertEquals("/", inlineFilterDirectory(host, folder::logicalPathForStorage))
-        val directory = inlineFilterDirectory(host, collision::logicalPathForStorage)
+        assertEquals("/", workspaceFilterDirectory("README.md", collision::logicalPathForStorage))
+        assertEquals("/", workspaceFilterDirectory(host, folder::logicalPathForStorage))
+        val directory = workspaceFilterDirectory(host, collision::logicalPathForStorage)
         assertEquals("/STRASSE", directory)
-        assertEquals("/STRASSE/work", bindInlineFilterPath("./work", directory))
-        assertEquals(null, bindInlineFilterPath("../../work", directory))
+        assertEquals("/STRASSE/work", bindWorkspaceFilterPath("./work", directory))
+        assertEquals(null, bindWorkspaceFilterPath("../../work", directory))
     }
 
     private val aliceId = "11111111-1111-1111-1111-111111111111"
@@ -148,10 +151,23 @@ class EditorAndHistoryUiTest {
             "archived/README.md" to "---\narchived: true\n---\n# Archived\n",
             "archived/child.md" to "# Child\n",
         )
-        val index = WorkspaceIndex.build(
-            paths = initialNotes.keys.toList(),
-            textForPath = { initialNotes[it].orEmpty() },
-        )
+        val cache = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.toPath()
+        val directory = createTempDirectory(cache, "spiti-archive-ui").toFile()
+        val peer = LocalNotes.open(directory.resolve("workspace.sqlite").absolutePath)
+        val index = try {
+            initialNotes.forEach { (path, markdown) -> peer.saveNote(path, markdown) }
+            val visibility = peer.fileVisibility()
+            WorkspaceIndex.PageCache().build(
+                paths = initialNotes.keys.toList(),
+                textForPath = initialNotes::getValue,
+                modifiedAtMsForPath = { 0L },
+                archiveAncestors = visibility.archiveAncestors,
+                activePaths = visibility.activePaths.toSet(),
+            )
+        } finally {
+            peer.destroy()
+            directory.deleteRecursively()
+        }
         val photoBytes = tinyPngBytes()
         var latestSaved = initialMarkdown
         var openedNote: String? = null
@@ -243,6 +259,9 @@ class EditorAndHistoryUiTest {
             composeRule.onAllNodesWithTag("editor-autocomplete-popover").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("autocomplete-item-member:$aliceId").performClick()
+        composeRule.waitUntil(5_000) {
+            NoteDocument(latestSaved).body.contains("[@Alice](household-member:$aliceId)")
+        }
 
         // Done dismisses focus without replacing the note.
         composeRule.onNodeWithTag("toolbar-bold").performClick()

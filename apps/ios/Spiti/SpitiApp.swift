@@ -147,6 +147,9 @@ final class SpitiMacAppDelegate: UIResponder, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        MainActor.assumeIsolated {
+            MacKeyModifiers.installLiveMonitorIfNeeded()
+        }
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil &&
            !ProcessInfo.isBenchmarkIsolated {
             MainActor.assumeIsolated {
@@ -551,13 +554,7 @@ struct SpitiApp: App {
                 ))
                 #endif
             }()
-            SpitiCommands(
-                canOpenSettings: canOpenSettings,
-                joinedGroups: pool.groupRegistry.sortedGroups,
-                openGroupInNewWindow: { entry in
-                    openWindow(id: "workspace", value: entry.location)
-                }
-            )
+            SpitiCommands(canOpenSettings: canOpenSettings)
         }
 
         #if targetEnvironment(macCatalyst)
@@ -742,7 +739,11 @@ private struct WorkspaceWindowHost: View {
         .background(
             WindowSceneAccessor { scene in
                 hostedScene = scene
-                windowSceneID = scene.session.persistentIdentifier
+                let sceneID = scene.session.persistentIdentifier
+                windowSceneID = sceneID
+                if phase == .active {
+                    ActiveSceneTracker.shared.markActive(sceneID: sceneID)
+                }
                 #if targetEnvironment(macCatalyst)
                 configureMacWindow(scene)
                 #endif
@@ -766,6 +767,9 @@ private struct WorkspaceWindowHost: View {
             }
         }
         .onDisappear {
+            if let windowSceneID {
+                ActiveSceneTracker.shared.remove(sceneID: windowSceneID)
+            }
             pool.unregisterWindow(windowID)
         }
         .onOpenURL { handleIncomingURL($0) }
@@ -802,16 +806,16 @@ private struct WorkspaceWindowHost: View {
         }
         #endif
         .onChange(of: phase) { _, newPhase in
-            #if targetEnvironment(macCatalyst)
             if newPhase == .active {
+                #if targetEnvironment(macCatalyst)
                 if let hostedScene {
                     configureMacWindow(hostedScene)
                 }
+                #endif
                 if let windowSceneID {
-                    WorkspaceCommandRouter.shared.markActive(sceneID: windowSceneID)
+                    ActiveSceneTracker.shared.markActive(sceneID: windowSceneID)
                 }
             }
-            #endif
             pool.setWindowActive(windowID, isActive: newPhase == .active)
         }
         .onChange(of: pool.pendingWindowSwitch) { _, pending in
@@ -952,7 +956,12 @@ private struct WorkspaceWindowHost: View {
     private func applySession(_ session: WorkspaceSession) {
         activeLocation = session.location
         loadState = .ready(session)
-        pool.registerWindow(windowID, location: session.location, isActive: phase == .active)
+        pool.registerWindow(
+            windowID,
+            location: session.location,
+            isActive: phase == .active,
+            windowSceneID: windowSceneID
+        )
         #if targetEnvironment(macCatalyst)
         if let hostedScene {
             configureMacWindow(hostedScene)
@@ -989,6 +998,19 @@ private struct WorkspaceWindowHost: View {
                 joinedGroups: pool.groupRegistry.sortedGroups,
                 activeGroupLocation: activeLocation,
                 windowSceneID: windowSceneID,
+                onActiveLayoutChanged: { layoutID in
+                    pool.setWindowActiveLayout(layoutID, for: windowID)
+                },
+                tryFocusOtherWindowOwningLayout: { layoutID in
+                    guard let ownerID = pool.windowOwning(
+                        layoutID: layoutID,
+                        in: activeLocation,
+                        excluding: windowID
+                    ) else {
+                        return false
+                    }
+                    return pool.focusWindow(ownerID)
+                },
                 changeFolder: { url in
                     let updated = try pool.changeFolderSync(url, for: activeLocation)
                     applySession(updated)
@@ -1336,6 +1358,9 @@ private struct DetachedWorkspaceWindowHost: View {
             }
         }
         .onDisappear {
+            if let windowSceneID {
+                ActiveSceneTracker.shared.remove(sceneID: windowSceneID)
+            }
             pool.unregisterWindow(windowID)
         }
         .onOpenURL { url in
@@ -1385,7 +1410,7 @@ private struct DetachedWorkspaceWindowHost: View {
                     configureMacWindow(hostedScene)
                 }
                 if let windowSceneID {
-                    WorkspaceCommandRouter.shared.markActive(sceneID: windowSceneID)
+                    ActiveSceneTracker.shared.markActive(sceneID: windowSceneID)
                 }
             }
             pool.setWindowActive(windowID, isActive: newPhase == .active)
@@ -1424,6 +1449,8 @@ private struct SpitiRoot: View {
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation
     var windowSceneID: String? = nil
+    var onActiveLayoutChanged: ((WorkspaceLayoutID) -> Void)? = nil
+    var tryFocusOtherWindowOwningLayout: ((WorkspaceLayoutID) -> Bool)? = nil
     let changeFolder: (URL?) throws -> Void
     let switchGroup: (JoinedGroupEntry) async throws -> Void
     var openGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil
@@ -1469,6 +1496,8 @@ private struct SpitiRoot: View {
                     openAddDevice: openAddDevice,
                     openGroupInNewWindow: openGroupInNewWindow,
                     windowSceneID: windowSceneID,
+                    onActiveLayoutChanged: onActiveLayoutChanged,
+                    tryFocusOtherWindowOwningLayout: tryFocusOtherWindowOwningLayout,
                     pendingDeepLink: $pendingDeepLink,
                     onDeepLinkNoteMissing: {
                         alertState = RootAlert(

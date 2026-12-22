@@ -45,7 +45,7 @@ const MAX_COMPONENT_BYTES: usize = 240;
 
 pub const SETTINGS_FILE_NAME: &str = ".settings.json";
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct WorkspacePath(String);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -436,6 +436,66 @@ impl SettingsPath {
             return true;
         }
         folded_path_is_at_or_below(&self.scope_comparison_key(), &prefix.comparison_key())
+    }
+
+    pub fn contains_note(&self, note: &WorkspacePath) -> bool {
+        let scope_key = self.scope_comparison_key();
+        if scope_key == "/" {
+            return true;
+        }
+        let fold_scope = |dir: &str| -> String {
+            let trimmed = dir.trim_matches('/');
+            if trimmed.is_empty() {
+                "/".to_owned()
+            } else {
+                let folded: String = trimmed.case_fold().nfc().collect();
+                format!("/{folded}")
+            }
+        };
+        let parent_key = fold_scope(note.parent_dir());
+        if parent_key == scope_key
+            || parent_key
+                .strip_prefix(&scope_key)
+                .is_some_and(|rest| rest.starts_with('/'))
+        {
+            return true;
+        }
+        let companion_key = fold_scope(&note.companion_dir());
+        companion_key == scope_key
+            || companion_key
+                .strip_prefix(&scope_key)
+                .is_some_and(|rest| rest.starts_with('/'))
+    }
+
+    pub fn remap_scope_prefix(&self, src: &Self, dst: &Self) -> Option<Self> {
+        let self_key = self.scope_comparison_key();
+        let src_key = src.scope_comparison_key();
+        if self_key == src_key {
+            return Some(dst.clone());
+        }
+        let self_scope = self.scope_path();
+        let src_scope = src.scope_path();
+        let self_segments: Vec<&str> = self_scope.split('/').filter(|s| !s.is_empty()).collect();
+        let src_segments: Vec<&str> = src_scope.split('/').filter(|s| !s.is_empty()).collect();
+        if src_segments.is_empty() || self_segments.len() <= src_segments.len() {
+            return None;
+        }
+        let prefix_matches = self_segments.iter().zip(src_segments.iter()).all(|(a, b)| {
+            let a_fold: String = a.case_fold().nfc().collect();
+            let b_fold: String = b.case_fold().nfc().collect();
+            a_fold == b_fold
+        });
+        if !prefix_matches {
+            return None;
+        }
+        let dst_scope = dst.scope_path();
+        let suffix = self_segments[src_segments.len()..].join("/");
+        let combined = if dst_scope == "/" {
+            format!("/{suffix}")
+        } else {
+            format!("{dst_scope}/{suffix}")
+        };
+        Self::from_exact_scope_path(&combined).ok()
     }
 
     pub fn as_str(&self) -> &str {

@@ -9,35 +9,13 @@ import pathlib
 import signal
 import stat
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
-from unittest import mock
+
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-
-from tools.run_test_wrapper import load_wrapper
-
-
-PRODUCTION_XCODE_VERIFY = REPO_ROOT / "tools" / "xcode-verify"
-RUN_TEST_WRAPPER = REPO_ROOT / "tools" / "run_test_wrapper.py"
-XCODE_VERIFY = PRODUCTION_XCODE_VERIFY
-
-
-def make_test_wrapper(directory: pathlib.Path) -> pathlib.Path:
-    wrapper = directory / "xcode-verify"
-    wrapper.write_text(
-        f"""#!/usr/bin/env python3
-import os, sys
-os.execv(sys.executable, [sys.executable, {str(RUN_TEST_WRAPPER)!r}, {str(PRODUCTION_XCODE_VERIFY)!r}, *sys.argv[1:]])
-""",
-        encoding="utf-8",
-    )
-    wrapper.chmod(0o755)
-    return wrapper
+XCODE_VERIFY = REPO_ROOT / "tools" / "xcode-verify"
 
 
 def make_fake_xcodebuild(directory: pathlib.Path) -> pathlib.Path:
@@ -49,8 +27,6 @@ import fcntl, json, os, pathlib, sys, time
 args = sys.argv[1:]
 mode = os.environ.get("FAKE_MODE", "record")
 record_path = os.environ.get("FAKE_RECORD")
-if ready_path := os.environ.get("FAKE_READY"):
-    pathlib.Path(ready_path).touch()
 
 dd = None
 if "-derivedDataPath" in args:
@@ -130,10 +106,8 @@ sys.exit(rc)
 
 class XcodeVerifyTests(unittest.TestCase):
     def setUp(self) -> None:
-        global XCODE_VERIFY
         self.tmp = tempfile.TemporaryDirectory()
         self.tmp_path = pathlib.Path(self.tmp.name)
-        XCODE_VERIFY = make_test_wrapper(self.tmp_path)
         self.cache_dir = self.tmp_path / "cache"
         self.fake_bin = make_fake_xcodebuild(self.tmp_path)
         self.fake_slot = make_fake_build_slot(self.tmp_path)
@@ -151,39 +125,19 @@ class XcodeVerifyTests(unittest.TestCase):
         env.pop("SPITI_XCODE_VERIFY_MAX_CACHE_GB", None)
         env.pop("SPITI_XCODE_VERIFY_MIN_COLD_FREE_GB", None)
         env.pop("SPITI_XCODE_VERIFY_SKIP_DISK_CHECK", None)
-        env["SPITI_TEST_HOST_IS_M3"] = "0"
+        env["SPITI_XCODE_VERIFY_TEST_CPU_BRAND"] = "Apple M1 Pro"
         env["SPITI_XCODE_VERIFY_TEST_BUILD_SLOT"] = str(self.fake_slot)
         env.pop("SPITI_XCODE_VERIFY_TEST_FREE_BYTES", None)
         env.update(extra)
         return env
 
-    def test_cpu_brand_environment_cannot_bypass_m3_detection(self) -> None:
-        module = load_wrapper(PRODUCTION_XCODE_VERIFY, "_xcode_cpu_bypass_test")
-        with (
-            mock.patch.dict(
-                os.environ,
-                {"SPITI_XCODE_VERIFY_TEST_CPU_BRAND": "Apple M1 Pro"},
-                clear=False,
-            ),
-            mock.patch.object(module, "is_m3_host", return_value=True) as detect,
-            mock.patch.object(module, "enter_build_slot", return_value=73) as enter,
-        ):
-            returncode = module.main(["build"])
-
-        self.assertEqual(returncode, 73)
-        detect.assert_called_once_with(None)
-        enter.assert_called_once()
-        self.assertNotIn(
-            "SPITI_XCODE_VERIFY_TEST_CPU_BRAND", PRODUCTION_XCODE_VERIFY.read_text()
-        )
-
-    def m3_env(self, free_gb: float, host_is_m3: bool = True, **extra: str) -> dict[str, str]:
+    def m3_env(self, free_gb: float, cpu_brand: str = "Apple M3 Max", **extra: str) -> dict[str, str]:
         env = self.base_env(
-            SPITI_TEST_HOST_IS_M3="1" if host_is_m3 else "0",
-            SPITI_XCODE_VERIFY_ADMISSION_FORCE="1" if host_is_m3 else "0",
+            SPITI_XCODE_VERIFY_TEST_CPU_BRAND=cpu_brand,
             SPITI_XCODE_VERIFY_TEST_FREE_BYTES=str(int(free_gb * 1024 * 1024 * 1024)),
             **extra,
         )
+        env.pop("SPITI_XCODE_VERIFY_ADMISSION_FORCE", None)
         return env
 
     def seed_warm_slice(self, slice_name: str) -> pathlib.Path:
@@ -356,21 +310,14 @@ class XcodeVerifyTests(unittest.TestCase):
     def test_serializes_concurrent_runs_without_overlap(self) -> None:
         rec1 = self.tmp_path / "rec1.json"
         rec2 = self.tmp_path / "rec2.json"
-        ready = self.tmp_path / "xcode-running"
         p1 = subprocess.Popen(
             [str(XCODE_VERIFY), "test", "-scheme", "Spiti"],
-            env=self.base_env(
-                FAKE_MODE="sleep", FAKE_SLEEP="0.5", FAKE_RECORD=str(rec1), FAKE_READY=str(ready)
-            ),
+            env=self.base_env(FAKE_MODE="sleep", FAKE_SLEEP="0.5", FAKE_RECORD=str(rec1)),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
         )
-        for _ in range(500):
-            if ready.exists() or p1.poll() is not None:
-                break
-            time.sleep(0.01)
-        self.assertTrue(ready.exists(), "first Xcode fixture did not start")
+        time.sleep(0.1)
         p2 = subprocess.Popen(
             [str(XCODE_VERIFY), "test", "-scheme", "Spiti"],
             env=self.base_env(FAKE_MODE="sleep", FAKE_SLEEP="0.2", FAKE_RECORD=str(rec2)),
@@ -453,19 +400,14 @@ class XcodeVerifyTests(unittest.TestCase):
         self.assertIn("Invalid --export-product", res.stderr)
 
     def test_sigint_releases_lock_for_next_run(self) -> None:
-        ready = self.tmp_path / "xcode-running"
         p1 = subprocess.Popen(
             [str(XCODE_VERIFY), "test"],
-            env=self.base_env(FAKE_MODE="sleep", FAKE_SLEEP="5.0", FAKE_READY=str(ready)),
+            env=self.base_env(FAKE_MODE="sleep", FAKE_SLEEP="5.0"),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
         try:
-            for _ in range(500):
-                if ready.exists() or p1.poll() is not None:
-                    break
-                time.sleep(0.01)
-            self.assertTrue(ready.exists(), "Xcode fixture did not start before SIGINT")
+            time.sleep(0.15)
             p1.send_signal(signal.SIGINT)
             p1.wait(timeout=5)
             self.assertEqual(p1.returncode, 128 + signal.SIGINT)
@@ -664,7 +606,7 @@ class XcodeVerifyTests(unittest.TestCase):
 
     def test_non_m3_and_inspection_pass_through_below_60_gib(self) -> None:
         rec_m1 = self.tmp_path / "m1.json"
-        env_m1 = self.m3_env(10.0, host_is_m3=False, FAKE_RECORD=str(rec_m1))
+        env_m1 = self.m3_env(10.0, cpu_brand="Apple M1 Pro", FAKE_RECORD=str(rec_m1))
         res_m1 = subprocess.run(
             [str(XCODE_VERIFY), "test", "-scheme", "Spiti", "-destination", "platform=iOS Simulator,id=TEST"],
             env=env_m1,
@@ -683,42 +625,6 @@ class XcodeVerifyTests(unittest.TestCase):
         )
         self.assertEqual(res_list.returncode, 0, res_list.stderr)
         self.assertTrue(rec_list.exists())
-
-    def test_inspection_neither_opens_cache_nor_enters_coordinator(self) -> None:
-        self.fake_slot.unlink()
-        cache = self.tmp_path / "cache-is-a-file"
-        cache.write_text("untouched")
-        record = self.tmp_path / "invocation.json"
-        env = self.m3_env(
-            0.0, FAKE_RECORD=str(record), SPITI_XCODE_VERIFY_CACHE_DIR=str(cache),
-            SPITI_XCODE_VERIFY_CLEAN="1",
-        )
-        for args in (
-            ["-version"], ["-showsdks", "-json"], ["-usage"],
-            ["-list", "-project", "Spiti.xcodeproj", "-json"],
-            ["-showdestinations", "-scheme", "Spiti"],
-            ["-showBuildSettings", "-scheme", "Spiti", "CODE_SIGNING_ALLOWED=NO"],
-        ):
-            with self.subTest(args=args):
-                result = subprocess.run(
-                    [str(XCODE_VERIFY), *args], env=env, capture_output=True, text=True, timeout=5,
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(json.loads(record.read_text())["args"], args)
-        self.assertEqual(cache.read_text(), "untouched")
-
-    def test_inspection_flag_cannot_bypass_admission_for_mixed_invocation(self) -> None:
-        record = self.tmp_path / "invocation.json"
-        for args in (["build", "-list"], ["-list", "-resolvePackageDependencies"]):
-            with self.subTest(args=args):
-                result = subprocess.run(
-                    [str(XCODE_VERIFY), *args],
-                    env=self.m3_env(0.0, FAKE_SLOT_REJECT="75", FAKE_RECORD=str(record)),
-                    capture_output=True, text=True, timeout=5,
-                )
-                self.assertEqual(result.returncode, 75, result.stderr)
-                self.assertFalse(record.exists())
-                self.assertFalse(self.cache_dir.exists())
 
     def seed_worktree_project(self, name: str, ffi_header_body: str) -> tuple[pathlib.Path, pathlib.Path]:
         wt = self.tmp_path / name

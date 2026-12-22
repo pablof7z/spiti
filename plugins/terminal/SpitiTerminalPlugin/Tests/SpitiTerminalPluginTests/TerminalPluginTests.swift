@@ -56,7 +56,7 @@ final class TerminalPluginTests: XCTestCase {
         XCTAssertEqual(resolved, "/Users/test/Work")
     }
 
-    func testLauncherCommandsOpenTabAndSplitsWithDistinctSessions() {
+    func testLauncherCommandSupportsDefaultAndExplicitDispositionsWithDistinctSessions() {
         let suiteName = "TerminalPluginTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -68,16 +68,19 @@ final class TerminalPluginTests: XCTestCase {
         let context = FakeTerminalHostContext()
 
         let commands = plugin.launcherCommands(context: context)
-        XCTAssertEqual(commands.map(\.id), ["new-tab", "split-right", "split-below"])
+        XCTAssertEqual(commands.map(\.id), ["new"])
+        XCTAssertEqual(commands[0].title, "New Terminal")
+        XCTAssertEqual(commands[0].dispositionSupport, .allPaneTargets(default: .newTab))
 
-        XCTAssertEqual(commands[0].perform(nil), .handled)
-        XCTAssertEqual(commands[1].perform(nil), .handled)
-        XCTAssertEqual(commands[2].perform(nil), .handled)
+        XCTAssertEqual(commands[0].perform(nil, nil), .handled)
+        XCTAssertEqual(commands[0].perform(nil, .splitRight), .handled)
+        XCTAssertEqual(commands[0].perform(nil, .splitBelow), .handled)
+        XCTAssertEqual(commands[0].perform(nil, .newWindow), .handled)
 
-        XCTAssertEqual(context.openedPanes.map(\.disposition), [.newTab, .splitRight, .splitBelow])
+        XCTAssertEqual(context.openedPanes.map(\.disposition), [.newTab, .splitRight, .splitBelow, .newWindow])
         let payloads = context.openedPanes.compactMap { TerminalPanePayload.decode(from: $0.descriptor.payloadJSON) }
-        XCTAssertEqual(payloads.count, 3)
-        XCTAssertEqual(Set(payloads.map(\.sessionName)).count, 3)
+        XCTAssertEqual(payloads.count, 4)
+        XCTAssertEqual(Set(payloads.map(\.sessionName)).count, 4)
     }
 
     func testDuplicateDescriptorForSplitCreatesFreshSessionInSameDirectory() {
@@ -229,11 +232,26 @@ final class TerminalPluginTests: XCTestCase {
 }
 
 @MainActor
+private final class FakeTerminalNavigationHost: PluginNavigationHost {
+    var openedPanes: [(descriptor: PluginPaneDescriptor, disposition: PluginOpenDisposition?)] = []
+    var openedURLs: [URL] = []
+
+    func openPath(_ logicalPath: String, disposition: PluginOpenDisposition?) {}
+    func openURL(_ url: URL) { openedURLs.append(url) }
+    func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginOpenDisposition?) {
+        openedPanes.append((descriptor, disposition))
+    }
+}
+
+@MainActor
 private final class FakeTerminalHostContext: PluginHostContext {
-    var openedPanes: [(descriptor: PluginPaneDescriptor, disposition: PluginPaneOpenDisposition)] = []
+    let fakeNavigation = FakeTerminalNavigationHost()
+    var navigation: any PluginNavigationHost { fakeNavigation }
+    var openedPanes: [(descriptor: PluginPaneDescriptor, disposition: PluginOpenDisposition?)] {
+        fakeNavigation.openedPanes
+    }
 
     func mountPoints(for pluginID: String) -> [PluginMountPoint] { [] }
-    func noteProperties(for logicalPath: String) -> [String: String] { [:] }
     func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> PluginVirtualPage {
         PluginVirtualPage(nodes: [])
     }
@@ -245,10 +263,6 @@ private final class FakeTerminalHostContext: PluginHostContext {
     }
     func pollVirtualDelta(at logicalPath: String, sinceCursor: String?, timeoutMs: UInt32) async throws -> PluginProviderDelta? {
         nil
-    }
-    func openPath(_ logicalPath: String) {}
-    func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginPaneOpenDisposition) {
-        openedPanes.append((descriptor, disposition))
     }
 }
 #endif

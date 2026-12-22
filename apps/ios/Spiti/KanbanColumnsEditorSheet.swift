@@ -18,28 +18,25 @@ struct KanbanColumnsEditorSheet: View {
     @ObservedObject var store: WorkspaceStore
     @State private var draft: KanbanBoardConfig
     @State private var draftFilter: FilterGroup
-    @State private var draftArchived: ArchiveFilterMode
     @State private var selection: KanbanEditorSelection?
     @State private var detailNavigationPath = NavigationPath()
     @State private var compactNavigationPath = NavigationPath()
     @State private var didApplyInitialCompactNavigation = false
     private let initialSelection: KanbanEditorSelection?
-    let onSaveFilter: ((FilterGroup, ArchiveFilterMode) -> Void)?
+    let onSaveFilter: ((FilterGroup) -> Void)?
     let onSave: (KanbanBoardConfig) -> Void
 
     init(
         store: WorkspaceStore,
         config: KanbanBoardConfig,
         viewFilter: FilterGroup = FilterGroup(),
-        archived: ArchiveFilterMode = .exclude,
         initialSelection: KanbanEditorSelection? = nil,
-        onSaveFilter: ((FilterGroup, ArchiveFilterMode) -> Void)? = nil,
+        onSaveFilter: ((FilterGroup) -> Void)? = nil,
         onSave: @escaping (KanbanBoardConfig) -> Void
     ) {
         self.store = store
         self._draft = State(initialValue: config)
         self._draftFilter = State(initialValue: viewFilter)
-        self._draftArchived = State(initialValue: archived)
         self.initialSelection = initialSelection
         let resolvedInitial: KanbanEditorSelection
         if let initialSelection {
@@ -59,7 +56,7 @@ struct KanbanColumnsEditorSheet: View {
     }
 
     private var activeBoardFilterCount: Int {
-        draftFilter.visibleEditorNodes.count + (draftArchived != .exclude ? 1 : 0)
+        draftFilter.visibleEditorNodes.count
     }
 
     private var columnIssues: [String: String] {
@@ -110,7 +107,7 @@ struct KanbanColumnsEditorSheet: View {
     }
 
     private func saveAndDismiss() {
-        onSaveFilter?(draftFilter, draftArchived)
+        onSaveFilter?(draftFilter)
         onSave(draft.normalizedForSave())
         dismiss()
     }
@@ -271,30 +268,25 @@ struct KanbanColumnsEditorSheet: View {
     }
 
     private func boardFiltersDetailView(navigationPath: Binding<NavigationPath>) -> some View {
-        let hasActiveFilters = !draftFilter.visibleEditorNodes.isEmpty || draftArchived != .exclude
+        let hasActiveFilters = !draftFilter.visibleEditorNodes.isEmpty
         return List {
             if hasActiveFilters {
                 Section("Active") {
                     FilterBuilderActiveRows(
                         store: store,
-                        filter: $draftFilter,
-                        archived: $draftArchived,
-                        isRoot: true
+                        filter: $draftFilter
                     )
                 }
             }
 
             Section(hasActiveFilters ? "Add Filter" : "Filter By") {
-                FilterBuilderCategoryRows(
-                    includeArchived: true
-                )
+                FilterBuilderCategoryRows()
             }
         }
         .listStyle(.insetGrouped)
         .filterBuilderNavigationDestinations(
             store: store,
             filter: $draftFilter,
-            archived: $draftArchived,
             navigationPath: navigationPath
         )
         .navigationTitle("Board Filters")
@@ -727,8 +719,7 @@ struct KanbanColumnRuleEditorView: View {
                     Section {
                         FilterBuilderActiveRows(
                             store: store,
-                            filter: $column.filter,
-                            isRoot: true
+                            filter: $column.filter
                         )
                     } header: {
                         Text("Active")
@@ -741,9 +732,7 @@ struct KanbanColumnRuleEditorView: View {
                 }
 
                 Section {
-                    FilterBuilderCategoryRows(
-                        includeArchived: false
-                    )
+                    FilterBuilderCategoryRows()
                 } header: {
                     Text(column.hasMatchingCriteria ? "Add Filter" : "Filter By")
                 } footer: {

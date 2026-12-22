@@ -112,7 +112,6 @@ import io.f7z.spiti.SpitiApplication
 import io.f7z.spiti.calendar.CalendarMirrorKey
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.markdown.WorkspaceHashtags
-import io.f7z.spiti.domain.views.ArchiveFilterMode
 import io.f7z.spiti.domain.views.CalendarViewLayout
 import io.f7z.spiti.domain.views.DateFilterPreset
 import io.f7z.spiti.domain.views.DateWindowDirection
@@ -143,7 +142,6 @@ import io.f7z.spiti.domain.views.ViewRuleFormatter
 import io.f7z.spiti.domain.views.SortDirection
 import io.f7z.spiti.domain.views.SortKey
 import io.f7z.spiti.domain.views.SortSpec
-import io.f7z.spiti.domain.workspace.PathMetadataStore
 import io.f7z.spiti.domain.views.ViewStickyRetention
 import io.f7z.spiti.domain.views.TodoViewLayout
 import io.f7z.spiti.domain.workspace.HouseholdRoster
@@ -288,6 +286,10 @@ internal fun BrokenViewContent(
             title = "Nested View Extension"
             description = "“${resolution.basePath}” already extends another view. Only one level of extension is supported."
         }
+        is ViewResolution.InvalidDefinition -> {
+            title = "Invalid View"
+            description = resolution.message
+        }
         else -> {
             title = "View Removed"
             description = "This view is no longer available."
@@ -343,7 +345,6 @@ internal fun ViewScreen(
     roster: HouseholdRoster? = null,
     unseenPaths: Set<String> = emptySet(),
     groupPresenceByPath: Map<String, NotePresenceSummary> = emptyMap(),
-    pathMetadata: PathMetadataStore = PathMetadataStore(),
     sidebarNodes: List<WorkspaceSidebarNode> = emptyList(),
     activeScope: WorkspaceScope = WorkspaceScope.home,
     groupId: String? = null,
@@ -377,7 +378,6 @@ internal fun ViewScreen(
     var draftSort by remember(groupId, view.id) { mutableStateOf(view.sort) }
     var draftViewAs by remember(groupId, view.id) { mutableStateOf(view.viewAs) }
     var draftKanbanConfig by remember(groupId, view.id) { mutableStateOf(view.kanbanConfig) }
-    var draftArchived by remember(groupId, view.id) { mutableStateOf(view.archived) }
     var draftExtendsPath by remember(groupId, view.id) { mutableStateOf(view.extendsPath) }
     var draftPinned by remember(groupId, view.id) { mutableStateOf(view.isPinned) }
     var baseline by remember(groupId, view.id) { mutableStateOf(view) }
@@ -414,7 +414,6 @@ internal fun ViewScreen(
         draftTitle,
         draftIcon,
         draftFilter,
-        draftArchived,
         draftSort,
         draftViewAs,
         draftKanbanConfig,
@@ -431,7 +430,6 @@ internal fun ViewScreen(
             isPinned = draftPinned,
             icon = draftIcon,
             filter = draftFilter,
-            archived = draftArchived,
             sort = draftSort,
             viewAs = draftViewAs,
             kanbanConfig = draftKanbanConfig,
@@ -454,7 +452,6 @@ internal fun ViewScreen(
         draftTitle = view.title
         draftIcon = view.icon
         draftFilter = view.filter
-        draftArchived = view.archived
         draftSort = view.sort
         draftViewAs = view.viewAs
         draftKanbanConfig = view.kanbanConfig
@@ -528,7 +525,7 @@ internal fun ViewScreen(
         }
     }
 
-    val evalContext = remember(index, notesMap, kanbanIdentity, unseenPaths, roster, groupPresenceByPath, pathMetadata) {
+    val evalContext = remember(index, notesMap, kanbanIdentity, unseenPaths, roster, groupPresenceByPath) {
         ViewEvaluator.Context(
             index = index,
             textForPath = { notesMap[it].orEmpty() },
@@ -537,7 +534,6 @@ internal fun ViewScreen(
             currentMemberNames = kanbanIdentity.names,
             roster = roster,
             groupPresenceByPath = groupPresenceByPath,
-            pathMetadata = pathMetadata,
         )
     }
 
@@ -955,11 +951,6 @@ internal fun ViewScreen(
     if (showFilterSheet) {
         ViewFilterEditorSheet(
             filter = draftFilter,
-            archived = effectiveView.archived,
-            onArchivedChange = {
-                draftArchived = it
-                editedOptions = editedOptions + ViewDocument.Option.ARCHIVED
-            },
             index = index,
             roster = roster,
             sidebarNodes = sidebarNodes,
@@ -1605,8 +1596,6 @@ private enum class FilterEditorCategory(
 @Composable
 fun ViewFilterEditorSheet(
     filter: FilterGroup,
-    archived: ArchiveFilterMode = ArchiveFilterMode.EXCLUDE,
-    onArchivedChange: ((ArchiveFilterMode) -> Unit)? = null,
     index: WorkspaceIndex,
     roster: HouseholdRoster?,
     sidebarNodes: List<WorkspaceSidebarNode>,
@@ -1668,33 +1657,6 @@ fun ViewFilterEditorSheet(
                             modifier = Modifier.testTag("filter-clear-all-button"),
                         ) {
                             Text("Clear All")
-                        }
-                    }
-                }
-
-                if (onArchivedChange != null) {
-                    Text("Archived", style = MaterialTheme.typography.labelLarge)
-                    SingleChoiceSegmentedButtonRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("filter-archived-mode-picker"),
-                    ) {
-                        ArchiveFilterMode.entries.forEachIndexed { idx, mode ->
-                            SegmentedButton(
-                                selected = archived == mode,
-                                onClick = { onArchivedChange(mode) },
-                                shape = SegmentedButtonDefaults.itemShape(idx, ArchiveFilterMode.entries.size),
-                                modifier = Modifier.testTag("filter-archived-${mode.name.lowercase(Locale.ROOT)}"),
-                            ) {
-                                Text(
-                                    when (mode) {
-                                        ArchiveFilterMode.EXCLUDE -> "Hide"
-                                        ArchiveFilterMode.INCLUDE -> "Include"
-                                        ArchiveFilterMode.ONLY -> "Only"
-                                    },
-                                    maxLines = 1,
-                                )
-                            }
                         }
                     }
                 }

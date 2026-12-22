@@ -104,14 +104,6 @@ enum TodoSortStorage {
     static let storageKey = "todos-sort-order"
 }
 
-struct CompletedTodoUndo: Equatable, Identifiable {
-    let id = UUID()
-    let pagePath: String
-    let displayText: String
-    let checkedRawLine: String
-    let movedLineLocation: Int
-}
-
 struct WorkspaceTodoSnapshot: Equatable {
     static let empty = WorkspaceTodoSnapshot(
         groups: [],
@@ -147,9 +139,7 @@ struct WorkspaceTodoSnapshot: Equatable {
                 updatedAt: group.updatedAt,
                 lastPresence: sortContext.lastPresence(forPath: group.pagePath),
                 matchingCount: count,
-                properties: entry?.frontmatterProperties ?? group.frontmatterProperties,
-                pluginProperties: sortContext.pluginProperties(forPath: group.pagePath),
-                propertyRegistry: sortContext.propertyRegistry,
+                resolvedProperties: sortContext.properties(for: group.pagePath),
                 roster: sortContext.roster
             )
         }
@@ -157,6 +147,54 @@ struct WorkspaceTodoSnapshot: Equatable {
 }
 
 enum WorkspaceTodoExtractor {
+    /// Resolves effective completion state for link-only checklist items from each linked note's
+    /// canonical `checked` property (`linkedEntry?.checkedProperty ?? item.isChecked`), re-partitioning
+    /// `items` (open) vs `completedItems` (done) so counts and views stay consistent.
+    static func resolvingLinkedChecked(
+        groups: [WorkspaceTodoPageGroup],
+        pathCatalog: LogicalPathCatalog,
+        entryForLowerPath: (String) -> WorkspaceEntrySummary?
+    ) -> [WorkspaceTodoPageGroup] {
+        groups.map { group in
+            var open: [WorkspaceTodoItem] = []
+            var completed: [WorkspaceTodoItem] = []
+            var changed = false
+            for var item in group.allItems {
+                if let linked = WorkspaceIndex.linkedEntry(
+                    item.linkTarget,
+                    from: group.pagePath,
+                    pathCatalog: pathCatalog,
+                    entryForLowerPath: entryForLowerPath
+                ),
+                   let linkedChecked = linked.checkedProperty,
+                   linkedChecked != item.isChecked {
+                    item.isChecked = linkedChecked
+                    changed = true
+                }
+                if item.isChecked {
+                    completed.append(item)
+                } else {
+                    open.append(item)
+                }
+            }
+            guard changed else { return group }
+            return WorkspaceTodoPageGroup(
+                pagePath: group.pagePath,
+                title: group.title,
+                icon: group.icon,
+                isContact: group.isContact,
+                directoryLabel: group.directoryLabel,
+                topLevelFolder: group.topLevelFolder,
+                updatedAt: group.updatedAt,
+                pageTags: group.pageTags,
+                memberEntityIDs: group.memberEntityIDs,
+                frontmatterProperties: group.frontmatterProperties,
+                items: open,
+                completedItems: completed
+            )
+        }
+    }
+
     static func extractPageGroup(
         summary: WorkspaceEntrySummary,
         document: NoteDocument,

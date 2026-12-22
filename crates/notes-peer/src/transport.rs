@@ -14,6 +14,7 @@ use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 
 pub const ALPN: &[u8] = b"household/notes/loro/1";
 pub const BLOB_ALPN: &[u8] = b"household/notes/blobs/1";
+pub const BLOB_ALPN_V2: &[u8] = b"household/notes/blobs/2";
 pub const PAIRING_ALPN: &[u8] = b"household/notes/pair/1";
 const FRAME_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -25,7 +26,8 @@ pub enum PeerNetwork {
 
 impl PeerNetwork {
     pub async fn bind(&self, key: SecretKey, port: u16) -> Result<Endpoint> {
-        self.bind_with_alpns(key, port, &[ALPN, BLOB_ALPN]).await
+        self.bind_with_alpns(key, port, &[ALPN, BLOB_ALPN_V2, BLOB_ALPN])
+            .await
     }
 
     pub async fn bind_with_alpn(&self, key: SecretKey, port: u16, alpn: &[u8]) -> Result<Endpoint> {

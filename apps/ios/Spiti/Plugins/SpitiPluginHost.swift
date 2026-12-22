@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import NotesPeer
 import SpitiPluginKit
@@ -9,15 +10,17 @@ struct IdentifiedPluginSheet: Identifiable {
     let view: AnyView
 }
 
-/// Observes `SpitiPluginHost.presentedSheet` and presents plugin-owned SwiftUI sheets natively.
-struct PluginSheetPresenter: ViewModifier {
-    @ObservedObject var pluginHost: SpitiPluginHost
-
-    func body(content: Content) -> some View {
-        content.sheet(item: $pluginHost.presentedSheet) { sheet in
-            sheet.view
-        }
-    }
+/// Per-scene navigation and sheet routing registered by each `WorkspaceRootView`.
+@MainActor
+struct ScenePluginRouter {
+    let openPath: (_ logicalPath: String, _ disposition: PluginOpenDisposition?) -> Void
+    let openURL: (_ url: URL) -> Void
+    let openPluginPane: (_ descriptor: PluginPaneDescriptor, _ disposition: PluginOpenDisposition?) -> Void
+    let updatePluginPane: (_ paneID: UUID, _ title: String?, _ payloadJSON: String?) -> Void
+    let ownsPane: (_ paneID: UUID) -> Bool
+    let selectedLogicalPath: () -> String?
+    let presentSheet: (_ sheet: IdentifiedPluginSheet) -> Void
+    let dismissSheet: () -> Void
 }
 
 /// Central runtime plugin host for one `WorkspaceStore` / group.
@@ -28,7 +31,6 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     @Published private(set) var mountPoints: [PluginMountPoint] = []
     @Published private(set) var mounts: [FfiMountBinding] = []
     @Published private(set) var virtualChildrenByPath: [String: [PluginVirtualNode]] = [:]
-    @Published var presentedSheet: IdentifiedPluginSheet?
     @Published private(set) var noteDataRevision: Int = 0
     @Published private(set) var editorDecorationsRevision: Int = 0
 
@@ -47,31 +49,33 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     private let uiPlugins: [any SpitiUIPlugin]
     private weak var store: WorkspaceStore?
-    private var openPathHandler: ((String) -> Void)?
-    var openPluginPaneHandler: ((PluginPaneDescriptor, PluginPaneOpenDisposition) -> Void)?
-    var updatePluginPaneHandler: ((UUID, String?, String?) -> Void)?
+    private let sceneRegistry = SceneRegistry<ScenePluginRouter>()
+    private var activeSceneOverrideID: String?
+    private var presentedSheetSceneID: String?
+    private var noteIndexCancellable: AnyCancellable?
     private var lastSyncedPeerID: ObjectIdentifier?
     private var localConfigObserver: NSObjectProtocol?
     private var activeComputedMetadataPluginIDs: Set<String> = []
-    var selectedLogicalPathProvider: (() -> String?)?
     var editorPanes: [UUID: EditorPaneBinding] = [:]
 
+    private lazy var workspaceBridge: SpitiPluginWorkspaceBridge = SpitiPluginWorkspaceBridge(host: self)
+    private lazy var navigationBridge: SpitiPluginSceneNavigationBridge = SpitiPluginSceneNavigationBridge(host: self)
     private lazy var noteDataBridge: SpitiPluginNoteDataBridge = SpitiPluginNoteDataBridge(host: self)
     private lazy var editorBridge: SpitiPluginEditorBridge = SpitiPluginEditorBridge(host: self)
 
+    var workspace: any PluginWorkspaceHost { workspaceBridge }
+    var navigation: any PluginNavigationHost { navigationBridge }
     var noteData: any PluginNoteDataHost { noteDataBridge }
     var editor: any PluginEditorHost { editorBridge }
 
     init(
         store: WorkspaceStore? = nil,
         uiPlugins: [any SpitiUIPlugin]? = nil,
-        enabledPluginIDs: Set<String> = [],
-        openPathHandler: ((String) -> Void)? = nil
+        enabledPluginIDs: Set<String> = []
     ) {
         self.store = store
         self.uiPlugins = uiPlugins ?? GeneratedPluginRegistry.compiledUIPlugins()
         self.enabledPluginIDs = enabledPluginIDs
-        self.openPathHandler = openPathHandler
         self.localConfigObserver = NotificationCenter.default.addObserver(
             forName: Notification.Name("SpitiPluginLocalConfigDidChange"),
             object: nil,
@@ -94,10 +98,9 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         }
     }
 
-    func attach(store: WorkspaceStore, openPathHandler: @escaping (String) -> Void) {
+    func attach(store: WorkspaceStore) {
         self.store = store
-        self.openPathHandler = openPathHandler
-        store.onWorkspaceIndexDidChange = { [weak self] in
+        self.noteIndexCancellable = store.noteIndexDidChange.sink { [weak self] in
             self?.syncComputedMetadataLifecycle(forceNotifyActive: true)
         }
         cachedEditorDecorations.removeAll()
@@ -105,6 +108,29 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             plugin.onHostAttached(context: self)
         }
         refreshFromStore()
+    }
+
+    @discardableResult
+    func registerScene(sceneID: String, router: ScenePluginRouter, token: UUID = UUID()) -> UUID {
+        sceneRegistry.register(sceneID: sceneID, entry: router, token: token)
+    }
+
+    func unregisterScene(sceneID: String, token: UUID? = nil) {
+        sceneRegistry.unregister(sceneID: sceneID, token: token)
+    }
+
+    func withActiveScene<T>(_ sceneID: String, perform body: () -> T) -> T {
+        let previous = activeSceneOverrideID
+        activeSceneOverrideID = sceneID
+        defer { activeSceneOverrideID = previous }
+        return body()
+    }
+
+    fileprivate var activeSceneRouter: ScenePluginRouter? {
+        if let overrideID = activeSceneOverrideID, let entry = sceneRegistry.entry(for: overrideID) {
+            return entry
+        }
+        return sceneRegistry.activeEntry
     }
 
     private struct CachedEditorDecorationsEntry {
@@ -302,7 +328,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     func registeredFenceLanguages(for pluginIDs: Set<String>) -> Set<String> {
         var langs = Set<String>()
         for plugin in uiPlugins where pluginIDs.contains(plugin.pluginID) {
-            guard let provider = plugin as? any PluginFencedBlockProviding else { continue }
+            guard let provider = plugin as? any PluginBlockProviding else { continue }
             for lang in provider.registeredFenceLanguages {
                 langs.insert(lang.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
             }
@@ -315,9 +341,11 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     func setPluginEnabled(_ pluginID: String, enabled: Bool) throws {
-        guard let peer = store?.notes else { return }
-        try peer.setPluginEnabled(pluginId: pluginID, enabled: enabled)
-        refreshFromStore()
+        guard let store else { return }
+        try store.setPluginEnabled(pluginID, enabled: enabled)
+        if store.pluginHost !== self {
+            refreshFromStore()
+        }
     }
 
     func setPluginLocalConfig(pluginID: String, configJSON: String) throws {
@@ -381,6 +409,10 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         }
     }
 
+    func hasVirtualPath(_ logicalPath: String) -> Bool {
+        isKnownVirtualOrUnavailablePath(logicalPath)
+    }
+
     func loadVirtualChildrenIfNeeded(for logicalPath: String) {
         guard virtualChildrenByPath[logicalPath] == nil else { return }
         Task { @MainActor [weak self] in
@@ -437,18 +469,44 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         }
     }
 
-    func makeFencedBlockView(language: String, source: String, noteLogicalPath: String) -> AnyView? {
+    func acceptsBlockFocus(language: String, source: String, allowsEditing: Bool) -> Bool {
         let lower = language.lowercased()
         for plugin in enabledUIPlugins {
-            guard let provider = plugin as? any PluginFencedBlockProviding else { continue }
+            guard let provider = plugin as? any PluginBlockProviding else { continue }
             let matches = provider.registeredFenceLanguages.contains {
                 $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == lower
             }
             guard matches else { continue }
-            if let view = provider.makeFencedBlockView(
-                language: lower,
-                source: source,
-                noteLogicalPath: noteLogicalPath,
+            if provider.acceptsBlockFocus(language: lower, source: source, allowsEditing: allowsEditing) {
+                return true
+            }
+        }
+        return false
+    }
+
+    func makeBlockView(
+        input: PluginBlockInput,
+        actions: PluginBlockActions
+    ) -> AnyView? {
+        let lower = input.language.lowercased()
+        let normalizedInput = PluginBlockInput(
+            language: lower,
+            source: input.source,
+            noteLogicalPath: input.noteLogicalPath,
+            isSelected: input.isSelected,
+            isFocused: input.isFocused,
+            allowsEditing: input.allowsEditing,
+            focusRequest: input.focusRequest
+        )
+        for plugin in enabledUIPlugins {
+            guard let provider = plugin as? any PluginBlockProviding else { continue }
+            let matches = provider.registeredFenceLanguages.contains {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == lower
+            }
+            guard matches else { continue }
+            if let view = provider.makeBlockView(
+                input: normalizedInput,
+                actions: actions,
                 context: self
             ) {
                 return view
@@ -501,6 +559,23 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         try Self.validatedLauncherCommands(for: enabledUIPlugins, context: self)
     }
 
+    private static func wrapLauncherCommand(
+        _ cmd: PluginLauncherCommand,
+        pluginDisplayName: String
+    ) -> PluginLauncherCommand {
+        let prefix = "\(pluginDisplayName): "
+        let prefixedTitle = cmd.title.hasPrefix(prefix) ? cmd.title : "\(prefix)\(cmd.title)"
+        return PluginLauncherCommand(
+            id: cmd.id,
+            title: prefixedTitle,
+            subtitle: cmd.subtitle,
+            systemImage: cmd.systemImage,
+            acceptsPathInput: cmd.acceptsPathInput,
+            dispositionSupport: cmd.dispositionSupport,
+            perform: cmd.perform
+        )
+    }
+
     static func validatedLauncherCommands(
         for plugins: [any SpitiUIPlugin],
         context: any PluginHostContext
@@ -509,7 +584,6 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         var results: [HostPluginLauncherCommand] = []
         for plugin in plugins {
             guard let provider = plugin as? any PluginLauncherCommandProviding else { continue }
-            let prefix = "\(plugin.displayName): "
             for cmd in provider.launcherCommands(context: context) {
                 let canonical = try CommandID.validatedPluginCommandID(
                     pluginID: plugin.pluginID,
@@ -518,20 +592,11 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                 guard seen.insert(canonical).inserted else {
                     throw CommandID.PluginCommandValidationError.duplicateCanonicalID(canonical)
                 }
-                let prefixedTitle = cmd.title.hasPrefix(prefix) ? cmd.title : "\(prefix)\(cmd.title)"
-                let wrapped = PluginLauncherCommand(
-                    id: cmd.id,
-                    title: prefixedTitle,
-                    subtitle: cmd.subtitle,
-                    systemImage: cmd.systemImage,
-                    acceptsPathInput: cmd.acceptsPathInput,
-                    perform: cmd.perform
-                )
                 results.append(
                     HostPluginLauncherCommand(
                         pluginID: plugin.pluginID,
                         canonicalCommandID: canonical,
-                        command: wrapped
+                        command: wrapLauncherCommand(cmd, pluginDisplayName: plugin.displayName)
                     )
                 )
             }
@@ -544,7 +609,6 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         var results: [HostPluginLauncherCommand] = []
         for plugin in enabledUIPlugins {
             guard let provider = plugin as? any PluginLauncherCommandProviding else { continue }
-            let prefix = "\(plugin.displayName): "
             for cmd in provider.launcherCommands(context: self) {
                 guard let canonical = try? CommandID.validatedPluginCommandID(
                     pluginID: plugin.pluginID,
@@ -553,20 +617,11 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                     assertionFailure("Invalid or duplicate plugin launcher command '\(cmd.id)' on plugin '\(plugin.pluginID)'")
                     continue
                 }
-                let prefixedTitle = cmd.title.hasPrefix(prefix) ? cmd.title : "\(prefix)\(cmd.title)"
-                let wrapped = PluginLauncherCommand(
-                    id: cmd.id,
-                    title: prefixedTitle,
-                    subtitle: cmd.subtitle,
-                    systemImage: cmd.systemImage,
-                    acceptsPathInput: cmd.acceptsPathInput,
-                    perform: cmd.perform
-                )
                 results.append(
                     HostPluginLauncherCommand(
                         pluginID: plugin.pluginID,
                         canonicalCommandID: canonical,
-                        command: wrapped
+                        command: Self.wrapLauncherCommand(cmd, pluginDisplayName: plugin.displayName)
                     )
                 )
             }
@@ -609,24 +664,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     var activeGroupID: String? { store?.groupID?.uuidString }
 
     var selectedLogicalPath: String? {
-        selectedLogicalPathProvider?()
-    }
-
-    func pathExists(_ logicalPath: String) -> Bool {
-        let trimmed = logicalPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        let normalized = trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
-        if isKnownVirtualOrUnavailablePath(normalized) {
-            return true
-        }
-        guard let store else { return false }
-        if store.pathCatalog.resolveStoragePath(forLogical: normalized) != nil {
-            return true
-        }
-        let dirPrefix = String(normalized.dropFirst()).lowercased() + "/"
-        return store.index.entries.contains { entry in
-            entry.path.lowercased().hasPrefix(dirPrefix)
-        }
+        sceneRegistry.activeEntry?.selectedLogicalPath()
     }
 
     func mountPoints(for pluginID: String) -> [PluginMountPoint] {
@@ -675,61 +713,29 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     func presentSheet(_ view: AnyView) {
-        presentedSheet = IdentifiedPluginSheet(view: view)
+        let targetSceneID = activeSceneOverrideID ?? sceneRegistry.activeSceneID
+        presentedSheetSceneID = targetSceneID
+        activeSceneRouter?.presentSheet(IdentifiedPluginSheet(view: view))
     }
 
     func dismissSheet() {
-        presentedSheet = nil
+        if let sceneID = presentedSheetSceneID, let router = sceneRegistry.entry(for: sceneID) {
+            presentedSheetSceneID = nil
+            router.dismissSheet()
+            return
+        }
+        presentedSheetSceneID = nil
+        for router in sceneRegistry.allEntries {
+            router.dismissSheet()
+        }
     }
 
-    func noteProperties(for logicalPath: String) -> [String: String] {
-        guard let store else { return [:] }
-        guard let storagePath = store.pathCatalog.resolveStoragePath(forLogical: logicalPath) else {
-            return [:]
+    fileprivate func propertyValue(_ observation: PropertyObservation) -> String? {
+        if observation.provider == .history, observation.propertyType == .entityMember {
+            guard case .entityMember(_, let label) = PropertySchema.parseValue(observation.raw, as: .entityMember) else { return nil }
+            return label
         }
-        var merged: [String: String] = [:]
-        if let summary = store.index.entries.first(where: { $0.path == storagePath }) {
-            for (k, v) in summary.frontmatterProperties {
-                let canonical = WorkspaceSearchIndex.canonicalPropertyKey(k)
-                if pluginOwnedPropertyKeys.contains(canonical) { continue }
-                merged[k] = v
-            }
-        }
-        if let pluginProps = store.pathMetadata.pluginPropertySnapshot()[storagePath.lowercased()] {
-            for (k, v) in pluginProps {
-                merged[k] = v
-            }
-        }
-        return merged
-    }
-
-    func noteBindings(propertyKey: String) -> [(logicalPath: String, value: String)] {
-        guard let store else { return [] }
-        let targetCanonical = WorkspaceSearchIndex.canonicalPropertyKey(propertyKey)
-        let targetLower = propertyKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !targetCanonical.isEmpty else { return [] }
-        let pluginSnapshot = store.pathMetadata.pluginPropertySnapshot()
-        let isPluginOwned = pluginOwnedPropertyKeys.contains(targetCanonical)
-        var bindings: [(logicalPath: String, value: String)] = []
-        for entry in store.linkMetadata.entries {
-            let pluginValue = pluginSnapshot[entry.path.lowercased()]?[targetCanonical]
-            let rawValue: String?
-            if isPluginOwned {
-                rawValue = pluginValue
-            } else {
-                rawValue = pluginValue
-                    ?? entry.frontmatterProperties[targetLower]
-                    ?? entry.frontmatterProperties[targetCanonical]
-                    ?? entry.frontmatterProperties.first(where: {
-                        WorkspaceSearchIndex.canonicalPropertyKey($0.key) == targetCanonical
-                    })?.value
-            }
-            guard let trimmed = rawValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !trimmed.isEmpty else { continue }
-            let logicalPath = store.pathCatalog.logicalPath(forStorage: entry.path)
-            bindings.append((logicalPath: logicalPath, value: trimmed))
-        }
-        return bindings
+        return observation.raw
     }
 
     func listVirtualChildren(
@@ -799,25 +805,9 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         }
     }
 
-    func noteBody(for logicalPath: String) -> String? {
-        guard let store,
-              let storagePath = store.pathCatalog.resolveStoragePath(forLogical: logicalPath),
-              store.exists(storagePath) else {
-            return nil
-        }
-        return store.text(for: storagePath)
-    }
-
-    func openPath(_ logicalPath: String) {
-        openPathHandler?(logicalPath)
-    }
-
-    func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginPaneOpenDisposition) {
-        openPluginPaneHandler?(descriptor, disposition)
-    }
-
     func updatePluginPane(paneID: UUID, title: String?, payloadJSON: String?) {
-        updatePluginPaneHandler?(paneID, title, payloadJSON)
+        let router = sceneRegistry.allEntries.first(where: { $0.ownsPane(paneID) }) ?? sceneRegistry.activeEntry
+        router?.updatePluginPane(paneID, title, payloadJSON)
     }
 
     var groupMembers: [PluginGroupMember] {
@@ -1198,5 +1188,278 @@ final class SpitiPluginEditorBridge: PluginEditorHost {
 
     func focusEditorDecoration(_ key: PluginScopedID, logicalPath: String) {
         host?.dispatchEditorCommand(.focusDecoration(key), forLogicalPath: logicalPath)
+    }
+}
+
+@MainActor
+final class SpitiPluginWorkspaceBridge: PluginWorkspaceHost {
+    private weak var host: SpitiPluginHost?
+
+    init(host: SpitiPluginHost) {
+        self.host = host
+    }
+
+    var metadataRevision: Int {
+        host?.hostStore?.workspaceMetadataRevision ?? 0
+    }
+
+    var metadataRevisionPublisher: AnyPublisher<Int, Never> {
+        host?.hostStore?.workspaceMetadataRevisionSubject.eraseToAnyPublisher()
+            ?? Empty(completeImmediately: false).eraseToAnyPublisher()
+    }
+
+    func pathExists(_ logicalPath: String) -> Bool {
+        guard let store = host?.hostStore else {
+            let trimmed = logicalPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return false }
+            let normalized = trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
+            return host?.isKnownVirtualOrUnavailablePath(normalized) == true
+        }
+        switch store.resolveTarget(forLogicalPath: logicalPath) {
+        case .root, .virtualPlugin, .note, .folder, .storageCollision:
+            return true
+        case .missing, .invalidPath:
+            return false
+        }
+    }
+
+    func noteSummary(for logicalPath: String) -> PluginNoteSummary? {
+        guard let store = host?.hostStore,
+              let storagePath = store.pathCatalog.resolveStoragePath(forLogical: logicalPath) else {
+            return nil
+        }
+        return summary(forStoragePath: storagePath, in: store)
+    }
+
+    func noteBody(for logicalPath: String) -> String? {
+        guard let store = host?.hostStore,
+              let storagePath = store.pathCatalog.resolveStoragePath(forLogical: logicalPath),
+              store.exists(storagePath) else {
+            return nil
+        }
+        return store.text(for: storagePath)
+    }
+
+    func noteBindings(propertyKey: String) -> [(logicalPath: String, value: String)] {
+        guard let host, let store = host.hostStore else { return [] }
+        let key = PropertySchema.normalizeKey(propertyKey)
+        guard !key.isEmpty else { return [] }
+        let observations = store.queryPropertyRows
+        return store.linkMetadata.entries.compactMap { entry in
+            guard !entry.isArchived else { return nil }
+            if let observation = observations.observation(for: key, path: entry.path),
+               let value = host.propertyValue(observation), !value.isEmpty {
+                return (store.pathCatalog.logicalPath(forStorage: entry.path), value)
+            }
+            let pluginProps = store.pathMetadata.pluginProperties(forStoragePath: entry.path)
+            if let value = pluginProps[key], !value.isEmpty {
+                return (store.pathCatalog.logicalPath(forStorage: entry.path), value)
+            }
+            return nil
+        }
+    }
+
+    func resolveNote(target: String, relativeTo sourceLogicalPath: String) -> PluginNoteSummary? {
+        guard let store = host?.hostStore else { return nil }
+        let sourceStoragePath: String
+        if let existing = store.pathCatalog.resolveStoragePath(forLogical: sourceLogicalPath) {
+            sourceStoragePath = existing
+        } else {
+            switch store.pathCatalog.resolveForWrite(logicalPath: sourceLogicalPath) {
+            case .existing(let path), .create(let path):
+                sourceStoragePath = path
+            case .invalidPath, .storageCollision:
+                return nil
+            }
+        }
+        guard let targetStoragePath = store.pathCatalog.resolveNoteLink(target, from: sourceStoragePath) else {
+            return nil
+        }
+        return summary(forStoragePath: targetStoragePath, in: store)
+    }
+
+    func noteIcon(for logicalPath: String) -> PluginNoteIcon? {
+        guard let store = host?.hostStore,
+              let storagePath = store.pathCatalog.resolveStoragePath(forLogical: logicalPath) else {
+            return nil
+        }
+        let entry = store.linkMetadataEntry(forPath: storagePath)
+        switch store.resolvedNoteIcon(forPath: storagePath, frontmatterIcon: entry?.icon) {
+        case .text(let value):
+            return .text(value)
+        case .imageAsset(let assetPath):
+            #if canImport(UIKit)
+            guard let image = store.image(for: assetPath) else { return nil }
+            let cacheKey = "\(WorkspaceMedia.cacheKey(namespace: store.cacheNamespace, assetPath: assetPath))@\(store.assetRevisionTick)"
+            return .image(cacheKey: cacheKey, image: image)
+            #else
+            return nil
+            #endif
+        case nil:
+            return nil
+        }
+    }
+
+    func searchNotes(query: String, limit: Int) -> [PluginNoteSummary] {
+        guard let store = host?.hostStore, limit > 0 else { return [] }
+        let matches = store.searchNoteSummaries(
+            query: query,
+            limit: limit,
+            excludingPath: nil,
+            includeViews: false,
+            allowEmptyQuery: true
+        )
+        return matches.compactMap { summary(for: $0, in: store) }
+    }
+
+    func setNoteProperty(for logicalPath: String, key: String, value: String) throws {
+        guard let store = host?.hostStore else {
+            throw PluginWorkspaceError.saveFailed("Workspace unavailable")
+        }
+        guard let storagePath = store.pathCatalog.resolveStoragePath(forLogical: logicalPath),
+              store.exists(storagePath) else {
+            throw PluginWorkspaceError.noteNotFound(logicalPath)
+        }
+        do {
+            try store.setNoteProperty(atStoragePath: storagePath, key: key, value: value, nudgeSync: true)
+        } catch {
+            throw Self.translateWriteError(error, logicalPath: logicalPath, key: key)
+        }
+    }
+
+    func removeNoteProperty(for logicalPath: String, key: String) throws {
+        guard let store = host?.hostStore else {
+            throw PluginWorkspaceError.saveFailed("Workspace unavailable")
+        }
+        guard let storagePath = store.pathCatalog.resolveStoragePath(forLogical: logicalPath),
+              store.exists(storagePath) else {
+            throw PluginWorkspaceError.noteNotFound(logicalPath)
+        }
+        do {
+            try store.removeNoteProperty(atStoragePath: storagePath, key: key, nudgeSync: true)
+        } catch {
+            throw Self.translateWriteError(error, logicalPath: logicalPath, key: key)
+        }
+    }
+
+    @discardableResult
+    func createNote(at logicalPath: String, content: String) throws -> String {
+        guard let store = host?.hostStore else {
+            throw PluginWorkspaceError.saveFailed("Workspace unavailable")
+        }
+        do {
+            return try store.createNote(atLogicalPath: logicalPath, content: content)
+        } catch {
+            throw Self.translateWriteError(error, logicalPath: logicalPath)
+        }
+    }
+
+    func canArchive(_ logicalPath: String) -> Bool {
+        guard let store = host?.hostStore,
+              let storagePath = store.pathCatalog.resolveStoragePath(forLogical: logicalPath),
+              store.exists(storagePath) else {
+            return false
+        }
+        return store.canArchive(path: storagePath)
+    }
+
+    func setArchived(_ archived: Bool, for logicalPath: String) throws {
+        guard let store = host?.hostStore else {
+            throw PluginWorkspaceError.saveFailed("Workspace unavailable")
+        }
+        guard let storagePath = store.pathCatalog.resolveStoragePath(forLogical: logicalPath),
+              store.exists(storagePath) else {
+            throw PluginWorkspaceError.noteNotFound(logicalPath)
+        }
+        do {
+            try store.setArchived(archived, path: storagePath)
+        } catch {
+            throw Self.translateWriteError(error, logicalPath: logicalPath)
+        }
+    }
+
+    private func summary(forStoragePath storagePath: String, in store: WorkspaceStore) -> PluginNoteSummary? {
+        guard let entry = store.linkMetadataEntry(forPath: storagePath) else { return nil }
+        return summary(for: entry, in: store)
+    }
+
+    private func summary(for entry: WorkspaceEntrySummary, in store: WorkspaceStore) -> PluginNoteSummary {
+        var properties: [String: String] = [:]
+        if let row = store.queryPropertyRows.row(for: entry.path), let host {
+            for (key, observation) in row {
+                if let value = host.propertyValue(observation) {
+                    properties[key] = value
+                }
+            }
+        }
+        let pluginProps = store.pathMetadata.pluginProperties(forStoragePath: entry.path)
+        for (key, value) in pluginProps where properties[key] == nil {
+            properties[key] = value
+        }
+        return PluginNoteSummary(
+            logicalPath: store.pathCatalog.logicalPath(forStorage: entry.path),
+            title: entry.title,
+            properties: properties,
+            isArchived: entry.isArchived,
+            createdAt: entry.createdAt,
+            updatedAt: entry.updatedAt > .distantPast ? entry.updatedAt : nil
+        )
+    }
+
+    private static func translateWriteError(
+        _ error: Error,
+        logicalPath: String,
+        key: String? = nil
+    ) -> PluginWorkspaceError {
+        if let writeError = error as? WorkspaceWriteError {
+            switch writeError {
+            case .noteNotFound:
+                return .noteNotFound(logicalPath)
+            case .noteAlreadyExists(let existing):
+                return .noteAlreadyExists(existing)
+            case .invalidPath(let detail):
+                return .invalidLogicalPath(detail)
+            case .readOnlyPropertyKey(let rejectedKey):
+                return .readOnlyPropertyKey(rejectedKey)
+            case .propertiesNotEditable:
+                return .propertiesNotEditable(logicalPath)
+            case .cannotArchiveRoot:
+                return .cannotArchive(logicalPath)
+            case .saveFailed(let detail):
+                return .saveFailed(detail)
+            }
+        }
+        if let editError = error as? NoteDocument.EditError {
+            switch editError {
+            case .reservedKey:
+                return .readOnlyPropertyKey(key ?? editError.localizedDescription)
+            case .unavailable, .unsupportedProperty:
+                return .propertiesNotEditable(logicalPath)
+            case .invalidKey, .duplicateKey, .missingProperty, .invalidIcon:
+                return .saveFailed(editError.localizedDescription)
+            }
+        }
+        return .saveFailed(error.localizedDescription)
+    }
+}
+
+@MainActor
+final class SpitiPluginSceneNavigationBridge: PluginNavigationHost {
+    private weak var host: SpitiPluginHost?
+
+    init(host: SpitiPluginHost) {
+        self.host = host
+    }
+
+    func openPath(_ logicalPath: String, disposition: PluginOpenDisposition?) {
+        host?.activeSceneRouter?.openPath(logicalPath, disposition)
+    }
+
+    func openURL(_ url: URL) {
+        host?.activeSceneRouter?.openURL(url)
+    }
+
+    func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginOpenDisposition?) {
+        host?.activeSceneRouter?.openPluginPane(descriptor, disposition)
     }
 }

@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -12,7 +12,13 @@ use rusqlite::{
 };
 use tokio::sync::watch;
 
-use crate::{group::PEOPLE_ROOM, search_index, workspace::CATALOG_ROOM};
+use crate::{
+    group::PEOPLE_ROOM,
+    logical_path::{LogicalPath, PathResolver},
+    search_index,
+    workspace::CATALOG_ROOM,
+    workspace_path::WorkspacePath,
+};
 
 const MAX_CHANGE_LOG: usize = 256;
 
@@ -201,6 +207,232 @@ fn search_catalog_entries_from_conn(db: &Connection) -> Result<Vec<(String, Stri
         .map_err(Into::into)
 }
 
+/// Canonical lookup and active discovery over the same file catalog observation.
+/// An archived file remains available to exact lookups but is absent from discovery.
+pub struct FileCatalog {
+    resolver: PathResolver,
+    paths: Vec<WorkspacePath>,
+    notes: Vec<CatalogNote>,
+    by_path: HashMap<String, usize>,
+    archived_roots: HashMap<String, WorkspacePath>,
+    winners: HashMap<String, crate::workspace::CatalogEntry>,
+    claim_paths: HashMap<uuid::Uuid, String>,
+}
+
+pub struct CatalogNote {
+    pub room: String,
+    pub path: WorkspacePath,
+    pub timestamps: Option<(i64, i64)>,
+}
+
+impl FileCatalog {
+    fn capture(db: &Connection, author: u64) -> Result<Self> {
+        let mut stmt = db.prepare_cached(
+            "SELECT sc.room, sc.path, rc.room IS NOT NULL, sn.is_directly_archived,
+                    sn.created_at_ms, sn.updated_at_ms
+             FROM search_catalog sc
+             LEFT JOIN room_checkpoint rc ON rc.room = sc.room
+             LEFT JOIN search_note sn ON sn.room = sc.room
+             ORDER BY sc.room",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, bool>(2)?,
+                row.get::<_, Option<bool>>(3)?,
+                row.get::<_, Option<i64>>(4)?
+                    .zip(row.get::<_, Option<i64>>(5)?)
+                    .filter(|(created, _)| *created > 0),
+            ))
+        })?;
+
+        let mut paths = Vec::new();
+        let mut notes = Vec::new();
+        let mut direct_archives = Vec::new();
+        let mut winners = HashMap::new();
+        let mut claim_paths = HashMap::new();
+        for row in rows {
+            let (room, raw_path, exists, directly_archived, timestamps) = row?;
+            let path = WorkspacePath::parse(&raw_path)?;
+            let room_id = room
+                .strip_prefix("note/")
+                .context("invalid note room in file catalog")?;
+            let document = uuid::Uuid::parse_str(room_id)?;
+            let key = path.comparison_key();
+            claim_paths.insert(document, key.clone());
+            if winners.contains_key(&key) {
+                continue;
+            }
+            winners.insert(
+                key,
+                crate::workspace::CatalogEntry {
+                    document,
+                    path: path.clone(),
+                },
+            );
+            paths.push(path.clone());
+            if exists {
+                let directly_archived = match directly_archived {
+                    Some(value) => value,
+                    None => {
+                        let checkpoint = load_room_from_conn(db, author, &room)?;
+                        let markdown = checkpoint.document.get_text("content").to_string();
+                        search_index::note_is_directly_archived(&markdown)
+                    }
+                };
+                if directly_archived {
+                    direct_archives.push(path.clone());
+                }
+                notes.push(CatalogNote {
+                    room,
+                    path,
+                    timestamps,
+                });
+            }
+        }
+
+        let resolver = PathResolver::new(&paths);
+        let archive_roots = direct_archives
+            .into_iter()
+            .filter_map(|path| {
+                let logical = resolver.logical_for_storage(&path);
+                logical.parent().map(|_| (logical.comparison_key(), path))
+            })
+            .collect();
+        let by_path = notes
+            .iter()
+            .enumerate()
+            .map(|(index, note)| (note.path.comparison_key(), index))
+            .collect();
+        Ok(Self {
+            resolver,
+            paths,
+            notes,
+            by_path,
+            archived_roots: archive_roots,
+            winners,
+            claim_paths,
+        })
+    }
+
+    pub fn editor_notes(&self) -> impl Iterator<Item = &CatalogNote> {
+        self.notes.iter()
+    }
+
+    pub fn active_paths(&self) -> impl Iterator<Item = &WorkspacePath> {
+        self.paths.iter().filter(|path| !self.is_archived(path))
+    }
+
+    pub fn resolver(&self) -> &PathResolver {
+        &self.resolver
+    }
+
+    pub fn winning_claim_at(
+        &self,
+        path: &WorkspacePath,
+    ) -> Option<&crate::workspace::CatalogEntry> {
+        self.winners.get(&path.comparison_key())
+    }
+
+    /// Returns the winning claim at a document's path, including when that document lost.
+    pub fn winning_claim_for(
+        &self,
+        document: uuid::Uuid,
+    ) -> Option<&crate::workspace::CatalogEntry> {
+        self.winners.get(self.claim_paths.get(&document)?)
+    }
+
+    pub fn winning_claims(&self) -> impl Iterator<Item = &crate::workspace::CatalogEntry> {
+        self.winners.values()
+    }
+
+    /// Archived claims participate only when the caller supplied their exact logical path.
+    pub fn discoverable_claims<'a>(
+        &'a self,
+        exact: Option<&'a LogicalPath>,
+    ) -> impl Iterator<Item = &'a crate::workspace::CatalogEntry> + 'a {
+        let exact_key = exact.map(LogicalPath::comparison_key);
+        self.winning_claims().filter(move |entry| {
+            let logical = self.resolver.logical_for_storage(&entry.path);
+            exact_key
+                .as_ref()
+                .is_some_and(|key| *key == logical.comparison_key())
+                || !self.is_logical_path_archived(&logical)
+        })
+    }
+
+    pub fn exact(&self, path: &WorkspacePath) -> Option<&CatalogNote> {
+        self.by_path
+            .get(&path.comparison_key())
+            .map(|index| &self.notes[*index])
+    }
+
+    pub fn is_archived(&self, path: &WorkspacePath) -> bool {
+        self.is_archived_with_previous_content(path, None)
+    }
+
+    pub fn archive_ancestor(&self, path: &WorkspacePath) -> Option<&WorkspacePath> {
+        self.logical_archive_ancestor(&self.resolver.logical_for_storage(path))
+    }
+
+    pub fn logical_archive_ancestor(&self, path: &LogicalPath) -> Option<&WorkspacePath> {
+        let mut ancestor = path.parent();
+        let mut archived = None;
+        while let Some(candidate) = ancestor {
+            if let Some(path) = self.archived_roots.get(&candidate.comparison_key()) {
+                archived = Some(path);
+            }
+            ancestor = candidate.parent();
+        }
+        archived
+    }
+
+    pub fn archive_ancestors(&self) -> HashMap<String, String> {
+        self.paths
+            .iter()
+            .filter_map(|path| {
+                self.archive_ancestor(path)
+                    .map(|ancestor| (path.as_str().to_owned(), ancestor.as_str().to_owned()))
+            })
+            .collect()
+    }
+
+    pub fn is_archived_with_previous_content(
+        &self,
+        path: &WorkspacePath,
+        previous: Option<&str>,
+    ) -> bool {
+        let logical = self.resolver.logical_for_storage(path);
+        if logical.parent().is_some()
+            && previous.is_some_and(|markdown| search_index::note_is_directly_archived(markdown))
+        {
+            return true;
+        }
+        self.is_logical_path_archived(&logical)
+    }
+
+    fn is_logical_path_archived(&self, logical: &LogicalPath) -> bool {
+        let mut ancestor = Some(logical.clone());
+        while let Some(candidate) = ancestor {
+            if self
+                .archived_roots
+                .contains_key(&candidate.comparison_key())
+            {
+                return true;
+            }
+            ancestor = candidate.parent();
+        }
+        false
+    }
+
+    pub fn active(&self) -> impl Iterator<Item = &CatalogNote> {
+        self.notes
+            .iter()
+            .filter(|note| !self.is_archived(&note.path))
+    }
+}
+
 /// Active SQLite WAL read transaction on a `CheckpointReader`, guaranteeing
 /// all queries within the transaction observe one atomic committed snapshot.
 pub struct CheckpointReadTx<'a> {
@@ -230,12 +462,17 @@ impl<'a> CheckpointReadTx<'a> {
         search_catalog_entries_from_conn(self.tx)
     }
 
-    /// Returns `(room, path, Option<(created_at_ms, updated_at_ms)>)` for all live catalog notes
-    /// that have a local checkpoint in deterministic lowest-UUID order (`ORDER BY sc.room ASC`).
-    /// Timestamps are `None` only if `search_note` has not indexed that room yet.
-    pub fn list_indexed_notes(&self) -> Result<Vec<(String, String, Option<(i64, i64)>)>> {
+    pub fn file_catalog(&self) -> Result<FileCatalog> {
+        FileCatalog::capture(self.tx, self.author)
+    }
+
+    /// Returns `(room, path, Option<(created_at_ms, updated_at_ms)>, Option<created_by>)` for all
+    /// live catalog notes that have a local checkpoint in deterministic lowest-UUID order.
+    pub fn list_indexed_notes_with_creator(
+        &self,
+    ) -> Result<Vec<(String, String, Option<(i64, i64)>, Option<String>)>> {
         let mut stmt = self.tx.prepare_cached(
-            "SELECT sc.room, sc.path, sn.created_at_ms, sn.updated_at_ms
+            "SELECT sc.room, sc.path, sn.created_at_ms, sn.updated_at_ms, sn.created_by
              FROM search_catalog sc
              JOIN room_checkpoint rc ON rc.room = sc.room
              LEFT JOIN search_note sn ON sn.room = sc.room
@@ -244,6 +481,9 @@ impl<'a> CheckpointReadTx<'a> {
         let rows = stmt.query_map([], |row| {
             let created_at_ms = row.get::<_, Option<i64>>(2)?;
             let updated_at_ms = row.get::<_, Option<i64>>(3)?;
+            let created_by = row
+                .get::<_, Option<String>>(4)?
+                .filter(|s| !s.trim().is_empty());
             let timestamps = match (created_at_ms, updated_at_ms) {
                 (Some(c), Some(u)) if c > 0 => Some((c, u)),
                 _ => None,
@@ -252,6 +492,7 @@ impl<'a> CheckpointReadTx<'a> {
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 timestamps,
+                created_by,
             ))
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
@@ -431,6 +672,79 @@ pub struct RoomCheckpoint {
     pub confirmed_coverage: Option<VersionVector>,
 }
 
+fn read_peer_setting(db: &Connection, name: &str) -> Result<Option<Vec<u8>>> {
+    Ok(db
+        .query_row(
+            "SELECT value FROM peer_setting WHERE name = ?",
+            [name],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// The room reads used to project a committed note, whether read through the
+/// store lock or through a consistent WAL read transaction.
+pub trait CheckpointRead {
+    fn contains(&self, room: &str) -> Result<bool>;
+    fn load(&self, room: &str) -> Result<RoomCheckpoint>;
+    fn author(&self) -> u64;
+    fn setting(&self, name: &str) -> Result<Option<Vec<u8>>>;
+}
+
+impl CheckpointRead for CheckpointReadTx<'_> {
+    fn contains(&self, room: &str) -> Result<bool> {
+        Self::contains(self, room)
+    }
+
+    fn load(&self, room: &str) -> Result<RoomCheckpoint> {
+        Self::load(self, room)
+    }
+
+    fn author(&self) -> u64 {
+        self.author
+    }
+
+    fn setting(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        read_peer_setting(&self.tx, name)
+    }
+}
+
+impl CheckpointRead for CheckpointStore {
+    fn contains(&self, room: &str) -> Result<bool> {
+        Self::contains(self, room)
+    }
+
+    fn load(&self, room: &str) -> Result<RoomCheckpoint> {
+        Self::load(self, room)
+    }
+
+    fn author(&self) -> u64 {
+        Self::author(self)
+    }
+
+    fn setting(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        Self::setting(self, name)
+    }
+}
+
+impl CheckpointRead for std::sync::MutexGuard<'_, CheckpointStore> {
+    fn contains(&self, room: &str) -> Result<bool> {
+        CheckpointStore::contains(self, room)
+    }
+
+    fn load(&self, room: &str) -> Result<RoomCheckpoint> {
+        CheckpointStore::load(self, room)
+    }
+
+    fn author(&self) -> u64 {
+        CheckpointStore::author(self)
+    }
+
+    fn setting(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        CheckpointStore::setting(self, name)
+    }
+}
+
 pub trait RoomStore {
     fn load_room(&mut self, room: &str) -> Result<RoomCheckpoint>;
     fn persist_room(&mut self, room: &str, checkpoint: &RoomCheckpoint) -> Result<()>;
@@ -468,6 +782,10 @@ impl CheckpointStore {
                  peer_id BLOB NOT NULL CHECK (length(peer_id) = 8)
              ) STRICT;
              INSERT OR IGNORE INTO local_author VALUES (1, randomblob(8));
+             CREATE TABLE IF NOT EXISTS agent_loro_author (
+                 npub TEXT PRIMARY KEY NOT NULL,
+                 peer_id BLOB NOT NULL CHECK (length(peer_id) = 8)
+             ) STRICT;
              CREATE TABLE IF NOT EXISTS peer_setting (
                  name TEXT PRIMARY KEY NOT NULL,
                  value BLOB NOT NULL
@@ -524,6 +842,42 @@ impl CheckpointStore {
 
     pub fn author(&self) -> u64 {
         self.author
+    }
+
+    /// Returns a persisted, random `u64` Loro `peer_id` scoped to `(this DB, agent_npub)`.
+    /// Never derived by hashing `npub` so an agent running on multiple hosts cannot collide on `UsedOpID`.
+    pub fn agent_loro_peer_id(&self, agent_npub: &str) -> Result<u64> {
+        let canonical =
+            crate::nostr_identity::normalize_npub(agent_npub).context("invalid agent npub")?;
+        self.db.execute(
+            "INSERT OR IGNORE INTO agent_loro_author (npub, peer_id) VALUES (?1, randomblob(8))",
+            [&canonical],
+        )?;
+        let bytes: Vec<u8> = self.db.query_row(
+            "SELECT peer_id FROM agent_loro_author WHERE npub = ?1",
+            [&canonical],
+            |row| row.get(0),
+        )?;
+        Ok(u64::from_be_bytes(
+            bytes
+                .try_into()
+                .ok()
+                .context("invalid agent Loro peer ID")?,
+        ) & i64::MAX as u64)
+    }
+
+    /// Loads a room checkpoint configured with an explicit Loro `peer_id` and change-merge
+    /// interval (used for per-agent attribution on a shared `spiti-host` store).
+    pub fn load_with_author(
+        &self,
+        room: &str,
+        author: u64,
+        merge_interval_secs: i64,
+    ) -> Result<RoomCheckpoint> {
+        let cp = self.load(room)?;
+        cp.document.set_peer_id(author)?;
+        cp.document.set_change_merge_interval(merge_interval_secs);
+        Ok(cp)
     }
 
     pub(crate) fn access_changes(&self) -> watch::Receiver<()> {
@@ -630,14 +984,7 @@ impl CheckpointStore {
     }
 
     pub fn setting(&self, name: &str) -> Result<Option<Vec<u8>>> {
-        Ok(self
-            .db
-            .query_row(
-                "SELECT value FROM peer_setting WHERE name = ?",
-                [name],
-                |row| row.get(0),
-            )
-            .optional()?)
+        read_peer_setting(&self.db, name)
     }
 
     pub(crate) fn insert_setting(&self, name: &str, value: &[u8]) -> Result<Vec<u8>> {
@@ -1078,6 +1425,39 @@ impl CheckpointStore {
         Ok(())
     }
 
+    pub fn file_catalog(&mut self) -> Result<FileCatalog> {
+        self.ensure_search_index_populated()?;
+        FileCatalog::capture(&self.db, self.author)
+    }
+
+    pub fn read_view_definition(
+        &self,
+        catalog: &FileCatalog,
+        raw: &str,
+    ) -> Result<Option<crate::view_definition::ViewDefinition>> {
+        use crate::view_definition::ViewDefinition;
+        let root = WorkspacePath::parse("README.md")?;
+        let Some(entry) = catalog
+            .resolver()
+            .resolve_note_link(raw, &root)
+            .and_then(|path| catalog.exact(&path))
+        else {
+            return Ok(None);
+        };
+        let document = self.load(&entry.room)?.document;
+        let directory = catalog
+            .resolver()
+            .logical_for_storage(&entry.path)
+            .parent()
+            .unwrap_or_else(LogicalPath::root);
+        Ok(Some(ViewDefinition {
+            path: entry.path.as_str().to_owned(),
+            requested_path: raw.trim().to_owned(),
+            directory: directory.as_str().to_owned(),
+            text: document.get_text("content").to_string(),
+        }))
+    }
+
     /// Returns the winning room and storage path for each active canonical path.
     pub fn search_catalog_winners(&mut self) -> Result<Vec<(String, String)>> {
         self.ensure_search_index_populated()?;
@@ -1090,13 +1470,8 @@ impl CheckpointStore {
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(Into::into)
     }
-
-    pub fn query_search_candidate_rooms(
-        &mut self,
-        view_json: &serde_json::Value,
-        member_id: Option<&str>,
-    ) -> Result<Option<Vec<String>>> {
+    pub fn checklist_link_candidates(&mut self) -> Result<Vec<(String, String)>> {
         self.ensure_search_index_populated()?;
-        search_index::query_candidate_rooms(&self.db, view_json, member_id)
+        search_index::checklist_link_candidates(&self.db)
     }
 }

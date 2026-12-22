@@ -4,30 +4,38 @@ pub use checkpoint::{RoomChangeLog, RoomDelta};
 mod ffi;
 pub mod folder;
 mod folder_title_properties;
+pub mod frontmatter;
 pub mod group;
 mod group_mobile;
 pub mod history;
 pub mod ignore_rules;
+pub mod layouts;
 pub use history::{
     NoteMetadata, USER_SAVE_COMMIT_MESSAGE, extract_note_metadata, note_created_at_ms,
     note_last_saved_ms, note_updated_at_ms,
 };
+pub use layouts::WorkspaceLayoutRecord;
 pub mod link_rewrite;
+pub mod linked_checklist;
 pub mod logical_path;
 pub mod markdown;
+pub mod nostr_identity;
 pub mod pairing;
 pub mod path_scope;
 pub use ffi::{
-    LocalNotes, PeerAssetMeta, PeerAttachmentKind, PeerDevice, PeerInviteInfo, PeerNoteChange,
-    PeerNoteDownload, PeerNoteWrite, PeerRoster, PeerWorkspaceMoveResult, ResolvedWorkspaceLink,
-    SearchNote, SearchNoteSnapshot, WorkspaceError, inspect_invite, linked_devices_at_state_path,
-    remove_device_at_state_path,
+    FfiWritePathResolution, LocalNotes, LogicalPathMapping, LogicalPathResolver, PeerAssetMeta,
+    PeerAttachmentKind, PeerConditionalSaveResult, PeerDevice, PeerInviteInfo, PeerNoteChange,
+    PeerNoteDownload, PeerNoteEditResult, PeerNotePresence, PeerNoteWrite, PeerRoster,
+    PeerWorkspaceMoveResult, PropertyReadContext, ResolvedWorkspaceLink, SearchNote,
+    SearchNoteSnapshot, WorkspaceError, inspect_invite, linked_devices_at_state_path,
+    read_checked_property, remove_device_at_state_path, set_checked_property,
 };
 pub use group_mobile::{PeerSyncPhase, PeerSyncSnapshot};
 pub use pairing::{
-    DevicePairingHost, GroupPairingSelection, PairedGroupPreview, PairedGroupResult,
-    PairingTransferResult, PendingPairingSession, is_valid_pairing_token, pair_with_device,
-    start_selective_pairing,
+    DevicePairingHost, GroupPairingSelection, NostrEndpointHint, NostrGroupBootstrap,
+    NostrInviteInbox, NostrInviteQr, NostrLinkGroup, NostrLinkPayload, PairedGroupPreview,
+    PairedGroupResult, PairingTransferResult, PendingPairingSession, is_valid_pairing_token,
+    pair_with_device, push_nostr_group_invite, start_selective_pairing,
 };
 pub use path_scope::{EffectiveScope, PathScope};
 pub mod plugins;
@@ -44,6 +52,7 @@ pub mod search_index;
 pub mod session;
 pub mod transport;
 uniffi::setup_scaffolding!();
+pub mod view_definition;
 pub mod workspace;
 pub mod workspace_ops;
 pub mod workspace_path;

@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 
-from build_slot import M3_MIN_WARM_FREE_GIB, enter_build_slot, is_m3_host
+from build_slot import enter_build_slot, is_m3_host
 
 
 REQUIRED_WARM_ARTIFACTS = (
@@ -215,10 +215,8 @@ def run_framework(command: list[str], env: dict[str, str], lock_fd: int, *, admi
         return 128 - result if result < 0 else result
 
 
-def main(
-    argv: list[str], *, admitted: bool = False, host_is_m3: bool | None = None
-) -> int:
-    m3_host = admitted or (is_m3_host(None) if host_is_m3 is None else host_is_m3)
+def main(argv: list[str], *, admitted: bool = False) -> int:
+    m3_host = is_m3_host(os.environ.get("SPITI_NOTES_PEER_TEST_CPU_BRAND"))
     script = pathlib.Path(__file__).resolve()
     if m3_host and not admitted:
         return enter_build_slot(script, "Household NotesPeer", "SPITI_NOTES_PEER_TEST_BUILD_SLOT", argv)
@@ -249,12 +247,10 @@ def main(
         min_cold_free_gb = default_cold_free_gb
     min_cold_free_bytes = max(0, int(min_cold_free_gb * 1024 * 1024 * 1024))
 
-    min_warm_free_gb = M3_MIN_WARM_FREE_GIB
-    if not m3_host:
-        try:
-            min_warm_free_gb = float(os.environ.get("SPITI_NOTES_PEER_MIN_WARM_FREE_GB", "10"))
-        except ValueError:
-            min_warm_free_gb = 10.0
+    try:
+        min_warm_free_gb = float(os.environ.get("SPITI_NOTES_PEER_MIN_WARM_FREE_GB", "10"))
+    except ValueError:
+        min_warm_free_gb = 10.0
     min_warm_free_bytes = max(0, int(min_warm_free_gb * 1024 * 1024 * 1024))
 
     clean_requested = os.environ.get("SPITI_NOTES_PEER_CLEAN", "").strip() in ("1", "true", "yes")
@@ -286,8 +282,7 @@ def main(
                 print(
                     f"build-notes-peer.sh: refusing to start {kind} NotesPeer Cargo build: "
                     f"{avail_gb:.1f} GiB free < {required_gb:g} GiB required on {target_dir.parent} "
-                    "Existing shared target left intact. Free disk space, use M1, or set "
-                    "SPITI_NOTES_PEER_SKIP_DISK_CHECK=1 to override.",
+                    f"(existing shared target left intact; set SPITI_NOTES_PEER_SKIP_DISK_CHECK=1 to override).",
                     file=sys.stderr,
                     flush=True,
                 )

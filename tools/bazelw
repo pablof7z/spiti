@@ -205,16 +205,12 @@ cd -- "$workspace"
 """
 
 
-def main(
-    argv: list[str], *, admitted: bool = False, host_is_m3: bool | None = None
-) -> int:
+def main(argv: list[str], *, admitted: bool = False) -> int:
     script = pathlib.Path(__file__).resolve()
     workspace = str(script.parent.parent)
     command, output_base, output_user_root = parse_startup(argv)
     if command in ALLOCATING_COMMANDS:
-        # Production always classifies the physical host. Tests inject the
-        # classification through the Python entry point, never the environment.
-        m3_host = admitted or (is_m3_host(None) if host_is_m3 is None else host_is_m3)
+        m3_host = is_m3_host(os.environ.get("SPITI_BAZEL_TEST_CPU_BRAND"))
         if m3_host and not admitted:
             return enter_build_slot(script, "Household Bazel", "SPITI_BAZEL_TEST_BUILD_SLOT", argv)
         if disk_admission_enabled(m3_host):

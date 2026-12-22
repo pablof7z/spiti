@@ -115,10 +115,30 @@ impl PluginRegistry {
         keys
     }
 
+    pub fn unavailable_note_properties(
+        &self,
+        enabled: &std::collections::HashSet<String>,
+    ) -> Vec<String> {
+        let mut keys: Vec<_> = self
+            .owned_properties
+            .iter()
+            .filter(|(plugin, descriptor)| descriptor.live_only || !enabled.contains(plugin))
+            .map(|(_, descriptor)| normalize_property_key_str(descriptor.key))
+            .collect();
+        keys.sort();
+        keys
+    }
+
     /// Returns the owning `plugin_id` if `raw_key` (after lowercase normalization) is owned by a plugin.
     pub fn property_owner(&self, raw_key: &str) -> Option<&'static str> {
         let canonical = normalize_property_key_str(raw_key);
         self.property_owner_by_key.get(&canonical).copied()
+    }
+
+    pub fn property_kind(&self, key: &str) -> Option<spiti_plugin_api::PluginPropertyKind> {
+        self.owned_properties.iter().find_map(|(_, descriptor)| {
+            (normalize_property_key_str(descriptor.key) == key).then_some(descriptor.kind)
+        })
     }
 
     /// Extracts all declared plugin-owned properties from a note's `plugin/<note_uuid>` LoroDoc.

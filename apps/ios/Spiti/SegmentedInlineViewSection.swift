@@ -199,14 +199,17 @@ struct SegmentedInlineViewSection: View {
                     if allowsEditing && isSelected {
                         optionsMenuRow(view: view, spec: prepared.spec)
                     }
-                    if view.viewAs == .todos {
+                    if view.viewAs == .todos || view.viewAs == .notes {
                         let evaluation = evaluated(view)
-                        let outline = todoOutline(for: view, evaluation: evaluation)
-                        failedSaveBannerIfNeeded
-                        todoBody(view: view, outline: outline)
-                    } else if view.viewAs == .notes {
-                        let evaluation = evaluated(view)
-                        notesBody(view: view, entries: evaluation.entries)
+                        if let error = evaluation.executionError {
+                            errorCardBody(title: "Invalid Inline View", message: error)
+                        } else if view.viewAs == .todos {
+                            let outline = todoOutline(for: view, evaluation: evaluation)
+                            failedSaveBannerIfNeeded
+                            todoBody(view: view, outline: outline)
+                        } else {
+                            notesBody(view: view, entries: evaluation.entries)
+                        }
                     } else {
                         unsupportedPresentationBody(view: view)
                     }
@@ -737,7 +740,6 @@ struct InlineViewBlockEditorSheet: View {
     @State private var didEditSort = false
     @State private var limit: Int
     @State private var filter: FilterGroup
-    @State private var archived: ArchiveFilterMode
     @State private var preservedSpec: InlineViewBlockSpec
     @State private var showingFiltersSheet = false
     @State private var isRawJSONExpanded = false
@@ -746,7 +748,7 @@ struct InlineViewBlockEditorSheet: View {
     @State private var rawJSONModified = false
     @State private var rawJSONError: String?
     @State private var saveRejected = false
-    @State private var cachedPreviewCount: Int?
+    @State private var cachedPreview: ViewEvaluationResult?
 
     private static let customSourceTag = "__custom__"
 
@@ -803,7 +805,6 @@ struct InlineViewBlockEditorSheet: View {
         _sortSpec = State(initialValue: effectiveSort)
         _limit = State(initialValue: initialLimit)
         _filter = State(initialValue: parsed.filter ?? FilterGroup(id: "where"))
-        _archived = State(initialValue: parsed.archived ?? resolvedView?.archived ?? .exclude)
         _rawJSONText = State(initialValue: initialJSON)
         _lastSyncedJSON = State(initialValue: initialJSON)
     }
@@ -847,7 +848,6 @@ struct InlineViewBlockEditorSheet: View {
             if didEditSort {
                 spec.sort = savedSort == baseView.sort ? nil : savedSort
             }
-            spec.archived = archived == baseView.archived ? nil : archived
         } else if basePath == nil {
             spec.viewAs = presentation
             if presentation == .todos {
@@ -859,7 +859,6 @@ struct InlineViewBlockEditorSheet: View {
             if didEditSort {
                 spec.sort = savedSort == .defaultRecent ? nil : savedSort
             }
-            spec.archived = archived == .exclude ? nil : archived
         }
         return spec
     }
@@ -878,7 +877,7 @@ struct InlineViewBlockEditorSheet: View {
     }
 
     private func recomputePreviewCount() {
-        cachedPreviewCount = previewView.map { store.evaluateView($0).matchingCount }
+        cachedPreview = previewView.map { store.evaluateView($0) }
     }
 
     var body: some View {
@@ -915,7 +914,6 @@ struct InlineViewBlockEditorSheet: View {
                             todoLayout = base.todoLayout
                             sortSpec = base.sort
                             didEditSort = false
-                            archived = base.archived
                         }
                         syncRawJSONFromForm()
                     }
@@ -1024,7 +1022,9 @@ struct InlineViewBlockEditorSheet: View {
                     }
                     .foregroundStyle(.primary)
 
-                    if let count = cachedPreviewCount {
+                    if let error = cachedPreview?.executionError {
+                        Text(error).foregroundStyle(.secondary)
+                    } else if let count = cachedPreview?.matchingCount {
                         HStack {
                             Text(presentation == .notes ? "Matching notes" : "Matching items")
                                 .foregroundStyle(.secondary)
@@ -1111,7 +1111,6 @@ struct InlineViewBlockEditorSheet: View {
                 FilterBuilderPopover(
                     store: store,
                     filter: $filter,
-                    archived: $archived,
                     permitsRelativePaths: true,
                     onFilterChanged: { syncRawJSONFromForm() }
                 )

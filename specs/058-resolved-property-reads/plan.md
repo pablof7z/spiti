@@ -1,0 +1,30 @@
+# Implementation Plan: Resolved property reads and note selection
+
+## Technical context and constitution
+
+Use the existing checkpoint/search catalog, path resolver, property schema, View evaluator and managed clients. Group authorization remains at request resolution. Diagnostics and integration tests use synthetic data. Source reads stay revision-bound and archive is visibility, not file removal or sync filtering.
+
+## Boundaries and implementation order
+
+1. At the checkpoint/workspace reader, expose active catalog candidates deriving inherited archive from the canonical catalog and its authoritative direct marks in the same snapshot. Keep full canonical path resolution inside the owner and explicit file reads separate. Native and headless query inputs must consume active reads; hook target eligibility uses the captured effective archive fact. Remove archive discovery options from query/presentation consumers and supersede Spec 046.
+2. Resolve a typed property projection in the existing property schema using checkpoint history, Markdown scalars and registered plugin data. Pin live observations independently. Feed it to clients, hook payload construction, sorting, property reads and the evaluator. Do not copy creator-specific logic into query callers.
+3. Reuse Notes View binding and ordered entry results for queried list and single-note read. Resolve named or file queries before applying CLI overlays. Preserve unresolved inheritance until defaults are applied; propagate invalid input. Project the requested body from the same captured note inputs without a second path lookup.
+4. Verify each slice through public entry points. Run Bazel build, test and formatting checks, then paired CLI/evaluator and affected native verification. Close architecture/native UI review, verification maintenance and ship hooks.
+
+## Checkpoints
+
+The first acceptance slice is archive-safe host discovery plus exact reads on archived fixtures. Validate archive state after creation, rename and reactivation. Subsequent slices switch clients to the same constraints, exercise creator predicates and compare each query input surface. Read and sorting callbacks should not walk providers per candidate or compare everything as strings.
+
+## Interface ownership
+
+- The path/checkpoint owner uses persisted direct marks from `crates/notes-peer/src/search_index.rs` and derives discovery rows from the same snapshot's full canonical resolver. Neither the indexed branch nor the fallback uses the old persisted inherited flag. Its host adapter in `crates/spiti-host/src/workspace_peer.rs` keeps path selection and explicit open. Scope is selected by distinct operations rather than a user-supplied override. Full catalog data remains internal to canonical path resolution and maintenance.
+- The shared property schema in `crates/notes-peer/src/property_schema.rs` and the existing history and compiled plugin providers supply values, using a captured group member identity for queries. The host request in `crates/spiti-host/src/search_engine.rs` and the existing native evaluator consume one resolved projection. Swift and Kotlin adapters preserve observation context and do not infer provenance from keys.
+- Named Views use the existing ViewDocument fence, payload and merge primitives in strict execution mode; flags enter as canonical predicate and sort overlays before the ordered result. Hook event membership remains predicate-only and receives its captured target and visibility. CLI argument parsing never compares property values.
+- Apple UI work removes the obsolete archive filter from existing native SwiftUI Search and View filter sheets. The existing SwiftUI toolbar/Menu and Inspector keep their Archive and Unarchive controls. No new UI surface is introduced; verify ordinary discovery and direct archived opening in a seeded simulator and existing managed UI review harness.
+
+## Archive eligibility and property candidate ownership
+
+- The checkpoint reader derives eligibility from the canonical catalog and its authoritative direct archive marks in the same snapshot. Use `PathResolver` companion-directory mapping so a catalog move, parent removal, or competing README cannot leave a derived eligibility bit stale. Retire inherited archive as an independently stored candidate decision. Indexed narrowing and the fallback use the same active catalog, and the index may only narrow on facts it actually owns.
+- Exact reads select their anchor through the full resolver. Structured read expansion and generated path hints use the active catalog, as do retained View rows after refresh and todo/calendar/kanban projection. This also applies to the Kotlin evaluator and its persisted Views. Disallow collection widening in both clients; the exact navigation affordances stay native.
+- The checkpoint assembles one property observation for note history, parsed content, the property registry version, roster/member binding, and enabled provider configuration and plugin data captured together. Source owners carry unavailable distinctly from missing through that observation; independent live observations are pinned. Property schema owns pure normalization, type and precedence. Replace the host plugin/YAML merge and the native evaluator/sort precedence reads where migrated. Candidate narrowing makes no assumption that a generic property is present in YAML: avoid raw index narrowing for keys without a complete indexed projection, including history and live providers.
+- Harden the existing ViewDocument fence/payload/merge primitives for strict execution of named Views and their bases. Propagate malformed-definition errors and merge raw optional overrides before filling defaults. Use this same execution parser for hooks instead of the partial hook-side fence parser. Capture exactly referenced definition bodies in a separate definition input, never in the Notes candidates that feed indexing, counting, ordering, and archive scope. The hook property payload uses note history and effective archive captured on the event revision, with event timestamp supplied only as the evaluation reference instant.

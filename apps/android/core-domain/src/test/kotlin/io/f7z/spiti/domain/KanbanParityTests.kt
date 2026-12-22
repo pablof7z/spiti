@@ -1,7 +1,6 @@
 package io.f7z.spiti.domain
 
 import io.f7z.spiti.domain.markdown.NoteDocument
-import io.f7z.spiti.domain.views.ArchiveFilterMode
 import io.f7z.spiti.domain.views.FilterField
 import io.f7z.spiti.domain.views.FilterGroup
 import io.f7z.spiti.domain.views.FilterNode
@@ -98,16 +97,20 @@ class KanbanParityTests {
             ViewEvaluator.evaluate(hidden, context = context).matchingNotePaths)
         assertEquals(setOf("foo/bar.md"), ViewEvaluator.evaluate(view, "Bar task", context).matchingNotePaths)
         val archivedNotes = notes + ("foo/bar.md" to NoteDocument(notes.getValue("foo/bar.md")).settingArchived(true))
-        val archiveIndex = WorkspaceIndex.build(archivedNotes.keys.toList(), archivedNotes::getValue)
+        val archiveIndex = WorkspaceIndex.PageCache().build(
+            archivedNotes.keys.toList(), archivedNotes::getValue, { 0L },
+            resolvedPropertiesByPath = context.index.resolvedPropertiesByPath,
+            activePaths = archivedNotes.keys - setOf("foo/bar.md", "foo/bar/deep.md"),
+        )
         val archiveView = view.copy(
-            archived = ArchiveFilterMode.INCLUDE,
             kanbanConfig = view.effectiveKanbanConfig.copy(columns = listOf(todo.copy(childPropertyKey = "archived"), done)),
         )
         val archivedBoard = checkNotNull(ViewEvaluator.evaluate(archiveView,
             context = ViewEvaluator.Context(archiveIndex, archivedNotes::getValue, memberId),
         ).kanbanBoard)
-        assertEquals("true", archivedBoard.buckets.flatMap { it.cards }.single { it.entry.path == "foo.md" }
-            .children.single { it.entry.path == "foo/bar.md" }.propertyValue)
+        assertFalse(archivedBoard.buckets.flatMap { it.cards }.any { card ->
+            card.entry.path == "foo/bar.md" || card.children.any { it.entry.path == "foo/bar.md" }
+        })
         val serialized = ViewDocument.serialize(view)
         assertTrue("Expected FilterGroup wire key 'filter'", serialized.contains("\"filter\""))
         assertFalse("Must not emit removed 'rules' key", serialized.contains("\"rules\""))

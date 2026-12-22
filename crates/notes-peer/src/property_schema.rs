@@ -17,7 +17,10 @@ pub const PROPERTY_SCHEMA_ROOM: &str = "property_schema";
 pub const PROPERTY_TYPES_MAP: &str = "property_types";
 
 /// Atomic value type of a frontmatter property.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize, uniffi::Enum,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum FfiPropertyType {
     String,
     Number,
@@ -26,6 +29,7 @@ pub enum FfiPropertyType {
     Datetime,
     DateRange,
     Path,
+    #[serde(rename = "entity:member")]
     EntityMember,
 }
 
@@ -128,7 +132,14 @@ pub fn normalize_property_key_str(raw: &str) -> String {
             collapsed.push(ch);
         }
     }
-    collapsed.to_lowercase()
+    let key = collapsed.to_lowercase();
+    match key.as_str() {
+        "created at" | "created-at" => "created_at".to_owned(),
+        "created by" | "created-by" => "created_by".to_owned(),
+        "updated at" | "updated-at" => "updated_at".to_owned(),
+        "updated by" | "updated-by" => "updated_by".to_owned(),
+        _ => key,
+    }
 }
 
 /// True for plugin-computed / plugin-owned namespaced keys like `mosaico:unanswered-questions`.
@@ -143,6 +154,158 @@ pub fn is_plugin_computed_property_key_str(raw: &str) -> bool {
         Some((prefix, suffix)) => !prefix.is_empty() && !suffix.is_empty(),
         None => false,
     }
+}
+
+/// History properties take precedence even when attribution is missing.
+pub fn is_history_property_key(key: &str) -> bool {
+    matches!(
+        key,
+        "created_at" | "created_by" | "updated_at" | "updated_by"
+    )
+}
+
+pub fn is_observed_metadata_key(raw: &str) -> bool {
+    let key = normalize_property_key_str(raw);
+    is_history_property_key(&key) || key == crate::presence::ACTIVE_PRESENCE_PROPERTY_KEY
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum PropertyProvider {
+    Authored,
+    History,
+    Plugin,
+    Presence,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize, uniffi::Record)]
+#[serde(rename_all = "camelCase")]
+pub struct PropertyObservation {
+    pub raw: String,
+    pub property_type: FfiPropertyType,
+    pub provider: PropertyProvider,
+}
+
+impl PropertyObservation {
+    pub fn json_scalar(&self) -> serde_json::Value {
+        match parse_property_value_str(&self.raw, self.property_type) {
+            FfiParsedPropertyValue::Number { value, .. } => serde_json::json!(value),
+            FfiParsedPropertyValue::Boolean { value } => serde_json::Value::Bool(value),
+            FfiParsedPropertyValue::EntityMember { fallback_label, .. }
+                if self.provider == PropertyProvider::History =>
+            {
+                serde_json::json!(fallback_label)
+            }
+            _ => serde_json::Value::String(self.raw.clone()),
+        }
+    }
+}
+
+pub struct ResolvedNoteProperties {
+    pub values: HashMap<String, PropertyObservation>,
+    pub authored: Vec<crate::frontmatter::MarkdownProperty>,
+}
+
+pub fn resolve_note_properties(
+    markdown: &str,
+    plugin_values: &HashMap<String, String>,
+    presence: HashMap<String, PropertyObservation>,
+    history: &crate::history::NoteMetadata,
+    registry: &crate::plugins::PluginRegistry,
+    property_types: &HashMap<String, String>,
+) -> ResolvedNoteProperties {
+    let (_, mut authored) = crate::markdown::read_scalar_frontmatter(markdown);
+    authored.retain(|property| {
+        let key = normalize_property_key_str(&property.key);
+        !is_observed_metadata_key(&key)
+            && !is_plugin_computed_property_key_str(&key)
+            && registry.property_owner(&key).is_none()
+    });
+    let mut values = HashMap::new();
+    let mut observe = |key: &str, raw: String, provider| {
+        let key = normalize_property_key_str(key);
+        let property_type = match provider {
+            PropertyProvider::Presence => return,
+            PropertyProvider::History => match key.as_str() {
+                "created_at" | "updated_at" => FfiPropertyType::Datetime,
+                _ => FfiPropertyType::EntityMember,
+            },
+            PropertyProvider::Plugin => match registry.property_kind(&key) {
+                Some(spiti_plugin_api::PluginPropertyKind::Boolean) => FfiPropertyType::Boolean,
+                Some(spiti_plugin_api::PluginPropertyKind::Text) => FfiPropertyType::String,
+                None => return,
+            },
+            PropertyProvider::Authored => property_types
+                .get(&key)
+                .and_then(|wire| FfiPropertyType::from_wire(wire))
+                .unwrap_or_else(|| infer_property_type_str(&raw)),
+        };
+        values.insert(
+            key,
+            PropertyObservation {
+                raw,
+                property_type,
+                provider,
+            },
+        );
+    };
+    for property in &authored {
+        observe(
+            &property.key,
+            property.value.clone(),
+            PropertyProvider::Authored,
+        );
+    }
+    for (key, value) in plugin_values {
+        observe(key, value.clone(), PropertyProvider::Plugin);
+    }
+    for (key, value) in history_property_values(history) {
+        observe(&key, value, PropertyProvider::History);
+    }
+    values.extend(presence);
+    ResolvedNoteProperties { values, authored }
+}
+
+pub fn history_property_values(history: &crate::history::NoteMetadata) -> HashMap<String, String> {
+    let mut values = HashMap::new();
+    for (key, timestamp_ms) in [
+        ("created_at", history.created_at_ms),
+        ("updated_at", history.updated_at_ms),
+    ] {
+        if timestamp_ms > 0
+            && let Some(date) = chrono::DateTime::from_timestamp_millis(timestamp_ms)
+        {
+            let value = date.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            values.insert(key.to_owned(), value);
+        }
+    }
+    for (key, member, name) in [
+        (
+            "created_by",
+            history.created_by_id.as_deref(),
+            history.created_by_name.as_deref(),
+        ),
+        (
+            "updated_by",
+            history.updated_by_id.as_deref(),
+            history.updated_by_name.as_deref(),
+        ),
+    ] {
+        if let Some(id) = member {
+            let reference = format!("household-member:{id}");
+            let value = match name.map(str::trim).filter(|name| !name.is_empty()) {
+                Some(name) => {
+                    let label = name
+                        .replace(['\r', '\n'], " ")
+                        .replace("](household-member:", "] (household-member:");
+                    format!("[@{label}]({reference})")
+                }
+                None => reference,
+            };
+            values.insert(key.to_owned(), value);
+        }
+    }
+    values
 }
 
 /// True for mechanical/read-only system frontmatter keys that are NOT user-typed properties.
@@ -160,25 +323,8 @@ pub fn is_system_property_key_str(raw: &str) -> bool {
     if is_plugin_computed_property_key_str(&key) {
         return true;
     }
-    matches!(
-        key.as_str(),
-        "icon"
-            | "pinned"
-            | "archived"
-            | "views"
-            | "created at"
-            | "created_at"
-            | "created-at"
-            | "created by"
-            | "created_by"
-            | "created-by"
-            | "updated at"
-            | "updated_at"
-            | "updated-at"
-            | "updated by"
-            | "updated_by"
-            | "updated-by"
-    )
+    is_history_property_key(&key)
+        || matches!(key.as_str(), "icon" | "pinned" | "archived" | "views")
 }
 
 #[uniffi::export]
@@ -691,25 +837,46 @@ fn parse_date_range_strict(s: &str) -> Option<FfiParsedPropertyValue> {
     })
 }
 
-/// Parses `[@Label](household-member:<uuid>)` or bare `household-member:<uuid>`.
+/// Supplies the UUID key used by native UI models for a canonical member reference.
+#[uniffi::export]
+pub fn query_member_uuid(raw: String) -> Option<String> {
+    let raw = raw.trim();
+    if let Ok(id) = Uuid::parse_str(raw) {
+        return Some(id.to_string());
+    }
+    let npub = crate::nostr_identity::normalize_npub(raw)?;
+    let hash = blake3::hash(format!("Spiti workspace member:{npub}").as_bytes());
+    let bytes = hash.as_bytes()[..16].try_into().ok()?;
+    Some(Uuid::from_bytes(bytes).to_string())
+}
+
+/// Parses `[@Label](household-member:<id>)` or bare `household-member:<id>`,
+/// accepting both canonical `npub1...` Nostr identities and UUIDs.
 pub fn parse_member_reference(s: &str) -> Option<(String, Option<String>)> {
+    let parse_id = |raw: &str| -> Option<String> {
+        let trimmed = raw.trim();
+        if let Some(npub) = crate::nostr_identity::normalize_npub(trimmed) {
+            return Some(npub);
+        }
+        Uuid::parse_str(trimmed).ok().map(|u| u.to_string())
+    };
     let trimmed = s.trim();
-    if let Some(uuid_str) = trimmed.strip_prefix("household-member:") {
-        let uuid = Uuid::parse_str(uuid_str.trim()).ok()?;
-        return Some((uuid.to_string(), None));
+    if let Some(id_str) = trimmed.strip_prefix("household-member:") {
+        let id = parse_id(id_str)?;
+        return Some((id, None));
     }
     if let Some(rest) = trimmed.strip_prefix('[')
         && let Some((label_part, link_part)) = rest.split_once("](household-member:")
-        && let Some(uuid_part) = link_part.strip_suffix(')')
+        && let Some(id_part) = link_part.strip_suffix(')')
     {
-        let uuid = Uuid::parse_str(uuid_part.trim()).ok()?;
+        let id = parse_id(id_part)?;
         let label = label_part.trim_start_matches('@').trim();
         let fallback = if label.is_empty() {
             None
         } else {
             Some(label.to_owned())
         };
-        return Some((uuid.to_string(), fallback));
+        return Some((id, fallback));
     }
     None
 }

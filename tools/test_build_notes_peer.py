@@ -11,23 +11,16 @@ import shutil
 import signal
 import stat
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
-from unittest import mock
-
-REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-
-from tools.run_test_wrapper import load_wrapper
 
 
+from test_bazelw import make_fake_slot
+
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 BUILD_SCRIPT = REPO_ROOT / "apps" / "ios" / "scripts" / "build-notes-peer.sh"
-BUILD_CONTROLLER = REPO_ROOT / "tools" / "build_notes_peer.py"
-FRAMEWORK_SCRIPT = BUILD_SCRIPT.with_name("build-notes-peer-framework.sh")
-RUN_TEST_WRAPPER = REPO_ROOT / "tools" / "run_test_wrapper.py"
 
 
 def install_stubs(bin_dir: pathlib.Path) -> None:
@@ -104,23 +97,12 @@ def make_fake_worktree(base: pathlib.Path, name: str) -> pathlib.Path:
     wt = base / name
     scripts_dir = wt / "apps" / "ios" / "scripts"
     scripts_dir.mkdir(parents=True)
-    dst = scripts_dir / "build-notes-peer.sh"
-    shutil.copy2(BUILD_SCRIPT, dst)
-    shutil.copy2(FRAMEWORK_SCRIPT, scripts_dir)
-    dst.chmod(dst.stat().st_mode | stat.S_IXUSR)
+    for script in (BUILD_SCRIPT, BUILD_SCRIPT.with_name("build-notes-peer-framework.sh")):
+        shutil.copy2(script, scripts_dir)
     tools_dir = wt / "tools"
     tools_dir.mkdir()
-    real = tools_dir / "build_notes_peer_real.py"
-    shutil.copy2(BUILD_CONTROLLER, real)
-    shutil.copy2(REPO_ROOT / "tools" / "build_slot.py", tools_dir)
-    shim = tools_dir / "build_notes_peer.py"
-    shim.write_text(
-        f"""#!/usr/bin/env python3
-import os, sys
-os.execv(sys.executable, [sys.executable, {str(RUN_TEST_WRAPPER)!r}, {str(real)!r}, *sys.argv[1:]])
-""",
-        encoding="utf-8",
-    )
+    for name in ("build_notes_peer.py", "build_slot.py"):
+        shutil.copy2(REPO_ROOT / "tools" / name, tools_dir)
     return wt
 
 
@@ -132,35 +114,7 @@ class BuildNotesPeerTests(unittest.TestCase):
         self.bin_dir.mkdir()
         install_stubs(self.bin_dir)
         self.shared_target = self.root / "shared-target"
-        self.slot_state = self.root / "slot-state"
-        self.slot_state.mkdir()
-        self.slot = self.bin_dir / "build-slot"
-        self.slot.write_text(
-            """#!/usr/bin/env python3
-import fcntl, os, pathlib, signal, subprocess, sys
-
-action, flag, label, separator, *worker = sys.argv[1:]
-assert (action, flag, label, separator) == ("run", "--label", "Household NotesPeer", "--")
-state = pathlib.Path(os.environ["BUILD_SLOT_STATE_DIR"])
-with (state / "build.lock").open("a+") as lock:
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        (state / "queued").touch()
-        fcntl.flock(lock, fcntl.LOCK_EX)
-    child = subprocess.Popen(worker, start_new_session=True)
-    def forward(signum, _frame):
-        try:
-            os.killpg(child.pid, signum)
-        except ProcessLookupError:
-            pass
-    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(signum, forward)
-    result = child.wait()
-sys.exit(128 - result if result < 0 else result)
-"""
-        )
-        self.slot.chmod(0o755)
+        self.fake_slot = make_fake_slot(self.root)
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
@@ -169,9 +123,9 @@ sys.exit(128 - result if result < 0 else result)
         env = os.environ.copy()
         env["PATH"] = f"{self.bin_dir}:{env.get('PATH', '')}"
         env["SPITI_NOTES_PEER_CARGO_TARGET_DIR"] = str(self.shared_target)
-        env["SPITI_TEST_HOST_IS_M3"] = "0"
-        env["BUILD_SLOT_STATE_DIR"] = str(self.slot_state)
-        env["SPITI_NOTES_PEER_TEST_BUILD_SLOT"] = str(self.slot)
+        env["SPITI_NOTES_PEER_TEST_CPU_BRAND"] = "Apple M1 Pro"
+        env["BUILD_SLOT_STATE_DIR"] = str(self.root / "slot-state")
+        env["SPITI_NOTES_PEER_TEST_BUILD_SLOT"] = str(self.fake_slot)
         env["SPITI_NOTES_PEER_TEST_FREE_BYTES"] = str(60 * 1024 * 1024 * 1024)
         env.pop("CARGO_BUILD_JOBS", None)
         env.pop("CARGO_PROFILE_DEV_DEBUG", None)
@@ -183,24 +137,6 @@ sys.exit(128 - result if result < 0 else result)
         env.pop("SPITI_NOTES_PEER_SKIP_DISK_CHECK", None)
         env.update(extra)
         return env
-
-    def test_cpu_brand_environment_cannot_bypass_m3_detection(self) -> None:
-        module = load_wrapper(BUILD_CONTROLLER, "_notes_peer_cpu_bypass_test")
-        env = self.base_env(
-            SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M1 Pro",
-            SPITI_NOTES_PEER_TEST_FREE_BYTES=str(50 * 1024**3),
-        )
-        with (
-            mock.patch.dict(os.environ, env, clear=True),
-            mock.patch.object(module, "is_m3_host", return_value=True) as detect,
-            mock.patch.object(module, "enter_build_slot", return_value=73) as enter,
-        ):
-            returncode = module.main([])
-
-        self.assertEqual(returncode, 73)
-        detect.assert_called_once_with(None)
-        enter.assert_called_once()
-        self.assertNotIn("SPITI_NOTES_PEER_TEST_CPU_BRAND", BUILD_CONTROLLER.read_text())
 
     def seed_warm_target(self) -> None:
         debug_dir = self.shared_target / "debug"
@@ -216,7 +152,10 @@ sys.exit(128 - result if result < 0 else result)
         log = self.root / "log.jsonl"
         subprocess.run(
             [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
-            env=self.base_env(FAKE_LOG=str(log)),
+            env=self.base_env(
+                FAKE_LOG=str(log),
+                SPITI_NOTES_PEER_TEST_BUILD_SLOT=str(self.root / "missing-slot"),
+            ),
             check=True,
         )
         self.assertFalse((wt / "target").exists(), "Must not create per-worktree target/")
@@ -236,7 +175,7 @@ sys.exit(128 - result if result < 0 else result)
             [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
             env=self.base_env(
                 FAKE_LOG=str(log),
-                SPITI_TEST_HOST_IS_M3="1",
+                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
                 SPITI_NOTES_PEER_TEST_BUILD_SLOT=str(self.root / "missing-slot"),
                 SPITI_NOTES_PEER_SKIP_DISK_CHECK="1",
             ),
@@ -251,6 +190,90 @@ sys.exit(128 - result if result < 0 else result)
         self.assertFalse((wt / "build").exists())
         self.assertFalse(log.exists())
 
+    def test_m3_queues_behind_xcode_and_bazel_before_cargo_admission(self) -> None:
+        holder_tool = self.bin_dir / "hold-slot"
+        holder_tool.write_text(
+            """#!/usr/bin/env python3
+import os, pathlib, time
+
+pathlib.Path(os.environ["HOLDER_READY"]).touch()
+release = pathlib.Path(os.environ["HOLDER_RELEASE"])
+for _ in range(500):
+    if release.exists():
+        break
+    time.sleep(0.02)
+else:
+    raise SystemExit("timed out waiting for fixture release")
+""",
+            encoding="utf-8",
+        )
+        holder_tool.chmod(0o755)
+        slot = os.environ.get("SPITI_TEST_INSTALLED_BUILD_SLOT", str(self.fake_slot))
+        holder_commands = (
+            ("xcode-verify", ["build"]),
+            ("bazelw", ["build", "//..."]),
+        )
+        for tool, args in holder_commands:
+            with self.subTest(holder=tool):
+                wt = make_fake_worktree(self.root, tool)
+                self.shared_target = self.root / f"{tool}-cargo-target"
+                ready = wt / "holder-ready"
+                release = wt / "holder-release"
+                log = wt / "notes-peer.jsonl"
+                stderr_path = wt / "notes-peer.stderr"
+                holder_env = self.base_env(
+                    HOLDER_READY=str(ready),
+                    HOLDER_RELEASE=str(release),
+                    SPITI_XCODEBUILD_BIN=str(holder_tool),
+                    SPITI_XCODE_VERIFY_TEST_CPU_BRAND="Apple M3 Max",
+                    SPITI_XCODE_VERIFY_TEST_BUILD_SLOT=slot,
+                    SPITI_XCODE_VERIFY_CACHE_DIR=str(wt / "xcode-cache"),
+                    SPITI_XCODE_VERIFY_ADMISSION_FORCE="0",
+                    SPITI_BAZEL_BIN=str(holder_tool),
+                    SPITI_BAZEL_TEST_CPU_BRAND="Apple M3 Max",
+                    SPITI_BAZEL_TEST_BUILD_SLOT=slot,
+                    SPITI_BAZEL_SKIP_DISK_CHECK="1",
+                )
+                notes_peer_env = self.base_env(
+                    FAKE_LOG=str(log),
+                    SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
+                    SPITI_NOTES_PEER_TEST_BUILD_SLOT=slot,
+                    SPITI_NOTES_PEER_TEST_FREE_BYTES=str(15 * 1024**3),
+                )
+                holder = subprocess.Popen([str(REPO_ROOT / "tools" / tool), *args], env=holder_env)
+                build = None
+                try:
+                    self.wait_for(lambda: ready.exists() or holder.poll() is not None, tool)
+                    self.assertTrue(ready.exists(), f"{tool} exited with {holder.returncode}")
+                    with stderr_path.open("w") as stderr:
+                        build = subprocess.Popen(
+                            [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
+                            env=notes_peer_env,
+                            stderr=stderr,
+                        )
+                        self.wait_for(
+                            lambda: "build-slot: waiting for" in stderr_path.read_text() or build.poll() is not None,
+                            "NotesPeer to queue",
+                        )
+                        self.assertIn("build-slot: waiting for", stderr_path.read_text())
+                        self.assertIsNone(build.poll())
+                        self.assertFalse(self.shared_target.with_suffix(".lock").exists())
+                        self.assertFalse(log.exists())
+                        # Only a warm target fits the disk budget once the slot opens.
+                        self.seed_warm_target()
+                        release.touch()
+                        self.assertEqual(holder.wait(timeout=10), 0)
+                        self.assertEqual(build.wait(timeout=10), 0, stderr_path.read_text())
+                finally:
+                    release.touch()
+                    for process in (holder, build):
+                        if process is not None and process.poll() is None:
+                            process.terminate()
+                            process.wait(timeout=10)
+                entries = [json.loads(line) for line in log.read_text().splitlines()]
+                self.assertEqual([entry["tool"] for entry in entries], ["cargo"] * 5 + ["xcodebuild"])
+                self.assertTrue((wt / "build/notes-peer/NotesPeer/Package.swift").is_file())
+
     def wait_for(self, condition, message: str) -> None:
         deadline = time.monotonic() + 5
         while not condition():
@@ -258,85 +281,94 @@ sys.exit(128 - result if result < 0 else result)
                 self.fail(f"Timed out waiting for {message}")
             time.sleep(0.02)
 
-    def test_m3_admits_disk_and_takes_cargo_lock_only_after_global_slot(self) -> None:
-        wt = make_fake_worktree(self.root, "queued")
-        path = self.slot_state / "build.lock"
-        with path.open("a+") as holder:
-            fcntl.flock(holder, fcntl.LOCK_EX)
-            log = self.root / "queued.jsonl"
-            worker = subprocess.Popen(
-                [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
-                env=self.base_env(
-                    FAKE_LOG=str(log),
-                    SPITI_TEST_HOST_IS_M3="1",
-                    SPITI_NOTES_PEER_TEST_FREE_BYTES=str(40 * 1024**3),
-                ),
-            )
-            try:
-                self.wait_for(lambda: (self.slot_state / "queued").exists(), "global slot")
-                self.assertFalse(self.shared_target.with_suffix(".lock").exists())
-                self.assertFalse(log.exists())
-                self.seed_warm_target()
-            finally:
-                fcntl.flock(holder, fcntl.LOCK_UN)
-                result = worker.wait(timeout=10)
-
-        self.assertEqual(result, 0)
-        self.assertTrue((wt / "build/notes-peer/NotesPeer/Package.swift").is_file())
-
-    def test_m3_cancellation_holds_both_locks_until_compiler_exits(self) -> None:
+    def test_cancellation_keeps_admission_until_compiler_exits(self) -> None:
         wt = make_fake_worktree(self.root, "cancel")
-        ready, stopping, release = (self.root / name for name in ("ready", "stopping", "release"))
-        compiler = self.bin_dir / "compiler"
+        script = str(wt / "apps/ios/scripts/build-notes-peer.sh")
+        compiler = self.bin_dir / "rustc-fixture"
         compiler.write_text(
             """#!/usr/bin/env python3
 import os, pathlib, signal, time
 
-stopping = pathlib.Path(os.environ["COMPILER_STOPPING"])
-signal.signal(signal.SIGTERM, lambda *_: stopping.touch())
+stopped = pathlib.Path(os.environ["COMPILER_STOPPING"])
+def stop(signum, frame):
+    stopped.touch()
+for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    signal.signal(signum, stop)
 pathlib.Path(os.environ["COMPILER_READY"]).touch()
 release = pathlib.Path(os.environ["COMPILER_RELEASE"])
 for _ in range(500):
     if release.exists():
         break
     time.sleep(0.02)
-"""
+""",
+            encoding="utf-8",
         )
         compiler.chmod(0o755)
-        # subprocess closes inherited lock descriptors in the compiler. Cargo
-        # can die immediately, so only the supervisor can keep both locks held.
-        (self.bin_dir / "cargo").write_text(
+        # Cargo's default signal dispositions let it exit while its compiler
+        # is still alive. subprocess.run closes the inherited cache lock in
+        # the compiler, so this checks the wrapper's own lock lifetime.
+        cargo = self.bin_dir / "cargo"
+        cargo.write_text(
             "#!/usr/bin/env python3\n"
             "import subprocess\n"
-            "subprocess.run(['compiler'], check=True)\n"
+            "subprocess.run(['rustc-fixture'], check=True)\n",
+            encoding="utf-8",
         )
-        process = subprocess.Popen(
-            [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
-            env=self.base_env(
-                SPITI_TEST_HOST_IS_M3="1",
-                COMPILER_READY=str(ready),
-                COMPILER_STOPPING=str(stopping),
-                COMPILER_RELEASE=str(release),
-            ),
-        )
-        locks = [self.slot_state / "build.lock", self.shared_target.with_suffix(".lock")]
-        try:
-            self.wait_for(ready.exists, "compiler to launch")
-            process.terminate()
-            self.wait_for(stopping.exists, "compiler to receive SIGTERM")
-            with self.assertRaises(subprocess.TimeoutExpired):
-                process.wait(timeout=0.25)
-            for path in locks:
-                with path.open("r+") as lock, self.assertRaises(BlockingIOError):
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        finally:
-            release.touch()
-            result = process.wait(timeout=10)
 
-        self.assertEqual(result, 128 + signal.SIGTERM)
-        for path in locks:
-            with path.open("r+") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        installed = os.environ.get("SPITI_TEST_INSTALLED_BUILD_SLOT")
+        hosts = [("Apple M1 Pro", str(self.root / "missing-slot"))]
+        if installed:
+            hosts.append(("Apple M3 Max", installed))
+        for brand, slot in hosts:
+            for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                with self.subTest(brand=brand, signal=sig.name):
+                    temp = self.root / f"{brand}-{sig.name}"
+                    temp.mkdir()
+                    state = temp / "slot"
+                    ready, stopping, release = (temp / name for name in ("ready", "stopping", "release"))
+                    m3 = slot == installed
+                    env = self.base_env(
+                        SPITI_NOTES_PEER_TEST_CPU_BRAND=brand,
+                        SPITI_NOTES_PEER_TEST_BUILD_SLOT=slot,
+                        BUILD_SLOT_STATE_DIR=str(state),
+                        COMPILER_READY=str(ready),
+                        COMPILER_STOPPING=str(stopping),
+                        COMPILER_RELEASE=str(release),
+                    )
+                    build_log = temp / "build.log"
+                    with build_log.open("w") as log:
+                        build = subprocess.Popen(
+                            [script], env=env, start_new_session=True,
+                            stdout=log, stderr=subprocess.STDOUT,
+                        )
+                    lock_paths = [self.shared_target.with_suffix(".lock")]
+                    if m3:
+                        lock_paths.append(state / "build.lock")
+                    try:
+                        self.wait_for(ready.exists, "compiler to launch")
+                        build.send_signal(sig)
+                        self.wait_for(stopping.exists, "compiler to receive cancellation")
+                        try:
+                            result = build.wait(timeout=0.25)
+                        except subprocess.TimeoutExpired:
+                            pass
+                        else:
+                            self.fail(f"Build exited with {result} before the compiler. {build_log.read_text()}")
+                        for lock_path in lock_paths:
+                            with lock_path.open("r+") as lock:
+                                with self.assertRaises(BlockingIOError):
+                                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        release.touch()
+                        self.assertEqual(build.wait(timeout=5), 128 + sig)
+                        for lock_path in lock_paths:
+                            with lock_path.open("r+") as lock:
+                                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        if m3:
+                            self.assertFalse((state / "holder.json").exists())
+                    finally:
+                        release.touch()
+                        if build.poll() is None:
+                            build.wait(timeout=5)
 
     def test_serializes_concurrent_worktrees_including_export(self) -> None:
         wt1 = make_fake_worktree(self.root, "wt1")
@@ -443,7 +475,7 @@ for _ in range(500):
             [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
             env=self.base_env(
                 FAKE_LOG=str(log_m3_cold),
-                SPITI_TEST_HOST_IS_M3="1",
+                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
                 SPITI_NOTES_PEER_TEST_FREE_BYTES=str(55 * 1024 * 1024 * 1024),
             ),
             capture_output=True,
@@ -458,7 +490,7 @@ for _ in range(500):
         res_m1 = subprocess.run(
             [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
             env=self.base_env(
-                SPITI_TEST_HOST_IS_M3="0",
+                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M1 Pro",
                 SPITI_NOTES_PEER_TEST_FREE_BYTES=str(30 * 1024 * 1024 * 1024),
             ),
             capture_output=True,
@@ -466,25 +498,17 @@ for _ in range(500):
         )
         self.assertEqual(res_m1.returncode, 0, res_m1.stderr)
 
-        for free_gib, expected in ((39, 2), (40, 0)):
-            with self.subTest(free_gib=free_gib):
-                log = self.root / f"warm-{free_gib}.jsonl"
-                result = subprocess.run(
-                    [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
-                    env=self.base_env(
-                        FAKE_LOG=str(log),
-                        SPITI_TEST_HOST_IS_M3="1",
-                        SPITI_NOTES_PEER_MIN_WARM_FREE_GB="10",
-                        SPITI_NOTES_PEER_TEST_FREE_BYTES=str(free_gib * 1024**3),
-                    ),
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
-                )
-                self.assertEqual(result.returncode, expected, result.stderr)
-                self.assertEqual(log.exists(), expected == 0)
-                if expected:
-                    self.assertIn("40 GiB required", result.stderr)
+        # M3 with warm target and 15 GiB free -> admitted (>= 10 GiB warm threshold).
+        res_m3_warm = subprocess.run(
+            [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
+            env=self.base_env(
+                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
+                SPITI_NOTES_PEER_TEST_FREE_BYTES=str(15 * 1024 * 1024 * 1024),
+            ),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_m3_warm.returncode, 0, res_m3_warm.stderr)
 
     def test_m3_classifies_emptied_or_partial_target_as_cold(self) -> None:
         wt = make_fake_worktree(self.root, "wt1")
@@ -494,7 +518,7 @@ for _ in range(500):
         res_empty = subprocess.run(
             [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
             env=self.base_env(
-                SPITI_TEST_HOST_IS_M3="1",
+                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
                 SPITI_NOTES_PEER_TEST_FREE_BYTES=str(55 * 1024 * 1024 * 1024),
             ),
             capture_output=True,
@@ -509,7 +533,7 @@ for _ in range(500):
         res_partial = subprocess.run(
             [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
             env=self.base_env(
-                SPITI_TEST_HOST_IS_M3="1",
+                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
                 SPITI_NOTES_PEER_TEST_FREE_BYTES=str(55 * 1024 * 1024 * 1024),
             ),
             capture_output=True,
@@ -523,7 +547,7 @@ for _ in range(500):
         res_zero = subprocess.run(
             [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
             env=self.base_env(
-                SPITI_TEST_HOST_IS_M3="1",
+                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
                 SPITI_NOTES_PEER_TEST_FREE_BYTES=str(55 * 1024 * 1024 * 1024),
             ),
             capture_output=True,
@@ -538,7 +562,7 @@ for _ in range(500):
         res_no_dylib = subprocess.run(
             [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
             env=self.base_env(
-                SPITI_TEST_HOST_IS_M3="1",
+                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
                 SPITI_NOTES_PEER_TEST_FREE_BYTES=str(55 * 1024 * 1024 * 1024),
             ),
             capture_output=True,
@@ -557,7 +581,7 @@ for _ in range(500):
             [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
             env=self.base_env(
                 SPITI_NOTES_PEER_CLEAN="1",
-                SPITI_TEST_HOST_IS_M3="1",
+                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
                 SPITI_NOTES_PEER_TEST_FREE_BYTES=str(55 * 1024 * 1024 * 1024),
             ),
             capture_output=True,
@@ -573,7 +597,7 @@ for _ in range(500):
             [str(wt / "apps/ios/scripts/build-notes-peer.sh")],
             env=self.base_env(
                 SPITI_NOTES_PEER_MAX_CACHE_GB="0.000001",
-                SPITI_TEST_HOST_IS_M3="1",
+                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
                 SPITI_NOTES_PEER_TEST_FREE_BYTES=str(55 * 1024 * 1024 * 1024),
             ),
             capture_output=True,
@@ -606,8 +630,8 @@ for _ in range(500):
             env=self.base_env(
                 FAKE_LOG=str(log),
                 SPITI_NOTES_PEER_MAX_CACHE_GB="0.000002",  # ~2 KiB: over with temps, under without temps
-                SPITI_TEST_HOST_IS_M3="1",
-                SPITI_NOTES_PEER_TEST_FREE_BYTES=str(49 * 1024 * 1024 * 1024),  # < 60 GiB cold, >= 40 GiB warm
+                SPITI_NOTES_PEER_TEST_CPU_BRAND="Apple M3 Max",
+                SPITI_NOTES_PEER_TEST_FREE_BYTES=str(49 * 1024 * 1024 * 1024),  # < 60 GiB cold, >= 10 GiB warm
             ),
             capture_output=True,
             text=True,

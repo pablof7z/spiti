@@ -159,6 +159,10 @@ enum PropertySchema {
         formatPropertyYamlScalar(value: value, propertyType: type.ffi)
     }
 
+    static func memberID(_ raw: String) -> UUID? {
+        UUID(uuidString: raw) ?? queryMemberUuid(raw: raw).flatMap(UUID.init(uuidString:))
+    }
+
     static func parseValue(
         _ rawValue: String,
         as type: PropertyType,
@@ -177,6 +181,10 @@ enum PropertySchema {
             }
             return .mismatch(raw: rawValue)
         case .datetime(let isoDate, let hour, let minute, let second, let raw):
+            if let absolute = (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(raw))
+                ?? (try? Date.ISO8601FormatStyle().parse(raw)) {
+                return .datetime(isoDate: isoDate, date: absolute, raw: raw)
+            }
             if let base = NoteDocument.parseISODate(isoDate, calendar: calendar),
                let full = calendar.date(
                    bySettingHour: Int(hour),
@@ -207,7 +215,7 @@ enum PropertySchema {
         case .path(let path):
             return .path(path)
         case .entityMember(let memberIDString, let fallbackLabel):
-            if let uuid = UUID(uuidString: memberIDString) {
+            if let uuid = memberID(memberIDString) {
                 return .entityMember(memberID: uuid, fallbackLabel: fallbackLabel)
             }
             return .mismatch(raw: rawValue)

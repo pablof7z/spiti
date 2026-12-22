@@ -1,4 +1,5 @@
 import Foundation
+import NotesPeer
 
 struct WorkspaceTagSummary: Equatable, Identifiable, Hashable {
     let tag: String
@@ -36,16 +37,25 @@ struct WorkspaceEntrySummary: Equatable, Identifiable, Hashable {
     var frontmatterProperties: [String: String] = [:]
     var isDirectlyArchived: Bool = false
     var archivedAncestorPath: String? = nil
+    var isDiscoveryAdmitted: Bool = true
     var isHidden: Bool = false
 
     var id: String { path }
 
     var isArchived: Bool {
-        isDirectlyArchived || archivedAncestorPath != nil
+        !isDiscoveryAdmitted
     }
 
     var displayTitle: String {
         WorkspaceArchiveDisplay.titled(title, isArchived: isArchived)
+    }
+
+    var checkedProperty: Bool? {
+        guard let raw = frontmatterProperties["checked"] else { return nil }
+        if case .boolean(let value) = parsePropertyValue(rawValue: raw, propertyType: .boolean) {
+            return value
+        }
+        return nil
     }
 
     /// Value-based contact phone extraction (looks for a phone-like scalar value on contact notes,
@@ -176,6 +186,7 @@ struct WorkspaceIndex {
     let summaryPropertyKeys: [String]
     let iconsByPath: [String: String]
     let pathCatalog: LogicalPathCatalog
+    let resolvedPropertiesByPath: [String: [String: PropertyObservation]]
     private let searchIndexBox: LazySearchIndexBox
     private let entriesByLowerPath: [String: WorkspaceEntrySummary]
 
@@ -211,9 +222,11 @@ struct WorkspaceIndex {
         calendar: WorkspaceCalendarSnapshot = .empty,
         allPropertyKeys: [String] = [],
         summaryPropertyKeys: [String] = [],
-        pathCatalog existingPathCatalog: LogicalPathCatalog? = nil
+        pathCatalog existingPathCatalog: LogicalPathCatalog? = nil,
+        resolvedPropertiesByPath: [String: [String: PropertyObservation]] = [:]
     ) {
         self.entries = entries
+        self.resolvedPropertiesByPath = resolvedPropertiesByPath
         self.allTags = allTags
         self.contactTags = contactTags
         self.todos = todos
@@ -236,9 +249,22 @@ struct WorkspaceIndex {
                 entriesByLowerPath: byLowerPath,
                 pathCatalog: catalog,
                 todos: todos,
-                calendar: calendar
+                calendar: calendar,
+                resolvedPropertiesByPath: resolvedPropertiesByPath
             )
         }
+    }
+
+    var activeEntries: [WorkspaceEntrySummary] {
+        searchIndex.activeEntryIDs.map { entries[Int($0)] }
+    }
+
+    var activeTodoGroups: [WorkspaceTodoPageGroup] {
+        searchIndex.todoGroupsActive.map { todos.sourceGroups[Int($0)] }
+    }
+
+    var activeCalendarItems: [WorkspaceCalendarItem] {
+        searchIndex.calItemsActive.map { calendar.items[Int($0)] }
     }
 
     func entry(forPath path: String) -> WorkspaceEntrySummary? {
@@ -264,7 +290,7 @@ struct WorkspaceIndex {
             }
         }
         var counts: [String: Int] = [:]
-        for entry in entries where !entry.isView {
+        for entry in activeEntries where !entry.isView {
             for (rawKey, rawValue) in entry.frontmatterProperties {
                 guard !rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
                 let canonical = WorkspaceSearchIndex.canonicalPropertyKey(rawKey)
@@ -293,7 +319,7 @@ struct WorkspaceIndex {
 
         var counts: [String: Int] = [:]
         var displayValueByLower: [String: String] = [:]
-        for entry in entries where !entry.isView {
+        for entry in activeEntries where !entry.isView {
             guard let raw = entry.frontmatterProperties[canonical] else {
                 continue
             }
@@ -323,7 +349,10 @@ struct WorkspaceIndex {
         roster: HouseholdRoster? = nil,
         propertyRegistry: PropertyRegistry = .empty,
         isHiddenScope: ((String) -> Bool)? = nil,
-        pathCatalog: LogicalPathCatalog? = nil
+        pathCatalog: LogicalPathCatalog? = nil,
+        archiveAncestors: [String: String] = [:],
+        activePaths: Set<String>? = nil,
+        resolvedPropertiesByPath: [String: [String: PropertyObservation]] = [:]
     ) -> WorkspaceIndex {
         var cache = PageCache()
         return cache.build(
@@ -334,7 +363,10 @@ struct WorkspaceIndex {
             roster: roster,
             propertyRegistry: propertyRegistry,
             isHiddenScope: isHiddenScope,
-            pathCatalog: pathCatalog
+            pathCatalog: pathCatalog,
+            archiveAncestors: archiveAncestors,
+            activePaths: activePaths,
+            resolvedPropertiesByPath: resolvedPropertiesByPath
         )
     }
 
@@ -354,7 +386,10 @@ struct WorkspaceIndex {
             roster: HouseholdRoster? = nil,
             propertyRegistry: PropertyRegistry = .empty,
             isHiddenScope: ((String) -> Bool)? = nil,
-            pathCatalog: LogicalPathCatalog? = nil
+            pathCatalog: LogicalPathCatalog? = nil,
+            archiveAncestors: [String: String] = [:],
+            activePaths: Set<String>? = nil,
+            resolvedPropertiesByPath: [String: [String: PropertyObservation]] = [:]
         ) -> WorkspaceIndex {
             Self.buildCount &+= 1
             let currentCalendar = Calendar.current
@@ -395,7 +430,7 @@ struct WorkspaceIndex {
                 return page
             }
             pages = livePages
-            return WorkspaceIndex.assemble(ordered, isHiddenScope: isHiddenScope, pathCatalog: pathCatalog)
+            return WorkspaceIndex.assemble(ordered, isHiddenScope: isHiddenScope, pathCatalog: pathCatalog, archiveAncestors: archiveAncestors, activePaths: activePaths, resolvedPropertiesByPath: resolvedPropertiesByPath)
         }
     }
 
@@ -453,6 +488,10 @@ struct WorkspaceIndex {
             summary.memberEntityIDs = pageMetadata.memberEntityIDs
             summary.mentionedMemberIDs = pageMetadata.allMentionedMemberIDs
             summary.frontmatterProperties = pageMetadata.frontmatterProperties
+            if summary.frontmatterProperties["checked"] == nil,
+               let rustChecked = readCheckedProperty(markdown: source) {
+                summary.frontmatterProperties["checked"] = rustChecked ? "true" : "false"
+            }
             summary.isDirectlyArchived = document.isArchived
                 && !WorkspacePath.isRoot(path)
             let previewBody = pageMetadata.blocks.filter { !$0.isChecklist }.map(\.rawText).joined(separator: "\n")
@@ -479,55 +518,15 @@ struct WorkspaceIndex {
         }
     }
 
-    static func archivedCompanionDirs(
-        fromDirectlyArchivedPaths paths: [String],
-        pathCatalog: LogicalPathCatalog
-    ) -> [String: String] {
-        var archivedDirsByLowerPrefix: [String: String] = [:]
-        for path in paths {
-            let companionDir = pathCatalog.companionDirectory(forStorage: path)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            guard !companionDir.isEmpty else { continue }
-            let key = companionDir.lowercased()
-            if archivedDirsByLowerPrefix[key] == nil {
-                archivedDirsByLowerPrefix[key] = path
-            }
-        }
-        return archivedDirsByLowerPrefix
-    }
-
-    static func archivedAncestorPath(
-        for path: String,
-        archivedDirsByLowerPrefix: [String: String]
-    ) -> String? {
-        guard !archivedDirsByLowerPrefix.isEmpty else { return nil }
-        let parentDir = WorkspacePath.parentDirectory(of: path)
-        guard !parentDir.isEmpty else { return nil }
-        let segments = parentDir.split(separator: "/").map(String.init)
-        var running = ""
-        for segment in segments {
-            running = running.isEmpty ? segment : "\(running)/\(segment)"
-            if let ancestorPath = archivedDirsByLowerPrefix[running.lowercased()],
-               ancestorPath.caseInsensitiveCompare(path) != .orderedSame {
-                return ancestorPath
-            }
-        }
-        return nil
-    }
-
     private static func assemble(
         _ pages: [Page],
         isHiddenScope: ((String) -> Bool)? = nil,
-        pathCatalog existingPathCatalog: LogicalPathCatalog? = nil
+        pathCatalog existingPathCatalog: LogicalPathCatalog? = nil,
+        archiveAncestors: [String: String],
+        activePaths: Set<String>?,
+        resolvedPropertiesByPath: [String: [String: PropertyObservation]]
     ) -> WorkspaceIndex {
         let pathCatalog = existingPathCatalog ?? LogicalPathCatalog(storagePaths: pages.map(\.summary.path))
-        // Pass 1: collect companion directories of all directly archived non-root notes.
-        let archivedDirsByLowerPrefix = archivedCompanionDirs(
-            fromDirectlyArchivedPaths: pages.compactMap { $0.summary.isDirectlyArchived ? $0.summary.path : nil },
-            pathCatalog: pathCatalog
-        )
-
-        // Pass 2: resolve outermost archived ancestor per entry and build derived aggregates.
         var resolvedEntries: [WorkspaceEntrySummary] = []
         resolvedEntries.reserveCapacity(pages.count)
         var globalTagCounts: [String: Int] = [:]
@@ -540,20 +539,19 @@ struct WorkspaceIndex {
 
         for page in pages {
             var summary = page.summary
-            summary.archivedAncestorPath = archivedAncestorPath(
-                for: summary.path,
-                archivedDirsByLowerPrefix: archivedDirsByLowerPrefix
-            )
+            summary.archivedAncestorPath = archiveAncestors[summary.path]
+            summary.isDiscoveryAdmitted = activePaths?.contains(summary.path) ?? true
             if let isHiddenScope {
                 let scopePath = LayeredSettingsResolver.scopePath(forNotePath: summary.path, in: pathCatalog)
                 summary.isHidden = isHiddenScope(scopePath)
             }
             resolvedEntries.append(summary)
+            guard !summary.isArchived else { continue }
 
             for prop in page.userPropertyKeys where propertyKeysByID[prop.id] == nil {
                 propertyKeysByID[prop.id] = prop.key
             }
-            if !summary.isArchived && !summary.isHidden {
+            if !summary.isHidden {
                 for tag in summary.tags {
                     globalTagCounts[tag, default: 0] += 1
                     if summary.isContact {
@@ -578,7 +576,16 @@ struct WorkspaceIndex {
         let contactTags = contactTagCounts
             .map { WorkspaceTagSummary(tag: $0.key, count: $0.value) }
             .sorted { ($0.count, $1.tag) > ($1.count, $0.tag) }
-        let todos = WorkspaceTodoExtractor.buildSnapshot(groups: todoGroups, fallbackNames: todoFallbackNames)
+        let entriesByLowerPath = Dictionary(
+            resolvedEntries.map { ($0.path.lowercased(), $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let resolvedTodoGroups = WorkspaceTodoExtractor.resolvingLinkedChecked(
+            groups: todoGroups,
+            pathCatalog: pathCatalog,
+            entryForLowerPath: { entriesByLowerPath[$0] }
+        )
+        let todos = WorkspaceTodoExtractor.buildSnapshot(groups: resolvedTodoGroups, fallbackNames: todoFallbackNames)
         let calendar = WorkspaceCalendarExtractor.buildSnapshot(items: calendarItems, fallbackNames: calendarFallbackNames)
         let allPropertyKeys = propertyKeysByID.values.sorted {
             $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
@@ -592,7 +599,8 @@ struct WorkspaceIndex {
             calendar: calendar,
             allPropertyKeys: allPropertyKeys,
             summaryPropertyKeys: allPropertyKeys,
-            pathCatalog: pathCatalog
+            pathCatalog: pathCatalog,
+            resolvedPropertiesByPath: resolvedPropertiesByPath
         )
     }
 
@@ -673,7 +681,6 @@ struct WorkspaceIndex {
         forDocumentPath documentPath: String,
         excludingLinkedInBody body: String? = nil,
         includeHidden: Bool = false,
-        includeArchived: Bool = false,
         sort: SortSpec? = nil,
         sortContext: ItemSortContext = .empty
     ) -> [WorkspaceEntrySummary] {
@@ -687,7 +694,6 @@ struct WorkspaceIndex {
             forDocumentPath: documentPath,
             excludingLinkedStoragePaths: linkedPaths,
             includeHidden: includeHidden,
-            includeArchived: includeArchived,
             sort: sort,
             sortContext: sortContext
         )
@@ -712,8 +718,10 @@ struct WorkspaceIndex {
         pathCatalog: LogicalPathCatalog,
         entryForLowerPath: (String) -> WorkspaceEntrySummary?
     ) -> WorkspaceEntrySummary? {
-        guard let target, let resolved = pathCatalog.resolveNoteLink(target, from: path) else { return nil }
-        return entryForLowerPath(resolved.lowercased())
+        guard let target,
+              let resolved = pathCatalog.resolveNoteLink(target, from: path),
+              let entry = entryForLowerPath(resolved.lowercased()), !entry.isArchived else { return nil }
+        return entry
     }
 
     static func directoryCards(
@@ -723,7 +731,6 @@ struct WorkspaceIndex {
         forDocumentPath documentPath: String,
         excludingLinkedStoragePaths linkedPaths: Set<String> = [],
         includeHidden: Bool = false,
-        includeArchived: Bool = false,
         sort: SortSpec? = nil,
         sortContext: ItemSortContext = .empty
     ) -> [WorkspaceEntrySummary] {
@@ -737,8 +744,7 @@ struct WorkspaceIndex {
         var results: [WorkspaceEntrySummary] = []
         var implicitSubdirs: [String: (segment: String, createdAt: Date?, updatedAt: Date, allHidden: Bool)] = [:]
 
-        for entry in entries {
-            guard includeArchived || !entry.isArchived else { continue }
+        for entry in entries where !entry.isArchived {
             guard includeHidden || !entry.isHidden else { continue }
             guard entry.path.caseInsensitiveCompare(documentPath) != .orderedSame else { continue }
             guard !entry.isContact else { continue }
@@ -761,9 +767,6 @@ struct WorkspaceIndex {
                 }
                 results.append(entry)
             } else {
-                // Archived descendants inside an implicit subdirectory belong to that subdirectory,
-                // matching WorkspaceSidebarTree.build (which only reveals direct archived children).
-                guard !entry.isArchived else { continue }
                 let segment = logicalParts[dirParts.count]
                 let lowerSegment = segment.lowercased()
                 if let existing = implicitSubdirs[lowerSegment] {
@@ -1093,14 +1096,15 @@ struct WorkspaceLinkMetadataIndex {
             modifiedAtForPath: (String) -> Date,
             createdAtForPath: (String) -> Date?,
             isHiddenScope: ((String) -> Bool)?,
-            pathCatalog: LogicalPathCatalog
+            pathCatalog: LogicalPathCatalog,
+            archiveAncestors: [String: String],
+            activePaths: Set<String>
         ) -> WorkspaceLinkMetadataIndex {
             var nextCache: [String: CachedMetadata] = [:]
             nextCache.reserveCapacity(paths.count)
 
             var rawSummaries: [WorkspaceEntrySummary] = []
             rawSummaries.reserveCapacity(paths.count)
-            var directlyArchivedPaths: [String] = []
             var propertyKeysByID: [String: String] = [:]
 
             for path in paths {
@@ -1131,9 +1135,6 @@ struct WorkspaceLinkMetadataIndex {
                 }
                 nextCache[path] = meta
 
-                if meta.isDirectlyArchived {
-                    directlyArchivedPaths.append(path)
-                }
                 for prop in meta.userPropertyKeys where propertyKeysByID[prop.id] == nil {
                     propertyKeysByID[prop.id] = prop.key
                 }
@@ -1161,18 +1162,11 @@ struct WorkspaceLinkMetadataIndex {
 
             cachedByPath = nextCache
 
-            let archivedDirsByLowerPrefix = WorkspaceIndex.archivedCompanionDirs(
-                fromDirectlyArchivedPaths: directlyArchivedPaths,
-                pathCatalog: pathCatalog
-            )
-
             var resolvedEntries: [WorkspaceEntrySummary] = []
             resolvedEntries.reserveCapacity(rawSummaries.count)
             for var summary in rawSummaries {
-                summary.archivedAncestorPath = WorkspaceIndex.archivedAncestorPath(
-                    for: summary.path,
-                    archivedDirsByLowerPrefix: archivedDirsByLowerPrefix
-                )
+                summary.archivedAncestorPath = archiveAncestors[summary.path]
+                summary.isDiscoveryAdmitted = activePaths.contains(summary.path)
                 if let isHiddenScope {
                     let scopePath = LayeredSettingsResolver.scopePath(forNotePath: summary.path, in: pathCatalog)
                     summary.isHidden = isHiddenScope(scopePath)

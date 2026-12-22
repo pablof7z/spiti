@@ -1,6 +1,84 @@
 import SwiftUI
 import UIKit
 
+/// Shared title, icon, and custom-layout helpers for the sidebar switcher and iPad `.toolbarTitleMenu`.
+enum SidebarSwitcherLayoutPresentation {
+    static func customLayouts(from layouts: [WorkspaceLayoutDefinition]) -> [WorkspaceLayoutDefinition] {
+        layouts.filter { !$0.id.isDefault }
+    }
+
+    static func showsLayoutsSection(
+        layouts: [WorkspaceLayoutDefinition],
+        hasSelectHandler: Bool
+    ) -> Bool {
+        !customLayouts(from: layouts).isEmpty && hasSelectHandler
+    }
+
+    static func headerTitle(
+        groupTitle: String,
+        layouts: [WorkspaceLayoutDefinition],
+        activeLayoutID: WorkspaceLayoutID,
+        hasSelectHandler: Bool = true
+    ) -> String {
+        if showsLayoutsSection(layouts: layouts, hasSelectHandler: hasSelectHandler),
+           let activeLayout = layouts.first(where: { $0.id == activeLayoutID }),
+           !activeLayout.id.isDefault {
+            return activeLayout.name
+        }
+        return groupTitle
+    }
+
+    static func headerIcon(
+        rootIcon: String?,
+        layouts: [WorkspaceLayoutDefinition],
+        activeLayoutID: WorkspaceLayoutID,
+        hasSelectHandler: Bool = true
+    ) -> String? {
+        if showsLayoutsSection(layouts: layouts, hasSelectHandler: hasSelectHandler),
+           let activeLayout = layouts.first(where: { $0.id == activeLayoutID }),
+           !activeLayout.id.isDefault {
+            return activeLayout.icon
+        }
+        return rootIcon
+    }
+
+    static func displayLabel(for layout: WorkspaceLayoutDefinition) -> String {
+        if let icon = layout.icon, !icon.isEmpty {
+            return "\(icon) \(layout.name)"
+        }
+        return layout.name
+    }
+}
+
+/// iPad `.toolbarTitleMenu` section showing only custom layouts (clicking the active group selects Default).
+struct SidebarLayoutsMenuSection: View {
+    let layouts: [WorkspaceLayoutDefinition]
+    let activeLayoutID: WorkspaceLayoutID
+    let onSelectLayout: (WorkspaceLayoutID) -> Void
+
+    var body: some View {
+        let custom = SidebarSwitcherLayoutPresentation.customLayouts(from: layouts)
+        if !custom.isEmpty {
+            Section("Layouts") {
+                ForEach(custom) { layout in
+                    Button {
+                        onSelectLayout(layout.id)
+                    } label: {
+                        if layout.id == activeLayoutID {
+                            Label(
+                                SidebarSwitcherLayoutPresentation.displayLabel(for: layout),
+                                systemImage: "checkmark"
+                            )
+                        } else {
+                            Text(SidebarSwitcherLayoutPresentation.displayLabel(for: layout))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct SidebarGroupSwitcherView: View {
     enum Style {
         case compactDrawer
@@ -14,15 +92,40 @@ struct SidebarGroupSwitcherView: View {
     let hasUnreadRoot: Bool
     var style: Style = .compactDrawer
     let accessibilityID: String
+    var layouts: [WorkspaceLayoutDefinition] = []
+    var activeLayoutID: WorkspaceLayoutID = .default
+    var onSelectLayout: ((WorkspaceLayoutID) -> Void)? = nil
     let onSwitchGroup: (JoinedGroupEntry) async throws -> Void
     let onOpenSettings: () -> Void
-    var onOpenGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil
     var onWillSwitchGroup: (() -> Void)? = nil
+    var onOpenGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil
 
     @State private var isDropdownPresented = false
     @State private var isTriggerHovered = false
     @State private var isSwitching = false
     @State private var switchErrorMessage: String?
+
+    private var customLayouts: [WorkspaceLayoutDefinition] {
+        SidebarSwitcherLayoutPresentation.customLayouts(from: layouts)
+    }
+
+    private var headerTitle: String {
+        SidebarSwitcherLayoutPresentation.headerTitle(
+            groupTitle: groupTitle,
+            layouts: layouts,
+            activeLayoutID: activeLayoutID,
+            hasSelectHandler: onSelectLayout != nil
+        )
+    }
+
+    private var headerIcon: String? {
+        SidebarSwitcherLayoutPresentation.headerIcon(
+            rootIcon: rootIcon,
+            layouts: layouts,
+            activeLayoutID: activeLayoutID,
+            hasSelectHandler: onSelectLayout != nil
+        )
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -42,20 +145,48 @@ struct SidebarGroupSwitcherView: View {
                     content: {
                         SidebarGroupSwitcherDropdownCard(
                             groupTitle: groupTitle,
+                            rootIcon: rootIcon,
                             joinedGroups: joinedGroups,
                             activeGroupLocation: activeGroupLocation,
+                            customLayouts: onSelectLayout != nil ? customLayouts : [],
+                            activeLayoutID: activeLayoutID,
                             isCompactTouch: style == .compactDrawer,
                             isSwitching: isSwitching,
+                            supportsOpenInNewWindow: onOpenGroupInNewWindow != nil,
                             onSelectGroup: { entry in
                                 isDropdownPresented = false
-                                guard entry.location != activeGroupLocation, !isSwitching else { return }
+                                #if targetEnvironment(macCatalyst)
+                                let mods = MacKeyModifiers.currentHardwareModifiers()
+                                    .union(MacKeyModifiers.consumeCurrent())
+                                let disposition = WorkspaceNavigationPolicy.resolve(
+                                    support: .windowOnly,
+                                    surface: .sidebar,
+                                    modifiers: mods,
+                                    modifierMap: KeymapStore.shared.navigationModifiers
+                                )
+                                if disposition == .newWindow, let onOpenGroupInNewWindow {
+                                    onOpenGroupInNewWindow(entry)
+                                    return
+                                }
+                                #endif
+                                if entry.location == activeGroupLocation {
+                                    if !activeLayoutID.isDefault {
+                                        onSelectLayout?(.default)
+                                    }
+                                    return
+                                }
+                                guard !isSwitching else { return }
                                 Task { await performSwitch(to: entry) }
                             },
-                            onOpenGroupInNewWindow: onOpenGroupInNewWindow.map { handler in
-                                { entry in
-                                    isDropdownPresented = false
-                                    handler(entry)
+                            onSelectDefaultLayout: {
+                                isDropdownPresented = false
+                                if !activeLayoutID.isDefault {
+                                    onSelectLayout?(.default)
                                 }
+                            },
+                            onSelectLayout: { layoutID in
+                                isDropdownPresented = false
+                                onSelectLayout?(layoutID)
                             },
                             onOpenSettings: {
                                 isDropdownPresented = false
@@ -65,9 +196,9 @@ struct SidebarGroupSwitcherView: View {
                     }
                 )
             )
-            .accessibilityLabel(groupTitle)
+            .accessibilityLabel(headerTitle)
             .accessibilityValue(hasUnreadRoot ? "Unread changes" : "")
-            .accessibilityHint("Shows your groups to switch workspaces")
+            .accessibilityHint("Shows your groups and layouts to switch workspaces")
             .accessibilityIdentifier(accessibilityID)
 
             Spacer(minLength: 0)
@@ -89,12 +220,12 @@ struct SidebarGroupSwitcherView: View {
         switch style {
         case .compactDrawer:
             HStack(spacing: 6) {
-                if let rootIcon, !rootIcon.isEmpty, WorkspacePath.attachmentKind(for: rootIcon) != .image {
-                    Text(rootIcon)
+                if let headerIcon, !headerIcon.isEmpty, WorkspacePath.attachmentKind(for: headerIcon) != .image {
+                    Text(headerIcon)
                         .font(.title3)
                         .accessibilityHidden(true)
                 }
-                Text(groupTitle)
+                Text(headerTitle)
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(Color(.label))
                     .lineLimit(1)
@@ -122,17 +253,17 @@ struct SidebarGroupSwitcherView: View {
         case .macHeader:
             let activeEntry = joinedGroups.first(where: { $0.location == activeGroupLocation })
             HStack(spacing: 6) {
-                if let rootIcon, !rootIcon.isEmpty, WorkspacePath.attachmentKind(for: rootIcon) != .image {
-                    Text(rootIcon)
+                if let headerIcon, !headerIcon.isEmpty, WorkspacePath.attachmentKind(for: headerIcon) != .image {
+                    Text(headerIcon)
                         .font(.system(size: 16))
                         .accessibilityHidden(true)
-                } else if activeEntry?.isLocalOnly == true {
+                } else if activeLayoutID.isDefault, activeEntry?.isLocalOnly == true {
                     Image(systemName: "folder")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(Color(.secondaryLabel))
                         .accessibilityHidden(true)
                 }
-                Text(groupTitle)
+                Text(headerTitle)
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(Color(.label))
                     .lineLimit(1)
@@ -173,18 +304,42 @@ struct SidebarGroupSwitcherView: View {
 
 private struct SidebarGroupSwitcherDropdownCard: View {
     let groupTitle: String
+    let rootIcon: String?
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation
+    let customLayouts: [WorkspaceLayoutDefinition]
+    let activeLayoutID: WorkspaceLayoutID
     let isCompactTouch: Bool
     let isSwitching: Bool
+    let supportsOpenInNewWindow: Bool
     let onSelectGroup: (JoinedGroupEntry) -> Void
-    let onOpenGroupInNewWindow: ((JoinedGroupEntry) -> Void)?
+    let onSelectDefaultLayout: () -> Void
+    let onSelectLayout: (WorkspaceLayoutID) -> Void
     let onOpenSettings: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ObservedObject private var keymap = KeymapStore.shared
     @State private var hoveredRowID: String?
     @State private var isManageHovered = false
+
+    private var activeLiveModifiers: NavigationModifiers {
+        #if targetEnvironment(macCatalyst)
+        MacKeyModifiers.state.liveModifiers
+        #else
+        []
+        #endif
+    }
+
+    private var groupFeedforwardSuffix: String? {
+        guard supportsOpenInNewWindow else { return nil }
+        return WorkspaceNavigationPolicy.feedforwardSuffix(
+            for: .windowOnly,
+            surface: .sidebar,
+            modifiers: activeLiveModifiers,
+            modifierMap: keymap.navigationModifiers
+        )
+    }
 
     private static let cardFillColor = Color(uiColor: UIColor { traits in
         traits.userInterfaceStyle == .dark
@@ -198,15 +353,16 @@ private struct SidebarGroupSwitcherDropdownCard: View {
 
     var body: some View {
         let width: CGFloat = typeSize.isAccessibilitySize ? 300 : 256
+        let totalRowCount = max(joinedGroups.count, 1) + customLayouts.count
 
         VStack(alignment: .leading, spacing: 2) {
-            if joinedGroups.count > 6 {
+            if totalRowCount > 6 {
                 ScrollView {
-                    groupRows
+                    rowsContent
                 }
                 .frame(maxHeight: typeSize.isAccessibilitySize ? 400 : 320)
             } else {
-                groupRows
+                rowsContent
             }
 
             Divider()
@@ -260,39 +416,74 @@ private struct SidebarGroupSwitcherDropdownCard: View {
     }
 
     @ViewBuilder
-    private var groupRows: some View {
+    private var rowsContent: some View {
         VStack(alignment: .leading, spacing: 2) {
             if !joinedGroups.isEmpty {
                 ForEach(joinedGroups) { entry in
                     groupRow(for: entry)
+                    if entry.location == activeGroupLocation, !customLayouts.isEmpty {
+                        ForEach(customLayouts) { layout in
+                            layoutRow(for: layout)
+                        }
+                    }
                 }
             } else {
-                HStack(alignment: .center, spacing: 10) {
-                    Text(groupTitle)
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(Color(.label))
-                        .lineLimit(1)
-                    Spacer(minLength: 8)
+                fallbackActiveGroupRow
+                ForEach(customLayouts) { layout in
+                    layoutRow(for: layout)
+                }
+            }
+        }
+    }
+
+    private var fallbackActiveGroupRow: some View {
+        let isChecked = activeLayoutID.isDefault
+        let rowID = "__active_group__"
+        let isHovered = hoveredRowID == rowID
+        return Button(action: onSelectDefaultLayout) {
+            HStack(alignment: .center, spacing: 10) {
+                if let rootIcon, !rootIcon.isEmpty, WorkspacePath.attachmentKind(for: rootIcon) != .image {
+                    Text(rootIcon)
+                        .font(.body)
+                        .frame(width: 20, alignment: .center)
+                        .accessibilityHidden(true)
+                }
+                Text(groupTitle)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(Color(.label))
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                if isChecked {
                     Image(systemName: "checkmark")
                         .font(.body.weight(.medium))
                         .foregroundStyle(Color(.label))
                         .accessibilityHidden(true)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        }
+        .buttonStyle(GroupSwitcherRowButtonStyle(isHovered: isHovered, cornerRadius: 11))
+        .onHover { hovering in
+            if hovering {
+                hoveredRowID = rowID
+            } else if hoveredRowID == rowID {
+                hoveredRowID = nil
             }
         }
     }
 
     private func groupRow(for entry: JoinedGroupEntry) -> some View {
-        let isActive = entry.location == activeGroupLocation
+        let isActiveGroup = entry.location == activeGroupLocation
+        let isChecked = isActiveGroup && activeLayoutID.isDefault
         let isHovered = hoveredRowID == entry.id
         let subtitle: String? = entry.isLocalOnly
             ? "Local folder"
             : (entry.memberCount > 0 ? memberCountLabel(entry.memberCount) : nil)
         let accessibilityValue: String = {
-            switch (isActive, subtitle) {
+            switch (isChecked, subtitle) {
             case (true, let sub?): return "Current workspace, \(sub)"
             case (true, nil): return "Current workspace"
             case (false, let sub?): return sub
@@ -300,88 +491,133 @@ private struct SidebarGroupSwitcherDropdownCard: View {
             }
         }()
 
-        return HStack(spacing: 4) {
-            Button {
-                onSelectGroup(entry)
-            } label: {
-                HStack(alignment: .center, spacing: 10) {
-                    if entry.isLocalOnly {
-                        Image(systemName: "folder")
+        return Button {
+            onSelectGroup(entry)
+        } label: {
+            HStack(alignment: .center, spacing: 10) {
+                if isActiveGroup,
+                   let rootIcon,
+                   !rootIcon.isEmpty,
+                   WorkspacePath.attachmentKind(for: rootIcon) != .image {
+                    Text(rootIcon)
+                        .font(.body)
+                        .frame(width: 20, alignment: .center)
+                        .accessibilityHidden(true)
+                } else if entry.isLocalOnly {
+                    Image(systemName: "folder")
+                        .font(.subheadline)
+                        .foregroundStyle(Color(.secondaryLabel))
+                        .frame(width: 20, alignment: .center)
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.name)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Color(.label))
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                        .truncationMode(.tail)
+
+                    if let subtitle {
+                        Text(subtitle)
                             .font(.subheadline)
                             .foregroundStyle(Color(.secondaryLabel))
-                            .accessibilityHidden(true)
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(entry.name)
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(Color(.label))
-                            .multilineTextAlignment(.leading)
-                            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                            .truncationMode(.tail)
-
-                        if let subtitle {
-                            Text(subtitle)
-                                .font(.subheadline)
-                                .foregroundStyle(Color(.secondaryLabel))
-                                .lineLimit(1)
-                        }
-                    }
-
-                    Spacer(minLength: 8)
-
-                    if isActive {
-                        Image(systemName: "checkmark")
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(Color(.label))
-                            .accessibilityHidden(true)
+                            .lineLimit(1)
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-            }
-            .buttonStyle(GroupSwitcherRowButtonStyle(isHovered: isHovered, cornerRadius: 11))
-            .disabled(isSwitching)
-            .accessibilityLabel(entry.name)
-            .accessibilityValue(accessibilityValue)
-            .accessibilityAddTraits(isActive ? .isSelected : [])
-            .accessibilityIdentifier("group-switcher-row-\(entry.location.storageIdentifier)")
-            .contextMenu {
-                if let onOpenGroupInNewWindow {
-                    Button {
-                        onOpenGroupInNewWindow(entry)
-                    } label: {
-                        Label("Open in New Window", systemImage: "macwindow.badge.plus")
-                    }
-                }
-            }
-        }
-        .overlay(alignment: .trailing) {
-            if let onOpenGroupInNewWindow, isHovered {
-                Button {
-                    onOpenGroupInNewWindow(entry)
-                } label: {
-                    Image(systemName: "macwindow.badge.plus")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Color(.secondaryLabel))
-                        .frame(width: 28, height: 28)
+
+                Spacer(minLength: 8)
+
+                if let feedforward = groupFeedforwardSuffix {
+                    Text(feedforward)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
                         .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(Color(.tertiarySystemFill))
+                            Capsule(style: .continuous)
+                                .fill(Color(uiColor: .tertiarySystemFill))
                         )
-                        .contentShape(Rectangle())
+                        .fixedSize()
+                        .accessibilityIdentifier("group-switcher-row-feedforward-\(entry.location.storageIdentifier)")
+                } else if isChecked {
+                    Image(systemName: "checkmark")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Color(.label))
+                        .accessibilityHidden(true)
                 }
-                .buttonStyle(.plain)
-                .padding(.trailing, isActive ? 36 : 10)
-                .help("Open in New Window")
-                .accessibilityLabel("Open \(entry.name) in New Window")
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         }
+        .buttonStyle(GroupSwitcherRowButtonStyle(isHovered: isHovered, cornerRadius: 11))
+        .disabled(isSwitching)
+        .accessibilityLabel(entry.name)
+        .accessibilityValue(accessibilityValue)
+        .accessibilityAddTraits(isChecked ? .isSelected : [])
+        .accessibilityIdentifier("group-switcher-row-\(entry.location.storageIdentifier)")
         .onHover { hovering in
             if hovering {
                 hoveredRowID = entry.id
             } else if hoveredRowID == entry.id {
+                hoveredRowID = nil
+            }
+        }
+    }
+
+    private func layoutRow(for layout: WorkspaceLayoutDefinition) -> some View {
+        let isSelected = layout.id == activeLayoutID
+        let rowID = "layout:\(layout.id.rawValue)"
+        let isHovered = hoveredRowID == rowID
+
+        return Button {
+            onSelectLayout(layout.id)
+        } label: {
+            HStack(alignment: .center, spacing: 10) {
+                if let icon = layout.icon, !icon.isEmpty, WorkspacePath.attachmentKind(for: icon) != .image {
+                    Text(icon)
+                        .font(.subheadline)
+                        .frame(width: 20, alignment: .center)
+                        .accessibilityHidden(true)
+                } else {
+                    Image(systemName: "square.grid.2x2")
+                        .font(.subheadline)
+                        .foregroundStyle(Color(.secondaryLabel))
+                        .frame(width: 20, alignment: .center)
+                        .accessibilityHidden(true)
+                }
+
+                Text(layout.name)
+                    .font(.body.weight(isSelected ? .medium : .regular))
+                    .foregroundStyle(Color(.label))
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 8)
+
+                if isSelected {
+                    Image(systemName: "checkmark")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Color(.label))
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.leading, 24)
+            .padding(.trailing, 12)
+            .padding(.vertical, isCompactTouch ? 10 : 8)
+            .frame(maxWidth: .infinity, minHeight: isCompactTouch ? 44 : 36, alignment: .leading)
+            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        }
+        .buttonStyle(GroupSwitcherRowButtonStyle(isHovered: isHovered, cornerRadius: 11))
+        .accessibilityLabel(layout.name)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier("layout-switcher-row-\(layout.id.rawValue)")
+        .onHover { hovering in
+            if hovering {
+                hoveredRowID = rowID
+            } else if hoveredRowID == rowID {
                 hoveredRowID = nil
             }
         }
@@ -415,16 +651,15 @@ private struct WindowDropdownAnchor<Content: View>: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UIView {
         let view = UIView(frame: .zero)
-        view.isUserInteractionEnabled = false
         view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
         return view
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {
         context.coordinator.isPresented = $isPresented
-        context.coordinator.anchorView = uiView
         if isPresented {
-            context.coordinator.show(content: content())
+            context.coordinator.presentOrUpdate(content: content(), relativeTo: uiView)
         } else {
             context.coordinator.dismiss()
         }
@@ -435,24 +670,22 @@ private struct WindowDropdownAnchor<Content: View>: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject {
+    final class Coordinator {
         var isPresented: Binding<Bool>
-        weak var anchorView: UIView?
-
-        private var overlayView: DropdownOverlayContainerView?
+        private weak var overlayView: DropdownOverlayContainerView?
         private var hostingController: UIHostingController<Content>?
 
         init(isPresented: Binding<Bool>) {
             self.isPresented = isPresented
         }
 
-        func show(content: Content) {
-            guard let anchorView, let window = anchorView.window else { return }
+        func presentOrUpdate(content: Content, relativeTo anchorView: UIView) {
+            guard let window = anchorView.window else { return }
 
-            if let hostingController, let overlayView {
-                hostingController.rootView = content
-                position(hostingController: hostingController, relativeTo: anchorView, in: window)
-                overlayView.frame = window.bounds
+            if let overlay = overlayView, let hosting = hostingController {
+                hosting.rootView = content
+                overlay.frame = window.bounds
+                position(hostingController: hosting, relativeTo: anchorView, in: window)
                 return
             }
 

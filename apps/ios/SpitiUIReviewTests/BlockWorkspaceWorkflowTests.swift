@@ -373,7 +373,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(reopenedEditor.waitForExistence(timeout: 10), app.debugDescription)
         capture("Markdown after reopening", in: app)
 
-        openPageSettings(app)
+        let actions = app.buttons["note-actions"].firstMatch
+        XCTAssertTrue(actions.waitForExistence(timeout: 5), app.debugDescription)
+        openPageSettings(app, from: actions)
         let changes = app.buttons["note-changes"].firstMatch
         XCTAssertTrue(changes.waitForExistence(timeout: 5), app.debugDescription)
         changes.tap()
@@ -706,35 +708,6 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
-    private func openPageSettingsButton(_ app: XCUIApplication) {
-        let direct = app.buttons["sidebar-page-settings-button"].firstMatch
-        if direct.exists, direct.isHittable {
-            direct.tap()
-            return
-        }
-        let scope = app.buttons["scope-title-button"].firstMatch
-        XCTAssertTrue(scope.waitForExistence(timeout: 5), app.debugDescription)
-        scope.tap()
-        let inDrawer = app.buttons["sidebar-page-settings-button"].firstMatch
-        XCTAssertTrue(inDrawer.waitForExistence(timeout: 5), app.debugDescription)
-        inDrawer.tap()
-    }
-
-    @MainActor
-    private func setPinned(_ pinned: Bool, in app: XCUIApplication) {
-        openPageSettingsButton(app)
-        let general = app.buttons["path-settings-general-row"].firstMatch
-        XCTAssertTrue(general.waitForExistence(timeout: 5), app.debugDescription)
-        general.tap()
-        let toggle = app.switches["note-pin-action"].firstMatch
-        XCTAssertTrue(toggle.waitForExistence(timeout: 5), app.debugDescription)
-        let isOn = (toggle.value as? String) == "1"
-        if isOn != pinned {
-            toggle.tap()
-        }
-        app.buttons["path-settings-close"].firstMatch.tap()
-    }
-
     private func openHomeTab(_ app: XCUIApplication) {
         let notesTab = app.tabBars.buttons["Notes"].firstMatch.exists
             ? app.tabBars.buttons["Notes"].firstMatch
@@ -1245,11 +1218,23 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let link = app.links["Linked note"].firstMatch
         XCTAssertTrue(link.waitForExistence(timeout: 10))
         link.tap()
-        XCTAssertFalse(app.buttons["note-actions"].exists)
-        capture("Page without the overflow menu", in: app)
-        setPinned(true, in: app)
+        let menu = app.buttons["note-actions"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        XCTAssertLessThan(menu.frame.minX, app.buttons["new-note-button"].frame.minX)
+        menu.tap()
+        let pin = app.buttons["Pin"].firstMatch
+        XCTAssertTrue(pin.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Note actions", in: app)
+        pin.tap()
+        _ = pin.waitForNonExistence(timeout: 3)
 
-        openProperties(in: app)
+        menu.tap()
+        let properties = app.buttons["Properties"].firstMatch
+        if !properties.waitForExistence(timeout: 3) {
+            menu.tap()
+        }
+        XCTAssertTrue(properties.waitForExistence(timeout: 5), app.debugDescription)
+        properties.tap()
         let icon = app.buttons["note-icon-property"].firstMatch
         XCTAssertTrue(icon.waitForExistence(timeout: 5))
         icon.tap()
@@ -1270,7 +1255,11 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         capture("Pinned item in embedded Home widget", in: app)
 
         pinned.tap()
-        setPinned(false, in: app)
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        let unpin = app.buttons["Unpin"].firstMatch
+        XCTAssertTrue(unpin.waitForExistence(timeout: 5))
+        unpin.tap()
         let backButton = app.buttons["nav-back-button"].firstMatch
         XCTAssertTrue(backButton.waitForExistence(timeout: 5))
         backButton.tap()
@@ -1283,13 +1272,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let due = app.buttons["widget-due-3.md"]
         XCTAssertTrue(scrollToFind(due, in: app, maxSwipes: 5))
         due.tap()
-        openPageSettingsButton(app)
-        let general = app.buttons["path-settings-general-row"].firstMatch
-        XCTAssertTrue(general.waitForExistence(timeout: 5), app.debugDescription)
-        general.tap()
-        let delete = app.buttons["note-delete-action"].firstMatch
-        XCTAssertTrue(delete.waitForExistence(timeout: 5), app.debugDescription)
-        delete.tap()
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        app.buttons["Delete"].firstMatch.tap()
         app.buttons["Delete Note"].firstMatch.tap()
         XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["widget-due-3.md"].exists)
@@ -1409,7 +1394,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let projects = app.descendants(matching: .any)["sidebar-note-projects/README.md"].firstMatch
         XCTAssertTrue(projects.waitForExistence(timeout: 10), app.debugDescription)
         projects.tap()
-        openProperties(in: app)
+        app.buttons["note-actions"].tap()
+        app.buttons["Properties"].firstMatch.tap()
         let icon = app.buttons["note-icon-property"].firstMatch
         XCTAssertTrue(icon.waitForExistence(timeout: 5))
         icon.tap()
@@ -1462,7 +1448,12 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 5))
 
         // Pin Project 1 -> appears in Pinned sidebar section before Notes tree
-        setPinned(true, in: app)
+        let menu = app.buttons["note-actions"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        let pin = app.buttons["Pin"].firstMatch
+        XCTAssertTrue(pin.waitForExistence(timeout: 5))
+        pin.tap()
 
         let pinnedHeader = app.descendants(matching: .any)["sidebar-section-pinned"].firstMatch
         let notesHeader = app.descendants(matching: .any)["sidebar-section-notes"].firstMatch
@@ -1608,7 +1599,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(app.buttons["scope-title-button"].exists)
         XCTAssertFalse(app.buttons["home-settings-button"].exists)
         XCTAssertFalse(app.buttons["home-search-button"].exists)
-        XCTAssertFalse(app.buttons["note-actions"].exists)
+        XCTAssertTrue(app.buttons["note-actions"].exists)
         XCTAssertTrue(app.buttons["new-note-button"].exists)
         // Root directory cards are suppressed when README.md has a ```recent``` widget
         XCTAssertFalse(app.buttons["directory-card-3.md"].exists)
@@ -1704,7 +1695,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.buttons["save-contact-button"].tap()
 
         // Opens contact detail with interactive contact header card + single-UITextView editor
-        XCTAssertTrue(app.buttons["note-edit-toggle"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["note-actions"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 5))
         capture("Contact detail with frontmatter card and Markdown notes", in: app)
         try audit(app)
@@ -1932,7 +1923,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(project.waitForExistence(timeout: 10), app.debugDescription)
         project.tap()
 
-        XCTAssertFalse(app.buttons["note-actions"].exists)
+        let menu = app.buttons["note-actions"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 5), app.debugDescription)
         let changeIcon = app.buttons["Change page icon"].firstMatch
         XCTAssertTrue(changeIcon.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(changeIcon.isEnabled)
@@ -2078,7 +2070,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
             subNoteEditor.tap()
         }
         subNoteEditor.typeText("Nested under 3")
-        XCTAssertFalse(app.buttons["note-actions"].exists)
+        XCTAssertTrue(app.buttons["note-actions"].waitForExistence(timeout: 5))
         if app.buttons["Dismiss keyboard"].exists {
             app.buttons["Dismiss keyboard"].tap()
         }
@@ -2202,7 +2194,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(draftEditor.waitForExistence(timeout: 5))
         if !app.keyboards.firstMatch.exists { draftEditor.tap() }
         draftEditor.typeText("Second sibling under Something else")
-        XCTAssertFalse(app.buttons["note-actions"].exists)
+        XCTAssertTrue(app.buttons["note-actions"].waitForExistence(timeout: 5))
         if app.buttons["Dismiss keyboard"].exists {
             app.buttons["Dismiss keyboard"].tap()
         }
@@ -2292,7 +2284,10 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let note = app.links["Linked note"].firstMatch
         XCTAssertTrue(note.waitForExistence(timeout: 10))
         note.tap()
-        openProperties(in: app)
+        app.buttons["note-actions"].tap()
+        let properties = app.buttons["Properties"].firstMatch
+        XCTAssertTrue(properties.waitForExistence(timeout: 5))
+        properties.tap()
         XCTAssertTrue(app.descendants(matching: .any)["due-date-picker"].waitForExistence(timeout: 5), app.debugDescription)
         let keyField = app.textFields["property-key"].firstMatch
         XCTAssertTrue(keyField.waitForExistence(timeout: 5), app.debugDescription)
@@ -2711,12 +2706,13 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
         app.launch()
 
-        XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertFalse(app.buttons["note-actions"].exists)
-        XCTAssertFalse(app.buttons["Insert"].exists)
-        XCTAssertFalse(app.buttons["Pinned Widget"].exists)
-        XCTAssertFalse(app.buttons["Recent Widget"].exists)
-        XCTAssertFalse(app.buttons["Due Soon Widget"].exists)
+        let actions = app.buttons["note-actions"]
+        XCTAssertTrue(actions.waitForExistence(timeout: 10), app.debugDescription)
+        actions.tap()
+        XCTAssertFalse(app.buttons["Insert"].firstMatch.waitForExistence(timeout: 2))
+        XCTAssertFalse(app.buttons["Pinned Widget"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["Recent Widget"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["Due Soon Widget"].firstMatch.exists)
     }
 
     @MainActor
@@ -2858,7 +2854,138 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
     @MainActor
     func testPageOutlineModeBulkDescendantCreation() throws {
-        throw XCTSkip("Outline Mode opened from the page overflow menu. That menu is removed and Outline Mode has no other control.")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launch()
+
+        let notesTab = app.tabBars.buttons["Notes"]
+        if notesTab.waitForExistence(timeout: 2) {
+            if !notesTab.isSelected { notesTab.tap() }
+        } else {
+            openHomeTab(app)
+        }
+        let noteEditor = app.textViews["Note text"]
+        XCTAssertTrue(noteEditor.waitForExistence(timeout: 10))
+
+        // Create a clean dedicated note ("Path 1") via [+] list item + caret promotion so Outline Mode exercises Pablo's workflow cleanly
+        let addNote = app.buttons["new-note-button"]
+        XCTAssertTrue(addNote.waitForExistence(timeout: 5))
+        addNote.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        noteEditor.typeText("Path 1")
+        let path1Caret = app.buttons["list-item-caret"]
+        XCTAssertTrue(path1Caret.waitForExistence(timeout: 5))
+        path1Caret.tap()
+
+        let draftEditor = app.textViews["Note text"]
+        XCTAssertTrue(draftEditor.waitForExistence(timeout: 5))
+        if !app.keyboards.firstMatch.exists { draftEditor.tap() }
+        draftEditor.typeText("\nThis is a list of things\n")
+        if app.buttons["Dismiss keyboard"].exists {
+            app.buttons["Dismiss keyboard"].tap()
+        }
+
+        // Open [...] -> Outline Mode on Path 1
+        let actionsButton = app.buttons["note-actions"]
+        XCTAssertTrue(actionsButton.waitForExistence(timeout: 8))
+        actionsButton.tap()
+
+        let outlineMenuItem = app.buttons["note-outline-mode"].firstMatch
+        XCTAssertTrue(outlineMenuItem.waitForExistence(timeout: 5), app.debugDescription)
+        outlineMenuItem.tap()
+
+        // Editor swaps in-place to the outline editor (no modal sheet, no status count bar)
+        let outlineEditor = app.textViews["outline-editor"]
+        XCTAssertTrue(outlineEditor.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["outline-cancel-button"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["outline-done-button"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.otherElements["outline-status-bar"].exists)
+
+        // Focus outline editor at bottom and verify Indent/Outdent controls appear on the keyboard bar
+        outlineEditor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).tap()
+        let indentButton = app.buttons["keyboard-indent"]
+        let outdentButton = app.buttons["keyboard-outdent"]
+        XCTAssertTrue(indentButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(outdentButton.waitForExistence(timeout: 5))
+
+        // Type a 2-level nested outline with indented continuation prose using keyboard Indent/Outdent
+        outlineEditor.typeText("\n* item 1\nitem 2\n")
+        indentButton.tap()
+        outlineEditor.typeText("child 1\n")
+        // Toggle bullet off and indent continuation prose under child 1
+        let bulletToggle = app.buttons["Bullet List"]
+        XCTAssertTrue(bulletToggle.waitForExistence(timeout: 3))
+        bulletToggle.tap()
+        indentButton.tap()
+        outlineEditor.typeText("Some content on child 1\n")
+        bulletToggle.tap()
+        outlineEditor.typeText("child 1.1\n")
+        outdentButton.tap()
+        outlineEditor.typeText("child 2\n")
+        outdentButton.tap()
+        outlineEditor.typeText("item 3")
+
+        if app.buttons["Dismiss keyboard"].exists {
+            app.buttons["Dismiss keyboard"].tap()
+        }
+        capture("In-place Outline Mode with nested bullets and prose", in: app)
+        try audit(app)
+
+        // Tap Done to materialize descendant pages atomically and return in-place to normal editor
+        app.buttons["outline-done-button"].tap()
+        XCTAssertTrue(noteEditor.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["note-actions"].waitForExistence(timeout: 5))
+        // Linked child pages should not be duplicated as bottom file cards
+        XCTAssertFalse(app.buttons["directory-card-path-1/item-2.md"].exists)
+        capture("Normal page after Outline Mode commit", in: app)
+        try audit(app)
+
+        // Navigate into created item 2 -> created child 1
+        let item2Link = app.links["item 2"].firstMatch
+        XCTAssertTrue(item2Link.waitForExistence(timeout: 5), app.debugDescription)
+        item2Link.tap()
+
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "child 2"))
+            .firstMatch.waitForExistence(timeout: 5))
+        let child1Link = app.links["child 1"].firstMatch
+        XCTAssertTrue(child1Link.waitForExistence(timeout: 5), app.debugDescription)
+        child1Link.tap()
+
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Some content on child 1"))
+            .firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "child 1.1"))
+            .firstMatch.waitForExistence(timeout: 5))
+        capture("Created grandchild page from Outline Mode", in: app)
+        try audit(app)
+
+        // Go back to Path 1, reopen Outline Mode to confirm hydration, and Cancel cleanly
+        app.buttons["nav-back-button"].tap()
+        XCTAssertTrue(app.buttons["nav-back-button"].waitForExistence(timeout: 5))
+        app.buttons["nav-back-button"].tap()
+        XCTAssertTrue(actionsButton.waitForExistence(timeout: 5))
+        actionsButton.tap()
+        XCTAssertTrue(outlineMenuItem.waitForExistence(timeout: 5))
+        outlineMenuItem.tap()
+        XCTAssertTrue(outlineEditor.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Some content on child 1"))
+            .firstMatch.waitForExistence(timeout: 5))
+        capture("Reopened Outline Mode with hydrated descendants", in: app)
+        app.buttons["outline-cancel-button"].tap()
+        XCTAssertTrue(noteEditor.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    private func openPageSettings(_ app: XCUIApplication, from menu: XCUIElement, menuIsOpen: Bool = false) {
+        if !menuIsOpen { menu.tap() }
+        let settings = app.buttons["note-settings-action"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 5), app.debugDescription)
+        settings.tap()
+        let generalRow = app.buttons["page-settings-general-row"].firstMatch
+        if generalRow.waitForExistence(timeout: 5) {
+            generalRow.tap()
+        }
     }
 
     @MainActor
@@ -3733,12 +3860,27 @@ extension BlockWorkspaceWorkflowTests {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "inline-notes-view-showcase"
         app.launch()
 
-        XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 15), app.debugDescription)
-        XCTAssertFalse(app.buttons["note-actions"].exists)
+        let noteMenu = app.buttons["note-actions"].firstMatch
+        XCTAssertTrue(noteMenu.waitForExistence(timeout: 15), app.debugDescription)
+        noteMenu.tap()
+
+        let propertiesButton = app.buttons["note-properties-toggle"].firstMatch
+        XCTAssertTrue(propertiesButton.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(propertiesButton.label, "Properties")
         XCTAssertFalse(app.buttons["note-insert-inline-view"].exists)
-        openPageSettingsButton(app)
-        XCTAssertTrue(app.buttons["path-settings-close"].waitForExistence(timeout: 5), app.debugDescription)
-        capture("Page Settings opened from the sidebar", in: app)
+        capture("Note overflow menu without Insert Inline View and static Properties label", in: app)
+
+        // Toggle Properties open and verify the menu label stays "Properties" (never "Hide Properties").
+        propertiesButton.tap()
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCTAssertTrue(noteMenu.waitForExistence(timeout: 5), app.debugDescription)
+            noteMenu.tap()
+            let propertiesWhileOpen = app.buttons["note-properties-toggle"].firstMatch
+            XCTAssertTrue(propertiesWhileOpen.waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertEqual(propertiesWhileOpen.label, "Properties")
+            XCTAssertFalse(app.buttons["note-insert-inline-view"].exists)
+            capture("Note overflow menu while Properties inspector is open", in: app)
+        }
     }
 
     @MainActor

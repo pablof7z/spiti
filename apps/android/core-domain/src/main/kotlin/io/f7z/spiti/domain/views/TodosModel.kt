@@ -9,6 +9,7 @@ import io.f7z.spiti.domain.workspace.DomainCollator
 import io.f7z.spiti.domain.workspace.DomainPlainSummary
 import io.f7z.spiti.domain.workspace.DueLabel
 import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
+import io.f7z.spiti.domain.workspace.ObservedProperty
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
 import io.f7z.spiti.domain.workspace.WorkspaceScope
 import io.f7z.spiti.domain.workspace.WorkspaceTagSummary
@@ -91,18 +92,11 @@ data class WorkspaceTodoPageGroup(
     }
 }
 
-data class CompletedTodoUndo(
-    val id: String = UUID.randomUUID().toString(),
-    val pagePath: String,
-    val displayText: String,
-    val checkedRawLine: String,
-    val movedLineLocation: Int
-)
-
 data class WorkspaceTodoSnapshot(
     val sourceGroups: List<WorkspaceTodoPageGroup>,
     val totalOpenCount: Int,
-    val facets: WorkspaceFilterFacets
+    val facets: WorkspaceFilterFacets,
+    private val propertyRows: Map<String, Map<String, ObservedProperty>> = emptyMap(),
 ) {
     val groups: List<WorkspaceTodoPageGroup>
         get() = sourceGroups.filter { it.items.isNotEmpty() }
@@ -178,7 +172,7 @@ data class WorkspaceTodoSnapshot(
         groups: List<WorkspaceTodoPageGroup>,
         by: SortSpec,
         openCounts: Map<String, Int> = emptyMap(),
-        sortContext: ItemSortContext = ItemSortContext(),
+        sortContext: ItemSortContext = ItemSortContext(resolvedPropertiesByPath = propertyRows),
         entryForPath: (String) -> WorkspaceEntrySummary? = { null },
     ): List<WorkspaceTodoPageGroup> = ItemSorter.sort(groups, by, sortContext.zone) { group ->
         group.sortableItem(
@@ -290,7 +284,8 @@ internal object WorkspaceTodoExtractor {
 
     fun buildSnapshot(
         groups: List<WorkspaceTodoPageGroup>,
-        fallbackNames: Map<String, String>
+        fallbackNames: Map<String, String>,
+        propertyRows: Map<String, Map<String, ObservedProperty>> = emptyMap(),
     ): WorkspaceTodoSnapshot {
         var totalOpen = 0
         val tagCounts = mutableMapOf<String, Int>()
@@ -338,7 +333,8 @@ internal object WorkspaceTodoExtractor {
                 pages = todoPages,
                 mentionedMemberIds = memberIds,
                 fallbackNamesByMemberId = fallbackNames
-            )
+            ),
+            propertyRows = propertyRows,
         )
     }
 
@@ -400,7 +396,7 @@ fun WorkspaceIndex.todoOutline(
     nonMatchingItemIds: Set<String> = emptySet(),
     includeMatchedCompletedInSections: Boolean = false,
     today: LocalDate = LocalDate.now(),
-    sortContext: ItemSortContext = ItemSortContext(),
+    sortContext: ItemSortContext = ItemSortContext(resolvedPropertiesByPath = resolvedPropertiesByPath),
 ): WorkspaceTodoOutline {
     val pages = todos.sourceGroups
     val items = pages.flatMap { it.allItems }

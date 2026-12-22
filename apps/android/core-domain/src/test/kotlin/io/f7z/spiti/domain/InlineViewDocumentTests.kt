@@ -4,7 +4,6 @@ import io.f7z.spiti.domain.markdown.MarkdownBlocks
 import io.f7z.spiti.domain.markdown.MarkdownFence
 import io.f7z.spiti.domain.markdown.ChecklistSegment
 import io.f7z.spiti.domain.markdown.SegmentedDocumentCodec
-import io.f7z.spiti.domain.views.ArchiveFilterMode
 import io.f7z.spiti.domain.views.InlineKanbanColumn
 import io.f7z.spiti.domain.views.KanbanBucket
 import io.f7z.spiti.domain.views.KanbanColumn
@@ -29,6 +28,27 @@ class InlineViewDocumentTests {
     private val unchangedPath: (String, String?) -> String? = { path, _ -> path }
 
     @Test
+    fun `inherited relative paths bind at the source of each rule`() {
+        val basePath = "base/team.md"
+        val derivedPath = "other/project.md"
+        val catalog = WorkspacePath.Catalog(listOf(basePath, derivedPath))
+        fun note(path: String, payload: String) = checkNotNull(
+            ViewDocument.parseForExecution(path, "---\ntype: view\n---\n# View\n\n```spiti-view\n$payload\n```\n")
+        )
+        val base = note(basePath, """{"where":["path","under","./work"]}""")
+        val overlay = """{"extends":"../base/team","where":["path","under","./review"]}"""
+        val derived = note(derivedPath, overlay)
+        val bind: (String, String?) -> String? = { operand, directory ->
+            if (operand.startsWith("./")) directory?.let { "${it.trimEnd('/')}/${operand.removePrefix("./")}" }
+            else operand
+        }
+        val lookup: (String) -> WorkspaceView? = { path -> base.takeIf { it.id == path } }
+        val named = ViewDocument.resolveForExecution(derived, catalog, catalog::containingDirectory, bind, lookup)
+        val expected = Json.parseToJsonElement("""{"all":[["path","under","/base/work"],["path","under","/other/review"]]}""")
+        assertEquals(expected, ViewQueryWire.encodeFilter(checkNotNull(named.resolvedView).filter))
+    }
+
+    @Test
     fun `inline version inherits omitted settings and resolves a host relative base`() {
         val basePath = "plans/shared.md"
         val hostPath = "plans/agenda.md"
@@ -38,7 +58,7 @@ class InlineViewDocumentTests {
             ---
             # Shared checklist
             ```spiti-view
-            {"sort":["-property:priority","title"],"archived":"only","viewAs":"todos","todoLayout":"grouped",
+            {"sort":["-property:priority","title"],"archived":"include","viewAs":"todos","todoLayout":"grouped",
              "where":{"any":[["path","under","plans"],["path","under","kitchen"]]}}
             ```
         """.trimIndent()))
@@ -55,7 +75,6 @@ class InlineViewDocumentTests {
         assertEquals("Open work", resolution.view.title)
         assertEquals(ViewPresentation.TODOS, resolution.view.viewAs)
         assertEquals(TodoViewLayout.GROUPED, resolution.view.todoLayout)
-        assertEquals(ArchiveFilterMode.EXCLUDE, resolution.view.archived)
         assertEquals(base.sort.copy(limit = 2L), resolution.view.sort)
         assertEquals(3, resolution.view.filter.ruleCount)
         assertEquals(
@@ -268,13 +287,12 @@ class InlineViewDocumentTests {
 
         val inline = checkNotNull(ViewDocument.parseBlock(fields))
         val resolvedInline = checkNotNull(
-            ViewDocument.resolveInline(inline, hostPath, catalog, "/plans", unchangedPath, lookup).resolvedView,
+            ViewDocument.resolveInline(inline, hostPath, catalog, "/plans", unchangedPath, lookupView = lookup).resolvedView,
         )
         val resolved = resolveFile(fileView)
         assertEquals(resolvedInline.viewAs, resolved.viewAs)
         assertEquals(resolvedInline.todoLayout, resolved.todoLayout)
         assertEquals(resolved.sort.copy(limit = 10L), resolvedInline.sort)
-        assertEquals(resolvedInline.archived, resolved.archived)
         assertEquals(resolvedInline.filter, resolved.filter)
         assertTrue(!resolved.showMatchingCount)
         assertTrue(resolved.showUnreadIndicator)
@@ -292,14 +310,10 @@ class InlineViewDocumentTests {
         val explicitRoundTrip = checkNotNull(ViewDocument.parse(hostPath, ViewDocument.serialize(explicit, explicitSource)))
         assertEquals(explicit, explicitRoundTrip)
         val overridden = resolveFile(explicitRoundTrip)
-        assertEquals(ArchiveFilterMode.EXCLUDE, overridden.archived)
         assertEquals(ViewPresentation.NOTES, overridden.viewAs)
         assertTrue(overridden.showMatchingCount)
         assertEquals(resolved.sort, overridden.sort)
 
-        val authorDefault = fileView.copy(authoredOptions = fileView.authoredOptions.orEmpty() + ViewDocument.Option.ARCHIVED)
-        val editedBody = ViewDocument.serialize(authorDefault, original)
-        assertEquals(ArchiveFilterMode.EXCLUDE, resolveFile(checkNotNull(ViewDocument.parse(hostPath, editedBody))).archived)
     }
 
 }

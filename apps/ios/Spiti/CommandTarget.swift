@@ -76,6 +76,24 @@ enum CommandID {
     static let focusPaneUp = "panes.focus-up"
     static let focusPaneDown = "panes.focus-down"
 
+    // Layouts
+    static let layoutNew = "layout.new"
+    static let layoutEditCurrent = "layout.edit-current"
+    static let layoutDeleteCurrent = "layout.delete-current"
+
+    private static let switchLayoutPrefix = "layout.switch."
+
+    static func switchLayout(id: WorkspaceLayoutID) -> String {
+        "\(switchLayoutPrefix)\(id.rawValue)"
+    }
+
+    static func layoutID(forSwitchCommand id: String) -> WorkspaceLayoutID? {
+        let normalized = normalize(id)
+        guard normalized.hasPrefix(switchLayoutPrefix) else { return nil }
+        let raw = String(normalized.dropFirst(switchLayoutPrefix.count))
+        return WorkspaceLayoutID(validated: raw)
+    }
+
     // Editor
     static let editorToggleBold = "editor.toggle-bold"
     static let editorToggleBullet = "editor.toggle-bullet"

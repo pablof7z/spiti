@@ -3,18 +3,14 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use anyhow::Result;
 use loro::{LoroDoc, LoroValue};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use serde_json::Value as JsonValue;
 
 use crate::{
-    logical_path::LogicalPath,
-    property_schema::{
-        is_plugin_computed_property_key_str, normalize_property_key_str,
-        parse_property_yaml_scalar_str,
-    },
+    link_rewrite::inside_fenced_code, linked_checklist::parse_link_only_checklist_line,
+    logical_path::LogicalPath, property_schema::normalize_property_key_str,
     workspace_path::WorkspacePath,
 };
 
-pub const SEARCH_INDEX_VERSION: &[u8] = b"5";
+pub const SEARCH_INDEX_VERSION: &[u8] = b"9";
 pub const SEARCH_INDEX_VERSION_KEY: &str = "search-index-version";
 
 pub(crate) fn create_tables(db: &Connection) -> Result<()> {
@@ -32,17 +28,17 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
              path_lower TEXT NOT NULL,
              has_document INTEGER NOT NULL CHECK (has_document IN (0, 1)),
              is_directly_archived INTEGER NOT NULL CHECK (is_directly_archived IN (0, 1)),
-             is_archived INTEGER NOT NULL CHECK (is_archived IN (0, 1)),
              is_contact INTEGER NOT NULL CHECK (is_contact IN (0, 1)),
              is_view INTEGER NOT NULL CHECK (is_view IN (0, 1)),
              has_todo INTEGER NOT NULL CHECK (has_todo IN (0, 1)),
              has_open_todo INTEGER NOT NULL CHECK (has_open_todo IN (0, 1)),
              has_done_todo INTEGER NOT NULL CHECK (has_done_todo IN (0, 1)),
              created_at_ms INTEGER NOT NULL DEFAULT 0,
-             updated_at_ms INTEGER NOT NULL
+             updated_at_ms INTEGER NOT NULL,
+             created_by TEXT NOT NULL DEFAULT ''
          ) STRICT;
-         CREATE INDEX IF NOT EXISTS idx_search_note_active
-             ON search_note (has_document, is_archived);
+         CREATE INDEX IF NOT EXISTS idx_search_note_document
+             ON search_note (has_document);
          CREATE INDEX IF NOT EXISTS idx_search_note_direct_archive
              ON search_note (is_directly_archived) WHERE is_directly_archived = 1;
          CREATE TABLE IF NOT EXISTS search_tag (
@@ -65,8 +61,25 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
              PRIMARY KEY (prefix_lower, room)
          ) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS idx_search_path_prefix_room ON search_path_prefix (room);
+         CREATE TABLE IF NOT EXISTS search_checklist_link (
+             room TEXT NOT NULL,
+             raw_target TEXT NOT NULL,
+             PRIMARY KEY (room, raw_target)
+         ) WITHOUT ROWID;
          DROP TABLE IF EXISTS search_person;",
     )?;
+    let has_inherited_archive: bool = db
+        .prepare("PRAGMA table_info(search_note)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<std::result::Result<Vec<_>, _>>()?
+        .iter()
+        .any(|col| col == "is_archived");
+    if has_inherited_archive {
+        db.execute_batch(
+            "DROP INDEX IF EXISTS idx_search_note_active;
+             ALTER TABLE search_note DROP COLUMN is_archived;",
+        )?;
+    }
     let has_created_at_ms: bool = db
         .prepare("PRAGMA table_info(search_note)")?
         .query_map([], |row| row.get::<_, String>(1))?
@@ -76,6 +89,19 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
     if !has_created_at_ms {
         db.execute(
             "ALTER TABLE search_note ADD COLUMN created_at_ms INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+        db.execute("DELETE FROM search_note", [])?;
+    }
+    let has_created_by: bool = db
+        .prepare("PRAGMA table_info(search_note)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<std::result::Result<Vec<_>, _>>()?
+        .iter()
+        .any(|col| col == "created_by");
+    if !has_created_by {
+        db.execute(
+            "ALTER TABLE search_note ADD COLUMN created_by TEXT NOT NULL DEFAULT ''",
             [],
         )?;
         db.execute("DELETE FROM search_note", [])?;
@@ -131,19 +157,6 @@ fn companion_dir_for_storage_in_tx(tx: &Transaction<'_>, wp: &WorkspacePath) -> 
     Ok(wp.companion_dir().to_owned())
 }
 
-fn companion_dir_prefix_key_in_tx(
-    tx: &Transaction<'_>,
-    path: &WorkspacePath,
-) -> Result<Option<String>> {
-    let dir = companion_dir_for_storage_in_tx(tx, path)?;
-    if dir.is_empty() {
-        return Ok(None);
-    }
-    Ok(LogicalPath::parse(&dir)
-        .ok()
-        .map(|logical| logical.comparison_key()))
-}
-
 fn path_prefix_keys_for_companion(companion: &str) -> Vec<String> {
     let mut keys = Vec::new();
     let mut seen = HashSet::new();
@@ -176,98 +189,17 @@ fn path_prefix_keys_in_tx(tx: &Transaction<'_>, wp: &WorkspacePath) -> Result<Ve
     Ok(path_prefix_keys_for_companion(&companion))
 }
 
-pub fn normalize_path_prefix_query(raw: &str) -> String {
-    let Ok(logical) = LogicalPath::parse(raw) else {
-        return String::new();
-    };
-    if logical.is_root() {
-        String::new()
-    } else {
-        logical.comparison_key()
-    }
-}
-
 #[derive(Debug, Default)]
 struct ExtractedMetadata {
     properties: HashMap<String, String>,
     tags: BTreeSet<String>,
+    checklist_links: BTreeSet<String>,
     is_directly_archived: bool,
     is_contact: bool,
     is_view: bool,
     has_todo: bool,
     has_open_todo: bool,
     has_done_todo: bool,
-}
-
-fn strip_yaml_inline_comment(raw: &str) -> &str {
-    let bytes = raw.as_bytes();
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_double {
-            if b == b'\\' && i + 1 < bytes.len() {
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
-                in_double = false;
-            }
-        } else if in_single {
-            if b == b'\'' {
-                if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
-                    i += 2;
-                    continue;
-                }
-                in_single = false;
-            }
-        } else if b == b'"' {
-            in_double = true;
-        } else if b == b'\'' {
-            in_single = true;
-        } else if b == b'#' && (i == 0 || bytes[i - 1] == b' ' || bytes[i - 1] == b'\t') {
-            return &raw[..i];
-        }
-        i += 1;
-    }
-    raw
-}
-
-fn is_yaml_block_scalar_indicator(val: &str) -> bool {
-    let mut chars = val.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if first != '|' && first != '>' {
-        return false;
-    }
-    chars.all(|c| matches!(c, '-' | '+' | '1'..='9'))
-}
-
-fn starts_multiline_yaml_value(raw_v: &str) -> (bool, Option<char>) {
-    let val = strip_yaml_inline_comment(raw_v).trim();
-    if val.is_empty() || is_yaml_block_scalar_indicator(val) {
-        return (true, None);
-    }
-    if val.starts_with('[') && !val.ends_with(']') {
-        return (true, Some(']'));
-    }
-    if val.starts_with('{') && !val.ends_with('}') {
-        return (true, Some('}'));
-    }
-    (false, None)
-}
-
-fn unquote_scalar(raw: &str) -> Option<String> {
-    let stripped = strip_yaml_inline_comment(raw);
-    let decoded = parse_property_yaml_scalar_str(stripped)?;
-    let clean = decoded.trim();
-    if clean.is_empty() {
-        None
-    } else {
-        Some(clean.to_owned())
-    }
 }
 
 fn is_hashtag_trailing_punct(c: char) -> bool {
@@ -432,112 +364,36 @@ fn extract_hashtags(body: &str, out: &mut BTreeSet<String>) {
     }
 }
 
-fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
+fn extract_metadata(markdown: &str) -> ExtractedMetadata {
     let mut meta = ExtractedMetadata::default();
-    let body = if let Some(rest) = markdown
-        .strip_prefix("---\n")
-        .or_else(|| markdown.strip_prefix("---\r\n"))
-    {
-        let mut cursor = 0usize;
-        let mut closed_at = None;
-        let mut raw_rows: Vec<(String, String)> = Vec::new();
-        let mut valid_header = true;
-        let mut in_multiline_block = false;
-        let mut flow_close: Option<char> = None;
-        for line in rest.split_inclusive('\n') {
-            let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
-            if trimmed == "---" {
-                closed_at = Some(cursor + line.len());
-                break;
-            }
-            if trimmed.trim().is_empty() || trimmed.trim_start().starts_with('#') {
-                cursor += line.len();
-                continue;
-            }
-            if let Some(close) = flow_close {
-                if strip_yaml_inline_comment(trimmed).trim().ends_with(close) {
-                    flow_close = None;
-                    in_multiline_block = false;
-                }
-                cursor += line.len();
-                continue;
-            }
-            if in_multiline_block
-                && (trimmed.starts_with(' ')
-                    || trimmed.starts_with('\t')
-                    || trimmed.starts_with('-'))
-            {
-                cursor += line.len();
-                continue;
-            }
-            in_multiline_block = false;
-            if trimmed.starts_with(' ') || trimmed.starts_with('\t') || trimmed.starts_with('-') {
-                // Unexpected leading indentation / sequence without a preceding key: treat as opaque header.
-                valid_header = false;
-                break;
-            }
-            if let Some((raw_k, raw_v)) = trimmed.split_once(':') {
-                let k = raw_k.trim().trim_matches('"').trim();
-                if k.is_empty() {
-                    valid_header = false;
-                    break;
-                }
-                let (is_multiline, close) = starts_multiline_yaml_value(raw_v);
-                if is_multiline {
-                    in_multiline_block = true;
-                    flow_close = close;
-                } else {
-                    raw_rows.push((k.to_owned(), raw_v.to_owned()));
-                }
-            } else {
-                valid_header = false;
-                break;
-            }
-            cursor += line.len();
+    let (body, scalars) = crate::markdown::read_scalar_frontmatter(markdown);
+    for property in scalars {
+        let canon = canonical_property_key(&property.key);
+        let value = property.value;
+        if canon == "archived" && value.eq_ignore_ascii_case("true") {
+            meta.is_directly_archived = true;
         }
-        if valid_header && let Some(body_start) = closed_at {
-            for (k, raw_v) in raw_rows {
-                let canon = canonical_property_key(&k);
-                if let Some(val) = unquote_scalar(&raw_v) {
-                    if canon == "archived" && val.eq_ignore_ascii_case("true") {
-                        meta.is_directly_archived = !WorkspacePath::parse_normalized(path)
-                            .is_ok_and(|wp| wp.is_readme() && wp.parent_dir().is_empty());
-                    }
-                    if canon == "type" {
-                        if val.eq_ignore_ascii_case("contact") {
-                            meta.is_contact = true;
-                        } else if val.eq_ignore_ascii_case("view") {
-                            meta.is_view = true;
-                        }
-                    }
-                    meta.properties.insert(canon, val);
-                }
-            }
-            &rest[body_start..]
-        } else {
-            markdown
+        if canon == "type" {
+            meta.is_contact = value.eq_ignore_ascii_case("contact");
+            meta.is_view = value.eq_ignore_ascii_case("view");
         }
-    } else {
-        markdown
-    };
+        meta.properties.insert(canon, value);
+    }
 
     if !meta.is_view {
         extract_hashtags(body, &mut meta.tags);
     }
 
-    let mut in_fence = false;
+    let mut open_fence = None;
     for line in body.lines() {
+        if inside_fenced_code(line, &mut open_fence) {
+            continue;
+        }
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
-            continue;
-        }
         if let Some(rest) = trimmed
             .strip_prefix("- [")
             .or_else(|| trimmed.strip_prefix("* ["))
+            .or_else(|| trimmed.strip_prefix("+ ["))
         {
             if rest.starts_with(" ] ") || rest == " ]" {
                 meta.has_todo = true;
@@ -550,44 +406,17 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
                 meta.has_todo = true;
                 meta.has_done_todo = true;
             }
+            if let Some(link) = parse_link_only_checklist_line(line) {
+                meta.checklist_links.insert(link.target.to_owned());
+            }
         }
     }
 
     meta
 }
 
-fn has_archived_ancestor(tx: &Transaction<'_>, path: &WorkspacePath) -> Result<bool> {
-    let parent_dir = path.parent_dir();
-    if parent_dir.is_empty() {
-        return Ok(false);
-    }
-    let Ok(mut current) = LogicalPath::parse(parent_dir) else {
-        return Ok(false);
-    };
-    let self_key = path.comparison_key();
-    let mut stmt = tx.prepare_cached(
-        "SELECT 1 FROM search_note WHERE path_lower = ?1 AND is_directly_archived = 1 LIMIT 1",
-    )?;
-    while !current.is_root() {
-        let sibling_exists = has_sibling_note_for_dir_in_tx(tx, current.inner())?;
-        if let Ok(sibling) = current.storage_path_for_create() {
-            let key = sibling.comparison_key();
-            if key != self_key && stmt.query_row([&key], |_| Ok(())).optional()?.is_some() {
-                return Ok(true);
-            }
-        }
-        if !sibling_exists && let Ok(readme) = WorkspacePath::readme_for_dir(current.inner()) {
-            let key = readme.comparison_key();
-            if key != self_key && stmt.query_row([&key], |_| Ok(())).optional()?.is_some() {
-                return Ok(true);
-            }
-        }
-        let Some(parent) = current.parent() else {
-            break;
-        };
-        current = parent;
-    }
-    Ok(false)
+pub(crate) fn note_is_directly_archived(markdown: &str) -> bool {
+    extract_metadata(markdown).is_directly_archived
 }
 
 fn delete_room_index(tx: &Transaction<'_>, room: &str) -> Result<()> {
@@ -598,6 +427,8 @@ fn delete_room_index(tx: &Transaction<'_>, room: &str) -> Result<()> {
     tx.prepare_cached("DELETE FROM search_property WHERE room = ?1")?
         .execute([room])?;
     tx.prepare_cached("DELETE FROM search_path_prefix WHERE room = ?1")?
+        .execute([room])?;
+    tx.prepare_cached("DELETE FROM search_checklist_link WHERE room = ?1")?
         .execute([room])?;
     Ok(())
 }
@@ -657,7 +488,23 @@ pub(crate) fn sync_catalog_in_tx(tx: &Transaction<'_>, catalog_doc: &LoroDoc) ->
             .get(&room)
             .is_some_and(|(old_path, old_key)| old_path == path.as_str() && old_key == &path_key);
         if !unchanged {
+            let was_existing = existing.contains_key(&room);
             upsert_cat.execute(params![room, path.as_str(), path_key])?;
+            if was_existing {
+                // In-place move/rename: drop stale note/tag/prefix/frontmatter rows so
+                // commit_with_source backfills `search_note` at the new path in the same SQLite
+                // transaction, while preserving plugin-owned `search_property` rows.
+                tx.prepare_cached("DELETE FROM search_note WHERE room = ?1")?
+                    .execute([&room])?;
+                tx.prepare_cached("DELETE FROM search_tag WHERE room = ?1")?
+                    .execute([&room])?;
+                tx.prepare_cached("DELETE FROM search_path_prefix WHERE room = ?1")?
+                    .execute([&room])?;
+                tx.prepare_cached(
+                    "DELETE FROM search_property WHERE room = ?1 AND source = 'frontmatter'",
+                )?
+                .execute([&room])?;
+            }
         }
     }
     Ok(())
@@ -680,44 +527,38 @@ pub(crate) fn index_note_in_tx(
     let Ok(wp) = WorkspacePath::parse(&path) else {
         return Ok(());
     };
-    let prev_direct_archive: Option<bool> = tx
-        .prepare_cached("SELECT is_directly_archived FROM search_note WHERE room = ?1")?
-        .query_row([room], |row| row.get::<_, i64>(0).map(|v| v != 0))
-        .optional()?;
-
     let markdown = if has_document {
         document.get_text("content").to_string()
     } else {
         String::new()
     };
-    let meta = extract_metadata(wp.as_str(), &markdown);
-    let inherited_archived = if meta.is_directly_archived {
-        true
-    } else {
-        has_archived_ancestor(tx, &wp)?
-    };
+    let meta = extract_metadata(&markdown);
     let created_at_ms = crate::history::note_created_at_ms(document);
     let updated_at_ms = crate::history::note_updated_at_ms(document);
+    let created_by = match document.get_map("note").get("created_by") {
+        Some(loro::ValueOrContainer::Value(LoroValue::String(s))) => s.trim().to_owned(),
+        _ => String::new(),
+    };
 
     tx.prepare_cached(
         "INSERT INTO search_note (
-             room, path, path_lower, has_document, is_directly_archived, is_archived,
+             room, path, path_lower, has_document, is_directly_archived,
              is_contact, is_view, has_todo, has_open_todo, has_done_todo,
-             created_at_ms, updated_at_ms
+             created_at_ms, updated_at_ms, created_by
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT(room) DO UPDATE SET
              path = excluded.path,
              path_lower = excluded.path_lower,
              has_document = excluded.has_document,
              is_directly_archived = excluded.is_directly_archived,
-             is_archived = excluded.is_archived,
              is_contact = excluded.is_contact,
              is_view = excluded.is_view,
              has_todo = excluded.has_todo,
              has_open_todo = excluded.has_open_todo,
              has_done_todo = excluded.has_done_todo,
              created_at_ms = excluded.created_at_ms,
-             updated_at_ms = excluded.updated_at_ms",
+             updated_at_ms = excluded.updated_at_ms,
+             created_by = excluded.created_by",
     )?
     .execute(params![
         room,
@@ -725,7 +566,6 @@ pub(crate) fn index_note_in_tx(
         wp.comparison_key(),
         i64::from(has_document),
         i64::from(meta.is_directly_archived),
-        i64::from(inherited_archived),
         i64::from(meta.is_contact),
         i64::from(meta.is_view),
         i64::from(meta.has_todo),
@@ -733,6 +573,7 @@ pub(crate) fn index_note_in_tx(
         i64::from(meta.has_done_todo),
         created_at_ms,
         updated_at_ms,
+        created_by,
     ])?;
 
     tx.prepare_cached("DELETE FROM search_tag WHERE room = ?1")?
@@ -772,37 +613,14 @@ pub(crate) fn index_note_in_tx(
         }
     }
 
-    // If direct archive status flipped on a folder/companion note, propagate to descendants.
-    if prev_direct_archive.unwrap_or(false) != meta.is_directly_archived
-        && let Some(prefix) = companion_dir_prefix_key_in_tx(tx, &wp)?
-    {
-        let mut stmt = tx.prepare_cached(
-            "SELECT sn.room, sn.path, sn.is_directly_archived
-             FROM search_path_prefix sp
-             JOIN search_note sn ON sn.room = sp.room
-             WHERE sp.prefix_lower = ?1 AND sn.room != ?2",
+    tx.prepare_cached("DELETE FROM search_checklist_link WHERE room = ?1")?
+        .execute([room])?;
+    if !meta.checklist_links.is_empty() {
+        let mut ins = tx.prepare_cached(
+            "INSERT OR IGNORE INTO search_checklist_link (room, raw_target) VALUES (?1, ?2)",
         )?;
-        let descendants: Vec<(String, String, bool)> = stmt
-            .query_map(params![prefix, room], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)? != 0,
-                ))
-            })?
-            .collect::<std::result::Result<_, _>>()?;
-        drop(stmt);
-        let mut upd =
-            tx.prepare_cached("UPDATE search_note SET is_archived = ?1 WHERE room = ?2")?;
-        for (desc_room, desc_path, desc_direct) in descendants {
-            let next_archived = if desc_direct {
-                true
-            } else if let Ok(desc_wp) = WorkspacePath::parse(&desc_path) {
-                has_archived_ancestor(tx, &desc_wp)?
-            } else {
-                false
-            };
-            upd.execute(params![i64::from(next_archived), desc_room])?;
+        for raw_target in &meta.checklist_links {
+            ins.execute(params![room, raw_target])?;
         }
     }
 
@@ -838,428 +656,33 @@ pub(crate) fn index_plugin_data_in_tx(
     Ok(())
 }
 
-fn constrain_property_key(
-    key: String,
-    missing: bool,
-    sql_wheres: &mut Vec<String>,
-    bind_values: &mut Vec<String>,
-) {
-    let parameter = bind_values.len() + 1;
-    let predicate = if missing { "NOT EXISTS" } else { "EXISTS" };
-    sql_wheres.push(format!(
-        "{predicate} (SELECT 1 FROM search_property WHERE room = sn.room AND key_lower = ?{parameter})"
-    ));
-    bind_values.push(key);
-}
-
-/// Conservative SQLite candidate planner for structured `spiti-view` / CLI search JSON.
-/// Returns `Ok(Some(rooms))` with a guaranteed superset of matching rooms (plus directly-archived
-/// ancestors so `spiti-search-engine` computes exact `isArchived` / `displayTitle`), or `Ok(None)`
-/// if the query cannot be safely narrowed (caller falls back to loading all notes).
-pub fn query_candidate_rooms(
-    db: &Connection,
-    view_json: &JsonValue,
-    _member_id: Option<&str>,
-) -> Result<Option<Vec<String>>> {
-    let view_as = view_json
-        .get("viewAs")
-        .and_then(JsonValue::as_str)
-        .unwrap_or("notes");
-    if !matches!(view_as, "notes" | "contacts" | "kanban") {
-        return Ok(None);
-    }
-
-    let clauses = extract_top_level_and_clauses(view_json.get("where"));
-    if clauses.is_empty() {
-        return Ok(None);
-    }
-
-    let archived_raw = view_json
-        .get("archived")
-        .and_then(JsonValue::as_str)
-        .unwrap_or("exclude");
-    let queries_archived_prop = clauses.iter().any(|c| c.field == "property:archived");
-    let effective_archived = if archived_raw == "exclude" && queries_archived_prop {
-        "include"
-    } else {
-        archived_raw
-    };
-
-    let mut sql_joins: Vec<String> = Vec::new();
-    let mut sql_wheres: Vec<String> = vec!["sn.has_document = 1".to_owned()];
-    let mut bind_values: Vec<String> = Vec::new();
-    let mut narrowed_by_index = false;
-
-    match effective_archived {
-        "exclude" => sql_wheres.push("sn.is_archived = 0".to_owned()),
-        "only" => sql_wheres.push("sn.is_archived = 1".to_owned()),
-        _ => {}
-    }
-    if view_as == "contacts" {
-        sql_wheres.push("sn.is_contact = 1".to_owned());
-        narrowed_by_index = true;
-    }
-
-    let mut join_idx = 0usize;
-    for clause in &clauses {
-        match clause.field.as_str() {
-            "path"
-                if matches!(
-                    clause.op.as_str(),
-                    "under" | "startsWith" | "in" | "inList" | "=" | "equals"
-                ) =>
-            {
-                if clause
-                    .values
-                    .iter()
-                    .any(|v| LogicalPath::parse(v).is_ok_and(|l| l.is_root()))
-                {
-                    continue;
-                }
-                let prefixes: Vec<String> = clause
-                    .values
-                    .iter()
-                    .map(|v| normalize_path_prefix_query(v))
-                    .filter(|v| !v.is_empty())
-                    .collect();
-                if prefixes.is_empty() {
-                    continue;
-                }
-                join_idx += 1;
-                let alias = format!("sp{join_idx}");
-                let placeholders = make_placeholders(bind_values.len() + 1, prefixes.len());
-                sql_joins.push(format!(
-                    "JOIN search_path_prefix {alias} ON {alias}.room = sn.room AND {alias}.prefix_lower IN ({placeholders})"
-                ));
-                bind_values.extend(prefixes);
-                narrowed_by_index = true;
-            }
-            "tags"
-                if matches!(
-                    clause.op.as_str(),
-                    "in" | "inList" | "=" | "equals" | "contains"
-                ) =>
-            {
-                let tags: Vec<String> = clause
-                    .values
-                    .iter()
-                    .map(|v| v.trim().trim_start_matches('#').to_lowercase())
-                    .filter(|v| !v.is_empty())
-                    .collect();
-                if tags.is_empty() {
-                    continue;
-                }
-                join_idx += 1;
-                let alias = format!("st{join_idx}");
-                let placeholders = make_placeholders(bind_values.len() + 1, tags.len());
-                sql_joins.push(format!(
-                    "JOIN search_tag {alias} ON {alias}.room = sn.room AND {alias}.tag_lower IN ({placeholders})"
-                ));
-                bind_values.extend(tags);
-                narrowed_by_index = true;
-            }
-            "type" if matches!(clause.op.as_str(), "=" | "equals" | "in" | "inList") => {
-                if clause.values.len() == 1 {
-                    let val = clause.values[0].trim().to_lowercase();
-                    match val.as_str() {
-                        "contact" | "contacts" => {
-                            sql_wheres.push("sn.is_contact = 1".to_owned());
-                            narrowed_by_index = true;
-                        }
-                        "view" | "views" => {
-                            sql_wheres.push("sn.is_view = 1".to_owned());
-                            narrowed_by_index = true;
-                        }
-                        "todo" | "todos" => {
-                            sql_wheres.push("sn.has_todo = 1".to_owned());
-                            narrowed_by_index = true;
-                        }
-                        "note" | "notes" => {
-                            sql_wheres.push("sn.is_contact = 0 AND sn.is_view = 0".to_owned());
-                            narrowed_by_index = true;
-                        }
-                        other
-                            if !other.is_empty()
-                                && !matches!(other, "calendar" | "event" | "events") =>
-                        {
-                            constrain_property_key(
-                                "type".to_owned(),
-                                false,
-                                &mut sql_wheres,
-                                &mut bind_values,
-                            );
-                            narrowed_by_index = true;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            "status"
-                if matches!(
-                    clause.op.as_str(),
-                    "!=" | "notEquals" | "not in" | "notInList"
-                ) =>
-            {
-                // `FilterField.status` is strictly checklist/todo completion state (`open`/`done`).
-                // Only exclude notes whose checklist todos are all done (never touch frontmatter `status:`).
-                let vals: Vec<String> = clause
-                    .values
-                    .iter()
-                    .map(|v| v.trim().to_lowercase())
-                    .filter(|v| !v.is_empty())
-                    .collect();
-                if vals.len() == 1 && vals[0] == "done" {
-                    sql_wheres.push("NOT (sn.has_todo = 1 AND sn.has_open_todo = 0)".to_owned());
-                    narrowed_by_index = true;
-                }
-            }
-            f if f.starts_with("property:") => {
-                let key = canonical_property_key(&f["property:".len()..]);
-                if key.is_empty() || is_plugin_computed_property_key_str(&key) {
-                    continue;
-                }
-                let is_plugin_owned = crate::plugins::PluginRegistry::compiled()
-                    .property_owner(&key)
-                    .is_some();
-                match clause.op.as_str() {
-                    "exists" | "isEmpty" | "empty" => {
-                        let missing = matches!(clause.op.as_str(), "isEmpty" | "empty");
-                        // When a plugin is disabled for a group, its persisted `plugin:<id>`
-                        // index rows are still present; skip SQLite narrowing for `empty` on
-                        // plugin-owned keys so disabled-plugin notes are never falsely excluded.
-                        if missing && is_plugin_owned {
-                            continue;
-                        }
-                        constrain_property_key(key, missing, &mut sql_wheres, &mut bind_values);
-                        narrowed_by_index = true;
-                    }
-                    "=" | "equals" | "in" | "inList" | "contains" | "startsWith" | "<" | "<="
-                    | ">" | ">=" | "lessThan" | "lessThanOrEqual" | "greaterThan"
-                    | "greaterThanOrEqual"
-                        if clause.values.iter().any(|value| !value.trim().is_empty()) =>
-                    {
-                        // The evaluator owns typed value equality and current-member tokens.
-                        constrain_property_key(key, false, &mut sql_wheres, &mut bind_values);
-                        narrowed_by_index = true;
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
-        }
-    }
-
-    if !narrowed_by_index {
-        return Ok(None);
-    }
-
-    let sql = format!(
-        "SELECT DISTINCT sn.room FROM search_note sn {} WHERE {}",
-        sql_joins.join(" "),
-        sql_wheres.join(" AND ")
-    );
-    let mut stmt = db.prepare(&sql)?;
-    let refs: Vec<&dyn rusqlite::ToSql> = bind_values
-        .iter()
-        .map(|s| s as &dyn rusqlite::ToSql)
-        .collect();
-    let mut rooms: BTreeSet<String> = stmt
-        .query_map(refs.as_slice(), |row| row.get::<_, String>(0))?
-        .collect::<std::result::Result<_, _>>()?;
-
-    // Also include directly-archived ancestor notes if archived notes can appear,
-    // so `spiti-search-engine` computes exact `archivedAncestorPath` and `" (Archived)"` titles.
-    if effective_archived != "exclude" && !rooms.is_empty() {
-        let mut anc_stmt = db.prepare_cached(
-            "SELECT room FROM search_note WHERE is_directly_archived = 1 AND has_document = 1",
-        )?;
-        let anc_rooms: Vec<String> = anc_stmt
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<std::result::Result<_, _>>()?;
-        rooms.extend(anc_rooms);
-    }
-
-    Ok(Some(rooms.into_iter().collect()))
-}
-
-fn make_placeholders(start: usize, count: usize) -> String {
-    (start..start + count)
-        .map(|i| format!("?{i}"))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-struct SimpleClause {
-    field: String,
-    op: String,
-    values: Vec<String>,
-}
-
-fn extract_top_level_and_clauses(where_clause: Option<&JsonValue>) -> Vec<SimpleClause> {
-    let mut out = Vec::new();
-    if let Some(w) = where_clause {
-        collect_shorthand_and(w, &mut out);
-    }
-    out
-}
-
-fn collect_shorthand_and(node: &JsonValue, out: &mut Vec<SimpleClause>) {
-    if let Some(arr) = node.as_array() {
-        if arr.len() >= 2
-            && let (Some(field), Some(op)) = (arr[0].as_str(), arr[1].as_str())
-        {
-            let values = match arr.get(2) {
-                Some(JsonValue::String(s)) => vec![s.clone()],
-                Some(JsonValue::Array(items)) => items
-                    .iter()
-                    .filter_map(JsonValue::as_str)
-                    .map(ToOwned::to_owned)
-                    .collect(),
-                _ => Vec::new(),
-            };
-            out.push(SimpleClause {
-                field: normalize_field_name(field),
-                op: op.to_owned(),
-                values,
-            });
-        }
-    } else if let Some(obj) = node.as_object()
-        && let Some(all) = obj.get("all").and_then(JsonValue::as_array)
-    {
-        for item in all {
-            collect_shorthand_and(item, out);
-        }
-    }
-}
-
-fn normalize_field_name(raw: &str) -> String {
-    let lower = raw.trim().to_ascii_lowercase();
-    match lower.as_str() {
-        "type" | "status" | "mentions" | "path" | "tags" | "created_at" | "updated_at"
-        | "created_by" | "updated_by" | "text" => lower,
-        _ if lower.starts_with("property:") => lower,
-        _ => format!("property:{lower}"),
-    }
+pub(crate) fn checklist_link_candidates(db: &Connection) -> Result<Vec<(String, String)>> {
+    let mut stmt =
+        db.prepare_cached("SELECT room, raw_target FROM search_checklist_link ORDER BY room ASC")?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    rows.collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(Into::into)
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
     use tempfile::tempdir;
 
     use crate::LocalNotes;
 
     #[test]
-    fn sqlite_metadata_index_narrows_scoped_structured_query_and_propagates_archive() {
+    fn search_capture_excludes_and_restores_inherited_archives() {
         let dir = tempdir().unwrap();
         let db_path = dir.path().join("state.sqlite");
         let notes = LocalNotes::open(db_path.to_string_lossy().into_owned()).unwrap();
-
         notes
-            .save_note(
-                "projects/app/bug-open.md".into(),
-                "---\ntype: 'bug'\nstatus: in-progress\npriority: 1\n---\n# Open Bug\n#tag1\nhello world\n"
-                    .into(),
-            )
+            .save_note("projects/app/bug-open.md".into(), "# Open Bug\n".into())
             .unwrap();
         notes
-            .save_note(
-                "projects/app/bug-done.md".into(),
-                "---\ntype: bug\nstatus: done\n---\n# Done Bug\n#tag1\nhello world\n".into(),
-            )
+            .save_note("notes/other.md".into(), "# Outside\n".into())
             .unwrap();
-        notes
-            .save_note(
-                "projects/app/feature.md".into(),
-                "---\ntype: feature\nstatus: in-progress\n---\n# Feature\n#tag1\nhello world\n"
-                    .into(),
-            )
-            .unwrap();
-        notes
-            .save_note(
-                "notes/other.md".into(),
-                "---\ntype: bug\nstatus: in-progress\n---\n# Outside\n#tag1\nhello world\n".into(),
-            )
-            .unwrap();
-
-        notes
-            .save_note(
-                "projects/app/unmarked.md".into(),
-                "---\ntype: bug\nstatus: Straße\n---\n# Unmarked\n".into(),
-            )
-            .unwrap();
-
-        notes
-            .set_property_type("status".into(), Some("string".into()))
-            .unwrap();
-        let query = json!({
-            "viewAs": "notes",
-            "where": {
-                "all": [
-                    ["path", "under", "/projects"],
-                    ["tags", "in", ["#tag1"]],
-                    ["property:status", "!=", "done"],
-                    ["type", "=", "bug"]
-                ]
-            }
-        });
-
-        let narrowed = notes
-            .notes_for_search_view(Some(&query), None)
-            .unwrap()
-            .notes;
-        let paths: Vec<&str> = narrowed.iter().map(|n| n.path.as_str()).collect();
-        // Path and tag constraints narrow candidates. Swift applies exact custom type
-        // and registered string comparisons after the SQL candidate pass.
-        assert_eq!(
-            paths.into_iter().collect::<std::collections::BTreeSet<_>>(),
-            [
-                "projects/app/bug-done.md",
-                "projects/app/bug-open.md",
-                "projects/app/feature.md",
-            ]
-            .into_iter()
-            .collect()
-        );
-
-        let folded_status = json!({"where": ["property:status", "=", "STRASSE"]});
-        let registered_string_candidates = notes
-            .notes_for_search_view(Some(&folded_status), None)
-            .unwrap()
-            .notes;
-        assert!(
-            registered_string_candidates
-                .iter()
-                .any(|note| note.path == "projects/app/unmarked.md")
-        );
-
-        // Typed entity:member property queries narrow by key existence (never dropping member UUID matches)
-        notes
-            .save_note(
-                "projects/app/review.md".into(),
-                "---\nReviewer: \"[@Pablo](household-member:11111111-2222-3333-4444-555555555555)\"\n---\n# Review\n"
-                    .into(),
-            )
-            .unwrap();
-        let member_query = json!({
-            "viewAs": "notes",
-            "where": {
-                "all": [
-                    ["property:Reviewer", "=", "11111111-2222-3333-4444-555555555555"]
-                ]
-            }
-        });
-        let member_candidates = notes
-            .notes_for_search_view(Some(&member_query), None)
-            .unwrap()
-            .notes;
-        assert_eq!(
-            member_candidates
-                .iter()
-                .map(|n| n.path.as_str())
-                .collect::<Vec<_>>(),
-            vec!["projects/app/review.md"]
-        );
 
         // Archiving projects/app/README.md propagates is_archived to descendants!
         notes
@@ -1268,33 +691,30 @@ mod tests {
                 "---\narchived: true\n---\n# App\n".into(),
             )
             .unwrap();
-        let after_archive = notes
-            .notes_for_search_view(Some(&query), None)
-            .unwrap()
-            .notes;
-        assert!(after_archive.is_empty());
+        let after_archive = notes.notes_for_search_request(None).unwrap();
+        assert_eq!(
+            after_archive
+                .notes
+                .iter()
+                .map(|note| note.path.as_str())
+                .collect::<Vec<_>>(),
+            ["notes/other.md"]
+        );
 
-        // Unarchiving restores visibility
         notes
-            .save_note(
-                "projects/app/README.md".into(),
-                "---\narchived: false\n---\n# App\n".into(),
-            )
+            .save_note("projects/app/README.md".into(), "# App\n".into())
             .unwrap();
-        let after_unarchive = notes
-            .notes_for_search_view(Some(&query), None)
-            .unwrap()
-            .notes;
-        assert_eq!(after_unarchive.len(), 3);
+        let after_unarchive = notes.notes_for_search_request(None).unwrap();
         assert!(
             after_unarchive
+                .notes
                 .iter()
                 .any(|note| note.path == "projects/app/bug-open.md")
         );
     }
 
     #[test]
-    fn search_projects_the_same_catalog_winner_with_and_without_pruning() -> anyhow::Result<()> {
+    fn search_captures_the_winning_catalog_note_and_its_metadata() -> anyhow::Result<()> {
         use std::sync::{Arc, Mutex};
 
         use loro::LoroDoc;
@@ -1358,20 +778,14 @@ mod tests {
         }
         let notes = LocalNotes::from_store(Arc::new(Mutex::new(store)))?;
         let metadata = winning_metadata.unwrap();
-        let retained = json!({"where": ["tags", "in", ["#retained"]]});
-        for query in [None, Some(&retained)] {
-            let snapshot = notes.notes_for_search_view(query, None)?;
-            assert_eq!(snapshot.catalog_paths, ["Straße.md"]);
-            assert_eq!(snapshot.notes.len(), 1);
-            assert_eq!(snapshot.notes[0].path, "Straße.md");
-            assert_eq!(snapshot.notes[0].markdown, "# Winner\n\n#retained");
-            assert_eq!(snapshot.notes[0].created_at_ms, metadata.created_at_ms);
-            assert_eq!(snapshot.notes[0].updated_at_ms, metadata.updated_at_ms);
-        }
-        let discarded = json!({"where": ["tags", "in", ["#discarded"]]});
-        let snapshot = notes.notes_for_search_view(Some(&discarded), None)?;
-        assert_eq!(snapshot.catalog_paths, ["Straße.md"]);
-        assert!(snapshot.notes.is_empty());
+        let snapshot = notes.notes_for_search_request(None)?;
+        assert_eq!(snapshot.catalog_mappings.len(), 1);
+        assert_eq!(snapshot.catalog_mappings[0].storage_path, "Straße.md");
+        assert_eq!(snapshot.notes.len(), 1);
+        assert_eq!(snapshot.notes[0].path, "Straße.md");
+        assert_eq!(snapshot.notes[0].markdown, "# Winner\n\n#retained");
+        assert_eq!(snapshot.notes[0].created_at_ms, metadata.created_at_ms);
+        assert_eq!(snapshot.notes[0].updated_at_ms, metadata.updated_at_ms);
         Ok(())
     }
 
@@ -1395,7 +809,7 @@ short-description: Host note with attached views
 # Work Host
 #spiti
 ";
-        let meta = super::extract_metadata("projects/spiti/work/epic/README.md", md);
+        let meta = super::extract_metadata(md);
         assert_eq!(
             meta.properties.get("mosaico").map(String::as_str),
             Some("true")
@@ -1413,7 +827,7 @@ short-description: Host note with attached views
 
         // Scalar properties of any key name are indexed without hardcoded skips.
         let scalar_md = "---\nviews: 42\ncustom-key: hello\n---\n# Page\n";
-        let scalar_meta = super::extract_metadata("page.md", scalar_md);
+        let scalar_meta = super::extract_metadata(scalar_md);
         assert_eq!(
             scalar_meta.properties.get("views").map(String::as_str),
             Some("42")
@@ -1438,7 +852,7 @@ archived: true
 # Body
 #realtag
 ";
-        let bs = super::extract_metadata("projects/app/task.md", block_scalar_md);
+        let bs = super::extract_metadata(block_scalar_md);
         assert_eq!(
             bs.properties.get("status").map(String::as_str),
             Some("in-progress")
@@ -1456,7 +870,7 @@ status: in-progress
 ---
 # Host
 ";
-        let ck = super::extract_metadata("projects/host.md", commented_key_md);
+        let ck = super::extract_metadata(commented_key_md);
         assert_eq!(
             ck.properties.get("status").map(String::as_str),
             Some("in-progress")
@@ -1473,7 +887,7 @@ status: in-progress
 ---
 # Flow
 ";
-        let fm = super::extract_metadata("projects/flow.md", flow_md);
+        let fm = super::extract_metadata(flow_md);
         assert_eq!(
             fm.properties.get("status").map(String::as_str),
             Some("in-progress")
@@ -1481,7 +895,7 @@ status: in-progress
 
         // Quoted scalar with trailing inline comment
         let quoted_comment_md = "---\nstatus: \"in-progress\" # active\n---\n# Quoted\n";
-        let qc = super::extract_metadata("projects/quoted.md", quoted_comment_md);
+        let qc = super::extract_metadata(quoted_comment_md);
         assert_eq!(
             qc.properties.get("status").map(String::as_str),
             Some("in-progress")
@@ -1489,187 +903,9 @@ status: in-progress
 
         // Invalid header with unindented non-KV line must be treated as opaque
         let invalid_md = "---\nthis is not valid yaml at all\nstatus: in-progress\n#bodytag\n---\n";
-        let inv = super::extract_metadata("notes/invalid.md", invalid_md);
+        let inv = super::extract_metadata(invalid_md);
         assert!(inv.properties.is_empty());
         assert!(inv.tags.contains("bodytag"));
-    }
-
-    #[test]
-    fn literal_md_logical_path_storage_path_and_unicode_prefix_queries() {
-        assert_eq!(
-            super::normalize_path_prefix_query("/projects/workout.md"),
-            "/projects/workout.md"
-        );
-        assert_eq!(
-            super::normalize_path_prefix_query("Cafe\u{0301}/Plan"),
-            "/caf\u{00e9}/plan"
-        );
-        assert_eq!(super::normalize_path_prefix_query("/"), "");
-
-        let dir = tempdir().unwrap();
-        let db_path = dir.path().join("state.sqlite");
-        let notes = LocalNotes::open(db_path.to_string_lossy().into_owned()).unwrap();
-
-        notes
-            .save_note("projects/workout.md.md".into(), "# Workout.md\n".into())
-            .unwrap();
-        notes
-            .save_note(
-                "projects/workout.md/plan.md".into(),
-                "# Workout Plan\n".into(),
-            )
-            .unwrap();
-        notes
-            .save_note("projects/other.md".into(), "# Other\n".into())
-            .unwrap();
-        notes
-            .save_note("Caf\u{00e9}/Menu.md".into(), "# Menu\n".into())
-            .unwrap();
-
-        // Literal `.md` logical path query matches both the note and its child.
-        let workout_query = json!({
-            "viewAs": "notes",
-            "where": ["path", "under", "/projects/workout.md"]
-        });
-        let matched = notes
-            .notes_for_search_view(Some(&workout_query), None)
-            .unwrap()
-            .notes;
-        let mut matched_paths: Vec<&str> = matched.iter().map(|n| n.path.as_str()).collect();
-        matched_paths.sort();
-        assert_eq!(
-            matched_paths,
-            vec!["projects/workout.md.md", "projects/workout.md/plan.md"]
-        );
-
-        // Coexisting `projects/workout.md` (logical `/projects/workout`) must NOT falsely match `/projects/workout.md`.
-        notes
-            .save_note("projects/workout.md".into(), "# Workout\n".into())
-            .unwrap();
-        let workout_after = notes
-            .notes_for_search_view(Some(&workout_query), None)
-            .unwrap()
-            .notes;
-        let mut workout_after_paths: Vec<&str> =
-            workout_after.iter().map(|n| n.path.as_str()).collect();
-        workout_after_paths.sort();
-        assert_eq!(
-            workout_after_paths,
-            vec!["projects/workout.md.md", "projects/workout.md/plan.md"]
-        );
-
-        // Coexisting `projects/foo.md` + `projects/foo/README.md`: README is leaf `/projects/foo/README`
-        // and archiving it must NOT archive `projects/foo/child.md`.
-        notes
-            .save_note("projects/foo.md".into(), "# Foo\n".into())
-            .unwrap();
-        notes
-            .save_note(
-                "projects/foo/README.md".into(),
-                "---\narchived: true\n---\n# Foo README\n".into(),
-            )
-            .unwrap();
-        notes
-            .save_note("projects/foo/child.md".into(), "# Foo Child\n".into())
-            .unwrap();
-        let readme_query = json!({
-            "viewAs": "notes",
-            "archived": "include",
-            "where": ["path", "under", "/projects/foo/README"]
-        });
-        let readme_snapshot = notes
-            .notes_for_search_view(Some(&readme_query), None)
-            .unwrap();
-        assert!(
-            readme_snapshot
-                .catalog_paths
-                .iter()
-                .any(|path| path == "projects/foo.md")
-        );
-        assert_eq!(
-            readme_snapshot
-                .notes
-                .iter()
-                .map(|n| n.path.as_str())
-                .collect::<Vec<_>>(),
-            vec!["projects/foo/README.md"]
-        );
-        let foo_query = json!({
-            "viewAs": "notes",
-            "where": ["path", "under", "/projects/foo"]
-        });
-        let mut foo_paths: Vec<String> = notes
-            .notes_for_search_view(Some(&foo_query), None)
-            .unwrap()
-            .notes
-            .into_iter()
-            .map(|n| n.path)
-            .collect();
-        foo_paths.sort();
-        assert_eq!(foo_paths, vec!["projects/foo.md", "projects/foo/child.md"]);
-
-        // `path in ["/", "/projects/workout.md"]` must NOT drop "/" and narrow away other notes.
-        let root_in_query = json!({
-            "viewAs": "notes",
-            "where": ["path", "in", ["/", "/projects/workout.md"]]
-        });
-        let root_in_paths: std::collections::HashSet<String> = notes
-            .notes_for_search_view(Some(&root_in_query), None)
-            .unwrap()
-            .notes
-            .into_iter()
-            .map(|n| n.path)
-            .collect();
-        assert!(root_in_paths.contains("projects/other.md"));
-        assert!(root_in_paths.contains("projects/workout.md.md"));
-
-        // Unicode NFD + case-folded query matches NFC storage path.
-        let unicode_query = json!({
-            "viewAs": "notes",
-            "where": ["path", "under", "/CAFE\u{0301}"]
-        });
-        let unicode_matched = notes
-            .notes_for_search_view(Some(&unicode_query), None)
-            .unwrap()
-            .notes;
-        assert_eq!(
-            unicode_matched
-                .iter()
-                .map(|n| n.path.as_str())
-                .collect::<Vec<_>>(),
-            vec!["Caf\u{00e9}/Menu.md"]
-        );
-
-        // Archiving literal `.md` parent propagates to child, and unarchiving restores both.
-        notes
-            .save_note(
-                "projects/workout.md.md".into(),
-                "---\narchived: true\n---\n# Workout.md\n".into(),
-            )
-            .unwrap();
-        assert!(
-            notes
-                .notes_for_search_view(Some(&workout_query), None)
-                .unwrap()
-                .notes
-                .is_empty()
-        );
-        notes
-            .save_note(
-                "projects/workout.md.md".into(),
-                "---\narchived: false\n---\n# Workout.md\n".into(),
-            )
-            .unwrap();
-        let restored = notes
-            .notes_for_search_view(Some(&workout_query), None)
-            .unwrap()
-            .notes;
-        let mut restored_paths: Vec<&str> = restored.iter().map(|n| n.path.as_str()).collect();
-        restored_paths.sort();
-        assert_eq!(
-            restored_paths,
-            vec!["projects/workout.md.md", "projects/workout.md/plan.md"]
-        );
     }
 
     #[test]
@@ -1735,74 +971,7 @@ status: in-progress
 
     #[cfg(feature = "bundled-plugins")]
     #[test]
-    fn plugin_computed_property_filter_does_not_prune_sqlite_candidates() {
-        let dir = tempdir().unwrap();
-        let notes =
-            crate::LocalNotes::open(dir.path().join("notes.db").to_string_lossy().into_owned())
-                .unwrap();
-        notes.set_plugin_enabled("mosaico".into(), true).unwrap();
-        notes
-            .save_note("projects/spiti/work/alpha.md".into(), "# Alpha\n".into())
-            .unwrap();
-        notes
-            .invoke_plugin_note_action(
-                "/projects/spiti/work/alpha".into(),
-                "mosaico".into(),
-                "set_agent".into(),
-                r#"{"agent":"flint-138-agy"}"#.into(),
-                "pablo".into(),
-                "human".into(),
-            )
-            .unwrap();
-        notes
-            .save_note("projects/spiti/work/beta.md".into(), "# Beta\n".into())
-            .unwrap();
-
-        let query = json!({
-            "where": {
-                "all": [
-                    ["property:mosaico:unanswered-questions", "=", "true"]
-                ]
-            }
-        });
-        let matched = notes
-            .notes_for_search_view(Some(&query), None)
-            .unwrap()
-            .notes;
-        let mut paths: Vec<&str> = matched.iter().map(|n| n.path.as_str()).collect();
-        paths.sort();
-        assert_eq!(
-            paths,
-            vec![
-                "projects/spiti/work/alpha.md",
-                "projects/spiti/work/beta.md"
-            ]
-        );
-
-        let combined_query = json!({
-            "where": {
-                "all": [
-                    ["property:mosaico-agent", "=", "flint-138-agy"],
-                    ["property:mosaico:unanswered-questions", "=", "true"]
-                ]
-            }
-        });
-        let combined_matched = notes
-            .notes_for_search_view(Some(&combined_query), None)
-            .unwrap()
-            .notes;
-        assert_eq!(
-            combined_matched
-                .iter()
-                .map(|n| n.path.as_str())
-                .collect::<Vec<_>>(),
-            vec!["projects/spiti/work/alpha.md"]
-        );
-    }
-
-    #[cfg(feature = "bundled-plugins")]
-    #[test]
-    fn plugin_owned_properties_index_add_clear_and_ignore_yaml_shadows() {
+    fn plugin_observations_follow_sidecars_and_ignore_yaml_shadows() {
         let dir = tempfile::tempdir().unwrap();
         let notes =
             crate::LocalNotes::open(dir.path().join("notes.db").to_string_lossy().into_owned())
@@ -1819,26 +988,19 @@ status: in-progress
             .save_note("projects/spiti/work/beta.md".into(), "# Beta\n".into())
             .unwrap();
 
-        let eq_query = json!({
-            "where": { "all": [["property:mosaico", "=", "true"]] }
-        });
-        let empty_query = json!({
-            "where": { "all": [["property:mosaico-agent", "empty"]] }
-        });
-
-        // Warm index: neither note has plugin-owned mosaico enabled yet (YAML shadow ignored).
-        assert!(
+        let capture_primary = || {
             notes
-                .notes_for_search_view(Some(&eq_query), None)
+                .notes_for_search_request(None)
                 .unwrap()
                 .notes
-                .is_empty()
-        );
-        let initial_empty = notes
-            .notes_for_search_view(Some(&empty_query), None)
-            .unwrap()
-            .notes;
-        assert_eq!(initial_empty.len(), 2);
+                .into_iter()
+                .find(|note| note.path == "projects/spiti/work/alpha.md")
+                .unwrap()
+        };
+
+        let initial = capture_primary();
+        assert!(!initial.properties.contains_key("mosaico"));
+        assert!(!initial.properties.contains_key("mosaico-agent"));
 
         // Sidecar-only addition: opt in + bind agent without modifying Markdown bytes.
         notes
@@ -1863,47 +1025,10 @@ status: in-progress
             .unwrap();
 
         // Markdown remained byte-for-byte identical.
-        let after_add = notes
-            .notes_for_search_view(Some(&eq_query), None)
-            .unwrap()
-            .notes;
-        assert_eq!(after_add.len(), 1);
-        assert_eq!(after_add[0].path, "projects/spiti/work/alpha.md");
-        assert_eq!(after_add[0].markdown, raw_md);
-        assert_eq!(
-            after_add[0]
-                .plugin_properties
-                .get("mosaico")
-                .map(String::as_str),
-            Some("true")
-        );
-        assert_eq!(
-            after_add[0]
-                .plugin_properties
-                .get("mosaico-agent")
-                .map(String::as_str),
-            Some("vale-700-agy")
-        );
-
-        let after_add_empty = notes
-            .notes_for_search_view(Some(&empty_query), None)
-            .unwrap()
-            .notes;
-        // `empty` on plugin-owned keys stays a conservative superset so disabled plugins never
-        // falsely exclude notes; exact evaluation filters alpha out via `plugin_properties`.
-        assert!(
-            after_add_empty
-                .iter()
-                .any(|n| n.path == "projects/spiti/work/beta.md"
-                    && !n.plugin_properties.contains_key("mosaico-agent"))
-        );
-        assert!(
-            after_add_empty
-                .iter()
-                .any(|n| n.path == "projects/spiti/work/alpha.md"
-                    && n.plugin_properties.get("mosaico-agent").map(String::as_str)
-                        == Some("vale-700-agy"))
-        );
+        let after_add = capture_primary();
+        assert_eq!(after_add.markdown, raw_md);
+        assert_eq!(after_add.properties["mosaico"].raw, "true");
+        assert_eq!(after_add.properties["mosaico-agent"].raw, "vale-700-agy");
 
         // Clear on warmed index: alpha must re-enter `empty` query and leave `mosaico = true`.
         notes
@@ -1927,17 +1052,8 @@ status: in-progress
             )
             .unwrap();
 
-        assert!(
-            notes
-                .notes_for_search_view(Some(&eq_query), None)
-                .unwrap()
-                .notes
-                .is_empty()
-        );
-        let after_clear_empty = notes
-            .notes_for_search_view(Some(&empty_query), None)
-            .unwrap()
-            .notes;
-        assert_eq!(after_clear_empty.len(), 2);
+        let after_clear = capture_primary();
+        assert!(!after_clear.properties.contains_key("mosaico"));
+        assert!(!after_clear.properties.contains_key("mosaico-agent"));
     }
 }

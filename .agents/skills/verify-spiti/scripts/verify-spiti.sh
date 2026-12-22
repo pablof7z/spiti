@@ -22,6 +22,7 @@ Commands:
       Read-only environment and repo check (guardrails, NotesPeer, Xcode, simulator).
   drive <feature> [--platform ios|mac] [--config Debug|Release] [--simulator-id <UUID>] [--evidence-dir <path>]
       Run the mapped verification suite for <feature> and write durable evidence.
+      For local iOS review on M3, hold the lease in m1-simulator-tests/SKILL.md.
       Features:
         prose-typing
         code-block-typing
@@ -42,17 +43,51 @@ Commands:
 EOF
 }
 
+is_m3_host() {
+  PYTHONPATH="$REPO_ROOT/tools" python3 -c 'from build_slot import is_m3_host; raise SystemExit(0 if is_m3_host(None) else 1)'
+}
+
 resolve_simulator_id() {
-  if [[ -n "${1:-}" ]]; then
-    printf '%s\n' "$1"
+  local requested="${1:-}"
+  local shared_m3_review="$2"
+  if [[ -n "$requested" && "$shared_m3_review" == 0 ]]; then
+    printf '%s\n' "$requested"
     return 0
   fi
-  python3 - <<'PY'
+  python3 - "$requested" "$shared_m3_review" <<'PYTHON'
 import json, subprocess, sys
 
+requested_id, shared_m3_review = sys.argv[1:]
 raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True)
 data = json.loads(raw)
 devices = data.get("devices", {})
+
+if shared_m3_review == "1":
+    # The M3 interactive review policy in m1-simulator-tests/SKILL.md owns these names.
+    shared_names = {"M3 Shared Review iPhone", "M3 Shared Review iPad"}
+    matches = []
+    for runtime, simulators in devices.items():
+        if "iOS" not in runtime:
+            continue
+        for simulator in simulators:
+            udid = simulator.get("udid")
+            name = simulator.get("name")
+            if not udid or not simulator.get("isAvailable", True) or name not in shared_names:
+                continue
+            if requested_id:
+                if udid.lower() == requested_id.lower():
+                    matches.append(udid)
+            elif name == "M3 Shared Review iPhone":
+                matches.append(udid)
+    if len(matches) != 1:
+        print(
+            "No unique shared M3 simulator matched. Resolve an exact shared device name using "
+            "~/.agents/skills/m1-simulator-tests/SKILL.md, or route the test to M1.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+    print(matches[0])
+    sys.exit(0)
 
 booted_ios26 = []
 avail_ios26 = []
@@ -84,7 +119,7 @@ for bucket in (booted_ios26, avail_ios26, booted_any, avail_any):
         sys.exit(0)
 
 sys.exit(1)
-PY
+PYTHON
 }
 
 check_legacy_compat() {
@@ -368,7 +403,16 @@ cmd_drive() {
     esac
   done
 
+  local shared_m3_review=0
+  if [[ "$platform" == "ios" ]] && is_m3_host; then
+    shared_m3_review=1
+  fi
+
   if [[ "$feature" == "android-iphone-parity" ]]; then
+    if [[ "$shared_m3_review" == 1 ]]; then
+      echo "Run Android and iPhone parity on M1. See ~/.agents/skills/m1-simulator-tests/SKILL.md." >&2
+      return 2
+    fi
     if [[ -z "$sim_id" || "$platform" != "ios" || "$config" != "Debug" ]]; then
       echo "Pass a disposable iPhone --simulator-id and use the default platform and configuration." >&2
       return 2
@@ -440,6 +484,12 @@ cmd_drive() {
         "-only-testing:SpitiTests/SegmentedEditorTests/testSidebarRevisionTickSkipsPlainBodyEditsAndBumpsOnStructuralChanges"
       )
       ;;
+    workspace-layouts)
+      only_testing=(
+        "-only-testing:SpitiTests/WorkspaceLayoutTests"
+        "-only-testing:SpitiTests/LayoutNativeUIHierarchyTests"
+      )
+      ;;
     command-palette)
       only_testing=(
         "-only-testing:SpitiTests/LauncherTests"
@@ -449,7 +499,7 @@ cmd_drive() {
     archive-items)
       only_testing=(
         "-only-testing:SpitiTests/ArchiveItemsTests"
-        "-only-testing:SpitiTests/MarkdownReadParserTests"
+        "-only-testing:SpitiTests/NoteMarkdownTests"
       )
       ;;
     hidden-paths)
@@ -498,8 +548,11 @@ cmd_drive() {
   fi
   case "$platform" in
     ios)
-      sim_id="$(resolve_simulator_id "$sim_id")"
+      sim_id="$(resolve_simulator_id "$sim_id" "$shared_m3_review")" || return $?
       destination="platform=iOS Simulator,id=$sim_id"
+      if [[ "$shared_m3_review" == 1 ]]; then
+        extra_build_args+=("-parallel-testing-enabled" "NO")
+      fi
       ;;
     mac)
       destination="platform=macOS,variant=Mac Catalyst"

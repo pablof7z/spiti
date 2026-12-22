@@ -99,6 +99,8 @@ enum EditorSelection: Equatable {
     case linkListRows(blockID: UUID, rows: LinkRowSelection)
     /// Whole-block `NodeSelection` on any `SegmentedBlock.isAtomicBlock`.
     case atomicBlock(blockID: UUID)
+    /// Plugin-managed interactive focus inside a `.pluginBlock`.
+    case pluginBlockFocus(blockID: UUID)
     /// Ephemeral boundary caret between/before/after non-prose blocks (never persisted to Markdown).
     case gapCursor(GapAnchor)
 }
@@ -106,6 +108,11 @@ enum EditorSelection: Equatable {
 enum VerticalDirection: Equatable {
     case up
     case down
+}
+
+enum NavigationAxis: Equatable {
+    case vertical
+    case horizontal
 }
 
 enum BlockEdge: Equatable {
@@ -120,6 +127,7 @@ enum NavigationDestination: Equatable {
     case linkListEdit(blockID: UUID, itemID: UUID)
     case linkListRow(blockID: UUID, itemID: UUID)
     case atomicBlock(blockID: UUID)
+    case pluginBlockFocus(blockID: UUID, edge: BlockEdge)
     case gapCursor(GapAnchor)
 }
 
@@ -200,7 +208,8 @@ enum SegmentedEditorNavigation {
         at index: Int,
         edge: BlockEdge,
         in blocks: [SegmentedBlock],
-        displayedLinkItemIDs: (UUID) -> [UUID]
+        displayedLinkItemIDs: (UUID) -> [UUID],
+        acceptsPluginBlockFocus: (String, String) -> Bool = { _, _ in false }
     ) -> NavigationDestination? {
         if index < 0 {
             return .title
@@ -222,7 +231,13 @@ enum SegmentedEditorNavigation {
                 return .checklistItem(blockID: blockID, itemID: item.id)
             }
             let nextIdx = edge == .start ? index + 1 : index - 1
-            return enterBlock(at: nextIdx, edge: edge, in: blocks, displayedLinkItemIDs: displayedLinkItemIDs)
+            return enterBlock(
+                at: nextIdx,
+                edge: edge,
+                in: blocks,
+                displayedLinkItemIDs: displayedLinkItemIDs,
+                acceptsPluginBlockFocus: acceptsPluginBlockFocus
+            )
 
         case .linkList(let blockID, _):
             let displayed = displayedLinkItemIDs(blockID)
@@ -230,14 +245,25 @@ enum SegmentedEditorNavigation {
                 return .linkListEdit(blockID: blockID, itemID: itemID)
             }
             let nextIdx = edge == .start ? index + 1 : index - 1
-            return enterBlock(at: nextIdx, edge: edge, in: blocks, displayedLinkItemIDs: displayedLinkItemIDs)
+            return enterBlock(
+                at: nextIdx,
+                edge: edge,
+                in: blocks,
+                displayedLinkItemIDs: displayedLinkItemIDs,
+                acceptsPluginBlockFocus: acceptsPluginBlockFocus
+            )
+
+        case .pluginBlock(let id, let language, let rawCode, _):
+            if acceptsPluginBlockFocus(language, rawCode) {
+                return .pluginBlockFocus(blockID: id, edge: edge)
+            }
+            return .atomicBlock(blockID: id)
 
         case .attachment(let id, _, _),
              .cards(let id, _, _),
              .inlineView(let id, _, _),
              .kanbanColumn(let id, _, _),
-             .mermaid(let id, _, _),
-             .pluginBlock(let id, _, _, _):
+             .mermaid(let id, _, _):
             return .atomicBlock(blockID: id)
 
         case .table:
@@ -245,12 +271,24 @@ enum SegmentedEditorNavigation {
                 if isGapBoundary(at: index + 1, in: blocks, displayedLinkItemIDs: displayedLinkItemIDs) {
                     return .gapCursor(gapAnchor(forBoundaryIndex: index + 1, in: blocks))
                 }
-                return enterBlock(at: index + 1, edge: .start, in: blocks, displayedLinkItemIDs: displayedLinkItemIDs)
+                return enterBlock(
+                    at: index + 1,
+                    edge: .start,
+                    in: blocks,
+                    displayedLinkItemIDs: displayedLinkItemIDs,
+                    acceptsPluginBlockFocus: acceptsPluginBlockFocus
+                )
             } else {
                 if isGapBoundary(at: index, in: blocks, displayedLinkItemIDs: displayedLinkItemIDs) {
                     return .gapCursor(gapAnchor(forBoundaryIndex: index, in: blocks))
                 }
-                return enterBlock(at: index - 1, edge: .end, in: blocks, displayedLinkItemIDs: displayedLinkItemIDs)
+                return enterBlock(
+                    at: index - 1,
+                    edge: .end,
+                    in: blocks,
+                    displayedLinkItemIDs: displayedLinkItemIDs,
+                    acceptsPluginBlockFocus: acceptsPluginBlockFocus
+                )
             }
         }
     }
@@ -260,7 +298,8 @@ enum SegmentedEditorNavigation {
         from current: EditorSelection,
         direction: VerticalDirection,
         blocks: [SegmentedBlock],
-        displayedLinkItemIDs: (UUID) -> [UUID]
+        displayedLinkItemIDs: (UUID) -> [UUID],
+        acceptsPluginBlockFocus: (String, String) -> Bool = { _, _ in false }
     ) -> NavigationDestination? {
         switch current {
         case .title:
@@ -268,15 +307,33 @@ enum SegmentedEditorNavigation {
             if isGapBoundary(at: 0, in: blocks, displayedLinkItemIDs: displayedLinkItemIDs) {
                 return .gapCursor(gapAnchor(forBoundaryIndex: 0, in: blocks))
             }
-            return enterBlock(at: 0, edge: .start, in: blocks, displayedLinkItemIDs: displayedLinkItemIDs)
+            return enterBlock(
+                at: 0,
+                edge: .start,
+                in: blocks,
+                displayedLinkItemIDs: displayedLinkItemIDs,
+                acceptsPluginBlockFocus: acceptsPluginBlockFocus
+            )
 
         case .gapCursor(let anchor):
             guard let boundaryIdx = boundaryIndex(for: anchor, in: blocks) else { return nil }
             if direction == .up {
-                return enterBlock(at: boundaryIdx - 1, edge: .end, in: blocks, displayedLinkItemIDs: displayedLinkItemIDs)
+                return enterBlock(
+                    at: boundaryIdx - 1,
+                    edge: .end,
+                    in: blocks,
+                    displayedLinkItemIDs: displayedLinkItemIDs,
+                    acceptsPluginBlockFocus: acceptsPluginBlockFocus
+                )
             } else {
                 guard boundaryIdx < blocks.count else { return nil }
-                return enterBlock(at: boundaryIdx, edge: .start, in: blocks, displayedLinkItemIDs: displayedLinkItemIDs)
+                return enterBlock(
+                    at: boundaryIdx,
+                    edge: .start,
+                    in: blocks,
+                    displayedLinkItemIDs: displayedLinkItemIDs,
+                    acceptsPluginBlockFocus: acceptsPluginBlockFocus
+                )
             }
 
         case .linkListRows(let blockID, let rows):
@@ -288,29 +345,49 @@ enum SegmentedEditorNavigation {
                 }
             }
             guard let blockIndex = blocks.firstIndex(where: { $0.id == blockID }) else { return nil }
-            return exitBlock(at: blockIndex, direction: direction, in: blocks, displayedLinkItemIDs: displayedLinkItemIDs)
+            return exitBlock(
+                at: blockIndex,
+                direction: direction,
+                in: blocks,
+                displayedLinkItemIDs: displayedLinkItemIDs,
+                acceptsPluginBlockFocus: acceptsPluginBlockFocus
+            )
 
         case .prose(let blockID),
              .checklistItem(let blockID, _),
              .table(let blockID),
              .linkListEdit(let blockID),
-             .atomicBlock(let blockID):
+             .atomicBlock(let blockID),
+             .pluginBlockFocus(let blockID):
             guard let blockIndex = blocks.firstIndex(where: { $0.id == blockID }) else { return nil }
-            return exitBlock(at: blockIndex, direction: direction, in: blocks, displayedLinkItemIDs: displayedLinkItemIDs)
+            return exitBlock(
+                at: blockIndex,
+                direction: direction,
+                in: blocks,
+                displayedLinkItemIDs: displayedLinkItemIDs,
+                acceptsPluginBlockFocus: acceptsPluginBlockFocus
+            )
         }
     }
 
-    private static func exitBlock(
+    static func exitBlock(
         at blockIndex: Int,
         direction: VerticalDirection,
         in blocks: [SegmentedBlock],
-        displayedLinkItemIDs: (UUID) -> [UUID]
+        displayedLinkItemIDs: (UUID) -> [UUID],
+        acceptsPluginBlockFocus: (String, String) -> Bool = { _, _ in false }
     ) -> NavigationDestination? {
         if direction == .up {
             if isGapBoundary(at: blockIndex, in: blocks, displayedLinkItemIDs: displayedLinkItemIDs) {
                 return .gapCursor(gapAnchor(forBoundaryIndex: blockIndex, in: blocks))
             }
-            return enterBlock(at: blockIndex - 1, edge: .end, in: blocks, displayedLinkItemIDs: displayedLinkItemIDs)
+            return enterBlock(
+                at: blockIndex - 1,
+                edge: .end,
+                in: blocks,
+                displayedLinkItemIDs: displayedLinkItemIDs,
+                acceptsPluginBlockFocus: acceptsPluginBlockFocus
+            )
         } else {
             let nextBoundary = blockIndex + 1
             // Skip invisible blocks after `blockIndex` so we find the real next boundary.
@@ -321,7 +398,13 @@ enum SegmentedEditorNavigation {
             if isGapBoundary(at: resolvedBoundary, in: blocks, displayedLinkItemIDs: displayedLinkItemIDs) {
                 return .gapCursor(gapAnchor(forBoundaryIndex: resolvedBoundary, in: blocks))
             }
-            return enterBlock(at: resolvedBoundary, edge: .start, in: blocks, displayedLinkItemIDs: displayedLinkItemIDs)
+            return enterBlock(
+                at: resolvedBoundary,
+                edge: .start,
+                in: blocks,
+                displayedLinkItemIDs: displayedLinkItemIDs,
+                acceptsPluginBlockFocus: acceptsPluginBlockFocus
+            )
         }
     }
 }

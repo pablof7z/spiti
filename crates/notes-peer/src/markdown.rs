@@ -23,6 +23,41 @@ pub(crate) const MAX_MARKDOWN_BYTES: usize = 8 * 1024 * 1024;
 
 pub const SETTING_APPLY_IGNORE_RULES: &str = "apply-ignore-rules";
 
+pub fn read_scalar_frontmatter(
+    markdown: &str,
+) -> (&str, Vec<crate::frontmatter::MarkdownProperty>) {
+    match crate::frontmatter::Frontmatter::parse(markdown) {
+        Ok(parsed) => (
+            parsed.body(),
+            parsed.scalar_properties().unwrap_or_default(),
+        ),
+        Err(_) => (markdown, Vec::new()),
+    }
+}
+
+#[uniffi::export]
+pub fn read_fenced_markdown_body(markdown: String, language: String) -> Option<String> {
+    fenced_markdown_body(&markdown, &language)
+}
+
+pub(crate) fn fenced_markdown_body(markdown: &str, language: &str) -> Option<String> {
+    let attached = format!("```{language}");
+    let separated = format!("``` {language}");
+    let mut lines = markdown.lines().skip_while(|line| {
+        let marker = line.trim();
+        marker != attached && marker != separated
+    });
+    lines.next()?;
+    let mut body = Vec::new();
+    for line in lines {
+        if line.trim() == "```" {
+            return Some(body.join("\n"));
+        }
+        body.push(line);
+    }
+    None
+}
+
 pub struct MarkdownRoot {
     directory: File,
     root_path: PathBuf,

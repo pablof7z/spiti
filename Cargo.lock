@@ -3121,8 +3121,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "bech32",
  "blake3",
  "bytes",
+ "chrono",
  "futures-util",
  "iroh",
  "iroh-relay",
@@ -3132,6 +3134,7 @@ dependencies = [
  "postcard",
  "rusqlite",
  "rustix",
+ "secp256k1",
  "serde",
  "serde_json",
  "spiti-plugin-api",
@@ -3146,6 +3149,7 @@ dependencies = [
  "unicode-normalization",
  "uniffi",
  "uuid",
+ "yaml-edit",
 ]
 
 [[package]]
@@ -4544,7 +4548,6 @@ dependencies = [
  "unicode-normalization",
  "uniffi",
  "uuid",
- "yaml-edit",
 ]
 
 [[package]]

@@ -1,4 +1,5 @@
 import Foundation
+import NotesPeer
 import XCTest
 @testable import spiti_search_engine
 
@@ -23,7 +24,7 @@ final class ViewQueryTests: XCTestCase {
         ]
         let read: (String) -> String = { texts[$0] ?? "" }
         let index = WorkspaceIndex.build(paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in .distantPast })
-        let context = ViewEvaluator.Context(index: index, textForPath: read, currentMemberID: nil)
+        let context = ViewEvaluator.Context(index: index.withResolvedProperties(index.fixtureObservations()), textForPath: read, currentMemberID: nil)
         let local = FilterRule(field: .path, op: .startsWith, value: .string("./work"))
         let view = WorkspaceView(title: "Work", filter: FilterGroup(children: [.group(FilterGroup(children: [.rule(local)]))]))
         let prepared = try ViewEvaluator.prepare(view, directory: CanonicalLogicalPath("/projects/spiti"))
@@ -47,7 +48,7 @@ final class ViewQueryTests: XCTestCase {
         ]
         let read: (String) -> String = { texts[$0] ?? "" }
         let index = WorkspaceIndex.build(paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in now })
-        let context = ViewEvaluator.Context(index: index, textForPath: read, currentMemberID: nil, now: now, calendar: calendar)
+        let context = ViewEvaluator.Context(index: index.withResolvedProperties(index.fixtureObservations()), textForPath: read, currentMemberID: nil, now: now, calendar: calendar)
         let cli = JSONDecoder()
         cli.userInfo[.requireCanonicalViewQuery] = true
         for preset in DateFilterPreset.allCases {
@@ -76,7 +77,7 @@ final class ViewQueryTests: XCTestCase {
         ]
         let read: (String) -> String = { texts[$0] ?? "" }
         let index = WorkspaceIndex.build(paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in now })
-        let context = ViewEvaluator.Context(index: index, textForPath: read, currentMemberID: nil, now: now, calendar: calendar)
+        let context = ViewEvaluator.Context(index: index.withResolvedProperties(index.fixtureObservations()), textForPath: read, currentMemberID: nil, now: now, calendar: calendar)
         let cli = JSONDecoder()
         cli.userInfo[.requireCanonicalViewQuery] = true
 
@@ -142,7 +143,7 @@ final class ViewQueryTests: XCTestCase {
             roster: roster
         )
         let context = ViewEvaluator.Context(
-            index: index,
+            index: index.withResolvedProperties(index.fixtureObservations()),
             textForPath: read,
             currentMemberID: pabloID,
             roster: roster,
@@ -170,6 +171,63 @@ final class ViewQueryTests: XCTestCase {
         XCTAssertEqual(ViewEvaluator.evaluate(view: neqView, context: context).matchingNotePaths, Set(["review.md", "email.md"]))
     }
 
+    func testNostrMemberMentionsUseTheSameIdentityForTokensAndLinks() throws {
+        let npub = "npub10xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqpkge6d"
+        let id = try XCTUnwrap(PropertySchema.memberID(npub))
+        let member = HouseholdMember(id: id, name: "Member", detail: nil, active: true)
+        let roster = HouseholdRoster(currentMemberID: id, members: [member])
+        let texts = [
+            "mention.md": "# Mention\n[@Member](household-member:\(npub))",
+            "other.md": "# Other note",
+        ]
+        let read: (String) -> String = { texts[$0] ?? "" }
+        let index = WorkspaceIndex.build(
+            paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in .distantPast },
+            roster: roster
+        )
+        let context = ViewEvaluator.Context(index: index, textForPath: read, currentMemberID: id, roster: roster)
+        for operand in ["me", npub] {
+            let rule = FilterRule(field: .mentions, op: .equals, value: .string(operand))
+            let view = WorkspaceView(title: "Mentions", filter: FilterGroup(children: [.rule(rule)]))
+            XCTAssertEqual(ViewEvaluator.evaluate(view: view, context: context).matchingNotePaths, ["mention.md"])
+        }
+    }
+
+    func testMemberPropertyAcceptsUnboundLabelsWithoutUsingAmbiguousOrEditableLabelsAsIdentity() {
+        let current = HouseholdMember(id: UUID(), name: "Alex", detail: "Home", active: true)
+        let other = HouseholdMember(id: UUID(), name: "Alex", detail: "Work", active: true)
+        let roster = HouseholdRoster(currentMemberID: current.id, members: [current, other])
+        let assignees = [
+            "current.md": current.reference,
+            "ambiguous.md": "Alex",
+            "other.md": "[@dev-agent](\(HouseholdMember.memberDestination(for: other.id)))",
+            "label-only.md": "dev-agent",
+        ]
+        let read: (String) -> String = { _ in "# Task" }
+        let index = WorkspaceIndex.build(
+            paths: assignees.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in .distantPast },
+            roster: roster, resolvedPropertiesByPath: assignees.mapValues {
+                ["assigned_to": PropertyObservation(raw: $0, propertyType: .entityMember, provider: .authored)]
+            }
+        )
+        let context = ViewEvaluator.Context(
+            index: index, textForPath: read, currentMemberID: current.id, roster: roster,
+            currentMemberNames: [current.name]
+        )
+        let expected: [(String, Set<String>)] = [
+            ("me", ["current.md"]), ("Alex", []),
+            (other.choiceLabel(in: roster), ["other.md"]), ("dev-agent", ["label-only.md"]),
+        ]
+        for (person, paths) in expected {
+            for op in [FilterOperator.equals, .notEquals] {
+                let rule = FilterRule(field: .property("assigned_to"), op: op, value: .string(person))
+                let view = WorkspaceView(title: "Assignees", filter: FilterGroup(children: [.rule(rule)]))
+                let matches = op == .equals ? paths : Set(assignees.keys).subtracting(paths)
+                XCTAssertEqual(ViewEvaluator.evaluate(view: view, context: context).matchingNotePaths, matches, person)
+            }
+        }
+    }
+
     func testCanonicalArchivedModesAndRecursiveInheritance() throws {
         let now = Date()
         let texts = [
@@ -180,13 +238,23 @@ final class ViewQueryTests: XCTestCase {
             "projects/old-2.md": "# Old 2\nhello world",
         ]
         let read: (String) -> String = { texts[$0] ?? "" }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let notes = try LocalNotes.open(path: directory.appendingPathComponent("workspace.sqlite").path)
+        for (path, markdown) in texts {
+            try notes.saveNote(path: path, markdown: markdown)
+        }
+        let visibility = try notes.fileVisibility()
         let index = WorkspaceIndex.build(
             paths: texts.keys.sorted(),
             textForPath: read,
-            modifiedAtForPath: { _ in now }
+            modifiedAtForPath: { _ in now },
+            archiveAncestors: visibility.archiveAncestors,
+            activePaths: Set(visibility.activePaths)
         )
         let context = ViewEvaluator.Context(
-            index: index,
+            index: index.withResolvedProperties(index.fixtureObservations()),
             textForPath: read,
             currentMemberID: nil,
             now: now
@@ -195,28 +263,17 @@ final class ViewQueryTests: XCTestCase {
         let cli = JSONDecoder()
         cli.userInfo[.requireCanonicalViewQuery] = true
 
-        // Default (exclude) hides archived folder and its descendants, but keeps root README and sibling prefix.
+        // Active discovery hides archived folder and its descendants, but keeps root README and sibling prefix.
         let defaultView = try cli.decode(WorkspaceView.self, from: Data(#"{"viewAs":"notes","where":["text","contains","hello"]}"#.utf8))
         XCTAssertEqual(
             ViewEvaluator.evaluate(view: defaultView, context: context).matchingNotePaths,
             Set(["active.md", "projects/old-2.md"])
         )
 
-        // Include returns both active and archived.
-        let includeView = try cli.decode(WorkspaceView.self, from: Data(#"{"viewAs":"notes","archived":"include","where":["text","contains","hello"]}"#.utf8))
-        XCTAssertEqual(
-            ViewEvaluator.evaluate(view: includeView, context: context).matchingNotePaths,
-            Set(["active.md", "projects/old/readme.md", "projects/old/child.md", "projects/old-2.md"])
-        )
-
-        // Only returns archived items (direct and inherited) with (Archived) displayTitle.
-        let onlyView = try cli.decode(WorkspaceView.self, from: Data(#"{"viewAs":"notes","archived":"only"}"#.utf8))
-        let onlyResult = ViewEvaluator.evaluate(view: onlyView, context: context)
-        XCTAssertEqual(onlyResult.matchingNotePaths, Set(["projects/old/readme.md", "projects/old/child.md"]))
-        XCTAssertTrue(onlyResult.entries.allSatisfy { $0.displayTitle.hasSuffix(" (Archived)") })
-
-        // Invalid archived value fails canonical decode.
-        XCTAssertThrowsError(try cli.decode(WorkspaceView.self, from: Data(#"{"viewAs":"notes","archived":"invalid"}"#.utf8)))
+        for mode in ["include", "exclude", "only", "invalid"] {
+            let retired = Data(#"{"viewAs":"notes","archived":"\#(mode)"}"#.utf8)
+            XCTAssertThrowsError(try cli.decode(WorkspaceView.self, from: retired))
+        }
     }
 
     func testTodoPropertyFiltersMatchLinkedOverridesAndMissingValues() {
@@ -237,7 +294,7 @@ final class ViewQueryTests: XCTestCase {
             propertyRegistry: registry
         )
         let context = ViewEvaluator.Context(
-            index: index,
+            index: index.withResolvedProperties(index.fixtureObservations(registry: registry)),
             textForPath: read,
             currentMemberID: nil,
             propertyRegistry: registry,
@@ -266,20 +323,19 @@ final class ViewQueryTests: XCTestCase {
         }
 
         for selectiveRule in [stateReady, stateInReady, typeTask] {
-            let candidates = index.searchIndex.planTodoGroupCandidates(
+            let candidates = context.index.searchIndex.planTodoGroupCandidates(
                 group: FilterGroup(children: [.rule(selectiveRule)]),
-                archived: .exclude,
                 context: context
             )
             XCTAssertEqual(candidates.count, 2, "\(selectiveRule.field) \(selectiveRule.op) should skip the unrelated Todo page")
         }
 
-        // For positive filters, Notes search includes pages with matching checklist rows.
+        // Notes return files whose own properties match.
         let notesFilter = FilterGroup(children: [.rule(stateReady)])
         let notes = WorkspaceView(title: "Notes", filter: notesFilter, viewAs: .notes)
         XCTAssertEqual(
             ViewEvaluator.evaluate(view: notes, context: context).matchingNotePaths,
-            ["ready.md", "inherited.md", "mixed.md"]
+            ["ready.md"]
         )
     }
 
@@ -299,7 +355,7 @@ final class ViewQueryTests: XCTestCase {
             propertyRegistry: registry
         )
         let context = ViewEvaluator.Context(
-            index: index,
+            index: index.withResolvedProperties(index.fixtureObservations(registry: registry)),
             textForPath: read,
             currentMemberID: nil,
             propertyRegistry: registry,
@@ -309,7 +365,7 @@ final class ViewQueryTests: XCTestCase {
         let stateEquals = FilterGroup(children: [.rule(FilterRule(field: .property("state"), op: .equals, value: .string("strasse")))])
         let todos = WorkspaceView(title: "Todos", filter: stateEquals, viewAs: .todos)
         XCTAssertEqual(ViewEvaluator.evaluate(view: todos, context: context).matchingCount, 2)
-        let groups = index.searchIndex.planTodoGroupCandidates(group: stateEquals, archived: .exclude, context: context)
+        let groups = context.index.searchIndex.planTodoGroupCandidates(group: stateEquals, context: context)
         XCTAssertEqual(groups.count, 1, "A group's two spellings should share a posting")
         let notes = WorkspaceView(title: "Notes", filter: stateEquals)
         XCTAssertEqual(ViewEvaluator.evaluate(view: notes, context: context).matchingNotePaths, ["street.md", "todo.md"])
@@ -337,7 +393,7 @@ final class ViewQueryTests: XCTestCase {
         ]
         let read: (String) -> String = { texts[$0] ?? "" }
         let index = WorkspaceIndex.build(paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in now })
-        let context = ViewEvaluator.Context(index: index, textForPath: read, currentMemberID: nil, now: now)
+        let context = ViewEvaluator.Context(index: index.withResolvedProperties(index.fixtureObservations()), textForPath: read, currentMemberID: nil, now: now)
 
         let cases: [(ViewPresentation, FilterOperator, String, Set<String>)] = [
             (.todos, .equals, "todo", ["contact.md", "note.md"]),
@@ -366,19 +422,76 @@ final class ViewQueryTests: XCTestCase {
         let registry = PropertyRegistry(typesByNormalizedKey: ["owner": .string])
         let index = WorkspaceIndex.build(paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in now }, propertyRegistry: registry)
         let context = ViewEvaluator.Context(
-            index: index, textForPath: read, currentMemberID: id, currentMemberNames: ["Harper"], propertyRegistry: registry, now: now
+            index: index.withResolvedProperties(index.fixtureObservations(registry: registry)), textForPath: read, currentMemberID: id, currentMemberNames: ["Harper"], propertyRegistry: registry, now: now
         )
 
         let cases: [(String, String, Set<String>)] = [
             ("owner", "CURRENT_USER", ["member.md"]),
             ("owner", literalID, ["literal.md"]),
-            ("estimate", "ready", ["number.md"]),
+            ("estimate", "5", ["number.md"]),
+            ("estimate", "ready", []),
         ]
         for (key, operand, paths) in cases {
             let rule = FilterRule(field: .property(key), op: .equals, value: .string(operand))
             let view = WorkspaceView(title: "Property filter", filter: FilterGroup(children: [.rule(rule)]))
             XCTAssertEqual(ViewEvaluator.evaluate(view: view, context: context).matchingNotePaths, paths, "\(key) = \(operand)")
         }
+    }
+
+    func testResolvedCreatorMatchesCurrentMemberByIdentity() throws {
+        let local = try XCTUnwrap(UUID(uuidString: "11111111-2222-3333-4444-555555555555"))
+        let other = try XCTUnwrap(UUID(uuidString: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"))
+        let roster = HouseholdRoster(currentMemberID: local, members: [
+            HouseholdMember(id: local, name: "Alex", detail: "Local", active: true),
+            HouseholdMember(id: other, name: "Alex", detail: "Remote", active: true)
+        ])
+        let text: (String) -> String = { path in
+            let body = path == "other.md" ? "- [ ] [Local note](local.md)\n" : ""
+            return "---\ncreated_by: Alex\n---\n# Note\n\n" + body
+        }
+        let properties = [
+            "local.md": ["created_by": PropertyObservation(raw: HouseholdMember.memberDestination(for: local), propertyType: .entityMember, provider: .history)],
+            "other.md": ["created_by": PropertyObservation(raw: HouseholdMember.memberDestination(for: other), propertyType: .entityMember, provider: .history)],
+            "unknown.md": [:]
+        ]
+        let index = WorkspaceIndex.build(
+            paths: properties.keys.sorted(),
+            textForPath: text,
+            modifiedAtForPath: { _ in .distantPast },
+            createdAtForPath: { path in Date(timeIntervalSince1970: path == "other.md" ? 200 : 100) }
+        )
+        let context = ViewEvaluator.Context(
+            index: index.withResolvedProperties(properties),
+            textForPath: text,
+            currentMemberID: local,
+            roster: roster,
+            currentMemberNames: ["Alex"]
+        )
+        let creator = FilterRule(field: .property("created_by"), op: .equals, value: .string("me"))
+        let newest = WorkspaceView(
+            title: "Newest",
+            filter: FilterGroup(children: [.rule(creator)]),
+            sort: SortSpec(clauses: [SortClause(key: .createdAt, direction: .descending)], limit: 1)
+        )
+        XCTAssertEqual(ViewEvaluator.evaluate(view: newest, context: context).entries.map(\.path), ["local.md"])
+
+        let cases: [(String, Set<String>)] = [
+            ("me", ["local.md"]),
+            (other.uuidString, ["other.md"]),
+            ("Alex", []),
+            ("Alex (Remote)", ["other.md"])
+        ]
+        for (operand, expected) in cases {
+            let rule = FilterRule(field: .property("created_by"), op: .equals, value: .string(operand))
+            let view = WorkspaceView(title: "Creator", filter: FilterGroup(children: [.rule(rule)]))
+            XCTAssertEqual(ViewEvaluator.evaluate(view: view, context: context).matchingNotePaths, expected, operand)
+        }
+    }
+
+    func testCanonicalSortRejectsMisspelledLimits() {
+        let decoder = JSONDecoder()
+        decoder.userInfo[.requireCanonicalViewQuery] = true
+        XCTAssertThrowsError(try decoder.decode(SortSpec.self, from: Data(#"{"by":"-createdAt","limt":1}"#.utf8)))
     }
 
     func testPresenceAndLastPresenceFilters() throws {
@@ -401,7 +514,7 @@ final class ViewQueryTests: XCTestCase {
             "stale.md": NotePresenceInfo(activeCount: 0, lastSeenAt: now.addingTimeInterval(-900)),
         ]
         let context = ViewEvaluator.Context(
-            index: index,
+            index: index.withResolvedProperties(index.fixtureObservations()),
             textForPath: read,
             currentMemberID: nil,
             presenceByPath: presenceByPath,
@@ -425,5 +538,25 @@ final class ViewQueryTests: XCTestCase {
             ViewEvaluator.evaluate(view: pastFiveMinutes, context: context).matchingNotePaths,
             Set(["active.md", "recent.md"])
         )
+    }
+}
+
+extension WorkspaceIndex {
+    func withResolvedProperties(_ rows: [String: [String: PropertyObservation]]) -> WorkspaceIndex {
+        WorkspaceIndex(
+            entries: entries, allTags: allTags, contactTags: contactTags, todos: todos,
+            calendar: calendar, allPropertyKeys: allPropertyKeys, summaryPropertyKeys: summaryPropertyKeys,
+            pathCatalog: pathCatalog, resolvedPropertiesByPath: rows
+        )
+    }
+
+    func fixtureObservations(registry: PropertyRegistry = .empty) -> [String: [String: PropertyObservation]] {
+        Dictionary(uniqueKeysWithValues: entries.map { entry in
+            let observations = entry.frontmatterProperties.map { key, raw in
+                let type = registry.resolvedType(forKey: key, sampleRawValue: raw)
+                return (PropertySchema.normalizeKey(key), PropertyObservation(raw: raw, propertyType: type.ffi, provider: .authored))
+            }
+            return (entry.path, Dictionary(observations, uniquingKeysWith: { first, _ in first }))
+        })
     }
 }

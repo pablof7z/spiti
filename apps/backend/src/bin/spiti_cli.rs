@@ -16,7 +16,6 @@ use spiti_host::{
     config::{HookEvent, ResolvedConfig},
     force::ForceOption,
 };
-use uuid::Uuid;
 
 const ROOT_GROUP_NOTES: usize = 1;
 const ROOT_GROUP_GROUPS: usize = 2;
@@ -575,6 +574,59 @@ pub(crate) struct WatchArgs {
     pub(crate) socket: SocketArgs,
 }
 
+#[derive(Debug, Args, Default)]
+pub(crate) struct NoteQueryArgs {
+    /// Match the creator by member name, ID, or 'me'
+    #[arg(long, value_name = "MEMBER")]
+    pub(crate) created_by: Option<String>,
+
+    /// Sort clause in priority order, e.g. --sort=-createdAt --sort=title
+    #[arg(long, value_name = "KEY")]
+    pub(crate) sort: Vec<String>,
+
+    /// Return at most this many matches after filtering and sorting
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    pub(crate) limit: Option<u32>,
+
+    /// Add a View rule, e.g. '["property:status","=","open"]'
+    #[arg(long = "where", value_name = "RULE_JSON", hide_short_help = true)]
+    pub(crate) rules: Vec<String>,
+
+    /// Load a Notes View by workspace path
+    #[arg(
+        long,
+        value_name = "VIEW_PATH",
+        hide_short_help = true,
+        conflicts_with = "query_file"
+    )]
+    pub(crate) view: Option<String>,
+
+    /// Read a Notes View from a JSON file or '-' for stdin
+    #[arg(long = "query", value_name = "FILE", hide_short_help = true)]
+    pub(crate) query_file: Option<String>,
+
+    /// Bind relative member filters to a specific group member
+    #[arg(long, value_name = "MEMBER_ID", hide_short_help = true)]
+    pub(crate) as_member: Option<String>,
+
+    /// IANA time zone for relative dates
+    #[arg(long, value_name = "IANA_ZONE", hide_short_help = true)]
+    pub(crate) time_zone: Option<String>,
+}
+
+impl NoteQueryArgs {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.created_by.is_none()
+            && self.sort.is_empty()
+            && self.limit.is_none()
+            && self.rules.is_empty()
+            && self.view.is_none()
+            && self.query_file.is_none()
+            && self.time_zone.is_none()
+            && self.as_member.is_none()
+    }
+}
+
 #[derive(Debug, Args)]
 pub(crate) struct ListArgs {
     /// Optional logical path prefix filter (e.g. `projects/`)
@@ -586,6 +638,9 @@ pub(crate) struct ListArgs {
     pub(crate) json: bool,
 
     #[command(flatten)]
+    pub(crate) query: NoteQueryArgs,
+
+    #[command(flatten)]
     pub(crate) group: GroupArgs,
 
     #[command(flatten)]
@@ -594,9 +649,9 @@ pub(crate) struct ListArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct ReadArgs {
-    /// Logical note path (e.g. `/projects/spiti`)
+    /// Logical note path, or supply query options to select exactly one note
     #[arg(value_name = "PATH")]
-    pub(crate) path: String,
+    pub(crate) path: Option<String>,
 
     /// Emit structured JSON outline and metadata instead of raw Markdown
     #[arg(long)]
@@ -605,6 +660,9 @@ pub(crate) struct ReadArgs {
     /// Maximum outline depth to expand (requires `--json`)
     #[arg(long, value_name = "N", requires = "json")]
     pub(crate) depth: Option<u32>,
+
+    #[command(flatten)]
+    pub(crate) query: NoteQueryArgs,
 
     #[command(flatten)]
     pub(crate) group: GroupArgs,
@@ -1020,9 +1078,9 @@ pub(crate) struct SearchArgs {
     #[arg(long, value_name = "FILE_OR_PATH")]
     pub(crate) view: Option<String>,
 
-    /// Evaluate member-relative filters (e.g. `me`) as this member UUID
-    #[arg(long = "as-member", value_name = "UUID")]
-    pub(crate) as_member: Option<Uuid>,
+    /// Evaluate member-relative filters (e.g. `me`) as this member npub or UUID
+    #[arg(long = "as-member", value_name = "MEMBER_ID")]
+    pub(crate) as_member: Option<String>,
 
     /// IANA time zone for date filters (e.g. `Europe/Madrid`)
     #[arg(long = "time-zone", value_name = "IANA_ZONE")]
@@ -1304,7 +1362,7 @@ pub(crate) struct HookTestArgs {
     #[arg(long, value_name = "PATH")]
     pub(crate) path: String,
 
-    /// Simulated lifecycle event (note.created, note.updated, note.saved, note.deleted, plugin.updated)
+    /// Simulated lifecycle event (note.created, note.updated, note.saved, note.deleted)
     #[arg(long, value_name = "EVENT", value_parser = HookEvent::parse, default_value = "note.updated")]
     pub(crate) event: HookEvent,
 

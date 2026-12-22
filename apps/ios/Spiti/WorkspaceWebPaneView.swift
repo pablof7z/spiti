@@ -28,8 +28,8 @@ enum WebPaneNavigationPolicy {
         url: URL,
         navigationType: WKNavigationType,
         modifierFlags: UIKeyModifierFlags,
-        fallbackCommandPressed: Bool = false,
-        fallbackShiftPressed: Bool = false,
+        fallbackModifiers: NavigationModifiers = [],
+        modifierMap: NavigationModifierMap = .defaults,
         isMainFrame: Bool = true
     ) -> WebPaneNavigationDecision {
         let scheme = url.scheme?.lowercased() ?? ""
@@ -43,12 +43,12 @@ enum WebPaneNavigationPolicy {
             if navigationType == .linkActivated {
                 #if targetEnvironment(macCatalyst)
                 var effectiveModifiers = NavigationModifiers(uiKeyModifierFlags: modifierFlags)
-                if fallbackCommandPressed { effectiveModifiers.insert(.command) }
-                if fallbackShiftPressed { effectiveModifiers.insert(.shift) }
+                effectiveModifiers.formUnion(fallbackModifiers)
                 let disposition = WorkspaceNavigationPolicy.resolve(
                     selection: .web(url: url.absoluteString),
                     surface: .webPane,
-                    modifiers: effectiveModifiers
+                    modifiers: effectiveModifiers,
+                    modifierMap: modifierMap
                 )
                 if disposition != .currentPane {
                     return .openWeb(url, disposition)
@@ -306,18 +306,18 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
         }
         let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
         #if targetEnvironment(macCatalyst)
-        let fallbackCommandPressed = MacKeyModifiers.isCommandPressed
-        let fallbackShiftPressed = MacKeyModifiers.isShiftPressed
+        let fallbackModifiers = MacKeyModifiers.current.union(MacKeyModifiers.currentHardwareModifiers())
+        let modifierMap = KeymapStore.shared.navigationModifiers
         #else
-        let fallbackCommandPressed = false
-        let fallbackShiftPressed = false
+        let fallbackModifiers: NavigationModifiers = []
+        let modifierMap: NavigationModifierMap = .defaults
         #endif
         let decision = WebPaneNavigationPolicy.classify(
             url: url,
             navigationType: navigationAction.navigationType,
             modifierFlags: navigationAction.modifierFlags,
-            fallbackCommandPressed: fallbackCommandPressed,
-            fallbackShiftPressed: fallbackShiftPressed,
+            fallbackModifiers: fallbackModifiers,
+            modifierMap: modifierMap,
             isMainFrame: isMainFrame
         )
         switch decision {
@@ -405,7 +405,8 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
             : WorkspaceNavigationPolicy.resolve(
                 selection: .web(url: valid.absoluteString),
                 surface: .webPane,
-                modifiers: effectiveModifiers
+                modifiers: effectiveModifiers,
+                modifierMap: KeymapStore.shared.navigationModifiers
             )
         #else
         let disposition: OpenDisposition = .newTab

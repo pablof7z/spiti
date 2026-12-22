@@ -1,3 +1,4 @@
+import NotesPeer
 import XCTest
 @testable import Spiti
 
@@ -47,10 +48,10 @@ final class SortSpecTests: XCTestCase {
 
     func testNullsLastMixedTypesAndNaturalCollation() {
         let items = [
-            SortableItem(title: "Note 10", canonicalPath: "notes/note-10.md", properties: ["priority": "10"]),
-            SortableItem(title: "Note 2", canonicalPath: "notes/note-2.md", properties: ["priority": "2"]),
-            SortableItem(title: "Note Missing", canonicalPath: "notes/missing.md", properties: [:]),
-            SortableItem(title: "Note Text", canonicalPath: "notes/text.md", properties: ["priority": "urgent"]),
+            SortableItem(title: "Note 10", canonicalPath: "notes/note-10.md", resolvedProperties: ["priority": PropertyObservation(raw: "10", propertyType: .number, provider: .authored)]),
+            SortableItem(title: "Note 2", canonicalPath: "notes/note-2.md", resolvedProperties: ["priority": PropertyObservation(raw: "2", propertyType: .number, provider: .authored)]),
+            SortableItem(title: "Note Missing", canonicalPath: "notes/missing.md"),
+            SortableItem(title: "Note Text", canonicalPath: "notes/text.md", resolvedProperties: ["priority": PropertyObservation(raw: "urgent", propertyType: .string, provider: .authored)]),
         ]
 
         // Ascending: numbers (2 < 10) < string ("urgent") < missing (NULLS LAST)
@@ -119,11 +120,13 @@ final class SortSpecTests: XCTestCase {
             SortClause(key: .updatedAt, direction: .descending),
         ])
 
+        let observations = [
+            "work/alpha.md": ["mosaico:unanswered-questions": PropertyObservation(raw: "true", propertyType: .boolean, provider: .plugin)]
+        ]
         // Plugin enabled: alpha has unanswered questions -> floats to top; beta & gamma fall back to updatedAt desc
         let enabledCtx = ItemSortContext(
-            pluginPropertiesByPath: ["work/alpha.md": ["mosaico:unanswered-questions": "true"]],
-            propertyRegistry: .empty,
-            roster: nil
+            roster: nil,
+            resolvedPropertiesByPath: observations
         )
         let sidebarEnabled = WorkspaceSidebarTree.build(
             from: index.entries,
@@ -142,10 +145,9 @@ final class SortSpecTests: XCTestCase {
         let viewEvalEnabled = ViewEvaluator.evaluate(
             view: view,
             context: ViewEvaluator.Context(
-                index: index,
+                index: index.withResolvedProperties(observations),
                 textForPath: { files[$0] ?? "" },
-                currentMemberID: nil,
-                pluginPropertiesByPath: ["work/alpha.md": ["mosaico:unanswered-questions": "true"]]
+                currentMemberID: nil
             )
         )
         XCTAssertEqual(viewEvalEnabled.entries.map(\.title), ["Alpha", "Beta", "Gamma", "Work"])

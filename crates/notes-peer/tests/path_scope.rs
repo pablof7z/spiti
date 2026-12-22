@@ -345,8 +345,15 @@ async fn scoped_peer_enforces_own_scope_across_local_reads_and_writes() -> Resul
     let note_paths: Vec<String> = scoped.notes()?.into_iter().map(|n| n.path).collect();
     assert_eq!(note_paths, vec!["journal/day1.md".to_owned()]);
 
-    let search = scoped.notes_for_search_view(None, None)?;
-    assert_eq!(search.catalog_paths, vec!["journal/day1.md".to_owned()]);
+    let search = scoped.notes_for_search_request(None)?;
+    assert_eq!(
+        search
+            .catalog_mappings
+            .iter()
+            .map(|m| m.storage_path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["journal/day1.md"]
+    );
     assert_eq!(search.notes.len(), 1);
     assert_eq!(search.notes[0].path, "journal/day1.md");
 
@@ -403,7 +410,7 @@ async fn scoped_peer_enforces_own_scope_across_local_reads_and_writes() -> Resul
         Err(WorkspaceError::Save)
     ));
     assert!(matches!(
-        scoped.set_note_pinned("journal/day1.md".into(), true, vec![]),
+        scoped.set_layout_note_pinned("all".into(), "journal/day1.md".into(), true),
         Err(WorkspaceError::Save)
     ));
     assert!(matches!(

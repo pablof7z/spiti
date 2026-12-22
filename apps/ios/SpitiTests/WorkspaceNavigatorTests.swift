@@ -106,6 +106,162 @@ final class WorkspaceNavigatorTests: XCTestCase {
         XCTAssertEqual(QuickActionOpenMode.newWindow.openDisposition, .newWindow)
     }
 
+    // MARK: - NavigationModifierMap, DispositionSupport & Feedforward (Cross-Platform)
+
+    func testNavigationModifierMapDefaultsUniquenessAndCodableRoundTrip() throws {
+        var map = NavigationModifierMap.defaults
+        XCTAssertEqual(map.modifiers(for: .backgroundTab), [.command])
+        XCTAssertEqual(map.modifiers(for: .newTab), [.command, .shift])
+        XCTAssertEqual(map.modifiers(for: .splitRight), [.shift])
+        XCTAssertNil(map.modifiers(for: .splitBelow))
+        XCTAssertEqual(map.modifiers(for: .newWindow), [.command, .option])
+        XCTAssertNil(map.action(for: []))
+        XCTAssertEqual(map.disposition(for: [.command, .option]), .newWindow)
+
+        // Assigning an existing chord steals it to preserve 1:1 uniqueness
+        map.set([.command], for: .newWindow)
+        XCTAssertEqual(map.modifiers(for: .newWindow), [.command])
+        XCTAssertNil(map.modifiers(for: .backgroundTab))
+        XCTAssertEqual(map.action(for: [.command]), .newWindow)
+
+        // Assigning empty modifiers clears the action
+        map.set([], for: .splitRight)
+        XCTAssertNil(map.modifiers(for: .splitRight))
+
+        // Assigning a new chord to splitBelow and verifying Codable round-trip
+        map.set([.option], for: .splitBelow)
+        let data = try JSONEncoder().encode(map)
+        let decoded = try JSONDecoder().decode(NavigationModifierMap.self, from: data)
+        XCTAssertEqual(decoded, map)
+        XCTAssertEqual(decoded.disposition(for: [.option]), .split(.down))
+        XCTAssertEqual(decoded.disposition(for: [.command]), .newWindow)
+        XCTAssertNil(decoded.modifiers(for: .backgroundTab))
+    }
+
+    func testWorkspaceNavigationPolicyWithRemappedModifiersAndDispositionSupportClamping() {
+        var customMap = NavigationModifierMap.defaults
+        customMap.set([.shift], for: .newWindow)
+        customMap.set([.option], for: .backgroundTab)
+
+        let note = WorkspaceSidebarSelection.note(path: "notes/plan.md")
+        let web = WorkspaceSidebarSelection.web(url: "https://example.com/docs")
+
+        // Custom remapped chords apply uniformly
+        XCTAssertEqual(
+            WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: [.shift], modifierMap: customMap),
+            .newWindow
+        )
+        XCTAssertEqual(
+            WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: [.option], modifierMap: customMap),
+            .backgroundTab
+        )
+        // Explicit `.option` binding in modifierMap takes precedence over web-link Option flip
+        XCTAssertEqual(
+            WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane, modifiers: [.option], modifierMap: customMap),
+            .backgroundTab
+        )
+
+        // `.windowOnly` clamps unsupported `.split(.right)` back to `.currentPane` while honoring `.newWindow`
+        XCTAssertEqual(
+            WorkspaceNavigationPolicy.resolve(
+                support: .windowOnly,
+                surface: .launcher,
+                modifiers: [.shift],
+                modifierMap: .defaults
+            ),
+            .currentPane
+        )
+        XCTAssertEqual(
+            WorkspaceNavigationPolicy.resolve(
+                support: .windowOnly,
+                surface: .launcher,
+                modifiers: [.command, .option],
+                modifierMap: .defaults
+            ),
+            .newWindow
+        )
+
+        // `.none` ignores all modifiers
+        XCTAssertEqual(
+            WorkspaceNavigationPolicy.resolve(
+                support: .none,
+                surface: .launcher,
+                modifiers: [.command, .option],
+                modifierMap: .defaults
+            ),
+            .currentPane
+        )
+    }
+
+    func testWorkspaceNavigationPolicyFeedforwardSuffixRespectsSupportAndCustomMap() {
+        let allPane = DispositionSupport.allPaneTargets(default: .currentPane)
+        let terminalDefaultTab = DispositionSupport.allPaneTargets(default: .newTab)
+        let webLauncher = DispositionSupport.webLink(surface: .launcher)
+
+        XCTAssertNil(WorkspaceNavigationPolicy.feedforwardSuffix(for: allPane, modifiers: [], modifierMap: .defaults))
+        XCTAssertNil(WorkspaceNavigationPolicy.feedforwardSuffix(for: .none, modifiers: [.command, .option], modifierMap: .defaults))
+
+        XCTAssertEqual(
+            WorkspaceNavigationPolicy.feedforwardSuffix(for: allPane, modifiers: [.command], modifierMap: .defaults),
+            "in Background Tab"
+        )
+        XCTAssertEqual(
+            WorkspaceNavigationPolicy.feedforwardSuffix(for: allPane, modifiers: [.shift], modifierMap: .defaults),
+            "in Split Right"
+        )
+        XCTAssertEqual(
+            WorkspaceNavigationPolicy.feedforwardSuffix(for: terminalDefaultTab, modifiers: [.command, .shift], modifierMap: .defaults),
+            "in New Tab"
+        )
+        XCTAssertEqual(
+            WorkspaceNavigationPolicy.feedforwardSuffix(for: .windowOnly, modifiers: [.command, .option], modifierMap: .defaults),
+            "in New Window"
+        )
+        // Unsupported modifier for `.windowOnly` emits nil
+        XCTAssertNil(
+            WorkspaceNavigationPolicy.feedforwardSuffix(for: .windowOnly, modifiers: [.shift], modifierMap: .defaults)
+        )
+
+        // Option on web link flips external <-> in-app when Option is unbound
+        XCTAssertEqual(
+            WorkspaceNavigationPolicy.feedforwardSuffix(for: webLauncher, surface: .launcher, modifiers: [.option], modifierMap: .defaults),
+            "in App"
+        )
+        XCTAssertEqual(
+            WorkspaceNavigationPolicy.feedforwardSuffix(
+                for: .webLink(surface: .webPane),
+                surface: .webPane,
+                modifiers: [.option],
+                modifierMap: .defaults
+            ),
+            "in Browser"
+        )
+
+        // Custom remapped Option chord shows the remapped action suffix
+        var remapped = NavigationModifierMap.defaults
+        remapped.set([.option], for: .splitBelow)
+        XCTAssertEqual(
+            WorkspaceNavigationPolicy.feedforwardSuffix(for: webLauncher, surface: .launcher, modifiers: [.option], modifierMap: remapped),
+            "in Split Below"
+        )
+    }
+
+    func testPluginDispositionSupportAlwaysIncludesDefaultAndMapsToHostSupport() {
+        let custom = PluginDispositionSupport(defaultDisposition: .newTab, supported: [.splitRight])
+        XCTAssertTrue(custom.supported.contains(.newTab))
+        XCTAssertTrue(custom.supported.contains(.splitRight))
+
+        let mapped = custom.dispositionSupport
+        XCTAssertEqual(
+            mapped,
+            .navigable(default: .newTab, supported: [.newTab, .split(.right)])
+        )
+        XCTAssertEqual(
+            PluginDispositionSupport.windowOnly.dispositionSupport,
+            .windowOnly
+        )
+    }
+
     #if targetEnvironment(macCatalyst)
     // MARK: - Mac Catalyst Policy & Execution
 

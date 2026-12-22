@@ -19,10 +19,13 @@ path = "src/bin/bindgen.rs"
 required-features = ["bindgen"]
 
 [dependencies]
+yaml-edit = "=0.3.6"
 anyhow = "1"
 base64 = "0.22"
+bech32 = "0.12"
 blake3 = "1"
 bytes = "1"
+chrono = { version = "0.4.46", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", features = ["sink"] }
 iroh = "=1.6.0"
 loro = "=1.20.0"
@@ -30,6 +33,7 @@ loro-internal = "=1.20.0"
 loro-protocol = "=0.3.0"
 rusqlite = { version = "0.41", features = ["bundled"] }
 rustix = { version = "1", features = ["fs"] }
+secp256k1 = { version = "0.33", features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 spiti-plugin-api = { path = "../spiti-plugin-api" }

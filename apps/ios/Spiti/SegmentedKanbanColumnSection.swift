@@ -115,6 +115,8 @@ extension KanbanColumnBlockSpec {
             return .unresolvedBase(boardPath: logicalPath, missingBasePath: missingPath)
         case .chainedExtensionNotAllowed(let basePath):
             return .chainedExtensionNotAllowed(boardPath: logicalPath, basePath: basePath)
+        case .invalidDefinition(let message):
+            return .invalidBlock(reason: message)
         case .resolved(let resolvedView, _):
             guard resolvedView.viewAs == .kanban else {
                 return .notAKanbanBoard(boardStoragePath: storagePath, boardTitle: resolvedView.title)

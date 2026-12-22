@@ -1,5 +1,17 @@
 import CoreGraphics
 import Foundation
+import SwiftUI
+
+private struct ActiveWorkspaceLayoutIDKey: EnvironmentKey {
+    static let defaultValue: WorkspaceLayoutID = .default
+}
+
+extension EnvironmentValues {
+    var activeWorkspaceLayoutID: WorkspaceLayoutID {
+        get { self[ActiveWorkspaceLayoutIDKey.self] }
+        set { self[ActiveWorkspaceLayoutIDKey.self] = newValue }
+    }
+}
 import SpitiPluginKit
 
 enum SplitAxis: String, Codable, Equatable, Hashable, Sendable {
@@ -632,6 +644,23 @@ indirect enum PersistedSplitNode: Codable, Equatable {
         }
     }
 
+    func mappingLeaves(
+        _ transform: (UUID, WorkspaceSidebarSelection, String?) -> PersistedSplitNode
+    ) -> PersistedSplitNode {
+        switch self {
+        case .leaf(let id, let selection, let webTitle):
+            return transform(id, selection, webTitle)
+        case .split(let id, let axis, let ratio, let first, let second):
+            return .split(
+                id: id,
+                axis: axis,
+                ratio: ratio,
+                first: first.mappingLeaves(transform),
+                second: second.mappingLeaves(transform)
+            )
+        }
+    }
+
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let kind = try container.decode(Kind.self, forKey: .kind)
@@ -685,6 +714,12 @@ struct PersistedWorkspaceTab: Codable, Equatable {
     var activePaneID: UUID
     var root: PersistedSplitNode
 
+    init(id: UUID, activePaneID: UUID, root: PersistedSplitNode) {
+        self.id = id
+        self.activePaneID = activePaneID
+        self.root = root
+    }
+
     init(from tab: WorkspaceTab) {
         self.id = tab.id
         self.activePaneID = tab.activePaneID
@@ -696,17 +731,243 @@ struct PersistedWorkspaceTab: Codable, Equatable {
     }
 }
 
+struct WorkspaceLayoutID: RawRepresentable, Codable, Equatable, Hashable, Sendable, Identifiable {
+    static let `default` = WorkspaceLayoutID(rawValue: "default")
+
+    let rawValue: String
+
+    var id: String { rawValue }
+
+    var isDefault: Bool {
+        rawValue == Self.default.rawValue
+    }
+
+    init(rawValue: String) {
+        let normalized = rawValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self.rawValue = Self.isValid(normalized) ? normalized : Self.default.rawValue
+    }
+
+    init?(validated raw: String) {
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard Self.isValid(normalized) else { return nil }
+        self.rawValue = normalized
+    }
+
+    static func generate() -> WorkspaceLayoutID {
+        WorkspaceLayoutID(rawValue: UUID().uuidString.lowercased())
+    }
+
+    private static func isValid(_ value: String) -> Bool {
+        guard !value.isEmpty, value.count <= 64 else { return false }
+        return value.unicodeScalars.allSatisfy { scalar in
+            (scalar.value >= 97 && scalar.value <= 122) // a-z
+                || (scalar.value >= 48 && scalar.value <= 57) // 0-9
+                || scalar == "-"
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        guard let valid = WorkspaceLayoutID(validated: raw) else {
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Invalid WorkspaceLayoutID '\(raw)'"
+            )
+        }
+        self = valid
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+struct WorkspaceLayoutDefinition: Codable, Equatable, Hashable, Identifiable, Sendable {
+    let id: WorkspaceLayoutID
+    var order: UInt32
+    var name: String
+    var icon: String?
+    var rootPaths: [String]
+    var pinnedPaths: [String]
+
+    static func makeDefault(pinnedPaths: [String] = []) -> WorkspaceLayoutDefinition {
+        WorkspaceLayoutDefinition(
+            id: .default,
+            order: 0,
+            name: "Default",
+            icon: nil,
+            rootPaths: [],
+            pinnedPaths: pinnedPaths
+        )
+    }
+
+    var scope: WorkspaceLayoutScope {
+        WorkspaceLayoutScope(layoutID: id, rootPaths: rootPaths)
+    }
+}
+
+struct WorkspaceLayoutScope: Equatable, Hashable, Sendable {
+    static let fullVault = WorkspaceLayoutScope(layoutID: .default, rootPaths: [])
+
+    let layoutID: WorkspaceLayoutID
+    let rootPaths: [String]
+
+    init(layoutID: WorkspaceLayoutID, rootPaths: [String]) {
+        self.layoutID = layoutID
+        if layoutID.isDefault {
+            self.rootPaths = []
+        } else {
+            var seen = Set<String>()
+            var cleaned: [String] = []
+            for raw in rootPaths {
+                guard let normalized = Self.rootScopePath(from: raw) else { continue }
+                let lower = normalized.lowercased()
+                if seen.insert(lower).inserted {
+                    cleaned.append(normalized)
+                }
+            }
+            self.rootPaths = cleaned
+        }
+    }
+
+    var isFullVault: Bool {
+        rootPaths.isEmpty
+    }
+
+    /// Validates and canonicalizes a non-root directory scope path, returning `nil` for the vault root.
+    static func rootScopePath(from raw: String) -> String? {
+        let canonical = CanonicalLogicalPath(raw)
+        return canonical.isRoot ? nil : canonical.rawValue
+    }
+
+    func contains(path: String, in catalog: LogicalPathCatalog) -> Bool {
+        if isFullVault { return true }
+        let logical = CanonicalLogicalPath(catalog.logicalPath(forStorage: path))
+        for root in rootPaths {
+            let rootPath = CanonicalLogicalPath(root)
+            if logical == rootPath || logical.rawValue.lowercased().hasPrefix("\(rootPath.rawValue.lowercased())/") {
+                return true
+            }
+        }
+        return false
+    }
+
+    func suggestedRootToAdd(forOutOfScopePath path: String, in catalog: LogicalPathCatalog) -> String? {
+        if catalog.isFolderReadme(forStorage: path) {
+            return Self.rootScopePath(from: catalog.logicalPath(forStorage: path))
+        }
+        guard let containing = catalog.containingDirectory(forStorage: path),
+              !containing.isRoot else {
+            return nil
+        }
+        return containing.rawValue
+    }
+
+    /// Boosts in-layout items ahead of out-of-scope items (or filters strictly to in-layout items)
+    /// while preserving the caller's existing relative ranking within each partition.
+    func applySearchOrdering<Item>(
+        _ items: [Item],
+        pathOf: (Item) -> String,
+        in catalog: LogicalPathCatalog,
+        strictOnly: Bool
+    ) -> [Item] {
+        applySearchOrdering(items, optionalPathOf: { pathOf($0) }, in: catalog, strictOnly: strictOnly)
+    }
+
+    /// Variant for heterogeneous result lists (e.g. Launcher commands + notes) where non-path items
+    /// return `nil` from `optionalPathOf` and remain in the primary partition in both modes.
+    func applySearchOrdering<Item>(
+        _ items: [Item],
+        optionalPathOf: (Item) -> String?,
+        in catalog: LogicalPathCatalog,
+        strictOnly: Bool
+    ) -> [Item] {
+        guard !isFullVault else { return items }
+        var inScope: [Item] = []
+        var outOfScope: [Item] = []
+        inScope.reserveCapacity(items.count)
+        for item in items {
+            guard let path = optionalPathOf(item) else {
+                inScope.append(item)
+                continue
+            }
+            if contains(path: path, in: catalog) {
+                inScope.append(item)
+            } else if !strictOnly {
+                outOfScope.append(item)
+            }
+        }
+        return strictOnly ? inScope : (inScope + outOfScope)
+    }
+}
+
+struct ActiveLayoutRegistry: Codable, Equatable, Sendable {
+    var lastActiveLayoutID: WorkspaceLayoutID
+
+    init(lastActiveLayoutID: WorkspaceLayoutID = .default) {
+        self.lastActiveLayoutID = lastActiveLayoutID
+    }
+}
+
 struct WorkspaceLayoutSnapshot: Codable, Equatable {
-    static let currentVersion = 1
+    static let currentVersion = 2
 
     var version: Int = Self.currentVersion
     var activeTabID: UUID
     var tabs: [PersistedWorkspaceTab]
+    var expandedNodeIDs: [String]
 
-    init(version: Int = Self.currentVersion, activeTabID: UUID, tabs: [PersistedWorkspaceTab]) {
+    private enum CodingKeys: String, CodingKey {
+        case version
+        case activeTabID
+        case tabs
+        case expandedNodeIDs
+    }
+
+    init(
+        version: Int = Self.currentVersion,
+        activeTabID: UUID,
+        tabs: [PersistedWorkspaceTab],
+        expandedNodeIDs: [String] = []
+    ) {
         self.version = version
         self.activeTabID = activeTabID
         self.tabs = tabs
+        self.expandedNodeIDs = expandedNodeIDs
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let version = try container.decode(Int.self, forKey: .version)
+        guard (1...Self.currentVersion).contains(version) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .version,
+                in: container,
+                debugDescription: "Unsupported WorkspaceLayoutSnapshot version \(version)"
+            )
+        }
+        self.version = version
+        self.activeTabID = try container.decode(UUID.self, forKey: .activeTabID)
+        self.tabs = try container.decode([PersistedWorkspaceTab].self, forKey: .tabs)
+        self.expandedNodeIDs = try container.decodeIfPresent([String].self, forKey: .expandedNodeIDs) ?? []
+    }
+}
+
+extension WorkspaceSidebarSelection {
+    func remappedForMovedPaths(_ lowerMap: [String: String]) -> WorkspaceSidebarSelection? {
+        guard case .note(let path) = self,
+              let remapped = lowerMap[path.lowercased()],
+              remapped != path else {
+            return nil
+        }
+        return .note(path: remapped)
+    }
+
+    func isDeleted(in lowerDeleted: Set<String>) -> Bool {
+        guard case .note(let path) = self else { return false }
+        return lowerDeleted.contains(path.lowercased())
     }
 }
 

@@ -7,6 +7,9 @@ public final class SpitiMacBridgePlugin: NSObject {
     private var onOpenHandler: (() -> Void)?
     private var onNewWindowHandler: (() -> Void)?
     private var onQuitHandler: (() -> Void)?
+    private var modifierMonitor: Any?
+    private var resignActiveObserver: NSObjectProtocol?
+    private var onModifiersChangedHandler: ((UInt) -> Void)?
 
     public override init() {
         super.init()
@@ -60,6 +63,50 @@ public final class SpitiMacBridgePlugin: NSObject {
         } else {
             DispatchQueue.main.async(execute: block)
         }
+    }
+
+    @objc(installModifierMonitor:)
+    public func installModifierMonitor(_ onChange: @escaping @convention(block) (UInt) -> Void) {
+        let block = { [weak self] in
+            guard let self else { return }
+            self.onModifiersChangedHandler = onChange
+            if self.modifierMonitor == nil {
+                self.modifierMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+                    let bits = Self.modifierBitmask(from: event.modifierFlags)
+                    self?.onModifiersChangedHandler?(bits)
+                    return event
+                }
+            }
+            if self.resignActiveObserver == nil {
+                self.resignActiveObserver = NotificationCenter.default.addObserver(
+                    forName: NSApplication.didResignActiveNotification,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] _ in
+                    self?.onModifiersChangedHandler?(0)
+                }
+            }
+            onChange(Self.modifierBitmask(from: NSEvent.modifierFlags))
+        }
+        if Thread.isMainThread {
+            block()
+        } else {
+            DispatchQueue.main.async(execute: block)
+        }
+    }
+
+    @objc(currentModifierFlags)
+    public func currentModifierFlags() -> UInt {
+        Self.modifierBitmask(from: NSEvent.modifierFlags)
+    }
+
+    private static func modifierBitmask(from flags: NSEvent.ModifierFlags) -> UInt {
+        var bits: UInt = 0
+        if flags.contains(.control) { bits |= 1 << 0 }
+        if flags.contains(.option) { bits |= 1 << 1 }
+        if flags.contains(.shift) { bits |= 1 << 2 }
+        if flags.contains(.command) { bits |= 1 << 3 }
+        return bits
     }
 
     @objc(tearDown)

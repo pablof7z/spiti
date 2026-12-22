@@ -1,14 +1,23 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env,
     ffi::OsStr,
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use notes_peer::{LocalNotes, PeerRoster, SearchNote};
-use serde::Serialize;
+use notes_peer::{
+    LogicalPathMapping, PeerRoster, SearchNote, logical_path::PathResolver,
+    workspace_path::WorkspacePath,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::{
+    cli_path::sanitize_search_result,
+    control_socket::NoteListItem,
+    outline::{CapturedReadNote, DocumentOutline},
+};
 
 /// A member record passed to `spiti-search-engine` for `"me"` / `@mention` / `assigned` rules.
 #[derive(Clone, Debug, Default, Serialize)]
@@ -29,13 +38,6 @@ pub struct SearchRoster {
 }
 
 impl SearchRoster {
-    pub fn from_peer(peer: &LocalNotes) -> Self {
-        Self::from_parts(
-            peer.roster().ok().flatten(),
-            peer.property_registry().unwrap_or_default(),
-        )
-    }
-
     pub(crate) fn from_parts(
         roster: Option<PeerRoster>,
         property_types: HashMap<String, String>,
@@ -62,7 +64,7 @@ impl SearchRoster {
 }
 
 /// Note content as consumed by the evaluator. Storage metadata stays in notes-peer.
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SearchEngineNote {
     pub path: String,
@@ -70,8 +72,7 @@ pub(crate) struct SearchEngineNote {
     pub markdown: String,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub plugin_properties: HashMap<String, String>,
+    pub properties: HashMap<String, notes_peer::property_schema::PropertyObservation>,
 }
 
 impl From<SearchNote> for SearchEngineNote {
@@ -81,9 +82,150 @@ impl From<SearchNote> for SearchEngineNote {
             markdown: note.markdown,
             created_at_ms: note.created_at_ms,
             updated_at_ms: note.updated_at_ms,
-            plugin_properties: note.plugin_properties,
+            properties: note.properties,
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NoteSelectionSnapshot {
+    group: Value,
+    notes: Vec<SearchEngineNote>,
+    catalog_mappings: Vec<LogicalPathMapping>,
+}
+
+#[derive(Deserialize)]
+struct SelectedPath {
+    path: String,
+}
+
+pub enum QueryRead {
+    Markdown(String),
+    Json(Value),
+}
+
+pub struct EvaluatedSearch {
+    pub group: Value,
+    result: Value,
+    resolver: PathResolver,
+    active_paths: HashSet<String>,
+    notes: HashMap<String, SearchEngineNote>,
+}
+
+impl EvaluatedSearch {
+    pub fn from_snapshot(snapshot: &Value, result: Value) -> Result<Self> {
+        let captured = NoteSelectionSnapshot::deserialize(snapshot)
+            .context("invalid captured notes from the peer")?;
+        let mappings = captured
+            .catalog_mappings
+            .into_iter()
+            .map(LogicalPathMapping::into_path_info)
+            .collect::<Result<Vec<_>>>()?;
+        let active_paths = mappings
+            .iter()
+            .map(|mapping| mapping.storage_path.comparison_key())
+            .collect();
+        let notes = captured
+            .notes
+            .into_iter()
+            .map(|note| (note.path.clone(), note))
+            .collect();
+        Ok(Self {
+            group: captured.group,
+            result,
+            resolver: PathResolver::from_resolved_paths(mappings),
+            active_paths,
+            notes,
+        })
+    }
+
+    pub fn into_search_result(self) -> Value {
+        let mut result = self.result;
+        sanitize_search_result(&mut result, &self.resolver);
+        result["group"] = self.group;
+        result
+    }
+
+    fn selected_notes(&self) -> Result<Vec<&SearchEngineNote>> {
+        let paths = Vec::<SelectedPath>::deserialize(&self.result["entries"])
+            .context("search evaluator did not return note entries")?;
+        paths
+            .iter()
+            .map(|entry| {
+                self.notes
+                    .get(&entry.path)
+                    .context("search result has no captured note")
+            })
+            .collect()
+    }
+
+    pub fn list(&self) -> Result<Vec<NoteListItem>> {
+        self.selected_notes()?
+            .into_iter()
+            .map(|note| {
+                let path = WorkspacePath::parse(&note.path)?;
+                Ok(NoteListItem {
+                    path: self.resolver.logical_for_storage(&path).as_str().to_owned(),
+                    created_at_ms: note.created_at_ms,
+                    updated_at_ms: note.updated_at_ms,
+                    created_by: note.properties.get("created_by").and_then(|observation| {
+                        notes_peer::property_schema::parse_member_reference(&observation.raw)
+                            .map(|(id, _)| id)
+                    }),
+                })
+            })
+            .collect()
+    }
+
+    pub fn read(&self, structured: bool) -> Result<QueryRead> {
+        let matches = self.selected_notes()?;
+        ensure!(!matches.is_empty(), "no notes match the query");
+        ensure!(
+            matches.len() == 1,
+            "query matches multiple notes; narrow it or use --limit 1"
+        );
+        let captured = matches[0];
+        if !structured {
+            return Ok(QueryRead::Markdown(captured.markdown.clone()));
+        }
+        let path = WorkspacePath::parse(&captured.path)?;
+        let mut rendered = DocumentOutline::render_captured_note(
+            &path,
+            &captured.markdown,
+            0,
+            &self.resolver,
+            &captured.properties,
+            &|path| self.active_paths.contains(&path.comparison_key()),
+            &|path| {
+                Ok(self.notes.get(path.as_str()).map(|note| CapturedReadNote {
+                    markdown: note.markdown.clone(),
+                    properties: note.properties.clone(),
+                }))
+            },
+        )?;
+        rendered["created_at_ms"] = captured.created_at_ms.into();
+        rendered["updated_at_ms"] = captured.updated_at_ms.into();
+        Ok(QueryRead::Json(rendered))
+    }
+}
+
+pub(crate) fn engine_presence(item: notes_peer::PeerNotePresence) -> Value {
+    serde_json::json!({
+        "path": item.path,
+        "activeCount": item.active.len(),
+        "lastSeenMs": item.last_seen_ms,
+        "lastEndpoint": item.last_endpoint,
+        "lastPresentity": item.last_presentity,
+        "lastName": item.last_name,
+        "active": item.active.into_iter().map(|peer| serde_json::json!({
+            "endpoint": peer.endpoint,
+            "presentity": peer.presentity,
+            "name": peer.name,
+            "editing": peer.editing,
+            "activity": peer.activity,
+        })).collect::<Vec<_>>(),
+    })
 }
 
 /// Wire request shared by CLI search and hook evaluation.
@@ -97,16 +239,23 @@ pub(crate) struct SearchEngineRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub presence: Option<Vec<Value>>,
     pub property_types: HashMap<String, String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub plugin_owned_property_keys: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unavailable_property_keys: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_only: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_path: Option<String>,
     pub notes: Vec<SearchEngineNote>,
-    pub catalog_paths: &'a [String],
+    #[serde(skip_serializing_if = "<[notes_peer::view_definition::ViewDefinition]>::is_empty")]
+    pub view_definitions: &'a [notes_peer::view_definition::ViewDefinition],
+    pub catalog_mappings: &'a [notes_peer::LogicalPathMapping],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time_zone: Option<&'a str>,
+    pub now_ms: i64,
 }
 
 /// Resolves the `spiti-search-engine` executable path, checking `SPITI_SEARCH_ENGINE`

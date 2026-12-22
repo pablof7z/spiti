@@ -1,6 +1,9 @@
 package io.f7z.spiti.state
 
+import io.f7z.spiti.domain.markdown.ParsedPropertyValue
+import io.f7z.spiti.domain.markdown.PropertySchema
 import io.f7z.spiti.domain.markdown.PropertyRegistry
+import io.f7z.spiti.domain.markdown.PropertyType
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
@@ -22,14 +25,17 @@ import io.f7z.spiti.domain.views.LocalSettingsStore
 import io.f7z.spiti.domain.views.QuickOpenHistoryEntry
 import io.f7z.spiti.domain.views.QuickOpenHistoryStore
 import io.f7z.spiti.domain.views.QuickOpenItem
+import io.f7z.spiti.domain.workspace.WorkspaceItemMetadata
 import io.f7z.spiti.domain.workspace.NotePresenceSummary
 import io.f7z.spiti.domain.views.QuickOpenRanker
 import io.f7z.spiti.domain.views.RecentSearchEntry
 import io.f7z.spiti.domain.views.RecentSearchesStore
+import io.f7z.spiti.domain.views.WorkspaceLayoutDefaults
 import io.f7z.spiti.domain.views.WorkspaceView
 import io.f7z.spiti.domain.views.ViewDocument
 import io.f7z.spiti.domain.views.ViewEvaluationResult
 import io.f7z.spiti.domain.views.ViewEvaluator
+import io.f7z.spiti.domain.views.ViewResolution
 import io.f7z.spiti.domain.views.ViewSidebarSummary
 import io.f7z.spiti.domain.views.SettingsNode
 import io.f7z.spiti.domain.views.SettingsPathTarget
@@ -58,6 +64,7 @@ import io.f7z.spiti.peer.JoinedGroupEntry
 import io.f7z.spiti.peer.LocalStorageLayout
 import io.f7z.spiti.peer.UserProfile
 import io.f7z.spiti.peer.WorkspaceSyncCoordinator
+import io.f7z.spiti.pluginkit.PluginComputedPropertyKind
 import io.f7z.spiti.pluginkit.PluginGroupMember
 import io.f7z.spiti.pluginkit.PluginNoteMetadataField
 import io.f7z.spiti.pluginkit.SpitiLocalStore
@@ -78,6 +85,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import uniffi.notes_peer.PropertyProvider
+import uniffi.notes_peer.logicalParentPath
+import uniffi.notes_peer.isExplicitRelativePath
+import uniffi.notes_peer.bindRelativeLogicalPath
 import uniffi.notes_peer.DevicePairingHost
 import uniffi.notes_peer.LocalNotes
 import uniffi.notes_peer.LogicalPathResolver
@@ -85,12 +96,16 @@ import uniffi.notes_peer.PeerAssetMeta
 import uniffi.notes_peer.PeerAttachmentKind
 import uniffi.notes_peer.PeerDevice
 import uniffi.notes_peer.PeerNote
+import uniffi.notes_peer.PeerFileVisibility
+import uniffi.notes_peer.propertyTypeToWire
+import io.f7z.spiti.domain.workspace.ObservedProperty
 import uniffi.notes_peer.PeerNoteWrite
 import uniffi.notes_peer.PeerPresence
 import uniffi.notes_peer.PeerRoster
 import uniffi.notes_peer.PeerSyncPhase
 import uniffi.notes_peer.PeerSyncSnapshot
 import uniffi.notes_peer.WorkspaceException
+import uniffi.notes_peer.WorkspaceLayoutRecord
 import uniffi.notes_peer.classifyAttachmentKind
 import uniffi.notes_peer.formatMarkdownDestination
 import uniffi.notes_peer.hashFileBlake3
@@ -170,6 +185,11 @@ data class PairingHostSession(
 
 data class EditorSaveIssue(val markdown: String, val message: String)
 
+data class LivePluginProperties(
+    val availableKeys: Set<String>,
+    val rows: Map<String, Map<String, ObservedProperty>>,
+)
+
 data class WorkspaceUiState(
     val isInitialized: Boolean = false,
     val isBusy: Boolean = false,
@@ -198,6 +218,8 @@ data class WorkspaceUiState(
     val fileViews: Map<String, WorkspaceView> = emptyMap(),
     val pinnedPaths: List<String> = emptyList(),
     val index: WorkspaceIndex = WorkspaceIndex(emptyList(), emptyList(), emptyList()),
+    val checkpointIndex: WorkspaceIndex? = null,
+    val livePluginProperties: Map<String, LivePluginProperties> = emptyMap(),
     val sidebarTree: List<WorkspaceSidebarNode> = emptyList(),
     val viewSummaries: List<ViewSidebarSummary> = emptyList(),
     val pinnedItems: List<WorkspaceEntrySummary> = emptyList(),
@@ -237,7 +259,7 @@ data class WorkspaceUiState(
         get() = activeGroupId != null && syncStatus != SyncStatus.APPROVAL_REQUIRED
 
     val allViews: List<WorkspaceView>
-        get() = fileViews.values.toList()
+        get() = fileViews.values.filter { index.entry(it.id)?.isArchived != true }
 
     fun isPinned(path: String): Boolean = pinnedPaths.any { it.equals(path, ignoreCase = true) }
 
@@ -249,6 +271,13 @@ data class WorkspaceUiState(
 
     fun viewDefinitionForStorage(storagePath: String): WorkspaceView? =
         fileViews[storagePath.lowercase(Locale.ROOT)]
+
+    fun resolveViewForExecution(view: WorkspaceView): ViewResolution =
+        ViewDocument.resolveForExecution(
+            view, index.notePaths,
+            index.notePaths::containingDirectory,
+            ::bindWorkspaceFilterPath, ::viewDefinitionForStorage,
+        )
 
     fun resolvedAppearance(forNotePath: String? = destination.activeNotePath): AppearanceSettings {
         val scope = forNotePath?.let { LayeredSettingsResolver.scopePath(it) } ?: "/"
@@ -358,6 +387,7 @@ class WorkspaceStore(
     var localFixture: Boolean = false
         private set
 
+    @Volatile
     private var activeNotes: LocalNotes? = null
     private var activeCoordinator: WorkspaceSyncCoordinator? = null
     private var activeGroupDir: String? = null
@@ -422,46 +452,27 @@ class WorkspaceStore(
                     val storagePath = runCatching {
                         currentPathResolver().resolveLogicalNotePath(logicalPath)
                     }.getOrNull() ?: return emptyMap()
-                    val merged = LinkedHashMap<String, String>()
-                    _uiState.value.index.entry(storagePath)?.frontmatterProperties?.forEach { (k, v) ->
-                        merged[k] = v
+                    val state = _uiState.value
+                    val rows = WorkspaceItemMetadata(state.groupPresenceByPath, state.index.resolvedPropertiesByPath)
+                    return rows.resolvedProperties(storagePath).orEmpty().mapValues { (_, value) ->
+                        displayObservedProperty(value)
                     }
-                    _uiState.value.pathMetadata.fields(storagePath).forEach { field ->
-                        if (field.source is PathMetadataSource.Plugin) {
-                            val text = field.value.displayText().trim()
-                            if (text.isNotEmpty()) {
-                                merged[field.key] = text
-                            }
-                        }
-                    }
-                    return merged
                 }
 
                 override fun noteBindings(propertyKey: String): List<Pair<String, String>> {
-                    val keyLower = propertyKey.trim().lowercase(Locale.ROOT)
-                    if (keyLower.isEmpty()) return emptyList()
+                    val key = PropertySchema.canonicalPropertyKey(propertyKey)
+                    if (key.isEmpty()) return emptyList()
                     val resolver = currentPathResolver()
-                    val results = mutableListOf<Pair<String, String>>()
-                    for (entry in _uiState.value.index.entries) {
-                        val pluginValue = _uiState.value.pathMetadata.fields(entry.path)
-                            .firstOrNull {
-                                it.source is PathMetadataSource.Plugin &&
-                                    it.key.trim().lowercase(Locale.ROOT) == keyLower
-                            }
-                            ?.value
-                            ?.displayText()
-                            ?.trim()
-                            ?.takeIf { it.isNotEmpty() }
-                        val value = pluginValue ?: entry.frontmatterProperties.entries
-                            .firstOrNull { it.key.trim().lowercase(Locale.ROOT) == keyLower }
-                            ?.value
-                            ?.trim()
-                            ?.takeIf { it.isNotEmpty() }
-                            ?: continue
-                        val lp = runCatching { resolver.logicalPathForStorage(entry.path) }.getOrNull() ?: continue
-                        results += lp to value
+                    val state = _uiState.value
+                    val rows = WorkspaceItemMetadata(state.groupPresenceByPath, state.index.resolvedPropertiesByPath)
+                    return state.index.activeEntries.mapNotNull { entry ->
+                        val observation = rows.resolvedProperties(entry.path)?.get(key) ?: return@mapNotNull null
+                        val value = displayObservedProperty(observation).takeIf { it.isNotBlank() }
+                            ?: return@mapNotNull null
+                        val logicalPath = runCatching { resolver.logicalPathForStorage(entry.path) }.getOrNull()
+                            ?: return@mapNotNull null
+                        logicalPath to value
                     }
-                    return results
                 }
 
                 override fun openPath(logicalPath: String) {
@@ -492,10 +503,16 @@ class WorkspaceStore(
                 }
 
                 override fun replacePluginMetadata(
+                    groupId: String?,
+                    peer: LocalNotes?,
                     pluginId: String,
                     byLogicalPath: Map<String, List<PluginNoteMetadataField>>,
                 ) {
-                    val resolver = currentPathResolver()
+                    val snapshot = _uiState.value
+                    if (snapshot.activeGroupId != groupId || activeNotes !== peer) return
+                    val resolver = LogicalPathResolver(
+                        existingStoragePaths = snapshot.notesMap.keys.sorted(), existingAssetPaths = emptyList(),
+                    )
                     val byStorage = LinkedHashMap<String, List<PathMetadataField>>()
                     for ((lp, fields) in byLogicalPath) {
                         val storagePath = runCatching { resolver.resolveLogicalNotePath(lp) }.getOrNull() ?: continue
@@ -513,12 +530,38 @@ class WorkspaceStore(
                         }
                         if (mapped.isNotEmpty()) byStorage[storagePath] = mapped
                     }
+                    val descriptors = pluginHost.computedPropertyDescriptors(pluginId).associate { descriptor ->
+                        val type = when (descriptor.kind) {
+                            PluginComputedPropertyKind.BOOLEAN -> PropertyType.BOOLEAN
+                            PluginComputedPropertyKind.TEXT -> PropertyType.STRING
+                        }
+                        PropertySchema.canonicalPropertyKey(descriptor.key) to type
+                    }
                     _uiState.update { current ->
+                        if (current.activeGroupId != groupId || activeNotes !== peer) return@update current
+                        val live = if (descriptors.isEmpty()) {
+                            current.livePluginProperties - pluginId
+                        } else {
+                            val rows = byStorage.mapValues { (_, fields) ->
+                                fields.mapNotNull { field ->
+                                    val key = PropertySchema.canonicalPropertyKey(field.key)
+                                    val type = descriptors[key] ?: return@mapNotNull null
+                                    key to ObservedProperty(field.value.displayText(), type)
+                                }.toMap()
+                            }
+                            current.livePluginProperties + (pluginId to LivePluginProperties(descriptors.keys, rows))
+                        }
+                        val index = projectPluginProperties(current.checkpointIndex ?: current.index, live)
+                        val context = ViewEvaluator.Context(
+                            index, { current.notesMap[it].orEmpty() }, current.roster?.currentMember?.id,
+                            unseenPaths = current.unseenPaths, roster = current.roster,
+                            groupPresenceByPath = current.groupPresenceByPath,
+                        )
                         current.copy(
-                            pathMetadata = current.pathMetadata.replaceSource(
-                                PathMetadataSource.Plugin(pluginId),
-                                byStorage,
-                            ),
+                            pathMetadata = current.pathMetadata.replaceSource(PathMetadataSource.Plugin(pluginId), byStorage),
+                            livePluginProperties = live,
+                            index = index,
+                            viewSummaries = current.viewSummaries.map { ViewEvaluator.sidebarSummary(it.view, context) },
                         )
                     }
                 }
@@ -700,6 +743,8 @@ class WorkspaceStore(
         if (warm?.snapshot != null) {
             _uiState.update { current ->
                 warm.snapshot.copy(
+                    index = warm.snapshot.checkpointIndex ?: warm.snapshot.index,
+                    livePluginProperties = emptyMap(),
                     isBusy = current.isBusy,
                     localSettings = current.localSettings,
                     joinedGroups = current.joinedGroups,
@@ -823,9 +868,28 @@ class WorkspaceStore(
                             activeCount = entry.active.size,
                             lastSeenMs = entry.lastSeenMs.toLong().takeIf { it > 0L },
                             activeNames = entry.active.mapNotNull { it.name.trim().takeIf(String::isNotEmpty) }.distinct(),
+                            properties = entry.properties.mapValues { (_, property) ->
+                                ObservedProperty(property.raw, checkNotNull(PropertyType.fromWireName(propertyTypeToWire(property.propertyType))), isPresence = true)
+                            },
                         )
                     }
-                    _uiState.update { it.copy(groupPresenceByPath = mapped) }
+                    val fieldsByPath = entries.associate { entry ->
+                        entry.path to entry.properties.map { (key, property) ->
+                            PathMetadataField(
+                                key = key,
+                                label = "Active",
+                                value = PathMetadataValue.Text(property.raw),
+                                isReadOnly = true,
+                                source = PathMetadataSource.Presence,
+                            )
+                        }
+                    }
+                    _uiState.update {
+                        it.copy(
+                            groupPresenceByPath = mapped,
+                            pathMetadata = it.pathMetadata.replaceSource(PathMetadataSource.Presence, fieldsByPath),
+                        )
+                    }
                 }
             }
         }
@@ -954,33 +1018,7 @@ class WorkspaceStore(
             )
         }
         val deduped = roster?.deduplicatedPresence(inputs) ?: inputs
-        val activePath = openPathForPresence
-        val presenceByPath = if (activePath != null && deduped.isNotEmpty()) {
-            val names = deduped.mapNotNull { it.name.trim().takeIf(String::isNotEmpty) }.distinct()
-            if (names.isNotEmpty()) {
-                mapOf(
-                    activePath to listOf(
-                        PathMetadataField(
-                            key = "active_presence",
-                            label = "Active",
-                            value = PathMetadataValue.Text(names.joinToString(", ")),
-                            isReadOnly = true,
-                            source = PathMetadataSource.Presence,
-                        )
-                    )
-                )
-            } else {
-                emptyMap()
-            }
-        } else {
-            emptyMap()
-        }
-        _uiState.update {
-            it.copy(
-                collaborators = deduped,
-                pathMetadata = it.pathMetadata.replaceSource(PathMetadataSource.Presence, presenceByPath),
-            )
-        }
+        _uiState.update { it.copy(collaborators = deduped) }
     }
 
     private suspend fun reloadActiveStateLocked(
@@ -989,7 +1027,7 @@ class WorkspaceStore(
         fallbackGroupName: String,
     ) {
         val snapshotData = withContext(Dispatchers.IO) {
-            val savedNotes = notes.notes()
+            val workspace = notes.localEditorSnapshot()
             val savedAssets = runCatching { notes.listAssets() }.getOrDefault(emptyList())
             val folderIcons = runCatching { notes.folderIconAssets() }.getOrDefault(emptyMap())
             val localAssetPaths = HashMap<String, String>(savedAssets.size)
@@ -998,20 +1036,23 @@ class WorkspaceStore(
                     localAssetPaths[asset.path.lowercase(Locale.ROOT)] = localPath
                 }
             }
-            val roster = notes.roster()?.toDomainRoster()
+            val roster = workspace.roster?.toDomainRoster()
             val groupId = notes.groupId() ?: fallbackGroupId
             val groupName = notes.groupName() ?: fallbackGroupName
             val autoHide = runCatching { notes.autoHideProperties() }
                 .getOrDefault(DEFAULT_AUTO_HIDE_KEYS)
             val rawPathSettings = runCatching { notes.pathSettings() }.getOrDefault(emptyMap())
-            val propertyRegistry = PropertyRegistry.fromWireMap(runCatching { notes.propertyRegistry() }.getOrDefault(emptyMap()))
+            val personLayouts = runCatching { notes.personLayouts() }.getOrDefault(emptyList())
+            val propertyRegistry = PropertyRegistry.fromWireMap(workspace.propertyTypes)
             val syncSnap = runCatching { notes.syncSnapshot() }.getOrNull()
             val profile = storageLayout.loadProfile()
             val avatar = storageLayout.loadProfileAvatar()
             val localSettings = localSettingsStore.load()
             val registry = storageLayout.loadGroupRegistry()
             LoadedWorkspaceSnapshot(
-                savedNotes = savedNotes,
+                savedNotes = workspace.notes,
+                fileVisibility = workspace.visibility,
+                unavailablePropertyKeys = workspace.unavailablePropertyKeys.toSet(),
                 savedAssets = savedAssets,
                 localAssetPaths = localAssetPaths,
                 folderIcons = folderIcons,
@@ -1020,6 +1061,7 @@ class WorkspaceStore(
                 groupName = groupName,
                 autoHide = autoHide,
                 rawPathSettings = rawPathSettings,
+                personLayouts = personLayouts,
                 propertyRegistry = propertyRegistry,
                 syncSnapshot = syncSnap,
                 profile = profile,
@@ -1098,6 +1140,19 @@ class WorkspaceStore(
                 modifiedAtMsForPath = { updatedAtMap[it] ?: 0L },
                 createdAtMsForPath = { createdAtMap[it] ?: 0L },
                 propertyRegistry = snapshotData.propertyRegistry,
+                resolvedPropertiesByPath = snapshotData.savedNotes.associate { note ->
+                    note.path to note.resolvedProperties.mapValues { (_, property) ->
+                        ObservedProperty(
+                            property.raw,
+                            checkNotNull(PropertyType.fromWireName(propertyTypeToWire(property.propertyType))),
+                            isPresence = property.provider == PropertyProvider.PRESENCE,
+                            isHistory = property.provider == PropertyProvider.HISTORY,
+                        )
+                    }
+                },
+                archiveAncestors = snapshotData.fileVisibility.archiveAncestors,
+                activePaths = snapshotData.fileVisibility.activePaths.toSet(),
+                unavailablePropertyKeys = snapshotData.unavailablePropertyKeys,
             )
             val nodes = WorkspaceSidebarTree.build(
                 entries = index.entries.filterNot { it.isView || it.isArchived },
@@ -1133,31 +1188,39 @@ class WorkspaceStore(
         val root = LayeredSettingsResolver.rootSharedNode(decodedPathSettings).second
         val allFileViews = withContext(Dispatchers.Default) {
             builtIndex.entries.asSequence()
-                .filter { it.isView && !it.isArchived }
-                .mapNotNull { entry -> ViewDocument.parse(entry.path, notesMap[entry.path].orEmpty()) }
+                .filter { it.isView }
+                .mapNotNull { entry -> ViewDocument.parseForExecution(entry.path, notesMap[entry.path].orEmpty()) }
                 .associateBy { it.id.lowercase(Locale.ROOT) }
         }
         fun lookupFileView(wanted: String, fromSourcePath: String = WorkspacePath.ROOT_README): WorkspaceView? {
             val resolved = builtIndex.notePaths.existingDocumentReference(wanted, fromSourcePath) ?: return null
             return allFileViews[resolved.lowercase(Locale.ROOT)]
         }
-        val personKey = snapshotData.roster?.currentMemberId ?: LocalSettingsDocument.LOCAL_GROUP_KEY
-        val personalPins = root.pinnedPathsForPerson(personKey)
+        val personalPins = snapshotData.personLayouts
+            .firstOrNull { it.id == io.f7z.spiti.domain.views.WorkspaceLayoutDefaults.DEFAULT_ID }
+            ?.pinnedPaths
             ?: builtIndex.entries.filter { it.isPinned && !it.isArchived }.map { it.path }
         val pinnedViews = personalPins.mapNotNull { lookupFileView(it) }
+            .filter { builtIndex.entry(it.id)?.isArchived != true }
             .mapNotNull { view ->
-                ViewDocument.resolve(view) { lookupFileView(it, view.id) }
-                    .resolvedView?.copy(isPinned = true)
+                ViewDocument.resolveForExecution(
+                    view, builtIndex.notePaths,
+                    builtIndex.notePaths::containingDirectory,
+                    ::bindWorkspaceFilterPath,
+                    { path -> allFileViews[path.lowercase(Locale.ROOT)] },
+                ).resolvedView?.copy(isPinned = true)
             }
             .distinctBy { it.id }
+        val previousState = _uiState.value
+        val live = previousState.livePluginProperties.takeIf { previousState.activeGroupId == snapshotData.groupId }.orEmpty()
+        val projectedIndex = projectPluginProperties(builtIndex, live)
         val evalCtx = ViewEvaluator.Context(
-            index = builtIndex,
+            index = projectedIndex,
             textForPath = { notesMap[it] ?: "" },
             currentMemberId = snapshotData.roster?.currentMember?.id,
             unseenPaths = nextUnseen,
             roster = snapshotData.roster,
             groupPresenceByPath = _uiState.value.groupPresenceByPath,
-            pathMetadata = _uiState.value.pathMetadata,
         )
         val viewSummaries = withContext(Dispatchers.Default) {
             pinnedViews.map { ViewEvaluator.sidebarSummary(it, evalCtx) }
@@ -1176,6 +1239,16 @@ class WorkspaceStore(
         )
 
         _uiState.update { current ->
+            val currentLive = current.livePluginProperties.takeIf { current.activeGroupId == snapshotData.groupId }.orEmpty()
+            val index = if (currentLive == live) projectedIndex else projectPluginProperties(builtIndex, currentLive)
+            val summaries = if (currentLive == live) viewSummaries else {
+                val context = ViewEvaluator.Context(
+                    index, { notesMap[it].orEmpty() }, snapshotData.roster?.currentMember?.id,
+                    unseenPaths = nextUnseen, roster = snapshotData.roster,
+                    groupPresenceByPath = current.groupPresenceByPath,
+                )
+                pinnedViews.map { ViewEvaluator.sidebarSummary(it, context) }
+            }
             val nextStatus = snapshotData.syncSnapshot?.let { syncStatus(it.phase, pending) } ?: current.syncStatus
             val missingNote = current.destination is WorkspaceDestination.Note &&
                 current.destination.path !in notesMap &&
@@ -1217,9 +1290,11 @@ class WorkspaceStore(
                     view.copy(isPinned = personalPins.any { it.equals(view.id, ignoreCase = true) })
                 },
                 pinnedPaths = personalPins,
-                index = builtIndex,
+                index = index,
+                checkpointIndex = builtIndex,
+                livePluginProperties = currentLive,
                 sidebarTree = tree,
-                viewSummaries = viewSummaries,
+                viewSummaries = summaries,
                 pinnedItems = personalPins.mapNotNull(builtIndex::entry)
                     .filterNot { it.isView || it.isArchived },
                 linkedDevices = devices,
@@ -1294,12 +1369,13 @@ class WorkspaceStore(
                                 },
                                 emptyList(),
                             )
-                            val creatorKey = runCatching { notes.roster()?.currentMemberId }.getOrNull()
-                                ?: LocalSettingsDocument.LOCAL_GROUP_KEY
-                            val rootNode = SettingsNode()
-                                .withDefaultViewsSeeded(true)
-                                .withPinnedPathsForPerson(creatorKey, ViewDocument.starterViews.map { it.id })
+                            val rootNode = SettingsNode().withDefaultViewsSeeded(true)
                             notes.setPathSettings("/", rootNode.toJsonString())
+                            for (view in ViewDocument.starterViews) {
+                                notes.setLayoutNotePinned(
+                                    WorkspaceLayoutDefaults.DEFAULT_ID, view.id, true,
+                                )
+                            }
                             storageLayout.saveProfile(UserProfile(displayName = trimmedDisplay))
                         } catch (t: Throwable) {
                             runCatching { notes.close() }
@@ -2310,7 +2386,7 @@ class WorkspaceStore(
                     checkNotNull(path)
                     val markdown = draft.markdown
                     val saved = withContext(Dispatchers.IO) {
-                        peer.saveNoteIfUnchanged(path, draft.base, markdown)
+                        peer.saveNoteIfUnchanged(path, draft.base, markdown).saved
                     }
                     if (!saved) {
                         val stillExists = _uiState.value.notesMap.containsKey(path)
@@ -2367,9 +2443,9 @@ class WorkspaceStore(
                 val candidate = requestedPath?.takeUnless { target -> knownPaths.any { it.equals(target, ignoreCase = true) } }
                     ?: availablePath(draft.directory, slug, knownPaths)
                 val normalized = WorkspacePath.normalize(candidate) ?: error("Invalid note path")
-                if (peer.createNoteIfAbsent(normalized, markdown)) return@withContext normalized
+                if (peer.createNoteIfAbsent(normalized, markdown).saved) return@withContext normalized
                 knownPaths.add(normalized)
-                knownPaths.addAll(peer.notes().map { it.path })
+                knownPaths.addAll(peer.localEditorSnapshot().notes.map { it.path })
             }
             error("Couldn't find an unused name for the new note.")
         }
@@ -2602,6 +2678,30 @@ class WorkspaceStore(
                     return@withLock null
                 }
                 val doc = NoteDocument(current)
+                val targetBlock = MarkdownBlocks.parse(doc.body).firstOrNull { block ->
+                    block.isChecklist && block.rawRange.start == lineLocation
+                }
+                val linkTarget = targetBlock?.linkTarget
+                val linkedTargetPath = if (path != null && linkTarget != null) {
+                    state.index.notePaths.existingLink(linkTarget, path)
+                        ?.takeIf { !it.equals(path, ignoreCase = true) && state.notesMap.containsKey(it) }
+                } else {
+                    null
+                }
+                if (linkedTargetPath != null && targetBlock != null) {
+                    if (note != null) {
+                        draftAutosave?.cancel()
+                        if (!flushEditorLocked()) return@withLock null
+                    }
+                    val latestTarget = _uiState.value.notesMap[linkedTargetPath] ?: return@withLock null
+                    val currentChecked = uniffi.notes_peer.readCheckedProperty(latestTarget)
+                        ?: targetBlock.isChecked
+                    val updatedTarget = uniffi.notes_peer.setCheckedProperty(latestTarget, !currentChecked)
+                    if (!saveCheckedNoteLocked(peer, groupId, linkedTargetPath, latestTarget, updatedTarget)) {
+                        return@withLock null
+                    }
+                    return@withLock lineLocation
+                }
                 val mutation = MarkdownBlocks.checkedChecklistToggle(
                     expectedBody = if (current == expectedSource) doc.body else NoteDocument(expectedSource).body,
                     currentBody = doc.body,
@@ -2635,7 +2735,7 @@ class WorkspaceStore(
                     if (state.activeGroupId != groupId || path !in state.notesMap) return@withLock
                     val notes = activeNotes ?: return@withLock
                     withContext(Dispatchers.IO) {
-                        notes.setNotePinned(path, !state.isPinned(path), state.pinnedPaths)
+                        notes.setLayoutNotePinned(io.f7z.spiti.domain.views.WorkspaceLayoutDefaults.DEFAULT_ID, path, !state.isPinned(path))
                     }
                     reloadActiveStateLocked(notes, groupId, state.activeGroupName)
                 }
@@ -2663,7 +2763,7 @@ class WorkspaceStore(
                     if (updated == source) return@withLock
                     val notes = activeNotes ?: return@withLock
                     val saved = withContext(Dispatchers.IO) {
-                        notes.saveNoteIfUnchanged(path, source, updated)
+                        notes.saveNoteIfUnchanged(path, source, updated).saved
                     }
                     if (!saved) {
                         setError("This note changed. Open the latest copy and try again.")
@@ -2743,7 +2843,7 @@ class WorkspaceStore(
                             destDir = destDir,
                         )
                         notes.nudgeSync()
-                        moved to notes.notes()
+                        moved to notes.localEditorSnapshot().notes
                     }
                     val pathMapping = moveResult.noteMapping
                     val byLowerAfter = afterNotes.associateBy { it.path.lowercase(Locale.ROOT) }
@@ -2775,6 +2875,29 @@ class WorkspaceStore(
                 setError("Couldn't move note.")
             }
         }
+    }
+
+    private fun projectPluginProperties(
+        index: WorkspaceIndex,
+        plugins: Map<String, LivePluginProperties>,
+    ): WorkspaceIndex {
+        val rows = mutableMapOf<String, MutableMap<String, ObservedProperty>>()
+        for (plugin in plugins.toSortedMap().values) {
+            for ((path, properties) in plugin.rows) {
+                val row = rows.getOrPut(path) { mutableMapOf() }
+                for ((key, value) in properties) row.putIfAbsent(key, value)
+            }
+        }
+        val available = plugins.values.flatMap { it.availableKeys }.toSet()
+        return index.withLiveProperties(rows, available)
+    }
+
+    private fun displayObservedProperty(observation: ObservedProperty): String {
+        if (observation.isHistory && observation.type == PropertyType.ENTITY_MEMBER) {
+            return (PropertySchema.parseValue(observation.raw, observation.type) as? ParsedPropertyValue.EntityMember)
+                ?.fallbackName.orEmpty()
+        }
+        return observation.raw
     }
 
     fun evaluateView(view: WorkspaceView, extraSearch: String = ""): ViewEvaluationResult {
@@ -2874,7 +2997,7 @@ class WorkspaceStore(
                 PeerNoteWrite(parentPath, updateParent(relativePath)),
                 expectedParent,
                 PeerNoteWrite(childPath, "# $title\n"),
-            )
+            ).saved
         }
         if (created) {
             editedSinceSave = note
@@ -2909,7 +3032,7 @@ class WorkspaceStore(
                             PeerNoteWrite(parentPath, result.parentMarkdown),
                             expected,
                             PeerNoteWrite(childPath, result.childMarkdown),
-                        )
+                        ).saved
                     }
                     if (created) {
                         val editor = activeEditorNote()
@@ -3062,12 +3185,12 @@ class WorkspaceStore(
                 )
                 val markdown = ViewDocument.serialize(view.copy(id = path), expectedSource)
                 val accepted = when {
-                    expectedSource == null -> notes.createNoteIfAbsent(path, markdown)
+                    expectedSource == null -> notes.createNoteIfAbsent(path, markdown).saved
                     expectedSource == markdown -> true
-                    else -> notes.saveNoteIfUnchanged(path, expectedSource, markdown)
+                    else -> notes.saveNoteIfUnchanged(path, expectedSource, markdown).saved
                 }
                 if (accepted) {
-                    if (view.isPinned != state.isPinned(path)) notes.setNotePinned(path, view.isPinned, state.pinnedPaths)
+                    if (view.isPinned != state.isPinned(path)) notes.setLayoutNotePinned(io.f7z.spiti.domain.views.WorkspaceLayoutDefaults.DEFAULT_ID, path, view.isPinned)
                     runCatching { notes.nudgeSync() }
                 }
                 accepted
@@ -3101,7 +3224,6 @@ class WorkspaceStore(
                         if (state.fileViews[view.id.lowercase(Locale.ROOT)]?.id != view.id ||
                             !notes.deleteNoteIfUnchanged(view.id, expectedSource)
                         ) return@withContext false
-                        if (state.isPinned(view.id)) notes.setNotePinned(view.id, false, state.pinnedPaths)
                         runCatching { notes.nudgeSync() }
                         true
                     }
@@ -3243,7 +3365,7 @@ class WorkspaceStore(
             check(state.activeGroupId == groupId && state.canMutateGroupSettings)
             val normalized = normalizeNotePath(path) ?: error("Invalid note path")
             val notes = checkNotNull(activeNotes)
-            val created = withContext(Dispatchers.IO) { notes.createNoteIfAbsent(normalized, markdown) }
+            val created = withContext(Dispatchers.IO) { notes.createNoteIfAbsent(normalized, markdown).saved }
             if (created) {
                 withContext(Dispatchers.IO) { runCatching { notes.nudgeSync() } }
                 reloadActiveStateLocked(notes, groupId, state.activeGroupName)
@@ -3275,7 +3397,7 @@ class WorkspaceStore(
         expected: String,
         markdown: String,
     ): Boolean {
-        val saved = withContext(Dispatchers.IO) { notes.saveNoteIfUnchanged(path, expected, markdown) }
+        val saved = withContext(Dispatchers.IO) { notes.saveNoteIfUnchanged(path, expected, markdown).saved }
         if (!saved) return false
         _uiState.update { it.copy(pathMetadata = optimisticLoroMetadata(it, path)) }
         withContext(Dispatchers.IO) { runCatching { notes.nudgeSync() } }
@@ -3419,6 +3541,8 @@ class WorkspaceStore(
 
 private data class LoadedWorkspaceSnapshot(
     val savedNotes: List<PeerNote>,
+    val fileVisibility: PeerFileVisibility,
+    val unavailablePropertyKeys: Set<String>,
     val savedAssets: List<PeerAssetMeta>,
     val localAssetPaths: Map<String, String>,
     val folderIcons: Map<String, String>,
@@ -3427,6 +3551,7 @@ private data class LoadedWorkspaceSnapshot(
     val groupName: String,
     val autoHide: List<String>,
     val rawPathSettings: Map<String, String>,
+    val personLayouts: List<WorkspaceLayoutRecord>,
     val propertyRegistry: PropertyRegistry,
     val syncSnapshot: PeerSyncSnapshot?,
     val profile: UserProfile,
@@ -3449,3 +3574,13 @@ private fun PeerRoster.toDomainRoster(): HouseholdRoster = HouseholdRoster(
         )
     },
 )
+
+internal fun workspaceFilterDirectory(hostPath: String, logicalPathForStorage: (String) -> String?): String? =
+    logicalPathForStorage(hostPath)?.let(::logicalParentPath)
+
+internal fun bindWorkspaceFilterPath(operand: String, directory: String?): String? =
+    when {
+        !isExplicitRelativePath(operand) -> operand
+        directory == null -> null
+        else -> bindRelativeLogicalPath(operand, directory)
+    }

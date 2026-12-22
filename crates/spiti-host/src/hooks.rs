@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -9,15 +9,18 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use iroh::EndpointId;
 use notes_peer::{
     LocalNotes,
     checkpoint::{CheckpointStore, RoomDelta},
-    group::{PEOPLE_ROOM, People},
-    history::{extract_note_changes_with_limit, note_last_saved_ms, parse_agent_session_message},
-    logical_path::{LogicalPath, PathResolver},
-    workspace::{CATALOG_ROOM, Catalog, CatalogEntry},
+    history::{
+        extract_note_changes_with_limit, latest_commit_attribution, note_last_saved_ms,
+        parse_agent_session_message,
+    },
+    logical_path::LogicalPath,
+    view_definition::{ViewDefinition, capture_view_definitions},
+    workspace::{CATALOG_ROOM, CatalogEntry, SETTINGS_ROOM},
     workspace_path::WorkspacePath,
 };
 use serde::{Deserialize, Serialize};
@@ -31,14 +34,15 @@ use uuid::Uuid;
 use crate::{
     cli_path::{display_path_without_catalog, resolve_existing_with_hint},
     config::{HookConfig, HookEvent, slugify_group_name},
-    frontmatter::{Frontmatter, normalized_key},
     hook_store::ActiveHookSnapshot,
     search_engine::{
-        SearchEngineNote, SearchEngineRequest, SearchRoster, resolve_search_engine_path,
+        SearchEngineNote, SearchEngineRequest, SearchRoster, engine_presence,
+        resolve_search_engine_path,
     },
     workspace_peer::FolderWorkspace,
     write_tx::sha256_hex,
 };
+use notes_peer::frontmatter::normalized_key;
 
 pub const MAX_CONCURRENT_HOOKS: usize = 4;
 pub const HOOK_ERRORS_FILENAME: &str = "hook-errors.json";
@@ -349,36 +353,6 @@ fn scalar_value_string(value: &Value) -> String {
     }
 }
 
-/// Checks whether `actual` frontmatter satisfies every `required` rule.
-/// A required value of `"*"` matches any non-empty value for that key;
-/// any other value requires an exact string match.
-pub fn frontmatter_matches(
-    required: &BTreeMap<String, String>,
-    actual: &BTreeMap<String, Value>,
-) -> bool {
-    if required.is_empty() {
-        return true;
-    }
-    let normalized_actual: HashMap<String, String> = actual
-        .iter()
-        .map(|(k, v)| (normalized_key(k), scalar_value_string(v)))
-        .collect();
-    for (req_key, req_val) in required {
-        let key = normalized_key(req_key);
-        let Some(actual_val) = normalized_actual.get(&key) else {
-            return false;
-        };
-        if req_val == "*" {
-            if actual_val.is_empty() {
-                return false;
-            }
-        } else if actual_val != req_val {
-            return false;
-        }
-    }
-    true
-}
-
 pub fn group_matches(
     hook_group: Option<&str>,
     group_id: Uuid,
@@ -442,6 +416,7 @@ pub struct NoteEventContext {
     pub path: String,
     pub logical_path: Option<String>,
     pub file_path: PathBuf,
+    pub note_metadata: notes_peer::NoteMetadata,
     pub timestamp_ms: i64,
     pub content_sha256: Option<String>,
     pub author_id: Option<String>,
@@ -452,9 +427,15 @@ pub struct NoteEventContext {
     pub added_lines: u32,
     pub removed_lines: u32,
     pub frontmatter: BTreeMap<String, Value>,
-    pub plugin_properties: HashMap<String, String>,
+    pub properties: HashMap<String, notes_peer::property_schema::PropertyObservation>,
+    pub unavailable_property_keys: Vec<String>,
+    pub search_roster: Arc<SearchRoster>,
+    pub related_notes: Vec<notes_peer::SearchNote>,
+    pub catalog_mappings_at_deletion: Option<Vec<notes_peer::LogicalPathMapping>>,
+    pub presence: Option<notes_peer::PeerNotePresence>,
     pub body: Option<String>,
     pub diff: Option<String>,
+    pub archived_at_event: bool,
 }
 
 impl NoteEventContext {
@@ -488,6 +469,9 @@ impl MatchDecision {
 }
 
 pub fn evaluate_hook(hook: &HookConfig, ctx: &NoteEventContext) -> MatchDecision {
+    if ctx.archived_at_event {
+        return MatchDecision::no("note is archived");
+    }
     if !hook.enabled {
         return MatchDecision::no("hook is disabled");
     }
@@ -532,7 +516,7 @@ pub fn evaluate_hook(hook: &HookConfig, ctx: &NoteEventContext) -> MatchDecision
             if hook.ignore_agent_edits {
                 return MatchDecision::no("agent edit ignored (ignore_agent_edits=true)");
             }
-            if hook.ignore_local {
+            if hook.ignore_local && ctx.is_local_device {
                 return MatchDecision::no("local device edit ignored (ignore_local=true)");
             }
         }
@@ -559,187 +543,143 @@ pub fn evaluate_hook(hook: &HookConfig, ctx: &NoteEventContext) -> MatchDecision
     {
         return MatchDecision::no("note path does not match configured path globs");
     }
-    if !frontmatter_matches(&hook.frontmatter, &ctx.frontmatter) {
-        return MatchDecision::no("note frontmatter does not match filter");
-    }
     MatchDecision::yes()
 }
 
 pub struct HookSearchScope {
-    catalog_paths: Arc<[String]>,
+    catalog_mappings: Vec<notes_peer::LogicalPathMapping>,
     view_path: Option<String>,
-    extra_notes: Vec<SearchEngineNote>,
+    view_definitions: Vec<ViewDefinition>,
+    target_archived: bool,
 }
 
-/// Hook View routing for a single catalog snapshot. Reading it never needs the search index.
+impl HookSearchScope {
+    pub fn is_archived(&self) -> bool {
+        self.target_archived
+    }
+}
+
+/// Hook path routing and admission from one file catalog generation.
 pub struct HookSearchCatalog {
-    generation: Option<(Vec<u8>, bool)>,
-    entries: BTreeMap<String, Vec<CatalogEntry>>,
-    path_keys: HashMap<Uuid, String>,
-    paths: Arc<[String]>,
-    resolver: PathResolver,
+    generation: u64,
+    files: notes_peer::checkpoint::FileCatalog,
 }
 
 impl HookSearchCatalog {
-    pub fn load(store: &CheckpointStore) -> Result<Self> {
-        Self::load_snapshot(store, store.applied_version_and_pending(CATALOG_ROOM)?)
-    }
-
-    fn load_snapshot(store: &CheckpointStore, generation: Option<(Vec<u8>, bool)>) -> Result<Self> {
-        let checkpoint = store.load(CATALOG_ROOM)?;
-        let entries = Catalog::load(&checkpoint.document)?.claims();
-        let path_keys = entries
-            .iter()
-            .flat_map(|(key, claims)| {
-                claims
-                    .iter()
-                    .map(move |claim| (claim.document, key.clone()))
-            })
-            .collect();
-        let winning_paths = entries.values().map(|claims| &claims[0].path);
-        let resolver = PathResolver::new(winning_paths.clone());
-        let paths = winning_paths.map(|path| path.as_str().to_owned()).collect();
+    pub fn load(store: &mut CheckpointStore) -> Result<Self> {
         Ok(Self {
-            generation,
-            entries,
-            path_keys,
-            paths,
-            resolver,
+            generation: store.change_log().current_seq(),
+            files: store.file_catalog()?,
         })
     }
 
-    fn cached<'a>(cache: &'a mut Option<Self>, store: &CheckpointStore) -> Result<&'a Self> {
-        let generation = store.applied_version_and_pending(CATALOG_ROOM)?;
-        let reusable = cache.as_ref().is_some_and(|catalog| {
-            catalog.generation == generation && !matches!(&generation, Some((_, true)))
-        });
-        if !reusable {
-            *cache = Some(Self::load_snapshot(store, generation)?);
+    fn cached<'a>(cache: &'a mut Option<Self>, store: &mut CheckpointStore) -> Result<&'a Self> {
+        let generation = store.change_log().current_seq();
+        if cache
+            .as_ref()
+            .is_none_or(|catalog| catalog.generation != generation)
+        {
+            *cache = Some(Self::load(store)?);
         }
         Ok(cache.as_ref().expect("catalog was just loaded or reused"))
-    }
-
-    fn winning_claim_for(&self, document: Uuid) -> Option<&CatalogEntry> {
-        let key = self.path_keys.get(&document)?;
-        self.winning_claim_at(key)
-    }
-
-    fn winning_claim_at(&self, key: &str) -> Option<&CatalogEntry> {
-        self.entries.get(key).map(|claims| &claims[0])
     }
 
     pub fn resolve_note_with_hint(
         &self,
         raw: &str,
     ) -> Result<(LogicalPath, Option<&CatalogEntry>, Option<LogicalPath>)> {
-        let (logical, storage, hint) = resolve_existing_with_hint(raw, &self.resolver)?;
-        let winner = storage.and_then(|path| self.winning_claim_at(&path.comparison_key()));
+        let resolver = self.files.resolver();
+        let (logical, storage, hint) = resolve_existing_with_hint(raw, resolver)?;
+        let winner = storage.and_then(|path| self.files.winning_claim_at(&path));
+        let hint = hint.filter(|path| {
+            resolver
+                .resolve_existing(path)
+                .is_some_and(|resolved| !self.files.is_archived(&resolved))
+        });
         Ok((logical, winner, hint))
     }
 
     fn logical_path(&self, path: &str) -> Option<String> {
         let storage = WorkspacePath::parse_normalized(path).ok()?;
         Some(
-            self.resolver
+            self.files
+                .resolver()
                 .logical_for_storage(&storage)
                 .as_str()
                 .to_owned(),
         )
     }
 
-    /// Loads only the selected View and its base. The event body is supplied separately.
     pub fn scope(
         &self,
         store: &CheckpointStore,
         view_path: Option<&str>,
         target_path: &str,
+        deleted_body: Option<&str>,
     ) -> Result<HookSearchScope> {
-        let mut scope = HookSearchScope {
-            catalog_paths: Arc::clone(&self.paths),
-            view_path: None,
-            extra_notes: Vec::new(),
-        };
-        let Some(view_path) = view_path else {
-            return Ok(scope);
-        };
-        let view_note = self.load_view(store, view_path, "view note")?;
-        let target_key = WorkspacePath::parse(target_path)?.comparison_key();
-        let view_key = WorkspacePath::parse(&view_note.path)?.comparison_key();
-        let base_note = extract_spiti_view_extends(&view_note.markdown)
-            .map(|path| self.load_view(store, &path, "base view note"))
-            .transpose()?;
-        scope.view_path = Some(view_note.path.clone());
-        if view_key != target_key {
-            scope.extra_notes.push(view_note);
-        }
-        if let Some(base_note) = base_note {
-            let base_key = WorkspacePath::parse(&base_note.path)?.comparison_key();
-            if base_key != target_key && base_key != view_key {
-                scope.extra_notes.push(base_note);
-            }
-        }
-        Ok(scope)
+        let archived = self
+            .files
+            .is_archived_with_previous_content(&WorkspacePath::parse(target_path)?, deleted_body);
+        Self::make_search_scope(store, &self.files, view_path, archived)
     }
 
-    fn load_view(
-        &self,
+    fn make_search_scope(
         store: &CheckpointStore,
-        raw: &str,
-        label: &str,
-    ) -> Result<SearchEngineNote> {
-        let logical = LogicalPath::parse(raw)?;
-        // Hook config accepts a logical path or a stored Markdown filename.
-        let storage = self
-            .resolver
-            .resolve_existing(&logical)
-            .or_else(|| WorkspacePath::parse(logical.inner()).ok());
-        let entry = storage
-            .and_then(|path| self.winning_claim_at(&path.comparison_key()))
-            .with_context(|| format!("{label} '{logical}' not found in group"))?;
-        let room = format!("note/{}", entry.document);
-        ensure!(
-            store.contains(&room)?,
-            "{label} '{logical}' content room missing"
-        );
-        let document = store.load(&room)?.document;
-        let timestamp = now_epoch_ms();
-        Ok(SearchEngineNote {
-            path: entry.path.as_str().to_owned(),
-            markdown: document.get_text("content").to_string(),
-            created_at_ms: timestamp,
-            updated_at_ms: timestamp,
-            plugin_properties: HashMap::new(),
+        catalog: &notes_peer::checkpoint::FileCatalog,
+        view_path: Option<&str>,
+        target_archived: bool,
+    ) -> Result<HookSearchScope> {
+        let view_definitions = if target_archived {
+            Vec::new()
+        } else {
+            view_path
+                .map(|path| {
+                    capture_view_definitions(path, |definition| {
+                        store.read_view_definition(catalog, definition)
+                    })
+                })
+                .transpose()?
+                .unwrap_or_default()
+        };
+        Ok(HookSearchScope {
+            catalog_mappings: catalog
+                .active_paths()
+                .map(|path| notes_peer::LogicalPathMapping::from_path(catalog.resolver(), path))
+                .collect(),
+            view_path: view_definitions.first().map(|view| view.path.clone()),
+            view_definitions,
+            target_archived,
         })
     }
 }
 
-fn extract_spiti_view_extends(markdown: &str) -> Option<String> {
-    let mut in_fence = false;
-    let mut json_buf = String::new();
-    for line in markdown.lines() {
-        let trimmed = line.trim();
-        if !in_fence {
-            if trimmed == "```spiti-view" {
-                in_fence = true;
-            }
-        } else if trimmed == "```" {
-            break;
+fn hook_query(hook: &HookConfig) -> Option<Value> {
+    let mut clauses: Vec<_> = hook.where_clause.iter().cloned().collect();
+    clauses.extend(hook.frontmatter.iter().map(|(key, value)| {
+        let field = format!("property:{}", normalized_key(key));
+        if value == "*" {
+            serde_json::json!([field, "exists"])
         } else {
-            json_buf.push_str(line);
-            json_buf.push('\n');
+            serde_json::json!([field, "=", value])
         }
+    }));
+    if clauses.is_empty() {
+        return None;
     }
-    let val: serde_json::Value = serde_json::from_str(&json_buf).ok()?;
-    val.get("extends")?
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
+    let filter = if clauses.len() == 1 {
+        clauses.pop().expect("single hook query clause")
+    } else {
+        serde_json::json!({"all": clauses})
+    };
+    Some(serde_json::json!({
+        "viewAs": hook.view_as.as_deref().unwrap_or("notes"),
+        "where": filter,
+    }))
 }
 
 fn build_search_engine_payload<'a>(
     hook: &'a HookConfig,
-    ctx: &NoteEventContext,
+    ctx: &'a NoteEventContext,
     roster: &SearchRoster,
     scope: &'a HookSearchScope,
 ) -> SearchEngineRequest<'a> {
@@ -750,33 +690,45 @@ fn build_search_engine_payload<'a>(
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .or_else(|| roster.current_member_id.clone());
-    let mut notes = Vec::with_capacity(scope.extra_notes.len() + 1);
-    notes.push(SearchEngineNote {
+    let note = SearchEngineNote {
         path: ctx.path.clone(),
         markdown: ctx.body.clone().unwrap_or_default(),
-        created_at_ms: ctx.timestamp_ms,
-        updated_at_ms: ctx.timestamp_ms,
-        plugin_properties: ctx.plugin_properties.clone(),
-    });
-    notes.extend(scope.extra_notes.iter().cloned());
+        created_at_ms: ctx.note_metadata.created_at_ms,
+        updated_at_ms: ctx.note_metadata.updated_at_ms,
+        properties: ctx.properties.clone(),
+    };
     SearchEngineRequest {
         group_id: ctx.group_id.to_string(),
         member_id,
         members: roster.members.clone(),
-        presence: None,
+        presence: ctx.presence.clone().map(|note| vec![engine_presence(note)]),
         property_types: roster.property_types.clone(),
-        plugin_owned_property_keys: notes_peer::plugins::PluginRegistry::compiled()
-            .owned_property_keys(),
-        notes,
-        catalog_paths: &scope.catalog_paths,
-        view: hook.where_clause.as_ref().map(|where_clause| {
-            serde_json::json!({
-                "viewAs": hook.view_as.as_deref().unwrap_or("notes"),
-                "where": where_clause,
+        unavailable_property_keys: ctx.unavailable_property_keys.clone(),
+        match_only: Some(true),
+        match_path: Some(ctx.path.clone()),
+        notes: std::iter::once(note)
+            .chain(
+                ctx.related_notes
+                    .iter()
+                    .cloned()
+                    .map(SearchEngineNote::from),
+            )
+            .filter(|note| {
+                !scope
+                    .view_definitions
+                    .iter()
+                    .any(|definition| definition.path == note.path)
             })
-        }),
+            .collect(),
+        catalog_mappings: ctx
+            .catalog_mappings_at_deletion
+            .as_deref()
+            .unwrap_or(&scope.catalog_mappings),
+        view_definitions: &scope.view_definitions,
+        view: hook_query(hook),
         view_path: scope.view_path.clone(),
         time_zone: hook.time_zone.as_deref(),
+        now_ms: ctx.timestamp_ms,
     }
 }
 
@@ -800,6 +752,9 @@ pub async fn evaluate_search_query_with_engine(
     roster: &SearchRoster,
     scope: HookSearchScope,
 ) -> Result<bool> {
+    if scope.target_archived {
+        return Ok(false);
+    }
     let payload = build_search_engine_payload(hook, ctx, roster, &scope);
     let input_bytes =
         serde_json::to_vec(&payload).context("serialize spiti-search-engine payload")?;
@@ -1177,7 +1132,7 @@ fn truncate_utf8(input: &str, max_bytes: usize) -> String {
     format!("{}...", &input[..end])
 }
 
-fn now_epoch_ms() -> i64 {
+pub(crate) fn now_epoch_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -1493,6 +1448,7 @@ pub async fn execute_hook(
 /// Builds a `NoteEventContext` by inspecting a note directly from a `CheckpointStore`
 /// (used by both the live watcher and `spiti hooks test`).
 pub fn build_note_context_from_store(
+    peer: &LocalNotes,
     store: &CheckpointStore,
     catalog: &HookSearchCatalog,
     group_id: Uuid,
@@ -1512,7 +1468,9 @@ pub fn build_note_context_from_store(
         Some(store.load(&room)?)
     };
     build_note_context(
+        peer,
         store,
+        &catalog.files,
         group_id,
         group_name,
         markdown_dir,
@@ -1526,33 +1484,22 @@ pub fn build_note_context_from_store(
     )
 }
 
-fn extract_plugin_properties_from_store(
+pub(crate) fn load_plugin_room_doc(
     store: &CheckpointStore,
     note_uuid: Uuid,
-) -> Result<HashMap<String, String>> {
+) -> Result<Option<loro::LoroDoc>> {
     let plugin_room = notes_peer::plugins::note_data::plugin_data_room(note_uuid);
     if !store.contains(&plugin_room)? {
-        return Ok(HashMap::new());
+        return Ok(None);
     }
-    let enabled_plugins =
-        notes_peer::plugins::config::enabled_plugins_with(|r| store.contains(r), |r| store.load(r))
-            .unwrap_or_default();
-    if enabled_plugins.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let plugin_cp = store.load(&plugin_room)?;
-    let mut out = HashMap::new();
-    for prop in notes_peer::plugins::PluginRegistry::compiled()
-        .extract_note_properties_from_doc(&plugin_cp.document, Some(&enabled_plugins))
-    {
-        out.entry(prop.key).or_insert(prop.value);
-    }
-    Ok(out)
+    Ok(Some(store.load(&plugin_room)?.document))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn build_note_context(
+    peer: &LocalNotes,
     store: &CheckpointStore,
+    files: &notes_peer::checkpoint::FileCatalog,
     group_id: Uuid,
     group_name: Option<String>,
     markdown_dir: &Path,
@@ -1564,6 +1511,9 @@ fn build_note_context(
     fallback_is_local: bool,
     document: Option<&loro::LoroDoc>,
 ) -> Result<NoteEventContext> {
+    let projection = peer.property_read_context(store)?;
+    let (roster, types, unavailable_property_keys) = peer.captured_query_context(&projection);
+    let search_roster = Arc::new(SearchRoster::from_parts(roster, types));
     let group_slug = group_name
         .as_deref()
         .map(slugify_group_name)
@@ -1571,7 +1521,7 @@ fn build_note_context(
     let file_path = markdown_dir.join(&path);
     let note_id = note_uuid.map(|u| u.to_string());
 
-    let Some(document) = document else {
+    let Some((note_uuid, document)) = note_uuid.zip(document) else {
         return Ok(NoteEventContext {
             event,
             group_id,
@@ -1582,6 +1532,7 @@ fn build_note_context(
             logical_path,
             file_path,
             timestamp_ms: now_epoch_ms(),
+            note_metadata: Default::default(),
             content_sha256: None,
             author_id: None,
             author_name: None,
@@ -1591,39 +1542,34 @@ fn build_note_context(
             added_lines: 0,
             removed_lines: 0,
             frontmatter: BTreeMap::new(),
-            plugin_properties: HashMap::new(),
+            properties: HashMap::new(),
+            unavailable_property_keys,
+            search_roster,
+            related_notes: Vec::new(),
+            catalog_mappings_at_deletion: None,
+            presence: None,
             body: None,
             diff: None,
+            archived_at_event: false,
         });
     };
 
     let text = document.get_text("content").to_string();
     let content_sha256 = Some(sha256_hex(&text));
-    let registry = notes_peer::plugins::PluginRegistry::compiled();
-    let mut frontmatter = Frontmatter::parse(&text)
-        .and_then(|fm| fm.properties_map())
-        .unwrap_or_default();
-    frontmatter.retain(|k, _| registry.property_owner(k).is_none());
-    let plugin_properties = note_uuid
-        .and_then(|uuid| extract_plugin_properties_from_store(store, uuid).ok())
-        .unwrap_or_default();
-    for (k, v) in &plugin_properties {
-        frontmatter.insert(k.clone(), Value::String(v.clone()));
-    }
-    let people = if store.contains(PEOPLE_ROOM)? {
-        People::load(&store.load(PEOPLE_ROOM)?.document).ok()
-    } else {
-        None
-    };
+    let room = format!("note/{note_uuid}");
+    let (observed, note_metadata) =
+        peer.project_note_properties(store, &projection, &room, &text, document)?;
+    let frontmatter = hook_frontmatter(&observed.values);
+    let linked_notes = capture_linked_query_notes(peer, store, files, &projection, &path, &text)?;
+
     let latest = extract_note_changes_with_limit(
         document,
         store.author(),
         local_endpoint,
-        people.as_ref(),
+        projection.people(),
         1,
-    )
-    .ok()
-    .and_then(|mut list| list.pop());
+    )?
+    .pop();
 
     let (
         timestamp_ms,
@@ -1665,6 +1611,12 @@ fn build_note_context(
         .as_deref()
         .and_then(|prev| unified_line_diff(prev, &text));
 
+    let presence = projection.note_presence(&room, &path);
+    let is_agent_author = projection
+        .people()
+        .zip(author_id.as_deref())
+        .is_some_and(|(roster, id)| roster.is_agent_npub(id));
+
     Ok(NoteEventContext {
         event,
         group_id,
@@ -1675,19 +1627,109 @@ fn build_note_context(
         logical_path,
         file_path,
         timestamp_ms,
+        note_metadata,
         content_sha256,
         author_id,
         author_name,
         agent_session_id,
         is_local_device,
-        edit_origin: EditOrigin::Unknown,
+        edit_origin: if is_agent_author {
+            EditOrigin::CliAgent
+        } else {
+            EditOrigin::Unknown
+        },
         added_lines,
         removed_lines,
         frontmatter,
-        plugin_properties,
+        properties: observed.values,
+        unavailable_property_keys,
+        search_roster,
+        related_notes: linked_notes,
+        catalog_mappings_at_deletion: None,
+        presence,
         body: Some(text),
         diff,
+        archived_at_event: false,
     })
+}
+
+fn capture_linked_query_notes(
+    peer: &LocalNotes,
+    store: &CheckpointStore,
+    catalog: &notes_peer::checkpoint::FileCatalog,
+    projection: &notes_peer::PropertyReadContext,
+    parent_path: &str,
+    markdown: &str,
+) -> Result<Vec<notes_peer::SearchNote>> {
+    let source = WorkspacePath::parse(parent_path)?;
+    let mut seen = HashSet::from([source.comparison_key()]);
+    let mut notes = Vec::new();
+    for link in notes_peer::link_rewrite::extract_internal_links(markdown) {
+        let Some(path) = catalog
+            .resolver()
+            .resolve_note_link(&link.target_path, &source)
+        else {
+            continue;
+        };
+        let Some(candidate) = catalog.exact(&path) else {
+            continue;
+        };
+        if catalog.is_archived(&candidate.path) || !seen.insert(candidate.path.comparison_key()) {
+            continue;
+        }
+        let checkpoint = store.load(&candidate.room)?;
+        let document = &checkpoint.document;
+        let markdown = document.get_text("content").to_string();
+        let (properties, history) =
+            peer.project_note_properties(store, projection, &candidate.room, &markdown, document)?;
+        notes.push(notes_peer::SearchNote {
+            path: candidate.path.as_str().to_owned(),
+            markdown,
+            properties: properties.values,
+            created_at_ms: history.created_at_ms,
+            updated_at_ms: history.updated_at_ms,
+        });
+    }
+    Ok(notes)
+}
+
+fn capture_event_mappings(
+    catalog: &notes_peer::checkpoint::FileCatalog,
+    source: &str,
+    linked: &[notes_peer::SearchNote],
+) -> Result<Vec<notes_peer::LogicalPathMapping>> {
+    std::iter::once(source)
+        .chain(linked.iter().map(|note| note.path.as_str()))
+        .map(|path| {
+            let path = WorkspacePath::parse(path)?;
+            Ok(notes_peer::LogicalPathMapping::from_path(
+                catalog.resolver(),
+                &path,
+            ))
+        })
+        .collect()
+}
+
+pub(crate) fn hook_frontmatter(
+    properties: &HashMap<String, notes_peer::property_schema::PropertyObservation>,
+) -> BTreeMap<String, Value> {
+    use notes_peer::property_schema::PropertyProvider;
+    properties
+        .iter()
+        .filter(|(_, observed)| {
+            matches!(
+                observed.provider,
+                PropertyProvider::Authored | PropertyProvider::Plugin
+            )
+        })
+        .map(|(key, observed)| {
+            let value = match observed.provider {
+                PropertyProvider::Plugin => Value::String(observed.raw.clone()),
+                _ => observed.json_scalar(),
+            };
+            (key.clone(), value)
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug)]
@@ -1695,14 +1737,24 @@ struct KnownNoteState {
     path: String,
     content_sha256: String,
     frontmatter: BTreeMap<String, Value>,
+    note_metadata: notes_peer::NoteMetadata,
+    properties: HashMap<String, notes_peer::property_schema::PropertyObservation>,
+    unavailable_property_keys: Vec<String>,
+    search_roster: Arc<SearchRoster>,
+    presence: Option<notes_peer::PeerNotePresence>,
+    related_notes: Vec<notes_peer::SearchNote>,
+    catalog_mappings: Vec<notes_peer::LogicalPathMapping>,
     last_markdown: String,
     last_saved_ms: Option<i64>,
     last_version: loro::VersionVector,
+    archived: bool,
+    last_plugin_version: Option<loro::VersionVector>,
 }
 
 pub(crate) fn has_non_agent_change_since(
     doc: &loro::LoroDoc,
     prev_version: Option<&loro::VersionVector>,
+    people: Option<&notes_peer::group::People>,
 ) -> bool {
     let tips: Vec<loro::ID> = doc.oplog_frontiers().iter().collect();
     if tips.is_empty() {
@@ -1718,7 +1770,13 @@ pub(crate) fn has_non_agent_change_since(
             return std::ops::ControlFlow::Continue(());
         }
         let (agent_id, _) = parse_agent_session_message(Some(meta.message()));
-        if agent_id.is_none() {
+        let is_agent_peer = people.is_some_and(|p| {
+            matches!(
+                p.author_for_peer_id(meta.id.peer),
+                Some(notes_peer::group::PeerAuthor::Nostr(member)) if member.is_agent
+            )
+        });
+        if agent_id.is_none() && !is_agent_peer {
             saw_human = true;
             return std::ops::ControlFlow::Break(());
         }
@@ -1732,7 +1790,6 @@ struct PendingNote {
     deadline: tokio::time::Instant,
     saw_remote: bool,
     is_explicit_save: bool,
-    is_plugin_update: bool,
 }
 
 fn last_saved_advanced(current: Option<i64>, previous: Option<i64>) -> bool {
@@ -1743,50 +1800,80 @@ fn last_saved_advanced(current: Option<i64>, previous: Option<i64>) -> bool {
     }
 }
 
-fn snapshot_known_notes(store: &CheckpointStore) -> HashMap<Uuid, KnownNoteState> {
+fn snapshot_known_notes(
+    peer: &LocalNotes,
+    store: &mut CheckpointStore,
+) -> Result<HashMap<Uuid, KnownNoteState>> {
     let mut map = HashMap::new();
-    let Ok(true) = store.contains(CATALOG_ROOM) else {
-        return map;
-    };
-    let Ok(cat_cp) = store.load(CATALOG_ROOM) else {
-        return map;
-    };
-    let Ok(catalog) = Catalog::load(&cat_cp.document) else {
-        return map;
-    };
-    for claims in catalog.claims().values() {
-        let entry = &claims[0];
+    let files = store.file_catalog()?;
+    let projection = peer.property_read_context(store)?;
+    let (roster, types, unavailable_property_keys) = peer.captured_query_context(&projection);
+    let search_roster = Arc::new(SearchRoster::from_parts(roster, types));
+    for entry in files.winning_claims() {
         let room = format!("note/{}", entry.document);
-        let (text, last_saved_ms, last_version) = if store.contains(&room).unwrap_or(false) {
-            store
-                .load(&room)
-                .map(|cp| {
-                    let text = cp.document.get_text("content").to_string();
-                    let saved = note_last_saved_ms(&cp.document);
-                    let vv = cp.document.oplog_vv();
-                    (text, saved, vv)
-                })
-                .unwrap_or_else(|_| (String::new(), None, loro::VersionVector::new()))
-        } else {
-            (String::new(), None, loro::VersionVector::new())
-        };
+        let (text, last_saved_ms, last_version, note_metadata, properties) =
+            if store.contains(&room)? {
+                let cp = store.load(&room)?;
+                let text = cp.document.get_text("content").to_string();
+                let saved = note_last_saved_ms(&cp.document);
+                let vv = cp.document.oplog_vv();
+                let (resolved, metadata) =
+                    peer.project_note_properties(store, &projection, &room, &text, &cp.document)?;
+                (text, saved, vv, metadata, resolved.values)
+            } else {
+                (
+                    String::new(),
+                    None,
+                    loro::VersionVector::new(),
+                    Default::default(),
+                    HashMap::new(),
+                )
+            };
         let sha = sha256_hex(&text);
-        let frontmatter = Frontmatter::parse(&text)
-            .and_then(|fm| fm.properties_map())
-            .unwrap_or_default();
+        let frontmatter = hook_frontmatter(&properties);
+        let archived = files.is_archived(&entry.path);
+        let related_notes = if archived {
+            Vec::new()
+        } else {
+            capture_linked_query_notes(
+                peer,
+                store,
+                &files,
+                &projection,
+                entry.path.as_str(),
+                &text,
+            )?
+        };
+        let last_plugin_version = load_plugin_room_doc(store, entry.document)
+            .ok()
+            .flatten()
+            .map(|doc| doc.oplog_vv());
         map.insert(
             entry.document,
             KnownNoteState {
                 path: entry.path.as_str().to_owned(),
                 content_sha256: sha,
                 frontmatter,
+                note_metadata,
+                properties,
+                unavailable_property_keys: unavailable_property_keys.clone(),
+                search_roster: Arc::clone(&search_roster),
+                presence: projection.note_presence(&room, entry.path.as_str()),
+                catalog_mappings: capture_event_mappings(
+                    &files,
+                    entry.path.as_str(),
+                    &related_notes,
+                )?,
+                related_notes,
                 last_markdown: text,
                 last_saved_ms,
                 last_version,
+                archived,
+                last_plugin_version,
             },
         );
     }
-    map
+    Ok(map)
 }
 
 pub(crate) fn parse_note_room_uuid(room: &str) -> Option<Uuid> {
@@ -1858,32 +1945,48 @@ fn dispatch_plugin_hook_subscribers(
             if enabled.is_empty() {
                 return;
             }
-            let logical_path = workspace
+            let resolved = workspace
                 .with_checkpoint(|store, _| {
-                    let catalog_doc = store.load(CATALOG_ROOM)?;
-                    let catalog = Catalog::load(&catalog_doc.document)?;
-                    let Some(entry) = catalog.entries().find(|e| e.document == note_uuid) else {
+                    let files = store.file_catalog()?;
+                    let Some(entry) = files.winning_claim_for(note_uuid) else {
                         return Ok(None);
                     };
-                    let all_paths: Vec<_> = catalog.entries().map(|e| e.path.clone()).collect();
-                    let resolver = notes_peer::logical_path::PathResolver::new(&all_paths);
-                    Ok(Some(
-                        resolver
-                            .logical_for_storage(&entry.path)
-                            .as_str()
-                            .to_string(),
-                    ))
+                    if entry.document != note_uuid || files.is_archived(&entry.path) {
+                        return Ok(None);
+                    }
+                    let logical_path = files
+                        .resolver()
+                        .logical_for_storage(&entry.path)
+                        .as_str()
+                        .to_owned();
+                    let note_room = format!("note/{note_uuid}");
+                    if !store.contains(&note_room)? {
+                        return Ok(None);
+                    }
+                    let document = store.load(&note_room)?.document;
+                    let text = document.get_text("content").to_string();
+                    let projection = peer.property_read_context(store)?;
+                    let (observed, _) = peer.project_note_properties(
+                        store,
+                        &projection,
+                        &note_room,
+                        &text,
+                        &document,
+                    )?;
+                    let properties_json =
+                        serde_json::to_string(&hook_frontmatter(&observed.values))?;
+                    Ok(Some((logical_path, properties_json)))
                 })
                 .ok()
                 .flatten();
-            let Some(logical_path) = logical_path else {
+            let Some((logical_path, properties_json)) = resolved else {
                 return;
             };
             let ctx = notes_peer::spiti_plugin_api::PluginHookContext {
                 group_id: group_id.to_string(),
                 event: "note.updated".to_string(),
                 logical_path,
-                properties_json: "{}".to_string(),
+                properties_json,
                 is_local_edit: !saw_remote,
                 is_agent_edit: false,
             };
@@ -2013,7 +2116,7 @@ fn spawn_group_hook_watcher_with_engine(
         let init = workspace.with_checkpoint(|store, _| {
             let change_log = store.change_log();
             let cursor = change_log.current_seq();
-            let known = snapshot_known_notes(store);
+            let known = snapshot_known_notes(&peer, store)?;
             Ok((change_log, cursor, known))
         });
         let (change_log, mut cursor, initial_known) = match init {
@@ -2031,7 +2134,7 @@ fn spawn_group_hook_watcher_with_engine(
         let plugin_subscribers =
             notes_peer::plugins::PluginRegistry::from_compiled().hook_subscribers();
         let mut change_rx = change_log.subscribe();
-        let mut pending: HashMap<(Uuid, usize, bool), PendingNote> = HashMap::new();
+        let mut pending: HashMap<(Uuid, usize), PendingNote> = HashMap::new();
 
         loop {
             let next_deadline = pending.values().map(|p| p.deadline).min();
@@ -2052,7 +2155,7 @@ fn spawn_group_hook_watcher_with_engine(
                         .map(|(h, k)| (h.id, k))
                         .collect();
                     let fallback_known = workspace
-                        .with_checkpoint(|store, _| Ok(snapshot_known_notes(store)))
+                        .with_checkpoint(|store, _| snapshot_known_notes(&peer, store))
                         .unwrap_or_default();
                     hook_known = hooks
                         .iter()
@@ -2076,11 +2179,18 @@ fn spawn_group_hook_watcher_with_engine(
                         RoomDelta::Rooms { next_seq, rooms } => {
                             cursor = next_seq;
                             let mut catalog_changed = false;
+                            let mut settings_changed = false;
                             let mut catalog_remote = false;
                             for room in rooms {
                                 if room == CATALOG_ROOM {
                                     catalog_changed = true;
                                     if change_log.has_remote_change_since(prev_cursor, CATALOG_ROOM) {
+                                        catalog_remote = true;
+                                    }
+                                } else if room == SETTINGS_ROOM {
+                                    settings_changed = true;
+                                    if change_log.has_remote_change_since(prev_cursor, SETTINGS_ROOM)
+                                    {
                                         catalog_remote = true;
                                     }
                                 } else if let Some(uuid) = parse_note_room_uuid(&room) {
@@ -2110,7 +2220,7 @@ fn spawn_group_hook_watcher_with_engine(
                                             now + Duration::from_secs(hook.debounce_secs)
                                         };
                                         pending
-                                            .entry((uuid, hook_idx, false))
+                                            .entry((uuid, hook_idx))
                                             .and_modify(|p| {
                                                 if fire_saved_immediately {
                                                     p.deadline = now;
@@ -2124,7 +2234,6 @@ fn spawn_group_hook_watcher_with_engine(
                                                 deadline,
                                                 saw_remote,
                                                 is_explicit_save: fire_saved_immediately,
-                                                is_plugin_update: false,
                                             });
                                     }
                                     if !plugin_subscribers.is_empty() {
@@ -2144,30 +2253,39 @@ fn spawn_group_hook_watcher_with_engine(
                                     let saw_remote =
                                         change_log.has_remote_change_since(prev_cursor, &room);
                                     for (hook_idx, hook) in hooks.iter().enumerate() {
-                                        if !hook.enabled
-                                            || !hook.events.contains(&HookEvent::PluginUpdated)
-                                        {
+                                        if !hook.enabled {
                                             continue;
                                         }
                                         let deadline =
                                             now + Duration::from_secs(hook.debounce_secs);
                                         pending
-                                            .entry((uuid, hook_idx, true))
+                                            .entry((uuid, hook_idx))
                                             .and_modify(|p| {
-                                                p.deadline = p.deadline.min(deadline);
+                                                if !p.is_explicit_save {
+                                                    p.deadline = deadline;
+                                                }
                                                 p.saw_remote |= saw_remote;
-                                                p.is_plugin_update = true;
                                             })
                                             .or_insert(PendingNote {
                                                 deadline,
                                                 saw_remote,
                                                 is_explicit_save: false,
-                                                is_plugin_update: true,
                                             });
+                                    }
+                                    if !plugin_subscribers.is_empty() {
+                                        dispatch_plugin_hook_subscribers(
+                                            group_id,
+                                            &peer,
+                                            &workspace,
+                                            uuid,
+                                            saw_remote,
+                                            &plugin_subscribers,
+                                            &semaphore,
+                                        );
                                     }
                                 }
                             }
-                            if catalog_changed {
+                            if catalog_changed || settings_changed {
                                 schedule_catalog_diff(
                                     &workspace,
                                     &hooks,
@@ -2175,7 +2293,7 @@ fn spawn_group_hook_watcher_with_engine(
                                     &mut pending,
                                     now,
                                     catalog_remote,
-                                    false,
+                                    settings_changed,
                                 );
                             }
                         }
@@ -2199,7 +2317,7 @@ fn spawn_group_hook_watcher_with_engine(
                     }
                 }, if next_deadline.is_some() => {
                     let now = tokio::time::Instant::now();
-                    let ready: Vec<((Uuid, usize, bool), PendingNote)> = pending
+                    let ready: Vec<((Uuid, usize), PendingNote)> = pending
                         .iter()
                         .filter(|(_, p)| p.deadline <= now)
                         .map(|(key, p)| (*key, p.clone()))
@@ -2211,15 +2329,14 @@ fn spawn_group_hook_watcher_with_engine(
                     // Reuse the catalog while draining ready hooks, without keeping the
                     // full snapshot resident while the watcher is idle.
                     let mut search_catalog = None;
-                    for ((note_uuid, hook_idx, _), pending_info) in ready {
+                    for ((note_uuid, hook_idx), pending_info) in ready {
                         let hook = &hooks[hook_idx];
                         let emit_note_saved = pending_info.is_explicit_save
                             && hook.events.contains(&HookEvent::NoteSaved);
-                        let emit_plugin_updated = pending_info.is_plugin_update
-                            && hook.events.contains(&HookEvent::PluginUpdated);
                         let prepared = workspace.with_checkpoint(|store, _| {
                             let catalog = HookSearchCatalog::cached(&mut search_catalog, store)?;
                             let Some(ctx) = process_ready_note(
+                                &peer,
                                 store,
                                 catalog,
                                 group_id,
@@ -2229,7 +2346,6 @@ fn spawn_group_hook_watcher_with_engine(
                                 note_uuid,
                                 pending_info.saw_remote,
                                 emit_note_saved,
-                                emit_plugin_updated,
                                 &mut hook_known[hook_idx],
                             )? else {
                                 return Ok(None);
@@ -2238,7 +2354,8 @@ fn spawn_group_hook_watcher_with_engine(
                                 return Ok(None);
                             }
                             let scope = hook.has_search_query().then(|| {
-                                catalog.scope(store, hook.view_path.as_deref(), &ctx.path)
+                                let scope = HookSearchCatalog::make_search_scope(store, &catalog.files, hook.view_path.as_deref(), false)?;
+                                Ok::<_, anyhow::Error>((scope, ctx.search_roster.clone()))
                             });
                             Ok(Some((ctx, scope)))
                         });
@@ -2255,9 +2372,8 @@ fn spawn_group_hook_watcher_with_engine(
                         let sem = semaphore.clone();
                         let gate_rx = active_rx.clone();
                         if let Some(scope) = scope {
-                            let roster = SearchRoster::from_peer(&peer);
-                            let scope = match scope {
-                                Ok(scope) => scope,
+                            let (scope, roster) = match scope {
+                                Ok(prepared) => prepared,
                                 Err(err) => {
                                     let entry = HookLogEntry {
                                         timestamp_ms: now_epoch_ms(),
@@ -2387,21 +2503,17 @@ fn schedule_catalog_diff(
     workspace: &FolderWorkspace,
     hooks: &[HookConfig],
     hook_known: &[HashMap<Uuid, KnownNoteState>],
-    pending: &mut HashMap<(Uuid, usize, bool), PendingNote>,
+    pending: &mut HashMap<(Uuid, usize), PendingNote>,
     now: tokio::time::Instant,
     saw_remote: bool,
     include_all_existing: bool,
 ) {
     let catalog_map: HashMap<Uuid, String> = workspace
         .with_checkpoint(|store, _| {
-            if !store.contains(CATALOG_ROOM)? {
-                return Ok(HashMap::new());
-            }
-            let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+            let catalog = store.file_catalog()?;
             Ok(catalog
-                .claims()
-                .values()
-                .map(|claims| (claims[0].document, claims[0].path.as_str().to_owned()))
+                .winning_claims()
+                .map(|entry| (entry.document, entry.path.as_str().to_owned()))
                 .collect())
         })
         .unwrap_or_default();
@@ -2421,7 +2533,7 @@ fn schedule_catalog_diff(
                 };
             if changed {
                 pending
-                    .entry((*uuid, hook_idx, false))
+                    .entry((*uuid, hook_idx))
                     .and_modify(|p| {
                         if !p.is_explicit_save {
                             p.deadline = deadline;
@@ -2432,14 +2544,13 @@ fn schedule_catalog_diff(
                         deadline,
                         saw_remote,
                         is_explicit_save: false,
-                        is_plugin_update: false,
                     });
             }
         }
         for uuid in known_notes.keys() {
             if !catalog_map.contains_key(uuid) {
                 pending
-                    .entry((*uuid, hook_idx, false))
+                    .entry((*uuid, hook_idx))
                     .and_modify(|p| {
                         if !p.is_explicit_save {
                             p.deadline = deadline;
@@ -2450,7 +2561,6 @@ fn schedule_catalog_diff(
                         deadline,
                         saw_remote,
                         is_explicit_save: false,
-                        is_plugin_update: false,
                     });
             }
         }
@@ -2459,6 +2569,7 @@ fn schedule_catalog_diff(
 
 #[allow(clippy::too_many_arguments)]
 fn process_ready_note(
+    peer: &LocalNotes,
     store: &CheckpointStore,
     catalog: &HookSearchCatalog,
     group_id: Uuid,
@@ -2468,10 +2579,10 @@ fn process_ready_note(
     note_uuid: Uuid,
     saw_remote: bool,
     emit_note_saved: bool,
-    emit_plugin_updated: bool,
     known_notes: &mut HashMap<Uuid, KnownNoteState>,
 ) -> Result<Option<NoteEventContext>> {
-    let catalog_path = match catalog.winning_claim_for(note_uuid) {
+    let files = &catalog.files;
+    let catalog_path = match files.winning_claim_for(note_uuid) {
         Some(winner) if winner.document == note_uuid => Some(winner.path.as_str().to_owned()),
         Some(_) => {
             // A live losing claim is neither an update to the winning note nor a deletion.
@@ -2485,9 +2596,19 @@ fn process_ready_note(
         let Some(prev) = known_notes.remove(&note_uuid) else {
             return Ok(None);
         };
-        let logical_path = catalog.logical_path(&prev.path);
+        let logical_path = prev
+            .catalog_mappings
+            .first()
+            .map(|path| path.logical_path.clone());
+        let archived_by_ancestor = logical_path
+            .as_deref()
+            .map(LogicalPath::parse)
+            .transpose()?
+            .is_some_and(|path| files.logical_archive_ancestor(&path).is_some());
         let mut ctx = build_note_context(
+            peer,
             store,
+            files,
             group_id,
             group_name,
             markdown_dir,
@@ -2501,6 +2622,14 @@ fn process_ready_note(
         )?;
         ctx.is_local_device = !saw_remote;
         ctx.frontmatter = prev.frontmatter;
+        ctx.note_metadata = prev.note_metadata;
+        ctx.archived_at_event = prev.archived || archived_by_ancestor;
+        ctx.properties = prev.properties;
+        ctx.unavailable_property_keys = prev.unavailable_property_keys;
+        ctx.search_roster = prev.search_roster;
+        ctx.presence = prev.presence;
+        ctx.related_notes = prev.related_notes;
+        ctx.catalog_mappings_at_deletion = Some(prev.catalog_mappings);
         ctx.diff = unified_line_diff(&prev.last_markdown, "");
         ctx.body = Some(prev.last_markdown);
         return Ok(Some(ctx));
@@ -2514,10 +2643,9 @@ fn process_ready_note(
     let current_doc = store.load(&room)?.document;
     let current_last_saved_ms = note_last_saved_ms(&current_doc);
     let current_version = current_doc.oplog_vv();
-    let prev_version = known_notes.get(&note_uuid).map(|prev| &prev.last_version);
-    let event = if emit_plugin_updated {
-        HookEvent::PluginUpdated
-    } else if emit_note_saved {
+    let current_plugin_doc = load_plugin_room_doc(store, note_uuid)?;
+    let current_plugin_version = current_plugin_doc.as_ref().map(|doc| doc.oplog_vv());
+    let event = if emit_note_saved {
         HookEvent::NoteSaved
     } else if known_notes.contains_key(&note_uuid) {
         HookEvent::NoteUpdated
@@ -2526,7 +2654,9 @@ fn process_ready_note(
     };
 
     let mut ctx = build_note_context(
+        peer,
         store,
+        files,
         group_id,
         group_name,
         markdown_dir,
@@ -2538,39 +2668,138 @@ fn process_ready_note(
         !saw_remote,
         Some(&current_doc),
     )?;
-    // For plugin.updated events, the change occurred in the sibling plugin/<uuid> room,
-    // so do not inherit prose-room agent attribution or clobber known_notes prose state.
-    if emit_plugin_updated {
-        ctx.agent_session_id = None;
-        ctx.is_local_device = !saw_remote;
-        return Ok(Some(ctx));
-    }
-
-    // If any commit since the hook's last known version came from a human, do not let
-    // a trailing agent edit inside the same debounce window suppress the human edit.
-    if ctx.agent_session_id.is_some() && has_non_agent_change_since(&current_doc, prev_version) {
-        ctx.agent_session_id = None;
-    }
-    ctx.is_local_device = !saw_remote;
-    if emit_note_saved && let Some(ts) = current_last_saved_ms {
-        ctx.timestamp_ms = ts;
-    }
+    ctx.archived_at_event = files.is_archived(&WorkspacePath::parse(&path)?);
 
     let new_sha = ctx.content_sha256.clone().unwrap_or_default();
+    let (
+        body_changed,
+        path_changed,
+        props_changed,
+        explicit_save,
+        note_advanced,
+        plugin_advanced,
+        prev_version,
+        prev_plugin_version,
+    ) = if let Some(prev) = known_notes.get(&note_uuid) {
+        let body_changed = prev.content_sha256 != new_sha;
+        let path_changed = prev.path != path;
+        let props_changed = prev.frontmatter != ctx.frontmatter;
+        let explicit_save =
+            emit_note_saved && last_saved_advanced(current_last_saved_ms, prev.last_saved_ms);
+        let note_advanced = prev.last_version != current_version;
+        let plugin_advanced = props_changed && prev.last_plugin_version != current_plugin_version;
+        (
+            body_changed,
+            path_changed,
+            props_changed,
+            explicit_save,
+            note_advanced,
+            plugin_advanced,
+            Some(prev.last_version.clone()),
+            prev.last_plugin_version.clone(),
+        )
+    } else {
+        (true, true, true, emit_note_saved, true, false, None, None)
+    };
+
     if let Some(prev) = known_notes.get_mut(&note_uuid)
-        && prev.content_sha256 == new_sha
-        && prev.path == path
-        && !(emit_note_saved && last_saved_advanced(current_last_saved_ms, prev.last_saved_ms))
+        && !body_changed
+        && !path_changed
+        && !props_changed
+        && !explicit_save
     {
         prev.last_version = current_version;
+        prev.archived = ctx.archived_at_event;
+        prev.last_plugin_version = current_plugin_version;
         return Ok(None);
     }
 
-    let prev_markdown = known_notes
-        .get(&note_uuid)
-        .map(|prev| prev.last_markdown.as_str())
-        .unwrap_or("");
-    ctx.diff = unified_line_diff(prev_markdown, ctx.body.as_deref().unwrap_or(""));
+    if !note_advanced && plugin_advanced {
+        if let Some(plugin_doc) = current_plugin_doc.as_ref() {
+            let projection = peer.property_read_context(store)?;
+            if let Some(attr) = latest_commit_attribution(
+                plugin_doc,
+                store.author(),
+                local_endpoint,
+                projection.people(),
+            ) {
+                ctx.timestamp_ms = if attr.timestamp_ms > 0 {
+                    attr.timestamp_ms
+                } else {
+                    now_epoch_ms()
+                };
+                ctx.author_id = attr.author_id;
+                ctx.author_name = attr.author_name;
+                ctx.agent_session_id = attr.agent_session_id;
+                ctx.is_local_device = !saw_remote && attr.is_local_device;
+            } else {
+                ctx.timestamp_ms = now_epoch_ms();
+                ctx.author_id = None;
+                ctx.author_name = None;
+                ctx.agent_session_id = None;
+                ctx.is_local_device = !saw_remote;
+            }
+            let is_plugin_agent = projection
+                .people()
+                .zip(ctx.author_id.as_deref())
+                .is_some_and(|(roster, id)| roster.is_agent_npub(id));
+            if is_plugin_agent {
+                ctx.edit_origin = EditOrigin::CliAgent;
+            }
+            if (ctx.agent_session_id.is_some() || ctx.edit_origin == EditOrigin::CliAgent)
+                && has_non_agent_change_since(
+                    plugin_doc,
+                    prev_plugin_version.as_ref(),
+                    projection.people(),
+                )
+            {
+                ctx.agent_session_id = None;
+                if ctx.edit_origin == EditOrigin::CliAgent {
+                    ctx.edit_origin = EditOrigin::Unknown;
+                }
+            }
+        }
+        ctx.added_lines = 0;
+        ctx.removed_lines = 0;
+        ctx.diff = None;
+    } else if !note_advanced && props_changed && !body_changed && !path_changed && !explicit_save {
+        // Resolved properties changed via group settings (e.g., plugin enabled/disabled).
+        ctx.timestamp_ms = now_epoch_ms();
+        ctx.author_id = None;
+        ctx.author_name = None;
+        ctx.agent_session_id = None;
+        ctx.is_local_device = !saw_remote;
+        ctx.added_lines = 0;
+        ctx.removed_lines = 0;
+        ctx.diff = None;
+    } else {
+        // If any commit in either changed room since the hook's last known version came from a
+        // human, do not let a trailing agent edit inside the same debounce window suppress it.
+        let projection = peer.property_read_context(store)?;
+        let human_in_note =
+            has_non_agent_change_since(&current_doc, prev_version.as_ref(), projection.people());
+        let human_in_plugin = plugin_advanced
+            && current_plugin_doc.as_ref().is_some_and(|pd| {
+                has_non_agent_change_since(pd, prev_plugin_version.as_ref(), projection.people())
+            });
+        if (ctx.agent_session_id.is_some() || ctx.edit_origin == EditOrigin::CliAgent)
+            && (human_in_note || human_in_plugin)
+        {
+            ctx.agent_session_id = None;
+            if ctx.edit_origin == EditOrigin::CliAgent {
+                ctx.edit_origin = EditOrigin::Unknown;
+            }
+        }
+        ctx.is_local_device = !saw_remote;
+        if emit_note_saved && let Some(ts) = current_last_saved_ms {
+            ctx.timestamp_ms = ts;
+        }
+        let prev_markdown = known_notes
+            .get(&note_uuid)
+            .map(|prev| prev.last_markdown.as_str())
+            .unwrap_or("");
+        ctx.diff = unified_line_diff(prev_markdown, ctx.body.as_deref().unwrap_or(""));
+    }
 
     known_notes.insert(
         note_uuid,
@@ -2578,9 +2807,18 @@ fn process_ready_note(
             path,
             content_sha256: new_sha,
             frontmatter: ctx.frontmatter.clone(),
+            note_metadata: ctx.note_metadata.clone(),
+            properties: ctx.properties.clone(),
+            unavailable_property_keys: ctx.unavailable_property_keys.clone(),
+            search_roster: Arc::clone(&ctx.search_roster),
+            presence: ctx.presence.clone(),
+            catalog_mappings: capture_event_mappings(files, &ctx.path, &ctx.related_notes)?,
+            related_notes: ctx.related_notes.clone(),
             last_markdown: ctx.body.clone().unwrap_or_default(),
             last_saved_ms: current_last_saved_ms,
             last_version: current_version,
+            archived: ctx.archived_at_event,
+            last_plugin_version: current_plugin_version,
         },
     );
     Ok(Some(ctx))
@@ -2590,7 +2828,9 @@ fn process_ready_note(
 mod tests {
     use super::*;
     use loro::LoroDoc;
-    use notes_peer::{checkpoint::RoomCheckpoint, workspace_path::WorkspacePath};
+    use notes_peer::{
+        checkpoint::RoomCheckpoint, workspace::Catalog, workspace_path::WorkspacePath,
+    };
     use tempfile::tempdir;
 
     #[test]
@@ -2617,34 +2857,6 @@ mod tests {
         assert!(glob_matches("**.md", "a/b/readme.md"));
     }
 
-    #[test]
-    fn frontmatter_matches_exact_and_wildcard_presence() {
-        let mut actual = BTreeMap::new();
-        actual.insert("mosaico".into(), Value::String("@tango-agy".into()));
-        actual.insert("status".into(), Value::String("needs-decision".into()));
-        actual.insert("empty".into(), Value::String("   ".into()));
-
-        let mut req = BTreeMap::new();
-        req.insert("mosaico".into(), "*".into());
-        req.insert("status".into(), "needs-decision".into());
-        assert!(frontmatter_matches(&req, &actual));
-
-        // Wildcard rejects blank values.
-        let mut req_empty = BTreeMap::new();
-        req_empty.insert("empty".into(), "*".into());
-        assert!(!frontmatter_matches(&req_empty, &actual));
-
-        // Exact mismatch fails.
-        let mut req_wrong = BTreeMap::new();
-        req_wrong.insert("status".into(), "done".into());
-        assert!(!frontmatter_matches(&req_wrong, &actual));
-
-        // Missing key fails.
-        let mut req_missing = BTreeMap::new();
-        req_missing.insert("owner".into(), "*".into());
-        assert!(!frontmatter_matches(&req_missing, &actual));
-    }
-
     fn sample_hook(id: &str, command: Vec<String>) -> HookConfig {
         HookConfig {
             id: id.to_owned(),
@@ -2652,7 +2864,7 @@ mod tests {
             group: Some("personal".to_owned()),
             events: vec![HookEvent::NoteUpdated],
             paths: vec!["projects/**/*.md".to_owned()],
-            frontmatter: BTreeMap::from([("workflow".to_owned(), "*".to_owned())]),
+            frontmatter: BTreeMap::new(),
             where_clause: None,
             view_as: None,
             view_path: None,
@@ -2678,6 +2890,7 @@ mod tests {
             path: "projects/spiti/ideas/hooks.md".to_owned(),
             logical_path: None,
             file_path: PathBuf::from("/tmp/projects/spiti/ideas/hooks.md"),
+            note_metadata: Default::default(),
             timestamp_ms: 1_797_360_000_000,
             content_sha256: Some("abc123".to_owned()),
             author_id: Some("person-1".to_owned()),
@@ -2691,9 +2904,23 @@ mod tests {
                 "workflow".to_owned(),
                 Value::String("@tango-agy".into()),
             )]),
-            plugin_properties: HashMap::new(),
-            body: Some("SECRET PRIVATE BODY".to_owned()),
+            properties: notes_peer::property_schema::resolve_note_properties(
+                "---\nworkflow: '@tango-agy'\n---\nSECRET PRIVATE BODY",
+                &HashMap::new(),
+                HashMap::new(),
+                &Default::default(),
+                notes_peer::plugins::PluginRegistry::compiled(),
+                &HashMap::new(),
+            )
+            .values,
+            unavailable_property_keys: Vec::new(),
+            search_roster: Default::default(),
+            related_notes: Vec::new(),
+            catalog_mappings_at_deletion: None,
+            presence: None,
+            body: Some("---\nworkflow: '@tango-agy'\n---\nSECRET PRIVATE BODY".to_owned()),
             diff: Some("@@ -1,1 +1,1 @@\n-old\n+SECRET PRIVATE DIFF\n".to_owned()),
+            archived_at_event: false,
         }
     }
 
@@ -2885,8 +3112,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
 
-        // Wait for debounce (1s) + script execution.
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        wait_for_test_lines(&log_file, 1).await?;
         let _ = stop_tx.send(true);
         let _ = handle.await;
 
@@ -3168,24 +3394,17 @@ mod tests {
             Ok(())
         })?;
 
-        // After 500ms, fast_hook (0s debounce) must have fired, while slow_hook (2s debounce) must NOT have fired yet.
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        assert!(fast_file.exists(), "0s debounce hook must fire promptly");
+        wait_for_test_lines(&fast_file, 1).await?;
         assert!(
             !slow_file.exists(),
             "2s debounce hook must not fire prematurely because of a 0s debounce sibling hook"
         );
 
         // Wait for slow_hook's 2s debounce to elapse and verify it fires.
-        tokio::time::sleep(Duration::from_millis(2000)).await;
+        let result = wait_for_test_lines(&slow_file, 1).await?;
         let _ = stop_tx.send(true);
         let _ = handle.await;
-
-        assert!(
-            slow_file.exists(),
-            "2s debounce hook must fire after its own debounce window"
-        );
-        assert_eq!(fs::read_to_string(&slow_file)?.lines().count(), 1);
+        assert_eq!(result.lines().count(), 1);
         Ok(())
     }
 
@@ -3245,9 +3464,20 @@ mod tests {
         ctx.path = "projects/spiti/ideas/hooks/README.md".into();
         ctx.logical_path = Some("/projects/spiti/ideas/hooks/README".into());
         let scope = || HookSearchScope {
-            catalog_paths: vec![ctx.path.clone(), "projects/spiti/ideas/hooks.md".into()].into(),
+            catalog_mappings: {
+                let paths = [
+                    WorkspacePath::parse(&ctx.path).unwrap(),
+                    WorkspacePath::parse("projects/spiti/ideas/hooks.md").unwrap(),
+                ];
+                let resolver = notes_peer::logical_path::PathResolver::new(&paths);
+                paths
+                    .iter()
+                    .map(|path| notes_peer::LogicalPathMapping::from_path(&resolver, path))
+                    .collect()
+            },
             view_path: None,
-            extra_notes: Vec::new(),
+            view_definitions: Vec::new(),
+            target_archived: false,
         };
         let matched = evaluate_search_query_with_engine(
             &mock_engine,
@@ -3269,7 +3499,10 @@ mod tests {
         assert_eq!(sent["timeZone"], "Europe/Athens");
         assert_eq!(sent["notes"].as_array().unwrap().len(), 1);
         assert_eq!(sent["notes"][0]["path"], ctx.path);
-        assert_eq!(sent["catalogPaths"][1], "projects/spiti/ideas/hooks.md");
+        assert_eq!(
+            sent["catalogMappings"][1]["storagePath"],
+            "projects/spiti/ideas/hooks.md"
+        );
 
         // Non-match case.
         let mock_no_match = dir.path().join("mock-no-match.sh");
@@ -3290,7 +3523,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn evaluate_search_query_view_path_includes_view_note_in_notes() -> Result<()> {
+    async fn evaluate_search_query_keeps_view_definition_out_of_notes() -> Result<()> {
         let dir = tempdir()?;
         let captured_path = dir.path().join("view_input.json");
         let mock_engine = dir.path().join("mock-view-engine.sh");
@@ -3305,20 +3538,18 @@ mod tests {
         let mut hook = sample_hook("view-path-hook", vec!["/usr/bin/true".into()]);
         hook.view_path = Some(" /views/work-board ".into());
 
-        let view_note = SearchEngineNote {
+        let view_note = ViewDefinition {
             path: "views/work-board.md".into(),
-            markdown:
-                "---\ntype: view\n---\n```json\n{\"where\":[\"status\",\"=\",\"open\"]}\n```\n"
-                    .into(),
-            created_at_ms: 1_797_360_000_000,
-            updated_at_ms: 1_797_360_000_000,
-            plugin_properties: HashMap::new(),
+            requested_path: "/views/work-board".into(),
+            directory: "/views".into(),
+            text: "```spiti-view\n{}\n```\n".into(),
         };
         let ctx = sample_ctx(false, None);
         let scope = HookSearchScope {
-            catalog_paths: vec![ctx.path.clone(), view_note.path.clone()].into(),
+            catalog_mappings: vec![],
             view_path: Some(view_note.path.clone()),
-            extra_notes: vec![view_note],
+            view_definitions: vec![view_note],
+            target_archived: false,
         };
         let matched = evaluate_search_query_with_engine(
             &mock_engine,
@@ -3334,9 +3565,9 @@ mod tests {
         assert!(sent["view"].is_null());
         assert_eq!(sent["viewPath"], "views/work-board.md");
         let notes = sent["notes"].as_array().unwrap();
-        assert_eq!(notes.len(), 2);
+        assert_eq!(notes.len(), 1);
         assert_eq!(notes[0]["path"], "projects/spiti/ideas/hooks.md");
-        assert_eq!(notes[1]["path"], "views/work-board.md");
+        assert_eq!(sent["viewDefinitions"][0]["path"], "views/work-board.md");
         Ok(())
     }
 
@@ -3395,31 +3626,34 @@ mod tests {
         let index_version = notes_peer::search_index::SEARCH_INDEX_VERSION_KEY;
         assert_eq!(store.setting(index_version)?, None);
         let mut cache = None;
-        let scope = HookSearchCatalog::cached(&mut cache, &store)?.scope(
-            &store,
+        let scope = HookSearchCatalog::cached(&mut cache, &mut store)?.scope(
+            &mut store,
             Some(" /views/child/ "),
             "projects/spiti/a.md",
+            None,
         )?;
         assert_eq!(scope.view_path.as_deref(), Some("views/child.md"));
-        assert_eq!(scope.catalog_paths.len(), 2);
-        assert_eq!(scope.extra_notes.len(), 2);
-        assert_eq!(scope.extra_notes[0].path, "views/child.md");
-        assert_eq!(scope.extra_notes[1].path, "views/base.md");
+        assert_eq!(scope.catalog_mappings.len(), 2);
+        assert_eq!(scope.view_definitions.len(), 2);
+        assert_eq!(scope.view_definitions[0].path, "views/child.md");
+        assert_eq!(scope.view_definitions[1].path, "views/base.md");
 
-        let self_scope = HookSearchCatalog::load(&store)?.scope(
-            &store,
+        let self_scope = HookSearchCatalog::load(&mut store)?.scope(
+            &mut store,
             Some("views/child.MD"),
             "views/child.md",
+            None,
         )?;
         assert_eq!(self_scope.view_path.as_deref(), Some("views/child.md"));
-        assert_eq!(self_scope.extra_notes.len(), 1);
-        assert_eq!(self_scope.extra_notes[0].path, "views/base.md");
-        let repeated = HookSearchCatalog::cached(&mut cache, &store)?.scope(
-            &store,
+        assert_eq!(self_scope.view_definitions.len(), 2);
+        assert_eq!(self_scope.view_definitions[0].path, "views/child.md");
+        let repeated = HookSearchCatalog::cached(&mut cache, &mut store)?.scope(
+            &mut store,
             Some("/views/child"),
             "projects/spiti/a.md",
+            None,
         )?;
-        assert!(Arc::ptr_eq(&scope.catalog_paths, &repeated.catalog_paths));
+        assert_eq!(scope.catalog_mappings, repeated.catalog_mappings);
 
         let replacement = Uuid::new_v4();
         let checkpoint = store.load(CATALOG_ROOM)?;
@@ -3442,15 +3676,15 @@ mod tests {
                 confirmed_coverage: None,
             },
         )?;
-        let refreshed = HookSearchCatalog::cached(&mut cache, &store)?.scope(
-            &store,
+        let refreshed = HookSearchCatalog::cached(&mut cache, &mut store)?.scope(
+            &mut store,
             Some("/views/child"),
             "projects/spiti/a.md",
+            None,
         )?;
-        assert!(!Arc::ptr_eq(&scope.catalog_paths, &refreshed.catalog_paths));
-        assert_eq!(refreshed.extra_notes.len(), 1);
-        assert_eq!(refreshed.extra_notes[0].markdown, replacement_body);
-        assert_eq!(store.setting(index_version)?, None);
+        assert_eq!(refreshed.view_definitions.len(), 1);
+        assert_eq!(refreshed.view_definitions[0].text, replacement_body);
+        assert!(store.setting(index_version)?.is_some());
         Ok(())
     }
 
@@ -3747,7 +3981,7 @@ esac
             Ok(())
         })?;
 
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        let log_raw = wait_for_test_lines(&log_file, 1).await?;
         let _ = stop_tx.send(true);
         let _ = handle.await;
 
@@ -3757,7 +3991,6 @@ esac
         assert!(diff.contains("-old line\n"));
         assert!(diff.contains("+PABLO_REPLY_SECRET\n"));
 
-        let log_raw = fs::read_to_string(&log_file)?;
         assert!(!log_raw.contains("PABLO_REPLY_SECRET"));
         Ok(())
     }
@@ -3889,9 +4122,7 @@ esac
             Ok(())
         })?;
 
-        tokio::time::sleep(Duration::from_millis(400)).await;
-
-        let raw = fs::read_to_string(&payloads_file)?;
+        let raw = wait_for_test_lines(&payloads_file, 1).await?;
         let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
         assert_eq!(
             lines.len(),
@@ -3918,11 +4149,9 @@ esac
             Ok(())
         })?;
 
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        let raw_after = wait_for_test_lines(&payloads_file, 2).await?;
         let _ = stop_tx.send(true);
         let _ = handle.await;
-
-        let raw_after = fs::read_to_string(&payloads_file)?;
         let lines_after: Vec<&str> = raw_after.lines().filter(|l| !l.trim().is_empty()).collect();
         assert_eq!(
             lines_after.len(),
@@ -3963,19 +4192,26 @@ esac
                 },
             )?;
         }
-        let mut known = snapshot_known_notes(&store);
+        let peer = LocalNotes::open(
+            dir.path()
+                .join("workspace.sqlite")
+                .to_string_lossy()
+                .into_owned(),
+        )?;
+        let mut known = snapshot_known_notes(&peer, &mut store)?;
         assert!(known.contains_key(&loser));
         catalog.insert(&checkpoint.document, winner, &winning_path)?;
         store.save(CATALOG_ROOM, &checkpoint)?;
-        let known_snapshot = snapshot_known_notes(&store);
+        let known_snapshot = snapshot_known_notes(&peer, &mut store)?;
         assert_eq!(known_snapshot.len(), 1);
         assert!(known_snapshot.contains_key(&winner));
 
         let endpoint = iroh::SecretKey::from_bytes(&[1; 32]).public();
         let mut cache = None;
-        let mut process = |store: &CheckpointStore, note_uuid| -> Result<_> {
+        let mut process = |store: &mut CheckpointStore, note_uuid| -> Result<_> {
             let catalog = HookSearchCatalog::cached(&mut cache, store)?;
             let Some(ctx) = process_ready_note(
+                &peer,
                 store,
                 catalog,
                 Uuid::nil(),
@@ -3985,35 +4221,38 @@ esac
                 note_uuid,
                 true,
                 false,
-                false,
                 &mut known,
             )?
             else {
                 return Ok(None);
             };
-            let scope = catalog.scope(store, Some("/views/shared"), &ctx.path)?;
+            let scope = catalog.scope(store, Some("/views/shared"), &ctx.path, None)?;
             Ok(Some((ctx, scope)))
         };
-        assert!(process(&store, loser)?.is_none());
-        let (ctx, scope) = process(&store, winner)?.expect("winner should dispatch");
+        assert!(process(&mut store, loser)?.is_none());
+        let (ctx, scope) = process(&mut store, winner)?.expect("winner should dispatch");
         assert_eq!(ctx.event, HookEvent::NoteCreated);
         assert_eq!(ctx.path, winning_path.as_str());
         assert_eq!(ctx.effective_logical_path(), "/views/shared");
         assert_eq!(ctx.body.as_deref(), Some(winning_body));
         assert_eq!(scope.view_path.as_deref(), Some(winning_path.as_str()));
-        assert!(scope.extra_notes.is_empty());
-        assert_eq!(scope.catalog_paths.as_ref(), &[winning_path.as_str()]);
+        assert_eq!(scope.view_definitions.len(), 1);
+        assert_eq!(
+            scope.catalog_mappings[0].storage_path,
+            winning_path.as_str()
+        );
 
         let catalog = Catalog::load(&checkpoint.document)?;
         catalog.delete(&checkpoint.document, loser)?;
         store.save(CATALOG_ROOM, &checkpoint)?;
-        assert!(process(&store, loser)?.is_none());
+        assert!(process(&mut store, loser)?.is_none());
         // The configured View must remain resolvable for the deletion path. Here we
         // exercise the event itself because the deleted note was also the View.
         catalog.delete(&checkpoint.document, winner)?;
         store.save(CATALOG_ROOM, &checkpoint)?;
-        let catalog = HookSearchCatalog::cached(&mut cache, &store)?;
+        let catalog = HookSearchCatalog::cached(&mut cache, &mut store)?;
         let deleted = process_ready_note(
+            &peer,
             &store,
             catalog,
             Uuid::nil(),
@@ -4023,7 +4262,6 @@ esac
             winner,
             true,
             false,
-            false,
             &mut known,
         )?
         .expect("genuine deletion should dispatch");
@@ -4031,6 +4269,52 @@ esac
         assert_eq!(deleted.effective_logical_path(), "/views/shared");
         assert_eq!(deleted.body.as_deref(), Some(winning_body));
         Ok(())
+    }
+
+    #[test]
+    fn deleted_descendant_rechecks_surviving_archive_ancestors() -> Result<()> {
+        let dir = tempdir()?;
+        let root = dir.path().join("notes");
+        fs::create_dir_all(&root)?;
+        let workspace = FolderWorkspace::open(&dir.path().join("workspace.sqlite"), &root)?;
+        let peer = workspace.peer()?;
+        let child = WorkspacePath::parse("project/child.md")?;
+        peer.save_note("project/README.md".into(), "# Project".into())?;
+        peer.save_note(child.as_str().into(), "# Child".into())?;
+        let (uuid, mut known) = workspace.with_checkpoint(|store, _| {
+            let uuid = store
+                .file_catalog()?
+                .winning_claim_at(&child)
+                .unwrap()
+                .document;
+            Ok((uuid, snapshot_known_notes(&peer, store)?))
+        })?;
+        assert!(!known[&uuid].archived);
+
+        peer.save_note(
+            "project/README.md".into(),
+            "---\narchived: true\n---\n# Project".into(),
+        )?;
+        peer.delete_notes_with_assets(vec![child.as_str().into()])?;
+        workspace.with_checkpoint(|store, _| {
+            let catalog = HookSearchCatalog::load(store)?;
+            let ctx = process_ready_note(
+                &peer,
+                store,
+                &catalog,
+                Uuid::nil(),
+                None,
+                &root,
+                iroh::SecretKey::from_bytes(&[1; 32]).public(),
+                uuid,
+                false,
+                false,
+                &mut known,
+            )?
+            .expect("deletion should retain the previous observation");
+            assert!(ctx.archived_at_event);
+            Ok(())
+        })
     }
 
     #[test]
@@ -4075,19 +4359,20 @@ esac
             Ok(())
         })?;
 
-        let mut known = ws.with_checkpoint(|store, _| Ok(snapshot_known_notes(store)))?;
+        let mut known = ws.with_checkpoint(|store, _| snapshot_known_notes(&peer, store))?;
         let process = |known: &mut HashMap<Uuid, KnownNoteState>| {
             ws.with_checkpoint(|store, _| {
+                let catalog = HookSearchCatalog::load(store)?;
                 process_ready_note(
+                    &peer,
                     store,
-                    &HookSearchCatalog::load(store)?,
+                    &catalog,
                     group_id,
                     Some("Personal".into()),
                     &md_dir,
                     local_endpoint,
                     note_uuid,
                     true,
-                    false,
                     false,
                     known,
                 )
@@ -4461,7 +4746,7 @@ esac
         let md_dir = dir.path().join("markdown");
         fs::create_dir_all(&md_dir)?;
         let ws = Arc::new(FolderWorkspace::open(&state_path, &md_dir)?);
-        let peer = Arc::new(LocalNotes::open(state_path.to_str().unwrap().to_owned())?);
+        let peer = Arc::new(ws.peer()?);
         let group_id = peer
             .group_id()?
             .as_deref()
@@ -4559,6 +4844,172 @@ esac
             !marker.exists(),
             "queued execution waiting for a permit must not start after Pause is acknowledged"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn plugin_property_update_fires_note_updated_and_respects_noop_and_agent_attribution()
+    -> Result<()> {
+        let dir = tempfile::TempDir::new()?;
+        let state_path = dir.path().join("state.loro");
+        let md_dir = dir.path().join("markdown");
+        fs::create_dir_all(&md_dir)?;
+        let ws = Arc::new(FolderWorkspace::open(&state_path, &md_dir)?);
+        let peer = Arc::new(ws.peer()?);
+        let group_id = peer
+            .group_id()?
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .unwrap_or_else(Uuid::new_v4);
+
+        peer.set_plugin_enabled("mosaico".into(), true)?;
+        let initial_body = "# Trigger\n\nBody text\n";
+        let expected_sha = sha256_hex(initial_body);
+        peer.save_note("notes/trigger.md".into(), initial_body.into())?;
+
+        let capture_file = dir.path().join("captured.jsonl");
+        let script = dir.path().join("capture.sh");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ncat >> {}\necho >> {}\n",
+                capture_file.display(),
+                capture_file.display()
+            ),
+        )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+        }
+
+        let mut hook = sample_hook(
+            "unified-prop-hook",
+            vec![script.to_string_lossy().into_owned()],
+        );
+        hook.paths.clear();
+        hook.frontmatter.clear();
+        hook.events = vec![HookEvent::NoteUpdated, HookEvent::NoteSaved];
+        hook.ignore_local = false;
+        hook.ignore_agent_edits = true;
+        hook.debounce_secs = 0;
+
+        let log_file = dir.path().join("hooks.log.jsonl");
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let handle = spawn_group_hook_watcher(
+            group_id,
+            Arc::new(RwLock::new(Some("Personal".into()))),
+            md_dir.clone(),
+            ws.clone(),
+            peer.clone(),
+            vec![hook],
+            log_file.clone(),
+            Arc::new(Semaphore::new(2)),
+            stop_rx,
+        );
+
+        tokio::task::yield_now().await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        // 1. Human sets plugin-owned property (`mosaico = true`) with body unchanged.
+        let action_res = peer.invoke_plugin_note_action(
+            "/notes/trigger".into(),
+            "mosaico".into(),
+            "set_enabled".into(),
+            r#"{"enabled":true}"#.into(),
+            "Pablo".into(),
+            "human".into(),
+        )?;
+        assert!(action_res.ok && action_res.did_mutate);
+        let mut payloads = Vec::new();
+        for _ in 0..30 {
+            let captured = fs::read_to_string(&capture_file).unwrap_or_default();
+            payloads = captured
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| serde_json::from_str::<Value>(l).unwrap())
+                .collect();
+            if !payloads.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(payloads.len(), 1, "expected 1 note.updated payload");
+        assert_eq!(payloads[0]["event"], "note.updated");
+        assert_eq!(payloads[0]["frontmatter"]["mosaico"], "true");
+        assert_eq!(payloads[0]["content_sha256"], expected_sha);
+        assert!(payloads[0]["agent_session_id"].is_null());
+
+        // 2. Internal sidecar write leaving resolved properties unchanged must not fire.
+        peer.upsert_plugin_note_entry(
+            "/notes/trigger".into(),
+            "mosaico".into(),
+            "internal_cache".into(),
+            r#"{"k":1}"#.into(),
+        )?;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let count_after_noop = fs::read_to_string(&capture_file)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .count();
+        assert_eq!(
+            count_after_noop, 1,
+            "internal sidecar no-op must not fire note.updated"
+        );
+
+        // 3. Agent-attributed plugin property write must be suppressed by ignore_agent_edits.
+        peer.invoke_plugin_note_action(
+            "/notes/trigger".into(),
+            "mosaico".into(),
+            "set_agent".into(),
+            r#"{"agent":"lumen-815-agy"}"#.into(),
+            "mosaico-hook".into(),
+            "agent".into(),
+        )?;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let count_after_agent = fs::read_to_string(&capture_file)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .count();
+        assert_eq!(
+            count_after_agent, 1,
+            "agent-attributed plugin property write must be ignored when ignore_agent_edits=true"
+        );
+
+        // 4. Human clears `mosaico = false`; hook fires note.updated with key absent.
+        peer.invoke_plugin_note_action(
+            "/notes/trigger".into(),
+            "mosaico".into(),
+            "set_enabled".into(),
+            r#"{"enabled":false}"#.into(),
+            "Pablo".into(),
+            "human".into(),
+        )?;
+        let mut payloads_after_clear = Vec::new();
+        for _ in 0..30 {
+            payloads_after_clear = fs::read_to_string(&capture_file)
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| serde_json::from_str::<Value>(l).unwrap())
+                .collect();
+            if payloads_after_clear.len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            payloads_after_clear.len(),
+            2,
+            "clearing plugin-owned property must fire note.updated"
+        );
+        assert_eq!(payloads_after_clear[1]["event"], "note.updated");
+        assert!(payloads_after_clear[1]["frontmatter"]["mosaico"].is_null());
+
+        let _ = stop_tx.send(true);
+        let _ = handle.await;
         Ok(())
     }
 }

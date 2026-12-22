@@ -600,6 +600,7 @@ mod tests {
                     "# Inbox\nhello from UI\n".to_owned(),
                 )
                 .unwrap()
+                .saved
         );
         let rev_before = ui_peer.sync_snapshot().data_revision;
 

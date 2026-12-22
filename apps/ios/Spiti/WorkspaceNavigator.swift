@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 
@@ -25,6 +26,249 @@ extension SplitDirection {
         case .right, .down:
             return .after
         }
+    }
+}
+
+typealias NavigationModifiers = HotkeyModifiers
+
+extension HotkeyModifiers {
+    init(uiKeyModifierFlags flags: UIKeyModifierFlags) {
+        self.init(uiFlags: flags)
+    }
+}
+
+/// Configurable modifier-to-disposition actions for opening navigation targets on Mac.
+enum NavigationModifierAction: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case backgroundTab
+    case newTab
+    case splitRight
+    case splitBelow
+    case newWindow
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .backgroundTab: return "Background Tab"
+        case .newTab: return "New Tab"
+        case .splitRight: return "Split Right"
+        case .splitBelow: return "Split Below"
+        case .newWindow: return "New Window"
+        }
+    }
+
+    var feedforwardSuffix: String {
+        switch self {
+        case .backgroundTab: return "in Background Tab"
+        case .newTab: return "in New Tab"
+        case .splitRight: return "in Split Right"
+        case .splitBelow: return "in Split Below"
+        case .newWindow: return "in New Window"
+        }
+    }
+
+    var defaultModifiers: NavigationModifiers? {
+        switch self {
+        case .backgroundTab: return [.command]
+        case .newTab: return [.command, .shift]
+        case .splitRight: return [.shift]
+        case .splitBelow: return nil
+        case .newWindow: return [.command, .option]
+        }
+    }
+
+    var disposition: OpenDisposition {
+        switch self {
+        case .backgroundTab: return .backgroundTab
+        case .newTab: return .newTab
+        case .splitRight: return .split(.right)
+        case .splitBelow: return .split(.down)
+        case .newWindow: return .newWindow
+        }
+    }
+}
+
+/// Bijective table mapping navigation modifier chords to `NavigationModifierAction`s.
+/// Enforces non-empty chords and 1:1 uniqueness across actions.
+struct NavigationModifierMap: Equatable, Hashable, Sendable {
+    private var bindings: [NavigationModifierAction: NavigationModifiers]
+
+    init(bindings: [NavigationModifierAction: NavigationModifiers] = [:]) {
+        self.bindings = [:]
+        for action in NavigationModifierAction.allCases {
+            if let mods = bindings[action] {
+                set(mods, for: action)
+            }
+        }
+    }
+
+    static let defaults: NavigationModifierMap = {
+        var map = NavigationModifierMap()
+        for action in NavigationModifierAction.allCases {
+            if let mods = action.defaultModifiers {
+                map.set(mods, for: action)
+            }
+        }
+        return map
+    }()
+
+    func modifiers(for action: NavigationModifierAction) -> NavigationModifiers? {
+        bindings[action]
+    }
+
+    func action(for modifiers: NavigationModifiers) -> NavigationModifierAction? {
+        guard !modifiers.isEmpty else { return nil }
+        return NavigationModifierAction.allCases.first { bindings[$0] == modifiers }
+    }
+
+    func disposition(for modifiers: NavigationModifiers) -> OpenDisposition? {
+        action(for: modifiers)?.disposition
+    }
+
+    mutating func set(_ modifiers: NavigationModifiers?, for action: NavigationModifierAction) {
+        guard let modifiers, !modifiers.isEmpty else {
+            bindings.removeValue(forKey: action)
+            return
+        }
+        for (existingAction, existingModifiers) in bindings where existingAction != action && existingModifiers == modifiers {
+            bindings.removeValue(forKey: existingAction)
+        }
+        bindings[action] = modifiers
+    }
+}
+
+extension NavigationModifierMap: Codable {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode([String: NavigationModifiers].self)
+        var map = NavigationModifierMap()
+        for action in NavigationModifierAction.allCases {
+            if let mods = raw[action.rawValue] {
+                map.set(mods, for: action)
+            }
+        }
+        self = map
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var raw: [String: NavigationModifiers] = [:]
+        for action in NavigationModifierAction.allCases {
+            if let mods = bindings[action], !mods.isEmpty {
+                raw[action.rawValue] = mods
+            }
+        }
+        var container = encoder.singleValueContainer()
+        try container.encode(raw)
+    }
+}
+
+/// Declares which open dispositions a navigation target or launcher command supports.
+enum DispositionSupport: Equatable, Hashable, Sendable {
+    case none
+    case navigable(defaultDisposition: OpenDisposition, supported: Set<OpenDisposition>)
+
+    static func navigable(
+        default defaultDisposition: OpenDisposition,
+        supported: Set<OpenDisposition>
+    ) -> DispositionSupport {
+        .navigable(defaultDisposition: defaultDisposition, supported: supported.union([defaultDisposition]))
+    }
+
+    static func allPaneTargets(default defaultDisposition: OpenDisposition = .currentPane) -> DispositionSupport {
+        .navigable(
+            default: defaultDisposition,
+            supported: [.currentPane, .backgroundTab, .newTab, .split(.right), .split(.down), .newWindow]
+        )
+    }
+
+    static let windowOnly: DispositionSupport = .navigable(
+        default: .currentPane,
+        supported: [.currentPane, .newWindow]
+    )
+
+    static func webLink(surface: NavigationSurface) -> DispositionSupport {
+        let defaultDisp: OpenDisposition = surface == .webPane ? .currentPane : .externalApp
+        return .navigable(
+            default: defaultDisp,
+            supported: [.currentPane, .backgroundTab, .newTab, .split(.right), .split(.down), .newWindow, .externalApp]
+        )
+    }
+}
+
+/// Pure, deterministic navigation policy shared across platforms and surfaces.
+/// Precedence: explicit disposition > configured modifier map (if supported) > web-link Option flip > target default.
+enum WorkspaceNavigationPolicy {
+    static func resolve(
+        support: DispositionSupport,
+        surface: NavigationSurface,
+        modifiers: NavigationModifiers = [],
+        modifierMap: NavigationModifierMap = .defaults,
+        explicitDisposition: OpenDisposition? = nil
+    ) -> OpenDisposition {
+        switch support {
+        case .none:
+            return explicitDisposition ?? .currentPane
+        case .navigable(let defaultDisposition, let supported):
+            if let explicitDisposition {
+                return explicitDisposition
+            }
+            if let mapped = modifierMap.disposition(for: modifiers), supported.contains(mapped) {
+                return mapped
+            }
+            if supported.contains(.externalApp),
+               modifiers == .option,
+               modifierMap.action(for: .option) == nil {
+                return surface == .webPane ? .externalApp : .currentPane
+            }
+            return defaultDisposition
+        }
+    }
+
+    static func resolve(
+        selection: WorkspaceSidebarSelection,
+        surface: NavigationSurface,
+        modifiers: NavigationModifiers = [],
+        modifierMap: NavigationModifierMap = .defaults,
+        explicitDisposition: OpenDisposition? = nil,
+        defaultDisposition: OpenDisposition? = nil
+    ) -> OpenDisposition {
+        let isExternalWebLink = selection.externalWebURL != nil
+        let support: DispositionSupport
+        if isExternalWebLink {
+            let effectiveDefault = defaultDisposition ?? (surface == .webPane ? .currentPane : .externalApp)
+            support = .navigable(
+                default: effectiveDefault,
+                supported: [.currentPane, .backgroundTab, .newTab, .split(.right), .split(.down), .newWindow, .externalApp]
+            )
+        } else {
+            support = .allPaneTargets(default: defaultDisposition ?? .currentPane)
+        }
+        return resolve(
+            support: support,
+            surface: surface,
+            modifiers: modifiers,
+            modifierMap: modifierMap,
+            explicitDisposition: explicitDisposition
+        )
+    }
+
+    static func feedforwardSuffix(
+        for support: DispositionSupport,
+        surface: NavigationSurface = .launcher,
+        modifiers: NavigationModifiers,
+        modifierMap: NavigationModifierMap = .defaults
+    ) -> String? {
+        guard !modifiers.isEmpty else { return nil }
+        guard case .navigable(_, let supported) = support else { return nil }
+        if let action = modifierMap.action(for: modifiers) {
+            return supported.contains(action.disposition) ? action.feedforwardSuffix : nil
+        }
+        if supported.contains(.externalApp),
+           modifiers == .option,
+           modifierMap.action(for: .option) == nil {
+            return surface == .webPane ? "in Browser" : "in App"
+        }
+        return nil
     }
 }
 
@@ -90,9 +334,101 @@ enum NavigationSurface: Equatable, Hashable, Sendable {
     case quickAction
 }
 
+extension PluginOpenDisposition {
+    var openDisposition: OpenDisposition {
+        switch self {
+        case .currentPane: return .currentPane
+        case .splitRight: return .split(.right)
+        case .splitBelow: return .split(.down)
+        case .newTab: return .newTab
+        case .backgroundTab: return .backgroundTab
+        case .newWindow: return .newWindow
+        }
+    }
+}
+
+extension OpenDisposition {
+    var pluginOpenDisposition: PluginOpenDisposition? {
+        switch self {
+        case .currentPane: return .currentPane
+        case .split(.right): return .splitRight
+        case .split(.down): return .splitBelow
+        case .split(.left), .split(.up): return nil
+        case .newTab: return .newTab
+        case .backgroundTab: return .backgroundTab
+        case .newWindow: return .newWindow
+        case .externalApp: return nil
+        }
+    }
+}
+
+extension PluginDispositionSupport {
+    var dispositionSupport: DispositionSupport {
+        .navigable(
+            default: defaultDisposition.openDisposition,
+            supported: Set(supported.map(\.openDisposition))
+        )
+    }
+}
+
+/// Stable reference-type `PluginNavigationHost` box updated in place so SwiftUI views
+/// never reallocate environment objects on `store.revisionTick`.
+@MainActor
+final class PluginNavigationBox: PluginNavigationHost {
+    var onOpenPath: ((String, PluginOpenDisposition?) -> Void)?
+    var onOpenURL: ((URL) -> Void)?
+    var onOpenPluginPane: ((PluginPaneDescriptor, PluginOpenDisposition?) -> Void)?
+
+    func openPath(_ logicalPath: String, disposition: PluginOpenDisposition?) {
+        onOpenPath?(logicalPath, disposition)
+    }
+
+    func openURL(_ url: URL) {
+        onOpenURL?(url)
+    }
+
+    func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginOpenDisposition?) {
+        onOpenPluginPane?(descriptor, disposition)
+    }
+}
+
+/// Stable per-pane registry of `PluginNavigationBox` instances keyed by pane ID.
+@MainActor
+final class PluginNavigationPaneBoxRegistry {
+    private var boxes: [UUID: PluginNavigationBox] = [:]
+
+    func box(for paneID: UUID) -> PluginNavigationBox {
+        if let existing = boxes[paneID] {
+            return existing
+        }
+        let created = PluginNavigationBox()
+        boxes[paneID] = created
+        return created
+    }
+
+    func prune(keeping activeIDs: Set<UUID>) {
+        boxes = boxes.filter { activeIDs.contains($0.key) }
+    }
+}
+
 /// Single execution entry point for opening workspace links across iOS and Mac Catalyst.
 @MainActor
 enum WorkspaceNavigator {
+    static func openExternalURL(
+        _ url: URL,
+        surface: NavigationSurface = .note,
+        openURL: OpenURLAction,
+        openWebLink: ((URL, OpenDisposition) -> Void)? = nil
+    ) {
+        #if targetEnvironment(macCatalyst)
+        if let webURL = WorkspacePath.webURL(from: url.absoluteString),
+           handleModifiedWebURLClick(webURL, surface: surface, openWebLink: openWebLink) {
+            return
+        }
+        #endif
+        openURL(url)
+    }
+
     static func openWorkspaceLink(
         _ target: String,
         from sourcePath: String,
@@ -109,13 +445,7 @@ enum WorkspaceNavigator {
             return
         }
         if WorkspacePath.isExternalURL(target), let url = URL(string: target) {
-            #if targetEnvironment(macCatalyst)
-            if let webURL = WorkspacePath.webURL(from: target),
-               handleModifiedWebURLClick(webURL, surface: surface, openWebLink: openWebLink) {
-                return
-            }
-            #endif
-            openURL(url)
+            openExternalURL(url, surface: surface, openURL: openURL, openWebLink: openWebLink)
             return
         }
         guard let link = store.pathCatalog.resolveWorkspaceLink(target, from: sourcePath) else { return }
@@ -125,13 +455,7 @@ enum WorkspaceNavigator {
                 return
             }
             if let url = URL(string: rawURL) {
-                #if targetEnvironment(macCatalyst)
-                if let webURL = WorkspacePath.webURL(from: rawURL),
-                   handleModifiedWebURLClick(webURL, surface: surface, openWebLink: openWebLink) {
-                    return
-                }
-                #endif
-                openURL(url)
+                openExternalURL(url, surface: surface, openURL: openURL, openWebLink: openWebLink)
             }
         case .note(let resolved):
             onOpenNote(resolved)
@@ -166,6 +490,7 @@ enum WorkspaceNavigator {
                 selection: targetSelection,
                 surface: .kanban,
                 modifiers: modifiers,
+                modifierMap: KeymapStore.shared.navigationModifiers,
                 defaultDisposition: openTarget.openDisposition
             )
             if disposition != .currentPane {
@@ -180,67 +505,6 @@ enum WorkspaceNavigator {
 }
 
 #if targetEnvironment(macCatalyst)
-struct NavigationModifiers: OptionSet, Equatable, Hashable, Sendable {
-    let rawValue: UInt8
-
-    static let shift = NavigationModifiers(rawValue: 1 << 0)
-    static let command = NavigationModifiers(rawValue: 1 << 1)
-    static let option = NavigationModifiers(rawValue: 1 << 2)
-    static let control = NavigationModifiers(rawValue: 1 << 3)
-
-    init(rawValue: UInt8) {
-        self.rawValue = rawValue
-    }
-
-    init(uiKeyModifierFlags flags: UIKeyModifierFlags) {
-        var result: NavigationModifiers = []
-        if flags.contains(.shift) { result.insert(.shift) }
-        if flags.contains(.command) { result.insert(.command) }
-        if flags.contains(.alternate) { result.insert(.option) }
-        if flags.contains(.control) { result.insert(.control) }
-        self = result
-    }
-}
-
-/// Pure, deterministic navigation policy for Mac Catalyst.
-/// Precedence: explicit disposition > global modifier grammar > surface/board default disposition > built-in target default.
-enum WorkspaceNavigationPolicy {
-    static func resolve(
-        selection: WorkspaceSidebarSelection,
-        surface: NavigationSurface,
-        modifiers: NavigationModifiers = [],
-        explicitDisposition: OpenDisposition? = nil,
-        defaultDisposition: OpenDisposition? = nil
-    ) -> OpenDisposition {
-        if let explicitDisposition {
-            return explicitDisposition
-        }
-        if modifiers.contains([.command, .option]) {
-            return .newWindow
-        }
-        if modifiers.contains([.command, .shift]) {
-            return .newTab
-        }
-        if modifiers.contains(.command) {
-            return .backgroundTab
-        }
-        if modifiers.contains(.shift) {
-            return .split(.right)
-        }
-        let isExternalWebLink = selection.externalWebURL != nil
-        if modifiers.contains(.option), isExternalWebLink {
-            return surface == .webPane ? .externalApp : .currentPane
-        }
-        if isExternalWebLink {
-            return surface == .webPane ? .currentPane : .externalApp
-        }
-        if let defaultDisposition {
-            return defaultDisposition
-        }
-        return .currentPane
-    }
-}
-
 /// Mac Catalyst pane/tab/external navigation helpers.
 /// Enforces one canonical fallback when a split cannot fit: open in a new tab.
 extension WorkspaceNavigator {
@@ -314,7 +578,8 @@ extension WorkspaceNavigator {
         let disposition = WorkspaceNavigationPolicy.resolve(
             selection: .web(url: url.absoluteString),
             surface: surface,
-            modifiers: modifiers
+            modifiers: modifiers,
+            modifierMap: KeymapStore.shared.navigationModifiers
         )
         guard disposition != .externalApp else { return false }
         openWebLink(url, disposition)

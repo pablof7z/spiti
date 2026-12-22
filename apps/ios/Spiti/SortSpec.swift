@@ -1,4 +1,5 @@
 import Foundation
+import NotesPeer
 #if canImport(UIKit)
 import SwiftUI
 #endif
@@ -358,6 +359,12 @@ struct SortSpec: Codable, Equatable, Hashable, Sendable {
         }
         if let container = try? decoder.container(keyedBy: ObjectCodingKeys.self),
            container.contains(.by) {
+            if decoder.requiresCanonicalViewQuery {
+                let keys = try decoder.container(keyedBy: ViewQueryKey.self)
+                for key in keys.allKeys where ObjectCodingKeys(rawValue: key.stringValue) == nil {
+                    throw ViewQueryError.invalid("Unknown sort option '\(key.stringValue)'. Use by or limit.")
+                }
+            }
             let tokens: [String]
             if let singleToken = try? container.decode(String.self, forKey: .by) {
                 tokens = [singleToken]
@@ -379,15 +386,18 @@ struct SortSpec: Codable, Equatable, Hashable, Sendable {
                 }
                 parsed.append(clause)
             }
-            let decodedLimit = try container.decodeIfPresent(Int.self, forKey: .limit)
-            if let decodedLimit, decodedLimit <= 0 {
-                throw ViewQueryError.invalid("Sort limit must be greater than 0.")
-            }
             self.clauses = parsed
-            self.limit = decodedLimit
+            self.limit = try Self.validatedLimit(container.decodeIfPresent(Int.self, forKey: .limit))
             return
         }
         throw ViewQueryError.invalid("Expected a sort string such as -updatedAt, an array of sort clauses, or {\"by\": ..., \"limit\": ...}.")
+    }
+
+    static func validatedLimit(_ limit: Int?) throws -> Int? {
+        if let limit, limit <= 0 {
+            throw ViewQueryError.invalid("Sort limit must be greater than 0.")
+        }
+        return limit
     }
 
     func encode(to encoder: Encoder) throws {
@@ -582,7 +592,7 @@ enum SortValue: Equatable, Hashable, Sendable {
         case .dateRange(let range):
             return .date(range.start)
         case .number(let num, _):
-            return .number(num)
+            return num.isFinite ? .number(num) : .string(trimmed)
         case .boolean(let flag):
             return .boolean(flag)
         case .entityMember(let memberID, let fallback):
@@ -642,9 +652,7 @@ struct SortableItem: Sendable {
     let updatedAt: Date?
     let lastPresence: Date?
     let matchingCount: Int?
-    let properties: [String: String]
-    let pluginProperties: [String: String]
-    let propertyRegistry: PropertyRegistry
+    let resolvedProperties: [String: PropertyObservation]?
     let roster: HouseholdRoster?
 
     init(
@@ -654,9 +662,7 @@ struct SortableItem: Sendable {
         updatedAt: Date? = nil,
         lastPresence: Date? = nil,
         matchingCount: Int? = nil,
-        properties: [String: String] = [:],
-        pluginProperties: [String: String] = [:],
-        propertyRegistry: PropertyRegistry = .empty,
+        resolvedProperties: [String: PropertyObservation]? = nil,
         roster: HouseholdRoster? = nil
     ) {
         self.title = title
@@ -665,9 +671,7 @@ struct SortableItem: Sendable {
         self.updatedAt = updatedAt
         self.lastPresence = lastPresence
         self.matchingCount = matchingCount
-        self.properties = properties
-        self.pluginProperties = pluginProperties
-        self.propertyRegistry = propertyRegistry
+        self.resolvedProperties = resolvedProperties
         self.roster = roster
     }
 
@@ -686,56 +690,69 @@ struct SortableItem: Sendable {
             return matchingCount.map { .number(Double($0)) } ?? .missing
         case .property(let rawKey):
             let canonical = SortKey.canonicalPropertyKey(rawKey)
-            if PropertySchema.isPluginComputedKey(rawKey) {
-                return SortValue.parse(raw: pluginProperties[canonical], as: nil, roster: roster)
-            }
-            if let pluginVal = pluginProperties[canonical] {
-                let resolvedType = propertyRegistry.resolvedType(forKey: canonical, sampleRawValue: pluginVal)
-                return SortValue.parse(raw: pluginVal, as: resolvedType, roster: roster)
-            }
-            if let direct = properties[canonical] ?? properties[rawKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()] {
-                let resolvedType = propertyRegistry.resolvedType(forKey: canonical, sampleRawValue: direct)
-                return SortValue.parse(raw: direct, as: resolvedType, roster: roster)
-            }
-            return .missing
+            guard let observation = resolvedProperties?[canonical] else { return .missing }
+            return SortValue.parse(raw: observation.raw, as: PropertyType(ffi: observation.propertyType), roster: roster)
+        }
+    }
+}
+
+/// Stable checkpoint rows with an optional live property projection from the peer.
+struct QueryPropertyRows: Sendable {
+    let rows: [String: [String: PropertyObservation]]
+    let liveValues: [String: [String: PropertyObservation]]?
+
+    func observation(for key: String, path: String) -> PropertyObservation? {
+        guard let row = rows[path] else { return nil }
+        guard let liveValues else { return row[key] }
+        let captured = row[key].flatMap { $0.provider == .presence ? nil : $0 }
+        guard let observed = liveValues[path]?[key] else { return captured }
+        if observed.provider == .presence || captured?.provider == .authored { return observed }
+        return captured ?? observed
+    }
+
+    func row(for path: String) -> [String: PropertyObservation]? {
+        guard let row = rows[path] else { return nil }
+        guard let liveValues else { return row }
+        let stable = row.filter { $0.value.provider != .presence }
+        return stable.merging(liveValues[path] ?? [:]) { captured, observed in
+            observed.provider == .presence || captured.provider == .authored ? observed : captured
         }
     }
 }
 
 /// External metadata sources needed when sorting items by plugin-computed, presence, or typed property keys.
 struct ItemSortContext: Sendable {
-    let pluginPropertiesByPath: [String: [String: String]]
     let presenceByPath: [String: NotePresenceInfo]
-    let propertyRegistry: PropertyRegistry
     let roster: HouseholdRoster?
+    private let propertyRows: QueryPropertyRows
 
-    static let empty = ItemSortContext(propertyRegistry: .empty, roster: nil)
+    static let empty = ItemSortContext(roster: nil)
 
     init(
-        pluginPropertiesByPath: [String: [String: String]] = [:],
         presenceByPath: [String: NotePresenceInfo] = [:],
-        propertyRegistry: PropertyRegistry,
-        roster: HouseholdRoster?
+        roster: HouseholdRoster?,
+        resolvedPropertiesByPath: [String: [String: PropertyObservation]] = [:],
+        livePropertiesByPath: [String: [String: PropertyObservation]]? = nil
     ) {
-        var normalizedPlugins: [String: [String: String]] = [:]
-        normalizedPlugins.reserveCapacity(pluginPropertiesByPath.count)
-        for (path, props) in pluginPropertiesByPath {
-            normalizedPlugins[path.lowercased()] = props
-        }
-        self.pluginPropertiesByPath = normalizedPlugins
+        self.init(
+            presenceByPath: presenceByPath, roster: roster,
+            propertyRows: QueryPropertyRows(rows: resolvedPropertiesByPath, liveValues: livePropertiesByPath)
+        )
+    }
 
+    init(presenceByPath: [String: NotePresenceInfo], roster: HouseholdRoster?, propertyRows: QueryPropertyRows) {
         var normalizedPresence: [String: NotePresenceInfo] = [:]
         normalizedPresence.reserveCapacity(presenceByPath.count)
         for (path, info) in presenceByPath {
             normalizedPresence[path.lowercased()] = info
         }
         self.presenceByPath = normalizedPresence
-        self.propertyRegistry = propertyRegistry
         self.roster = roster
+        self.propertyRows = propertyRows
     }
 
-    func pluginProperties(forPath path: String) -> [String: String] {
-        pluginPropertiesByPath[path.lowercased()] ?? [:]
+    func properties(for path: String) -> [String: PropertyObservation]? {
+        propertyRows.row(for: path)
     }
 
     func lastPresence(forPath path: String) -> Date? {
@@ -751,9 +768,7 @@ struct ItemSortContext: Sendable {
             updatedAt: entry.updatedAt,
             lastPresence: presenceByPath[lowerPath]?.lastSeenAt,
             matchingCount: nil,
-            properties: entry.frontmatterProperties,
-            pluginProperties: pluginPropertiesByPath[lowerPath] ?? [:],
-            propertyRegistry: propertyRegistry,
+            resolvedProperties: properties(for: entry.path),
             roster: roster
         )
     }

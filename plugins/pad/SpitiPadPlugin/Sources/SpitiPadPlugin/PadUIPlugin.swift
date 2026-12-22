@@ -174,7 +174,7 @@ public final class PadUIPlugin:
                 title: "Comment Here",
                 subtitle: "Start an anchored comment thread on the current note",
                 systemImage: "text.bubble",
-                perform: { [weak context] _ in
+                perform: { [weak context] _, _ in
                     guard let context else { return .handled }
                     let range: Range<Int>
                     if let sel = context.editor.currentSelection, sel.logicalPath == activePath {
@@ -198,7 +198,7 @@ public final class PadUIPlugin:
                 title: "Annotations",
                 subtitle: "Browse highlights and discussions on this note",
                 systemImage: "highlighter",
-                perform: { [weak self, weak context] _ in
+                perform: { [weak self, weak context] _, _ in
                     guard let self, let context else { return .handled }
                     self.presentThreadsSheet(for: activePath, context: context)
                     return .handled

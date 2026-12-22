@@ -40,9 +40,25 @@ struct HotkeysSettingsView: View {
         }
     }
 
+    private var filteredLayoutCommands: [DynamicLayoutCommand] {
+        guard !keymap.dynamicLayoutCommands.isEmpty else { return [] }
+        guard isSearching else { return keymap.dynamicLayoutCommands }
+        let query = trimmedQuery
+        return keymap.dynamicLayoutCommands.filter { cmd in
+            if cmd.title.localizedCaseInsensitiveContains(query) { return true }
+            if let binding = keymap.binding(for: cmd.target) {
+                if binding.displayString.localizedCaseInsensitiveContains(query) { return true }
+                if binding.accessibilityLabel.localizedCaseInsensitiveContains(query) { return true }
+            }
+            return false
+        }
+    }
+
     private var nonPresetCustomEntries: [CustomShortcutEntry] {
-        keymap.customShortcutEntries.filter { entry in
+        let layoutTargets = Set(keymap.dynamicLayoutCommands.map(\.target))
+        return keymap.customShortcutEntries.filter { entry in
             if case .launcherPreset = entry.target { return false }
+            if layoutTargets.contains(entry.target) { return false }
             return true
         }
     }
@@ -59,6 +75,38 @@ struct HotkeysSettingsView: View {
             return false
         }
     }
+
+    #if targetEnvironment(macCatalyst)
+    private static let navigationModifierChordChoices: [NavigationModifiers?] = [
+        nil,
+        [.command],
+        [.shift],
+        [.option],
+        [.control],
+        [.command, .shift],
+        [.command, .option],
+        [.shift, .option],
+        [.control, .shift],
+        [.control, .option],
+    ]
+
+    private var filteredNavigationModifierActions: [NavigationModifierAction] {
+        guard isSearching else { return NavigationModifierAction.allCases }
+        let query = trimmedQuery
+        if "Navigation Modifiers".localizedCaseInsensitiveContains(query) {
+            return NavigationModifierAction.allCases
+        }
+        return NavigationModifierAction.allCases.filter { action in
+            if action.title.localizedCaseInsensitiveContains(query) { return true }
+            if action.feedforwardSuffix.localizedCaseInsensitiveContains(query) { return true }
+            if let mods = keymap.navigationModifiers.modifiers(for: action) {
+                if mods.displaySymbols.localizedCaseInsensitiveContains(query) { return true }
+                if mods.accessibilityNames.joined(separator: " ").localizedCaseInsensitiveContains(query) { return true }
+            }
+            return false
+        }
+    }
+    #endif
 
     private var visibleCategories: [HotkeyCategory] {
         keymap.availableCategories.filter { category in
@@ -103,10 +151,38 @@ struct HotkeysSettingsView: View {
 
     var body: some View {
         List {
+            #if targetEnvironment(macCatalyst)
+            if !filteredNavigationModifierActions.isEmpty {
+                Section {
+                    ForEach(filteredNavigationModifierActions) { action in
+                        navigationModifierRow(for: action)
+                    }
+                    if keymap.hasCustomizedNavigationModifiers {
+                        Button("Reset Navigation Modifiers") {
+                            keymap.resetNavigationModifiers()
+                        }
+                        .accessibilityIdentifier("hotkeys-reset-navigation-modifiers")
+                    }
+                } header: {
+                    Text("Navigation Modifiers")
+                } footer: {
+                    Text("Hold a modifier while clicking links, notes, groups, or pressing Return in the Launcher to choose where they open.")
+                }
+            }
+            #endif
+
             if !filteredPresets.isEmpty {
                 Section("Saved Launcher Commands") {
                     ForEach(filteredPresets) { preset in
                         presetRow(for: preset)
+                    }
+                }
+            }
+
+            if !filteredLayoutCommands.isEmpty {
+                Section("Layouts") {
+                    ForEach(filteredLayoutCommands) { cmd in
+                        layoutCommandRow(for: cmd)
                     }
                 }
             }
@@ -147,7 +223,12 @@ struct HotkeysSettingsView: View {
         }
         .listStyle(.insetGrouped)
         .overlay {
-            if visibleCategories.isEmpty && filteredCustomEntries.isEmpty && filteredPresets.isEmpty && isSearching {
+            #if targetEnvironment(macCatalyst)
+            let hasNavMatches = !filteredNavigationModifierActions.isEmpty
+            #else
+            let hasNavMatches = false
+            #endif
+            if !hasNavMatches && visibleCategories.isEmpty && filteredCustomEntries.isEmpty && filteredPresets.isEmpty && isSearching {
                 ContentUnavailableView.search(text: trimmedQuery)
             }
         }
@@ -253,6 +334,89 @@ struct HotkeysSettingsView: View {
     }
 
     // MARK: - Rows
+
+    #if targetEnvironment(macCatalyst)
+    @ViewBuilder
+    private func navigationModifierRow(for action: NavigationModifierAction) -> some View {
+        let current = keymap.navigationModifiers.modifiers(for: action)
+        let choices: [NavigationModifiers?] = {
+            if let current, !Self.navigationModifierChordChoices.contains(current) {
+                return Self.navigationModifierChordChoices + [current]
+            }
+            return Self.navigationModifierChordChoices
+        }()
+        let selection = Binding<NavigationModifiers?>(
+            get: { keymap.navigationModifiers.modifiers(for: action) },
+            set: { keymap.setNavigationModifiers($0, for: action) }
+        )
+
+        Picker(selection: selection) {
+            ForEach(choices, id: \.self) { choice in
+                if let choice {
+                    Text(choice.displaySymbols)
+                        .tag(Optional(choice))
+                } else {
+                    Text("None")
+                        .tag(Optional<NavigationModifiers>.none)
+                }
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(action.title)
+                    if current != action.defaultModifiers {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 6, height: 6)
+                            .accessibilityLabel("Customized")
+                    }
+                }
+                Text("Open \(action.feedforwardSuffix)")
+                    .font(.caption)
+                    .foregroundStyle(HighContrastTint.secondaryText)
+            }
+        }
+        .pickerStyle(.menu)
+        .accessibilityIdentifier("hotkey-nav-modifier-\(action.rawValue)")
+    }
+    #endif
+
+    @ViewBuilder
+    private func layoutCommandRow(for cmd: DynamicLayoutCommand) -> some View {
+        let target = cmd.target
+        let isRecordingThis = (recordingTarget == target)
+        let binding = keymap.binding(for: target)
+
+        hotkeyRowContainer(
+            title: cmd.title,
+            subtitle: nil,
+            isStale: false,
+            isCustomized: binding != nil,
+            isRecording: isRecordingThis,
+            binding: binding,
+            canResetToDefault: false,
+            accessibilityID: "hotkey-row-\(cmd.id)",
+            onReset: {},
+            onToggleRecord: {
+                if isRecordingThis { stopRecording() } else { startRecording(for: target, title: cmd.title) }
+            }
+        )
+        .contextMenu {
+            Button {
+                startRecording(for: target, title: cmd.title)
+            } label: {
+                Label("Record Shortcut", systemImage: "keyboard")
+            }
+            if binding != nil {
+                Button(role: .destructive) {
+                    if isRecordingThis { stopRecording() }
+                    keymap.setBinding(nil, for: target)
+                } label: {
+                    Label("Clear Shortcut", systemImage: "xmark.circle")
+                }
+            }
+        }
+    }
 
     @ViewBuilder
     private func presetRow(for preset: LauncherPreset) -> some View {

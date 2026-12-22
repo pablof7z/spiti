@@ -318,27 +318,6 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         }
     }
 
-    func setPinned(_ pinned: Bool, path: String) throws {
-        try store.setPinned(pinned, path: path)
-        if isLinked {
-            store.notes.nudgeSync()
-        }
-    }
-
-    func setArchived(_ archived: Bool, path: String) throws {
-        try store.setArchived(archived, path: path)
-        if isLinked {
-            store.notes.nudgeSync()
-        }
-    }
-
-    func saveViewNote(_ view: WorkspaceView, at path: String) throws {
-        try store.saveViewNote(view, at: path)
-        if isLinked {
-            store.notes.nudgeSync()
-        }
-    }
-
     func setActive(_ active: Bool) {
         store.setAppActive(active)
         guard active != self.active else { return }
@@ -427,11 +406,13 @@ final class WorkspaceSyncCoordinator: ObservableObject {
 
     private func applyGroupPresence(from notes: LocalNotes) {
         let rawNotes = (try? notes.groupPresence()) ?? []
+        let propertyValues = Dictionary(uniqueKeysWithValues: rawNotes.map { ($0.path, $0.properties) })
         if let roster = store.roster {
             let filtered = roster.filteredGroupPresence(rawNotes)
             store.updateGroupPresence(
                 infoByPath: filtered.infoByPath,
-                activeByPath: filtered.activeByPath
+                activeByPath: filtered.activeByPath,
+                propertiesByPath: propertyValues
             )
         } else {
             var infoByPath: [String: NotePresenceInfo] = [:]
@@ -447,7 +428,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
                     )
                 }
             }
-            store.updateGroupPresence(infoByPath: infoByPath, activeByPath: activeByPath)
+            store.updateGroupPresence(infoByPath: infoByPath, activeByPath: activeByPath, propertiesByPath: propertyValues)
         }
     }
 

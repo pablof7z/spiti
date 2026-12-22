@@ -8,7 +8,6 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import io.f7z.spiti.domain.views.WorkspaceView
-import io.f7z.spiti.domain.views.ViewDocument
 import io.f7z.spiti.domain.views.ViewEvaluator
 import io.f7z.spiti.domain.views.ViewPresentation
 import io.f7z.spiti.domain.views.toCalendarMirrorEvent
@@ -138,6 +137,11 @@ class DeviceCalendarMirror(
                 if (saveMode(key, CalendarMirrorMode.REMOVE_PENDING)) removePending(key)
                 return
             }
+            val validationError = ViewEvaluator.validationError(view, state.index)
+            if (validationError != null) {
+                setMessage(key, "$validationError The calendar has kept its last events.")
+                return
+            }
             if (!hasPermissions()) {
                 setMessage(key, "Allow Calendar access to update this mirror.")
                 return
@@ -151,6 +155,8 @@ class DeviceCalendarMirror(
                     textForPath = { state.notesMap[it].orEmpty() },
                     currentMemberId = roster?.currentMemberId,
                     currentMemberNames = setOfNotNull(member?.name, member?.let { roster?.let(it::choiceLabel) }),
+                    roster = roster,
+                    groupPresenceByPath = state.groupPresenceByPath,
                 ),
             ).calendarItems
             provider.reconcile(key, "Spiti+ · ${state.resolvedGroupTitle} · ${view.title}", items.map {
@@ -168,7 +174,7 @@ class DeviceCalendarMirror(
         state.viewDefinition(key.viewId) ?: state.allViews.firstOrNull { it.id == key.viewId }
 
     private fun resolve(key: CalendarMirrorKey, state: WorkspaceUiState, definition: WorkspaceView): WorkspaceView? =
-        ViewDocument.resolve(definition) { state.viewDefinition(it, definition.id) }.resolvedView
+        state.resolveViewForExecution(definition).resolvedView
 
     private fun removePending(key: CalendarMirrorKey) {
         if (!hasPermissions()) {
@@ -211,7 +217,9 @@ class DeviceCalendarMirror(
             previous.fileViews == next.fileViews &&
             previous.sharedPathSettings == next.sharedPathSettings &&
             previous.roster == next.roster &&
-            previous.notesMap == next.notesMap
+            previous.notesMap == next.notesMap &&
+            previous.index.resolvedPropertiesByPath == next.index.resolvedPropertiesByPath &&
+            previous.groupPresenceByPath == next.groupPresenceByPath
 
     companion object {
         val REQUIRED_PERMISSIONS = arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)

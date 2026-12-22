@@ -68,6 +68,11 @@ struct NoteChangesView: View {
         .onChange(of: store.revisionTick) { _, _ in
             loadChanges()
         }
+        .onReceive(store.plainProseEditSubject) { editedPaths in
+            if editedPaths.contains(path) {
+                loadChanges()
+            }
+        }
     }
 
     @ViewBuilder

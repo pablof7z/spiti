@@ -4,89 +4,146 @@ use std::{
     process::{Command, Stdio},
 };
 
-use anyhow::{Context, Result, bail, ensure};
-use notes_peer::{logical_path::PathResolver, workspace_path::WorkspacePath};
-use serde_json::Value;
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
 use spiti_host::{
-    cli_path::{missing_note_error, resolve_existing_with_hint, sanitize_search_result},
     control_socket::ControlRequest,
+    search_engine::{EvaluatedSearch, QueryRead},
 };
-use uuid::Uuid;
 
-use super::{MAX_STDIN_BYTES, print_json, read_text, resolve_group, rpc};
-use crate::spiti_cli::SearchArgs;
+use super::{MAX_STDIN_BYTES, print_json, read_text, rpc};
+use crate::spiti_cli::{ListArgs, NoteQueryArgs, ReadArgs, SearchArgs};
 
 pub(crate) async fn search(socket: &Path, selector: Option<&str>, args: SearchArgs) -> Result<()> {
-    let mut view = None;
-    let mut view_path = None;
-    if let Some(raw) = args.view.as_deref() {
-        if raw != "-" && !Path::new(raw).is_file() {
-            view_path = Some(raw.to_string());
-        } else {
-            view = Some(read_view(raw)?);
+    let (view, view_path) = match args.view.as_deref() {
+        Some(path) if path == "-" || Path::new(path).is_file() => (Some(read_view(path)?), None),
+        Some(path) => (None, Some(path.to_owned())),
+        None => (None, None),
+    };
+    let evaluated = evaluate(
+        socket,
+        selector,
+        Query {
+            view,
+            view_path,
+            text: args.text,
+            member_id: args.as_member,
+            time_zone: args.time_zone,
+            overlay: None,
+        },
+    )
+    .await?;
+    print_json(&evaluated.into_search_result())
+}
+
+struct Query {
+    view: Option<Value>,
+    view_path: Option<String>,
+    text: Option<String>,
+    member_id: Option<String>,
+    time_zone: Option<String>,
+    overlay: Option<Value>,
+}
+
+impl Query {
+    fn notes(args: NoteQueryArgs, prefix: Option<&str>, include_view_notes: bool) -> Result<Self> {
+        let mut rules = Vec::new();
+        if let Some(prefix) = prefix {
+            rules.push(json!(["path", "under", prefix]));
+        }
+        if let Some(member) = args.created_by {
+            ensure!(!member.trim().is_empty(), "--created-by requires a member");
+            rules.push(json!(["property:created_by", "=", member]));
+        }
+        for rule in args.rules {
+            let rule = serde_json::from_str::<Value>(&rule).context("invalid --where View rule")?;
+            ensure!(rule.is_array(), "--where requires a View rule array");
+            rules.push(rule);
+        }
+        let view = args.query_file.as_deref().map(read_view).transpose()?;
+        Ok(Self {
+            view,
+            view_path: args.view,
+            text: None,
+            member_id: args.as_member,
+            time_zone: args.time_zone,
+            overlay: Some(json!({
+                "filter": {"all": rules},
+                "sort": args.sort,
+                "limit": args.limit,
+                "includeViewNotes": include_view_notes,
+            })),
+        })
+    }
+}
+
+pub(crate) async fn list_query(socket: &Path, group: Option<&str>, args: ListArgs) -> Result<()> {
+    let evaluated = evaluate(
+        socket,
+        group,
+        Query::notes(args.query, args.prefix.as_deref(), true)?,
+    )
+    .await?;
+    let notes = evaluated.list()?;
+    if args.json {
+        print_json(&json!({"version": 1, "group": evaluated.group, "notes": notes}))?;
+    } else {
+        for note in notes {
+            println!("{}", note.path);
         }
     }
-    let text = args.text;
-    let member_id = args.as_member;
-    let time_zone = args.time_zone;
+    Ok(())
+}
 
+pub(crate) async fn read_query(socket: &Path, group: Option<&str>, args: ReadArgs) -> Result<()> {
     ensure!(
-        view.is_some()
-            || view_path.is_some()
-            || text.as_deref().is_some_and(|t| !t.trim().is_empty()),
+        args.path.is_none(),
+        "use either a note path or query options"
+    );
+    ensure!(args.depth.is_none(), "--depth requires an exact note path");
+    let evaluated = evaluate(socket, group, Query::notes(args.query, None, false)?).await?;
+    match evaluated.read(args.json)? {
+        QueryRead::Json(note) => print_json(&note)?,
+        QueryRead::Markdown(text) => print!("{text}"),
+    }
+    Ok(())
+}
+
+async fn evaluate(socket: &Path, group: Option<&str>, query: Query) -> Result<EvaluatedSearch> {
+    ensure!(
+        query.view.is_some()
+            || query.view_path.is_some()
+            || query.overlay.is_some()
+            || query.text.as_deref().is_some_and(|t| !t.trim().is_empty()),
         "supply --view FILE_OR_PATH or non-empty --text TEXT"
     );
 
     let engine = spiti_host::search_engine::resolve_search_engine_path()?;
-    let (group_id, group_label) = resolve_group(socket, selector).await?;
     let mut snapshot = rpc(
         socket,
         &ControlRequest::SearchSnapshot {
-            group_id,
-            view: if view_path.is_none() {
-                view.clone()
-            } else {
-                None
-            },
-            member_id: member_id.map(|id| id.to_string()),
+            group: group.map(str::to_owned),
+            view_path: query.view_path.clone(),
         },
     )
     .await?;
-    ensure!(
-        snapshot
-            .get("group_id")
-            .and_then(Value::as_str)
-            .and_then(|id| Uuid::parse_str(id).ok())
-            == Some(group_id),
-        "peer response used an unexpected search group"
-    );
-    let snapshot_paths: Vec<WorkspacePath> = snapshot
-        .get("catalogPaths")
-        .and_then(Value::as_array)
-        .context("peer search snapshot is missing the path catalog")?
-        .iter()
-        .filter_map(Value::as_str)
-        .filter_map(|path| WorkspacePath::parse(path).ok())
-        .collect();
-    let resolver = PathResolver::new(&snapshot_paths);
-    let resolved_view_path = if let Some(raw_vp) = view_path.as_deref() {
-        let (logical, existing, hint) = resolve_existing_with_hint(raw_vp, &resolver)
-            .with_context(|| {
-                format!("could not open view file or resolve workspace note '{raw_vp}'")
-            })?;
-        let Some(resolved) = existing else {
-            bail!("{}", missing_note_error(&logical, hint.as_ref()));
-        };
-        Some(resolved.as_str().to_owned())
-    } else {
-        None
+    snapshot["view"] = query.view.unwrap_or(Value::Null);
+    snapshot["extraText"] = serde_json::to_value(query.text)?;
+    snapshot["timeZone"] = serde_json::to_value(query.time_zone)?;
+    snapshot["noteQuery"] = query.overlay.unwrap_or(Value::Null);
+    let member_id = match query.member_id {
+        Some(id) => Some(id),
+        None => match std::env::var("AGENT_NSEC") {
+            Ok(raw) if !raw.trim().is_empty() => {
+                let key = notes_peer::nostr_identity::NostrKeypair::from_nsec(&raw)
+                    .map_err(|_| anyhow::anyhow!("invalid AGENT_NSEC"))?;
+                Some(key.npub())
+            }
+            _ => None,
+        },
     };
-    snapshot["view"] = view.unwrap_or(Value::Null);
-    snapshot["viewPath"] = serde_json::to_value(resolved_view_path)?;
-    snapshot["extraText"] = serde_json::to_value(text.as_deref())?;
-    snapshot["timeZone"] = serde_json::to_value(time_zone.as_deref())?;
-    if let Some(member_id) = member_id {
-        snapshot["memberId"] = member_id.to_string().into();
+    if let Some(id) = member_id {
+        snapshot["memberId"] = id.into();
     }
 
     let mut child = Command::new(engine)
@@ -102,11 +159,9 @@ pub(crate) async fn search(socket: &Path, selector: Option<&str>, args: SearchAr
     let output = child.wait_with_output()?;
     ensure!(output.status.success(), "Spiti search evaluator failed");
     write.context("send query to search evaluator")?;
-    let mut result: Value =
+    let result =
         serde_json::from_slice(&output.stdout).context("invalid data from search evaluator")?;
-    sanitize_search_result(&mut result, &resolver);
-    result["group"] = group_label.into();
-    print_json(&result)
+    EvaluatedSearch::from_snapshot(&snapshot, result)
 }
 
 fn read_view(path: &str) -> Result<Value> {
@@ -114,7 +169,8 @@ fn read_view(path: &str) -> Result<Value> {
         let mut text = String::new();
         stdin()
             .take(MAX_STDIN_BYTES + 1)
-            .read_to_string(&mut text)?;
+            .read_to_string(&mut text)
+            .context("read view JSON from stdin")?;
         ensure!(
             text.len() as u64 <= MAX_STDIN_BYTES,
             "search view exceeds 4 MiB"

@@ -71,8 +71,8 @@ import io.f7z.spiti.domain.views.QuickActionSurface
 import io.f7z.spiti.domain.views.ResolvedQuickAction
 import io.f7z.spiti.domain.views.SettingsPathTarget
 import io.f7z.spiti.domain.views.WorkspaceView
-import io.f7z.spiti.domain.views.ViewDocument
 import io.f7z.spiti.domain.views.ViewResolution
+import io.f7z.spiti.domain.views.ViewEvaluator
 import io.f7z.spiti.domain.workspace.NoteChangeEntry
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import io.f7z.spiti.domain.workspace.WorkspaceScope
@@ -429,7 +429,7 @@ private fun ShellMainContent(
         if (draftDestination != null || activeNotePath == null || !parsedDoc.isView) {
             null
         } else {
-            state.viewDefinition(activeNotePath) ?: ViewDocument.parse(activeNotePath, persistedMarkdown)
+            state.viewDefinitionForStorage(activeNotePath)
         }
     }
 
@@ -872,10 +872,11 @@ private fun ShellMainContent(
                                     state.sharedPathSettings,
                                     state.localSettings,
                                 ),
-                                directorySortContext = remember(state.groupPresenceByPath, state.pathMetadata, state.index.propertyRegistry, state.roster) {
+                                directorySortContext = remember(state.groupPresenceByPath, state.index, state.roster) {
                                     ItemSortContext(
-                                        state.groupPresenceByPath, state.pathMetadata,
-                                        propertyRegistry = state.index.propertyRegistry, roster = state.roster,
+                                        state.groupPresenceByPath,
+                                        roster = state.roster,
+                                        resolvedPropertiesByPath = state.index.resolvedPropertiesByPath,
                                     )
                                 },
                                 initialMarkdown = if (isUnwritten) draftDestination?.draft?.initialMarkdown else null,
@@ -1020,7 +1021,9 @@ private fun WorkspaceViewContent(
         store.saveView(state.activeGroupId, draft, baseline, expectedSource)
     },
     resolve: (WorkspaceView) -> ViewResolution = { draft ->
-        ViewDocument.resolve(draft) { state.viewDefinition(it, draft.id) }
+        val resolution = state.resolveViewForExecution(draft)
+        val validationError = resolution.resolvedView?.let { ViewEvaluator.validationError(it, state.index) }
+        if (validationError == null) resolution else ViewResolution.InvalidDefinition(validationError)
     },
 ) {
     ViewScreen(
@@ -1030,7 +1033,6 @@ private fun WorkspaceViewContent(
         roster = state.roster,
         unseenPaths = state.unseenPaths,
         groupPresenceByPath = state.groupPresenceByPath,
-        pathMetadata = state.pathMetadata,
         sortFields = io.f7z.spiti.ui.views.buildSortFields(state.index.allPropertyKeys, store.pluginHost.computedPropertyDescriptors),
         sidebarNodes = state.sidebarTree,
         groupId = state.activeGroupId,
@@ -1056,7 +1058,7 @@ private fun WorkspaceViewContent(
     )
 }
 
-private fun WorkspaceUiState.baseViewCandidates(excluding: String?): List<WorkspaceView> = fileViews.values
+private fun WorkspaceUiState.baseViewCandidates(excluding: String?): List<WorkspaceView> = allViews
     .filter { it.extendsPath.isNullOrBlank() && !it.id.equals(excluding, ignoreCase = true) }
     .sortedBy { it.title.lowercase() }
 

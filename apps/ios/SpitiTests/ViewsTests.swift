@@ -27,7 +27,7 @@ final class ViewsTests: XCTestCase {
             textForPath: { _ in "# Test note" },
             modifiedAtForPath: { _ in Date() }
         )
-        let context = ViewEvaluator.Context(index: index, textForPath: { _ in "# Test note" }, currentMemberID: nil)
+        let context = ViewEvaluator.Context(index: index.withResolvedProperties(index.fixtureObservations()), textForPath: { _ in "# Test note" }, currentMemberID: nil)
         for (op, depth, expected) in [
             ("in", 1, ["work/child.md"]),
             ("in", 2, ["work/child.md", "work/nested/deep.md"]),
@@ -150,7 +150,7 @@ final class ViewsTests: XCTestCase {
 
         // Evaluate as Alice
         let aliceContext = ViewEvaluator.Context(
-            index: index,
+            index: index.withResolvedProperties(index.fixtureObservations()),
             textForPath: { texts[$0] ?? "" },
             currentMemberID: aliceID,
             unseenPaths: ["projects/move-to-platy-gialos/movers.md"],
@@ -170,7 +170,7 @@ final class ViewsTests: XCTestCase {
 
         // Evaluate as Bob -> dynamic `current_user` switches from Alice to Bob!
         let bobContext = ViewEvaluator.Context(
-            index: index,
+            index: index.withResolvedProperties(index.fixtureObservations()),
             textForPath: { texts[$0] ?? "" },
             currentMemberID: bobID,
             unseenPaths: ["projects/move-to-platy-gialos/movers.md"],
@@ -308,22 +308,25 @@ final class ViewsTests: XCTestCase {
         try store.reload()
 
         let otherPerson = UUID().uuidString
-        rootNode.pinnedPathsByPerson = [otherPerson: ["notes/packing.md"]]
+        rootNode.raw["pinned_by_person"] = .object([otherPerson: .array([.string("notes/packing.md")])])
         rootNode.appearanceFontSize = .extraLarge
         try store.notes.setPathSettings(path: "/", settingsJson: rootNode.jsonString())
 
-        try store.setPinned(true, path: "notes/groceries.md")
-        XCTAssertTrue(store.isPinned(path: "notes/groceries.md"))
+        try store.setPinned(true, path: "notes/groceries.md", in: .default)
+        XCTAssertTrue(store.isPinned(path: "notes/groceries.md", in: .default))
         XCTAssertFalse(NoteDocument(store.text(for: "notes/groceries.md")).isPinned)
 
         let rootAfter = LayeredSettingsResolver.rootSharedNode(in: store.sharedPathSettings).node
         XCTAssertEqual(rootAfter.appearanceFont, .serif)
         XCTAssertEqual(rootAfter.appearanceFontSize, .extraLarge)
-        XCTAssertEqual(rootAfter.pinnedPathsByPerson[otherPerson], ["notes/packing.md"])
-        XCTAssertTrue(rootAfter.pinnedPathsByPerson[store.currentPinPersonKey]?.contains("notes/groceries.md") == true)
+        XCTAssertEqual(
+            rootAfter.raw["pinned_by_person"],
+            .object([otherPerson: .array([.string("notes/packing.md")])])
+        )
+        XCTAssertTrue(store.pinnedPaths(for: .default).contains("notes/groceries.md"))
 
-        try store.setPinned(false, path: "notes/groceries.md")
-        XCTAssertFalse(store.isPinned(path: "notes/groceries.md"))
+        try store.setPinned(false, path: "notes/groceries.md", in: .default)
+        XCTAssertFalse(store.isPinned(path: "notes/groceries.md", in: .default))
     }
 
     func testCreatedAtOwnedByLoroAndNotStampedInFrontmatter() throws {
@@ -362,7 +365,7 @@ final class ViewsTests: XCTestCase {
         let missingEval = ViewEvaluator.evaluate(
             view: recentView,
             context: ViewEvaluator.Context(
-                index: missingIndex,
+                index: missingIndex.withResolvedProperties(missingIndex.fixtureObservations()),
                 textForPath: { _ in "# Legacy\nNo created_at" },
                 currentMemberID: nil
             )
@@ -400,7 +403,7 @@ final class ViewsTests: XCTestCase {
         let eval = ViewEvaluator.evaluate(
             view: doneView,
             context: ViewEvaluator.Context(
-                index: store.index,
+                index: store.index.withResolvedProperties(store.index.fixtureObservations()),
                 textForPath: { store.text(for: $0) },
                 currentMemberID: nil,
                 unseenPaths: ["Projects/DoneList.md"] // mixed case
@@ -1119,7 +1122,7 @@ final class ViewsTests: XCTestCase {
             roster: roster
         )
         let context = ViewEvaluator.Context(
-            index: index,
+            index: index.withResolvedProperties(index.fixtureObservations()),
             textForPath: { texts[$0] ?? "" },
             currentMemberID: pabloID,
             roster: roster,
@@ -1288,13 +1291,13 @@ final class ViewsTests: XCTestCase {
         )
 
         // 1. `@me` matches only currentMemberID (Pablo), never `James` (contains "me").
-        let ctx = ViewEvaluator.Context(index: index, textForPath: { texts[$0] ?? "" }, currentMemberID: pabloID, roster: roster, now: now)
+        let ctx = ViewEvaluator.Context(index: index.withResolvedProperties(index.fixtureObservations()), textForPath: { texts[$0] ?? "" }, currentMemberID: pabloID, roster: roster, now: now)
         let atMe = ViewEvaluator.evaluate(view: WorkspaceView(id: "s", title: "S", viewAs: .notes), extraSearchText: "@me", context: ctx)
         XCTAssertEqual(atMe.matchingNotePaths, Set(["pablo.md", "fix-sink.md", "parent.md"]))
         XCTAssertFalse(atMe.matchingNotePaths.contains("james.md"))
 
         // 2. `@me` with nil currentMemberID must not match `James`.
-        let nilCtx = ViewEvaluator.Context(index: index, textForPath: { texts[$0] ?? "" }, currentMemberID: nil, roster: roster, now: now)
+        let nilCtx = ViewEvaluator.Context(index: index.withResolvedProperties(index.fixtureObservations()), textForPath: { texts[$0] ?? "" }, currentMemberID: nil, roster: roster, now: now)
         let atMeNil = ViewEvaluator.evaluate(view: WorkspaceView(id: "s", title: "S", viewAs: .notes), extraSearchText: "@me", context: nilCtx)
         XCTAssertTrue(atMeNil.matchingNotePaths.isEmpty)
 
@@ -1314,7 +1317,7 @@ final class ViewsTests: XCTestCase {
         XCTAssertEqual(todosResult.matchingNotePaths, Set(["parent.md"]))
     }
 
-    func testViewParsingAndResolutionAreDeterministic() {
+    func testViewParsingAndResolutionAreDeterministic() throws {
         // 1. View note with no spiti-view code fence.
         let bareMarkdown = """
         ---
@@ -1363,14 +1366,16 @@ final class ViewsTests: XCTestCase {
         }
         ```
         """
-        let childA = ViewDocument.parse(path: "views/child.md", markdown: childMarkdown)!
-        let childB = ViewDocument.parse(path: "views/child.md", markdown: childMarkdown)!
-        let resolvedA = ViewDocument.resolve(childA) { path in
-            path == "views/all.md" ? ViewDocument.parse(path: path, markdown: noWhereMarkdown) : nil
+        func resolveChild() throws -> WorkspaceView {
+            try ViewDocument.executionView(
+                path: "views/child.md", markdown: childMarkdown, directory: CanonicalLogicalPath("/views")
+            ) { path in
+                guard path == "views/all.md" else { return nil }
+                return (path, noWhereMarkdown, CanonicalLogicalPath("/views"))
+            }
         }
-        let resolvedB = ViewDocument.resolve(childB) { path in
-            path == "views/all.md" ? ViewDocument.parse(path: path, markdown: noWhereMarkdown) : nil
-        }
+        let resolvedA = try resolveChild()
+        let resolvedB = try resolveChild()
         XCTAssertEqual(resolvedA, resolvedB)
 
         // 4. Legacy date preset expansion in `where` produces deterministic IDs.
@@ -1508,7 +1513,7 @@ final class ViewsTests: XCTestCase {
         let result = ViewEvaluator.evaluate(
             view: parsed,
             context: ViewEvaluator.Context(
-                index: index,
+                index: index.withResolvedProperties(index.fixtureObservations()),
                 textForPath: { texts[$0] ?? "" },
                 currentMemberID: nil,
                 roster: nil,
@@ -1631,7 +1636,7 @@ final class ViewsTests: XCTestCase {
         let createdView = try XCTUnwrap(ViewDocument.parse(path: "views/recent.md", markdown: createdMarkdown))
         let createdRes = ViewEvaluator.evaluate(
             view: createdView,
-            context: ViewEvaluator.Context(index: index, textForPath: { texts[$0] ?? "" }, currentMemberID: nil, roster: nil, now: now)
+            context: ViewEvaluator.Context(index: index.withResolvedProperties(index.fixtureObservations()), textForPath: { texts[$0] ?? "" }, currentMemberID: nil, roster: nil, now: now)
         )
         XCTAssertEqual(createdRes.matchingNotePaths, Set(["recent.md"]))
         if case .rule(let r) = createdView.filter.children.first {
@@ -1662,7 +1667,7 @@ final class ViewsTests: XCTestCase {
         let propView = try XCTUnwrap(ViewDocument.parse(path: "views/silly.md", markdown: propMarkdown))
         let propRes = ViewEvaluator.evaluate(
             view: propView,
-            context: ViewEvaluator.Context(index: index, textForPath: { texts[$0] ?? "" }, currentMemberID: nil, roster: nil, now: now)
+            context: ViewEvaluator.Context(index: index.withResolvedProperties(index.fixtureObservations()), textForPath: { texts[$0] ?? "" }, currentMemberID: nil, roster: nil, now: now)
         )
         XCTAssertEqual(propRes.matchingNotePaths, Set(["recent.md"]))
         if case .rule(let r) = propView.filter.children.first {

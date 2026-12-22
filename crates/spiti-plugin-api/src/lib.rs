@@ -56,6 +56,9 @@ pub struct PluginPropertyDescriptor {
     pub key: &'static str,
     pub label: &'static str,
     pub kind: PluginPropertyKind,
+    /// The value is supplied by the live client provider, outside the persisted checkpoint.
+    #[serde(default)]
+    pub live_only: bool,
 }
 
 /// Static metadata describing a compiled Rust plugin.

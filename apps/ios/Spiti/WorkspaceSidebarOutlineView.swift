@@ -18,6 +18,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     var unseenPaths: Set<String> = []
     var recentlyOpenedAtByPath: [String: Date] = [:]
     var collapseWindowForDirectory: ((String) -> FolderCollapseWindow)? = nil
+    var liveUpdatedAtForPath: ((String) -> Date?)? = nil
     var hasUnseenContacts: Bool = false
     var folderIconImage: ((String) -> UIImage?)? = nil
     var noteIconImage: ((String, String?) -> UIImage?)? = nil
@@ -26,6 +27,13 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     @Binding var expandedNodeIDs: Set<String>
     var scrollToSelectionToken: Int = 0
     var selectedFilterPaths: Set<String> = []
+    var isMultiRoot: Bool = false
+    var emptyRootsLayoutName: String? = nil
+    var onAddRootsForEmptyLayout: (() -> Void)? = nil
+    var onSwitchToDefaultLayout: (() -> Void)? = nil
+    var customLayoutsForMenu: [WorkspaceLayoutDefinition] = []
+    var onAddFolderToLayout: ((String, WorkspaceLayoutID) -> Void)? = nil
+    var onOpenFolderInNewLayout: ((String) -> Void)? = nil
     var onToggleFilterPath: ((String) -> Void)? = nil
     var hoistRootPath: String? = nil
     var onSelectHoistRoot: ((String?) -> Void)? = nil
@@ -63,6 +71,11 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.onOpenInSplit = onOpenInSplit
         controller.onOpenInNewTab = onOpenInNewTab
         controller.onOpenInNewWindow = onOpenInNewWindow
+        controller.onAddRootsForEmptyLayout = onAddRootsForEmptyLayout
+        controller.onSwitchToDefaultLayout = onSwitchToDefaultLayout
+        controller.onAddFolderToLayout = onAddFolderToLayout
+        controller.onOpenFolderInNewLayout = onOpenFolderInNewLayout
+        controller.customLayoutsForMenu = customLayoutsForMenu
         controller.onExpandedChange = { updated in
             if expandedNodeIDs != updated {
                 expandedNodeIDs = updated
@@ -72,6 +85,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.noteIconImage = noteIconImage
         controller.quickActionsForPath = quickActionsForPath
         controller.collapseWindowForDirectory = collapseWindowForDirectory
+        controller.liveUpdatedAtForPath = liveUpdatedAtForPath
         controller.update(
             mode: mode,
             tree: tree,
@@ -86,6 +100,8 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             expandedNodeIDs: expandedNodeIDs,
             scrollToSelectionToken: scrollToSelectionToken,
             selectedFilterPaths: selectedFilterPaths,
+            isMultiRoot: isMultiRoot,
+            emptyRootsLayoutName: emptyRootsLayoutName,
             hoistRootPath: hoistRootPath,
             extraContentInsets: extraContentInsets
         )
@@ -109,10 +125,16 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.onOpenInSplit = onOpenInSplit
         controller.onOpenInNewTab = onOpenInNewTab
         controller.onOpenInNewWindow = onOpenInNewWindow
+        controller.onAddRootsForEmptyLayout = onAddRootsForEmptyLayout
+        controller.onSwitchToDefaultLayout = onSwitchToDefaultLayout
+        controller.onAddFolderToLayout = onAddFolderToLayout
+        controller.onOpenFolderInNewLayout = onOpenFolderInNewLayout
+        controller.customLayoutsForMenu = customLayoutsForMenu
         controller.folderIconImage = folderIconImage
         controller.noteIconImage = noteIconImage
         controller.quickActionsForPath = quickActionsForPath
         controller.collapseWindowForDirectory = collapseWindowForDirectory
+        controller.liveUpdatedAtForPath = liveUpdatedAtForPath
         controller.onExpandedChange = { updated in
             if expandedNodeIDs != updated {
                 expandedNodeIDs = updated
@@ -132,6 +154,8 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             expandedNodeIDs: expandedNodeIDs,
             scrollToSelectionToken: scrollToSelectionToken,
             selectedFilterPaths: selectedFilterPaths,
+            isMultiRoot: isMultiRoot,
+            emptyRootsLayoutName: emptyRootsLayoutName,
             hoistRootPath: hoistRootPath,
             extraContentInsets: extraContentInsets
         )
@@ -1160,6 +1184,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     private var expandedCollapsedLeafParents: Set<String> = []
     private var recentlyOpenedAtByLowerPath: [String: Date] = [:]
     var collapseWindowForDirectory: ((String) -> FolderCollapseWindow)?
+    var liveUpdatedAtForPath: ((String) -> Date?)?
 
     var onSelect: ((WorkspaceSidebarSelection) -> Void)?
     var onToggleFilterPath: ((String) -> Void)?
@@ -1243,6 +1268,13 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     private var mode: WorkspaceSidebarMode = .fullSidebar
     private var showsTopSection: Bool { mode == .fullSidebar || mode == .compactDrawer }
     private var selectedFilterPathsLower: Set<String> = []
+    private var isMultiRoot: Bool = false
+    private var emptyRootsLayoutName: String? = nil
+    var onAddRootsForEmptyLayout: (() -> Void)?
+    var onSwitchToDefaultLayout: (() -> Void)?
+    var customLayoutsForMenu: [WorkspaceLayoutDefinition] = []
+    var onAddFolderToLayout: ((String, WorkspaceLayoutID) -> Void)?
+    var onOpenFolderInNewLayout: ((String) -> Void)?
     private var alreadySelectedNoteIDAtTouchDown: String?
     private var alreadySelectedRowAtTouchDown: RowID?
 
@@ -1487,9 +1519,15 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         expandedNodeIDs: Set<String>,
         scrollToSelectionToken: Int = 0,
         selectedFilterPaths: Set<String> = [],
+        isMultiRoot: Bool = false,
+        emptyRootsLayoutName: String? = nil,
         hoistRootPath: String? = nil,
         extraContentInsets: UIEdgeInsets = .zero
     ) {
+        let isMultiRootChanged = (isMultiRoot != self.isMultiRoot)
+        let emptyRootsChanged = (emptyRootsLayoutName != self.emptyRootsLayoutName)
+        self.isMultiRoot = isMultiRoot
+        self.emptyRootsLayoutName = emptyRootsLayoutName
         desiredExtraContentInsets = extraContentInsets
         applyExtraContentInsetsIfNeeded()
         let modeChanged = (mode != self.mode)
@@ -1520,7 +1558,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         let scrollRequested = (scrollToSelectionToken != currentScrollToSelectionToken)
         currentScrollToSelectionToken = scrollToSelectionToken
 
-        guard modeChanged || treeChanged || hoistChanged || pinnedChanged || expandedChanged || selectionChanged || unseenChanged || recentlyOpenedChanged || selectedFilterPathsChanged || scrollRequested else { return }
+        guard modeChanged || treeChanged || hoistChanged || pinnedChanged || expandedChanged || selectionChanged || unseenChanged || recentlyOpenedChanged || selectedFilterPathsChanged || scrollRequested || isMultiRootChanged || emptyRootsChanged else { return }
         let previousUnseenByNode = unseenKindByNodeID
         let previousUnseenLower = self.unseenPathsLower
         let previousSelectedFilterPathsLower = self.selectedFilterPathsLower
@@ -2905,7 +2943,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             func appendNodes(_ nodes: [WorkspaceSidebarNode], to parent: RowID?, parentKey: String, directory: String) {
                 let displayNodes: [WorkspaceSidebarNode]
                 let collapsedCount: Int
-                if shouldCollapseLeaves {
+                let allowLeafCollapse = shouldCollapseLeaves && !(isMultiRoot && parent == nil)
+                if allowLeafCollapse {
                     let window = collapseWindowForDirectory?(directory) ?? .default
                     let partition = WorkspaceSidebarTree.partitionSiblingsForDisplay(
                         nodes,
@@ -2913,7 +2952,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                         collapseWindow: window,
                         activeNotePaths: activePaths,
                         recentlyOpenedAtByPath: recentlyOpenedAtByLowerPath,
-                        unseenPaths: unseenPathsLower
+                        unseenPaths: unseenPathsLower,
+                        liveUpdatedAtForPath: liveUpdatedAtForPath
                     )
                     displayNodes = partition.visibleNodes
                     collapsedCount = partition.collapsedCount
@@ -2942,7 +2982,36 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             appendNodes(nodesToShow, to: nil, parentKey: rootKey, directory: rootDirectory)
         }
         dataSource.apply(notesSnapshot, to: .notes, animatingDifferences: false)
+        updateEmptyRootsUnavailableConfiguration()
         updateTreeGuidesOverlay()
+    }
+
+    private func updateEmptyRootsUnavailableConfiguration() {
+        if let layoutName = emptyRootsLayoutName, displayedTree.isEmpty, mode != .pathMultiPicker {
+            var config = UIContentUnavailableConfiguration.empty()
+            config.image = UIImage(systemName: "folder.badge.questionmark")
+            config.text = "No active roots in \(layoutName)"
+            config.secondaryText = "The folders in this layout were moved or deleted."
+            if let onAddRootsForEmptyLayout {
+                var addBtn = UIButton.Configuration.borderedProminent()
+                addBtn.title = "Add Roots…"
+                config.button = addBtn
+                config.buttonProperties.primaryAction = UIAction { _ in
+                    onAddRootsForEmptyLayout()
+                }
+            }
+            if let onSwitchToDefaultLayout {
+                var defaultBtn = UIButton.Configuration.borderless()
+                defaultBtn.title = "Switch to Default"
+                config.secondaryButton = defaultBtn
+                config.secondaryButtonProperties.primaryAction = UIAction { _ in
+                    onSwitchToDefaultLayout()
+                }
+            }
+            self.contentUnavailableConfiguration = config
+        } else if self.contentUnavailableConfiguration != nil {
+            self.contentUnavailableConfiguration = nil
+        }
     }
 
     private func rowID(for selection: WorkspaceSidebarSelection?) -> RowID? {
@@ -3445,6 +3514,30 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                         }
                     }
                     actions.append(UIMenu(options: .displayInline, children: quickMenuItems))
+                }
+                if (node.isDirectory || !(node.children?.isEmpty ?? true)),
+                   let scope = WorkspaceLayoutScope.rootScopePath(from: node.logicalPath) {
+                    var layoutActions: [UIMenuElement] = []
+                    if let layouts = self?.customLayoutsForMenu, !layouts.isEmpty, let onAdd = self?.onAddFolderToLayout {
+                        let addChildren = layouts.map { layout in
+                            UIAction(title: layout.name, image: UIImage(systemName: "folder.badge.plus")) { _ in
+                                onAdd(scope, layout.id)
+                            }
+                        }
+                        layoutActions.append(
+                            UIMenu(title: "Add Root to Layout", image: UIImage(systemName: "square.grid.2x2"), children: addChildren)
+                        )
+                    }
+                    if let onOpenNew = self?.onOpenFolderInNewLayout {
+                        layoutActions.append(
+                            UIAction(title: "Open in New Layout…", image: UIImage(systemName: "plus.square.on.square")) { _ in
+                                onOpenNew(scope)
+                            }
+                        )
+                    }
+                    if !layoutActions.isEmpty {
+                        actions.append(UIMenu(options: .displayInline, children: layoutActions))
+                    }
                 }
                 if self?.onOpenAppearance != nil {
                     actions.append(

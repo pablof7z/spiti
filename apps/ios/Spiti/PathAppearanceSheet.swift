@@ -74,9 +74,7 @@ struct PathSettingsSheet: View {
     private var showsGeneralSection: Bool {
         let history = notePath.map { store.exists($0) && store.supportsChangeHistory } ?? false
         let archive = capabilities.contains(.archive) && notePath != nil
-        let pin = capabilities.contains(.pin) && notePath != nil
-        let delete = capabilities.contains(.delete) && notePath != nil
-        return history || archive || pin || delete || showsTitleProperties
+        return history || archive || showsTitleProperties
     }
 
     private var showsAdvancedSection: Bool {
@@ -164,9 +162,6 @@ struct PathSettingsSheet: View {
     }
 
     var body: some View {
-        #if DEBUG && targetEnvironment(simulator)
-        let _ = IdleRenderReview.record("page-settings")
-        #endif
         let validIDs = allSections.map(\.id)
         Group {
             if usesSplitLayout {
@@ -326,7 +321,7 @@ struct PathSettingsSheet: View {
     }
 }
 
-/// Host General section: changes, pin, archive, subtitle keys, and delete.
+/// Host General section: changes, archive, and the keys shown under document titles.
 private struct PathGeneralChangesContentView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
@@ -338,9 +333,7 @@ private struct PathGeneralChangesContentView: View {
     let onRestoredVersion: () -> Void
     let onOpenPath: ((String) -> Void)?
 
-    @Environment(\.dismiss) private var dismiss
     @State private var failure: String?
-    @State private var confirmDelete = false
 
     var body: some View {
         Form {
@@ -361,67 +354,25 @@ private struct PathGeneralChangesContentView: View {
                     .accessibilityIdentifier("note-changes")
                 }
             }
-            if let notePath, capabilities.contains(.pin) || capabilities.contains(.archive) {
+            if let notePath, capabilities.contains(.archive) {
                 Section {
-                    if capabilities.contains(.pin) {
-                        Toggle("Pinned", isOn: Binding(
-                            get: { store.isPinned(path: notePath) },
-                            set: { setPinned($0, path: notePath) }
-                        ))
-                        .toggleStyle(.switch)
-                        .accessibilityIdentifier("note-pin-action")
-                    }
-                    if capabilities.contains(.archive) {
-                        Toggle("Archived", isOn: Binding(
-                            get: { store.isDirectlyArchived(path: notePath) },
-                            set: { setArchived($0, path: notePath) }
-                        ))
-                        .toggleStyle(.switch)
-                        .accessibilityIdentifier("note-archive-action")
-                        if let ancestor = store.archivedAncestorPath(for: notePath) {
-                            Button("Show archived parent") {
-                                onOpenPath?(ancestor)
-                            }
-                            .accessibilityIdentifier("note-open-archived-parent-action")
-                        }
-                    }
+                    archiveControl(for: notePath)
                 }
             }
             if showsTitleProperties {
                 Section {
                     FolderTitleKeysEditor(store: store, sync: sync, target: target)
                 } header: {
-                    Text("Subtitle")
+                    Text("Show under title")
                 } footer: {
-                    Text("Keys included in the subtitle for notes in this folder.")
-                }
-            }
-            if let notePath, capabilities.contains(.delete) {
-                Section {
-                    Button("Delete", role: .destructive) {
-                        confirmDelete = true
-                    }
-                    .accessibilityIdentifier("note-delete-action")
+                    Text("Properties shown beneath document titles in this folder and its subfolders.")
                 }
             }
         }
         .formStyle(.grouped)
-        .confirmationDialog(
-            "Delete this note?",
-            isPresented: $confirmDelete,
-            titleVisibility: .visible
-        ) {
-            Button("Delete Note", role: .destructive) {
-                if let notePath {
-                    deleteNote(notePath)
-                }
-            }
-        } message: {
-            Text("Linked notes will stay in the workspace.")
-        }
         .navigationTitle("General")
         .navigationBarTitleDisplayMode(.inline)
-        .alert("Couldn't update", isPresented: Binding(
+        .alert("Couldn't update archive", isPresented: Binding(
             get: { failure != nil },
             set: { if !$0 { failure = nil } }
         )) {
@@ -431,24 +382,38 @@ private struct PathGeneralChangesContentView: View {
         }
     }
 
-    private func setPinned(_ pinned: Bool, path: String) {
-        let shellTarget = PathActionPolicy.target(for: path, in: store)
-        guard PathActionPolicy.authorize(.pin, for: shellTarget, in: store) else { return }
-        do {
-            try sync.setPinned(pinned, path: path)
-        } catch {
-            failure = error.localizedDescription
-        }
-    }
-
-    private func deleteNote(_ path: String) {
-        let shellTarget = PathActionPolicy.target(for: path, in: store)
-        guard PathActionPolicy.authorize(.delete, for: shellTarget, in: store) else { return }
-        do {
-            try store.softDelete(path)
-            dismiss()
-        } catch {
-            failure = error.localizedDescription
+    @ViewBuilder
+    private func archiveControl(for path: String) -> some View {
+        let action = NoteArchiveMenuAction.resolve(
+            path: path,
+            hasSavedDocument: store.exists(path),
+            isDirectlyArchived: store.isDirectlyArchived(path: path),
+            archivedAncestorPath: store.archivedAncestorPath(for: path)
+        )
+        switch action {
+        case .none:
+            EmptyView()
+        case .archive:
+            Button {
+                setArchived(true, path: path)
+            } label: {
+                Label("Archive", systemImage: "archivebox")
+            }
+            .accessibilityIdentifier("note-archive-action")
+        case .unarchive:
+            Button {
+                setArchived(false, path: path)
+            } label: {
+                Label("Unarchive", systemImage: "tray.and.arrow.up")
+            }
+            .accessibilityIdentifier("note-unarchive-action")
+        case .openArchivedParent(let ancestor):
+            Button {
+                onOpenPath?(ancestor)
+            } label: {
+                Label("Open Archived Parent", systemImage: "arrow.up.forward.square")
+            }
+            .accessibilityIdentifier("note-open-archived-parent-action")
         }
     }
 
@@ -456,7 +421,7 @@ private struct PathGeneralChangesContentView: View {
         let shellTarget = PathActionPolicy.target(for: path, in: store)
         guard PathActionPolicy.authorize(.archive, for: shellTarget, in: store) else { return }
         do {
-            try sync.setArchived(archived, path: path)
+            try store.setArchived(archived, path: path)
         } catch {
             failure = error.localizedDescription
         }
@@ -464,7 +429,7 @@ private struct PathGeneralChangesContentView: View {
 }
 
 extension PathSettingsSectionItem {
-    /// Sidebar Sort / Collapse / Show Archived section contributed only for folder targets.
+    /// Sidebar Sort / Collapse section contributed only for folder targets.
     /// Returns `nil` for leaf notes so per-folder sidebar sort controls never appear on leaf note settings.
     @MainActor
     static func folderSidebarSortSection(
@@ -745,11 +710,9 @@ struct PathAdvancedContentView: View {
 struct FolderSortMenuButton: View {
     let sort: SortSpec
     var collapseWindow: FolderCollapseWindow = .default
-    let showArchived: Bool
     var propertyOptions: [CustomSortKeyOption] = []
     let onSelectSort: (SortSpec) -> Void
     var onSelectCollapseWindow: ((FolderCollapseWindow) -> Void)? = nil
-    let onToggleShowArchived: () -> Void
 
     var body: some View {
         Menu {
@@ -810,36 +773,20 @@ struct FolderSortMenuButton: View {
                 }
             }
 
-            Divider()
-
-            Button {
-                onToggleShowArchived()
-            } label: {
-                if showArchived {
-                    Label("Archived", systemImage: "checkmark")
-                } else {
-                    Text("Archived")
-                }
-            }
         } label: {
             HStack(spacing: 2) {
                 Image(systemName: sort.primary.key.systemImage)
                     .font(.system(size: 11, weight: .regular))
                 Image(systemName: sort.direction.systemImage)
                     .font(.system(size: 9, weight: .medium))
-                if showArchived {
-                    Image(systemName: "archivebox")
-                        .font(.system(size: 10, weight: .regular))
-                        .padding(.leading, 2)
-                }
             }
-            .foregroundStyle(showArchived ? Color.secondary : Color(.tertiaryLabel))
+            .foregroundStyle(Color(.tertiaryLabel))
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(showArchived ? "Sort: \(sort.accessibilityDescription), showing archived" : "Sort: \(sort.accessibilityDescription)")
+        .accessibilityLabel("Sort: \(sort.accessibilityDescription)")
         .accessibilityIdentifier("folder-sort-menu")
     }
 }
@@ -858,10 +805,6 @@ struct PathSortContentView: View {
 
     private var currentCollapseWindow: FolderCollapseWindow {
         store.folderCollapseWindow(forScopePath: target.scopePath)
-    }
-
-    private var showArchived: Bool {
-        store.isShowingArchived(forScopePath: target.scopePath)
     }
 
     private var canEditShared: Bool {
@@ -955,25 +898,6 @@ struct PathSortContentView: View {
                 Text("Collapse Inactive")
             } footer: {
                 Text("When a folder has more than 5 items, hides inactive items in the sidebar behind a subtle expand row.")
-            }
-
-            Section {
-                Toggle(isOn: Binding(
-                    get: { showArchived },
-                    set: { newValue in
-                        store.setShowArchived(newValue, forScopePath: target.scopePath)
-                    }
-                )) {
-                    HStack(spacing: 12) {
-                        SettingsIconBadge(systemImage: "archivebox.fill", color: .gray, size: 24)
-                        Text("Show Archived")
-                            .foregroundStyle(.primary)
-                    }
-                }
-                .toggleStyle(.switch)
-                .accessibilityIdentifier("path-sort-show-archived-toggle")
-            } footer: {
-                Text("Temporarily reveals archived items in this folder's sidebar.")
             }
 
             if let errorMessage {

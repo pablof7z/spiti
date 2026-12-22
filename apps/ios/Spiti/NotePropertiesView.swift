@@ -77,27 +77,6 @@ enum ContactMessagingURL {
 }
 
 enum NotePropertiesView {
-    enum Change {
-        case save(key: String, value: String?, propertyType: PropertyType? = nil, renaming: String? = nil)
-        case remove(key: String)
-        case setIcon(String?)
-        case setArchived(Bool)
-
-        func applying(to source: String) throws -> String {
-            let document = NoteDocument(source)
-            switch self {
-            case .save(let key, let value, let propertyType, let previous):
-                return try document.settingProperty(key: key, value: value, propertyType: propertyType, renaming: previous)
-            case .remove(let key):
-                return try document.removingProperty(key: key)
-            case .setIcon(let icon):
-                return try document.settingIcon(icon)
-            case .setArchived(let archived):
-                return try document.settingArchived(archived)
-            }
-        }
-    }
-
     static func summaryItems(
         for document: NoteDocument,
         roster: HouseholdRoster?,
@@ -252,7 +231,7 @@ struct InlinePropertiesPanel: View {
     var layoutStyle: LayoutStyle = .inline
     var onChangePropertyType: ((String, PropertyType) -> Void)? = nil
     var onOpenPath: ((String) -> Void)? = nil
-    let onChange: (NotePropertiesView.Change) throws -> Void
+    let onChange: (WorkspacePropertyMutation) throws -> Void
     let onHide: () -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -405,7 +384,7 @@ struct InlinePropertiesPanel: View {
                 onSave: { newKey, newValue, effectiveType in
                     let trimmedKey = newKey.trimmingCharacters(in: .whitespacesAndNewlines)
                     let targetKey = trimmedKey.isEmpty ? property.key : trimmedKey
-                    apply(.save(key: targetKey, value: newValue, propertyType: effectiveType, renaming: property.key))
+                    apply(.set(key: targetKey, value: newValue, propertyType: effectiveType, renaming: property.key))
                 },
                 onDelete: {
                     apply(.remove(key: property.key))
@@ -640,7 +619,7 @@ struct InlinePropertiesPanel: View {
                                 Button(choice.choiceLabel(in: roster)) {
                                     guard !trimmedKey.isEmpty else { return }
                                     let ref = choice.reference(in: roster)
-                                    if apply(.save(key: trimmedKey, value: ref, propertyType: .entityMember, renaming: nil)) {
+                                    if apply(.set(key: trimmedKey, value: ref, propertyType: .entityMember, renaming: nil)) {
                                         registerDraftTypeIfExplicit(key: trimmedKey, type: .entityMember)
                                         resetDraft(refocusKey: false)
                                     }
@@ -672,7 +651,7 @@ struct InlinePropertiesPanel: View {
                         ForEach(workspacePaths.prefix(40), id: \.self) { candidatePath in
                             Button(candidatePath) {
                                 guard !trimmedKey.isEmpty else { return }
-                                if apply(.save(key: trimmedKey, value: candidatePath, propertyType: .path, renaming: nil)) {
+                                if apply(.set(key: trimmedKey, value: candidatePath, propertyType: .path, renaming: nil)) {
                                     registerDraftTypeIfExplicit(key: trimmedKey, type: .path)
                                     resetDraft(refocusKey: false)
                                 }
@@ -778,10 +757,6 @@ struct InlinePropertiesPanel: View {
     private func commitDraftProperty(refocusKey: Bool) {
         let key = draftKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return }
-        if hiddenEditablePropertyKeys.contains(PropertySchema.normalizeKey(key)) {
-            issue = "`\(key)` is managed by a plugin and cannot be edited in frontmatter."
-            return
-        }
         let type = effectiveDraftType
         let valueToSave: String
         switch type {
@@ -801,9 +776,9 @@ struct InlinePropertiesPanel: View {
         case .entityMember, .path, .number, .string:
             valueToSave = draftValue.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        registerDraftTypeIfExplicit(key: key, type: type)
         do {
-            try onChange(.save(key: key, value: valueToSave, propertyType: type, renaming: nil))
+            try onChange(.set(key: key, value: valueToSave, propertyType: type, renaming: nil))
+            registerDraftTypeIfExplicit(key: key, type: type)
             resetDraft(refocusKey: refocusKey)
         } catch {
             issue = error.localizedDescription
@@ -823,7 +798,7 @@ struct InlinePropertiesPanel: View {
     }
 
     @discardableResult
-    private func apply(_ change: NotePropertiesView.Change) -> Bool {
+    private func apply(_ change: WorkspacePropertyMutation) -> Bool {
         do {
             try onChange(change)
             return true
@@ -1300,12 +1275,16 @@ private struct InlineTypedPropertyRow: View {
            trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://") {
             Button {
                 #if targetEnvironment(macCatalyst)
-                if let validWeb = WorkspacePath.webURL(from: webURL.absoluteString),
-                   WorkspaceNavigator.handleModifiedWebURLClick(validWeb, surface: .note, openWebLink: openWebLink) {
-                    return
-                }
+                let webLinkHandler = openWebLink
+                #else
+                let webLinkHandler: ((URL, OpenDisposition) -> Void)? = nil
                 #endif
-                openURL(webURL)
+                WorkspaceNavigator.openExternalURL(
+                    webURL,
+                    surface: .note,
+                    openURL: openURL,
+                    openWebLink: webLinkHandler
+                )
             } label: {
                 Image(systemName: "arrow.up.right.square")
                     .font(.subheadline)
@@ -1745,7 +1724,7 @@ struct NotePropertiesInspectorView: View {
     var onChangePropertyType: ((String, PropertyType) -> Void)? = nil
     var onOpenPath: ((String) -> Void)? = nil
     let onSaveIcon: (String?) throws -> Void
-    let onChange: (NotePropertiesView.Change) throws -> Void
+    let onChange: (WorkspacePropertyMutation) throws -> Void
     let onDismiss: () -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize

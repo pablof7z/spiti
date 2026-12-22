@@ -164,6 +164,8 @@ object WorkspacePath {
 
         fun companionDirectory(path: String): String = logicalPath(path).trimStart('/')
 
+        fun containingDirectory(path: String): String = parentDirectory(logicalPath(path)).ifEmpty { "/" }
+
         fun resolveLogical(path: String): String? = logical[comparisonKey("/${path.trim('/')}")]
 
         fun containsLogicalScope(path: String): Boolean {

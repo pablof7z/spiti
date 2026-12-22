@@ -11,10 +11,10 @@ use serde_json::Value;
 
 use crate::{
     cli_path::{missing_note_error, resolve_existing_with_hint},
-    frontmatter::{Frontmatter, Property, normalized_key},
     workspace_peer::FolderWorkspace,
     write_tx::{EditSession, MAX_NOTE_BYTES, ProjectionChanged, save_live_note, sha256_hex},
 };
+use notes_peer::frontmatter::{Frontmatter, Property, format_yaml_scalar, normalized_key};
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -100,6 +100,8 @@ impl Receipt {
 }
 
 struct Note {
+    room: String,
+    document: loro::LoroDoc,
     text: String,
     sha256: String,
     sync: &'static str,
@@ -119,7 +121,8 @@ fn load_note(store: &CheckpointStore, path: &WorkspacePath) -> Result<Option<Not
         entries.len() == 1 && entries[0].path == *path,
         "destination has a different or ambiguous path spelling"
     );
-    let checkpoint = store.load(&format!("note/{}", entries[0].document))?;
+    let room = format!("note/{}", entries[0].document);
+    let checkpoint = store.load(&room)?;
     let text = checkpoint.document.get_text("content").to_string();
     let covered = [&catalog_checkpoint, &checkpoint]
         .into_iter()
@@ -135,7 +138,13 @@ fn load_note(store: &CheckpointStore, path: &WorkspacePath) -> Result<Option<Not
     } else {
         "unconfirmed"
     };
-    Ok(Some(Note { text, sha256, sync }))
+    Ok(Some(Note {
+        room,
+        document: checkpoint.document,
+        text,
+        sha256,
+        sync,
+    }))
 }
 
 fn validate_hash(hash: &str) -> Result<()> {
@@ -180,6 +189,7 @@ pub(crate) async fn execute(
             let result = workspace
                 .with_checkpoint(|store, files| {
                     apply_property(
+                        peer,
                         store,
                         files,
                         &storage_path,
@@ -234,6 +244,7 @@ fn save_page(
 }
 
 fn apply_property(
+    peer: &LocalNotes,
     store: &mut CheckpointStore,
     files: &MarkdownRoot,
     path: &WorkspacePath,
@@ -245,11 +256,39 @@ fn apply_property(
     let Some(note) = current.as_ref() else {
         return Ok(Receipt::new(display_path, "not_found"));
     };
-    let frontmatter = Frontmatter::parse(&note.text)?;
-    let mut properties = frontmatter.properties()?;
     let (key, value, base, is_delete) = match &operation {
         PropertyAction::List | PropertyAction::Get { .. } => {
+            let (projected, unavailable, _) =
+                peer.checkpoint_note_properties(store, &note.room, &note.text, &note.document)?;
+            let mut projected_values = projected.values;
+            let mut properties: Vec<_> = projected
+                .authored
+                .into_iter()
+                .filter_map(|property| {
+                    let observation = projected_values.remove(&normalized_key(&property.key))?;
+                    Some(Property::scalar(
+                        property.key,
+                        property.yaml,
+                        observation.json_scalar(),
+                    ))
+                })
+                .collect();
+            let mut computed = projected_values.into_iter().collect::<Vec<_>>();
+            computed.sort_by(|(left, _), (right, _)| left.cmp(right));
+            for (key, observation) in computed {
+                let value = observation.json_scalar();
+                let yaml = if value.is_null() {
+                    "null".to_owned()
+                } else {
+                    format_yaml_scalar(&value)?
+                };
+                properties.push(Property::scalar(key, yaml, value));
+            }
             if let PropertyAction::Get { key } = &operation {
+                ensure!(
+                    !unavailable.contains(&normalized_key(key)),
+                    "property '{key}' is unavailable in this group"
+                );
                 properties.retain(|property| normalized_key(&property.key) == normalized_key(key));
             }
             let status = if matches!(operation, PropertyAction::Get { .. }) && properties.is_empty()
@@ -276,6 +315,16 @@ fn apply_property(
         !key_id.is_empty() && !key.chars().any(|c| c.is_control()),
         "invalid property key"
     );
+    let frontmatter = Frontmatter::parse(&note.text)?;
+    let properties = frontmatter.properties()?;
+    if !is_delete {
+        ensure!(
+            !notes_peer::property_schema::is_observed_metadata_key(&key_id)
+                && !notes_peer::property_schema::is_plugin_computed_property_key_str(&key_id)
+                && !peer.plugin_owned_property_keys().contains(&key_id),
+            "property '{key}' is computed and cannot be set",
+        );
+    }
     let target = properties
         .iter()
         .find(|property| normalized_key(&property.key) == key_id);

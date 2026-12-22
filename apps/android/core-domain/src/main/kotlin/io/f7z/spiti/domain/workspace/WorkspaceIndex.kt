@@ -6,6 +6,7 @@ import io.f7z.spiti.domain.markdown.MarkdownBlockKind
 import io.f7z.spiti.domain.markdown.MarkdownBlocks
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.markdown.WorkspaceHashtags
+import io.f7z.spiti.domain.views.WorkspaceCalendarItem
 import io.f7z.spiti.domain.views.ItemSortContext
 import io.f7z.spiti.domain.views.ItemSorter
 import io.f7z.spiti.domain.views.SortSpec
@@ -69,9 +70,10 @@ data class WorkspaceEntrySummary(
     val isView: Boolean = false,
     val isDirectlyArchived: Boolean = false,
     val archivedAncestorPath: String? = null,
+    val isDiscoveryAdmitted: Boolean = true,
 ) {
     val id: String get() = path
-    val isArchived: Boolean get() = isDirectlyArchived || archivedAncestorPath != null
+    val isArchived: Boolean get() = !isDiscoveryAdmitted
 
     fun dueLabel(today: LocalDate = LocalDate.now()): DueLabel? {
         val due = dueDate ?: return null
@@ -105,7 +107,27 @@ class WorkspaceIndex(
     val allPropertyKeys: List<String> = emptyList(),
     val summaryPropertyKeys: List<String> = emptyList(),
     val propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
+    val resolvedPropertiesByPath: Map<String, Map<String, ObservedProperty>> = emptyMap(),
+    val unavailablePropertyKeys: Set<String> = emptySet(),
+    private val sourceSearchIndex: WorkspaceSearchIndex? = null,
 ) {
+    fun withLiveProperties(
+        byPath: Map<String, Map<String, ObservedProperty>>,
+        availableKeys: Set<String>,
+    ): WorkspaceIndex {
+        if (byPath.isEmpty() && availableKeys.isEmpty()) return this
+        return WorkspaceIndex(
+            entries = entries, allTags = allTags, contactTags = contactTags,
+            todos = todos, calendar = calendar, allPropertyKeys = allPropertyKeys,
+            summaryPropertyKeys = summaryPropertyKeys, propertyRegistry = propertyRegistry,
+            resolvedPropertiesByPath = resolvedPropertiesByPath.mapValues { (path, captured) ->
+                captured + byPath[path].orEmpty()
+            },
+            unavailablePropertyKeys = unavailablePropertyKeys - availableKeys,
+            sourceSearchIndex = searchIndex,
+        )
+    }
+
     val iconsByPath: Map<String, String> = buildMap {
         for (summary in this@WorkspaceIndex.entries) {
             val ic = summary.icon ?: continue
@@ -125,7 +147,7 @@ class WorkspaceIndex(
         WorkspacePath.Catalog(entries.asSequence().map { it.path }.asIterable())
     }
 
-    val searchIndex: WorkspaceSearchIndex = WorkspaceSearchIndex.build(
+    val searchIndex: WorkspaceSearchIndex = sourceSearchIndex ?: WorkspaceSearchIndex.build(
         entries = entries,
         entriesByLowerPath = entriesByLowerPath,
         todos = todos,
@@ -136,6 +158,16 @@ class WorkspaceIndex(
     fun entry(forPath: String): WorkspaceEntrySummary? =
         entriesByLowerPath[forPath.lowercase(Locale.ROOT)]
 
+    val activeEntries: List<WorkspaceEntrySummary> by lazy { entries.filterNot { it.isArchived } }
+
+    val activeTodoGroups: List<WorkspaceTodoPageGroup> by lazy {
+        todos.sourceGroups.filter { entry(it.pagePath)?.isArchived == false }
+    }
+
+    val activeCalendarItems: List<WorkspaceCalendarItem> by lazy {
+        calendar.items.filter { entry(it.pagePath)?.isArchived == false }
+    }
+
     fun isContact(path: String): Boolean =
         entry(path)?.isContact == true
 
@@ -144,7 +176,7 @@ class WorkspaceIndex(
         today: LocalDate = LocalDate.now()
     ): List<WorkspaceEntrySummary> {
         val cutoff = today.plusDays(withinDays.toLong())
-        return entries
+        return activeEntries
             .filter { entry ->
                 val due = entry.dueDate ?: return@filter false
                 !due.isAfter(cutoff)
@@ -158,7 +190,7 @@ class WorkspaceIndex(
     }
 
     val pinnedItems: List<WorkspaceEntrySummary>
-        get() = entries
+        get() = activeEntries
             .filter { it.isPinned }
             .sortedWith { lhs, rhs ->
                 val cmp = DomainCollator.compareStandard(lhs.title, rhs.title)
@@ -170,7 +202,7 @@ class WorkspaceIndex(
         excludingPinned: Boolean = false,
         excludingContacts: Boolean = false,
         scope: WorkspaceScope = WorkspaceScope.home
-    ): List<WorkspaceEntrySummary> = entries
+    ): List<WorkspaceEntrySummary> = activeEntries
         .filter { entry ->
             scope.contains(entry.path) &&
                 (!excludingPinned || !entry.isPinned) &&
@@ -188,7 +220,7 @@ class WorkspaceIndex(
     val contacts: List<WorkspaceEntrySummary>
         get() = contacts(WorkspaceScope.home)
 
-    fun contacts(scope: WorkspaceScope): List<WorkspaceEntrySummary> = entries
+    fun contacts(scope: WorkspaceScope): List<WorkspaceEntrySummary> = activeEntries
         .filter { it.isContact && scope.contains(it.path) }
         .sortedWith { lhs, rhs -> DomainCollator.compareCaseInsensitive(lhs.title, rhs.title) }
 
@@ -221,7 +253,7 @@ class WorkspaceIndex(
         documentPath: String,
         excludingLinkedInBody: String? = null,
         sort: SortSpec = SortSpec.DEFAULT_RECENT,
-        sortContext: ItemSortContext = ItemSortContext(propertyRegistry = propertyRegistry),
+        sortContext: ItemSortContext = ItemSortContext(resolvedPropertiesByPath = resolvedPropertiesByPath),
     ): List<WorkspaceEntrySummary> {
         if (isContact(documentPath)) return emptyList()
         val dir = WorkspacePath.companionDirectory(documentPath)
@@ -279,7 +311,7 @@ class WorkspaceIndex(
         val queryTag = if (trimmed.startsWith("#")) trimmed.drop(1).lowercase(Locale.ROOT) else null
         val typoQuery = TypoQuery.parse(trimmed)
 
-        return entries
+        return activeEntries
             .mapNotNull { entry ->
                 if (!scope.contains(entry.path)) return@mapNotNull null
                 if (contactsOnly && !entry.isContact) return@mapNotNull null
@@ -348,6 +380,10 @@ class WorkspaceIndex(
             createdAtMsForPath: (String) -> Long = { 0L },
             zoneId: ZoneId = ZoneId.systemDefault(),
             propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
+            resolvedPropertiesByPath: Map<String, Map<String, ObservedProperty>> = emptyMap(),
+            archiveAncestors: Map<String, String> = emptyMap(),
+            activePaths: Set<String> = paths.toSet(),
+            unavailablePropertyKeys: Set<String> = emptySet(),
         ): WorkspaceIndex {
             if (cachedZone != zoneId) {
                 pages.clear()
@@ -375,7 +411,7 @@ class WorkspaceIndex(
             }
             pages.clear()
             pages.putAll(livePages)
-            return assemble(ordered, propertyRegistry)
+            return assemble(ordered, propertyRegistry, resolvedPropertiesByPath, archiveAncestors, activePaths, unavailablePropertyKeys)
         }
     }
 
@@ -387,7 +423,16 @@ class WorkspaceIndex(
             createdAtMsForPath: (String) -> Long = { 0L },
             zoneId: ZoneId = ZoneId.systemDefault(),
             propertyRegistry: PropertyRegistry = PropertyRegistry.EMPTY,
-        ): WorkspaceIndex = PageCache().build(paths, textForPath, modifiedAtMsForPath, createdAtMsForPath, zoneId, propertyRegistry)
+        ): WorkspaceIndex {
+            val pages = paths.map { path -> buildPage(
+                path, textForPath(path), modifiedAtMsForPath(path),
+                createdAtMsForPath(path).takeIf { it > 0L }?.let(Instant::ofEpochMilli), zoneId,
+            ) }
+            val observations = pages.associate { page ->
+                page.summary.path to ObservedProperty.draft(page.summary.frontmatterProperties, propertyRegistry)
+            }
+            return assemble(pages, propertyRegistry, observations, emptyMap(), paths.toSet(), emptySet())
+        }
 
         private fun buildPage(
             path: String,
@@ -452,7 +497,7 @@ class WorkspaceIndex(
                 assignedMemberIds = setOfNotNull(pageMetadata.assignedToMemberId),
                 mentionedMemberIds = pageMetadata.bodyMentionedMemberIds,
                 isView = document.isView,
-                isDirectlyArchived = document.isArchived,
+                isDirectlyArchived = document.isArchived && !path.equals(WorkspacePath.ROOT_README, ignoreCase = true),
                 checklistPreview = twoLinePreview(previewBody, omittingTitle = explicitTitle)
             )
 
@@ -468,7 +513,17 @@ class WorkspaceIndex(
             )
         }
 
-        private fun assemble(pages: List<Page>, propertyRegistry: PropertyRegistry): WorkspaceIndex {
+        private fun assemble(
+            pages: List<Page>,
+            propertyRegistry: PropertyRegistry,
+            resolvedPropertiesByPath: Map<String, Map<String, ObservedProperty>>,
+            archiveAncestors: Map<String, String>,
+            activePaths: Set<String>,
+            unavailablePropertyKeys: Set<String>,
+        ): WorkspaceIndex {
+            val propertyRows = resolvedPropertiesByPath.mapValues { (_, properties) ->
+                properties.mapKeys { (key, _) -> PropertySchema.canonicalPropertyKey(key) }
+            }
             val globalTagCounts = mutableMapOf<String, Int>()
             val contactTagCounts = mutableMapOf<String, Int>()
             val todoGroups = mutableListOf<WorkspaceTodoPageGroup>()
@@ -478,26 +533,16 @@ class WorkspaceIndex(
             val propertyKeysById = linkedMapOf<String, String>()
             val builtInKeysById = linkedMapOf<String, String>()
 
-            val archivedFolders = linkedMapOf<String, String>()
-            for (page in pages) {
-                val summary = page.summary
-                if (!summary.isDirectlyArchived) continue
-                val directory = WorkspacePath.companionDirectory(summary.path)
-                if (directory.isNotEmpty()) archivedFolders.putIfAbsent(directory.lowercase(Locale.ROOT), summary.path)
-            }
             val entries = pages.map { page ->
                 val summary = page.summary
-                var directory = WorkspacePath.parentDirectory(summary.path)
-                var ancestor: String? = null
-                while (directory.isNotEmpty() && archivedFolders.isNotEmpty()) {
-                    val candidate = archivedFolders[directory.lowercase(Locale.ROOT)]
-                    if (candidate != null && !candidate.equals(summary.path, ignoreCase = true)) ancestor = candidate
-                    directory = WorkspacePath.parentDirectory(directory)
-                }
-                if (ancestor == null) summary else summary.copy(archivedAncestorPath = ancestor)
+                summary.copy(
+                    archivedAncestorPath = archiveAncestors[summary.path],
+                    isDiscoveryAdmitted = summary.path in activePaths,
+                )
             }
 
-            for (page in pages) {
+            for ((position, page) in pages.withIndex()) {
+                if (entries[position].isArchived) continue
                 for ((id, key) in page.customPropertyKeys) {
                     if (id !in propertyKeysById) propertyKeysById[id] = key
                 }
@@ -527,7 +572,7 @@ class WorkspaceIndex(
 
             val allTags = sortedTagSummaries(globalTagCounts)
             val contactTags = sortedTagSummaries(contactTagCounts)
-            val todos = WorkspaceTodoExtractor.buildSnapshot(todoGroups, todoFallbackNames)
+            val todos = WorkspaceTodoExtractor.buildSnapshot(todoGroups, todoFallbackNames, propertyRows)
             val calendar = WorkspaceCalendarExtractor.buildSnapshot(calendarItems, calendarFallbackNames)
             val allPropertyKeys = (propertyKeysById.values + propertyRegistry.allRegisteredKeys)
                 .distinctBy(PropertySchema::normalizeKey).sortedWith(DomainCollator::compareCaseInsensitive)
@@ -543,6 +588,8 @@ class WorkspaceIndex(
                 allPropertyKeys = allPropertyKeys,
                 summaryPropertyKeys = summaryPropertyKeys,
                 propertyRegistry = propertyRegistry,
+                resolvedPropertiesByPath = propertyRows,
+                unavailablePropertyKeys = unavailablePropertyKeys,
             )
         }
 

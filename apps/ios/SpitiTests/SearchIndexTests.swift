@@ -1,3 +1,4 @@
+import NotesPeer
 import XCTest
 @testable import Spiti
 
@@ -37,7 +38,7 @@ final class SearchIndexTests: XCTestCase {
             modifiedAtForPath: { _ in Date() }
         )
         let ctx = ViewEvaluator.Context(
-            index: index,
+            index: index.withResolvedProperties(index.fixtureObservations()),
             textForPath: { _ in md },
             currentMemberID: bobID
         )
@@ -103,14 +104,14 @@ final class SearchIndexTests: XCTestCase {
         var utcCal = Calendar(identifier: .gregorian)
         utcCal.timeZone = TimeZone(identifier: "UTC")!
         let ctx = ViewEvaluator.Context(
-            index: index,
+            index: index.withResolvedProperties(index.fixtureObservations()),
             textForPath: { files[$0] ?? "" },
             currentMemberID: aliceID,
             now: now,
             calendar: utcCal
         )
 
-        // 1. Notes view property:Assigned to == alice must include parent.md via child-linked todo
+        // 1. A Notes property query reads the containing note's own assignment.
         let assignedView = WorkspaceView(
             id: "a",
             title: "Alice",
@@ -118,7 +119,7 @@ final class SearchIndexTests: XCTestCase {
                 .rule(FilterRule(field: .property("Assigned to"), op: .inList, value: .stringList([aliceID.uuidString])))
             ])
         )
-        XCTAssertEqual(Set(ViewEvaluator.evaluate(view: assignedView, context: ctx).entries.map(\.path)), ["child.md", "parent.md"])
+        XCTAssertEqual(Set(ViewEvaluator.evaluate(view: assignedView, context: ctx).entries.map(\.path)), ["child.md"])
 
         // 2. Notes view status == done must include mixed.md via checked todo
         let doneNotesView = WorkspaceView(
@@ -203,7 +204,7 @@ final class SearchIndexTests: XCTestCase {
         var textReadCount = 0
         let statusRegistry = PropertyRegistry(wireMap: ["status": "string"])
         let ctx = ViewEvaluator.Context(
-            index: index,
+            index: index.withResolvedProperties(index.fixtureObservations(registry: statusRegistry)),
             textForPath: { path in
                 textReadCount += 1
                 return bodies[path] ?? ""
@@ -244,5 +245,25 @@ final class SearchIndexTests: XCTestCase {
         print(String(format: "PERF_BENCHMARK_SEARCH_10000: text_reads=%d median=%.3fms min=%.3fms max=%.3fms",
                      textReadCount, medianMs, samplesMs.first ?? 0, samplesMs.last ?? 0))
         XCTAssertLessThan(medianMs, 10.0, "Scoped structured+text query over 10k notes should be <10ms, got \(medianMs)ms")
+    }
+}
+
+extension WorkspaceIndex {
+    func withResolvedProperties(_ rows: [String: [String: PropertyObservation]]) -> WorkspaceIndex {
+        WorkspaceIndex(
+            entries: entries, allTags: allTags, contactTags: contactTags, todos: todos,
+            calendar: calendar, allPropertyKeys: allPropertyKeys, summaryPropertyKeys: summaryPropertyKeys,
+            pathCatalog: pathCatalog, resolvedPropertiesByPath: rows
+        )
+    }
+
+    func fixtureObservations(registry: PropertyRegistry = .empty) -> [String: [String: PropertyObservation]] {
+        Dictionary(uniqueKeysWithValues: entries.map { entry in
+            let observations = entry.frontmatterProperties.map { key, raw in
+                let type = registry.resolvedType(forKey: key, sampleRawValue: raw)
+                return (PropertySchema.normalizeKey(key), PropertyObservation(raw: raw, propertyType: type.ffi, provider: .authored))
+            }
+            return (entry.path, Dictionary(observations, uniquingKeysWith: { first, _ in first }))
+        })
     }
 }

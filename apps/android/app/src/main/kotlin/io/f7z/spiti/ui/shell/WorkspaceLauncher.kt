@@ -275,7 +275,6 @@ internal fun WorkspaceLauncher(
                                 roster = state.roster,
                                 unseenPaths = state.unseenPaths,
                                 groupPresenceByPath = state.groupPresenceByPath,
-                                pathMetadata = state.pathMetadata,
                                 sortFields = io.f7z.spiti.ui.views.buildSortFields(
                                     state.index.allPropertyKeys, store.pluginHost.computedPropertyDescriptors,
                                 ),

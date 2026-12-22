@@ -145,7 +145,7 @@ final class DirectoryPathsRuntimeHierarchyTests: XCTestCase {
             forDocumentPath: productPath,
             descendants: descendants
         )
-        let updated = try NotePropertiesView.Change.setIcon("📦").applying(to: synthesized)
+        let updated = try store.applyingPropertyMutations([.setIcon("📦")], to: synthesized)
         store.edit(productPath, text: updated)
 
         XCTAssertTrue(store.exists(productPath), "Materializing metadata must persist canonical Product.md")
