@@ -766,7 +766,7 @@ class WorkspaceStore(
                     runCatching {
                         reloadActiveStateLocked(notes, entry.id, entry.name)
                         markNoteSeenLocked(WorkspacePath.ROOT_README)
-                    }.onFailure { setError("Couldn't refresh this group. Try again.") }
+                    }.onFailure { setError("Couldn't refresh this workspace. Try again.") }
                 }
             }
             return
@@ -1328,7 +1328,7 @@ class WorkspaceStore(
         val trimmedGroup = name.trim()
         val trimmedDisplay = displayName.trim().ifEmpty { _uiState.value.displayName.trim() }
         if (trimmedGroup.isEmpty() || trimmedDisplay.isEmpty()) {
-            setError("Enter a group name and your display name.")
+            setError("Enter a workspace name and your display name.")
             return
         }
         if (trimmedGroup.toByteArray(Charsets.UTF_8).size > MAX_NAME_UTF8_BYTES ||
@@ -1423,7 +1423,7 @@ class WorkspaceStore(
                 onSuccess()
             } catch (t: Throwable) {
                 android.util.Log.e("WorkspaceStore", "createGroup failed: ${t::class.java.name}", t)
-                setError(t.message ?: "Couldn't create the group (${t::class.java.simpleName}). Try again.")
+                setError(t.message ?: "Couldn't create the workspace (${t::class.java.simpleName}). Try again.")
             } finally {
                 _uiState.update { it.copy(isBusy = false) }
             }
@@ -1482,7 +1482,7 @@ class WorkspaceStore(
             it.copy(
                 externalPrompt = ExternalLinkPrompt.ConfirmJoin(
                     token = token,
-                    groupName = info?.groupName?.ifBlank { "this group" } ?: "this group",
+                    groupName = info?.groupName?.ifBlank { "this workspace" } ?: "this workspace",
                 )
             )
         }
@@ -1650,7 +1650,7 @@ class WorkspaceStore(
             } catch (e: WorkspaceException.ApprovalRequired) {
                 setError("This invite may have been revoked. Ask a member for a fresh invite.")
             } catch (t: Throwable) {
-                setError(t.message ?: "Couldn't reach a peer in this group. Try again when a member is online.")
+                setError(t.message ?: "Couldn't reach a peer in this workspace. Try again when a member is online.")
             } finally {
                 _uiState.update { it.copy(isBusy = false) }
             }
@@ -1754,7 +1754,7 @@ class WorkspaceStore(
                 }
                 if (addedCount == 0) {
                     _uiState.update {
-                        it.copy(statusBanner = "This device is already linked to all of those groups.")
+                        it.copy(statusBanner = "This device is already linked to all of those workspaces.")
                     }
                 }
                 onSuccess()
@@ -1794,7 +1794,7 @@ class WorkspaceStore(
                 if (previous != null && previous.id in warmGroups && identity != null) {
                     runCatching { openGroupLocked(previous, identity) }
                 }
-                setError("Couldn't open this group. Try again.")
+                setError("Couldn't open this workspace. Try again.")
             } finally {
                 _uiState.update { it.copy(isBusy = false) }
             }
@@ -1892,7 +1892,7 @@ class WorkspaceStore(
     fun renameGroup(newName: String, onResult: (Boolean) -> Unit = {}) {
         val trimmed = newName.trim()
         if (trimmed.isEmpty() || trimmed.toByteArray(Charsets.UTF_8).size > MAX_NAME_UTF8_BYTES) {
-            setError("Enter a group name (1–120 bytes).")
+            setError("Enter a workspace name (1–120 bytes).")
             onResult(false)
             return
         }

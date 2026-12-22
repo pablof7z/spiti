@@ -73,7 +73,7 @@ struct SettingsView: View {
         if let active = joinedGroups.first(where: { $0.location == activeGroupLocation }) {
             return active.name
         }
-        return "Group"
+        return "Workspace"
     }
 
     var body: some View {
@@ -125,7 +125,7 @@ struct SettingsView: View {
                         NavigationLink(value: SettingsDestination.groups) {
                             HStack(spacing: 10) {
                                 SettingsIconBadge(systemImage: "house.fill", color: Color(.secondaryLabel), size: 24)
-                                Text("Groups")
+                                Text("Workspaces")
                                     .foregroundStyle(Color(.label))
                                 Spacer(minLength: 8)
                                 Text(activeGroupName)
@@ -358,7 +358,7 @@ struct SettingsView: View {
                                 SettingsIconBadge(systemImage: "house.fill", color: Color(.secondaryLabel))
                                 if dynamicTypeSize.isAccessibilitySize {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text("Groups")
+                                        Text("Workspaces")
                                             .foregroundStyle(.primary)
                                             .lineLimit(1)
                                             .minimumScaleFactor(0.7)
@@ -369,7 +369,7 @@ struct SettingsView: View {
                                     }
                                     .padding(.vertical, 2)
                                 } else {
-                                    Text("Groups")
+                                    Text("Workspaces")
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
                                         .minimumScaleFactor(0.7)
@@ -607,7 +607,7 @@ struct GroupsListView: View {
                             pendingLeaveGroup = entry
                         } label: {
                             Label(
-                                entry.isLocalOnly ? "Remove from Spiti+" : "Leave Group",
+                                entry.isLocalOnly ? "Remove from Spiti+" : "Leave Workspace",
                                 systemImage: entry.isLocalOnly ? "trash" : "rectangle.portrait.and.arrow.right"
                             )
                         }
@@ -616,7 +616,7 @@ struct GroupsListView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("Groups")
+        .navigationTitle("Workspaces")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -633,21 +633,21 @@ struct GroupsListView: View {
                     Button {
                         showingCreateGroup = true
                     } label: {
-                        Label("Create a Group", systemImage: "plus.circle")
+                        Label("Create a Workspace", systemImage: "plus.circle")
                     }
                     .accessibilityIdentifier("settings-menu-create-group")
 
                     Button {
                         showingQRScanner = true
                     } label: {
-                        Label("Join a Group", systemImage: "qrcode.viewfinder")
+                        Label("Join a Workspace", systemImage: "qrcode.viewfinder")
                     }
                     .accessibilityIdentifier("settings-menu-join-group")
                 } label: {
-                    Label("Add Group", systemImage: "plus")
+                    Label("Add Workspace", systemImage: "plus")
                 }
                 .disabled(joiningGroup || switchingLocation != nil || leavingLocation != nil)
-                .accessibilityLabel("Add Group")
+                .accessibilityLabel("Add Workspace")
                 .accessibilityIdentifier("settings-add-group-button")
             }
         }
@@ -678,7 +678,7 @@ struct GroupsListView: View {
             DirectQRScannerSheet(accept: acceptJoinFromSettings)
         }
         .alert(
-            "Leave \(pendingLeaveGroup?.name ?? "Group")?",
+            "Leave \(pendingLeaveGroup?.name ?? "Workspace")?",
             isPresented: Binding(
                 get: { pendingLeaveGroup != nil },
                 set: { if !$0 { pendingLeaveGroup = nil } }
@@ -694,7 +694,7 @@ struct GroupsListView: View {
                 pendingLeaveGroup = nil
             }
         }
-        .alert("Group", isPresented: Binding(
+        .alert("Workspace", isPresented: Binding(
             get: { groupActionError != nil },
             set: { if !$0 { groupActionError = nil } }
         )) {
@@ -786,13 +786,13 @@ struct GroupsListView: View {
                 groupActionError = "This invite is for a different workspace."
             } catch WorkspaceError.ApprovalRequired {
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
-                groupActionError = "This invite may have been removed from the group. Try again when a group member is online."
+                groupActionError = "This invite may have been removed from the workspace. Try again when a member is online."
             } catch let switchError as GroupSwitchError {
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
                 groupActionError = switchError.errorDescription
             } catch {
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
-                groupActionError = "Couldn’t reach anyone in this group. Try again when a member has Spiti+ open."
+                groupActionError = "Couldn’t reach anyone in this workspace. Try again when a member has Spiti+ open."
             }
         }
         return true
@@ -1500,7 +1500,7 @@ struct GroupSettingsView: View {
     }
 
     private var groupTitle: String {
-        savedGroupName.isEmpty ? "Group" : savedGroupName
+        savedGroupName.isEmpty ? "Workspace" : savedGroupName
     }
 
     private var trimmedGroupName: String {
@@ -1520,7 +1520,7 @@ struct GroupSettingsView: View {
             if sync.status == .approvalRequired {
                 Section {
                     Label(
-                        "Sharing paused. Leave this group to join again.",
+                        "Sharing paused. Leave this workspace to join again.",
                         systemImage: "exclamationmark.triangle.fill"
                     )
                     .font(.footnote)
@@ -1530,7 +1530,7 @@ struct GroupSettingsView: View {
 
             Section {
                 LabeledContent("Name") {
-                    TextField("Group name", text: $draftGroupName)
+                    TextField("Workspace name", text: $draftGroupName)
                         .multilineTextAlignment(DevicePlatform.isMac ? .trailing : .leading)
                         .textInputAutocapitalization(.words)
                         .submitLabel(.done)
@@ -1541,11 +1541,11 @@ struct GroupSettingsView: View {
                             if !focused { saveGroupName() }
                         }
                         .onChange(of: draftGroupName) { _, _ in groupNameError = nil }
-                        .accessibilityLabel("Group name")
+                        .accessibilityLabel("Workspace name")
                         .accessibilityIdentifier("group-name-field")
                 }
                 if groupNameTooLong {
-                    Text("Shorten the group name to save.")
+                    Text("Shorten the workspace name to save.")
                         .font(.footnote)
                         .foregroundStyle(HighContrastTint.secondaryText)
                 } else if let groupNameError {
@@ -1709,11 +1709,11 @@ struct GroupSettingsView: View {
     private func saveGroupName() {
         guard sync.canRenameGroup, hasGroupNameEdits else { return }
         guard !trimmedGroupName.isEmpty else {
-            groupNameError = "Enter a group name."
+            groupNameError = "Enter a workspace name."
             return
         }
         guard !groupNameTooLong else {
-            groupNameError = "Shorten the group name to save."
+            groupNameError = "Shorten the workspace name to save."
             return
         }
         do {
@@ -1722,7 +1722,7 @@ struct GroupSettingsView: View {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
-            groupNameError = "Couldn’t save the group name. Try again."
+            groupNameError = "Couldn’t save the workspace name. Try again."
         }
     }
 }
@@ -2034,7 +2034,7 @@ struct GroupHiddenPathsSettingsView: View {
     }
 }
 
-// MARK: - Group Properties
+// MARK: - Workspace Properties
 
 struct GroupPropertiesSettingsView: View {
     @ObservedObject var store: WorkspaceStore
@@ -2141,7 +2141,7 @@ struct GroupPropertiesSettingsView: View {
                 }
             }
 
-            Section("Used in This Group") {
+            Section("Used in This Workspace") {
                 let propertyKeys = visiblePropertyKeys
                 if propertyKeys.isEmpty {
                     Text("No other keys found")
@@ -2441,12 +2441,12 @@ struct AppearanceSettingsView: View {
                                 target: SettingsPathTarget(
                                     scopePath: entry.scopePath,
                                     isDirectory: isDir,
-                                    displayTitle: entry.scopePath == "/" ? (store.groupName ?? "Group") : entry.scopePath
+                                    displayTitle: entry.scopePath == "/" ? (store.groupName ?? "Workspace") : entry.scopePath
                                 )
                             )
                         } label: {
                             HStack(spacing: 12) {
-                                Text(entry.scopePath == "/" ? (store.groupName ?? "Group") : entry.scopePath)
+                                Text(entry.scopePath == "/" ? (store.groupName ?? "Workspace") : entry.scopePath)
                                     .foregroundStyle(.primary)
                                 Spacer(minLength: 8)
                                 Text(overrideSummary(for: entry.resolved))

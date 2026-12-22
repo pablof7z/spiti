@@ -292,7 +292,7 @@ struct WorkspaceSplitView: View {
         } message: {
             Text(deleteErrorMessage ?? "")
         }
-        .alert("Couldn’t switch groups", isPresented: Binding(
+        .alert("Couldn’t switch workspaces", isPresented: Binding(
             get: { switchGroupErrorMessage != nil },
             set: { if !$0 { switchGroupErrorMessage = nil } }
         )) {
@@ -678,7 +678,7 @@ struct WorkspaceSplitView: View {
                 }
                 Divider()
                 Button(action: onShowSettings) {
-                    Label("Manage Groups…", systemImage: "gearshape")
+                    Label("Manage Workspaces…", systemImage: "gearshape")
                 }
             }
             .modifier(SidebarSettingsToolbarModifier(actions: toolbarActions))
@@ -766,7 +766,7 @@ struct WorkspaceSplitView: View {
             return nil
         }
 
-        // Never show the group name / root note in breadcrumbs.
+        // Never show the workspace name / root note in breadcrumbs.
         if let path, WorkspacePath.isRoot(path) {
             return nil
         }
