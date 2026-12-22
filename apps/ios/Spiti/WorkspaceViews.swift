@@ -1708,7 +1708,7 @@ struct WorkspaceRootView: View {
                     onGoBackHistory: {},
                     onGoForwardHistory: {},
                     onOpenNewWebURL: { targetURL in
-                        compactNavPath.append(.web(id: UUID(), url: url.absoluteString))
+                        compactNavPath.append(.web(id: UUID(), url: targetURL.absoluteString))
                     },
                     onOpenTreeSheet: { showingTreeSheet = true },
                     onNewBrowserTab: {
