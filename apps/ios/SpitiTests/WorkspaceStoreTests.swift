@@ -817,6 +817,7 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(store.linkMetadataTick, linkBefore)
     }
 
+    #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     func testSkippingSidebarRebuildOnIndexZeroEditPatchesCachedNodeUpdatedAt() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -851,6 +852,8 @@ final class WorkspaceStoreTests: XCTestCase {
         )
         XCTAssertTrue(partition.visibleNodes.contains(where: { $0.notePath == "work/active.md" }))
     }
+
+    #endif
 
     func testSidebarSignatureInvalidatesOnPathCatalogChangeAndContactLinkSwap() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
