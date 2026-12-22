@@ -28,7 +28,6 @@ struct LauncherView: View {
     @State private var selectedCompletionID: String?
     @State private var isLoadingCompletions: Bool = false
     @State private var compositionMutationToken: UInt64 = 0
-    @FocusState private var isCompositionTextFocused: Bool
 
     private var isEditingCompositionText: Bool {
         presentation.composition?.activeParameter?.kind == .text
@@ -877,40 +876,28 @@ struct LauncherView: View {
                 .scrollContentBackground(.hidden)
 
             case .text:
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        TextField(activeParam.placeholder, text: queryBinding, axis: .vertical)
-                            .font(.system(size: 16))
-                            .textFieldStyle(.plain)
-                            .lineLimit(1...12)
-                            .focused($isCompositionTextFocused)
-                            .onSubmit {
-                                advanceCompositionSlot(executeIfReady: true)
-                            }
-                            .onKeyPress(.escape) {
-                                dismissLauncher()
-                                return .handled
-                            }
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                            .accessibilityIdentifier("launcher-composition-text-input")
+                CompositionPromptTextView(
+                    text: queryBinding,
+                    placeholder: activeParam.placeholder,
+                    focusToken: comp.activeParameterIndex,
+                    onSubmit: {
+                        advanceCompositionSlot(executeIfReady: true)
+                    },
+                    onBackspaceWhenEmpty: {
+                        popScopeLevel()
+                    },
+                    onCancel: dismissLauncher,
+                    onLauncherCommand: { commandID in
+                        handleLauncherScopedCommand(commandID)
                     }
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 16)
-                    .frame(maxWidth: .infinity, minHeight: 160, alignment: .topLeading)
-                }
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    isCompositionTextFocused = true
-                }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .onAppear {
                     isSearchFocused = false
-                    isCompositionTextFocused = true
                 }
                 .onChange(of: comp.activeParameterIndex) { _, _ in
                     isSearchFocused = false
-                    isCompositionTextFocused = true
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else {
             List {
@@ -1326,6 +1313,26 @@ struct LauncherView: View {
                         .foregroundStyle(recordingHint == nil ? Color.primary : Color.orange)
                         .fontWeight(.medium)
                         .accessibilityIdentifier("launcher-footer-recording")
+                } else if isEditingCompositionText {
+                    HStack(spacing: 12) {
+                        HStack(spacing: 5) {
+                            Text("↩")
+                                .font(.caption.weight(.semibold).monospaced())
+                                .foregroundStyle(.primary)
+                            Text("Send")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        HStack(spacing: 5) {
+                            Text("⇧↩")
+                                .font(.caption.weight(.semibold).monospaced())
+                                .foregroundStyle(.secondary)
+                            Text("New line")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .accessibilityIdentifier("launcher-footer-composition-text")
                 } else if let activeItem,
                           let suffix = WorkspaceNavigationPolicy.feedforwardSuffix(
                               for: activeItem.dispositionSupport,
@@ -2598,6 +2605,198 @@ struct QuickOpenTextField: UIViewRepresentable {
             handlers?.launcherCommand(commandID)
         }
         @objc private func handleCancel() { handlers?.cancel() }
+        #if targetEnvironment(macCatalyst)
+        @objc func cancelOperation(_ sender: Any?) {
+            handleCancel()
+        }
+        #endif
+    }
+}
+
+/// Full-area borderless wrapping UITextView used for `.text` slots in composable omnibar commands.
+/// Plain Return (and ⌘Return) submits immediately; Shift+Return inserts a newline; Backspace when
+/// empty pops back to the previous parameter pill; Esc dismisses.
+private struct CompositionPromptTextView: UIViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    let focusToken: Int
+    let onSubmit: () -> Void
+    let onBackspaceWhenEmpty: () -> Void
+    let onCancel: () -> Void
+    let onLauncherCommand: (String) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> PromptUITextView {
+        let tv = PromptUITextView()
+        tv.delegate = context.coordinator
+        tv.handlers = context.coordinator
+        tv.backgroundColor = .clear
+        tv.font = UIFont.systemFont(ofSize: 16)
+        tv.textColor = .label
+        tv.tintColor = .label
+        tv.textContainerInset = UIEdgeInsets(top: 16, left: 14, bottom: 16, right: 14)
+        tv.alwaysBounceVertical = true
+        tv.keyboardDismissMode = .none
+        tv.accessibilityIdentifier = "launcher-composition-text-input"
+        tv.accessibilityLabel = placeholder
+        #if targetEnvironment(macCatalyst)
+        tv.focusEffect = nil
+        #endif
+        tv.placeholderLabel.text = placeholder
+        tv.placeholderLabel.isHidden = !text.isEmpty
+        tv.text = text
+        context.coordinator.lastFocusToken = focusToken
+        DispatchQueue.main.async {
+            if tv.window != nil, !tv.isFirstResponder {
+                tv.becomeFirstResponder()
+            }
+        }
+        return tv
+    }
+
+    func updateUIView(_ tv: PromptUITextView, context: Context) {
+        context.coordinator.parent = self
+        tv.handlers = context.coordinator
+        if tv.text != text {
+            tv.text = text
+        }
+        if tv.placeholderLabel.text != placeholder {
+            tv.placeholderLabel.text = placeholder
+            tv.accessibilityLabel = placeholder
+        }
+        tv.placeholderLabel.isHidden = !text.isEmpty
+        if context.coordinator.lastFocusToken != focusToken {
+            context.coordinator.lastFocusToken = focusToken
+            DispatchQueue.main.async {
+                if tv.window != nil, !tv.isFirstResponder {
+                    tv.becomeFirstResponder()
+                }
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: CompositionPromptTextView
+        var lastFocusToken: Int = -1
+
+        init(parent: CompositionPromptTextView) {
+            self.parent = parent
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            let next = textView.text ?? ""
+            if let promptView = textView as? PromptUITextView {
+                promptView.placeholderLabel.isHidden = !next.isEmpty
+            }
+            if parent.text != next {
+                parent.text = next
+            }
+        }
+
+        func submit() { parent.onSubmit() }
+        func backspaceWhenEmpty() { parent.onBackspaceWhenEmpty() }
+        func cancel() { parent.onCancel() }
+        func launcherCommand(_ commandID: String) { parent.onLauncherCommand(commandID) }
+    }
+
+    final class PromptUITextView: UITextView {
+        weak var handlers: Coordinator?
+        let placeholderLabel: UILabel = {
+            let label = UILabel()
+            label.font = UIFont.systemFont(ofSize: 16)
+            label.textColor = .tertiaryLabel
+            label.numberOfLines = 0
+            label.translatesAutoresizingMaskIntoConstraints = false
+            return label
+        }()
+
+        override init(frame: CGRect, textContainer: NSTextContainer?) {
+            super.init(frame: frame, textContainer: textContainer)
+            addSubview(placeholderLabel)
+            NSLayoutConstraint.activate([
+                placeholderLabel.topAnchor.constraint(equalTo: topAnchor, constant: 16),
+                placeholderLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 19),
+                placeholderLabel.trailingAnchor.constraint(lessThanOrEqualTo: frameLayoutGuide.trailingAnchor, constant: -19),
+            ])
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil && !isFirstResponder {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.window != nil, !self.isFirstResponder else { return }
+                    self.becomeFirstResponder()
+                }
+            }
+        }
+
+        override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            for press in presses {
+                guard let key = press.key else { continue }
+                if key.keyCode == .keyboardReturnOrEnter || key.keyCode == .keypadEnter {
+                    let mods = key.modifierFlags
+                    if mods.contains(.shift) || mods.contains(.alternate) {
+                        super.pressesBegan(presses, with: event)
+                        return
+                    }
+                    handlers?.submit()
+                    return
+                }
+                if key.keyCode == .keyboardEscape {
+                    handlers?.cancel()
+                    return
+                }
+                if key.keyCode == .keyboardDeleteOrBackspace, (text ?? "").isEmpty {
+                    handlers?.backspaceWhenEmpty()
+                    return
+                }
+            }
+            super.pressesBegan(presses, with: event)
+        }
+
+        override var keyCommands: [UIKeyCommand]? {
+            var commands: [UIKeyCommand] = [
+                UIKeyCommand(
+                    input: UIKeyCommand.inputEscape,
+                    modifierFlags: [],
+                    action: #selector(handleCancel)
+                ),
+                UIKeyCommand(
+                    input: "\r",
+                    modifierFlags: [.command],
+                    action: #selector(handleSubmit)
+                ),
+            ]
+            let scopedBindings = MainActor.assumeIsolated { KeymapStore.shared.activeLauncherScopedBindings() }
+            for (commandID, binding) in scopedBindings {
+                commands.append(UIKeyCommand(
+                    title: "",
+                    action: #selector(handleLauncherScopedCommand(_:)),
+                    input: binding.key.uiKeyCommandInput,
+                    modifierFlags: binding.modifiers.uiKeyModifierFlags,
+                    propertyList: commandID
+                ))
+            }
+            for command in commands {
+                command.wantsPriorityOverSystemBehavior = true
+            }
+            return commands
+        }
+
+        @objc private func handleSubmit() { handlers?.submit() }
+        @objc private func handleCancel() { handlers?.cancel() }
+        @objc private func handleLauncherScopedCommand(_ command: UIKeyCommand) {
+            guard let raw = command.propertyList as? String else { return }
+            handlers?.launcherCommand(raw)
+        }
         #if targetEnvironment(macCatalyst)
         @objc func cancelOperation(_ sender: Any?) {
             handleCancel()
