@@ -4,6 +4,7 @@
 //! works identically on iPhone, iPad, Mac Catalyst, and daemon without
 //! requiring a local Mosaico daemon on the device.
 
+pub mod actions;
 pub mod client;
 mod mount_filters;
 pub mod provider;
@@ -224,6 +225,30 @@ impl SpitiRustPlugin for MosaicoPlugin {
                 )?;
                 serde_json::to_vec(&result).map_err(|e| PluginError::ProviderFailure(e.to_string()))
             }
+            "inspect_action" => {
+                let action: crate::actions::MosaicoAction = serde_json::from_str(params_json)
+                    .map_err(|e| {
+                        PluginError::InvalidAction(format!("invalid inspect_action params: {e}"))
+                    })?;
+                let inspection = crate::actions::inspect_action(action);
+                serde_json::to_vec(&inspection)
+                    .map_err(|e| PluginError::ProviderFailure(e.to_string()))
+            }
+            "preview_action" => {
+                #[derive(serde::Deserialize)]
+                struct PreviewParams {
+                    prompt: String,
+                    #[serde(default)]
+                    context: crate::actions::ActionRenderContext,
+                }
+                let params: PreviewParams = serde_json::from_str(params_json).map_err(|e| {
+                    PluginError::InvalidAction(format!("invalid preview_action params: {e}"))
+                })?;
+                let rendered =
+                    crate::actions::render_action_prompt(&params.prompt, &params.context)?;
+                serde_json::to_vec(&serde_json::json!({ "rendered": rendered }))
+                    .map_err(|e| PluginError::ProviderFailure(e.to_string()))
+            }
             other => Err(PluginError::NotFound(format!(
                 "unsupported Mosaico query: {other}"
             ))),
@@ -323,12 +348,33 @@ impl SpitiRustPlugin for MosaicoPlugin {
                 }),
                 produces_output: true,
             },
+            PluginActionDescriptor {
+                action_id: "send-action".into(),
+                title: "Send Mosaico Action".into(),
+                description: "Render a configured Mosaico Action prompt for a note and dispatch it to an agent over NIP-29.".into(),
+                scope: CommandScope::Path,
+                execution_mode: CommandExecutionMode::Headless,
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "required": ["action", "agent"],
+                    "properties": {
+                        "action": { "type": "string" },
+                        "agent": { "type": "string" },
+                        "selection": { "type": ["string", "null"] },
+                        "selection_offset": { "type": ["integer", "null"] },
+                        "workspace": { "type": ["string", "null"] },
+                        "relay": { "type": ["string", "null"] }
+                    },
+                    "additionalProperties": { "type": "string" }
+                }),
+                produces_output: true,
+            },
         ]
     }
 
     fn invoke_note_action(
         &self,
-        _ctx: &PluginNoteActionContext,
+        ctx: &PluginNoteActionContext,
         store: &dyn PluginNoteStore,
         action_id: &str,
         payload_json: &str,
@@ -433,6 +479,93 @@ impl SpitiRustPlugin for MosaicoPlugin {
                     ))),
                 }
             }
+            "send-action" => {
+                let raw_action_id = payload
+                    .get("action")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        PluginError::InvalidAction("missing required `action` parameter".into())
+                    })?;
+                let raw_agent = payload
+                    .get("agent")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        PluginError::InvalidAction("missing required `agent` parameter".into())
+                    })?;
+                let agent = normalize_agent_handle(raw_agent)?.ok_or_else(|| {
+                    PluginError::InvalidAction("missing required `agent` parameter".into())
+                })?;
+
+                let group_settings =
+                    crate::actions::parse_group_settings(ctx.group_settings_json.as_deref())?;
+                let action = group_settings
+                    .actions
+                    .iter()
+                    .find(|a| {
+                        a.id.eq_ignore_ascii_case(raw_action_id)
+                            || a.title.eq_ignore_ascii_case(raw_action_id)
+                    })
+                    .ok_or_else(|| {
+                        PluginError::NotFound(format!(
+                            "Mosaico action `{raw_action_id}` not configured in group settings"
+                        ))
+                    })?;
+
+                let mut inputs = std::collections::BTreeMap::new();
+                if let Some(obj) = payload.as_object() {
+                    for (k, v) in obj {
+                        if k.starts_with("ask_")
+                            && let Some(s) = v.as_str()
+                        {
+                            inputs.insert(k.clone(), s.to_string());
+                        }
+                    }
+                }
+
+                let render_ctx = crate::actions::ActionRenderContext {
+                    path: ctx.logical_path.clone(),
+                    group: ctx.group_id.clone(),
+                    selection: payload
+                        .get("selection")
+                        .and_then(serde_json::Value::as_str)
+                        .map(ToString::to_string),
+                    selection_offset: payload
+                        .get("selection_offset")
+                        .and_then(serde_json::Value::as_u64)
+                        .map(|n| n as usize),
+                    inputs,
+                };
+                let rendered = crate::actions::render_action_prompt(&action.prompt, &render_ctx)?;
+                let workspace = payload
+                    .get("workspace")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let relay = payload
+                    .get("relay")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+
+                let dispatched = self
+                    .provider
+                    .dispatch_action_prompt(&agent, &rendered, workspace, relay)?;
+
+                Ok(PluginNoteActionResult {
+                    ok: true,
+                    payload_json: serde_json::json!({
+                        "action_id": action.id,
+                        "agent": agent,
+                        "event_id": dispatched.event_id,
+                        "dispatched_new_session": dispatched.dispatched_new_session,
+                    })
+                    .to_string(),
+                })
+            }
             other => Err(PluginError::NotFound(format!(
                 "unsupported Mosaico note action: {other}"
             ))),
@@ -522,6 +655,7 @@ mod tests {
             logical_path: "/projects/spiti/work/test".into(),
             author: "pablo".into(),
             role: "owner".into(),
+            group_settings_json: None,
         }
     }
 

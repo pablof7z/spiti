@@ -569,6 +569,7 @@ mod tests {
             logical_path: "/projects/spec".into(),
             author: "Pablo".into(),
             role: "human".into(),
+            group_settings_json: None,
         };
         let agent = PluginNoteActionContext {
             author: "Review agent".into(),

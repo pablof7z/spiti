@@ -8,7 +8,7 @@ use std::{
 
 use serde_json::Value;
 use spiti_host::{
-    config::{HookConfig, HookEvent},
+    config::{HookAction, HookConfig, HookEvent},
     force::ForceFlags,
     hooks::{
         EditOrigin, HOOK_LOOPBACK_SESSION_ID, HookPayload, NoteEventContext, evaluate_hook,
@@ -80,7 +80,7 @@ fn default_hook(events: Vec<HookEvent>) -> HookConfig {
         include_body: false,
         include_diff: false,
         debounce_secs: 0,
-        command: vec!["/usr/bin/true".to_owned()],
+        action: HookAction::Command(vec!["/usr/bin/true".to_owned()]),
         timeout_secs: 5,
     }
 }
@@ -245,10 +245,10 @@ async fn hook_subprocess_receives_loopback_marker_and_enriched_path() {
     }
 
     let mut hook = default_hook(vec![HookEvent::NoteUpdated]);
-    hook.command = vec![script.to_string_lossy().into_owned()];
+    hook.action = HookAction::Command(vec![script.to_string_lossy().into_owned()]);
     let ctx = make_ctx(HookEvent::NoteUpdated, true, EditOrigin::HumanUi, None);
     let payload = HookPayload::from_context(&hook, &ctx);
-    let res = execute_hook(hook, payload, None).await;
+    let res = execute_hook(hook, payload, None, None).await;
     assert_eq!(res.entry.status, "ok", "hook failed: {res:?}");
 
     let captured = std::fs::read_to_string(&out_file).unwrap();

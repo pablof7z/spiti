@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import Foundation
 import Observation
 
@@ -191,6 +192,8 @@ enum CommandID {
 enum CommandTarget: Codable, Hashable, Sendable {
     /// Any global, built-in, contextual active-note, group-switch, or plugin command.
     case command(id: String)
+    /// A partially-applied command with non-empty bound arguments (empty args collapse to `.command(id:)`).
+    case parameterizedCommand(id: String, boundArguments: [String: String])
     /// Canonical logical path (note, folder, or mounted plugin path — resolved via `LogicalPathCatalog`).
     case path(CanonicalLogicalPath)
     /// A command bound to a specific canonical logical path scope.
@@ -210,6 +213,23 @@ enum CommandTarget: Codable, Hashable, Sendable {
         .command(id: CommandID.normalize(id))
     }
 
+    /// Canonical factory that collapses empty `boundArguments` to `.command(id:)` so
+    /// unbound commands never have two distinct identities.
+    static func command(id: String, boundArguments: [String: String]) -> CommandTarget {
+        let normalizedID = CommandID.normalize(id)
+        let cleaned = boundArguments.reduce(into: [String: String]()) { acc, pair in
+            let k = pair.key.trimmingCharacters(in: .whitespacesAndNewlines)
+            let v = pair.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !k.isEmpty, !v.isEmpty {
+                acc[k] = v
+            }
+        }
+        if cleaned.isEmpty {
+            return .command(id: normalizedID)
+        }
+        return .parameterizedCommand(id: normalizedID, boundArguments: cleaned)
+    }
+
     static func logicalPath(_ rawPath: String) -> CommandTarget {
         .path(CanonicalLogicalPath(rawPath))
     }
@@ -227,6 +247,16 @@ enum CommandTarget: Codable, Hashable, Sendable {
         switch self {
         case .command(let id):
             return "cmd:\(id)"
+        case .parameterizedCommand(let id, let args):
+            let encoded = args
+                .sorted { $0.key < $1.key }
+                .map { k, v in
+                    let ek = k.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? k
+                    let ev = v.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? v
+                    return "\(ek)=\(ev)"
+                }
+                .joined(separator: "&")
+            return "cmd:\(id)?\(encoded)"
         case .path(let path):
             return "path:\(path.rawValue)"
         case .scopedCommand(let commandID, let scopePath):
@@ -290,12 +320,65 @@ enum LauncherQuerySelection: String, Codable, Hashable, Sendable {
     case selectAll
 }
 
-/// Constrained prompt mode for parameterized commands (e.g. plugin mount needing a target path).
-/// Submitting calls `WorkspaceCommandRouter.shared.dispatch(prompt.target, input: typedInput)`.
-struct LauncherCommandPrompt: Equatable, Hashable, Sendable {
-    let target: CommandTarget
+/// Unified inline composition state for parameterized commands in the Omnibar.
+struct LauncherCommandComposition: Equatable, Sendable {
+    let canonicalCommandID: String
     let title: String
-    let verb: String
+    let parameterSummary: String?
+    let baseParameters: [PluginCommandParameter]
+    var dynamicParameters: [PluginCommandParameter]
+    var boundArguments: [String: String]
+    var activeParameterIndex: Int
+    /// Snapshotted before launcher focus shift; never frozen when pinning/hotkeying.
+    let contextLogicalPath: String?
+    let contextSelection: PluginEditorSelection?
+
+    var allParameters: [PluginCommandParameter] {
+        baseParameters + dynamicParameters
+    }
+
+    var activeParameter: PluginCommandParameter? {
+        guard allParameters.indices.contains(activeParameterIndex) else { return nil }
+        return allParameters[activeParameterIndex]
+    }
+
+    var isFullyBound: Bool {
+        allParameters.allSatisfy { param in
+            guard let val = boundArguments[param.id] else { return false }
+            return !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    /// Canonical `CommandTarget` for pinning (`⌥P`) or hotkeying (`⇧⌘K`) the current bound arguments.
+    /// Excludes any `.text` prompt values so pinning `Send [Check] to [pi-dev]` leaves the free-text
+    /// slot ready to type on every future invocation.
+    var reusableTarget: CommandTarget {
+        let nonTextIDs = Set(allParameters.filter { $0.kind != .text }.map(\.id))
+        let pinnableArgs = boundArguments.filter { nonTextIDs.contains($0.key) }
+        return CommandTarget.command(id: canonicalCommandID, boundArguments: pinnableArgs)
+    }
+
+    init(
+        canonicalCommandID: String,
+        title: String,
+        parameterSummary: String? = nil,
+        baseParameters: [PluginCommandParameter],
+        dynamicParameters: [PluginCommandParameter] = [],
+        boundArguments: [String: String] = [:],
+        activeParameterIndex: Int = 0,
+        contextLogicalPath: String? = nil,
+        contextSelection: PluginEditorSelection? = nil
+    ) {
+        self.canonicalCommandID = canonicalCommandID
+        self.title = title
+        self.parameterSummary = parameterSummary
+        self.baseParameters = baseParameters
+        self.dynamicParameters = dynamicParameters
+        self.boundArguments = boundArguments
+        self.activeParameterIndex = activeParameterIndex
+        self.contextLogicalPath = contextLogicalPath
+        self.contextSelection = contextSelection
+    }
 }
 
 /// Ephemeral runtime presentation state owned by `WorkspaceViews` and bound into `LauncherView`.
@@ -303,18 +386,18 @@ struct LauncherPresentationState: Equatable, Sendable {
     var spec: LauncherPresetSpec
     var querySelection: LauncherQuerySelection
     var selectionToken: UUID
-    var commandPrompt: LauncherCommandPrompt?
+    var composition: LauncherCommandComposition?
 
     init(
         spec: LauncherPresetSpec = LauncherPresetSpec(),
         querySelection: LauncherQuerySelection = .end,
         selectionToken: UUID = UUID(),
-        commandPrompt: LauncherCommandPrompt? = nil
+        composition: LauncherCommandComposition? = nil
     ) {
         self.spec = spec
         self.querySelection = querySelection
         self.selectionToken = selectionToken
-        self.commandPrompt = commandPrompt
+        self.composition = composition
     }
 }
 
@@ -333,7 +416,7 @@ final class LauncherSessionController {
         spec: LauncherPresetSpec(),
         querySelection: .end,
         selectionToken: UUID(uuidString: "00000000-0000-0000-0000-000000000000")!,
-        commandPrompt: nil
+        composition: nil
     )
 
     private(set) var isOpen: Bool = false

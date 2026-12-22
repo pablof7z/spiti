@@ -1073,6 +1073,9 @@ final class KeymapStore: ObservableObject {
         switch target {
         case .command(let id):
             return id
+        case .parameterizedCommand(let id, let args):
+            let summary = args.sorted { $0.key < $1.key }.map(\.value).joined(separator: " ")
+            return summary.isEmpty ? id : "\(id) (\(summary))"
         case .path(let path):
             return path.rawValue
         case .scopedCommand(let commandID, let scopePath):
@@ -1140,7 +1143,7 @@ final class KeymapStore: ObservableObject {
                 return prunedPaths.contains(definedAt) || prunedPaths.contains(anchor)
             case .template(let path, let scope):
                 return prunedPaths.contains(path) || (scope.map { prunedPaths.contains($0) } ?? false)
-            case .command, .launcherPreset:
+            case .command, .parameterizedCommand, .launcherPreset:
                 return false
             }
         }
@@ -1205,7 +1208,7 @@ final class KeymapStore: ObservableObject {
                 } else {
                     updatedTarget = target
                 }
-            case .command, .launcherPreset:
+            case .command, .parameterizedCommand, .launcherPreset:
                 updatedTarget = target
             }
 

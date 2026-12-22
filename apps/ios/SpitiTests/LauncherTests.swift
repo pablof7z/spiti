@@ -1,4 +1,5 @@
 import SQLite3
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 import XCTest
@@ -1051,7 +1052,7 @@ final class LauncherTests: XCTestCase {
             spec: LauncherPresetSpec(tab: .paths, scopePath: CanonicalLogicalPath("/projects/spiti"), query: "hello"),
             querySelection: .end,
             selectionToken: UUID(),
-            commandPrompt: nil
+            composition: nil
         )
         let binding = Binding(get: { state }, set: { state = $0 })
 
@@ -1069,7 +1070,7 @@ final class LauncherTests: XCTestCase {
                 scopedCommandsProvider: { _ in [] },
                 resolveCommandForTarget: { _ in nil },
                 onRunCommand: { _, _, _ in },
-                onRunPromptCommand: { _, _, _ in },
+                onRunComposedCommand: { _, _ in },
                 onDismiss: {}
             )
         )
@@ -1120,26 +1121,67 @@ final class LauncherTests: XCTestCase {
         let firstToken = presentation.selectionToken
 
         // Re-entrant preset mutation replaces spec and rotates selectionToken
-        presentation = LauncherPresentationState(spec: spec2, querySelection: .end, selectionToken: UUID(), commandPrompt: nil)
+        presentation = LauncherPresentationState(spec: spec2, querySelection: .end, selectionToken: UUID(), composition: nil)
         XCTAssertNotEqual(presentation.selectionToken, firstToken)
         XCTAssertEqual(presentation.spec.tab, .paths)
         XCTAssertEqual(presentation.spec.scopePath?.rawValue, "/projects/spiti")
         XCTAssertEqual(presentation.spec.query, "hello")
 
-        // Plugin mount prompt uses .selectAll and a CommandTarget-backed LauncherCommandPrompt
-        let prompt = LauncherCommandPrompt(
-            target: .command(id: CommandID.plugin(pluginID: "mosaico", commandID: "mount")),
+        // Parameterized plugin command uses .selectAll and LauncherCommandComposition
+        let comp = LauncherCommandComposition(
+            canonicalCommandID: CommandID.plugin(pluginID: "mosaico", commandID: "mount"),
             title: "Mosaico: Mount Mosaico View",
-            verb: "Mount Mosaico View"
+            parameterSummary: "Mount Mosaico View at {path}",
+            baseParameters: [PluginCommandParameter(id: "path", placeholder: "mosaico", kind: .path)]
         )
         presentation = LauncherPresentationState(
             spec: LauncherPresetSpec(tab: .paths, scopePath: CanonicalLogicalPath("/projects/spiti"), query: "mosaico"),
             querySelection: .selectAll,
             selectionToken: UUID(),
-            commandPrompt: prompt
+            composition: comp
         )
         XCTAssertEqual(presentation.querySelection, .selectAll)
-        XCTAssertEqual(presentation.commandPrompt?.target, .command(id: "plugin.mosaico.mount"))
+        XCTAssertEqual(presentation.composition?.reusableTarget, .command(id: "plugin.mosaico.mount"))
+    }
+
+    func testCanonicalParameterizedCommandIdentityCollapsesEmptyArgsAndSortsKeys() {
+        let empty = CommandTarget.command(id: "plugin.mosaico.send-action", boundArguments: [:])
+        XCTAssertEqual(empty, .command(id: "plugin.mosaico.send-action"))
+
+        let a = CommandTarget.command(
+            id: "plugin.mosaico.send-action",
+            boundArguments: ["agent": "pi-dev", "action": "reflect"]
+        )
+        let b = CommandTarget.command(
+            id: "plugin.mosaico.send-action",
+            boundArguments: ["action": "reflect", "agent": "pi-dev"]
+        )
+        XCTAssertEqual(a, b)
+        XCTAssertEqual(a.storageID, b.storageID)
+        XCTAssertEqual(a.storageID, "cmd:plugin.mosaico.send-action?action=reflect&agent=pi-dev")
+
+        // Reusable target excludes .text prompt values while preserving .entity bindings
+        let comp = LauncherCommandComposition(
+            canonicalCommandID: "plugin.mosaico.send-action",
+            title: "Mosaico: Send Action to Agent",
+            parameterSummary: "Send {action} to {agent}",
+            baseParameters: [
+                PluginCommandParameter(id: "action", placeholder: "action", kind: .entity),
+                PluginCommandParameter(id: "agent", placeholder: "agent", kind: .entity),
+            ],
+            dynamicParameters: [
+                PluginCommandParameter(id: "ask_0", placeholder: "What do you want?", kind: .text),
+            ],
+            boundArguments: ["action": "check", "agent": "pi-dev", "ask_0": "is this true?"],
+            contextLogicalPath: "/projects/locks"
+        )
+        XCTAssertEqual(
+            comp.reusableTarget,
+            CommandTarget.command(
+                id: "plugin.mosaico.send-action",
+                boundArguments: ["action": "check", "agent": "pi-dev"]
+            )
+        )
     }
 
     @MainActor
@@ -1629,7 +1671,7 @@ final class LauncherTests: XCTestCase {
             spec: LauncherPresetSpec(tab: .paths, scopePath: nil, query: "Spiti"),
             querySelection: .end,
             selectionToken: UUID(),
-            commandPrompt: nil
+            composition: nil
         )
         let binding = Binding(get: { state }, set: { state = $0 })
         var opened: [(String, OpenDisposition?)] = []
@@ -1650,7 +1692,7 @@ final class LauncherTests: XCTestCase {
                 scopedCommandsProvider: { _ in [] },
                 resolveCommandForTarget: { _ in nil },
                 onRunCommand: { _, _, _ in },
-                onRunPromptCommand: { _, _, _ in },
+                onRunComposedCommand: { _, _ in },
                 onDismiss: {}
             )
         )
@@ -1681,6 +1723,78 @@ final class LauncherTests: XCTestCase {
         XCTAssertEqual(opened.count, 1)
         XCTAssertEqual(opened.first?.0, "projects/spiti/README.md")
         XCTAssertEqual(opened.first?.1, .newWindow)
+    }
+
+    @MainActor
+    func testLauncherCompositionMountsNativeTextFieldAndList() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-launcher-comp-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let comp = LauncherCommandComposition(
+            canonicalCommandID: "plugin.mosaico.send-action",
+            title: "Mosaico: Send Action to Agent",
+            parameterSummary: "Send {action} to {agent}",
+            baseParameters: [
+                PluginCommandParameter(id: "action", placeholder: "action", kind: .entity),
+                PluginCommandParameter(id: "agent", placeholder: "agent", kind: .entity),
+            ],
+            dynamicParameters: [
+                PluginCommandParameter(id: "ask_0", placeholder: "What do you want?", kind: .text),
+            ],
+            boundArguments: ["action": "check", "agent": "pi-dev"],
+            activeParameterIndex: 2,
+            contextLogicalPath: "/projects/locks",
+            contextSelection: PluginEditorSelection(
+                logicalPath: "/projects/locks",
+                utf16SourceRange: 15..<26,
+                selectedText: "Hello world"
+            )
+        )
+        var state = LauncherPresentationState(
+            spec: LauncherPresetSpec(tab: .commands, scopePath: nil, query: "is this true?"),
+            querySelection: .end,
+            selectionToken: UUID(),
+            composition: comp
+        )
+        let binding = Binding(get: { state }, set: { state = $0 })
+
+        let host = UIHostingController(
+            rootView: LauncherView(
+                store: store,
+                pinStore: store.launcherPins,
+                historyStore: store.launcherHistory,
+                activeFolder: nil,
+                presentation: binding,
+                onOpenNote: { _, _ in },
+                onCreateNote: { _ in },
+                onOpenWebURL: { _, _ in },
+                globalCommandsProvider: { [] },
+                scopedCommandsProvider: { _ in [] },
+                resolveCommandForTarget: { _ in nil },
+                onRunCommand: { _, _, _ in },
+                onRunComposedCommand: { _, _ in },
+                onDismiss: {}
+            )
+        )
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 680, height: 420))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        func contains(_ root: UIView, where predicate: (UIView) -> Bool) -> Bool {
+            if predicate(root) { return true }
+            return root.subviews.contains { contains($0, where: predicate) }
+        }
+        XCTAssertTrue(contains(host.view) { $0 is UITextField }, "Composition mode must mount native UITextField")
+        XCTAssertTrue(
+            contains(host.view) { $0 is UICollectionView || $0 is UITableView },
+            "Composition mode must mount native SwiftUI List (UICollectionView/UITableView)"
+        )
+        window.isHidden = true
     }
     #endif
 }

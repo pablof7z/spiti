@@ -738,6 +738,12 @@ fn run_hooks_list(cfg: &ResolvedConfig, as_json: bool) -> Result<()> {
         } else {
             "-".to_owned()
         };
+        let action_summary = match &hook.action {
+            spiti_host::config::HookAction::Command(cmd) => cmd.join(" "),
+            spiti_host::config::HookAction::PluginAction(pa) => {
+                format!("plugin:{}:{}", pa.plugin_id, pa.action_id)
+            }
+        };
         println!(
             "{}\t[{}]\tgroup={}\tevents={}\tpaths={}\tfrontmatter={}\tquery={}\tcmd={}",
             hook.id,
@@ -747,7 +753,7 @@ fn run_hooks_list(cfg: &ResolvedConfig, as_json: bool) -> Result<()> {
             paths,
             fm,
             query,
-            hook.command.join(" ")
+            action_summary
         );
     }
     Ok(())
@@ -809,7 +815,7 @@ async fn run_hooks_test(cfg: &ResolvedConfig, args: HookTestArgs) -> Result<()> 
     let db_path = group_dir.join("workspace.sqlite");
     let markdown_dir = group_dir.join("markdown");
 
-    let peer = LocalNotes::open(db_path.to_string_lossy().into_owned())?;
+    let peer = std::sync::Arc::new(LocalNotes::open(db_path.to_string_lossy().into_owned())?);
     let local_endpoint: iroh::EndpointId = peer
         .endpoint_id()
         .parse()
@@ -889,6 +895,7 @@ async fn run_hooks_test(cfg: &ResolvedConfig, args: HookTestArgs) -> Result<()> 
                 hook.clone(),
                 payload.clone(),
                 Some(cfg.hooks_log_path.clone()),
+                Some(std::sync::Arc::clone(&peer)),
             )
             .await
             .entry,

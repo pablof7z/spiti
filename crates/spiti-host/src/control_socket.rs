@@ -1497,6 +1497,7 @@ async fn dispatch_watch(
 mod tests {
     use super::*;
     use crate::{
+        config::HookAction,
         hook_store::HookConfigStore,
         hooks::{HookErrorStore, hook_errors_path_for_log},
         workspace_peer::FolderWorkspace,
@@ -1550,7 +1551,7 @@ mod tests {
             timeout_secs: 30,
             include_body: false,
             include_diff: false,
-            command: vec!["/bin/true".into()],
+            action: HookAction::Command(vec!["/bin/true".into()]),
         };
         fs::write(
             &hooks_path,
@@ -1662,7 +1663,7 @@ mod tests {
             timeout_secs: 30,
             include_body: false,
             include_diff: false,
-            command: vec![script.to_string_lossy().into_owned()],
+            action: HookAction::Command(vec![script.to_string_lossy().into_owned()]),
         };
 
         // Human UI origin matches

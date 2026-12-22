@@ -33,7 +33,7 @@ use uuid::Uuid;
 
 use crate::{
     cli_path::{display_path_without_catalog, resolve_existing_with_hint},
-    config::{HookConfig, HookEvent, slugify_group_name},
+    config::{HookAction, HookConfig, HookEvent, slugify_group_name},
     hook_store::ActiveHookSnapshot,
     search_engine::{
         SearchEngineNote, SearchEngineRequest, SearchRoster, engine_presence,
@@ -1241,13 +1241,13 @@ pub fn read_hook_log(log_path: &Path, limit: usize) -> Result<Vec<HookLogEntry>>
     Ok(entries)
 }
 
-/// Executes a configured hook safely without a shell, piping JSON on stdin,
-/// enforcing `timeout_secs` with a hard child kill, and recording a privacy-safe
-/// JSONL log entry.
+/// Executes a configured hook (either a shell-free command or a compiled plugin note action)
+/// and records a privacy-safe JSONL log entry.
 pub async fn execute_hook(
     hook: HookConfig,
     payload: HookPayload,
     log_path: Option<PathBuf>,
+    peer: Option<Arc<LocalNotes>>,
 ) -> HookExecutionResult {
     let timeout_dur = Duration::from_secs(hook.timeout_secs.max(1));
     let started_ms = now_epoch_ms();
@@ -1256,8 +1256,128 @@ pub async fn execute_hook(
     let event = payload.event;
     let note_path = payload.path.clone();
 
+    if let HookAction::PluginAction(plugin_action) = hook.action.clone() {
+        let timeout_hook_id = hook_id.clone();
+        let timeout_group_label = group_label.clone();
+        let timeout_note_path = note_path.clone();
+        let join = tokio::task::spawn_blocking(move || {
+            let start = Instant::now();
+            let Some(peer) = peer else {
+                return HookLogEntry {
+                    timestamp_ms: started_ms,
+                    hook_id,
+                    event,
+                    group: group_label,
+                    path: note_path,
+                    status: "plugin_error".to_owned(),
+                    exit_code: None,
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    error: Some("plugin_action hook requires an attached LocalNotes peer".into()),
+                };
+            };
+            let args_json = match serde_json::to_string(&plugin_action.arguments) {
+                Ok(s) => s,
+                Err(err) => {
+                    return HookLogEntry {
+                        timestamp_ms: started_ms,
+                        hook_id,
+                        event,
+                        group: group_label,
+                        path: note_path,
+                        status: "plugin_error".to_owned(),
+                        exit_code: None,
+                        duration_ms: start.elapsed().as_millis() as u64,
+                        error: Some(format!("serialize plugin_action arguments: {err}")),
+                    };
+                }
+            };
+            match peer.invoke_plugin_note_action(
+                note_path.clone(),
+                plugin_action.plugin_id.clone(),
+                plugin_action.action_id.clone(),
+                args_json,
+                format!("hook:{hook_id}"),
+                "agent".to_owned(),
+            ) {
+                Ok(res) if res.ok => HookLogEntry {
+                    timestamp_ms: started_ms,
+                    hook_id,
+                    event,
+                    group: group_label,
+                    path: note_path,
+                    status: "ok".to_owned(),
+                    exit_code: Some(0),
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    error: None,
+                },
+                Ok(res) => HookLogEntry {
+                    timestamp_ms: started_ms,
+                    hook_id,
+                    event,
+                    group: group_label,
+                    path: note_path,
+                    status: "plugin_error".to_owned(),
+                    exit_code: Some(1),
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    error: Some(truncate_utf8(&res.payload_json, MAX_ERROR_SNIPPET_BYTES)),
+                },
+                Err(err) => HookLogEntry {
+                    timestamp_ms: started_ms,
+                    hook_id,
+                    event,
+                    group: group_label,
+                    path: note_path,
+                    status: "plugin_error".to_owned(),
+                    exit_code: None,
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    error: Some(truncate_utf8(&err.to_string(), MAX_ERROR_SNIPPET_BYTES)),
+                },
+            }
+        });
+
+        let entry = match tokio::time::timeout(timeout_dur, join).await {
+            Ok(Ok(e)) => e,
+            Ok(Err(err)) => HookLogEntry {
+                timestamp_ms: started_ms,
+                hook_id: timeout_hook_id,
+                event,
+                group: timeout_group_label,
+                path: timeout_note_path,
+                status: "plugin_error".to_owned(),
+                exit_code: None,
+                duration_ms: 0,
+                error: Some(format!("plugin hook worker panicked: {err}")),
+            },
+            Err(_) => HookLogEntry {
+                timestamp_ms: started_ms,
+                hook_id: timeout_hook_id,
+                event,
+                group: timeout_group_label,
+                path: timeout_note_path,
+                status: "timeout".to_owned(),
+                exit_code: None,
+                duration_ms: timeout_dur.as_millis() as u64,
+                error: Some(format!(
+                    "plugin hook timed out after {}s",
+                    timeout_dur.as_secs()
+                )),
+            },
+        };
+        if let Some(ref path) = log_path
+            && let Err(err) = append_hook_log(path, &entry)
+        {
+            eprintln!("Failed to write hook log {}: {err:#}", path.display());
+        }
+        return HookExecutionResult { entry };
+    }
+
     let blocking_result = tokio::task::spawn_blocking(move || {
         let start = Instant::now();
+        let command_args = match &hook.action {
+            HookAction::Command(cmd) => cmd.clone(),
+            HookAction::PluginAction(_) => unreachable!("handled above"),
+        };
+
         let json_bytes = match serde_json::to_vec(&payload) {
             Ok(bytes) => bytes,
             Err(err) => {
@@ -1275,8 +1395,8 @@ pub async fn execute_hook(
             }
         };
 
-        let mut cmd = Command::new(&hook.command[0]);
-        cmd.args(&hook.command[1..])
+        let mut cmd = Command::new(&command_args[0]);
+        cmd.args(&command_args[1..])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
@@ -2360,6 +2480,7 @@ fn spawn_group_hook_watcher_with_engine(
                         let err_store = Arc::clone(&error_store);
                         let sem = semaphore.clone();
                         let gate_rx = active_rx.clone();
+                        let peer_clone = Arc::clone(&peer);
                         if let Some(scope) = scope {
                             let (scope, roster) = match scope {
                                 Ok(prepared) => prepared,
@@ -2432,8 +2553,13 @@ fn spawn_group_hook_watcher_with_engine(
                                         {
                                             return;
                                         }
-                                        let result =
-                                            execute_hook(hook_clone, payload, Some(log_path)).await;
+                                        let result = execute_hook(
+                                            hook_clone,
+                                            payload,
+                                            Some(log_path),
+                                            Some(peer_clone),
+                                        )
+                                        .await;
                                         record_hook_error_outcome(&err_store, &result.entry);
                                     }
                                     Ok(false) => {}
@@ -2476,8 +2602,13 @@ fn spawn_group_hook_watcher_with_engine(
                                 if !gate_rx.borrow().is_hook_effectively_enabled(&hook_clone.id) {
                                     return;
                                 }
-                                let result =
-                                    execute_hook(hook_clone, payload, Some(log_path)).await;
+                                let result = execute_hook(
+                                    hook_clone,
+                                    payload,
+                                    Some(log_path),
+                                    Some(peer_clone),
+                                )
+                                .await;
                                 record_hook_error_outcome(&err_store, &result.entry);
                             });
                         }
@@ -2863,7 +2994,7 @@ mod tests {
             ignore_agent_edits: true,
             debounce_secs: 0,
             timeout_secs: 5,
-            command,
+            action: HookAction::Command(command),
             include_body: false,
             include_diff: false,
         }
@@ -2952,7 +3083,7 @@ mod tests {
         let payload = HookPayload::from_context(&hook, &ctx);
         assert!(payload.body.is_none());
 
-        let result = execute_hook(hook, payload, Some(log_file.clone())).await;
+        let result = execute_hook(hook, payload, Some(log_file.clone()), None).await;
         assert_eq!(result.entry.status, "ok");
         assert_eq!(result.entry.exit_code, Some(0));
 
@@ -2983,7 +3114,7 @@ mod tests {
         let payload = HookPayload::from_context(&hook, &sample_ctx(false, None));
 
         let started = Instant::now();
-        let result = execute_hook(hook, payload, Some(log_file.clone())).await;
+        let result = execute_hook(hook, payload, Some(log_file.clone()), None).await;
         assert_eq!(result.entry.status, "timeout");
         assert!(started.elapsed() < Duration::from_secs(4));
         let entries = read_hook_log(&log_file, 5)?;
@@ -3127,7 +3258,7 @@ mod tests {
         let payload = HookPayload::from_context(&hook, &ctx);
 
         let started = Instant::now();
-        let result = execute_hook(hook, payload, Some(log_file)).await;
+        let result = execute_hook(hook, payload, Some(log_file), None).await;
         assert_eq!(result.entry.status, "timeout");
         assert!(
             started.elapsed() < Duration::from_secs(4),
@@ -3156,7 +3287,7 @@ mod tests {
             vec![script.to_string_lossy().into_owned()],
         );
         let payload = HookPayload::from_context(&hook, &sample_ctx(false, None));
-        let result = execute_hook(hook, payload, None).await;
+        let result = execute_hook(hook, payload, None, None).await;
         assert_eq!(result.entry.status, "ok");
         assert_eq!(result.entry.exit_code, Some(0));
         Ok(())
@@ -3181,7 +3312,7 @@ mod tests {
         let payload = HookPayload::from_context(&hook, &sample_ctx(false, None));
 
         let started = Instant::now();
-        let result = execute_hook(hook, payload, None).await;
+        let result = execute_hook(hook, payload, None, None).await;
         assert_eq!(result.entry.status, "timeout");
         assert!(
             started.elapsed() < Duration::from_secs(4),
@@ -4650,7 +4781,7 @@ esac
         ctx.path = "notes/test.md".into();
         let payload = HookPayload::from_context(&hook, &ctx);
 
-        let result = execute_hook(hook, payload, Some(log_file)).await;
+        let result = execute_hook(hook, payload, Some(log_file), None).await;
         assert_ne!(result.entry.status, "ok");
         assert!(!errors_file.exists());
         Ok(())

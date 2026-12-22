@@ -241,30 +241,69 @@ public struct PluginMountBinding: Identifiable, Hashable, Sendable {
     }
 }
 
-/// Pure launcher prompt returned by a plugin command that requires a target path/input.
-public struct PluginLauncherPrompt: Equatable, Sendable {
-    public let scopePath: String?
-    public let query: String
-    public let selectQuery: Bool
-    public let verb: String
+/// Typed parameter slot declared by a composable `PluginLauncherCommand`.
+public struct PluginCommandParameter: Identifiable, Equatable, Hashable, Codable, Sendable {
+    public enum Kind: String, Equatable, Hashable, Codable, Sendable {
+        /// Discrete choice completed live via `PluginLauncherCommandProviding.completeLauncherArgument`.
+        case entity
+        /// Workspace logical path input (resolved relative to the active scope).
+        case path
+        /// Free-text inline omnibar prompt (for example `{ask:...}` questions).
+        case text
+    }
 
-    public init(
-        scopePath: String?,
-        query: String,
-        selectQuery: Bool = true,
-        verb: String
-    ) {
-        self.scopePath = scopePath
-        self.query = query
-        self.selectQuery = selectQuery
-        self.verb = verb
+    public let id: String
+    public let placeholder: String
+    public let kind: Kind
+
+    public init(id: String, placeholder: String, kind: Kind) {
+        self.id = id
+        self.placeholder = placeholder
+        self.kind = kind
     }
 }
 
-/// Pure outcome returned by `PluginLauncherCommand.perform`.
-public enum PluginCommandOutcome: Equatable, Sendable {
-    case handled
-    case promptLauncher(PluginLauncherPrompt)
+/// One live completion candidate returned for an `.entity` parameter slot in the omnibar.
+public struct PluginCommandCompletion: Identifiable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let title: String
+    public let subtitle: String?
+    public let systemImage: String?
+    public let badge: String?
+    public let section: String?
+
+    public init(
+        id: String,
+        title: String,
+        subtitle: String? = nil,
+        systemImage: String? = nil,
+        badge: String? = nil,
+        section: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.systemImage = systemImage
+        self.badge = badge
+        self.section = section
+    }
+}
+
+/// Runtime context and bound arguments passed to `PluginLauncherCommand.perform`.
+public struct PluginCommandInvocation: Equatable, Sendable {
+    public let logicalPath: String?
+    public let selection: PluginEditorSelection?
+    public let boundArguments: [String: String]
+
+    public init(
+        logicalPath: String? = nil,
+        selection: PluginEditorSelection? = nil,
+        boundArguments: [String: String] = [:]
+    ) {
+        self.logicalPath = logicalPath
+        self.selection = selection
+        self.boundArguments = boundArguments
+    }
 }
 
 /// Declares which open dispositions a plugin launcher command supports.
@@ -301,24 +340,32 @@ public struct PluginLauncherCommand: Identifiable {
     public let title: String
     public let subtitle: String?
     public let systemImage: String
-    public let acceptsPathInput: Bool
+    /// Natural-language summary template with `{param_id}` slots (e.g. `"Send {action} to {agent}"`).
+    public let parameterSummary: String?
+    public let parameters: [PluginCommandParameter]
     public let dispositionSupport: PluginDispositionSupport?
-    public let perform: @MainActor (_ input: String?, _ disposition: PluginOpenDisposition?) -> PluginCommandOutcome
+    public let perform: @MainActor (_ invocation: PluginCommandInvocation, _ disposition: PluginOpenDisposition?) -> Void
+
+    public var acceptsPathParameter: Bool {
+        parameters.contains { $0.kind == .path }
+    }
 
     public init(
         id: String,
         title: String,
         subtitle: String? = nil,
         systemImage: String,
-        acceptsPathInput: Bool = false,
+        parameterSummary: String? = nil,
+        parameters: [PluginCommandParameter] = [],
         dispositionSupport: PluginDispositionSupport? = nil,
-        perform: @escaping @MainActor (_ input: String?, _ disposition: PluginOpenDisposition?) -> PluginCommandOutcome
+        perform: @escaping @MainActor (_ invocation: PluginCommandInvocation, _ disposition: PluginOpenDisposition?) -> Void
     ) {
         self.id = id
         self.title = title
         self.subtitle = subtitle
         self.systemImage = systemImage
-        self.acceptsPathInput = acceptsPathInput
+        self.parameterSummary = parameterSummary
+        self.parameters = parameters
         self.dispositionSupport = dispositionSupport
         self.perform = perform
     }
@@ -976,6 +1023,8 @@ public protocol PluginHostContext: AnyObject {
     var activeGroupID: String? { get }
     var selectedLogicalPath: String? { get }
     var groupMembers: [PluginGroupMember] { get }
+    func pluginGroupSettingsJSON(for pluginID: String) -> String?
+    func setPluginGroupSettingsJSON(_ settingsJSON: String, for pluginID: String) throws
     func setPluginLocalConfig(pluginID: String, configJSON: String) throws
     func queryPlugin(pluginID: String, queryID: String, paramsJSON: String) async throws -> Data
     func mountPoints(for pluginID: String) -> [PluginMountPoint]
@@ -1010,6 +1059,8 @@ public extension PluginHostContext {
     var noteData: any PluginNoteDataHost { NoopPluginNoteDataHost() }
     var editor: any PluginEditorHost { NoopPluginEditorHost() }
     var localStore: SpitiLocalStore { .shared }
+    func pluginGroupSettingsJSON(for pluginID: String) -> String? { nil }
+    func setPluginGroupSettingsJSON(_ settingsJSON: String, for pluginID: String) throws {}
     func setPluginLocalConfig(pluginID: String, configJSON: String) throws {}
     func queryPlugin(pluginID: String, queryID: String, paramsJSON: String) async throws -> Data {
         Data()
@@ -1206,6 +1257,60 @@ public protocol PluginMentionProviding: SpitiUIPlugin {
 @MainActor
 public protocol PluginLauncherCommandProviding: SpitiUIPlugin {
     func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand]
+
+    /// Async completion provider for `.entity` parameter slots in the omnibar.
+    func completeLauncherArgument(
+        commandID: String,
+        parameterID: String,
+        query: String,
+        boundArguments: [String: String],
+        context: any PluginHostContext
+    ) async -> [PluginCommandCompletion]
+
+    /// Dynamic trailing parameter slots appended once earlier arguments are bound
+    /// (for example `{ask:...}` inline text prompts for a chosen action).
+    func dynamicParameters(
+        for commandID: String,
+        boundArguments: [String: String],
+        context: any PluginHostContext
+    ) async -> [PluginCommandParameter]
+
+    /// Synchronous display label resolver for persisted pins, recents, and hotkeys.
+    func displayTitle(
+        for commandID: String,
+        parameterID: String,
+        value: String,
+        context: any PluginHostContext
+    ) -> String?
+}
+
+public extension PluginLauncherCommandProviding {
+    func completeLauncherArgument(
+        commandID: String,
+        parameterID: String,
+        query: String,
+        boundArguments: [String: String],
+        context: any PluginHostContext
+    ) async -> [PluginCommandCompletion] {
+        []
+    }
+
+    func dynamicParameters(
+        for commandID: String,
+        boundArguments: [String: String],
+        context: any PluginHostContext
+    ) async -> [PluginCommandParameter] {
+        []
+    }
+
+    func displayTitle(
+        for commandID: String,
+        parameterID: String,
+        value: String,
+        context: any PluginHostContext
+    ) -> String? {
+        nil
+    }
 }
 
 /// Opt-in capability for contributing actions to the host path `...` overflow menu.
