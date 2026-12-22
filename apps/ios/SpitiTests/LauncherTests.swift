@@ -1214,9 +1214,13 @@ final class LauncherTests: XCTestCase {
             XCTAssertEqual(target?.url.absoluteString, address, input)
             XCTAssertEqual(target?.isInferred, bare, input)
         }
-        for query in ["workout.md", "README.md", "plan.md", "v1.0", "1.2", "justaword", "hello world", "./plan.md"] {
+        for query in [
+            "workout.md", "README.md", "plan.md", "v1.0", "1.2", "justaword", "hello world", "./plan.md",
+            "Layout: New Layout…", "Budget: 2027",
+        ] {
             XCTAssertNil(LauncherRanker.classifyURL(query), query)
         }
+        XCTAssertEqual(LauncherRanker.resolveInput("javascript: alert(1)").mode, .invalidURL)
     }
 
     func testOmniboxRanksExplicitURLsFirstAndPreservesLocalNotePrecedenceForBareHosts() {
@@ -1244,6 +1248,13 @@ final class LauncherTests: XCTestCase {
         XCTAssertTrue(bareMatched.contains(where: { $0.urlAction?.target.url.absoluteString == "https://apple.com" }))
         let limited = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("apple.com"), entries: entries, limit: 1)
         XCTAssertEqual(limited.first?.notePath, "notes/apple.md")
+
+        let manyMatches = entries + (1...55).map {
+            makeEntry(path: "notes/guide-\($0).md", title: "apple.com guide \($0)")
+        }
+        let full = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("apple.com"), entries: manyMatches)
+        XCTAssertEqual(full.first?.notePath, "notes/apple.md")
+        XCTAssertEqual(full.first(where: { $0.urlAction != nil })?.urlAction?.operation, .open)
 
         let workoutItems = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("workout.md"), entries: entries)
         XCTAssertEqual(workoutItems.first?.notePath, "projects/workout.md.md")

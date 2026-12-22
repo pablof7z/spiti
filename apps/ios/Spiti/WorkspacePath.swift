@@ -343,7 +343,7 @@ enum WorkspacePath {
 
     static func absoluteAddress(from input: String) -> OpenableWorkspaceAddress? {
         guard let address = workspaceLinkOpenableUri(target: input),
-              let url = URL(string: address, encodingInvalidCharacters: false) else { return nil }
+              let url = URL(string: address) else { return nil }
         switch url.scheme?.lowercased() {
         case "http", "https":
             return .web(WorkspaceWebAddress(url: url))
@@ -391,9 +391,9 @@ enum WorkspacePath {
         registeredURLSchemes.contains(scheme.lowercased())
     }
 
-    private static func permitsBareWebAddress(_ input: String) -> Bool {
-        guard let colon = input.firstIndex(of: ":") else { return true }
-        return !isAppURLScheme(String(input[..<colon])) && !workspaceLinkHasReservedUriScheme(target: input)
+    static func hasReservedURIScheme(_ input: String) -> Bool {
+        guard let colon = input.firstIndex(of: ":") else { return false }
+        return isAppURLScheme(String(input[..<colon])) || workspaceLinkHasReservedUriScheme(target: input)
     }
 
     enum WebAddressContext {
@@ -405,7 +405,7 @@ enum WorkspacePath {
     static func bareWebAddress(from input: String, context: WebAddressContext) -> WorkspaceWebAddress? {
         guard !input.isEmpty, !input.contains("://"),
               input.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
-              permitsBareWebAddress(input) else {
+              !hasReservedURIScheme(input) else {
             return nil
         }
         let authority = input.prefix { $0 != "/" && $0 != "?" && $0 != "#" }

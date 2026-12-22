@@ -997,7 +997,14 @@ enum LauncherRanker {
     static func classifyURL(_ query: String) -> LauncherURLInput? {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let web = WorkspacePath.bareWebAddress(from: trimmed, context: .launcher)
-        guard web != nil || WorkspacePath.isExternalURL(trimmed) else { return nil }
+        if web == nil {
+            guard WorkspacePath.isExternalURL(trimmed), let colon = trimmed.firstIndex(of: ":") else { return nil }
+            // A word followed by a colon and a space is also common in titles and commands.
+            if trimmed[trimmed.index(after: colon)...].first?.isWhitespace == true,
+               !WorkspacePath.hasReservedURIScheme(trimmed) {
+                return nil
+            }
+        }
         return LauncherURLInput(text: trimmed, browserAddress: web)
     }
 
@@ -1920,7 +1927,10 @@ enum LauncherRanker {
         if scopeDirectory.isEmpty, let target = context.bareURL {
             let actions = LauncherURLAction.available(for: target).map { LauncherItem(kind: .urlAction($0)) }
             if results.contains(where: { !$0.isFolder }) {
-                results.append(contentsOf: actions.prefix(max(0, context.limit - results.count)))
+                let visibleActions = actions.prefix(max(0, context.limit - 1))
+                let overflow = max(0, results.count + visibleActions.count - context.limit)
+                results.removeLast(overflow)
+                results.append(contentsOf: visibleActions)
             } else {
                 results.insert(contentsOf: actions, at: 0)
             }

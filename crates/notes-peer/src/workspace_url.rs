@@ -29,6 +29,17 @@ pub fn workspace_link_openable_uri(target: String) -> Option<String> {
     {
         return None;
     }
+    // The URL parser does not report malformed escapes in every component.
+    let bytes = trimmed.as_bytes();
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte == b'%'
+            && !bytes
+                .get(index + 1..index + 3)
+                .is_some_and(|escape| escape.iter().all(u8::is_ascii_hexdigit))
+        {
+            return None;
+        }
+    }
     let invalid_syntax = std::cell::Cell::new(false);
     let record_violation = |violation| {
         if violation != url::SyntaxViolation::EmbeddedCredentials {
