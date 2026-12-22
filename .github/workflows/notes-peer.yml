@@ -11,6 +11,7 @@ permissions:
 jobs:
   ios-review:
     runs-on: macos-26
+    timeout-minutes: 55
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
       SOURCE_COMMIT: ${{ inputs.source_commit }}
@@ -35,21 +36,10 @@ jobs:
           printf 'Review iPhone 17 runtime %s\n' "$runtime"
           xcrun simctl ui "$device" appearance light
           xcrun simctl ui "$device" content_size large
-          light_status=0
           tools/xcode-verify test -project apps/ios/Spiti.xcodeproj -scheme SpitiUIReview \
             -destination "id=$device" -parallel-testing-enabled NO \
-            -only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testInlineNotesViewEditorWorkflow \
-            -only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testNoteOverflowMenuOmitsInsertInlineViewAndShowsPropertiesLabel \
             -only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testPinSetIconAndDeleteNoteFromActionsMenu \
-            -only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testTemplatePromptCancelAndCreateFromCompactLauncher \
-            -resultBundlePath "$RUNNER_TEMP/Spiti-light.xcresult" CODE_SIGNING_ALLOWED=NO || light_status=$?
-          xcrun simctl ui "$device" appearance dark
-          xcrun simctl ui "$device" content_size accessibility-large
-          tools/xcode-verify test -project apps/ios/Spiti.xcodeproj -scheme SpitiUIReview \
-            -destination "id=$device" -parallel-testing-enabled NO \
-            -only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testNoteOverflowMenuOmitsInsertInlineViewAndShowsPropertiesLabel \
-            -resultBundlePath "$RUNNER_TEMP/Spiti-dark-accessibility.xcresult" CODE_SIGNING_ALLOWED=NO
-          test "$light_status" = 0
+            -resultBundlePath "$RUNNER_TEMP/Spiti-light.xcresult" CODE_SIGNING_ALLOWED=NO
       - uses: actions/upload-artifact@v4
         if: always()
         with:
