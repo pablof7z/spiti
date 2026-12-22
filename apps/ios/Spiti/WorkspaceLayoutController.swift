@@ -100,7 +100,7 @@ final class WorkspaceLayoutController: ObservableObject {
     }
 
     var canClosePaneOrTab: Bool {
-        !isSingleTabSinglePane || activeSelection.isWeb || activeSelection.isPluginPane || activeSelection.isTransientUpdatePane
+        !isSingleTabSinglePane || activeSelection != .empty
     }
 
     // MARK: - Flush Registration
@@ -168,6 +168,14 @@ final class WorkspaceLayoutController: ObservableObject {
     ) -> Bool {
         let tabIdx = activeTabIndex
         guard let sourcePane = tabs[tabIdx].root.pane(id: targetID) else { return false }
+        if isSingleTabSinglePane && sourcePane.selection == .empty {
+            guard let target else { return false }
+            navigatePane(id: sourcePane.id, to: target)
+            if autoFocus, let notePath = target.activeNotePath {
+                updatePane(id: sourcePane.id) { $0.pendingAutoFocusPath = notePath }
+            }
+            return true
+        }
         if let availableSize,
            !tabs[tabIdx].root.canSplit(paneID: sourcePane.id, axis: axis, in: availableSize) {
             return false
@@ -325,8 +333,8 @@ final class WorkspaceLayoutController: ObservableObject {
         if closeTab(id: tabs[tabIdx].id) {
             return true
         }
-        if activeSelection.isWeb || activeSelection.isPluginPane || activeSelection.isTransientUpdatePane {
-            resetSingleWebPaneToHome(id: id)
+        if activeSelection != .empty {
+            resetSinglePaneToEmpty(id: id)
             return true
         }
         return false
@@ -340,20 +348,22 @@ final class WorkspaceLayoutController: ObservableObject {
         if tabs.count > 1 {
             return closeTab(id: activeTabID)
         }
-        if activeSelection.isWeb || activeSelection.isPluginPane || activeSelection.isTransientUpdatePane {
-            resetSingleWebPaneToHome(id: activePaneID)
+        if activeSelection != .empty {
+            resetSinglePaneToEmpty(id: activePaneID)
             return true
         }
         return false
     }
 
-    private func resetSingleWebPaneToHome(id paneID: UUID) {
+    private func resetSinglePaneToEmpty(id paneID: UUID) {
         let tabIdx = activeTabIndex
+        flushPane(id: paneID)
+        unregisterFlushHandler(for: paneID)
         tabs[tabIdx].root = tabs[tabIdx].root.updatingPane(id: paneID) { pane in
-            pane.selection = .home
+            pane.selection = .empty
             pane.webTitle = nil
             pane.detailNavPath = []
-            pane.history = [WorkspaceHistoryEntry(selection: .home)]
+            pane.history = [WorkspaceHistoryEntry(selection: .empty)]
             pane.historyIndex = 0
             pane.pendingAutoFocusPath = nil
         }
@@ -365,6 +375,14 @@ final class WorkspaceLayoutController: ObservableObject {
 
     @discardableResult
     func createTab(opening target: WorkspaceSidebarSelection = .home, autoFocus: Bool = false) -> UUID {
+        if isSingleTabSinglePane && activeSelection == .empty {
+            let paneID = activePaneID
+            navigatePane(id: paneID, to: target)
+            if autoFocus, let notePath = target.activeNotePath {
+                updatePane(id: paneID) { $0.pendingAutoFocusPath = notePath }
+            }
+            return activeTabID
+        }
         flushPane(id: activePaneID)
         let autoFocusPath = autoFocus ? target.activeNotePath : nil
         let newTab = WorkspaceTab(selection: target, pendingAutoFocusPath: autoFocusPath)
@@ -376,6 +394,10 @@ final class WorkspaceLayoutController: ObservableObject {
 
     @discardableResult
     func createBackgroundTab(opening target: WorkspaceSidebarSelection) -> UUID {
+        if isSingleTabSinglePane && activeSelection == .empty {
+            navigatePane(id: activePaneID, to: target)
+            return activeTabID
+        }
         let newTab = WorkspaceTab(selection: target)
         let insertIndex = min(activeTabIndex + 1, tabs.count)
         tabs.insert(newTab, at: insertIndex)
@@ -820,7 +842,7 @@ final class WorkspaceLayoutController: ObservableObject {
                         updated.navigate(to: .home, recordHistory: false)
                         changed = true
                     }
-                case .home, .search, .pluginPane, .whatsNew, .pendingUpdates:
+                case .empty, .home, .search, .pluginPane, .whatsNew, .pendingUpdates:
                     break
                 }
                 return updated

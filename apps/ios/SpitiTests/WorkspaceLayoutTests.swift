@@ -282,4 +282,62 @@ final class WorkspaceLayoutTests: XCTestCase {
         XCTAssertTrue(store.isPinned(path: "projects/mosaico/README.md", in: mosaicoID))
         XCTAssertFalse(store.isPinned(path: "projects/mosaico/README.md", in: .default))
     }
+
+    func testClosingLastTabClearsToEmptyAndReusesEmptySlotOnNextOpen() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let layoutStore = WorkspaceLayoutStore(rootDirectory: dir)
+        let controller = WorkspaceLayoutController(
+            layoutStore: layoutStore,
+            initialSelection: .note(path: "projects/spiti/README.md")
+        )
+        let initialPaneID = controller.activePaneID
+        var flushed = false
+        var closedIDs: [UUID] = []
+        controller.registerFlushHandler(for: initialPaneID) { flushed = true }
+        controller.onPanesClosed = { closedIDs.append(contentsOf: $0) }
+
+        XCTAssertTrue(controller.canClosePaneOrTab)
+        XCTAssertTrue(controller.closeActivePaneOrTab())
+        XCTAssertTrue(flushed)
+        XCTAssertEqual(closedIDs, [initialPaneID])
+        XCTAssertEqual(controller.tabs.count, 1)
+        XCTAssertEqual(controller.activeSelection, .empty)
+        XCTAssertNil(controller.activeSelection.activeNotePath)
+        XCTAssertFalse(controller.canClosePaneOrTab)
+        XCTAssertFalse(controller.closeActivePaneOrTab(), "Closing an already empty last tab is a no-op")
+        XCTAssertFalse(controller.goBackInActivePane(), "Back on empty detail must not jump to Home")
+        XCTAssertEqual(controller.activeSelection, .empty)
+        XCTAssertFalse(controller.splitActivePane(axis: .vertical), "Splitting an empty pane without a target must fail")
+
+        // Empty selection persists across reloads.
+        let reloaded = WorkspaceLayoutController(layoutStore: layoutStore)
+        XCTAssertEqual(reloaded.activeSelection, .empty)
+
+        // Navigating from empty replaces the empty placeholder in history so Back does not return to empty.
+        controller.navigateActivePane(to: .note(path: "notes/a.md"))
+        XCTAssertEqual(controller.activeSelection, .note(path: "notes/a.md"))
+        XCTAssertFalse(controller.canGoBackInActivePane)
+
+        // Closing again returns to empty; createTab / createBackgroundTab / split(opening:) reuse the empty slot.
+        XCTAssertTrue(controller.closeActivePaneOrTab())
+        XCTAssertEqual(controller.activeSelection, .empty)
+        controller.createTab(opening: .home)
+        XCTAssertEqual(controller.tabs.count, 1, "Creating a tab from empty must reuse the empty slot")
+        XCTAssertEqual(controller.activeSelection, .home)
+
+        XCTAssertTrue(controller.closeActivePaneOrTab())
+        XCTAssertEqual(controller.activeSelection, .empty)
+        controller.createBackgroundTab(opening: .note(path: "notes/b.md"))
+        XCTAssertEqual(controller.tabs.count, 1)
+        XCTAssertEqual(controller.activeSelection, .note(path: "notes/b.md"))
+
+        XCTAssertTrue(controller.closeActivePaneOrTab())
+        XCTAssertEqual(controller.activeSelection, .empty)
+        XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .note(path: "notes/c.md")))
+        XCTAssertEqual(controller.tabs.count, 1)
+        XCTAssertEqual(controller.activeTab.paneCount, 1)
+        XCTAssertEqual(controller.activeSelection, .note(path: "notes/c.md"))
+    }
 }

@@ -656,7 +656,7 @@ struct WorkspaceRootView: View {
             return store.pathCatalog.companionDirectory(forStorage: path)
         case .newDraft(let draft):
             return draft.directory
-        case .home, .search, .web, .pluginPane, .whatsNew, .pendingUpdates:
+        case .empty, .home, .search, .web, .pluginPane, .whatsNew, .pendingUpdates:
             return ""
         }
     }
@@ -1496,7 +1496,7 @@ struct WorkspaceRootView: View {
                 return path
             }
             return store.pathCatalog.logicalPath(forStorage: path)
-        case .newDraft, .search, .web, .pluginPane, .whatsNew, .pendingUpdates:
+        case .empty, .newDraft, .search, .web, .pluginPane, .whatsNew, .pendingUpdates:
             return nil
         }
     }
@@ -1721,7 +1721,7 @@ struct WorkspaceRootView: View {
                 reason: .notCompiled,
                 onOpenPluginSettings: openSettings
             )
-        case .whatsNew, .pendingUpdates:
+        case .empty, .whatsNew, .pendingUpdates:
             EmptyView()
         }
     }
@@ -2092,12 +2092,12 @@ struct WorkspaceRootView: View {
 
     private var macSplitVerticallyAction: (() -> Void)? {
         #if targetEnvironment(macCatalyst)
-        {
+        layoutController.activeSelection != .empty ? {
             let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
             if layoutController.splitActivePane(axis: .vertical, availableSize: size) {
                 sidebarSelection = layoutController.activeSelection
             }
-        }
+        } : nil
         #else
         nil
         #endif
@@ -2105,12 +2105,12 @@ struct WorkspaceRootView: View {
 
     private var macSplitHorizontallyAction: (() -> Void)? {
         #if targetEnvironment(macCatalyst)
-        {
+        layoutController.activeSelection != .empty ? {
             let size = macSplitContainerSize.height > 0 ? macSplitContainerSize : nil
             if layoutController.splitActivePane(axis: .horizontal, availableSize: size) {
                 sidebarSelection = layoutController.activeSelection
             }
-        }
+        } : nil
         #else
         nil
         #endif
@@ -2311,7 +2311,7 @@ struct WorkspaceRootView: View {
                 return store.exists(WorkspacePath.rootStoragePath) ? WorkspacePath.rootStoragePath : nil
             case .note(let path):
                 return store.exists(path) ? path : nil
-            case .newDraft, .search, .web, .pluginPane, .whatsNew, .pendingUpdates:
+            case .empty, .newDraft, .search, .web, .pluginPane, .whatsNew, .pendingUpdates:
                 return nil
             }
         }
@@ -2337,7 +2337,7 @@ struct WorkspaceRootView: View {
             return store.exists(WorkspacePath.rootStoragePath) ? WorkspacePath.rootStoragePath : nil
         case .note(let path):
             return store.exists(path) ? path : nil
-        case .newDraft, .search, .web, .pluginPane, .whatsNew, .pendingUpdates:
+        case .empty, .newDraft, .search, .web, .pluginPane, .whatsNew, .pendingUpdates:
             return nil
         }
     }
@@ -3328,8 +3328,11 @@ struct WorkspaceRootView: View {
                     return .executed
                 }
                 #if targetEnvironment(macCatalyst)
-                SpitiCommands.closeActiveMacWindow()
-                return .executed
+                if !showsSidebar {
+                    SpitiCommands.closeActiveMacWindow()
+                    return .executed
+                }
+                return .unavailable(reason: "Nothing open to close")
                 #else
                 return .unavailable(reason: "Close unavailable")
                 #endif

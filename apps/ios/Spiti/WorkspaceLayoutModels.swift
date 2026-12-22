@@ -43,6 +43,8 @@ extension WorkspaceSidebarSelection: Codable, Sendable {
 
     var persistedSelection: WorkspaceSidebarSelection {
         switch self {
+        case .empty:
+            return .empty
         case .home, .newDraft, .whatsNew, .pendingUpdates:
             return .home
         case .search:
@@ -63,6 +65,8 @@ extension WorkspaceSidebarSelection: Codable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let kind = try container.decode(String.self, forKey: .kind)
         switch kind {
+        case "empty":
+            self = .empty
         case "home":
             self = .home
         case "search":
@@ -89,6 +93,8 @@ extension WorkspaceSidebarSelection: Codable, Sendable {
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         switch persistedSelection {
+        case .empty:
+            try container.encode("empty", forKey: .kind)
         case .home, .newDraft, .whatsNew, .pendingUpdates:
             try container.encode("home", forKey: .kind)
         case .search:
@@ -166,11 +172,17 @@ struct WorkspacePaneState: Equatable, Identifiable {
         } else if selection != target {
             webTitle = nil
         }
+        let wasEmptyPlaceholder = (selection == .empty && history == [WorkspaceHistoryEntry(selection: .empty)])
         selection = target
         detailNavPath = []
         guard recordHistory else { return }
         if case .newDraft = target { return }
         let entry = WorkspaceHistoryEntry(selection: target)
+        if wasEmptyPlaceholder && target != .empty {
+            history = [entry]
+            historyIndex = 0
+            return
+        }
         if historyIndex < history.count, history[historyIndex] == entry {
             return
         }
@@ -188,7 +200,7 @@ struct WorkspacePaneState: Equatable, Identifiable {
             historyIndex -= 1
             selection = history[historyIndex].selection
             return true
-        } else if selection != .home {
+        } else if selection != .home && selection != .empty {
             history = [WorkspaceHistoryEntry(selection: .home)]
             historyIndex = 0
             selection = .home
@@ -209,6 +221,8 @@ struct WorkspacePaneState: Equatable, Identifiable {
     @MainActor
     func displayTitle(using store: WorkspaceStore) -> String {
         switch selection {
+        case .empty:
+            return ""
         case .home:
             return store.index.entry(forPath: WorkspacePath.rootStoragePath)?.title ?? "Home"
         case .search:

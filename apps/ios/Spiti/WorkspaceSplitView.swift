@@ -2,6 +2,7 @@ import SpitiPluginKit
 import SwiftUI
 
 enum WorkspaceSidebarSelection: Hashable {
+    case empty
     case home
     case search
     case note(path: String)
@@ -17,7 +18,7 @@ enum WorkspaceSidebarSelection: Hashable {
             return WorkspacePath.rootStoragePath
         case .note(let path):
             return path
-        case .search, .newDraft, .web, .pluginPane, .whatsNew, .pendingUpdates:
+        case .empty, .search, .newDraft, .web, .pluginPane, .whatsNew, .pendingUpdates:
             return nil
         }
     }
@@ -46,7 +47,7 @@ enum WorkspaceSidebarSelection: Hashable {
         switch self {
         case .whatsNew, .pendingUpdates:
             return true
-        case .home, .search, .note, .newDraft, .web, .pluginPane:
+        case .empty, .home, .search, .note, .newDraft, .web, .pluginPane:
             return false
         }
     }
@@ -1189,6 +1190,11 @@ struct WorkspaceSplitView: View {
     @ViewBuilder
     private var detailRootContent: some View {
         switch selection ?? .home {
+        case .empty:
+            Color(.systemBackground)
+                .ignoresSafeArea()
+                .navigationTitle("")
+                .accessibilityIdentifier("workspace-empty-detail")
         case .note(let path) where store.pluginHost.isKnownVirtualOrUnavailablePath(path):
             WorkspacePluginContentView(
                 logicalPath: path,
@@ -1673,6 +1679,8 @@ struct WorkspaceSplitView: View {
     ) -> (systemImage: String, emoji: String?, image: UIImage?, cacheKey: String?) {
         let _ = store.assetRevisionTick
         switch selection {
+        case .empty:
+            return ("doc", nil, nil, nil)
         case .home:
             let path = WorkspacePath.rootStoragePath
             let rawIcon = store.linkMetadataEntry(forPath: path)?.icon
@@ -2159,6 +2167,11 @@ struct WorkspaceSplitView: View {
         controller: WorkspaceLayoutController
     ) -> some View {
         switch pane.selection {
+        case .empty:
+            Color(.systemBackground)
+                .ignoresSafeArea()
+                .navigationTitle("")
+                .accessibilityIdentifier("workspace-empty-detail")
         case .note(let path) where store.pluginHost.isKnownVirtualOrUnavailablePath(path):
             WorkspacePluginContentView(
                 logicalPath: path,

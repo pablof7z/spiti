@@ -215,12 +215,12 @@ final class MacRestartCoordinatorTests: XCTestCase {
         XCTAssertEqual(restored.activePane.selection, .note(path: "projects/spiti.md"))
     }
 
-    func testClosingSinglePendingUpdatesPaneResetsToHome() {
+    func testClosingSinglePendingUpdatesPaneClearsToEmpty() {
         let controller = WorkspaceLayoutController(layoutStore: nil, initialSelection: .pendingUpdates)
         XCTAssertTrue(controller.canClosePaneOrTab)
 
         XCTAssertTrue(controller.closeActivePaneOrTab())
-        XCTAssertEqual(controller.activeSelection, .home)
+        XCTAssertEqual(controller.activeSelection, .empty)
     }
 
     #if targetEnvironment(macCatalyst)

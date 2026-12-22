@@ -232,13 +232,13 @@ final class WorkspaceWebLinkTests: XCTestCase {
         XCTAssertNil(pool.existingSession(for: webPaneID))
         XCTAssertEqual(controller.activeSelection, .home)
 
-        // Single tab + single web pane: Cmd+W resets to .home, clears history, and evicts pool
+        // Single tab + single web pane: Cmd+W clears to .empty, clears history, and evicts pool
         controller.navigateActivePane(to: .web(url: webURL.absoluteString))
         let singleID = controller.activePaneID
         _ = pool.session(for: singleID, initialURL: webURL)
         XCTAssertTrue(controller.canClosePaneOrTab)
         XCTAssertTrue(controller.closeActivePaneOrTab())
-        XCTAssertEqual(controller.activeSelection, .home)
+        XCTAssertEqual(controller.activeSelection, .empty)
         XCTAssertFalse(controller.canGoBackInActivePane, "Closing last web pane must not leave closed web URL on back history")
         XCTAssertNil(pool.existingSession(for: singleID))
     }
