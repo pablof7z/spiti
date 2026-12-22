@@ -3149,6 +3149,7 @@ dependencies = [
  "unicode-casefold",
  "unicode-normalization",
  "uniffi",
+ "url",
  "uuid",
  "yaml-edit",
 ]

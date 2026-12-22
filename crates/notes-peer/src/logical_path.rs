@@ -798,6 +798,19 @@ pub fn workspace_link_has_uri_scheme(target: String) -> bool {
     has_uri_scheme(target.trim())
 }
 
+/// Shared mobile policy for opening an absolute URI outside the workspace.
+#[uniffi::export]
+pub fn workspace_link_allows_opening(target: String) -> bool {
+    let target = target.trim();
+    if target.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Ok(url) = url::Url::parse(target) else {
+        return false;
+    };
+    !matches!(url.scheme(), "about" | "blob" | "data" | "file" | "javascript")
+}
+
 fn has_uri_scheme(target: &str) -> bool {
     let Some((scheme, _)) = target.split_once(':') else {
         return false;

@@ -45,6 +45,7 @@ tokio-util = { version = "0.7", features = ["codec"] }
 uniffi = { version = "=0.32.2", features = ["tokio"] }
 unicode-casefold = "0.2"
 unicode-normalization = "0.1"
+url = "2"
 uuid = { version = "1", features = ["serde", "v4"] }
 yaml-edit = "=0.3.6"
 

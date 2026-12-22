@@ -54,6 +54,10 @@ final class WorkspaceWebLinkTests: XCTestCase {
 
     func testNavigableWebURLNormalizesHostAndLocalhostAndRejectsUnsafeSchemes() {
         XCTAssertEqual(
+            WorkspacePath.navigableWebURL(from: "devbox:8080/status")?.absoluteString,
+            "https://devbox:8080/status"
+        )
+        XCTAssertEqual(
             WorkspacePath.navigableWebURL(from: "https://example.com/a?b=1")?.absoluteString,
             "https://example.com/a?b=1"
         )

@@ -957,6 +957,34 @@ enum LauncherURLInput: Equatable {
     case invalid
 }
 
+struct LauncherInput: Equatable {
+    enum Mode: Equatable {
+        case search
+        case command
+        case bareHost(ResolvedWorkspaceURL)
+        case absoluteURL(ResolvedWorkspaceURL)
+        case invalidURL
+    }
+
+    let text: String
+    let query: String
+    let mode: Mode
+
+    var canCreateNote: Bool {
+        switch mode {
+        case .search, .bareHost: return true
+        case .command, .absoluteURL, .invalidURL: return false
+        }
+    }
+
+    var urlTarget: ResolvedWorkspaceURL? {
+        switch mode {
+        case .bareHost(let target), .absoluteURL(let target): return target
+        default: return nil
+        }
+    }
+}
+
 enum LauncherRanker {
     /// Strips a leading `>` command prefix if present.
     static func parseCommandPrefix(_ rawQuery: String) -> (isCommandMode: Bool, query: String) {
@@ -971,51 +999,31 @@ enum LauncherRanker {
     static func classifyURL(_ query: String) -> LauncherURLInput? {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        if let web = bareHostURL(trimmed) { return .bareHost(web) }
+        if let web = WorkspacePath.bareWebURL(from: trimmed, context: .launcher) { return .bareHost(web) }
         guard WorkspacePath.isExternalURL(trimmed) else { return nil }
         guard let url = URL(string: trimmed, encodingInvalidCharacters: false) else { return .invalid }
         return .explicit(url)
     }
 
-    private static func bareHostURL(_ input: String) -> URL? {
-        guard let normalized = WorkspacePath.bareWebURL(from: input),
-              let host = normalized.host?.lowercased(),
-              !host.isEmpty else {
-            return nil
-        }
-
-        // Preserve literal `.md` workspace filenames (e.g. `workout.md`, `notes.md`) when no explicit scheme or port is given.
-        if host.hasSuffix(".md") && normalized.port == nil {
-            return nil
-        }
-
-        let isLocalHost = host == "localhost"
-            || host == "127.0.0.1"
-            || host == "::1"
-            || host == "[::1]"
-            || host.hasSuffix(".local")
-        let isIPv4 = isIPv4Address(host)
-        if !isLocalHost && !isIPv4 && normalized.port == nil {
-            let labels = host.split(separator: ".", omittingEmptySubsequences: false)
-            guard labels.count >= 2,
-                  labels.allSatisfy({ !$0.isEmpty }),
-                  let tld = labels.last,
-                  tld.count >= 2,
-                  tld.allSatisfy({ $0.isASCII && $0.isLetter }) else {
-                return nil
+    static func resolveInput(
+        _ text: String,
+        resolveURL: (URL) -> ResolvedWorkspaceURL = { WorkspaceNavigator.resolveURL($0) }
+    ) -> LauncherInput {
+        let parsed = parseCommandPrefix(text)
+        let mode: LauncherInput.Mode
+        if parsed.isCommandMode {
+            mode = .command
+        } else {
+            switch classifyURL(parsed.query) {
+            case .bareHost(let url): mode = .bareHost(resolveURL(url))
+            case .explicit(let url):
+                let target = resolveURL(url)
+                mode = target.destination == .invalid ? .invalidURL : .absoluteURL(target)
+            case .invalid: mode = .invalidURL
+            case nil: mode = .search
             }
         }
-
-        return normalized
-    }
-
-    private static func isIPv4Address(_ host: String) -> Bool {
-        let octets = host.split(separator: ".", omittingEmptySubsequences: false)
-        guard octets.count == 4 else { return false }
-        return octets.allSatisfy { part in
-            guard !part.isEmpty, let value = Int(part) else { return false }
-            return (0...255).contains(value)
-        }
+        return LauncherInput(text: text, query: parsed.query, mode: mode)
     }
 
     /// Excludes view-open commands (whose `target` is `.path`) when paths are also shown,
@@ -1140,7 +1148,7 @@ enum LauncherRanker {
 
     static func rank(
         tab: LauncherTab,
-        query rawQuery: String,
+        input: LauncherInput,
         entries: [WorkspaceEntrySummary],
         pinnedTargets: [CommandTarget] = [],
         history: [CommandTarget: LauncherHistoryEntry] = [:],
@@ -1152,20 +1160,18 @@ enum LauncherRanker {
         limit: Int = 50,
         includeHidden: Bool = false,
         isHiddenFolder: ((CanonicalLogicalPath) -> Bool)? = nil,
-        pathCatalog existingPathCatalog: LogicalPathCatalog? = nil,
-        resolveURL: (URL) -> ResolvedWorkspaceURL = { WorkspaceNavigator.resolveURL($0) }
+        pathCatalog existingPathCatalog: LogicalPathCatalog? = nil
     ) -> [LauncherItem] {
-        let parsed = parseCommandPrefix(rawQuery)
-        let query = parsed.query
+        let query = input.query
         let bareURL: ResolvedWorkspaceURL?
-        switch parsed.isCommandMode ? nil : classifyURL(query) {
-        case .explicit(let url):
-            return LauncherURLAction.available(for: resolveURL(url)).prefix(limit).map { LauncherItem(kind: .urlAction($0)) }
-        case .invalid:
+        switch input.mode {
+        case .absoluteURL(let target):
+            return LauncherURLAction.available(for: target).prefix(limit).map { LauncherItem(kind: .urlAction($0)) }
+        case .invalidURL:
             return []
-        case .bareHost(let url):
-            bareURL = resolveURL(url)
-        case nil:
+        case .bareHost(let target):
+            bareURL = target
+        case .search, .command:
             bareURL = nil
         }
         let pathCatalog = existingPathCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
@@ -1189,7 +1195,7 @@ enum LauncherRanker {
         )
 
         // Leading `>` forces command-only mode anywhere (scoped or root).
-        if parsed.isCommandMode {
+        if input.mode == .command {
             let activeCommands = activeScope == nil ? globalCommands : scopedCommands
             return rankCommandsOnly(query: query, commands: activeCommands, context: context)
         }
@@ -1917,8 +1923,7 @@ enum LauncherRanker {
         if scopeDirectory.isEmpty, let target = context.bareURL {
             let actions = LauncherURLAction.available(for: target).map { LauncherItem(kind: .urlAction($0)) }
             if results.contains(where: { !$0.isFolder }) {
-                let retained = max(0, context.limit - actions.count)
-                results = Array(results.prefix(retained)) + actions
+                results.append(contentsOf: actions.prefix(max(0, context.limit - results.count)))
             } else {
                 results.insert(contentsOf: actions, at: 0)
             }

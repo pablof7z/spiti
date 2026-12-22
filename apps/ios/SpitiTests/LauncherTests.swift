@@ -157,7 +157,7 @@ final class LauncherTests: XCTestCase {
 
         let pinnedItems = LauncherRanker.rank(
             tab: .pinned,
-            query: "",
+            input: LauncherRanker.resolveInput(""),
             entries: entries,
             pinnedTargets: reloaded.pinnedTargets(),
             globalCommands: makeSampleGlobalCommands(),
@@ -184,7 +184,7 @@ final class LauncherTests: XCTestCase {
         // Filtering inside Pinned tab matches by action or bound target title
         let filteredPinned = LauncherRanker.rank(
             tab: .pinned,
-            query: "New Item Pod0",
+            input: LauncherRanker.resolveInput("New Item Pod0"),
             entries: entries,
             pinnedTargets: reloaded.pinnedTargets(),
             globalCommands: makeSampleGlobalCommands(),
@@ -217,7 +217,7 @@ final class LauncherTests: XCTestCase {
         // Cold start (empty history) falls back to workspace-pinned/recent notes so it's never blank
         let coldStart = LauncherRanker.rank(
             tab: .recent,
-            query: "",
+            input: LauncherRanker.resolveInput(""),
             entries: entries,
             history: [:]
         )
@@ -251,7 +251,7 @@ final class LauncherTests: XCTestCase {
 
         let mixed = LauncherRanker.rank(
             tab: .recent,
-            query: "",
+            input: LauncherRanker.resolveInput(""),
             entries: entries,
             history: historyStore.allEntries(),
             globalCommands: makeSampleGlobalCommands(),
@@ -265,7 +265,7 @@ final class LauncherTests: XCTestCase {
         // Typing in Recent tab searches both paths and commands
         let searchSettings = LauncherRanker.rank(
             tab: .recent,
-            query: "settings",
+            input: LauncherRanker.resolveInput("settings"),
             entries: entries,
             globalCommands: makeSampleGlobalCommands()
         )
@@ -273,7 +273,7 @@ final class LauncherTests: XCTestCase {
 
         let searchCrete = LauncherRanker.rank(
             tab: .recent,
-            query: "crete",
+            input: LauncherRanker.resolveInput("crete"),
             entries: entries,
             globalCommands: makeSampleGlobalCommands()
         )
@@ -297,7 +297,7 @@ final class LauncherTests: XCTestCase {
         // Empty query in Commands tab orders recent commands first, then remaining in canonical order
         let emptyCommands = LauncherRanker.rank(
             tab: .commands,
-            query: "",
+            input: LauncherRanker.resolveInput(""),
             entries: entries,
             history: history,
             globalCommands: commands
@@ -309,24 +309,24 @@ final class LauncherTests: XCTestCase {
         )
 
         // Fuzzy, keyword, and multi-token matching
-        let copyPath = LauncherRanker.rank(tab: .commands, query: "copy path", entries: entries, globalCommands: commands)
+        let copyPath = LauncherRanker.rank(tab: .commands, input: LauncherRanker.resolveInput("copy path"), entries: entries, globalCommands: commands)
         XCTAssertEqual(Set(copyPath.compactMap { $0.commandDescriptor?.target }), [.globalCommand("copy-uri"), .globalCommand("copy-full-path")])
         XCTAssertFalse(copyPath[0].matchedTitleIndices.isEmpty)
 
-        let mirror = LauncherRanker.rank(tab: .commands, query: "mirror", entries: entries, globalCommands: commands)
+        let mirror = LauncherRanker.rank(tab: .commands, input: LauncherRanker.resolveInput("mirror"), entries: entries, globalCommands: commands)
         XCTAssertEqual(mirror.compactMap { $0.commandDescriptor?.target }, [.globalCommand("copy-full-path")])
 
-        let hotkeys = LauncherRanker.rank(tab: .commands, query: "hotkeys", entries: entries, globalCommands: commands)
+        let hotkeys = LauncherRanker.rank(tab: .commands, input: LauncherRanker.resolveInput("hotkeys"), entries: entries, globalCommands: commands)
         XCTAssertEqual(hotkeys.compactMap { $0.commandDescriptor?.target }, [.globalCommand("open-settings")])
 
-        let reordered = LauncherRanker.rank(tab: .commands, query: "note trash", entries: entries, globalCommands: commands)
+        let reordered = LauncherRanker.rank(tab: .commands, input: LauncherRanker.resolveInput("note trash"), entries: entries, globalCommands: commands)
         XCTAssertEqual(reordered.compactMap { $0.commandDescriptor?.target }, [.globalCommand("delete-note")])
 
         // Leading `>` from Recent or Paths tab switches to commands-only (excludes settings-notes.md!)
         for tab in [LauncherTab.recent, .paths, .pinned] {
             let prefixed = LauncherRanker.rank(
                 tab: tab,
-                query: "> settings",
+                input: LauncherRanker.resolveInput("> settings"),
                 entries: entries,
                 globalCommands: commands
             )
@@ -350,7 +350,7 @@ final class LauncherTests: XCTestCase {
         // At root in Paths tab, global commands (e.g. "Open Settings") must NOT appear
         let rootPaths = LauncherRanker.rank(
             tab: .paths,
-            query: "open",
+            input: LauncherRanker.resolveInput("open"),
             entries: entries,
             globalCommands: makeSampleGlobalCommands()
         )
@@ -358,7 +358,7 @@ final class LauncherTests: XCTestCase {
         XCTAssertTrue(rootPaths.contains(where: { $0.notePath == "projects/pod0/ideas/agent/open-questions.md" }))
 
         // Drill into Projects > Pod0 > Ideas > Agent via Tab
-        let agentSearch = LauncherRanker.rank(tab: .paths, query: "Agent", entries: entries)
+        let agentSearch = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("Agent"), entries: entries)
         let agentItem = agentSearch.first(where: { $0.notePath == "projects/pod0/ideas/agent/README.md" })!
         let scope = LauncherRanker.scopeForTab(item: agentItem, entries: entries)!
         XCTAssertEqual(scope.directoryPath, "projects/pod0/ideas/agent")
@@ -418,7 +418,7 @@ final class LauncherTests: XCTestCase {
         // 4. New Note named "open"
         let scopedOpen = LauncherRanker.rank(
             tab: .paths,
-            query: "open",
+            input: LauncherRanker.resolveInput("open"),
             entries: entries,
             scopedCommands: scopedCommands,
             scope: scope.logicalPath
@@ -457,14 +457,14 @@ final class LauncherTests: XCTestCase {
             makeEntry(path: "archive/plan-draft.md", updatedAt: now),
             makeEntry(path: "projects/plan.md", updatedAt: now.addingTimeInterval(-5000)),
         ]
-        let ranked = LauncherRanker.rank(tab: .paths, query: "plan", entries: entries)
+        let ranked = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("plan"), entries: entries)
         XCTAssertEqual(ranked.first?.notePath, "projects/plan.md")
 
         let spanEntries = [
             makeEntry(path: "archive/PxxLxxNx.md", updatedAt: now),
             makeEntry(path: "projects/PLxN.md", updatedAt: now.addingTimeInterval(-5000)),
         ]
-        let spanRanked = LauncherRanker.rank(tab: .paths, query: "pln", entries: spanEntries)
+        let spanRanked = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("pln"), entries: spanEntries)
         XCTAssertEqual(spanRanked.first?.notePath, "projects/PLxN.md")
     }
 
@@ -473,18 +473,18 @@ final class LauncherTests: XCTestCase {
             makeEntry(path: "projects/README.md", title: "Projects"),
             makeEntry(path: "projects/spiti/README.md", title: "Spiti+", icon: "icon.png"),
         ]
-        let spitiRanked = LauncherRanker.rank(tab: .paths, query: "spiti", entries: readmeEntries)
+        let spitiRanked = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("spiti"), entries: readmeEntries)
         XCTAssertFalse(spitiRanked.contains(where: \.isFolder))
         XCTAssertEqual(spitiRanked.first?.notePath, "projects/spiti/README.md")
 
-        let readmeQuery = LauncherRanker.rank(tab: .paths, query: "readme", entries: readmeEntries)
+        let readmeQuery = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("readme"), entries: readmeEntries)
         XCTAssertTrue(readmeQuery.compactMap(\.notePath).isEmpty)
 
         let folderEntries = [
             makeEntry(path: "Archive/Former Contacts/_a.md", title: "_a"),
             makeEntry(path: "Archive/Former Contacts/n.md", title: "n"),
         ]
-        let formerRanked = LauncherRanker.rank(tab: .paths, query: "former", entries: folderEntries)
+        let formerRanked = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("former"), entries: folderEntries)
         XCTAssertEqual(formerRanked.first?.isFolder, true)
         XCTAssertEqual(formerRanked.first?.displayTitle, "Former Contacts")
     }
@@ -495,7 +495,7 @@ final class LauncherTests: XCTestCase {
             makeEntry(path: "b.md"),
             makeEntry(path: "c.md"),
         ]
-        let items = LauncherRanker.rank(tab: .paths, query: "", entries: entries)
+        let items = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput(""), entries: entries)
         let ids = items.map(\.id)
 
         XCTAssertEqual(LauncherSelection.resolve(currentID: ids[2], in: items), ids[2])
@@ -832,7 +832,7 @@ final class LauncherTests: XCTestCase {
 
         let results = LauncherRanker.rank(
             tab: .recent,
-            query: "> board",
+            input: LauncherRanker.resolveInput("> board"),
             entries: entries,
             globalCommands: commands
         )
@@ -849,13 +849,13 @@ final class LauncherTests: XCTestCase {
         ]
 
         // Search result folder breadcrumbs should only contain parent ("Archive"), not "Former Contacts"
-        let searchRanked = LauncherRanker.rank(tab: .paths, query: "former", entries: entries)
+        let searchRanked = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("former"), entries: entries)
         let folderResult = searchRanked.first(where: \.isFolder)
         XCTAssertEqual(folderResult?.displayTitle, "Former Contacts")
         XCTAssertEqual(folderResult?.breadcrumbs.map(\.title), ["Archive"])
 
         // Top-level folder without parent has empty breadcrumbs
-        let topFolderRanked = LauncherRanker.rank(tab: .paths, query: "loose", entries: entries)
+        let topFolderRanked = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("loose"), entries: entries)
         let topFolder = topFolderRanked.first(where: \.isFolder)
         XCTAssertEqual(topFolder?.displayTitle, "LooseFolder")
         XCTAssertEqual(topFolder?.breadcrumbs, [])
@@ -863,7 +863,7 @@ final class LauncherTests: XCTestCase {
         // Pinned folder resolved via resolveKey also excludes own folder name
         let pinnedRanked = LauncherRanker.rank(
             tab: .pinned,
-            query: "",
+            input: LauncherRanker.resolveInput(""),
             entries: entries,
             pinnedTargets: [.logicalPath("/Archive/Former Contacts")]
         )
@@ -891,7 +891,7 @@ final class LauncherTests: XCTestCase {
 
         let pinnedBefore = LauncherRanker.rank(
             tab: .pinned,
-            query: "",
+            input: LauncherRanker.resolveInput(""),
             entries: entries,
             pinnedTargets: pinStore.pinnedTargets(),
             pathCatalog: catalog
@@ -916,7 +916,7 @@ final class LauncherTests: XCTestCase {
 
         let pinnedAfter = LauncherRanker.rank(
             tab: .pinned,
-            query: "",
+            input: LauncherRanker.resolveInput(""),
             entries: entries,
             pinnedTargets: pinStore.pinnedTargets(),
             pathCatalog: catalog
@@ -955,7 +955,7 @@ final class LauncherTests: XCTestCase {
         // Recent tab shows exactly one row for Todos (the note row), never a duplicate "Open Todos" command row.
         let recent = LauncherRanker.rank(
             tab: .recent,
-            query: "",
+            input: LauncherRanker.resolveInput(""),
             entries: entries,
             history: historyStore.allEntries(),
             globalCommands: LauncherRanker.nonViewCommands(from: globalWithViews),
@@ -1013,7 +1013,7 @@ final class LauncherTests: XCTestCase {
         XCTAssertFalse(store.showHiddenPaths)
         let hiddenOff = LauncherRanker.rank(
             tab: .paths,
-            query: "secret",
+            input: LauncherRanker.resolveInput("secret"),
             entries: store.index.entries,
             includeHidden: store.showHiddenPaths,
             isHiddenFolder: { store.isHidden(in: $0) },
@@ -1025,7 +1025,7 @@ final class LauncherTests: XCTestCase {
         XCTAssertTrue(store.showHiddenPaths)
         let hiddenOn = LauncherRanker.rank(
             tab: .paths,
-            query: "secret",
+            input: LauncherRanker.resolveInput("secret"),
             entries: store.index.entries,
             includeHidden: store.showHiddenPaths,
             isHiddenFolder: { store.isHidden(in: $0) },
@@ -1224,30 +1224,32 @@ final class LauncherTests: XCTestCase {
         ]
         let address = "https://example.com/path"
         for tab in LauncherTab.allCases {
-            let items = LauncherRanker.rank(tab: tab, query: address, entries: entries)
+            let items = LauncherRanker.rank(tab: tab, input: LauncherRanker.resolveInput(address), entries: entries)
             XCTAssertEqual(items.compactMap { $0.urlAction?.operation }, [.open, .openExternally, .copy])
             XCTAssertEqual(items.first?.urlAction?.target.url.absoluteString, address)
             XCTAssertEqual(items.first?.displayTitle, "Open in Spiti+ Browser")
             XCTAssertFalse(items.contains(where: { $0.isCreate }))
         }
 
-        let forcedCommandMode = LauncherRanker.rank(tab: .recent, query: ">https://example.com", entries: entries)
+        let forcedCommandMode = LauncherRanker.rank(tab: .recent, input: LauncherRanker.resolveInput(">https://example.com"), entries: entries)
         XCTAssertFalse(forcedCommandMode.contains(where: { $0.urlAction != nil }))
 
-        let bareUnmatched = LauncherRanker.rank(tab: .paths, query: "example.com/guide", entries: entries)
+        let bareUnmatched = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("example.com/guide"), entries: entries)
         XCTAssertEqual(bareUnmatched.first?.urlAction?.target.url.absoluteString, "https://example.com/guide")
 
-        let bareMatched = LauncherRanker.rank(tab: .paths, query: "apple.com", entries: entries)
+        let bareMatched = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("apple.com"), entries: entries)
         XCTAssertEqual(bareMatched.first?.notePath, "notes/apple.md")
         XCTAssertTrue(bareMatched.contains(where: { $0.urlAction?.target.url.absoluteString == "https://apple.com" }))
+        let limited = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("apple.com"), entries: entries, limit: 1)
+        XCTAssertEqual(limited.first?.notePath, "notes/apple.md")
 
-        let workoutItems = LauncherRanker.rank(tab: .paths, query: "workout.md", entries: entries)
+        let workoutItems = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("workout.md"), entries: entries)
         XCTAssertEqual(workoutItems.first?.notePath, "projects/workout.md.md")
         XCTAssertFalse(workoutItems.contains(where: { $0.urlAction != nil }))
     }
 
     func testOmniboxProjectsPluginAndSystemActionsAndSuppressesInvalidURLs() {
-        let externalItems = LauncherRanker.rank(tab: .recent, query: "tel:5551234", entries: [])
+        let externalItems = LauncherRanker.rank(tab: .recent, input: LauncherRanker.resolveInput("tel:5551234"), entries: [])
         XCTAssertEqual(externalItems.compactMap { $0.urlAction?.operation }, [.open, .copy])
         XCTAssertEqual(externalItems.first?.urlAction?.target.destination, .system)
 
@@ -1256,15 +1258,16 @@ final class LauncherTests: XCTestCase {
             actionTitle: "Open Item Tab",
             disposition: .newTab
         )
-        let pluginItems = LauncherRanker.rank(tab: .recent, query: "test://update", entries: [], resolveURL: { url in
+        let input = LauncherRanker.resolveInput("test://update") { url in
             WorkspaceNavigator.resolveURL(url) { .pane(pane) }
-        })
+        }
+        let pluginItems = LauncherRanker.rank(tab: .recent, input: input, entries: [])
         XCTAssertEqual(pluginItems.compactMap { $0.urlAction?.operation }, [.open, .openExternally, .copy])
         XCTAssertEqual(pluginItems.first?.urlAction?.target.destination, .plugin(pane))
         XCTAssertEqual(pluginItems.first?.displayTitle, "Open Item Tab")
 
         for input in ["https://", "file:///somewhere", "javascript:alert(1)", "data:text/html,test", "example://a b"] {
-            XCTAssertTrue(LauncherRanker.rank(tab: .paths, query: input, entries: []).isEmpty, input)
+            XCTAssertTrue(LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput(input), entries: []).isEmpty, input)
         }
     }
 
@@ -1522,7 +1525,7 @@ final class LauncherTests: XCTestCase {
                 let stats = measurePrimitiveMs(warmup: 2, runs: 9) {
                     let items = LauncherRanker.rank(
                         tab: tc.tab,
-                        query: tc.query,
+                        input: LauncherRanker.resolveInput(tc.query),
                         entries: entries,
                         pinnedTargets: pinnedTargets,
                         history: history,

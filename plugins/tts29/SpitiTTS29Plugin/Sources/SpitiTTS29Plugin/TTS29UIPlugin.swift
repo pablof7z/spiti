@@ -4,10 +4,8 @@ import SwiftUI
 #if canImport(UIKit)
 import UIKit
 #endif
-#if canImport(TTS29PlaybackUI)
+#if targetEnvironment(macCatalyst) && canImport(TTS29PlaybackUI) && canImport(TTS29PlayerBridge)
 import TTS29PlaybackUI
-#endif
-#if canImport(TTS29PlayerBridge)
 import TTS29PlayerBridge
 #endif
 
@@ -19,42 +17,6 @@ public final class TTS29UIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginURLH
     public static let id = "tts29"
     public static let paneKind = "player"
 
-    @MainActor
-    public final class ProcessState {
-        #if targetEnvironment(macCatalyst) && canImport(TTS29PlayerBridge)
-        var clients: [UUID: RemotePlayerClient] = [:]
-
-        var isBridgeAvailable: Bool {
-            PlayerBridgeDiscovery.readEndpoint() != nil
-        }
-
-        func clientSnapshot(for paneID: UUID) -> (
-            connected: Bool,
-            rootItemID: String?,
-            rootSubject: String?,
-            activePlaybackItemID: String?
-        )? {
-            guard let client = clients[paneID] else { return nil }
-            return (
-                connected: client.connectionState == .connected,
-                rootItemID: client.rootItem?.id,
-                rootSubject: client.rootItem?.subject,
-                activePlaybackItemID: client.state.playback.activeItemID
-            )
-        }
-
-        func sendPlay(paneID: UUID, itemID: String) {
-            clients[paneID]?.send(.play(itemID: itemID))
-        }
-
-        func sendPause(paneID: UUID) {
-            clients[paneID]?.send(.pause)
-        }
-        #endif
-
-        public init() {}
-    }
-
     public let pluginID = TTS29UIPlugin.id
     public let displayName = "TTS29"
 
@@ -63,32 +25,6 @@ public final class TTS29UIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginURLH
     public init(processState: ProcessState? = nil) {
         self.processState = processState ?? ProcessState()
     }
-
-    // MARK: - PluginURLHandling
-
-    public func resolveURL(_ url: URL) -> PluginURLResolution {
-        #if targetEnvironment(macCatalyst) && canImport(TTS29PlaybackUI) && canImport(TTS29PlayerBridge)
-        guard url.scheme?.lowercased() == ItemDeepLink.scheme else { return .unhandled }
-        guard let route = ItemDeepLink.route(from: url) else { return .invalid }
-        guard case .item(let itemID) = route else { return .unhandled }
-        let descriptor = PluginPaneDescriptor(
-            pluginID: pluginID,
-            paneKind: Self.paneKind,
-            payloadJSON: TTS29PanePayload(itemID: itemID).encodedJSON(),
-            title: "TTS29",
-            systemImage: "waveform"
-        )
-        return .pane(PluginURLPane(
-            descriptor: descriptor,
-            actionTitle: String(localized: "Open in TTS29 Tab"),
-            disposition: .newTab
-        ))
-        #else
-        return .unhandled
-        #endif
-    }
-
-    // MARK: - PluginPaneProviding
 
     public func makePaneView(
         paneID: UUID,
@@ -108,27 +44,7 @@ public final class TTS29UIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginURLH
                 )
             )
         }
-        #if targetEnvironment(macCatalyst) && canImport(TTS29PlaybackUI) && canImport(TTS29PlayerBridge)
-        let client = clientForPane(paneID: paneID, itemID: payload.itemID)
-        return AnyView(
-            SpitiTTS29PaneWrapper(
-                paneID: paneID,
-                itemID: payload.itemID,
-                client: client,
-                onTitleChange: { newTitle in
-                    context.updatePluginPane(paneID: paneID, title: newTitle, payloadJSON: nil)
-                }
-            )
-        )
-        #else
-        return AnyView(
-            ContentUnavailableView(
-                "TTS29 unavailable",
-                systemImage: "waveform",
-                description: Text("Embedded TTS29 playback is available on macOS.")
-            )
-        )
-        #endif
+        return makePlayerPane(paneID: paneID, itemID: payload.itemID, context: context)
     }
 
     public func makePaneToolbar(
@@ -163,18 +79,84 @@ public final class TTS29UIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginURLH
         }
         return descriptor
     }
+}
+
+#if targetEnvironment(macCatalyst) && canImport(TTS29PlaybackUI) && canImport(TTS29PlayerBridge)
+extension TTS29UIPlugin {
+    @MainActor
+    public final class ProcessState {
+        var clients: [UUID: RemotePlayerClient] = [:]
+
+        var isBridgeAvailable: Bool {
+            PlayerBridgeDiscovery.readEndpoint() != nil
+        }
+
+        func clientSnapshot(for paneID: UUID) -> (
+            connected: Bool,
+            rootItemID: String?,
+            rootSubject: String?,
+            activePlaybackItemID: String?
+        )? {
+            guard let client = clients[paneID] else { return nil }
+            return (
+                connected: client.connectionState == .connected,
+                rootItemID: client.rootItem?.id,
+                rootSubject: client.rootItem?.subject,
+                activePlaybackItemID: client.state.playback.activeItemID
+            )
+        }
+
+        func sendPlay(paneID: UUID, itemID: String) {
+            clients[paneID]?.send(.play(itemID: itemID))
+        }
+
+        func sendPause(paneID: UUID) {
+            clients[paneID]?.send(.pause)
+        }
+
+        public init() {}
+    }
+
+    public func resolveURL(_ url: URL) -> PluginURLResolution {
+        guard url.scheme?.lowercased() == ItemDeepLink.scheme else { return .unhandled }
+        guard let route = ItemDeepLink.route(from: url) else { return .invalid }
+        guard case .item(let itemID) = route else { return .unhandled }
+        let descriptor = PluginPaneDescriptor(
+            pluginID: pluginID,
+            paneKind: Self.paneKind,
+            payloadJSON: TTS29PanePayload(itemID: itemID).encodedJSON(),
+            title: "TTS29",
+            systemImage: "waveform"
+        )
+        return .pane(PluginURLPane(
+            descriptor: descriptor,
+            actionTitle: String(localized: "Open in TTS29 Tab"),
+            disposition: .newTab
+        ))
+    }
+
+    private func makePlayerPane(paneID: UUID, itemID: String, context: any PluginHostContext) -> AnyView {
+        let client = clientForPane(paneID: paneID, itemID: itemID)
+        return AnyView(
+            SpitiTTS29PaneWrapper(
+                paneID: paneID,
+                itemID: itemID,
+                client: client,
+                onTitleChange: { newTitle in
+                    context.updatePluginPane(paneID: paneID, title: newTitle, payloadJSON: nil)
+                }
+            )
+        )
+    }
 
     public func onPanesClosed(_ paneIDs: [UUID]) {
-        #if targetEnvironment(macCatalyst) && canImport(TTS29PlayerBridge)
         for paneID in paneIDs {
             if let client = processState.clients.removeValue(forKey: paneID) {
                 client.stop()
             }
         }
-        #endif
     }
 
-    #if targetEnvironment(macCatalyst) && canImport(TTS29PlayerBridge)
     private func clientForPane(paneID: UUID, itemID: String) -> RemotePlayerClient {
         if let existing = processState.clients[paneID], existing.pinnedItemID == itemID {
             return existing
@@ -185,10 +167,8 @@ public final class TTS29UIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginURLH
         processState.clients[paneID] = client
         return client
     }
-    #endif
 }
 
-#if targetEnvironment(macCatalyst) && canImport(TTS29PlaybackUI) && canImport(TTS29PlayerBridge)
 private struct SpitiTTS29PaneWrapper: View {
     let paneID: UUID
     let itemID: String
@@ -278,6 +258,25 @@ private struct SpitiTTS29PaneWrapper: View {
         #if canImport(UIKit)
         UIApplication.shared.open(url)
         #endif
+    }
+}
+#else
+extension TTS29UIPlugin {
+    @MainActor
+    public final class ProcessState {
+        public init() {}
+    }
+
+    public func resolveURL(_ url: URL) -> PluginURLResolution { .unhandled }
+
+    private func makePlayerPane(paneID: UUID, itemID: String, context: any PluginHostContext) -> AnyView {
+        return AnyView(
+            ContentUnavailableView(
+                "TTS29 unavailable",
+                systemImage: "waveform",
+                description: Text("Embedded TTS29 playback is available on macOS.")
+            )
+        )
     }
 }
 #endif

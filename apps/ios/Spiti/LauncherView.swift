@@ -40,6 +40,7 @@ struct LauncherView: View {
     @State private var cachedCommandsVersion: CommandsVersion? = nil
     @State private var urlFeedback: String?
     @State private var openingURL = false
+    @State private var rankedInput: LauncherInput?
     @State private var rankedItemsByTab: [LauncherTab: [LauncherItem]] = [:]
     @State private var rowDisplayCache = LauncherRowDisplayCache()
 
@@ -137,7 +138,8 @@ struct LauncherView: View {
     }
 
     private var activeRankedItems: [LauncherItem] {
-        rankedItemsByTab[selectedTab] ?? []
+        guard rankedInput?.text == query else { return [] }
+        return rankedItemsByTab[selectedTab] ?? []
     }
 
     private var selectedItem: LauncherItem? {
@@ -344,7 +346,8 @@ struct LauncherView: View {
             scopedDescriptors = nextScoped
         }
 
-        let isCommandPrefix = LauncherRanker.parseCommandPrefix(query).isCommandMode
+        let input = LauncherRanker.resolveInput(query, resolveURL: resolveURL)
+        let isCommandPrefix = input.mode == .command
         let tabsToRank: [LauncherTab] = (horizontalSizeClass == .compact && scope == nil && !isCommandPrefix)
             ? LauncherTab.allCases
             : [selectedTab]
@@ -360,7 +363,7 @@ struct LauncherView: View {
             let globalsForTab = (tab == .commands || isCommandPrefix) ? globalDescriptorsWithViews : globalDescriptorsWithoutViews
             let ranked = LauncherRanker.rank(
                 tab: tab,
-                query: query,
+                input: input,
                 entries: activeEntries,
                 pinnedTargets: pinnedTargetsSnapshot,
                 history: historySnapshot,
@@ -372,8 +375,7 @@ struct LauncherView: View {
                 limit: 50,
                 includeHidden: store.showHiddenPaths,
                 isHiddenFolder: { store.isHidden(in: $0) },
-                pathCatalog: store.pathCatalog,
-                resolveURL: resolveURL
+                pathCatalog: store.pathCatalog
             )
             nextByTab[tab] = applyLayoutScope(to: ranked)
         }
@@ -382,6 +384,7 @@ struct LauncherView: View {
             probe.signposter.endInterval("LauncherRanker.rank", rankSignpost)
         }
 
+        rankedInput = input
         rankedItemsByTab = nextByTab
 
         let currentItems = nextByTab[selectedTab] ?? []
@@ -752,13 +755,9 @@ struct LauncherView: View {
     }
 
     private var invalidURLMessage: String? {
-        guard presentation.commandPrompt == nil else { return nil }
-        switch LauncherRanker.classifyURL(query) {
-        case .invalid: return String(localized: "Invalid URL")
-        case .explicit(let url) where resolveURL(url).destination == .invalid:
-            return String(localized: "This URL can’t be opened")
-        default: return nil
-        }
+        guard presentation.commandPrompt == nil, rankedInput?.text == query,
+              rankedInput?.mode == .invalidURL else { return nil }
+        return String(localized: "This URL can’t be opened")
     }
 
     @ViewBuilder
@@ -1050,6 +1049,7 @@ struct LauncherView: View {
             submitPromptCommand(prompt)
             return
         }
+        refreshRankingIfInputChanged()
         guard let item = selectedItem else {
             submitTypedCreateIfPossible()
             return
@@ -1062,18 +1062,15 @@ struct LauncherView: View {
             submitPromptCommand(prompt)
             return
         }
-        let parsed = LauncherRanker.parseCommandPrefix(query)
-        if let item = selectedItem, item.urlAction != nil || parsed.isCommandMode || selectedTab == .commands {
+        refreshRankingIfInputChanged()
+        guard let input = rankedInput else { return }
+        if let item = selectedItem, item.urlAction != nil || !input.canCreateNote || selectedTab == .commands {
             activate(item)
             return
         }
-        guard !parsed.isCommandMode, selectedTab != .commands else { return }
-        switch LauncherRanker.classifyURL(parsed.query) {
-        case .explicit, .invalid: return
-        default: break
-        }
+        guard input.canCreateNote, selectedTab != .commands else { return }
         let rawInput: String = {
-            let trimmed = parsed.query
+            let trimmed = input.query
             guard !trimmed.isEmpty else { return "" }
             if let scope = activeScope {
                 let relative = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -1096,6 +1093,10 @@ struct LauncherView: View {
         }
     }
 
+    private func refreshRankingIfInputChanged() {
+        if rankedInput?.text != query { refreshTabs(resetSelection: true) }
+    }
+
     private func clearMacKeyModifiers() {
         #if targetEnvironment(macCatalyst)
         MacKeyModifiers.clear()
@@ -1115,6 +1116,7 @@ struct LauncherView: View {
     }
 
     private func activate(_ item: LauncherItem, explicitModifiers: NavigationModifiers? = nil) {
+        guard rankedInput?.text == query, activeRankedItems.contains(where: { $0.id == item.id }) else { return }
         let modifiers: NavigationModifiers
         #if targetEnvironment(macCatalyst)
         if let explicitModifiers {
@@ -1190,14 +1192,9 @@ struct LauncherView: View {
     private func activateURLAction(_ action: LauncherURLAction, disposition: OpenDisposition?) {
         guard !openingURL else { return }
         let submittedQuery = query
-        let currentURL: URL
-        switch LauncherRanker.classifyURL(submittedQuery) {
-        case .explicit(let url), .bareHost(let url): currentURL = url
-        default: return
-        }
-        guard currentURL == action.target.url else { return }
-        let target = resolveURL(currentURL)
-        guard LauncherURLAction.available(for: target).contains(action) else {
+        let input = LauncherRanker.resolveInput(submittedQuery, resolveURL: resolveURL)
+        guard let target = input.urlTarget,
+              LauncherURLAction.available(for: target).contains(action) else {
             refreshTabs(resetSelection: true)
             return
         }

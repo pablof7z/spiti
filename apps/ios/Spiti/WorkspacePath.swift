@@ -360,57 +360,59 @@ enum WorkspacePath {
         return webURL(from: target)
     }
 
-    /// Parses user-typed location bar input into a navigable `http` or `https` URL.
-    /// Prepends `http://` for local hosts (`localhost`, `127.0.0.1`, `[::1]`, `*.local`)
-    /// and `https://` for other host-like inputs without an explicit scheme.
-    /// Rejects non-web schemes and inputs containing whitespace.
+    /// Parses user-typed browser location input, including a bare host and port.
     static func navigableWebURL(from input: String) -> URL? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
-        return webURL(from: trimmed) ?? bareWebURL(from: trimmed)
+        return webURL(from: trimmed) ?? bareWebURL(from: trimmed, context: .browserLocation)
     }
 
-    /// Interprets an unqualified host or an unambiguous host-and-port as a web address.
-    static func bareWebURL(from input: String) -> URL? {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains("://"),
-              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+    enum WebAddressContext {
+        case browserLocation
+        case launcher
+    }
+
+    /// The browser location field expects a host. The launcher also accepts explicit URI schemes.
+    static func bareWebURL(from input: String, context: WebAddressContext) -> URL? {
+        guard !input.isEmpty, !input.contains("://"),
+              input.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
             return nil
         }
-
-        let authorityEnd = trimmed.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? trimmed.endIndex
-        let authority = String(trimmed[..<authorityEnd]).lowercased()
-        let hostWithoutPort: String = {
-            if authority.hasPrefix("["), let closeBracket = authority.firstIndex(of: "]") {
-                return String(authority[...closeBracket])
-            }
-            if let colon = authority.firstIndex(of: ":") {
-                return String(authority[..<colon])
-            }
-            return authority
-        }()
-
-        let isLocalHost = hostWithoutPort == "localhost"
-            || hostWithoutPort == "127.0.0.1"
-            || hostWithoutPort == "[::1]"
-            || hostWithoutPort.hasSuffix(".local")
-        let defaultScheme = isLocalHost ? "http://" : "https://"
-
-        guard let candidate = webURL(from: "\(defaultScheme)\(trimmed)") else {
+        let authority = input.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+        let bareHost = authority.hasPrefix("[")
+            ? authority.prefix(through: authority.firstIndex(of: "]") ?? authority.startIndex).lowercased()
+            : authority.prefix { $0 != ":" }.lowercased()
+        let isLocalHost = bareHost == "localhost" || bareHost == "[::1]" ||
+            bareHost.hasSuffix(".local") || bareHost == "127.0.0.1"
+        let scheme = isLocalHost ? "http" : "https"
+        guard let candidate = webURL(from: "\(scheme)://\(input)"),
+              candidate.user == nil, let host = candidate.host?.lowercased() else {
             return nil
         }
-        let host = (candidate.host ?? "").lowercased()
-        let hasDot = host.contains(".")
         let hasPort = candidate.port != nil
-        guard isLocalHost || hasDot || hasPort else {
-            return nil
-        }
-        // A scheme can also be spelled like a host. Only interpret it as a bare
-        // web address when the authority includes a numeric port and a host.
-        if isExternalURL(trimmed), !(hasPort && (isLocalHost || hasDot) && candidate.user == nil) {
-            return nil
+        let hasDot = host.contains(".")
+        switch context {
+        case .browserLocation:
+            guard isLocalHost || hasDot || hasPort else { return nil }
+            if isExternalURL(input), !workspaceLinkAllowsOpening(target: input) { return nil }
+        case .launcher:
+            if host.hasSuffix(".md") && !hasPort { return nil }
+            if isExternalURL(input), !(hasPort && (isLocalHost || hasDot)) { return nil }
+            if !isLocalHost && !hasPort && !isIPv4Host(host) {
+                let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+                guard labels.count >= 2, labels.allSatisfy({ !$0.isEmpty }),
+                      let suffix = labels.last, suffix.count >= 2,
+                      suffix.allSatisfy({ $0.isASCII && $0.isLetter }) else {
+                    return nil
+                }
+            }
         }
         return candidate
+    }
+
+    private static func isIPv4Host(_ host: String) -> Bool {
+        let octets = host.split(separator: ".", omittingEmptySubsequences: false)
+        return octets.count == 4 && octets.allSatisfy { UInt8($0) != nil }
     }
 
     static func displayHost(for url: URL) -> String {
