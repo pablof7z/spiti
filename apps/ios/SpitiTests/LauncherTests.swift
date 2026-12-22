@@ -1210,8 +1210,9 @@ final class LauncherTests: XCTestCase {
             ("tts29://transport-first", "tts29://transport-first", false),
         ]
         for (input, address, bare) in cases {
-            let expected: LauncherURLInput = bare ? .bareHost(URL(string: address)!) : .explicit(address)
-            XCTAssertEqual(LauncherRanker.classifyURL(input), expected, input)
+            let target = LauncherRanker.resolveInput(input).urlTarget
+            XCTAssertEqual(target?.url.absoluteString, address, input)
+            XCTAssertEqual(target?.isInferred, bare, input)
         }
         for query in ["workout.md", "README.md", "plan.md", "v1.0", "1.2", "justaword", "hello world", "./plan.md"] {
             XCTAssertNil(LauncherRanker.classifyURL(query), query)
@@ -1259,13 +1260,23 @@ final class LauncherTests: XCTestCase {
             actionTitle: "Open Item Tab",
             disposition: .newTab
         )
-        let input = LauncherRanker.resolveInput("test://update") { address in
-            WorkspaceNavigator.resolveURL(address) { _ in .pane(pane) }
+        let input = LauncherRanker.resolveInput("test://update") { address, inferred in
+            WorkspaceNavigator.resolveURL(address, inferring: inferred) { _ in .pane(pane) }
         }
         let pluginItems = LauncherRanker.rank(tab: .recent, input: input, entries: [])
         XCTAssertEqual(pluginItems.compactMap { $0.urlAction?.operation }, [.open, .openExternally, .copy])
         XCTAssertEqual(pluginItems.first?.urlAction?.target.destination, .plugin(pane))
         XCTAssertEqual(pluginItems.first?.displayTitle, "Open Item Tab")
+
+        let claimed = LauncherRanker.resolveInput("test:8080") { address, inferred in
+            WorkspaceNavigator.resolveURL(address, inferring: inferred) { _ in .invalid }
+        }
+        XCTAssertEqual(claimed.mode, .invalidURL)
+        let system = LauncherRanker.resolveInput("test:8080") { address, inferred in
+            WorkspaceNavigator.resolveURL(address, inferring: inferred) { _ in .system }
+        }
+        XCTAssertEqual(system.urlTarget?.url.absoluteString, "test:8080")
+        XCTAssertEqual(system.urlTarget?.destination, .system)
 
         for input in ["https://", "file:///somewhere", "javascript:alert(1)", "data:text/html,test", "example://a b"] {
             XCTAssertTrue(LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput(input), entries: []).isEmpty, input)

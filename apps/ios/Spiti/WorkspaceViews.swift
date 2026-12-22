@@ -1708,7 +1708,7 @@ struct WorkspaceRootView: View {
                     onGoBackHistory: {},
                     onGoForwardHistory: {},
                     onOpenNewWebURL: { targetURL in
-                        compactNavPath.append(.web(id: UUID(), url: targetURL.absoluteString))
+                        compactNavPath.append(.web(id: UUID(), url: url.absoluteString))
                     },
                     onOpenTreeSheet: { showingTreeSheet = true },
                     onNewBrowserTab: {
@@ -2058,8 +2058,7 @@ struct WorkspaceRootView: View {
     }
 
     private func openInAppBrowser(url: URL, disposition: OpenDisposition? = nil) {
-        let targetURL = WorkspacePath.browserPaneURL(from: url.absoluteString) ?? WorkspacePath.blankBrowserURL
-        let selection: WorkspaceSidebarSelection = .web(url: targetURL.absoluteString)
+        let selection: WorkspaceSidebarSelection = .web(url: url.absoluteString)
         #if targetEnvironment(macCatalyst)
         let effectiveDisposition = disposition ?? .newTab
         if usesSidebarNavigation {
@@ -2085,7 +2084,7 @@ struct WorkspaceRootView: View {
             splitDetailNavPath = []
             navigateSidebar(to: selection)
         } else {
-            compactNavPath.append(.web(id: UUID(), url: targetURL.absoluteString))
+            compactNavPath.append(.web(id: UUID(), url: url.absoluteString))
         }
         #endif
     }

@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import NotesPeer
 import SpitiPluginKit
 import SwiftUI
 import UIKit
@@ -418,38 +417,58 @@ struct ResolvedWorkspaceURL: Equatable {
 
     let url: URL
     let destination: Destination
+    let isInferred: Bool
 
-    fileprivate init(url: URL, destination: Destination) {
+    fileprivate init(url: URL, destination: Destination, isInferred: Bool = false) {
         self.url = url
         self.destination = destination
+        self.isInferred = isInferred
     }
 }
 
 /// Single execution entry point for opening workspace links across iOS and Mac Catalyst.
 @MainActor
 enum WorkspaceNavigator {
+    private static let registeredURLSchemes: Set<String> = {
+        let types = Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]] ?? []
+        return Set(types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }.map { $0.lowercased() })
+    }()
+
     nonisolated static func resolveURL(
         _ address: String,
+        inferring browserAddress: WorkspaceWebAddress? = nil,
         pluginResolution: (URL) -> PluginURLResolution = { _ in .unhandled }
     ) -> ResolvedWorkspaceURL? {
-        guard let address = workspaceLinkOpenableUri(target: address),
-              let url = URL(string: address, encodingInvalidCharacters: false) else { return nil }
-        let destination: ResolvedWorkspaceURL.Destination
-        switch url.scheme?.lowercased() {
-        case "http", "https":
-            destination = .browser
-        default:
+        switch WorkspacePath.absoluteAddress(from: address) {
+        case .web(let web):
+            return ResolvedWorkspaceURL(url: web.url, destination: .browser)
+        case .external(let url):
             switch pluginResolution(url) {
-            case .pane(let pane): destination = .plugin(pane)
+            case .pane(let pane): return ResolvedWorkspaceURL(url: url, destination: .plugin(pane))
+            case .system: return ResolvedWorkspaceURL(url: url, destination: .system)
             case .invalid: return nil
-            case .unhandled: destination = .system
+            case .unhandled:
+                if let browserAddress {
+                    return ResolvedWorkspaceURL(url: browserAddress.url, destination: .browser, isInferred: true)
+                }
+                return ResolvedWorkspaceURL(url: url, destination: .system)
             }
+        case nil:
+            return browserAddress.map { ResolvedWorkspaceURL(url: $0.url, destination: .browser, isInferred: true) }
         }
-        return ResolvedWorkspaceURL(url: url, destination: destination)
     }
 
-    static func resolveURL(_ address: String, pluginHost: SpitiPluginHost) -> ResolvedWorkspaceURL? {
-        resolveURL(address, pluginResolution: pluginHost.resolvePluginURL)
+    static func resolveURL(
+        _ address: String,
+        inferring browserAddress: WorkspaceWebAddress? = nil,
+        pluginHost: SpitiPluginHost
+    ) -> ResolvedWorkspaceURL? {
+        resolveURL(address, inferring: browserAddress) { url in
+            if let scheme = url.scheme?.lowercased(), registeredURLSchemes.contains(scheme) {
+                return .system
+            }
+            return pluginHost.resolvePluginURL(url)
+        }
     }
 
     static func openResolvedURL(

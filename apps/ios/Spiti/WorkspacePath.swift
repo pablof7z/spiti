@@ -271,6 +271,19 @@ struct LogicalPathCatalog {
     }
 }
 
+struct WorkspaceWebAddress: Equatable {
+    let url: URL
+
+    fileprivate init(url: URL) {
+        self.url = url
+    }
+}
+
+enum OpenableWorkspaceAddress {
+    case web(WorkspaceWebAddress)
+    case external(URL)
+}
+
 enum WorkspacePath {
     static let rootLogicalPath = "/"
     static let rootStoragePath = "README.md"
@@ -328,19 +341,21 @@ enum WorkspacePath {
         target.contains(":") && workspaceLinkHasUriScheme(target: target)
     }
 
-    /// Returns a validated `http` or `https` URL with a non-empty host.
-    /// Rejects non-web schemes (`file:`, `mailto:`, `tel:`, `sms:`, `spiti:`, `javascript:`, `data:`) and malformed strings.
-    static func webURL(from target: String) -> URL? {
-        let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              let host = url.host,
-              !host.isEmpty else {
-            return nil
+    static func absoluteAddress(from input: String) -> OpenableWorkspaceAddress? {
+        guard let address = workspaceLinkOpenableUri(target: input),
+              let url = URL(string: address, encodingInvalidCharacters: false) else { return nil }
+        switch url.scheme?.lowercased() {
+        case "http", "https":
+            return .web(WorkspaceWebAddress(url: url))
+        default:
+            return .external(url)
         }
-        return url
+    }
+
+    /// Returns an absolute HTTP(S) URL for a browser pane.
+    static func webURL(from target: String) -> URL? {
+        guard case .web(let address) = absoluteAddress(from: target) else { return nil }
+        return address.url
     }
 
     static func isBlankBrowserURL(_ url: URL) -> Bool {
@@ -364,7 +379,7 @@ enum WorkspacePath {
     static func navigableWebURL(from input: String) -> URL? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
-        return webURL(from: trimmed) ?? bareWebURL(from: trimmed, context: .browserLocation)
+        return webURL(from: trimmed) ?? bareWebAddress(from: trimmed, context: .browserLocation)?.url
     }
 
     enum WebAddressContext {
@@ -373,7 +388,7 @@ enum WorkspacePath {
     }
 
     /// The browser location field expects a host. The launcher also accepts explicit URI schemes.
-    static func bareWebURL(from input: String, context: WebAddressContext) -> URL? {
+    static func bareWebAddress(from input: String, context: WebAddressContext) -> WorkspaceWebAddress? {
         guard !input.isEmpty, !input.contains("://"),
               input.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
               !(input.contains(":") && workspaceLinkHasReservedUriScheme(target: input)) else {
@@ -386,11 +401,11 @@ enum WorkspacePath {
         let isLocalHost = bareHost == "localhost" || bareHost == "[::1]" ||
             bareHost.hasSuffix(".local") || bareHost == "127.0.0.1"
         let scheme = isLocalHost ? "http" : "https"
-        guard let candidate = webURL(from: "\(scheme)://\(input)"),
-              candidate.user == nil, let host = candidate.host?.lowercased() else {
+        guard case .web(let candidate) = absoluteAddress(from: "\(scheme)://\(input)"),
+              candidate.url.user == nil, let host = candidate.url.host?.lowercased() else {
             return nil
         }
-        let hasPort = candidate.port != nil
+        let hasPort = candidate.url.port != nil
         let hasDot = host.contains(".")
         switch context {
         case .browserLocation:
