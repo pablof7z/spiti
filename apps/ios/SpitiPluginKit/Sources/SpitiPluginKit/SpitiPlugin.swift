@@ -613,6 +613,58 @@ public struct PluginEditorSelectionAction: Identifiable {
     }
 }
 
+/// Declarative item contributed by a plugin into the host-owned editor toolbar slot.
+public struct PluginEditorToolbarItem: Identifiable {
+    public enum Kind {
+        case action(@MainActor () -> Void)
+        case popover(@MainActor () -> AnyView)
+    }
+
+    public let id: String
+    public let title: String
+    public let systemImage: String
+    public let isSelected: Bool
+    public let isDisabled: Bool
+    public let badgeText: String?
+    public let kind: Kind
+
+    public init(
+        id: String,
+        title: String,
+        systemImage: String,
+        isSelected: Bool = false,
+        isDisabled: Bool = false,
+        badgeText: String? = nil,
+        kind: Kind
+    ) {
+        self.id = id
+        self.title = title
+        self.systemImage = systemImage
+        self.isSelected = isSelected
+        self.isDisabled = isDisabled
+        self.badgeText = badgeText
+        self.kind = kind
+    }
+}
+
+/// Pure descriptor for an active plugin editor toolbar mode.
+/// The host owns dismissal and notifies the plugin via `onEditorToolbarModeDismissed`.
+public struct PluginEditorToolbarDescriptor {
+    public let id: PluginScopedID
+    public let title: String
+    public let items: [PluginEditorToolbarItem]
+
+    public init(
+        id: PluginScopedID,
+        title: String,
+        items: [PluginEditorToolbarItem]
+    ) {
+        self.id = id
+        self.title = title
+        self.items = items
+    }
+}
+
 /// Canonical resource kind constants used across host and compiled UI plugins.
 public enum PluginResourceKind {
     public static let note = "note"
@@ -673,15 +725,18 @@ public protocol PluginNoteDataHost: AnyObject {
     ) async throws -> PluginNoteActionResult
 }
 
-/// Focused sub-protocol for window-scoped editor selection, decorations, and anchored overlays.
+/// Focused sub-protocol for window-scoped editor selection, decorations, toolbar modes, and anchored overlays.
 @MainActor
 public protocol PluginEditorHost: AnyObject {
     var currentSelection: PluginEditorSelection? { get }
     var currentUserName: String { get }
+    func editorToolbarMode(for logicalPath: String) -> PluginScopedID?
     func scrollToSourceRange(logicalPath: String, range: Range<Int>, pulseHighlight: Bool)
     func invalidateDecorations(for logicalPath: String)
     func presentEditorOverlay(_ overlay: PluginEditorOverlay)
     func focusEditorDecoration(_ key: PluginScopedID, logicalPath: String)
+    func setEditorToolbarMode(_ mode: PluginScopedID?, logicalPath: String)
+    func invalidateEditorToolbar()
 }
 
 /// No-op default implementations so test doubles and non-editor hosts stay lightweight.
@@ -714,10 +769,13 @@ public final class NoopPluginEditorHost: PluginEditorHost {
     public var currentSelection: PluginEditorSelection? { nil }
     public var currentUserName: String { "User" }
     public init() {}
+    public func editorToolbarMode(for logicalPath: String) -> PluginScopedID? { nil }
     public func scrollToSourceRange(logicalPath: String, range: Range<Int>, pulseHighlight: Bool) {}
     public func invalidateDecorations(for logicalPath: String) {}
     public func presentEditorOverlay(_ overlay: PluginEditorOverlay) {}
     public func focusEditorDecoration(_ key: PluginScopedID, logicalPath: String) {}
+    public func setEditorToolbarMode(_ mode: PluginScopedID?, logicalPath: String) {}
+    public func invalidateEditorToolbar() {}
 }
 
 /// Unified open disposition for plugin navigation (`openPath`, `openPluginPane`).
@@ -1163,6 +1221,44 @@ public protocol PluginPathSettingsSectionProviding: SpitiUIPlugin {
         logicalPath: String,
         context: any PluginHostContext
     ) -> [PluginPathSettingsSection]
+}
+
+/// Opt-in capability for substituting the host-owned editor toolbar with a modeless
+/// plugin tool palette (e.g. Pad annotation toolbar).
+@MainActor
+public protocol PluginEditorToolbarProviding: SpitiUIPlugin {
+    func editorToolbar(
+        for modeID: String,
+        logicalPath: String,
+        hasSelection: Bool,
+        context: any PluginHostContext
+    ) -> PluginEditorToolbarDescriptor?
+
+    func onEditorSelectionSettled(
+        _ selection: PluginEditorSelection,
+        modeID: String,
+        context: any PluginHostContext
+    )
+
+    func onEditorToolbarModeDismissed(
+        modeID: String,
+        logicalPath: String,
+        context: any PluginHostContext
+    )
+}
+
+public extension PluginEditorToolbarProviding {
+    func onEditorSelectionSettled(
+        _ selection: PluginEditorSelection,
+        modeID: String,
+        context: any PluginHostContext
+    ) {}
+
+    func onEditorToolbarModeDismissed(
+        modeID: String,
+        logicalPath: String,
+        context: any PluginHostContext
+    ) {}
 }
 
 /// Opt-in capability for painting non-destructive inline editor decorations,

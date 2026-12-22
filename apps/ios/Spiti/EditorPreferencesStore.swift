@@ -29,26 +29,43 @@ enum MacEditorToolbarPlacement: String, CaseIterable, Identifiable, Codable, Has
         self != .hidden
     }
 
-    func shouldShowTopBar(
-        isActiveWorkspacePane: Bool,
-        toolbarState: SegmentedToolbarState
-    ) -> Bool {
-        self == .topBar
-            && isActiveWorkspacePane
-            && toolbarState.allowsDocumentEditing
-            && toolbarState.hasEditingFocus
+    enum ResolvedSlot: Equatable, Sendable {
+        case none
+        case topBar
+        case floatingLeftRail
     }
 
-    func shouldShowFloatingLeftRail(
+    /// Resolves which Mac editor toolbar slot should be active for a pane without mutating
+    /// the user's persisted placement preference. When a plugin toolbar mode is active:
+    /// - `.topBar` renders in the top bar
+    /// - `.floatingLeftRail` and `.hidden` render in the floating left rail (falling back
+    ///   to `.topBar` when the pane is narrower than `minimumFloatingRailPaneWidth`).
+    func resolvedSlot(
         isActiveWorkspacePane: Bool,
         toolbarState: SegmentedToolbarState,
+        hasPluginToolbarMode: Bool,
         paneWidth: CGFloat
-    ) -> Bool {
-        self == .floatingLeftRail
-            && isActiveWorkspacePane
-            && toolbarState.allowsDocumentEditing
-            && toolbarState.hasEditingFocus
-            && paneWidth >= Self.minimumFloatingRailPaneWidth
+    ) -> ResolvedSlot {
+        guard isActiveWorkspacePane else { return .none }
+        if hasPluginToolbarMode {
+            switch self {
+            case .topBar:
+                return .topBar
+            case .floatingLeftRail, .hidden:
+                return paneWidth >= Self.minimumFloatingRailPaneWidth ? .floatingLeftRail : .topBar
+            }
+        }
+        guard toolbarState.allowsDocumentEditing && toolbarState.hasEditingFocus else {
+            return .none
+        }
+        switch self {
+        case .hidden:
+            return .none
+        case .topBar:
+            return .topBar
+        case .floatingLeftRail:
+            return paneWidth >= Self.minimumFloatingRailPaneWidth ? .floatingLeftRail : .none
+        }
     }
 }
 

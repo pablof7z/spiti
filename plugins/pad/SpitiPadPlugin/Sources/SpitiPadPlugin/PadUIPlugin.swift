@@ -9,11 +9,14 @@ public final class PadUIPlugin:
     PluginEditorDecorationProviding,
     PluginEditorOverlayProviding,
     PluginEditorSelectionActionProviding,
+    PluginEditorToolbarProviding,
     PluginPathOverflowActionProviding,
     PluginLauncherCommandProviding
 {
     public let pluginID: String = "pad"
     public let displayName: String = "Pad"
+
+    public static let annotateToolbarModeID: String = "annotate"
 
     private struct CacheKey: Hashable {
         let contextID: ObjectIdentifier
@@ -25,8 +28,15 @@ public final class PadUIPlugin:
         var loadedDocumentRevision: Int
     }
 
+    private struct AutoHighlightRecord: Equatable {
+        let documentRevision: Int
+        let range: Range<Int>
+    }
+
     private var threadCache: [CacheKey: CacheEntry] = [:]
     private var inFlightLoads: [CacheKey: Task<Void, Never>] = [:]
+    private var lockedHighlightKeys: Set<CacheKey> = []
+    private var lastAutoHighlightedByKey: [CacheKey: AutoHighlightRecord] = [:]
 
     public init() {}
 
@@ -37,6 +47,8 @@ public final class PadUIPlugin:
         }
         inFlightLoads = inFlightLoads.filter { $0.key.contextID != contextID }
         threadCache = threadCache.filter { $0.key.contextID != contextID }
+        lockedHighlightKeys = lockedHighlightKeys.filter { $0.contextID != contextID }
+        lastAutoHighlightedByKey = lastAutoHighlightedByKey.filter { $0.key.contextID != contextID }
     }
 
     public func appSettingsEntry(context: any PluginHostContext) -> PluginAppSettingsEntry? {
@@ -156,11 +168,11 @@ public final class PadUIPlugin:
         return [
             PluginPathOverflowAction(
                 id: "pad.comments",
-                title: "Annotations…",
+                title: "Annotations",
                 systemImage: "highlighter"
             ) { [weak self, weak context] in
                 guard let self, let context else { return }
-                self.presentThreadsSheet(for: logicalPath, context: context)
+                self.toggleAnnotationToolbar(for: logicalPath, context: context)
             }
         ]
     }
@@ -196,15 +208,166 @@ public final class PadUIPlugin:
             PluginLauncherCommand(
                 id: "annotations",
                 title: "Annotations",
-                subtitle: "Browse highlights and discussions on this note",
+                subtitle: "Show or hide the annotation toolbar for this note",
                 systemImage: "highlighter",
                 perform: { [weak self, weak context] _, _ in
                     guard let self, let context else { return .handled }
-                    self.presentThreadsSheet(for: activePath, context: context)
+                    self.toggleAnnotationToolbar(for: activePath, context: context)
                     return .handled
                 }
             ),
         ]
+    }
+
+    // MARK: - Modeless Annotation Toolbar
+
+    private var annotateToolbarScopedID: PluginScopedID {
+        PluginScopedID(pluginID: pluginID, id: Self.annotateToolbarModeID)
+    }
+
+    private func toggleAnnotationToolbar(for logicalPath: String, context: any PluginHostContext) {
+        if context.editor.editorToolbarMode(for: logicalPath) == annotateToolbarScopedID {
+            context.editor.setEditorToolbarMode(nil, logicalPath: logicalPath)
+        } else {
+            _ = cachedThreadsAndScheduleRefresh(for: logicalPath, context: context)
+            context.editor.setEditorToolbarMode(annotateToolbarScopedID, logicalPath: logicalPath)
+        }
+    }
+
+    public func editorToolbar(
+        for modeID: String,
+        logicalPath: String,
+        hasSelection: Bool,
+        context: any PluginHostContext
+    ) -> PluginEditorToolbarDescriptor? {
+        guard modeID == Self.annotateToolbarModeID else { return nil }
+        let key = CacheKey(contextID: ObjectIdentifier(context), logicalPath: logicalPath)
+        let threads = cachedThreadsAndScheduleRefresh(for: logicalPath, context: context)
+        let isHighlightLocked = lockedHighlightKeys.contains(key)
+        let countBadge = threads.isEmpty ? nil : "\(threads.count)"
+
+        let highlightItem = PluginEditorToolbarItem(
+            id: "pad.toolbar.highlight",
+            title: isHighlightLocked ? "Highlight Tool (Active)" : (hasSelection ? "Highlight Selection" : "Highlight Tool"),
+            systemImage: "highlighter",
+            isSelected: isHighlightLocked,
+            kind: .action { [weak self, weak context] in
+                guard let self, let context else { return }
+                if self.lockedHighlightKeys.contains(key) {
+                    self.lockedHighlightKeys.remove(key)
+                    self.lastAutoHighlightedByKey.removeValue(forKey: key)
+                    context.editor.invalidateEditorToolbar()
+                } else if let selection = context.editor.currentSelection,
+                          selection.logicalPath == logicalPath,
+                          !selection.isCollapsed {
+                    self.createHighlight(for: selection, context: context)
+                } else {
+                    self.lockedHighlightKeys.insert(key)
+                    context.editor.invalidateEditorToolbar()
+                }
+            }
+        )
+
+        let commentItem = PluginEditorToolbarItem(
+            id: "pad.toolbar.comment",
+            title: hasSelection ? "Comment on Selection" : "Comment Here",
+            systemImage: "text.bubble",
+            kind: .action { [weak self, weak context] in
+                guard let self, let context else { return }
+                let range: Range<Int>
+                if let sel = context.editor.currentSelection, sel.logicalPath == logicalPath {
+                    range = sel.utf16SourceRange
+                } else {
+                    range = 0..<0
+                }
+                context.editor.presentEditorOverlay(
+                    PluginEditorOverlay(
+                        id: "pad.new",
+                        pluginID: self.pluginID,
+                        logicalPath: logicalPath,
+                        anchorRange: range
+                    )
+                )
+            }
+        )
+
+        let indexItem = PluginEditorToolbarItem(
+            id: "pad.toolbar.index",
+            title: "Annotations List",
+            systemImage: "list.bullet.rectangle",
+            badgeText: countBadge,
+            kind: .popover { [weak self, weak context] in
+                guard let self, let context else { return AnyView(EmptyView()) }
+                return AnyView(
+                    PadAnnotationsPopoverView(
+                        plugin: self,
+                        logicalPath: logicalPath,
+                        context: context
+                    )
+                )
+            }
+        )
+
+        return PluginEditorToolbarDescriptor(
+            id: annotateToolbarScopedID,
+            title: "Annotations",
+            items: [highlightItem, commentItem, indexItem]
+        )
+    }
+
+    public func onEditorSelectionSettled(
+        _ selection: PluginEditorSelection,
+        modeID: String,
+        context: any PluginHostContext
+    ) {
+        guard modeID == Self.annotateToolbarModeID, !selection.isCollapsed else { return }
+        let key = CacheKey(contextID: ObjectIdentifier(context), logicalPath: selection.logicalPath)
+        guard lockedHighlightKeys.contains(key) else { return }
+
+        let docRevision = context.noteData.documentRevision
+        let record = AutoHighlightRecord(documentRevision: docRevision, range: selection.utf16SourceRange)
+        if lastAutoHighlightedByKey[key] == record {
+            return
+        }
+        let existingThreads = threadCache[key]?.threads ?? []
+        let alreadyHighlighted = existingThreads.contains { thread in
+            thread.resolvedAnchor.status != "orphaned"
+                && thread.resolvedAnchor.utf16Start.map(Int.init) == selection.utf16SourceRange.lowerBound
+                && thread.resolvedAnchor.utf16End.map(Int.init) == selection.utf16SourceRange.upperBound
+        }
+        guard !alreadyHighlighted else { return }
+
+        lastAutoHighlightedByKey[key] = record
+        createHighlight(for: selection, context: context)
+    }
+
+    public func onEditorToolbarModeDismissed(
+        modeID: String,
+        logicalPath: String,
+        context: any PluginHostContext
+    ) {
+        guard modeID == Self.annotateToolbarModeID else { return }
+        let key = CacheKey(contextID: ObjectIdentifier(context), logicalPath: logicalPath)
+        lockedHighlightKeys.remove(key)
+        lastAutoHighlightedByKey.removeValue(forKey: key)
+    }
+
+    private func createHighlight(
+        for selection: PluginEditorSelection,
+        context: any PluginHostContext
+    ) {
+        Task { @MainActor [weak self, weak context] in
+            guard let self, let context else { return }
+            _ = await self.invokeAction(
+                action: "create",
+                payload: [
+                    "utf16_start": selection.utf16SourceRange.lowerBound,
+                    "utf16_end": selection.utf16SourceRange.upperBound,
+                ],
+                logicalPath: selection.logicalPath,
+                context: context
+            )
+        }
     }
 
     public func editorAnnotationCard(
@@ -333,15 +496,6 @@ public final class PadUIPlugin:
             context.editor.invalidateDecorations(for: logicalPath)
         }
         return ok
-    }
-
-    private func presentThreadsSheet(for logicalPath: String, context: any PluginHostContext) {
-        let sheet = PadThreadsSheetView(
-            plugin: self,
-            logicalPath: logicalPath,
-            context: context
-        )
-        context.presentSheet(AnyView(sheet))
     }
 
     private static func fetchThreads(
@@ -758,13 +912,14 @@ private struct PadNewCommentCardView: View {
     }
 }
 
-// MARK: - Annotations Sheet
+// MARK: - Annotations Index Popover
 
-private struct PadThreadsSheetView: View {
+private struct PadAnnotationsPopoverView: View {
     let plugin: PadUIPlugin
     let logicalPath: String
     let context: any PluginHostContext
 
+    @Environment(\.dismiss) private var dismiss
     @State private var threads: [PadThreadDTO] = []
     @State private var isLoading: Bool = true
     @State private var replyDraftByThread: [String: String] = [:]
@@ -780,7 +935,7 @@ private struct PadThreadsSheetView: View {
                     ContentUnavailableView {
                         Label("No Annotations", systemImage: "highlighter")
                     } description: {
-                        Text("Select text to highlight it, or add a comment.")
+                        Text("Select text and use the annotation toolbar to highlight or comment.")
                     } actions: {
                         Button("New Comment") {
                             startNewCommentFromCurrentSelection()
@@ -810,7 +965,7 @@ private struct PadThreadsSheetView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") {
-                        context.dismissSheet()
+                        dismiss()
                     }
                 }
             }
@@ -823,7 +978,9 @@ private struct PadThreadsSheetView: View {
                 }
             }
         }
-        .accessibilityIdentifier("pad-threads-sheet")
+        .frame(minWidth: 300, idealWidth: 340, minHeight: 260, idealHeight: 380)
+        .presentationDetents([.medium, .large])
+        .accessibilityIdentifier("pad-annotations-popover")
     }
 
     private func isJumpable(_ thread: PadThreadDTO) -> Bool {
@@ -946,7 +1103,7 @@ private struct PadThreadsSheetView: View {
         guard let start = thread.resolvedAnchor.utf16Start,
               let end = thread.resolvedAnchor.utf16End else { return }
         let range = Int(start)..<Int(max(start, end))
-        context.dismissSheet()
+        dismiss()
         context.editor.scrollToSourceRange(
             logicalPath: logicalPath,
             range: range,
@@ -965,7 +1122,7 @@ private struct PadThreadsSheetView: View {
         } else {
             range = 0..<0
         }
-        context.dismissSheet()
+        dismiss()
         context.editor.presentEditorOverlay(
             PluginEditorOverlay(
                 id: "pad.new",
@@ -1051,8 +1208,8 @@ private struct PadSettingsView: View {
                     Text("⌘P → Pad: Comment Here")
                         .foregroundStyle(.secondary)
                 }
-                LabeledContent("Browse annotations") {
-                    Text("Tap a highlight or choose … → Annotations")
+                LabeledContent("Annotation toolbar") {
+                    Text("⌘P → Pad: Annotations or … → Annotations")
                         .foregroundStyle(.secondary)
                 }
             }

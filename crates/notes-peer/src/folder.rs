@@ -137,6 +137,25 @@ pub fn prepare_blob_asset(
     })
 }
 
+pub(crate) fn store_has_unrestricted_scope(store: &CheckpointStore) -> Result<bool> {
+    let Some(bytes) = store.setting("endpoint_key")? else {
+        return Ok(true);
+    };
+    let arr: [u8; 32] = bytes
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("invalid endpoint key"))?;
+    let own = iroh::SecretKey::from_bytes(&arr).public();
+    Ok(crate::group_mobile::read_own_scope_locked(store, Some(own))?.is_unrestricted())
+}
+
+fn ensure_unrestricted_folder_scope(store: &CheckpointStore) -> Result<()> {
+    ensure!(
+        store_has_unrestricted_scope(store)?,
+        "folder reconciliation is not supported for path-scoped peers"
+    );
+    Ok(())
+}
+
 pub struct FolderProjection<'a> {
     store: &'a mut CheckpointStore,
     files: &'a MarkdownRoot,
@@ -164,6 +183,7 @@ impl<'a> FolderProjection<'a> {
     /// Reconciles all Markdown notes between disk and CRDT storage.
     /// Returns `true` if any CRDT room or disk file changed, `false` if already in sync.
     pub fn reconcile_notes(&mut self) -> Result<bool> {
+        ensure_unrestricted_folder_scope(self.store)?;
         let local_unlinked = self.files.uses_ignore_rules() && !self.store.contains(PEOPLE_ROOM)?;
         let (mut changed, paths, mut catalog_vv) = self.prepare_reconcile_notes()?;
         let mut pending_checked = Vec::new();
@@ -193,11 +213,10 @@ impl<'a> FolderProjection<'a> {
     ) -> Result<bool> {
         const RECONCILE_CHUNK_SIZE: usize = 64;
         let lock_err = || anyhow::anyhow!("could not open folder checkpoints");
-        let local_unlinked = if files.uses_ignore_rules() {
+        let local_unlinked = {
             let guard = store.lock().map_err(|_| lock_err())?;
-            !guard.contains(PEOPLE_ROOM)?
-        } else {
-            false
+            ensure_unrestricted_folder_scope(&guard)?;
+            files.uses_ignore_rules() && !guard.contains(PEOPLE_ROOM)?
         };
         // Walk the filesystem once *outside* `store.lock()` so concurrent CLI reads
         // and P2P sync tasks are never blocked behind directory traversal.
@@ -414,6 +433,7 @@ impl<'a> FolderProjection<'a> {
         &mut self,
         disk_paths: BTreeSet<String>,
     ) -> Result<(bool, Vec<String>, Vec<u8>)> {
+        ensure_unrestricted_folder_scope(self.store)?;
         let mut changed = false;
         let current_folder = self.files.folder_identity()?;
         match self.store.setting("projected-folder-id")? {
@@ -456,6 +476,7 @@ impl<'a> FolderProjection<'a> {
         catalog_vv: &mut Vec<u8>,
         pending_checked: &mut Vec<(WorkspacePath, Option<String>, String)>,
     ) -> Result<bool> {
+        ensure_unrestricted_folder_scope(self.store)?;
         let mut changed = false;
         let current_vv = self.store.load(CATALOG_ROOM)?.document.oplog_vv().encode();
         if current_vv != *catalog_vv {
@@ -515,6 +536,7 @@ impl<'a> FolderProjection<'a> {
 
     /// Reconciles all non-Markdown workspace files between disk and `ASSETS_ROOM`.
     pub fn reconcile_assets(&mut self) -> Result<bool> {
+        ensure_unrestricted_folder_scope(self.store)?;
         let (mut changed, paths, mut assets_vv) = self.prepare_reconcile_assets()?;
         changed |= self.reconcile_asset_batch(&paths, &mut assets_vv)?;
         Ok(changed)
@@ -613,6 +635,7 @@ impl<'a> FolderProjection<'a> {
         &mut self,
         disk_paths: BTreeSet<String>,
     ) -> Result<(bool, Vec<String>, Vec<u8>)> {
+        ensure_unrestricted_folder_scope(self.store)?;
         let changed = self.cleanup_and_dedup_assets()?;
         let catalog_doc = self.store.load(ASSETS_ROOM)?;
         let assets_vv = catalog_doc.document.oplog_vv().encode();
@@ -637,6 +660,7 @@ impl<'a> FolderProjection<'a> {
         paths: &[String],
         assets_vv: &mut Vec<u8>,
     ) -> Result<bool> {
+        ensure_unrestricted_folder_scope(self.store)?;
         let mut changed = false;
         let current_vv = self.store.load(ASSETS_ROOM)?.document.oplog_vv().encode();
         if current_vv != *assets_vv {
@@ -929,6 +953,7 @@ impl<'a> FolderProjection<'a> {
 
     /// Reconciles per-directory `.settings.json` files between disk and `SETTINGS_ROOM`.
     pub fn reconcile_settings(&mut self) -> Result<bool> {
+        ensure_unrestricted_folder_scope(self.store)?;
         let (mut changed, paths, mut settings_vv) = self.prepare_reconcile_settings()?;
         changed |= self.reconcile_settings_batch(&paths, &mut settings_vv)?;
         Ok(changed)
@@ -1049,6 +1074,7 @@ impl<'a> FolderProjection<'a> {
         &mut self,
         disk_paths: BTreeSet<String>,
     ) -> Result<(bool, Vec<String>, Vec<u8>)> {
+        ensure_unrestricted_folder_scope(self.store)?;
         let changed = self.cleanup_and_dedup_settings()?;
         let catalog_doc = self.store.load(SETTINGS_ROOM)?;
         let settings_vv = catalog_doc.document.oplog_vv().encode();
@@ -1059,6 +1085,7 @@ impl<'a> FolderProjection<'a> {
         &mut self,
         disk_paths: BTreeSet<String>,
     ) -> Result<(bool, Vec<String>, Vec<u8>)> {
+        ensure_unrestricted_folder_scope(self.store)?;
         let changed = self.cleanup_and_dedup_settings()?;
         let catalog_doc = self.store.load(SETTINGS_ROOM)?;
         let settings_vv = catalog_doc.document.oplog_vv().encode();
@@ -1083,6 +1110,7 @@ impl<'a> FolderProjection<'a> {
         paths: &[String],
         settings_vv: &mut Vec<u8>,
     ) -> Result<bool> {
+        ensure_unrestricted_folder_scope(self.store)?;
         let mut changed = false;
         let current_vv = self.store.load(SETTINGS_ROOM)?.document.oplog_vv().encode();
         if current_vv != *settings_vv {
@@ -1364,6 +1392,7 @@ impl<'a> FolderProjection<'a> {
     /// last projected there, so their edits branch from that version.
     /// Returns `true` if any CRDT state or disk file changed.
     pub fn reconcile_external(&mut self, path: &WorkspacePath) -> Result<bool> {
+        ensure_unrestricted_folder_scope(self.store)?;
         let mut cache = None;
         let mut pending_checked = Vec::new();
         let mut changed =

@@ -941,6 +941,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
     var pluginSelectionActions: ((_ blockSourceRange: NSRange, _ selectedText: String) -> [PluginEditorSelectionAction])? = nil
     var anchorMeasurementRanges: [EditorAnchorKey: Range<Int>] = [:]
     var onAnchorRectsChanged: (([EditorAnchorKey: CGRect]) -> Void)? = nil
+    var toolbarSuppressionSession: SegmentedEditorSession? = nil
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
     #endif
@@ -1059,7 +1060,11 @@ struct SegmentedProseTextView: UIViewRepresentable {
         tv.addGestureRecognizer(tap)
 
         #if !targetEnvironment(macCatalyst)
-        tv.inputAccessoryView = context.coordinator.makeNativeKeyboardToolbar()
+        let suppressed = toolbarSuppressionSession?.suppressesKeyboardEditingToolbar == true
+        tv.inputAccessoryView = suppressed ? nil : context.coordinator.makeNativeKeyboardToolbar()
+        if let session = toolbarSuppressionSession {
+            context.coordinator.bindToolbarSuppression(session: session, textView: tv)
+        }
         #endif
 
         let overlay = CollaboratorMarkerOverlay(textView: tv)
@@ -1188,6 +1193,36 @@ struct SegmentedProseTextView: UIViewRepresentable {
         private var lastReportedActiveState: SegmentedProseActiveState?
         private var pendingSelectionTask: Task<Void, Never>?
         private var layoutGeneration: Int = 0
+        #if !targetEnvironment(macCatalyst)
+        private weak var toolbarSuppressionSession: SegmentedEditorSession?
+        private var toolbarSuppressionToken: UUID?
+
+        @MainActor
+        func bindToolbarSuppression(session: SegmentedEditorSession, textView: UITextView) {
+            if toolbarSuppressionSession === session, toolbarSuppressionToken != nil {
+                return
+            }
+            if let oldSession = toolbarSuppressionSession, let oldToken = toolbarSuppressionToken {
+                oldSession.unregisterKeyboardToolbarSuppressionObserver(oldToken)
+            }
+            toolbarSuppressionSession = session
+            toolbarSuppressionToken = session.registerKeyboardToolbarSuppressionObserver { [weak self, weak textView] suppressed in
+                guard let self, let textView else { return }
+                textView.inputAccessoryView = suppressed ? nil : self.makeNativeKeyboardToolbar()
+                if textView.isFirstResponder {
+                    textView.reloadInputViews()
+                }
+            }
+        }
+
+        deinit {
+            if let session = toolbarSuppressionSession, let token = toolbarSuppressionToken {
+                Task { @MainActor in
+                    session.unregisterKeyboardToolbarSuppressionObserver(token)
+                }
+            }
+        }
+        #endif
         private var cachedHeightGeneration: Int = -1
         private var cachedHeightsByWidth: [(width: CGFloat, height: CGFloat)] = []
         private var pendingNativeFastEdit: PendingNativeFastEdit?
@@ -2148,11 +2183,21 @@ struct SegmentedProseTextView: UIViewRepresentable {
         private func scheduleSourceSelectionReport() {
             pendingSelectionTask?.cancel()
             pendingSelectionTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 200_000_000)
-                guard !Task.isCancelled, let self, let tv = self.textView, tv.isFirstResponder else { return }
-                guard !tv.isComposing else { return }
-                let selection = self.sourceSelection
-                self.parent.onSourceSelection(selection.location..<NSMaxRange(selection))
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                while !Task.isCancelled {
+                    guard let self, let tv = self.textView else { return }
+                    let canReport = tv.isFirstResponder || (!tv.isEditable && tv.selectedRange.length > 0)
+                    guard canReport, !tv.isComposing else { return }
+                    let isDragging = tv.isTracking
+                        || (tv.gestureRecognizers?.contains(where: { $0.state == .began || $0.state == .changed }) == true)
+                    if isDragging {
+                        try? await Task.sleep(nanoseconds: 120_000_000)
+                        continue
+                    }
+                    let selection = self.sourceSelection
+                    self.parent.onSourceSelection(selection.location..<NSMaxRange(selection))
+                    return
+                }
             }
         }
 
@@ -2418,7 +2463,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 }
             }
             let currentSourceSel = sourceSelection
-            if textView.isFirstResponder {
+            if textView.isFirstResponder || (!textView.isEditable && textView.selectedRange.length > 0) {
                 parent.onSelectionChanged?(currentSourceSel)
             }
             let nextCodeIdx = textView.isFirstResponder
@@ -2430,7 +2475,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 syncCodeInputTraits(insideCodeBlock: nextCodeIdx != nil)
                 updateTypingAttributes()
             }
-            if textView.isFirstResponder {
+            if textView.isFirstResponder || (!textView.isEditable && textView.selectedRange.length > 0) {
                 scheduleSourceSelectionReport()
             }
             updateAutocomplete(for: textView)

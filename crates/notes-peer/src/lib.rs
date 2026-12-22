@@ -21,19 +21,23 @@ pub mod logical_path;
 pub mod markdown;
 pub mod nostr_identity;
 pub mod pairing;
+pub mod path_scope;
 pub use ffi::{
     FfiWritePathResolution, LocalNotes, LogicalPathMapping, LogicalPathResolver, PeerAssetMeta,
     PeerAttachmentKind, PeerConditionalSaveResult, PeerDevice, PeerInviteInfo, PeerNoteChange,
-    PeerNoteEditResult, PeerNotePresence, PeerNoteWrite, PeerRoster, PeerWorkspaceMoveResult,
-    PropertyReadContext, ResolvedWorkspaceLink, SearchNote, SearchNoteSnapshot, WorkspaceError,
-    inspect_invite, linked_devices_at_state_path, read_checked_property,
-    remove_device_at_state_path, set_checked_property,
+    PeerNoteDownload, PeerNoteEditResult, PeerNotePresence, PeerNoteWrite, PeerRoster,
+    PeerWorkspaceMoveResult, PropertyReadContext, ResolvedWorkspaceLink, SearchNote,
+    SearchNoteSnapshot, WorkspaceError, inspect_invite, linked_devices_at_state_path,
+    read_checked_property, remove_device_at_state_path, set_checked_property,
 };
+pub use group_mobile::{PeerSyncPhase, PeerSyncSnapshot};
 pub use pairing::{
-    DevicePairingHost, NostrEndpointHint, NostrGroupBootstrap, NostrInviteInbox, NostrInviteQr,
-    NostrLinkGroup, NostrLinkPayload, PairedGroupResult, PairingTransferResult,
-    is_valid_pairing_token, pair_with_device, push_nostr_group_invite,
+    DevicePairingHost, GroupPairingSelection, NostrEndpointHint, NostrGroupBootstrap,
+    NostrInviteInbox, NostrInviteQr, NostrLinkGroup, NostrLinkPayload, PairedGroupPreview,
+    PairedGroupResult, PairingTransferResult, PendingPairingSession, is_valid_pairing_token,
+    pair_with_device, push_nostr_group_invite, start_selective_pairing,
 };
+pub use path_scope::{EffectiveScope, PathScope};
 pub mod plugins;
 pub mod presence;
 pub mod property_schema;

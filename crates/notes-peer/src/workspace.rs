@@ -230,6 +230,7 @@ impl Catalog {
     pub(crate) fn note_download_counts(
         document: &LoroDoc,
         store: &CheckpointStore,
+        scope: &crate::path_scope::PathScope,
     ) -> Result<(u64, u64)> {
         let LoroValue::Map(paths) = document.get_map(PATHS).get_deep_value() else {
             bail!("invalid workspace catalog");
@@ -238,11 +239,33 @@ impl Catalog {
             bail!("invalid workspace tombstones");
         };
         let present = store.present_note_rooms()?;
-        let mut received = 0u64;
-        let mut total = 0u64;
+        if scope.is_unrestricted() {
+            let mut received = 0u64;
+            let mut total = 0u64;
+            for (key, value) in paths.iter() {
+                let _ = canonical_id(key)?;
+                let LoroValue::String(_) = value else {
+                    bail!("invalid catalog entry");
+                };
+                if let Some(tombstone) = tombstones.get(key) {
+                    ensure!(
+                        matches!(tombstone, LoroValue::Bool(true)),
+                        "invalid tombstone"
+                    );
+                    continue;
+                }
+                total += 1;
+                if present.contains(&format!("note/{key}")) {
+                    received += 1;
+                }
+            }
+            return Ok((received, total));
+        }
+
+        let mut active: Vec<(String, WorkspacePath)> = Vec::new();
         for (key, value) in paths.iter() {
             let _ = canonical_id(key)?;
-            let LoroValue::String(_) = value else {
+            let LoroValue::String(raw_path) = value else {
                 bail!("invalid catalog entry");
             };
             if let Some(tombstone) = tombstones.get(key) {
@@ -252,9 +275,18 @@ impl Catalog {
                 );
                 continue;
             }
-            total += 1;
-            if present.contains(&format!("note/{key}")) {
-                received += 1;
+            active.push((key.clone(), WorkspacePath::parse(raw_path)?));
+        }
+        let all_paths: Vec<&WorkspacePath> = active.iter().map(|(_, wp)| wp).collect();
+        let resolver = crate::logical_path::PathResolver::new(all_paths);
+        let mut received = 0u64;
+        let mut total = 0u64;
+        for (key, wp) in &active {
+            if scope.matches_workspace_path(wp, &resolver) {
+                total += 1;
+                if present.contains(&format!("note/{key}")) {
+                    received += 1;
+                }
             }
         }
         Ok((received, total))
@@ -642,6 +674,22 @@ pub struct SettingsCatalog {
 impl SettingsCatalog {
     pub fn contains_active(document: &LoroDoc, id: Uuid) -> bool {
         contains_active_id(document, id)
+    }
+
+    pub fn active_path(document: &LoroDoc, id: Uuid) -> Result<Option<SettingsPath>> {
+        let key = id.to_string();
+        if matches!(
+            document.get_map(TOMBSTONES).get(&key),
+            Some(ValueOrContainer::Value(LoroValue::Bool(true)))
+        ) {
+            return Ok(None);
+        }
+        match document.get_map(PATHS).get(&key) {
+            Some(ValueOrContainer::Value(LoroValue::String(raw))) => {
+                Ok(Some(SettingsPath::parse(&raw)?))
+            }
+            _ => Ok(None),
+        }
     }
 
     pub(crate) fn record_insert(&mut self, id: Uuid, path: SettingsPath) {
