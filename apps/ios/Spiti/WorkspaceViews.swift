@@ -4242,7 +4242,7 @@ struct WorkspaceDocumentScreen: View {
                         pageIcon: document.icon,
                         pageIconImage: pageIconImage,
                         onSaveIcon: handleIconSave,
-                        onChange: { _ = try handlePropertyChange($0) }
+                        onChange: handlePropertyChange
                     )
                 )
             } else {
