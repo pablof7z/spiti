@@ -3,6 +3,7 @@ use std::ops::ControlFlow;
 use anyhow::Result;
 use iroh::EndpointId;
 use loro::{ID, LoroDoc, LoroValue, ValueOrContainer, VersionVector};
+use serde::{Deserialize, Serialize};
 
 use crate::group::{PeerAuthor, People};
 
@@ -10,6 +11,75 @@ pub const RESTORE_COMMIT_MESSAGE: &str = "restore";
 pub const USER_SAVE_COMMIT_MESSAGE: &str = "user-save";
 pub const METADATA_BACKFILL_COMMIT_MESSAGE: &str = "metadata-backfill";
 pub const AGENT_SESSION_PREFIX: &str = "agent-session:";
+const AGENT_SESSION_V2_PREFIX: &str = "agent-session:v2:";
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct CommitActor {
+    pub system: String,
+    pub id: String,
+    pub handle: String,
+}
+
+impl CommitActor {
+    pub fn new(system: &str, id: &str, handle: &str) -> Option<Self> {
+        let system: String = system
+            .trim()
+            .to_ascii_lowercase()
+            .chars()
+            .filter(|c| !c.is_control() && *c != ':')
+            .take(32)
+            .collect();
+        let id: String = id
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(128)
+            .collect();
+        let raw_handle: String = handle
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(64)
+            .collect();
+        if system.is_empty() || id.is_empty() || raw_handle.is_empty() {
+            return None;
+        }
+        let handle = if system == "mosaico" {
+            let bare = raw_handle.trim_start_matches('@').trim();
+            if bare.is_empty() {
+                return None;
+            }
+            format!("@{bare}")
+        } else {
+            raw_handle
+        };
+        Some(Self { system, id, handle })
+    }
+
+    pub fn stable_id(&self) -> String {
+        format!("{}:{}", self.system, self.id)
+    }
+
+    fn identity_key(&self) -> (&str, &str) {
+        (self.system.as_str(), self.id.as_str())
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentCommitAttribution {
+    pub session_id: String,
+    pub session_title: Option<String>,
+    pub actor: Option<CommitActor>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct CommitAttributionV2 {
+    sid: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    actor: Option<CommitActor>,
+}
 
 pub fn is_non_content_commit_message(msg: Option<&str>) -> bool {
     matches!(
@@ -109,19 +179,18 @@ pub fn extract_note_metadata_with_local_npub(
     };
 
     let tips: Vec<ID> = doc.oplog_frontiers().iter().collect();
-    let mut first_commit: Option<(u32, u64, i64)> = None;
-    let mut last_content_commit: Option<(u32, u64, i64)> = None;
-    let mut last_any_commit: Option<(u32, u64, i64)> = None;
+    let mut first_commit: Option<(u32, u64, i64, Option<AgentCommitAttribution>)> = None;
+    let mut last_content_commit: Option<(u32, u64, i64, Option<AgentCommitAttribution>)> = None;
+    let mut last_any_commit: Option<(u32, u64, i64, Option<AgentCommitAttribution>)> = None;
     let mut earliest_ts_ms: Option<i64> = None;
 
     if !tips.is_empty() {
         let _ = doc.travel_change_ancestors(&tips, &mut |meta| {
-            let start_entry = (meta.lamport, meta.id.peer, meta.timestamp);
+            let attribution = parse_commit_attribution(meta.message.as_deref());
             let end_lamport = meta
                 .lamport
                 .saturating_add(meta.len as u32)
                 .saturating_sub(1);
-            let end_entry = (end_lamport, meta.id.peer, meta.timestamp);
             if meta.timestamp > 0 {
                 let ts_ms = meta.timestamp.saturating_mul(1000);
                 earliest_ts_ms = Some(match earliest_ts_ms {
@@ -129,17 +198,35 @@ pub fn extract_note_metadata_with_local_npub(
                     None => ts_ms,
                 });
             }
-            if first_commit.is_none_or(|prev| (start_entry.0, start_entry.1) < (prev.0, prev.1)) {
-                first_commit = Some(start_entry);
+            if first_commit
+                .as_ref()
+                .is_none_or(|prev| (meta.lamport, meta.id.peer) < (prev.0, prev.1))
+            {
+                first_commit = Some((
+                    meta.lamport,
+                    meta.id.peer,
+                    meta.timestamp,
+                    attribution.clone(),
+                ));
             }
-            if last_any_commit.is_none_or(|prev| (end_entry.0, end_entry.1) > (prev.0, prev.1)) {
-                last_any_commit = Some(end_entry);
+            if last_any_commit
+                .as_ref()
+                .is_none_or(|prev| (end_lamport, meta.id.peer) > (prev.0, prev.1))
+            {
+                last_any_commit = Some((
+                    end_lamport,
+                    meta.id.peer,
+                    meta.timestamp,
+                    attribution.clone(),
+                ));
             }
             if !is_non_content_commit_message(meta.message.as_deref())
                 && last_content_commit
-                    .is_none_or(|prev| (end_entry.0, end_entry.1) > (prev.0, prev.1))
+                    .as_ref()
+                    .is_none_or(|prev| (end_lamport, meta.id.peer) > (prev.0, prev.1))
             {
-                last_content_commit = Some(end_entry);
+                last_content_commit =
+                    Some((end_lamport, meta.id.peer, meta.timestamp, attribution));
             }
             ControlFlow::Continue(())
         });
@@ -150,8 +237,9 @@ pub fn extract_note_metadata_with_local_npub(
         map_updated_at_ms
     } else {
         last_commit
-            .filter(|(_, _, ts)| *ts > 0)
-            .map(|(_, _, ts)| ts.saturating_mul(1000))
+            .as_ref()
+            .filter(|(_, _, ts, _)| *ts > 0)
+            .map(|(_, _, ts, _)| ts.saturating_mul(1000))
             .unwrap_or(0)
     };
     let created_at_ms = map_created_at_ms
@@ -163,20 +251,26 @@ pub fn extract_note_metadata_with_local_npub(
         (Some(creator_id), name)
     } else {
         match first_commit {
-            Some((_, peer_id, _)) => {
-                let (id, name, _) =
-                    resolve_author_opt(peer_id, local_author, local_endpoint, local_npub, people);
-                (id, name)
-            }
+            Some((_, peer_id, _, attribution)) => resolve_commit_author(
+                peer_id,
+                attribution.as_ref(),
+                local_author,
+                local_endpoint,
+                local_npub,
+                people,
+            ),
             None => (None, None),
         }
     };
     let (updated_by_id, updated_by_name) = match last_commit {
-        Some((_, peer_id, _)) => {
-            let (id, name, _) =
-                resolve_author_opt(peer_id, local_author, local_endpoint, local_npub, people);
-            (id, name)
-        }
+        Some((_, peer_id, _, attribution)) => resolve_commit_author(
+            peer_id,
+            attribution.as_ref(),
+            local_author,
+            local_endpoint,
+            local_npub,
+            people,
+        ),
         None => (None, None),
     };
 
@@ -247,50 +341,94 @@ pub fn latest_commit_attribution(
     })
 }
 
-pub fn format_agent_session_message(session_id: &str, session_title: Option<&str>) -> String {
-    let clean_id: String = session_id
+fn sanitize_session_id(session_id: &str) -> String {
+    session_id
         .trim()
         .chars()
         .filter(|c| !c.is_control() && *c != ':')
         .take(64)
-        .collect();
-    let clean_title: String = session_title
+        .collect()
+}
+
+fn sanitize_session_title(session_title: Option<&str>) -> Option<String> {
+    let clean: String = session_title
         .unwrap_or_default()
         .trim()
         .chars()
         .filter(|c| !c.is_control())
         .take(MAX_AGENT_SESSION_TITLE_CHARS)
         .collect();
-    if clean_title.is_empty() {
-        format!("{AGENT_SESSION_PREFIX}{clean_id}")
-    } else {
-        format!("{AGENT_SESSION_PREFIX}{clean_id}:{clean_title}")
+    if clean.is_empty() { None } else { Some(clean) }
+}
+
+pub fn format_agent_session_message(session_id: &str, session_title: Option<&str>) -> String {
+    let clean_id = sanitize_session_id(session_id);
+    match sanitize_session_title(session_title) {
+        None => format!("{AGENT_SESSION_PREFIX}{clean_id}"),
+        Some(clean_title) => format!("{AGENT_SESSION_PREFIX}{clean_id}:{clean_title}"),
     }
 }
 
-pub fn parse_agent_session_message(message: Option<&str>) -> (Option<String>, Option<String>) {
-    let Some(rest) = message.and_then(|msg| msg.strip_prefix(AGENT_SESSION_PREFIX)) else {
-        return (None, None);
+pub fn format_commit_attribution(attribution: &AgentCommitAttribution) -> String {
+    let clean_id = sanitize_session_id(&attribution.session_id);
+    let clean_title = sanitize_session_title(attribution.session_title.as_deref());
+    let clean_actor = attribution
+        .actor
+        .as_ref()
+        .and_then(|actor| CommitActor::new(&actor.system, &actor.id, &actor.handle));
+    if clean_actor.is_none() && clean_id != "v2" {
+        return format_agent_session_message(&clean_id, clean_title.as_deref());
+    }
+    let payload = CommitAttributionV2 {
+        sid: clean_id,
+        title: clean_title,
+        actor: clean_actor,
     };
+    match serde_json::to_string(&payload) {
+        Ok(json) => format!("{AGENT_SESSION_V2_PREFIX}{json}"),
+        Err(_) => format_agent_session_message(&payload.sid, payload.title.as_deref()),
+    }
+}
+
+pub fn parse_commit_attribution(message: Option<&str>) -> Option<AgentCommitAttribution> {
+    let msg = message?;
+    if let Some(v2_json) = msg.strip_prefix(AGENT_SESSION_V2_PREFIX) {
+        let payload: CommitAttributionV2 = serde_json::from_str(v2_json).ok()?;
+        let session_id = sanitize_session_id(&payload.sid);
+        if session_id.is_empty() {
+            return None;
+        }
+        let session_title = sanitize_session_title(payload.title.as_deref());
+        let actor = payload
+            .actor
+            .and_then(|actor| CommitActor::new(&actor.system, &actor.id, &actor.handle));
+        return Some(AgentCommitAttribution {
+            session_id,
+            session_title,
+            actor,
+        });
+    }
+    let rest = msg.strip_prefix(AGENT_SESSION_PREFIX)?;
     let (id, title) = match rest.split_once(':') {
         Some((id, title)) => (id.trim(), title.trim()),
         None => (rest.trim(), ""),
     };
     if id.is_empty() {
-        return (None, None);
+        return None;
     }
-    let title = if title.is_empty() {
-        None
-    } else {
-        Some(
-            title
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(MAX_AGENT_SESSION_TITLE_CHARS)
-                .collect(),
-        )
-    };
-    (Some(id.to_owned()), title)
+    let title = sanitize_session_title(Some(title));
+    Some(AgentCommitAttribution {
+        session_id: id.to_owned(),
+        session_title: title,
+        actor: None,
+    })
+}
+
+pub fn parse_agent_session_message(message: Option<&str>) -> (Option<String>, Option<String>) {
+    match parse_commit_attribution(message) {
+        Some(attr) => (Some(attr.session_id), attr.session_title),
+        None => (None, None),
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -301,6 +439,9 @@ pub struct NoteChange {
     pub author_name: Option<String>,
     pub agent_session_id: Option<String>,
     pub agent_session_title: Option<String>,
+    pub actor_system: Option<String>,
+    pub actor_id: Option<String>,
+    pub actor_handle: Option<String>,
     pub is_local_device: bool,
     pub is_folder_sync: bool,
     pub is_restore: bool,
@@ -319,6 +460,7 @@ struct RawBucket {
     is_restore: bool,
     agent_session_id: Option<String>,
     agent_session_title: Option<String>,
+    actor: Option<CommitActor>,
     vv: VersionVector,
 }
 
@@ -330,6 +472,7 @@ struct MaterializedVersion {
     is_restore: bool,
     agent_session_id: Option<String>,
     agent_session_title: Option<String>,
+    actor: Option<CommitActor>,
     markdown: String,
 }
 
@@ -378,8 +521,11 @@ pub fn extract_note_changes_with_limit(
             vv.insert(meta.id.peer, end_counter);
         }
         let is_restore = meta.message.as_deref() == Some(RESTORE_COMMIT_MESSAGE);
-        let (agent_session_id, agent_session_title) =
-            parse_agent_session_message(meta.message.as_deref());
+        let attribution = parse_commit_attribution(meta.message.as_deref());
+        let (agent_session_id, agent_session_title, actor) = match attribution {
+            Some(attr) => (Some(attr.session_id), attr.session_title, attr.actor),
+            None => (None, None, None),
+        };
         let ts_ms = if meta.timestamp > 0 {
             meta.timestamp.saturating_mul(1000)
         } else {
@@ -392,6 +538,8 @@ pub fn extract_note_changes_with_limit(
                 && !last.is_restore
                 && last.peer_id == meta.id.peer
                 && last.agent_session_id == agent_session_id
+                && last.actor.as_ref().map(CommitActor::identity_key)
+                    == actor.as_ref().map(CommitActor::identity_key)
                 && last.end_ts_ms > 0
                 && ts_ms > 0
                 && ts_ms.saturating_sub(last.end_ts_ms) <= COALESCE_GAP_MS
@@ -405,6 +553,9 @@ pub fn extract_note_changes_with_limit(
                 if last.agent_session_title.is_none() && agent_session_title.is_some() {
                     last.agent_session_title = agent_session_title;
                 }
+                if let Some(actor) = actor {
+                    last.actor = Some(actor);
+                }
                 last.vv = vv.clone();
             }
         } else {
@@ -416,6 +567,7 @@ pub fn extract_note_changes_with_limit(
                 is_restore,
                 agent_session_id,
                 agent_session_title,
+                actor,
                 vv: vv.clone(),
             });
         }
@@ -471,6 +623,8 @@ pub fn extract_note_changes_with_limit(
                 && !last.is_restore
                 && last.peer_id == bucket.peer_id
                 && last.agent_session_id == bucket.agent_session_id
+                && last.actor.as_ref().map(CommitActor::identity_key)
+                    == bucket.actor.as_ref().map(CommitActor::identity_key)
                 && last.end_ts_ms > 0
                 && effective_ts > 0
                 && effective_ts.saturating_sub(last.end_ts_ms) <= COALESCE_GAP_MS
@@ -484,6 +638,9 @@ pub fn extract_note_changes_with_limit(
                 if last.agent_session_title.is_none() && bucket.agent_session_title.is_some() {
                     last.agent_session_title = bucket.agent_session_title.clone();
                 }
+                if let Some(actor) = bucket.actor.clone() {
+                    last.actor = Some(actor);
+                }
                 last.markdown = markdown;
             }
         } else {
@@ -495,6 +652,7 @@ pub fn extract_note_changes_with_limit(
                 is_restore: bucket.is_restore,
                 agent_session_id: bucket.agent_session_id.clone(),
                 agent_session_title: bucket.agent_session_title.clone(),
+                actor: bucket.actor.clone(),
                 markdown,
             });
         }
@@ -525,6 +683,9 @@ pub fn extract_note_changes_with_limit(
             author_name,
             agent_session_id: current.agent_session_id.clone(),
             agent_session_title: current.agent_session_title.clone(),
+            actor_system: current.actor.as_ref().map(|a| a.system.clone()),
+            actor_id: current.actor.as_ref().map(|a| a.id.clone()),
+            actor_handle: current.actor.as_ref().map(|a| a.handle.clone()),
             is_local_device: current.peer_id == local_author,
             is_folder_sync,
             is_restore: current.is_restore,
@@ -550,6 +711,34 @@ fn resolve_member_name(member_id: &str, people: Option<&People>) -> Option<Strin
         return Some(person.name.clone());
     }
     None
+}
+
+fn resolve_commit_author(
+    peer_id: u64,
+    attribution: Option<&AgentCommitAttribution>,
+    local_author: u64,
+    local_endpoint: Option<EndpointId>,
+    local_npub: Option<&str>,
+    people: Option<&People>,
+) -> (Option<String>, Option<String>) {
+    if let Some(PeerAuthor::Nostr(member)) =
+        people.and_then(|people| people.author_for_peer_id(peer_id))
+    {
+        return (Some(member.npub.clone()), Some(member.name.clone()));
+    }
+    if let Some(attr) = attribution {
+        if let Some(actor) = &attr.actor {
+            return (Some(actor.stable_id()), Some(actor.handle.clone()));
+        }
+        let name = match attr.session_title.as_deref() {
+            Some(title) if !title.is_empty() => format!("Agent · {title}"),
+            _ => "Agent".to_owned(),
+        };
+        return (Some(format!("agent:{}", attr.session_id)), Some(name));
+    }
+    let (id, name, _) =
+        resolve_author_opt(peer_id, local_author, local_endpoint, local_npub, people);
+    (id, name)
 }
 
 fn resolve_author(
@@ -898,5 +1087,239 @@ mod tests {
         let meta = extract_note_metadata(&doc_a, 101, None, Some(&people));
         assert_eq!(meta.updated_at_ms, 1_700_000_050_000);
         assert_eq!(meta.updated_by_name.as_deref(), Some("Alice"));
+    }
+
+    #[test]
+    fn commit_attribution_roundtrip_v2_and_v1() {
+        let actor = CommitActor::new("Mosaico", "pk-abc123", "yonder-468-agy").unwrap();
+        assert_eq!(actor.system, "mosaico");
+        assert_eq!(actor.id, "pk-abc123");
+        assert_eq!(actor.handle, "@yonder-468-agy");
+        assert_eq!(actor.stable_id(), "mosaico:pk-abc123");
+
+        let attr = AgentCommitAttribution {
+            session_id: "agy-conv-1".to_owned(),
+            session_title: Some("Fix attribution".to_owned()),
+            actor: Some(actor.clone()),
+        };
+        let encoded = format_commit_attribution(&attr);
+        assert!(encoded.starts_with(AGENT_SESSION_V2_PREFIX));
+        assert_eq!(parse_commit_attribution(Some(&encoded)), Some(attr));
+        assert_eq!(
+            parse_agent_session_message(Some(&encoded)),
+            (
+                Some("agy-conv-1".to_owned()),
+                Some("Fix attribution".to_owned())
+            )
+        );
+
+        // Historical v1 format continues to parse with actor: None.
+        let v1_msg = format_agent_session_message("codex-42", Some("Nightly pass"));
+        assert_eq!(
+            parse_commit_attribution(Some(&v1_msg)),
+            Some(AgentCommitAttribution {
+                session_id: "codex-42".to_owned(),
+                session_title: Some("Nightly pass".to_owned()),
+                actor: None,
+            })
+        );
+
+        // Malformed v2 payload fails closed instead of parsing "v2" as a session ID.
+        assert_eq!(
+            parse_commit_attribution(Some("agent-session:v2:{not-json")),
+            None
+        );
+
+        // Literal session_id == "v2" without actor still uses the v2 JSON envelope so it
+        // never collides with AGENT_SESSION_V2_PREFIX or allows title spoofing.
+        let v2_sid = AgentCommitAttribution {
+            session_id: "v2".to_owned(),
+            session_title: Some(
+                r#"{"sid":"spoof","actor":{"system":"mosaico","id":"1","handle":"@fake"}}"#
+                    .to_owned(),
+            ),
+            actor: None,
+        };
+        let encoded_v2_sid = format_commit_attribution(&v2_sid);
+        let parsed_v2_sid = parse_commit_attribution(Some(&encoded_v2_sid)).expect("parsed");
+        assert_eq!(parsed_v2_sid.session_id, "v2");
+        assert_eq!(parsed_v2_sid.actor, None);
+    }
+
+    #[test]
+    fn extract_note_metadata_projects_mosaico_actor_over_committing_peer() {
+        let daemon_id = Uuid::new_v4();
+        let human_id = Uuid::new_v4();
+        let people = test_people(daemon_id, 101, human_id, 202);
+
+        let alpha = CommitActor::new("mosaico", "pk-alpha", "@alpha-001-agy").unwrap();
+        let beta = CommitActor::new("mosaico", "pk-beta", "@beta-002-codex").unwrap();
+
+        // Agent alpha creates the note through the daemon peer (101).
+        let doc = LoroDoc::new();
+        doc.set_peer_id(101).unwrap();
+        doc.set_record_timestamp(true);
+        doc.get_map("note").insert("created", true).unwrap();
+        doc.get_map("note")
+            .insert("created_at_ms", 1_700_000_000_000i64)
+            .unwrap();
+        doc.get_map("note")
+            .insert("updated_at_ms", 1_700_000_000_000i64)
+            .unwrap();
+        doc.get_text("content").insert(0, "# Plan\n").unwrap();
+        doc.set_next_commit_message(&format_commit_attribution(&AgentCommitAttribution {
+            session_id: "agy-alpha".to_owned(),
+            session_title: None,
+            actor: Some(alpha.clone()),
+        }));
+        doc.commit();
+
+        let meta_created = extract_note_metadata(&doc, 101, None, Some(&people));
+        assert_eq!(
+            meta_created.created_by_id.as_deref(),
+            Some("mosaico:pk-alpha")
+        );
+        assert_eq!(
+            meta_created.created_by_name.as_deref(),
+            Some("@alpha-001-agy")
+        );
+        assert_eq!(
+            meta_created.updated_by_id.as_deref(),
+            Some("mosaico:pk-alpha")
+        );
+        assert_eq!(
+            meta_created.updated_by_name.as_deref(),
+            Some("@alpha-001-agy")
+        );
+
+        // Human (Bob, peer 202) edits the note: created_by stays @alpha, updated_by becomes Bob.
+        let doc_human = LoroDoc::new();
+        doc_human.set_peer_id(202).unwrap();
+        doc_human.set_record_timestamp(true);
+        doc_human
+            .import(&doc.export(ExportMode::Snapshot).unwrap())
+            .unwrap();
+        doc_human
+            .get_text("content")
+            .insert(7, "Human line\n")
+            .unwrap();
+        doc_human
+            .get_map("note")
+            .insert("updated_at_ms", 1_700_000_010_000i64)
+            .unwrap();
+        doc_human.commit();
+
+        let meta_human = extract_note_metadata(&doc_human, 101, None, Some(&people));
+        assert_eq!(
+            meta_human.created_by_id.as_deref(),
+            Some("mosaico:pk-alpha")
+        );
+        assert_eq!(
+            meta_human.created_by_name.as_deref(),
+            Some("@alpha-001-agy")
+        );
+        assert_eq!(
+            meta_human.updated_by_id.as_deref(),
+            Some(human_id.to_string().as_str())
+        );
+        assert_eq!(meta_human.updated_by_name.as_deref(), Some("Bob"));
+
+        // Agent beta edits through the same daemon peer (101): updated_by becomes @beta.
+        doc.import(&doc_human.export(ExportMode::Snapshot).unwrap())
+            .unwrap();
+        doc.get_text("content").insert(18, "Beta line\n").unwrap();
+        doc.get_map("note")
+            .insert("updated_at_ms", 1_700_000_020_000i64)
+            .unwrap();
+        doc.set_next_commit_message(&format_commit_attribution(&AgentCommitAttribution {
+            session_id: "codex-beta".to_owned(),
+            session_title: Some("Follow up".to_owned()),
+            actor: Some(beta),
+        }));
+        doc.commit();
+
+        let meta_beta = extract_note_metadata(&doc, 101, None, Some(&people));
+        assert_eq!(meta_beta.created_by_id.as_deref(), Some("mosaico:pk-alpha"));
+        assert_eq!(meta_beta.created_by_name.as_deref(), Some("@alpha-001-agy"));
+        assert_eq!(meta_beta.updated_by_id.as_deref(), Some("mosaico:pk-beta"));
+        assert_eq!(
+            meta_beta.updated_by_name.as_deref(),
+            Some("@beta-002-codex")
+        );
+    }
+
+    #[test]
+    fn extract_note_metadata_projects_unresolved_v1_agent_honestly() {
+        let daemon_id = Uuid::new_v4();
+        let other_id = Uuid::new_v4();
+        let people = test_people(daemon_id, 101, other_id, 202);
+
+        let doc = LoroDoc::new();
+        doc.set_peer_id(101).unwrap();
+        doc.set_record_timestamp(true);
+        doc.get_map("note").insert("created", true).unwrap();
+        doc.get_text("content")
+            .insert(0, "Historical agent edit\n")
+            .unwrap();
+        doc.set_next_commit_message(&format_agent_session_message("sess-1", Some("Triage")));
+        doc.commit();
+
+        let meta = extract_note_metadata(&doc, 101, None, Some(&people));
+        assert_eq!(meta.created_by_id.as_deref(), Some("agent:sess-1"));
+        assert_eq!(meta.created_by_name.as_deref(), Some("Agent · Triage"));
+        assert_eq!(meta.updated_by_id.as_deref(), Some("agent:sess-1"));
+        assert_eq!(meta.updated_by_name.as_deref(), Some("Agent · Triage"));
+    }
+
+    #[test]
+    fn extract_note_changes_keeps_two_agents_through_one_daemon_and_handle_reuse_separate() {
+        let daemon_id = Uuid::new_v4();
+        let other_id = Uuid::new_v4();
+        let people = test_people(daemon_id, 101, other_id, 202);
+
+        let doc = LoroDoc::new();
+        doc.set_peer_id(101).unwrap();
+        doc.set_record_timestamp(true);
+
+        // Agent 1 edits.
+        doc.get_text("content").insert(0, "line 1\n").unwrap();
+        doc.set_next_commit_message(&format_commit_attribution(&AgentCommitAttribution {
+            session_id: "shared-sid".to_owned(),
+            session_title: None,
+            actor: CommitActor::new("mosaico", "pk-1", "@reused-handle"),
+        }));
+        doc.commit();
+
+        // Agent 2 edits immediately on the SAME daemon peer AND even with a reused handle
+        // (different stable pubkey): must NOT coalesce with Agent 1.
+        doc.get_text("content").insert(7, "line 2\n").unwrap();
+        doc.set_next_commit_message(&format_commit_attribution(&AgentCommitAttribution {
+            session_id: "shared-sid".to_owned(),
+            session_title: None,
+            actor: CommitActor::new("mosaico", "pk-2", "@reused-handle"),
+        }));
+        doc.commit();
+
+        // Agent 2 makes a second edit in the same burst: SHOULD coalesce with Agent 2's row.
+        doc.get_text("content").insert(14, "line 3\n").unwrap();
+        doc.set_next_commit_message(&format_commit_attribution(&AgentCommitAttribution {
+            session_id: "shared-sid".to_owned(),
+            session_title: None,
+            actor: CommitActor::new("mosaico", "pk-2", "@reused-handle"),
+        }));
+        doc.commit();
+
+        let local_ep = iroh::SecretKey::generate().public();
+        let changes = extract_note_changes(&doc, 999, local_ep, Some(&people)).unwrap();
+        assert_eq!(changes.len(), 2);
+        // Newest first: Agent 2 (coalesced lines 2+3), then Agent 1 (line 1).
+        assert_eq!(changes[0].actor_system.as_deref(), Some("mosaico"));
+        assert_eq!(changes[0].actor_id.as_deref(), Some("pk-2"));
+        assert_eq!(changes[0].actor_handle.as_deref(), Some("@reused-handle"));
+        // Committing peer provenance stays intact.
+        assert_eq!(changes[0].author_name.as_deref(), Some("Alice"));
+        assert_eq!(changes[1].actor_id.as_deref(), Some("pk-1"));
+        assert_eq!(changes[1].actor_handle.as_deref(), Some("@reused-handle"));
+        assert_eq!(changes[1].author_name.as_deref(), Some("Alice"));
     }
 }

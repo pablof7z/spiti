@@ -122,4 +122,48 @@ final class NoteChangesTests: XCTestCase {
         XCTAssertEqual(changes[1].agentSessionID, "sess-1")
         XCTAssertEqual(changes[1].displayAuthorLabel, "Agent · Kitchen tile research")
     }
+
+    func testNoteChangeEntryPrefersActorHandleOverSessionTitleWhilePreservingCommitter() {
+        let entry = NoteChangeEntry(
+            id: "1:1",
+            timestamp: Date(),
+            authorID: nil,
+            authorName: "Pablo (Daemon)",
+            agentSessionID: "agy-conv-1",
+            agentSessionTitle: "Edit attribution",
+            actorSystem: "mosaico",
+            actorID: "pk-abc",
+            actorHandle: "@yonder-468-agy",
+            isLocalDevice: false,
+            isFolderSync: false,
+            isRestore: false,
+            isCurrent: true,
+            markdown: "# Note\n",
+            previousMarkdown: nil,
+            addedLines: 1,
+            removedLines: 0
+        )
+        XCTAssertTrue(entry.isAgentEdit)
+        XCTAssertEqual(entry.displayAuthorLabel, "@yonder-468-agy")
+        XCTAssertEqual(entry.authorName, "Pablo (Daemon)")
+
+        let fallback = NoteChangeEntry(
+            id: "1:2",
+            timestamp: Date(),
+            authorID: nil,
+            authorName: "Pablo (Daemon)",
+            agentSessionID: "sess-legacy",
+            agentSessionTitle: nil,
+            isLocalDevice: false,
+            isFolderSync: false,
+            isRestore: false,
+            isCurrent: false,
+            markdown: "# Note\n",
+            previousMarkdown: nil,
+            addedLines: 1,
+            removedLines: 0
+        )
+        XCTAssertTrue(fallback.isAgentEdit)
+        XCTAssertEqual(fallback.displayAuthorLabel, "Agent")
+    }
 }

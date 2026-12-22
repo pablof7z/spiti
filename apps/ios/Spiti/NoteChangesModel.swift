@@ -8,6 +8,9 @@ struct NoteChangeEntry: Identifiable, Equatable {
     let authorName: String
     var agentSessionID: String? = nil
     var agentSessionTitle: String? = nil
+    var actorSystem: String? = nil
+    var actorID: String? = nil
+    var actorHandle: String? = nil
     let isLocalDevice: Bool
     let isFolderSync: Bool
     let isRestore: Bool
@@ -18,10 +21,16 @@ struct NoteChangeEntry: Identifiable, Equatable {
     let removedLines: Int
 
     var isAgentEdit: Bool {
-        agentSessionID != nil
+        let hasSession = !(agentSessionID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasActor = !(actorHandle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        return hasSession || hasActor
     }
 
     var displayAuthorLabel: String {
+        if let handle = actorHandle?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !handle.isEmpty {
+            return handle
+        }
         if let title = agentSessionTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
            !title.isEmpty {
             return "Agent · \(title)"
@@ -135,6 +144,9 @@ struct NoteChangeEntry: Identifiable, Equatable {
             authorName: resolvedAuthor,
             agentSessionID: peerChange.agentSessionId,
             agentSessionTitle: peerChange.agentSessionTitle,
+            actorSystem: peerChange.actorSystem,
+            actorID: peerChange.actorId,
+            actorHandle: peerChange.actorHandle,
             isLocalDevice: peerChange.isLocalDevice,
             isFolderSync: peerChange.isFolderSync,
             isRestore: peerChange.isRestore,

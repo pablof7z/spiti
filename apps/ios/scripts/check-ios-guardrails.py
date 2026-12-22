@@ -1405,6 +1405,45 @@ def check_no_ax_frontmost_ipc_in_perf_drivers(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def check_no_cli_member_presence_or_v1_only_commit_msg(root: pathlib.Path) -> list[str]:
+    """Rule 39: CLI host edits must publish Presentity::External and CommitAttribution (v2) instead of set_open_note or v1-only format_agent_session_message."""
+    today = datetime.date.today()
+    errors: list[str] = []
+    targets = [
+        root / "crates" / "spiti-host" / "src" / "tree_edit.rs",
+        root / "crates" / "spiti-host" / "src" / "guarded_edit.rs",
+    ]
+    member_presence_re = re.compile(r"\.set_open_note\s*\(")
+    v1_commit_re = re.compile(r"\bformat_agent_session_message\s*\(")
+    for path in targets:
+        if not path.is_file():
+            continue
+        rel = path.relative_to(root)
+        for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+            code = strip_line_comment(line)
+            if member_presence_re.search(code):
+                check_line_rule(
+                    rel,
+                    lineno,
+                    line,
+                    "no-cli-member-presence-or-v1-only-commit-msg",
+                    "Do not call peer.set_open_note(...) for CLI edits (Presentity::Member is filtered out on owner devices); use publish_session_external_presence (Presentity::External).",
+                    today,
+                    errors,
+                )
+            if v1_commit_re.search(code):
+                check_line_rule(
+                    rel,
+                    lineno,
+                    line,
+                    "no-cli-member-presence-or-v1-only-commit-msg",
+                    "Do not call format_agent_session_message(...) directly in CLI write paths (it drops CommitActor); use EditSession::commit_message() / format_commit_attribution.",
+                    today,
+                    errors,
+                )
+    return errors
+
+
 def main(argv: list[str]) -> int:
     root = pathlib.Path(argv[1]).resolve() if len(argv) > 1 else ROOT
     errors = (
@@ -1423,6 +1462,7 @@ def main(argv: list[str]) -> int:
         + check_no_dynamic_properties_menu_label(root)
         + check_no_unconditional_note_sort_section(root)
         + check_no_ax_frontmost_ipc_in_perf_drivers(root)
+        + check_no_cli_member_presence_or_v1_only_commit_msg(root)
     )
     if errors:
         print("Spiti iOS guardrails failed:", file=sys.stderr)

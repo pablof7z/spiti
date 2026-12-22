@@ -44,6 +44,17 @@ struct LiveEditHighlights: Equatable {
         let delta = splice.inserted - splice.removed
 
         ranges = ranges.flatMap { highlight -> [AuthoredRange] in
+            if highlight.range.isEmpty {
+                let pos = highlight.range.lowerBound
+                if pos < start {
+                    return [highlight]
+                }
+                if pos >= end {
+                    let shifted = pos + delta
+                    return [AuthoredRange(author: highlight.author, range: shifted..<shifted)]
+                }
+                return []
+            }
             var survivors: [AuthoredRange] = []
             let prefixEnd = min(start, highlight.range.upperBound)
             if highlight.range.lowerBound < prefixEnd {
@@ -59,20 +70,37 @@ struct LiveEditHighlights: Equatable {
             return survivors
         }
 
-        if splice.inserted > 0, let author, !author.isEmpty {
-            ranges.append(AuthoredRange(author: author, range: start..<(start + splice.inserted)))
+        if let author, !author.isEmpty {
+            if splice.inserted > 0 {
+                ranges.append(AuthoredRange(author: author, range: start..<(start + splice.inserted)))
+            } else if splice.removed > 0 {
+                ranges.append(AuthoredRange(author: author, range: start..<start))
+            }
         }
 
-        let sorted = ranges.sorted { $0.range.lowerBound < $1.range.lowerBound }
+        let sorted = ranges.sorted {
+            if $0.range.lowerBound != $1.range.lowerBound {
+                return $0.range.lowerBound < $1.range.lowerBound
+            }
+            return $0.range.upperBound < $1.range.upperBound
+        }
         ranges = []
         for highlight in sorted {
             if let last = ranges.last,
                last.author == highlight.author,
+               !last.range.isEmpty,
+               !highlight.range.isEmpty,
                last.range.upperBound == highlight.range.lowerBound {
                 ranges[ranges.count - 1] = AuthoredRange(
                     author: last.author,
                     range: last.range.lowerBound..<highlight.range.upperBound
                 )
+            } else if let last = ranges.last,
+                      last.author == highlight.author,
+                      last.range.isEmpty,
+                      highlight.range.isEmpty,
+                      last.range.lowerBound == highlight.range.lowerBound {
+                continue
             } else {
                 ranges.append(highlight)
             }
@@ -167,6 +195,17 @@ final class CollaboratorMarkerOverlay: UIView {
         let body = (textView.text ?? "") as NSString
 
         for highlight in highlights where highlight.range.upperBound <= body.length {
+            if highlight.range.isEmpty {
+                if let range = self.textRange(highlight.range.lowerBound..<highlight.range.lowerBound, in: textView) {
+                    let caret = textView.textInputView.convert(textView.caretRect(for: range.end), to: self)
+                    if caret.intersects(viewport) {
+                        CollaboratorColor.forName(highlight.author).withAlphaComponent(0.55).setFill()
+                        UIBezierPath(rect: CGRect(x: caret.midX - 1, y: caret.minY, width: 2, height: caret.height)).fill()
+                        UIBezierPath(ovalIn: CGRect(x: caret.midX - 2.5, y: caret.minY - 2, width: 5, height: 5)).fill()
+                    }
+                }
+                continue
+            }
             let offsets = NSRange(location: highlight.range.lowerBound, length: highlight.range.count)
             let color = CollaboratorColor.forName(highlight.author).withAlphaComponent(0.14)
             body.enumerateSubstrings(in: offsets, options: [.byLines, .substringNotRequired]) { _, line, _, _ in
@@ -229,7 +268,7 @@ final class CollaboratorMarkerOverlay: UIView {
             .foregroundColor: UIColor.label.withAlphaComponent(alpha),
             .paragraphStyle: style,
         ]
-        let isAgentMarker = marker.name == "Agent" || marker.name.hasPrefix("Agent · ")
+        let isAgentMarker = marker.name == "Agent" || marker.name.hasPrefix("Agent · ") || marker.name.hasPrefix("@")
         let displayLabel = isAgentMarker ? "✦ \(marker.name)" : marker.name
         let name = displayLabel as NSString
         let width = min(viewport.width * 0.6, name.size(withAttributes: attributes).width + 12)

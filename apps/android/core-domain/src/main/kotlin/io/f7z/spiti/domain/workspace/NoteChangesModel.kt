@@ -14,6 +14,9 @@ data class NoteChangeInput(
     val authorName: String? = null,
     val agentSessionId: String? = null,
     val agentSessionTitle: String? = null,
+    val actorSystem: String? = null,
+    val actorId: String? = null,
+    val actorHandle: String? = null,
     val isLocalDevice: Boolean = false,
     val isFolderSync: Boolean = false,
     val isRestore: Boolean = false,
@@ -30,6 +33,9 @@ data class NoteChangeEntry(
     val authorName: String,
     val agentSessionId: String? = null,
     val agentSessionTitle: String? = null,
+    val actorSystem: String? = null,
+    val actorId: String? = null,
+    val actorHandle: String? = null,
     val isLocalDevice: Boolean,
     val isFolderSync: Boolean,
     val isRestore: Boolean,
@@ -40,10 +46,14 @@ data class NoteChangeEntry(
     val removedLines: Int
 ) {
     val isAgentEdit: Boolean
-        get() = agentSessionId != null
+        get() = !agentSessionId.isNullOrBlank() || !actorHandle.isNullOrBlank()
 
     val displayAuthorLabel: String
         get() {
+            val handle = actorHandle?.trim()
+            if (!handle.isNullOrEmpty()) {
+                return handle
+            }
             val title = agentSessionTitle?.trim()
             if (!title.isNullOrEmpty()) {
                 return "Agent \u00B7 $title"
@@ -145,6 +155,9 @@ data class NoteChangeEntry(
                 authorName = resolvedAuthor,
                 agentSessionId = change.agentSessionId,
                 agentSessionTitle = change.agentSessionTitle,
+                actorSystem = change.actorSystem,
+                actorId = change.actorId,
+                actorHandle = change.actorHandle,
                 isLocalDevice = change.isLocalDevice,
                 isFolderSync = change.isFolderSync,
                 isRestore = change.isRestore,
