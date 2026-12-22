@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::{
     frontmatter::set_boolean_property,
-    link_rewrite::{inside_fenced_code, split_destination_and_title, split_verbatim_frontmatter},
+    link_rewrite::{inside_fenced_code, split_destination_and_title},
     logical_path::PathResolver,
+    markdown::split_verbatim_frontmatter,
     property_schema::{FfiParsedPropertyValue, FfiPropertyType, parse_property_value_str},
     workspace_path::WorkspacePath,
 };

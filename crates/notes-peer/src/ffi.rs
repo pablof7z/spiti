@@ -856,7 +856,6 @@ fn convert_resolved_link(target: WorkspaceLinkTarget) -> ResolvedWorkspaceLink {
     }
 }
 
-
 use crate::markdown::SETTING_APPLY_IGNORE_RULES;
 
 #[uniffi::export(async_runtime = "tokio")]

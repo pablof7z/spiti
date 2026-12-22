@@ -894,13 +894,18 @@ type: template
         }
 
         let db = Connection::open(&db_path).unwrap();
-        let mut stmt = db.prepare(
-            "SELECT sn.path FROM search_property sp
+        let mut stmt = db
+            .prepare(
+                "SELECT sn.path FROM search_property sp
              JOIN search_note sn ON sn.room = sp.room
-             WHERE sp.key_lower = 'owner' AND sp.value_lower = 'null'"
-        ).unwrap();
-        let matches = stmt.query_map([], |row| row.get::<_, String>(0)).unwrap()
-            .collect::<Result<Vec<_>, _>>().unwrap();
+             WHERE sp.key_lower = 'owner' AND sp.value_lower = 'null'",
+            )
+            .unwrap();
+        let matches = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
         assert_eq!(matches, ["quoted.md"]);
     }
 
@@ -933,11 +938,7 @@ type: template
 "first\nsecond": value"#,
         ] {
             let markdown = format!("---\n{yaml}\n---\n# Ordinary note\n");
-            assert_eq!(
-                extract_metadata(&markdown).document_kind,
-                None,
-                "{yaml}"
-            );
+            assert_eq!(extract_metadata(&markdown).document_kind, None, "{yaml}");
         }
     }
 
@@ -987,7 +988,11 @@ type: template
         let db = Connection::open(&db_path).unwrap();
         for (kind, path) in [("template", "template.md"), ("note", "note.md")] {
             let actual: String = db
-                .query_row("SELECT document_kind FROM search_note WHERE path = ?1", [path], |row| row.get(0))
+                .query_row(
+                    "SELECT document_kind FROM search_note WHERE path = ?1",
+                    [path],
+                    |row| row.get(0),
+                )
                 .unwrap();
             assert_eq!(actual, kind);
         }
@@ -995,11 +1000,11 @@ type: template
 
     #[test]
     fn template_notes_are_indexed_as_non_content() {
-        let template = extract_metadata("---\ntype: template\n---\n# Weekly #demo\n- [ ] Example\n");
+        let template =
+            extract_metadata("---\ntype: template\n---\n# Weekly #demo\n- [ ] Example\n");
         assert_eq!(template.document_kind, Some(DocumentKind::Template));
         assert!(template.tags.is_empty());
         assert!(!template.has_todo);
         assert!(template.checklist_links.is_empty());
     }
-
 }
