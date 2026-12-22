@@ -447,7 +447,7 @@ struct NavigationHoverTarget: Equatable, Hashable, Sendable {
         visibility: NavigationHoverVisibility,
         excludedModifiers: Set<NavigationModifiers> = []
     ) -> NavigationHoverTarget {
-        let label = WorkspacePath.isRoot(storagePath) ? "Home" : catalog.logicalPath(forStorage: storagePath)
+        let label = catalog.logicalPath(forStorage: storagePath)
         return NavigationHoverTarget(
             id: id,
             destinationLabel: label,

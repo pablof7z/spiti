@@ -52,7 +52,7 @@ final class NavigationHoverPreviewTests: XCTestCase {
 
         let noteClassified = WorkspaceNavigator.classifyWorkspaceLink(
             "/projects/spiti/architecture",
-            from: WorkspacePath.rootStoragePath,
+            from: "README.md",
             store: store
         )
         XCTAssertEqual(noteClassified, .note(storagePath: "projects/spiti/architecture.md"))
@@ -60,7 +60,7 @@ final class NavigationHoverPreviewTests: XCTestCase {
         let noteTarget = NavigationHoverTarget.workspaceLink(
             id: "link-1",
             rawTarget: "/projects/spiti/architecture",
-            from: WorkspacePath.rootStoragePath,
+            from: "README.md",
             store: store,
             surface: .note
         )
@@ -69,17 +69,17 @@ final class NavigationHoverPreviewTests: XCTestCase {
 
         let homeTarget = NavigationHoverTarget.note(
             id: "home-1",
-            storagePath: WorkspacePath.rootStoragePath,
+            storagePath: "README.md",
             catalog: store.pathCatalog,
             surface: .sidebar,
             visibility: .modifiersOnly
         )
-        XCTAssertEqual(homeTarget.destinationLabel, "Home")
+        XCTAssertEqual(homeTarget.destinationLabel, store.pathCatalog.logicalPath(forStorage: "README.md"))
 
         let webTarget = NavigationHoverTarget.workspaceLink(
             id: "web-1",
             rawTarget: "https://example.com/docs",
-            from: WorkspacePath.rootStoragePath,
+            from: "README.md",
             store: store,
             surface: .note
         )
@@ -95,7 +95,7 @@ final class NavigationHoverPreviewTests: XCTestCase {
         let noteLink = NavigationHoverTarget.workspaceLink(
             id: "prose-note",
             rawTarget: "/projects/spiti/architecture",
-            from: WorkspacePath.rootStoragePath,
+            from: "README.md",
             store: store,
             surface: .note,
             visibility: .always
