@@ -1518,7 +1518,7 @@ final class SpitiPluginWorkspaceBridge: PluginWorkspaceHost {
                 return .readOnlyPropertyKey(key ?? editError.localizedDescription)
             case .unavailable, .unsupportedProperty:
                 return .propertiesNotEditable(logicalPath)
-            case .invalidKey, .duplicateKey, .missingProperty, .invalidIcon:
+            case .invalidKey, .duplicateKey, .missingProperty, .invalidIcon, .templateVariablesChanged:
                 return .saveFailed(editError.localizedDescription)
             }
         }
