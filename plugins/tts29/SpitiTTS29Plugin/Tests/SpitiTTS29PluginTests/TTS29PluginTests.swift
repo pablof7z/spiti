@@ -57,6 +57,8 @@ final class TTS29PluginTests: XCTestCase {
         #endif
         let invalid = try XCTUnwrap(URL(string: "tts29://abc-123/unrecognized"))
         XCTAssertEqual(plugin.resolveURL(invalid), .invalid)
+        let invalidTripleSlash = try XCTUnwrap(URL(string: "tts29:///abc-123@other"))
+        XCTAssertEqual(plugin.resolveURL(invalidTripleSlash), .invalid)
         XCTAssertEqual(plugin.resolveURL(appRoute), .system)
         #else
         XCTAssertEqual(plugin.resolveURL(first), .unhandled)

@@ -277,6 +277,20 @@ struct WorkspaceWebAddress: Equatable {
     fileprivate init(url: URL) {
         self.url = url
     }
+}
+
+enum OpenableWorkspaceAddress {
+    case web(WorkspaceWebAddress)
+    case external(URL)
+
+    private static let registeredAppSchemes: Set<String> = {
+        let types = Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]] ?? []
+        return Set(types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }.map { $0.lowercased() })
+    }()
+
+    static func isRegisteredAppScheme(_ scheme: String) -> Bool {
+        registeredAppSchemes.contains(scheme.lowercased())
+    }
 
     static func hasReservedScheme(_ input: String) -> Bool {
         guard let colon = input.firstIndex(of: ":") else { return false }
@@ -285,15 +299,9 @@ struct WorkspaceWebAddress: Equatable {
         case "http", "https", "mailto", "tel", "sms", "ftp", "ssh":
             return true
         default:
-            return WorkspaceNavigator.isRegisteredAppScheme(scheme)
-                || workspaceLinkHasDocumentLocalScheme(target: input)
+            return isRegisteredAppScheme(scheme) || workspaceLinkHasDocumentLocalScheme(target: input)
         }
     }
-}
-
-enum OpenableWorkspaceAddress {
-    case web(WorkspaceWebAddress)
-    case external(URL)
 
     static func parse(_ input: String) -> Self? {
         guard let address = workspaceLinkOpenableUri(target: input),
@@ -304,6 +312,31 @@ enum OpenableWorkspaceAddress {
         default:
             return .external(url)
         }
+    }
+
+    static func isLocalWebHost(_ host: String) -> Bool {
+        host == "localhost" || host == "127.0.0.1" || host == "::1" ||
+            host == "[::1]" || host.hasSuffix(".local")
+    }
+
+    static func bareWebAddress(from input: String) -> WorkspaceWebAddress? {
+        guard !input.isEmpty, !input.contains("://"),
+              input.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              !hasReservedScheme(input) else {
+            return nil
+        }
+        let authority = input.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+        let bareHost = authority.hasPrefix("[")
+            ? authority.prefix(through: authority.firstIndex(of: "]") ?? authority.startIndex).lowercased()
+            : authority.prefix { $0 != ":" }.lowercased()
+        let isLocalHost = isLocalWebHost(bareHost)
+        let scheme = isLocalHost ? "http" : "https"
+        guard case .web(let candidate) = parse("\(scheme)://\(input)"),
+              candidate.url.user == nil, let host = candidate.url.host,
+              isLocalHost || host.contains(".") || candidate.url.port != nil else {
+            return nil
+        }
+        return candidate
     }
 }
 
@@ -391,32 +424,7 @@ enum WorkspacePath {
     static func navigableWebURL(from input: String) -> URL? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
-        return webURL(from: trimmed) ?? bareWebAddress(from: trimmed)?.url
-    }
-
-    static func isLocalWebHost(_ host: String) -> Bool {
-        host == "localhost" || host == "127.0.0.1" || host == "::1" ||
-            host == "[::1]" || host.hasSuffix(".local")
-    }
-
-    static func bareWebAddress(from input: String) -> WorkspaceWebAddress? {
-        guard !input.isEmpty, !input.contains("://"),
-              input.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
-              !WorkspaceWebAddress.hasReservedScheme(input) else {
-            return nil
-        }
-        let authority = input.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
-        let bareHost = authority.hasPrefix("[")
-            ? authority.prefix(through: authority.firstIndex(of: "]") ?? authority.startIndex).lowercased()
-            : authority.prefix { $0 != ":" }.lowercased()
-        let isLocalHost = isLocalWebHost(bareHost)
-        let scheme = isLocalHost ? "http" : "https"
-        guard case .web(let candidate) = OpenableWorkspaceAddress.parse("\(scheme)://\(input)"),
-              candidate.url.user == nil, let host = candidate.url.host,
-              isLocalHost || host.contains(".") || candidate.url.port != nil else {
-            return nil
-        }
-        return candidate
+        return webURL(from: trimmed) ?? OpenableWorkspaceAddress.bareWebAddress(from: trimmed)?.url
     }
 
     static func displayHost(for url: URL) -> String {

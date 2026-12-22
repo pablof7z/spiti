@@ -255,23 +255,18 @@ public final class TTS29UIPlugin: SpitiUIPlugin, PluginPaneProviding, PluginURLH
 
     #if canImport(TTS29PlaybackUI)
     private static func route(from url: URL) -> AppDeepLinkRoute? {
-        ItemDeepLink.route(from: normalizeTripleSlashURL(url))
-    }
-
-    private static func normalizeTripleSlashURL(_ url: URL) -> URL {
-        let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard host.isEmpty else { return url }
-        let pathParts = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
-        guard let first = pathParts.first, !first.isEmpty else { return url }
-        var components = URLComponents()
-        components.scheme = url.scheme
-        components.host = first
-        if pathParts.count > 1 {
-            components.path = "/" + pathParts.dropFirst().joined(separator: "/")
+        let canonicalPrefix = "\(ItemDeepLink.scheme)://"
+        let alternatePrefix = canonicalPrefix + "/"
+        let spelling = url.absoluteString
+        guard spelling.prefix(alternatePrefix.count).lowercased() == alternatePrefix else {
+            return ItemDeepLink.route(from: url)
         }
-        components.query = url.query
-        components.fragment = url.fragment
-        return components.url ?? url
+        // Existing Spiti notes also use a triple-slash item URL.
+        let canonicalSpelling = canonicalPrefix + String(spelling.dropFirst(alternatePrefix.count))
+        guard let canonicalURL = URL(string: canonicalSpelling, encodingInvalidCharacters: false),
+              canonicalURL.user == nil, canonicalURL.password == nil, canonicalURL.port == nil,
+              case .item(let itemID) = ItemDeepLink.route(from: canonicalURL) else { return nil }
+        return .item(itemID)
     }
     #endif
 
