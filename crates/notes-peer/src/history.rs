@@ -721,6 +721,11 @@ fn resolve_commit_author(
     local_npub: Option<&str>,
     people: Option<&People>,
 ) -> (Option<String>, Option<String>) {
+    if let Some(PeerAuthor::Nostr(member)) =
+        people.and_then(|people| people.author_for_peer_id(peer_id))
+    {
+        return (Some(member.npub.clone()), Some(member.name.clone()));
+    }
     if let Some(attr) = attribution {
         if let Some(actor) = &attr.actor {
             return (Some(actor.stable_id()), Some(actor.handle.clone()));
