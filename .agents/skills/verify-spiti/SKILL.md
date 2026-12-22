@@ -103,7 +103,7 @@ tools/xcode-verify test \
   -resultBundlePath /tmp/verify-spiti-evidence/ui-review.xcresult \
   -only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/<testName>
 ```
-Prefer stable accessibility identifiers (`note-edit-toggle`, `note-actions`, `settings-devices-row`, `settings-appearance-row`) and accessible button/cell labels over screen coordinates.
+Prefer stable accessibility identifiers (`note-edit-toggle`, `note-actions`, `settings-devices-row`, `settings-editor-row`) and accessible button/cell labels over screen coordinates.
 
 ## Evidence
 

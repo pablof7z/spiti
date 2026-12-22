@@ -25,6 +25,7 @@ struct LayoutEditorSheet: View {
     init(
         existingLayout: WorkspaceLayoutDefinition?,
         initialName: String? = nil,
+        initialIcon: String? = nil,
         initialRootPaths: [String] = [],
         nextOrder: UInt32 = 1,
         sidebarTree: [WorkspaceSidebarNode],
@@ -41,9 +42,10 @@ struct LayoutEditorSheet: View {
         self.onSave = onSave
         self.onDelete = onDelete
 
-        let initialIcon = existingLayout?.icon?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedInitialIcon = (existingLayout?.icon ?? initialIcon)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         _name = State(initialValue: existingLayout?.name ?? initialName ?? "")
-        _icon = State(initialValue: (initialIcon?.isEmpty == false) ? initialIcon : nil)
+        _icon = State(initialValue: (resolvedInitialIcon?.isEmpty == false) ? resolvedInitialIcon : nil)
         _rootPaths = State(initialValue: existingLayout?.rootPaths ?? initialRootPaths)
     }
 
@@ -126,7 +128,6 @@ struct LayoutEditorSheet: View {
                         mode: .pathMultiPicker,
                         tree: sidebarTree,
                         pinnedItems: [],
-                        rootIcon: nil,
                         folderIconImage: folderIconImage,
                         noteIconImage: noteIconImage,
                         selection: .constant(nil),

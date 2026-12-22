@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 
@@ -5,9 +6,9 @@ import UIKit
 struct MarkdownBlockRenderContext {
     let appearance: AppearanceSettings
     let accentColor: Color
-    let resolveLinkedEntry: (String) -> WorkspaceEntrySummary?
-    let resolveEntryIconImage: (WorkspaceEntrySummary) -> UIImage?
-    let onOpenLink: (String) -> Void
+    let resolveLinkPresentation: (String) -> PluginLinkPresentation?
+    var resolveHoverTarget: ((String, String) -> NavigationHoverTarget)? = nil
+    let onOpenLink: (String, OpenDisposition?) -> Void
 }
 
 /// Registry mapping fenced code block language tags to declarative rendered payloads.
@@ -693,43 +694,52 @@ struct MarkdownCardsGridView: View {
         LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
             ForEach(Array(spec.items.enumerated()), id: \.offset) { index, item in
                 let resolved = resolveCard(item, index: index)
-                Button {
-                    context.onOpenLink(resolved.target)
-                } label: {
-                    MarkdownLinkCard(card: resolved, appearance: context.appearance, colorScheme: colorScheme)
+                let hoverTarget = context.resolveHoverTarget?("cards-grid-\(index)-\(resolved.target)", resolved.target)
+                Group {
+                    if let hoverTarget {
+                        NavigationTargetButton(target: hoverTarget) { disposition in
+                            context.onOpenLink(resolved.target, disposition)
+                        } label: {
+                            MarkdownLinkCard(card: resolved, appearance: context.appearance, colorScheme: colorScheme)
+                        }
+                    } else {
+                        Button {
+                            context.onOpenLink(resolved.target, nil)
+                        } label: {
+                            MarkdownLinkCard(card: resolved, appearance: context.appearance, colorScheme: colorScheme)
+                        }
+                    }
                 }
                 .buttonStyle(.plain)
                 #if targetEnvironment(macCatalyst)
                 .contextMenu {
                     if let openLinkInSplit {
                         if let webURL = WorkspacePath.webURL(from: resolved.target) {
-                            Button("Open in Split Right", systemImage: "rectangle.split.2x1") {
-                                openLinkInSplit(webURL.absoluteString, .split(.right))
+                            OpenDispositionContextMenuButtons(
+                                dispositions: [.split(.right), .split(.down), .newTab, .newWindow, .externalApp],
+                                surface: .note,
+                                support: .webLink(surface: .note)
+                            ) { disposition in
+                                openLinkInSplit(webURL.absoluteString, disposition)
                             }
-                            Button("Open in Split Below", systemImage: "rectangle.split.1x2") {
-                                openLinkInSplit(webURL.absoluteString, .split(.down))
-                            }
-                            Button("Open in New Tab", systemImage: "plus.rectangle.on.rectangle") {
-                                openLinkInSplit(webURL.absoluteString, .newTab)
-                            }
-                            Button("Open in New Window", systemImage: "macwindow.badge.plus") {
-                                openLinkInSplit(webURL.absoluteString, .newWindow)
-                            }
-                            Button("Open in Default Browser", systemImage: "safari") {
-                                openLinkInSplit(webURL.absoluteString, .externalApp)
+                        } else if let hoverSupport = hoverTarget?.support,
+                                  case .navigable(_, let supported) = hoverSupport,
+                                  supported.contains(.split(.right)) || supported.contains(.newTab) {
+                            let dispositions: [OpenDisposition] = [.split(.right), .split(.down), .newTab, .newWindow].filter { supported.contains($0) }
+                            OpenDispositionContextMenuButtons(
+                                dispositions: dispositions,
+                                surface: .note,
+                                support: hoverSupport
+                            ) { disposition in
+                                openLinkInSplit(resolved.target, disposition)
                             }
                         } else if !resolved.isExternal {
-                            Button("Open in Split Right", systemImage: "rectangle.split.2x1") {
-                                openLinkInSplit(resolved.target, .split(.right))
-                            }
-                            Button("Open in Split Below", systemImage: "rectangle.split.1x2") {
-                                openLinkInSplit(resolved.target, .split(.down))
-                            }
-                            Button("Open in New Tab", systemImage: "plus.rectangle.on.rectangle") {
-                                openLinkInSplit(resolved.target, .newTab)
-                            }
-                            Button("Open in New Window", systemImage: "macwindow.badge.plus") {
-                                openLinkInSplit(resolved.target, .newWindow)
+                            OpenDispositionContextMenuButtons(
+                                dispositions: [.split(.right), .split(.down), .newTab, .newWindow],
+                                surface: .note,
+                                support: .allPaneTargets()
+                            ) { disposition in
+                                openLinkInSplit(resolved.target, disposition)
                             }
                         }
                     }
@@ -743,38 +753,22 @@ struct MarkdownCardsGridView: View {
     }
 
     private func resolveCard(_ item: CardsBlockItem, index: Int) -> ResolvedMarkdownCard {
-        let entry = context.resolveLinkedEntry(item.target)
-        let title: String
-        if item.usesWikilink {
-            title = item.alias ?? entry?.title ?? WorkspacePath.displayName(for: item.target)
-        } else {
-            title = item.label.isEmpty
-                ? (entry?.title ?? WorkspacePath.displayName(for: item.target))
-                : item.label
-        }
-
-        let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: entry)
-        let subtitle = item.explicitSubtitle ?? descriptions.short ?? descriptions.long
-
-        let iconImage = entry.flatMap(context.resolveEntryIconImage)
-        let emojiIcon: String? = {
-            guard iconImage == nil,
-                  let icon = entry?.icon,
-                  !icon.isEmpty,
-                  WorkspacePath.attachmentKind(for: icon) != .image else {
-                return nil
-            }
-            return icon
-        }()
-
+        let presentation = context.resolveLinkPresentation(item.target)
+        let title = LinkPresentationTitle.resolve(
+            presentation: presentation,
+            usesWikilink: item.usesWikilink,
+            alias: item.alias,
+            label: item.label,
+            target: item.target
+        )
+        let subtitle = item.explicitSubtitle ?? presentation?.subtitle
         let isExternal = WorkspacePath.isExternalURL(item.target)
 
         return ResolvedMarkdownCard(
             target: item.target,
             title: title,
             subtitle: subtitle,
-            emojiIcon: emojiIcon,
-            iconImage: iconImage,
+            icon: presentation?.icon,
             isExternal: isExternal,
             accentColor: spec.color(at: index)
         )
@@ -785,8 +779,7 @@ private struct ResolvedMarkdownCard {
     let target: String
     let title: String
     let subtitle: String?
-    let emojiIcon: String?
-    let iconImage: UIImage?
+    let icon: PluginIcon?
     let isExternal: Bool
     let accentColor: CardColorSpec?
 }
@@ -813,16 +806,9 @@ private struct MarkdownLinkCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if let iconImage = card.iconImage {
-                    Image(uiImage: iconImage)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 22, height: 22)
-                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                        .accessibilityHidden(true)
-                } else if let emojiIcon = card.emojiIcon {
-                    Text(emojiIcon)
-                        .font(.body)
+                if let icon = card.icon {
+                    icon.swiftUIIconView(size: 22, cornerRadius: 5)
+                        .foregroundStyle(.secondary)
                         .accessibilityHidden(true)
                 }
 
@@ -875,6 +861,13 @@ private struct MarkdownLinkCard: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(borderStroke, lineWidth: card.accentColor == nil ? 0.5 : 1)
         )
+        #if targetEnvironment(macCatalyst)
+        .onHover { hovering in
+            MacLinkHoverCursor.set(hovering ? .pointingHand : .arrow)
+        }
+        #else
+        .hoverEffect()
+        #endif
     }
 }
 

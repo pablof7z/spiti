@@ -631,6 +631,11 @@ pub fn format_markdown_destination(relative_path: String) -> String {
 }
 
 #[uniffi::export]
+pub fn is_external_url(target: String) -> bool {
+    crate::logical_path::is_external_url(&target)
+}
+
+#[uniffi::export]
 pub fn parse_standalone_attachment_line(line: String) -> Option<ParsedAttachmentLine> {
     core_parse_standalone_attachment_line(&line)
         .map(|(label, target)| ParsedAttachmentLine { label, target })
@@ -868,9 +873,9 @@ impl LogicalPathResolver {
         raw_target: String,
         from_storage_path: String,
     ) -> Option<ResolvedWorkspaceLink> {
-        let from = WorkspacePath::parse_normalized(&from_storage_path).ok()?;
+        let from = WorkspacePath::parse_normalized(&from_storage_path).ok();
         self.inner
-            .resolve_workspace_link(&raw_target, &from, &self.live_assets)
+            .resolve_workspace_link(&raw_target, from.as_ref(), &self.live_assets)
             .map(convert_resolved_link)
     }
 
@@ -906,7 +911,8 @@ impl LocalNotes {
     #[uniffi::constructor]
     pub fn open(path: String) -> Result<Self, WorkspaceError> {
         let state_path = Path::new(&path);
-        let store = CheckpointStore::open(state_path).map_err(|_| WorkspaceError::Open)?;
+        let mut store = CheckpointStore::open(state_path).map_err(|_| WorkspaceError::Open)?;
+        let _ = crate::start_page::migrate_root_readme_if_needed(&mut store, None);
         let local =
             Self::from_store(Arc::new(Mutex::new(store))).map_err(|_| WorkspaceError::Open)?;
         register_live_peer(state_path, &local.store, &local.peer);
@@ -934,6 +940,13 @@ impl LocalNotes {
         let local = Self::from_store_with_folder(Arc::new(Mutex::new(store)), Some(folder))
             .map_err(|_| WorkspaceError::Open)?;
         local.reconcile_folder().map_err(|_| WorkspaceError::Open)?;
+        {
+            let mut store = local.store.lock().map_err(|_| WorkspaceError::Open)?;
+            let _ = crate::start_page::migrate_root_readme_if_needed(
+                &mut store,
+                local.folder.as_deref(),
+            );
+        }
         register_live_peer(state_ref, &local.store, &local.peer);
         Ok(local)
     }
@@ -1285,6 +1298,43 @@ impl LocalNotes {
         self.notify_local_data_changed();
         self.peer.nudge_sync();
         Ok(())
+    }
+
+    /// Returns the group's configured start page logical path from root `.settings.json`
+    /// (defaults to `"/home"` when unset or invalid).
+    pub fn start_page(&self) -> Result<String, WorkspaceError> {
+        let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+        crate::start_page::read_start_page(&store)
+            .map(|lp| lp.as_str().to_owned())
+            .map_err(|_| WorkspaceError::Read)
+    }
+
+    /// Persists a non-root logical path (e.g. `"/home"`, `"/dashboard"`) as `start_page`
+    /// in root `.settings.json`, notifies local observers, and nudges peer sync.
+    pub fn set_start_page(&self, logical_path: String) -> Result<(), WorkspaceError> {
+        let parsed = LogicalPath::parse(&logical_path).map_err(|_| WorkspaceError::Save)?;
+        if parsed.is_root() {
+            return Err(WorkspaceError::Save);
+        }
+        let root_path = SettingsPath::from_scope_path("/").map_err(|_| WorkspaceError::Save)?;
+        self.update_path_settings(root_path, |store, entries, _people| {
+            let mut root = Self::read_settings_claims(store, entries, true)?;
+            crate::start_page::write_start_page_to_map(&mut root, &parsed)
+                .map_err(|_| WorkspaceError::Save)?;
+            Ok(Some(root))
+        })?;
+        self.notify_local_data_changed();
+        self.peer.nudge_sync();
+        Ok(())
+    }
+
+    /// Resolves the storage path of the group's start page (falling back to `/home`
+    /// or the first available top-level note if the configured page does not exist).
+    pub fn resolved_start_page_path(&self) -> Result<Option<String>, WorkspaceError> {
+        let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+        crate::start_page::resolve_store_start_page_storage_path(&store)
+            .map(|opt| opt.map(|wp| wp.as_str().to_owned()))
+            .map_err(|_| WorkspaceError::Read)
     }
 
     pub fn create_group(

@@ -227,6 +227,47 @@ impl Drop for TestDaemon {
 }
 
 #[test]
+fn cli_read_accepts_workspace_urls_and_preserves_logical_path_behavior() {
+    let d = TestDaemon::start();
+    let setup = json!({"test/my note": {"content": ["# Linked note"]}});
+    let (code, stdout, stderr) = d.run_spiti(&["apply"], Some(&setup.to_string()), None);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+
+    let url = "spiti://household/test/my%20note?disposition=new-tab#heading";
+    let out = Command::new(env!("CARGO_BIN_EXE_spiti"))
+        .args(["read", url, "--socket"])
+        .arg(&d.socket)
+        .env("SPITI_WORKSPACE", "unrelated")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let (code, markdown, stderr) = d.run_spiti(&["read", "/test/my note"], None, None);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(out.stdout, markdown.as_bytes());
+
+    let (code, outline, stderr) = d.run_spiti(&["read", url, "--json"], None, None);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(outline.contains("Linked note"));
+
+    let conflict = "spiti://00000000-0000-0000-0000-000000000000/test/my%20note";
+    let (code, _, stderr) = d.run_spiti(&["read", conflict], None, None);
+    assert_ne!(code, 0);
+    assert!(stderr.contains("conflicts with Spiti URL"), "{stderr}");
+    for invalid in [
+        "spiti:///test/my%20note",
+        "spiti://household",
+        "spiti://household/%FF",
+    ] {
+        let (code, _, _) = d.run_spiti(&["read", invalid], None, None);
+        assert_ne!(code, 0, "{invalid}");
+    }
+}
+
+#[test]
 fn cli_attach_promotes_checkbox_and_keeps_photo_in_its_linked_note() {
     let d = TestDaemon::start();
     let setup = json!({
@@ -670,8 +711,7 @@ fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_
             .into_owned(),
     )
     .unwrap();
-    peer.save_note("README.md".into(), "# Home\n".into())
-        .unwrap();
+    peer.save_note("home.md".into(), "# Home\n".into()).unwrap();
     peer.save_note(
         "projects/spiti/README.md".into(),
         "---\nstatus: active\n---\n# Spiti\n\n## Tasks\n- [ ] Hide README in CLI\n".into(),
@@ -695,7 +735,7 @@ fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_
     let lines: Vec<&str> = list_plain.lines().collect();
     assert_eq!(
         lines,
-        vec!["/", "/projects/spiti", "/projects/spiti/plans/unified",]
+        vec!["/home", "/projects/spiti", "/projects/spiti/plans/unified",]
     );
 
     // 3. Solo `projects/spiti/README.md` resolves as `/projects/spiti`; `.md` & `README.md` fail with hints.

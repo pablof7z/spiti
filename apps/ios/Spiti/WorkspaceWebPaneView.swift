@@ -98,6 +98,42 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
     var onOpenWebLink: ((URL, OpenDisposition) -> Void)?
     var onOpenExternalURL: ((URL) -> Void)?
     var onFocusPane: (() -> Void)?
+    #if targetEnvironment(macCatalyst)
+    weak var hoverPreview: NavigationHoverPreviewController?
+    private var activeHoverLinkID: String?
+    private static let linkHoverMessageName = "spitiLinkHover"
+    static let linkHoverUserScriptSource = """
+    (function() {
+      if (window.__spitiLinkHoverInstalled) return;
+      window.__spitiLinkHoverInstalled = true;
+      var lastHref = null;
+      function emit(href) {
+        if (href === lastHref) return;
+        lastHref = href;
+        try { window.webkit.messageHandlers.spitiLinkHover.postMessage(href); } catch (_) {}
+      }
+      function anchorFor(node) {
+        while (node && node.nodeType === 1) {
+          if (node.tagName === 'A' && node.href) return node;
+          node = node.parentElement;
+        }
+        return null;
+      }
+      document.addEventListener('mouseover', function(e) {
+        var a = anchorFor(e.target);
+        emit(a ? a.href : null);
+      }, true);
+      document.addEventListener('mouseout', function(e) {
+        if (!e.relatedTarget || !anchorFor(e.relatedTarget)) emit(null);
+      }, true);
+      document.addEventListener('focusin', function(e) {
+        var a = anchorFor(e.target);
+        if (a) emit(a.href);
+      }, true);
+      document.addEventListener('focusout', function() { emit(null); }, true);
+    })();
+    """
+    #endif
 
     private var hasStartedInitialLoad = false
     private var observations: [NSKeyValueObservation] = []
@@ -113,11 +149,24 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        #if targetEnvironment(macCatalyst)
+        let hoverScript = WKUserScript(
+            source: Self.linkHoverUserScriptSource,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: false
+        )
+        config.userContentController.addUserScript(hoverScript)
+        #endif
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.allowsBackForwardNavigationGestures = true
         self.webView = webView
 
         super.init()
+
+        #if targetEnvironment(macCatalyst)
+        let weakHandler = WeakWebPaneScriptMessageHandler(target: self)
+        webView.configuration.userContentController.add(weakHandler, name: Self.linkHoverMessageName)
+        #endif
 
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -134,18 +183,64 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
 
     deinit {
         observations.forEach { $0.invalidate() }
+        #if targetEnvironment(macCatalyst)
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: Self.linkHoverMessageName)
+        #endif
     }
+
+    #if targetEnvironment(macCatalyst)
+    func clearLinkHover() {
+        guard let id = activeHoverLinkID else { return }
+        activeHoverLinkID = nil
+        hoverPreview?.endHover(id: id)
+    }
+
+    func handleLinkHoverMessage(_ rawHref: String?) {
+        guard let rawHref,
+              !rawHref.isEmpty,
+              let url = URL(string: rawHref) else {
+            clearLinkHover()
+            return
+        }
+        let decision = WebPaneNavigationPolicy.classify(
+            url: url,
+            navigationType: .linkActivated,
+            modifierFlags: [],
+            isMainFrame: true
+        )
+        switch decision {
+        case .allow, .openWeb:
+            let hoverID = "web-pane-link-\(paneID)-\(url.absoluteString)"
+            activeHoverLinkID = hoverID
+            hoverPreview?.beginHover(
+                .webURL(id: hoverID, url: url, surface: .webPane, visibility: .always)
+            )
+        case .openExternalScheme(let externalURL):
+            let hoverID = "web-pane-ext-\(paneID)-\(externalURL.absoluteString)"
+            activeHoverLinkID = hoverID
+            hoverPreview?.beginHover(
+                .externalURL(id: hoverID, url: externalURL, surface: .webPane, visibility: .always)
+            )
+        case .cancel:
+            clearLinkHover()
+        }
+    }
+    #endif
 
     private func installObservers() {
         observations = [
             webView.observe(\.url, options: [.new]) { [weak self] view, _ in
                 guard let url = view.url else { return }
+                let isLoading = view.isLoading
                 Task { @MainActor [weak self] in
                     guard let self, let valid = WorkspacePath.webURL(from: url.absoluteString) else { return }
                     if self.currentURL != valid {
                         self.currentURL = valid
                         self.title = nil
                         self.onMetadataChange?(valid, nil)
+                        if !isLoading {
+                            self.refreshFavicon(for: valid)
+                        }
                     }
                 }
             },
@@ -306,7 +401,7 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
         }
         let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
         #if targetEnvironment(macCatalyst)
-        let fallbackModifiers = MacKeyModifiers.current.union(MacKeyModifiers.currentHardwareModifiers())
+        let fallbackModifiers = MacKeyModifiers.current
         let modifierMap = KeymapStore.shared.navigationModifiers
         #else
         let fallbackModifiers: NavigationModifiers = []
@@ -342,6 +437,9 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         loadError = nil
+        #if targetEnvironment(macCatalyst)
+        clearLinkHover()
+        #endif
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -351,6 +449,18 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
             let cleaned = webView.title?.trimmingCharacters(in: .whitespacesAndNewlines)
             title = (cleaned?.isEmpty == false) ? cleaned : nil
             onMetadataChange?(valid, title)
+            refreshFavicon(for: valid)
+        }
+    }
+
+    private func refreshFavicon(for pageURL: URL) {
+        guard !WorkspacePath.isBlankBrowserURL(pageURL) else { return }
+        webView.evaluateJavaScript(WebFaviconStore.faviconDiscoveryScriptSource) { [weak self] result, _ in
+            let candidates = WebFaviconStore.parseDiscoveryPayload(result)
+            Task { @MainActor [weak self] in
+                guard let self, self.currentURL == pageURL else { return }
+                WebFaviconStore.shared.refreshFavicon(for: pageURL, discoveredCandidates: candidates)
+            }
         }
     }
 
@@ -427,32 +537,21 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
         }
         let config = UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] suggestedActions in
             #if targetEnvironment(macCatalyst)
-            let webActions = [
-                UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
-                    self?.onOpenWebLink?(valid, .split(.right))
-                },
-                UIAction(title: "Open in Split Below", image: UIImage(systemName: "rectangle.split.1x2")) { _ in
-                    self?.onOpenWebLink?(valid, .split(.down))
-                },
-                UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
-                    self?.onOpenWebLink?(valid, .newTab)
-                },
-                UIAction(title: "Open in New Window", image: UIImage(systemName: "macwindow.badge.plus")) { _ in
-                    self?.onOpenWebLink?(valid, .newWindow)
-                },
-                UIAction(title: "Open in Default Browser", image: UIImage(systemName: "safari")) { _ in
-                    self?.onOpenWebLink?(valid, .externalApp)
-                },
-            ]
+            let webActions = WorkspaceNavigator.openDispositionContextActions(
+                dispositions: [.split(.right), .split(.down), .newTab, .newWindow, .externalApp],
+                surface: .webPane,
+                support: .webLink(surface: .webPane)
+            ) { disposition in
+                self?.onOpenWebLink?(valid, disposition)
+            }
             #else
-            let webActions = [
-                UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
-                    self?.onOpenWebLink?(valid, .newTab)
-                },
-                UIAction(title: "Open in Default Browser", image: UIImage(systemName: "safari")) { _ in
-                    self?.onOpenWebLink?(valid, .externalApp)
-                },
-            ]
+            let webActions = WorkspaceNavigator.openDispositionContextActions(
+                dispositions: [.newTab, .externalApp],
+                surface: .webPane,
+                support: .webLink(surface: .webPane)
+            ) { disposition in
+                self?.onOpenWebLink?(valid, disposition)
+            }
             #endif
             return UIMenu(children: [UIMenu(options: .displayInline, children: webActions)] + suggestedActions)
         }
@@ -1095,20 +1194,13 @@ final class WebPaneToolbarContainerView: UIView {
     }
 
     private func makeActionsMenu() -> UIMenu {
-        let layoutActions = [
-            UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { [weak self] _ in
-                self?.onOpenWebLink?(.split(.right))
-            },
-            UIAction(title: "Open in Split Below", image: UIImage(systemName: "rectangle.split.1x2")) { [weak self] _ in
-                self?.onOpenWebLink?(.split(.down))
-            },
-            UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { [weak self] _ in
-                self?.onOpenWebLink?(.newTab)
-            },
-            UIAction(title: "Open in New Window", image: UIImage(systemName: "macwindow.badge.plus")) { [weak self] _ in
-                self?.onOpenWebLink?(.newWindow)
-            },
-        ]
+        let layoutActions = WorkspaceNavigator.openDispositionContextActions(
+            dispositions: [.split(.right), .split(.down), .newTab, .newWindow],
+            surface: .webPane,
+            support: .webLink(surface: .webPane)
+        ) { [weak self] disposition in
+            self?.onOpenWebLink?(disposition)
+        }
         let externalActions = [
             UIAction(title: "Copy Link", image: UIImage(systemName: "link")) { [weak self] _ in
                 self?.onCopyLink?()
@@ -1210,6 +1302,9 @@ struct WorkspaceWebPaneView: View {
     var onNewBrowserTab: (() -> Void)? = nil
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #if targetEnvironment(macCatalyst)
+    @Environment(\.navigationHoverPreview) private var hoverPreview
+    #endif
     @State private var copiedLink = false
 
     private var effectiveCanGoBack: Bool {
@@ -1390,25 +1485,12 @@ struct WorkspaceWebPaneView: View {
 
                     Menu {
                         Section {
-                            Button {
-                                onOpenWebLink(session.effectiveURL, .split(.right))
-                            } label: {
-                                Label("Open in Split Right", systemImage: "rectangle.split.2x1")
-                            }
-                            Button {
-                                onOpenWebLink(session.effectiveURL, .split(.down))
-                            } label: {
-                                Label("Open in Split Below", systemImage: "rectangle.split.1x2")
-                            }
-                            Button {
-                                onOpenWebLink(session.effectiveURL, .newTab)
-                            } label: {
-                                Label("Open in New Tab", systemImage: "plus.rectangle.on.rectangle")
-                            }
-                            Button {
-                                onOpenWebLink(session.effectiveURL, .newWindow)
-                            } label: {
-                                Label("Open in New Window", systemImage: "macwindow.badge.plus")
+                            OpenDispositionContextMenuButtons(
+                                dispositions: [.split(.right), .split(.down), .newTab, .newWindow],
+                                surface: .webPane,
+                                support: .webLink(surface: .webPane)
+                            ) { disposition in
+                                onOpenWebLink(session.effectiveURL, disposition)
                             }
                         }
                         Section {
@@ -1583,6 +1665,11 @@ struct WorkspaceWebPaneView: View {
             attachCallbacks()
             session.navigateIfNeeded(to: nextURL)
         }
+        #if targetEnvironment(macCatalyst)
+        .onDisappear {
+            session.clearLinkHover()
+        }
+        #endif
     }
 
     private func attachCallbacks() {
@@ -1590,8 +1677,28 @@ struct WorkspaceWebPaneView: View {
         session.onOpenWebLink = onOpenWebLink
         session.onOpenExternalURL = onOpenExternalBrowser
         session.onFocusPane = onFocusPane
+        #if targetEnvironment(macCatalyst)
+        session.hoverPreview = hoverPreview
+        #endif
     }
 }
+
+#if targetEnvironment(macCatalyst)
+private final class WeakWebPaneScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    private weak var target: WebPaneSession?
+
+    init(target: WebPaneSession) {
+        self.target = target
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        let href = message.body as? String
+        Task { @MainActor [weak target] in
+            target?.handleLinkHoverMessage(href)
+        }
+    }
+}
+#endif
 
 #if !targetEnvironment(macCatalyst)
 /// Adaptive iOS / iPadOS wrapper over `WorkspaceWebPaneView` that shares the workspace's

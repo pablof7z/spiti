@@ -70,6 +70,7 @@ rust_test(
         aliases = aliases(normal = True, normal_dev = True, proc_macro = True, proc_macro_dev = True),
         crate_name = "notes_peer_" + name,
         crate_root = "tests/" + name + ".rs",
+        compile_data = ["//tests/fixtures/views:workspace-path-and-tree-cases.json"] if name == "logical_path" else [],
         edition = crate_edition(),
         proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
         deps = [":lib"] + all_crate_deps(normal = True, normal_dev = True),

@@ -52,6 +52,64 @@ impl HookEvent {
     }
 }
 
+/// Plugin-backed headless hook execution target (`HookAction::PluginAction`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct HookPluginAction {
+    pub plugin_id: String,
+    pub action_id: String,
+    #[serde(default)]
+    pub arguments: BTreeMap<String, String>,
+}
+
+/// Execution target for a configured hook: either a shell-free executable + args
+/// (`"command": [...]`) or a compiled plugin note action (`"plugin_action": { ... }`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HookAction {
+    Command(Vec<String>),
+    PluginAction(HookPluginAction),
+}
+
+impl Serialize for HookAction {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(1))?;
+        match self {
+            HookAction::Command(cmd) => map.serialize_entry("command", cmd)?,
+            HookAction::PluginAction(action) => map.serialize_entry("plugin_action", action)?,
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for HookAction {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct RawHookAction {
+            #[serde(default)]
+            command: Option<Vec<String>>,
+            #[serde(default)]
+            plugin_action: Option<HookPluginAction>,
+        }
+        let raw = RawHookAction::deserialize(deserializer)?;
+        match (raw.command, raw.plugin_action) {
+            (Some(cmd), None) => Ok(HookAction::Command(cmd)),
+            (None, Some(action)) => Ok(HookAction::PluginAction(action)),
+            (Some(_), Some(_)) => Err(serde::de::Error::custom(
+                "hook cannot specify both `command` and `plugin_action`",
+            )),
+            (None, None) => Err(serde::de::Error::custom(
+                "hook must specify either `command` or `plugin_action`",
+            )),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct HookConfig {
     pub id: String,
@@ -83,7 +141,8 @@ pub struct HookConfig {
     pub debounce_secs: u64,
     #[serde(default = "default_hook_timeout_secs")]
     pub timeout_secs: u64,
-    pub command: Vec<String>,
+    #[serde(flatten)]
+    pub action: HookAction,
     #[serde(default)]
     pub include_body: bool,
     #[serde(default)]
@@ -121,10 +180,24 @@ pub fn validate_hooks(hooks: &[HookConfig]) -> Result<()> {
             seen_ids.insert(id.to_owned()),
             "duplicate hook id '{id}' in daemon hook configuration"
         );
-        ensure!(
-            !hook.command.is_empty() && !hook.command[0].trim().is_empty(),
-            "hook '{id}' must specify a non-empty command array"
-        );
+        match &hook.action {
+            HookAction::Command(command) => {
+                ensure!(
+                    !command.is_empty() && !command[0].trim().is_empty(),
+                    "hook '{id}' must specify a non-empty command array"
+                );
+            }
+            HookAction::PluginAction(plugin_action) => {
+                ensure!(
+                    !plugin_action.plugin_id.trim().is_empty(),
+                    "hook '{id}' plugin_action must specify a non-empty plugin_id"
+                );
+                ensure!(
+                    !plugin_action.action_id.trim().is_empty(),
+                    "hook '{id}' plugin_action must specify a non-empty action_id"
+                );
+            }
+        }
         ensure!(
             hook.timeout_secs > 0,
             "hook '{id}' timeout_secs must be at least 1"
@@ -665,6 +738,57 @@ mod tests {
             "command": ["/usr/bin/true"]
         }))?;
         assert!(validate_hooks(&[empty_view_path]).is_err());
+
+        Ok(())
+    }
+
+    #[test]
+    fn hook_action_sum_type_enforces_exact_boundary() -> Result<()> {
+        // Command variant round-trips cleanly.
+        let cmd_hook: HookConfig = serde_json::from_value(serde_json::json!({
+            "id": "shell-cmd",
+            "command": ["/usr/bin/true"]
+        }))?;
+        assert!(matches!(cmd_hook.action, HookAction::Command(_)));
+        validate_hooks(&[cmd_hook.clone()])?;
+        let cmd_json = serde_json::to_value(&cmd_hook)?;
+        assert!(cmd_json.get("command").is_some());
+        assert!(cmd_json.get("plugin_action").is_none());
+
+        // PluginAction variant round-trips cleanly.
+        let plugin_hook: HookConfig = serde_json::from_value(serde_json::json!({
+            "id": "mosaico-expand",
+            "plugin_action": {
+                "plugin_id": "mosaico",
+                "action_id": "send-action",
+                "arguments": {
+                    "action": "expand",
+                    "agent": "pi-dev"
+                }
+            }
+        }))?;
+        assert!(matches!(plugin_hook.action, HookAction::PluginAction(_)));
+        validate_hooks(&[plugin_hook.clone()])?;
+        let plugin_json = serde_json::to_value(&plugin_hook)?;
+        assert!(plugin_json.get("plugin_action").is_some());
+        assert!(plugin_json.get("command").is_none());
+
+        // Both `command` and `plugin_action` rejected at deserialization boundary.
+        let both = serde_json::from_value::<HookConfig>(serde_json::json!({
+            "id": "both-invalid",
+            "command": ["/usr/bin/true"],
+            "plugin_action": {
+                "plugin_id": "mosaico",
+                "action_id": "send-action"
+            }
+        }));
+        assert!(both.is_err());
+
+        // Neither `command` nor `plugin_action` rejected at deserialization boundary.
+        let neither = serde_json::from_value::<HookConfig>(serde_json::json!({
+            "id": "neither-invalid"
+        }));
+        assert!(neither.is_err());
 
         Ok(())
     }

@@ -44,7 +44,7 @@ fn logical_path_parsing_and_create_targets() {
     assert!(!lp("/projects/workout").ends_with_md_extension());
     assert!(!lp("/").ends_with_md_extension());
 
-    assert_eq!(lp("/").storage_path_for_create().unwrap(), wp("README.md"));
+    assert!(lp("/").storage_path_for_create().is_err());
     assert_eq!(
         lp("/path1").storage_path_for_create().unwrap(),
         wp("path1.md")
@@ -85,7 +85,10 @@ fn solo_readme_maps_to_parent_and_bijection_holds() {
     let existing = vec![wp("README.md"), wp("path1/README.md"), wp("path1/child.md")];
     let resolver = PathResolver::new(&existing);
 
-    assert_eq!(resolver.logical_for_storage(&wp("README.md")), lp("/"));
+    assert_eq!(
+        resolver.logical_for_storage(&wp("README.md")),
+        lp("/README")
+    );
     assert_eq!(
         resolver.logical_for_storage(&wp("path1/README.md")),
         lp("/path1")
@@ -95,7 +98,7 @@ fn solo_readme_maps_to_parent_and_bijection_holds() {
         lp("/path1/child")
     );
 
-    assert!(resolver.is_folder_readme(&wp("README.md")));
+    assert!(!resolver.is_folder_readme(&wp("README.md")));
     assert!(resolver.is_folder_readme(&wp("path1/README.md")));
     assert!(!resolver.is_folder_readme(&wp("path1/child.md")));
     assert_eq!(
@@ -103,14 +106,18 @@ fn solo_readme_maps_to_parent_and_bijection_holds() {
         "path1"
     );
 
-    // Bijection: /path1 resolves to path1/README.md, while /path1/README and /README do NOT alias.
-    assert_eq!(resolver.resolve_existing(&lp("/")), Some(wp("README.md")));
+    // Bijection: /path1 resolves to path1/README.md, root README.md is an ordinary peer /README,
+    // and "/" is the forest namespace (not a note).
+    assert_eq!(resolver.resolve_existing(&lp("/")), None);
+    assert_eq!(
+        resolver.resolve_existing(&lp("/README")),
+        Some(wp("README.md"))
+    );
     assert_eq!(
         resolver.resolve_existing(&lp("/path1")),
         Some(wp("path1/README.md"))
     );
     assert_eq!(resolver.resolve_existing(&lp("/path1/README")), None);
-    assert_eq!(resolver.resolve_existing(&lp("/README")), None);
 
     // Hints for missing .md / README paths.
     assert_eq!(
@@ -123,7 +130,7 @@ fn solo_readme_maps_to_parent_and_bijection_holds() {
     );
     assert_eq!(
         resolver.suggest_hint_for_missing(&lp("/README.md")),
-        Some(lp("/"))
+        Some(lp("/README"))
     );
     assert_eq!(
         resolver.suggest_hint_for_missing(&lp("/path1/child.md")),
@@ -216,7 +223,7 @@ fn markdown_link_resolution_supports_storage_and_logical_targets() {
 
     let empty_assets = std::collections::HashMap::new();
     let resolve_note = |raw: &str, from: &WorkspacePath| -> Option<WorkspacePath> {
-        match resolver.resolve_workspace_link(raw, from, &empty_assets) {
+        match resolver.resolve_workspace_link(raw, Some(from), &empty_assets) {
             Some(notes_peer::logical_path::WorkspaceLinkTarget::Note(wp)) => Some(wp),
             _ => None,
         }
@@ -248,17 +255,98 @@ fn markdown_link_resolution_supports_storage_and_logical_targets() {
 }
 
 #[test]
-fn tts29_links_resolve_externally() {
+fn absolute_uri_scheme_contract_matches_workspace_resolution() {
     let source = wp("README.md");
     let resolver = PathResolver::new(std::slice::from_ref(&source));
-    let target = "tts29://transport-first";
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/views/workspace-path-and-tree-cases.json"
+    ))
+    .unwrap();
+    for case in fixture["uriSchemeCases"].as_array().unwrap() {
+        let input = case["input"].as_str().unwrap();
+        let absolute = case["absolute"].as_bool().unwrap();
+        assert_eq!(
+            notes_peer::logical_path::is_external_url(input),
+            absolute,
+            "{input}"
+        );
+        let resolved = resolver.resolve_workspace_link(input, Some(&source), &Default::default());
+        assert_eq!(
+            matches!(
+                resolved,
+                Some(notes_peer::logical_path::WorkspaceLinkTarget::External(_))
+            ),
+            absolute,
+            "{input}"
+        );
+    }
+}
 
-    assert_eq!(
-        resolver.resolve_workspace_link(target, &source, &Default::default()),
-        Some(notes_peer::logical_path::WorkspaceLinkTarget::External(
-            target.to_owned()
-        ))
-    );
+#[test]
+fn absolute_uris_must_be_openable_before_mobile_dispatch() {
+    use notes_peer::workspace_url::workspace_link_openable_uri;
+
+    for target in [
+        "https://example.org/a",
+        "tts29://transport-first",
+        "tts29:///triple-42",
+        "tel:5551234",
+        "other-app://sample",
+        "https://bücher.de/café",
+    ] {
+        assert_eq!(
+            workspace_link_openable_uri(format!(" {target} ")).as_deref(),
+            Some(target)
+        );
+    }
+    for target in [
+        "https://",
+        "http:example.org",
+        "https:///example.org",
+        "https://example.org/%zz",
+        "other-app://sample/%zz",
+        "other-app://bad%zz/path",
+        "other-app://sample/%",
+        "notes/plan.md",
+        "about:blank",
+        "data:text/plain,test",
+        "file:///test",
+        "javascript:test",
+        "household-member:8080",
+        "other-app://a b",
+    ] {
+        assert!(
+            workspace_link_openable_uri(target.to_owned()).is_none(),
+            "{target}"
+        );
+    }
+}
+
+#[test]
+fn absolute_links_resolve_externally_with_or_without_a_source_note() {
+    let source = wp("README.md");
+    let resolver = PathResolver::new(std::slice::from_ref(&source));
+    for target in [
+        "tts29://transport-first",
+        "tts29:///transport-first",
+        "custom-plugin://item/42",
+        "spiti://personal/books",
+        "mailto:test@example.com",
+    ] {
+        for source in [None, Some(&source)] {
+            assert_eq!(
+                resolver.resolve_workspace_link(target, source, &Default::default()),
+                Some(notes_peer::logical_path::WorkspaceLinkTarget::External(
+                    target.to_owned()
+                )),
+                "expected {target} to resolve externally"
+            );
+        }
+    }
+
+    assert!(!notes_peer::logical_path::is_external_url("dir/a:b.md"));
+    assert!(!notes_peer::logical_path::is_external_url("2026:notes"));
+    assert!(!notes_peer::logical_path::is_external_url("books"));
 }
 
 #[test]

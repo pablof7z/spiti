@@ -351,7 +351,7 @@ fn reconcile_is_strictly_idempotent_across_all_file_types() -> Result<()> {
     fs::create_dir_all(folder.join("sub"))?;
 
     let tracked_files = [
-        folder.join("README.md"),
+        folder.join("home.md"),
         folder.join("sub/note.md"),
         folder.join("photo.bin"),
         folder.join("empty.bin"),

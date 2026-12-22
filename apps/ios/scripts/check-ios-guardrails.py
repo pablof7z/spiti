@@ -39,6 +39,8 @@ Enforces architectural and UX invariants learned from repeated corrections:
   35. no-insert-actions-in-note-overflow: do not add block or embed insertion actions (`Insert Todo View…`, `Insert Kanban Column…`, `Insert Inline View…`, `showsInsert*`, `"note-insert-*"`) to `PathOverflowMenu` / note actions `[...]`; register them as `CommandID` commands in `CommandTarget.swift`, `KeymapStore.swift`, `SpitiCommands.swift`, and the Command Palette.
   36. no-dynamic-properties-menu-label: keep the `PathOverflowMenu` Properties item labeled simply `"Properties"` (never `"Hide Properties"` / `"Show Properties"` and never thread `isPropertiesPresented` into `PathOverflowMenu` in `apps/ios/Spiti/PathShell.swift`).
   37. no-unconditional-note-sort-section: scope the Path Settings sidebar Sort section to folders via `PathSettingsSectionItem.folderSidebarSortSection(store:sync:target:)` (never resurrect `noteSortSection(` or instantiate `PathSortContentView(` outside `PathAppearanceSheet.swift`).
+  38. no-per-group-plugin-enablement: compiled plugins are active app-wide (55eab5cd); never re-introduce per-group "Enable ... in this Group" toggles, `enabledInGroup`, `enabledPluginIDs`, `enabledUIPlugins`, `PluginGroupConfig`, `FfiUnavailableReason`, `PluginDefaultSettingsView`, or `PadSettingsView`.
+  39. no-duplicate-nostr-plugin-settings: Nostr relay and signing key settings live exclusively in Settings → Nostr (`apps/ios/Spiti/SettingsView.swift`); never duplicate Nostr fields or read-only Nostr summaries inside plugin Settings views.
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -213,6 +215,23 @@ def check_swift_files(root: pathlib.Path) -> list[str]:
             "Sorting is owned by the standalone SortSpec + ItemSorter primitive in apps/ios/Spiti/SortSpec.swift; do not re-introduce parallel sort types (ViewSort, FolderSortSetting, TodoSortOption) or bridge converters.",
             lambda p: True,
         ),
+        (
+            "no-per-group-plugin-enablement",
+            re.compile(
+                r"\b(?:enabledInGroup|enabledPluginIDs|enabledUIPlugins|PluginGroupConfig|FfiUnavailableReason|PluginDefaultSettingsView|PadSettingsView)\b"
+                r"|Enable\s+(?:[A-Za-z0-9_\\() ]+\s+)?in\s+[Tt]his\s+Group"
+            ),
+            "Compiled plugins are active app-wide (55eab5cd); do not re-introduce per-group enablement toggles, PluginGroupConfig, FfiUnavailableReason, PluginDefaultSettingsView, or PadSettingsView. Use synced mounts (PluginMountBinding) for workspace paths and return nil from appSettingsEntry(context:) for zero-config plugins.",
+            lambda p: True,
+        ),
+        (
+            "no-duplicate-nostr-plugin-settings",
+            re.compile(
+                r"SpitiLocalStore\.Keys\.(?:nostrRelay|nostrNsec)|Manage your Nostr relay"
+            ),
+            "Nostr relay and signing key configuration belongs exclusively in Settings → Nostr (apps/ios/Spiti/SettingsView.swift); do not duplicate Nostr fields or read-only Nostr summaries inside plugin Settings views.",
+            lambda p: "plugins" in p.parts and "SettingsView" in p.name,
+        ),
     ]
 
     for swift_file in iter_ios_swift_files(root):
@@ -223,7 +242,17 @@ def check_swift_files(root: pathlib.Path) -> list[str]:
             for rule, regex, guidance, predicate in patterns:
                 if not predicate(swift_file):
                     continue
-                target = code if rule in {"no-frontmatter-filesystem-metadata", "no-parallel-sort-types"} else line
+                target = (
+                    code
+                    if rule
+                    in {
+                        "no-frontmatter-filesystem-metadata",
+                        "no-parallel-sort-types",
+                        "no-per-group-plugin-enablement",
+                        "no-duplicate-nostr-plugin-settings",
+                    }
+                    else line
+                )
                 if regex.search(target):
                     allowed, allow_err = is_allowed(line, rule, today)
                     if allow_err:
@@ -1444,6 +1473,130 @@ def check_no_cli_member_presence_or_v1_only_commit_msg(root: pathlib.Path) -> li
     return errors
 
 
+def _strip_comments_preserving_strings(line: str) -> str:
+    """Strip `//` line comments outside double-quoted string literals so `://` and `:///` stay intact."""
+    in_string = False
+    escaped = False
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        else:
+            if ch == '"':
+                in_string = True
+            elif ch == "/" and i + 1 < n and line[i + 1] == "/":
+                return line[:i]
+        i += 1
+    return line
+
+
+def check_no_hardcoded_plugin_ids_in_core(root: pathlib.Path) -> list[str]:
+    """Rule 40 (/correct): core path, link, and shell files must not hardcode specific plugin IDs or schemes."""
+    today = datetime.date.today()
+    errors: list[str] = []
+    targets: list[pathlib.Path] = [
+        root / "crates" / "notes-peer" / "src" / "logical_path.rs",
+        root / "crates" / "spiti-host" / "src" / "cli_path.rs",
+        root / "apps" / "android" / "core-domain" / "src" / "main" / "kotlin" / "io" / "f7z" / "spiti" / "domain" / "workspace" / "WorkspacePath.kt",
+    ]
+    spiti_dir = root / "apps" / "ios" / "Spiti"
+    if spiti_dir.is_dir():
+        for swift_file in sorted(spiti_dir.rglob("*.swift")):
+            rel_name = swift_file.relative_to(spiti_dir).as_posix()
+            if rel_name in {"SpitiReviewFixtures.swift", "Plugins/GeneratedPluginRegistry.swift"}:
+                continue
+            targets.append(swift_file)
+    plugin_literal_re = re.compile(r'"(?:tts29|mosaico|terminal|pad)(?::(?:///?)?)?"', re.IGNORECASE)
+    guidance = (
+        "Do not hardcode plugin IDs or URL schemes in core path, navigation, or shell files; "
+        "route through SpitiPluginKit protocols (`PluginURLHandling`, `PluginPaneProviding`, "
+        "`PluginSidebarAccessoryProviding`) and generic `notes_peer::logical_path::is_external_url`."
+    )
+    for path in targets:
+        if not path.is_file():
+            continue
+        rel = path.relative_to(root)
+        for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+            code = _strip_comments_preserving_strings(line)
+            if plugin_literal_re.search(code):
+                check_line_rule(rel, lineno, line, "no-hardcoded-plugin-ids-in-core", guidance, today, errors)
+    return errors
+
+
+def check_plugin_host_perf_and_isolation(root: pathlib.Path) -> list[str]:
+    """Rules 41-42 (/correct): prevent high-frequency @Published invalidation storms on SpitiPluginHost and env-var isolation leaks in SpitiPluginHost/plugins."""
+    today = datetime.date.today()
+    errors: list[str] = []
+
+    host_file = root / "apps" / "ios" / "Spiti" / "Plugins" / "SpitiPluginHost.swift"
+    high_freq_prop_re = re.compile(r"\bvar\s+(?:sidebarAccessor\w*|linkPresentation\w*)\b", re.IGNORECASE)
+    env_isolation_re = re.compile(
+        r"\b(?:isBenchmarkIsolated|XCTestConfigurationFilePath|SPITI_UI_REVIEW_[A-Z0-9_]+|SPITI_BENCHMARK_[A-Z0-9_]+)\b"
+    )
+
+    if host_file.is_file():
+        rel = host_file.relative_to(root)
+        pending_published = False
+        for lineno, line in enumerate(host_file.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+            code = _strip_comments_preserving_strings(line)
+            stripped = code.strip()
+            has_published = "@Published" in code
+            if (has_published or pending_published) and high_freq_prop_re.search(code):
+                check_line_rule(
+                    rel,
+                    lineno,
+                    line,
+                    "no-published-high-freq-plugin-host",
+                    "Do not mark sidebar accessories or link presentations @Published on SpitiPluginHost; use a non-@Published CurrentValueSubject or @Observable invalidator observed strictly in an isolated leaf view.",
+                    today,
+                    errors,
+                )
+                pending_published = False
+            elif has_published and "var " not in code:
+                pending_published = True
+            elif stripped and not stripped.startswith("@"):
+                pending_published = False
+
+            if env_isolation_re.search(code):
+                check_line_rule(
+                    rel,
+                    lineno,
+                    line,
+                    "no-plugin-env-isolation-leak",
+                    "Do not read test/benchmark environment flags inside SpitiPluginHost; inject an explicit Bool flag (e.g. sidebarAccessoriesEnabled) from the WorkspaceStore/SpitiApp composition boundary.",
+                    today,
+                    errors,
+                )
+
+    plugins_dir = root / "plugins"
+    skip_dirs = {"build", ".build", ".swiftpm", "target", "DerivedData", "Tests"}
+    if plugins_dir.is_dir():
+        for path in sorted(plugins_dir.rglob("*.swift")):
+            if any(part in skip_dirs for part in path.relative_to(plugins_dir).parts):
+                continue
+            rel = path.relative_to(root)
+            for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+                code = _strip_comments_preserving_strings(line)
+                if env_isolation_re.search(code):
+                    check_line_rule(
+                        rel,
+                        lineno,
+                        line,
+                        "no-plugin-env-isolation-leak",
+                        "Do not read Spiti+ test/benchmark environment flags inside plugin source files; inject dependencies or gate lifecycle at the host composition boundary.",
+                        today,
+                        errors,
+                    )
+    return errors
+
+
 def main(argv: list[str]) -> int:
     root = pathlib.Path(argv[1]).resolve() if len(argv) > 1 else ROOT
     errors = (
@@ -1463,6 +1616,8 @@ def main(argv: list[str]) -> int:
         + check_no_unconditional_note_sort_section(root)
         + check_no_ax_frontmost_ipc_in_perf_drivers(root)
         + check_no_cli_member_presence_or_v1_only_commit_msg(root)
+        + check_no_hardcoded_plugin_ids_in_core(root)
+        + check_plugin_host_perf_and_isolation(root)
     )
     if errors:
         print("Spiti iOS guardrails failed:", file=sys.stderr)

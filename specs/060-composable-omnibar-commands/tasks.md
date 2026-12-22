@@ -1,0 +1,9 @@
+# Tasks: Composable Omnibar Primitive (`060-composable-omnibar-commands`)
+
+- [X] **T001** Update `apps/ios/SpitiPluginKit/Sources/SpitiPluginKit/SpitiPlugin.swift` with `PluginCommandParameter`, `PluginCommandCompletion`, `PluginCommandInvocation`, unified `PluginLauncherCommand`, and `completeLauncherArgument` / `displayTitle` defaults; delete `acceptsPathInput`, `PluginLauncherPrompt`, and `PluginCommandOutcome`.
+- [X] **T002** Migrate all compiled UI plugins (`MosaicoUIPlugin`, `PadUIPlugin`, `TerminalUIPlugin`) and plugin tests to the unified `PluginLauncherCommand` signature.
+- [X] **T003** Update `apps/ios/Spiti/CommandTarget.swift`: add canonical `CommandTarget.parameterizedCommand(id:boundArguments:)` + `CommandTarget.command(id:boundArguments:)` collapsing empty args, delete `LauncherCommandPrompt`, and add `LauncherCommandComposition`.
+- [X] **T004** Wire `SpitiPluginHost.swift` and `WorkspaceViews.swift` to snapshot `(logicalPath, PluginEditorSelection)` before opening Launcher or firing bound hotkeys/pins, and expose `completeLauncherArgument` + synchronous `displayTitle`.
+- [X] **T005** Implement inline pill composition, `Tab`/`Enter`/`Backspace` state transitions, scoped async completion `List`, Ready-to-Run + Pin/Hotkey actions, and dynamic label resolution in `LauncherModel.swift`, `LauncherView.swift`, and `KeymapStore.swift` (preserving pin/history/icon caching).
+- [X] **T006** Add unit tests and live `UIHostingController` UIKit hierarchy tests in `apps/ios/SpitiTests/LauncherTests.swift` covering canonical identity, partial application pin/hotkey with dynamic path switching, `Tab`/`Enter`/`Backspace` composition, and native `UITextField`/`UICollectionView`/`UIContentUnavailableView` mounting.
+- [X] **T007** Run `python3 apps/ios/scripts/check-ios-guardrails.py` and `tools/xcode-verify test` for `SpitiTests/LauncherTests` and `SpitiTests/KeymapStoreTests`.

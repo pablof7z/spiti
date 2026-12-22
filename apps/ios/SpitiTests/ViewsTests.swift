@@ -42,7 +42,7 @@ final class ViewsTests: XCTestCase {
             let view = WorkspaceView(title: "Work", filter: FilterGroup(children: [roundTrip]), viewAs: .notes)
             XCTAssertEqual(ViewEvaluator.evaluate(view: view, context: context).matchingNotePaths, Set(expected))
         }
-        XCTAssertFalse(ViewEvaluator.matchesPathPrefix(WorkspacePath.rootStoragePath, prefix: "/", maxDepth: 1))
+        XCTAssertTrue(ViewEvaluator.matchesPathPrefix("home.md", prefix: "/", maxDepth: 1))
         XCTAssertTrue(ViewEvaluator.matchesPathPrefix("work.md", prefix: "/", maxDepth: 1))
         XCTAssertFalse(ViewEvaluator.matchesPathPrefix("work/child.md", prefix: "/", maxDepth: 1))
         XCTAssertThrowsError(try JSONDecoder().decode(
@@ -445,8 +445,7 @@ final class ViewsTests: XCTestCase {
             tree: [],
             pinnedViewSummariesByPath: [doneView.id.lowercased(): dup],
             pinnedItems: [],
-            rootIcon: nil,
-            selection: .home,
+            selection: .note(path: "home.md"),
             expandedNodeIDs: []
         )
     }

@@ -224,18 +224,18 @@ struct SegmentedKanbanColumnSection: View {
         }
     }
 
-    private func openCardNote(_ path: String, openTarget: KanbanNoteOpenTarget) {
+    private func openCardNote(_ path: String, disposition: OpenDisposition) {
         #if targetEnvironment(macCatalyst)
         WorkspaceNavigator.openKanbanCardNote(
             path: path,
-            openTarget: openTarget,
+            disposition: disposition,
             openLinkInSplit: openLinkInSplit,
             onOpenPage: onOpenPage
         )
         #else
         WorkspaceNavigator.openKanbanCardNote(
             path: path,
-            openTarget: openTarget,
+            disposition: disposition,
             onOpenPage: onOpenPage
         )
         #endif
@@ -444,8 +444,16 @@ struct SegmentedKanbanColumnSection: View {
                                 roster: store.roster,
                                 registry: store.propertyRegistry
                             ),
-                            onOpen: {
-                                openCardNote(card.entry.path, openTarget: openTarget)
+                            hoverTarget: .note(
+                                id: "segmented-kanban-card-\(bucket.id)-\(card.entry.path)",
+                                storagePath: card.entry.path,
+                                catalog: store.pathCatalog,
+                                surface: .kanban,
+                                defaultDisposition: openTarget.openDisposition,
+                                visibility: .modifiersOnly
+                            ),
+                            onOpen: { disposition in
+                                openCardNote(card.entry.path, disposition: disposition)
                             },
                             onMove: { targetColumn in
                                 _ = store.applyKanbanMove(
@@ -469,8 +477,16 @@ struct SegmentedKanbanColumnSection: View {
                                         child: child,
                                         parentPath: card.entry.path,
                                         isCompactIndented: true,
-                                        onOpen: {
-                                            openCardNote(child.entry.path, openTarget: openTarget)
+                                        hoverTarget: .note(
+                                            id: "segmented-kanban-child-\(card.entry.path)-\(child.entry.path)",
+                                            storagePath: child.entry.path,
+                                            catalog: store.pathCatalog,
+                                            surface: .kanban,
+                                            defaultDisposition: openTarget.openDisposition,
+                                            visibility: .modifiersOnly
+                                        ),
+                                        onOpen: { disposition in
+                                            openCardNote(child.entry.path, disposition: disposition)
                                         }
                                     )
                                 }

@@ -193,8 +193,9 @@ struct PathSettingsSheet: View {
                     Section {
                         ForEach(contributedSections) { section in
                             NavigationLink(value: section.id) {
-                                sidebarRowLabel(for: section, badgeSize: 24)
+                                sidebarRowLabel(for: section, badgeSize: SettingsSidebarMetrics.iconBadgeSize)
                             }
+                            .settingsSidebarRowInsets()
                             .accessibilityIdentifier(section.accessibilityIdentifier)
                         }
                     }
@@ -202,13 +203,15 @@ struct PathSettingsSheet: View {
                 Section {
                     ForEach(hostSections) { section in
                         NavigationLink(value: section.id) {
-                            sidebarRowLabel(for: section, badgeSize: 24)
+                            sidebarRowLabel(for: section, badgeSize: SettingsSidebarMetrics.iconBadgeSize)
                         }
+                        .settingsSidebarRowInsets()
                         .accessibilityIdentifier(section.accessibilityIdentifier)
                     }
                 }
             }
             .listStyle(.sidebar)
+            .settingsSidebarRowHeight()
             .tint(Color(.secondarySystemFill))
             .toolbar(removing: .sidebarToggle)
             .navigationSplitViewColumnWidth(min: 210, ideal: 230, max: 270)
@@ -295,7 +298,7 @@ struct PathSettingsSheet: View {
     }
 
     private func sidebarRowLabel(for section: PathSettingsSectionItem, badgeSize: CGFloat) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: SettingsSidebarMetrics.rowSpacing) {
             SettingsIconBadge(systemImage: section.systemImage, color: section.iconColor, size: badgeSize)
             Text(section.title)
                 .foregroundStyle(Color(.label))
@@ -396,8 +399,11 @@ private struct PathGeneralChangesContentView: View {
             }
             if let notePath, capabilities.contains(.delete) {
                 Section {
-                    Button("Delete", role: .destructive) {
+                    Button(role: .destructive) {
                         confirmDelete = true
+                    } label: {
+                        Text("Delete")
+                            .foregroundStyle(HighContrastTint.destructiveText)
                     }
                     .accessibilityIdentifier("note-delete-action")
                 }
@@ -405,17 +411,24 @@ private struct PathGeneralChangesContentView: View {
         }
         .formStyle(.grouped)
         .confirmationDialog(
-            "Delete this note?",
+            notePath.map { store.pluginHost.mountPoint(at: $0) != nil && !store.exists($0) } == true
+                ? "Delete this path?"
+                : "Delete this note?",
             isPresented: $confirmDelete,
             titleVisibility: .visible
         ) {
-            Button("Delete Note", role: .destructive) {
+            let isPluginMount = notePath.map { store.pluginHost.mountPoint(at: $0) != nil && !store.exists($0) } == true
+            Button(isPluginMount ? "Delete Path" : "Delete Note", role: .destructive) {
                 if let notePath {
                     deleteNote(notePath)
                 }
             }
         } message: {
-            Text("Linked notes will stay in the workspace.")
+            if notePath.map({ store.pluginHost.mountPoint(at: $0) != nil && !store.exists($0) }) == true {
+                Text("This removes the mounted path from this workspace.")
+            } else {
+                Text("Linked notes will stay in the workspace.")
+            }
         }
         .navigationTitle("General")
         .navigationBarTitleDisplayMode(.inline)
@@ -816,6 +829,7 @@ struct FolderSortMenuButton: View {
             .foregroundStyle(Color(.tertiaryLabel))
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
+            .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

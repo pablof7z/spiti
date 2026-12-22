@@ -4,6 +4,7 @@ struct MarkdownEditingProjection {
     struct Replacement {
         let range: NSRange
         let text: String
+        var leadingAttachmentCount: Int = 0
         var startsHeading = false
         var isCodeFenceOpening = false
         var isCodeFenceClosing = false
@@ -18,6 +19,7 @@ struct MarkdownEditingProjection {
     private struct Span {
         let source: NSRange
         let display: NSRange
+        let leadingAttachmentCount: Int
         let startsHeading: Bool
         let isHeadingSuffix: Bool
         let isCodeFenceOpening: Bool
@@ -73,6 +75,7 @@ struct MarkdownEditingProjection {
             spans.append(Span(
                 source: range,
                 display: display,
+                leadingAttachmentCount: replacement.leadingAttachmentCount,
                 startsHeading: replacement.startsHeading,
                 isHeadingSuffix: headingSuffixClosings.contains(range),
                 isCodeFenceOpening: replacement.isCodeFenceOpening,
@@ -172,6 +175,7 @@ struct MarkdownEditingProjection {
                 copy[i] = Span(
                     source: NSRange(location: span.source.location + delta, length: span.source.length),
                     display: NSRange(location: span.display.location + delta, length: span.display.length),
+                    leadingAttachmentCount: span.leadingAttachmentCount,
                     startsHeading: span.startsHeading,
                     isHeadingSuffix: span.isHeadingSuffix,
                     isCodeFenceOpening: span.isCodeFenceOpening,

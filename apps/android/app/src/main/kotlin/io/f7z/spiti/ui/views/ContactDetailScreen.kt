@@ -65,6 +65,7 @@ import io.f7z.spiti.ui.editor.FullScreenPhotoViewerDialog
 import io.f7z.spiti.ui.editor.MarkdownReadContent
 import io.f7z.spiti.ui.editor.PhotoLightboxPayload
 import io.f7z.spiti.ui.shell.ProfileAvatar
+import io.f7z.spiti.ui.shell.rememberWorkspaceExternalLinkOpener
 import io.f7z.spiti.ui.theme.buildSpitiTypography
 import java.util.Locale
 
@@ -150,6 +151,7 @@ fun ContactDetailScreen(
 ) = key(state.activeGroupId, notePath) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val onOpenExternalUrl = rememberWorkspaceExternalLinkOpener()
     val markdown = state.notesMap[notePath].orEmpty()
     val document = remember(markdown) { NoteDocument(markdown) }
     val title = document.title?.takeIf(String::isNotBlank) ?: WorkspacePath.displayName(notePath)
@@ -300,6 +302,7 @@ fun ContactDetailScreen(
                             onOpenLightbox = { assetPath, alt -> lightbox = PhotoLightboxPayload(assetPath, alt) },
                             onOpenNote = onOpenNote,
                             onOpenTag = onOpenTag,
+                            onOpenExternalUrl = onOpenExternalUrl,
                         )
                     }
                 }

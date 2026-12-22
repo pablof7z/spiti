@@ -204,7 +204,7 @@ fn properties_hide_readme_and_auto_select_single_group() -> Result<()> {
     let peer = Peer::start("Synthetic Readme Guarded")?;
     output(
         peer.apply(json!({
-            "/": { "content": "# Workspace Home\n" },
+            "/home": { "content": "# Workspace Home\n" },
             "/projects/spiti": { "content": "# Spiti Project v2\n" }
         }))?,
         0,
@@ -243,8 +243,8 @@ fn properties_hide_readme_and_auto_select_single_group() -> Result<()> {
         "expected hint: {prop_get_md}"
     );
 
-    let root_props = output(peer.cli(&["prop", "list", "/"])?, 0)?;
-    assert_eq!(root_props["path"], "/");
-    assert_eq!(root_props["status"], "read");
+    let home_props = output(peer.cli(&["prop", "list", "/home"])?, 0)?;
+    assert_eq!(home_props["path"], "/home");
+    assert_eq!(home_props["status"], "read");
     Ok(())
 }

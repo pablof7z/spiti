@@ -521,19 +521,7 @@ final class MarkdownInputTextView: UITextView {
     var onDeleteAtStart: (() -> Bool)?
     var onForwardDeleteWhenEmpty: (() -> Bool)?
     var onForwardDeleteAtEnd: (() -> Bool)?
-    var onUndo: (() -> Void)?
-    var onRedo: (() -> Void)?
-    var managesOwnUndo: Bool = true {
-        didSet {
-            if !managesOwnUndo {
-                if sourceUndoManager.isUndoRegistrationEnabled {
-                    sourceUndoManager.disableUndoRegistration()
-                }
-            } else if !isSuppressingNativeUndo && !hasOpenComposition && !sourceUndoManager.isUndoRegistrationEnabled {
-                sourceUndoManager.enableUndoRegistration()
-            }
-        }
-    }
+    weak var documentUndoManager: UndoManager?
     var onArrowUpAtStart: (() -> Bool)?
     var onArrowDownAtEnd: (() -> Bool)?
     var onCodeBackspace: (() -> Bool)?
@@ -557,7 +545,7 @@ final class MarkdownInputTextView: UITextView {
     private var hasOpenComposition = false
     private var isSuppressingNativeUndo = false
 
-    override var undoManager: UndoManager? { sourceUndoManager }
+    override var undoManager: UndoManager? { documentUndoManager ?? sourceUndoManager }
     var isComposing: Bool { settingMarkedText || markedTextRange != nil }
 
     #if targetEnvironment(macCatalyst)
@@ -575,20 +563,20 @@ final class MarkdownInputTextView: UITextView {
     #endif
 
     func beginSuppressingNativeUndo() {
-        guard managesOwnUndo, !isSuppressingNativeUndo else { return }
+        guard documentUndoManager == nil, !isSuppressingNativeUndo else { return }
         isSuppressingNativeUndo = true
         sourceUndoManager.disableUndoRegistration()
     }
 
     func endSuppressingNativeUndo() {
-        guard managesOwnUndo, isSuppressingNativeUndo else { return }
+        guard documentUndoManager == nil, isSuppressingNativeUndo else { return }
         isSuppressingNativeUndo = false
         sourceUndoManager.enableUndoRegistration()
     }
 
     override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
         if !hasOpenComposition {
-            if managesOwnUndo {
+            if documentUndoManager == nil {
                 sourceUndoManager.disableUndoRegistration()
             }
             hasOpenComposition = true
@@ -609,7 +597,7 @@ final class MarkdownInputTextView: UITextView {
     func finishCompositionIfNeeded(notify: Bool = true) {
         guard hasOpenComposition, !isComposing else { return }
         hasOpenComposition = false
-        if managesOwnUndo {
+        if documentUndoManager == nil {
             sourceUndoManager.enableUndoRegistration()
         }
         if notify { onCompositionEnded?() }
@@ -657,14 +645,6 @@ final class MarkdownInputTextView: UITextView {
                 commands.append(down)
             }
         }
-        if isEditable, !isComposing, !managesOwnUndo {
-            let undoCmd = UIKeyCommand(input: "z", modifierFlags: .command, action: #selector(handleDocumentUndoCommand))
-            undoCmd.wantsPriorityOverSystemBehavior = true
-            commands.append(undoCmd)
-            let redoCmd = UIKeyCommand(input: "z", modifierFlags: [.command, .shift], action: #selector(handleDocumentRedoCommand))
-            redoCmd.wantsPriorityOverSystemBehavior = true
-            commands.append(redoCmd)
-        }
         if isEditable, !isComposing, selectedRange.length == 0 {
             if selectedRange.location == 0 {
                 let backspace = UIKeyCommand(input: UIKeyCommand.inputDelete, modifierFlags: [], action: #selector(handleBackspaceAtStartCommand))
@@ -699,12 +679,6 @@ final class MarkdownInputTextView: UITextView {
            onForwardDeleteWhenEmpty?() == true {
             return
         }
-    }
-    @objc private func handleDocumentUndoCommand() {
-        onUndo?()
-    }
-    @objc private func handleDocumentRedoCommand() {
-        onRedo?()
     }
 
     private func isCaretOnFirstVisualLine() -> Bool {
@@ -898,6 +872,21 @@ final class MarkdownInputTextView: UITextView {
         if isEditable, let text = UIPasteboard.general.string, onPasteText?(text) == true { return }
         super.paste(sender)
     }
+
+    override func copy(_ sender: Any?) {
+        super.copy(sender)
+        stripObjectReplacementFromPasteboard()
+    }
+
+    override func cut(_ sender: Any?) {
+        super.cut(sender)
+        stripObjectReplacementFromPasteboard()
+    }
+
+    private func stripObjectReplacementFromPasteboard() {
+        guard let copied = UIPasteboard.general.string, copied.contains("\u{FFFC}") else { return }
+        UIPasteboard.general.string = copied.replacingOccurrences(of: "\u{FFFC}", with: "")
+    }
 }
 
 /// Presents native attributed text while persisting scoped edits to its Markdown source.
@@ -909,7 +898,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
     var appearance: AppearanceSettings = .default
     let requestFocusToken: Int
     let workspaceRevisionTick: Int
-    let resolveLinkedEntry: (String) -> WorkspaceEntrySummary?
+    var linkPresentationRevision: Int = 0
+    let resolveLinkPresentation: (String) -> PluginLinkPresentation?
     let onFocusChanged: (Bool) -> Void
     let onActiveStateChanged: (SegmentedProseActiveState) -> Void
     let onOpenLink: (String) -> Void
@@ -923,9 +913,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
     let onBackspaceAtStart: () -> Bool
     var onForwardDeleteWhenEmpty: () -> Bool = { false }
     var onForwardDeleteAtEnd: () -> Bool = { false }
-    var managesOwnUndo: Bool = true
-    var onUndo: (() -> Void)? = nil
-    var onRedo: (() -> Void)? = nil
+    var documentUndoManager: UndoManager? = nil
     var onSelectionChanged: ((NSRange) -> Void)? = nil
     var onArrowUpAtStart: () -> Bool = { false }
     var onArrowDownAtEnd: () -> Bool = { false }
@@ -942,8 +930,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
     var anchorMeasurementRanges: [EditorAnchorKey: Range<Int>] = [:]
     var onAnchorRectsChanged: (([EditorAnchorKey: CGRect]) -> Void)? = nil
     var toolbarSuppressionSession: SegmentedEditorSession? = nil
+    var resolveHoverTarget: ((String, String) -> NavigationHoverTarget)? = nil
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
+    @Environment(\.navigationHoverPreview) private var hoverPreview
     #endif
 
     static func bulletLinkDescriptions(for entry: WorkspaceEntrySummary?) -> (short: String?, long: String?) {
@@ -989,13 +979,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         #if targetEnvironment(macCatalyst)
         tv.disableSystemTextSubstitutions()
         #endif
-        tv.managesOwnUndo = managesOwnUndo
-        tv.onUndo = { [weak coord = context.coordinator] in
-            coord?.parent.onUndo?()
-        }
-        tv.onRedo = { [weak coord = context.coordinator] in
-            coord?.parent.onRedo?()
-        }
+        tv.documentUndoManager = documentUndoManager
         tv.onDeleteAtStart = { [weak coord = context.coordinator] in
             coord?.handleDeleteAtStart() ?? false
         }
@@ -1059,6 +1043,15 @@ struct SegmentedProseTextView: UIViewRepresentable {
         tap.delegate = context.coordinator
         tv.addGestureRecognizer(tap)
 
+        #if targetEnvironment(macCatalyst)
+        let hover = UIHoverGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleHover(_:)))
+        tv.addGestureRecognizer(hover)
+        context.coordinator.hoverPreview = hoverPreview
+        #else
+        let pointer = UIPointerInteraction(delegate: context.coordinator)
+        tv.addInteraction(pointer)
+        #endif
+
         #if !targetEnvironment(macCatalyst)
         let suppressed = toolbarSuppressionSession?.suppressesKeyboardEditingToolbar == true
         tv.inputAccessoryView = suppressed ? nil : context.coordinator.makeNativeKeyboardToolbar()
@@ -1075,6 +1068,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         context.coordinator.textView = tv
         context.coordinator.lastFocusToken = requestFocusToken
         context.coordinator.lastRevisionTick = workspaceRevisionTick
+        context.coordinator.lastLinkPresentationRevision = linkPresentationRevision
         context.coordinator.lastIsEditable = isEditable
         context.coordinator.lastAppearance = appearance
         context.coordinator.lastRosterSignature = WorkspaceMentions.RosterSignature(roster: roster)
@@ -1095,6 +1089,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
     func updateUIView(_ uiView: UITextView, context: Context) {
         context.coordinator.parent = self
+        #if targetEnvironment(macCatalyst)
+        context.coordinator.hoverPreview = hoverPreview
+        #endif
         if uiView.isEditable != isEditable {
             uiView.isEditable = isEditable
         }
@@ -1110,6 +1107,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         let isActivelyEditing = uiView.isFirstResponder
         let markdownChangedExternally = !context.coordinator.lastSyncedMarkdown.utf16.elementsEqual(markdown.utf16)
         let revisionChangedWhileIdle = !isActivelyEditing && context.coordinator.lastRevisionTick != workspaceRevisionTick
+        let linkPresentationChanged = context.coordinator.lastLinkPresentationRevision != linkPresentationRevision
         let editabilityChanged = context.coordinator.lastIsEditable != isEditable
         let appearanceChanged = context.coordinator.lastAppearance != appearance
         let currentRosterSig = WorkspaceMentions.RosterSignature(roster: roster)
@@ -1117,7 +1115,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
         context.coordinator.lastIsEditable = isEditable
         context.coordinator.lastAppearance = appearance
         context.coordinator.lastRosterSignature = currentRosterSig
-        if !context.coordinator.isApplyingInternalEdit && (markdownChangedExternally || revisionChangedWhileIdle || appearanceChanged || rosterChanged) {
+        context.coordinator.lastLinkPresentationRevision = linkPresentationRevision
+        if !context.coordinator.isApplyingInternalEdit && (markdownChangedExternally || revisionChangedWhileIdle || linkPresentationChanged || appearanceChanged || rosterChanged) {
             context.coordinator.lastRevisionTick = workspaceRevisionTick
             context.coordinator.loadMarkdown(markdown, preservingCursor: isActivelyEditing)
         } else {
@@ -1161,7 +1160,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         return CGSize(width: width, height: max(30, height))
     }
 
-    final class Coordinator: NSObject, UITextViewDelegate, UITextDropDelegate, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, UITextDropDelegate, UIGestureRecognizerDelegate, UIPointerInteractionDelegate {
         var parent: SegmentedProseTextView
         weak var textView: MarkdownInputTextView?
         weak var markerOverlay: CollaboratorMarkerOverlay?
@@ -1175,6 +1174,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
         var lastAppearance: AppearanceSettings = .default
         var lastRosterSignature: WorkspaceMentions.RosterSignature = WorkspaceMentions.RosterSignature(roster: nil)
         var lastRevisionTick: Int = 0
+        var lastLinkPresentationRevision: Int = 0
+        #if targetEnvironment(macCatalyst)
+        private var isHoveringInteractiveLink = false
+        #endif
         var isApplyingInternalEdit = false
         var lastFocusToken: Int = 0
         private var styledLinks: [MarkdownProseStyler.StyledLinkRange] = []
@@ -1398,7 +1401,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 accentColor: parent.accentUIColor,
                 appearance: parent.appearance,
                 activeSourceSelection: activeSelection,
-                roster: parent.roster
+                roster: parent.roster,
+                resolveLinkPresentation: parent.resolveLinkPresentation,
+                traitCollection: textView?.traitCollection ?? .current
             )
         }
 
@@ -1663,7 +1668,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
                             isEditing = true
                         }
                         if !Self.pillColorsEqual(currentAttrs[.segmentedPillColor], targetAttrs[.segmentedPillColor])
-                            || !Self.surfaceInfoEqual(currentAttrs[.codeBlockSurface], targetAttrs[.codeBlockSurface]) {
+                            || !Self.surfaceInfoEqual(currentAttrs[.codeBlockSurface], targetAttrs[.codeBlockSurface])
+                            || (currentAttrs[.attachment] as? NSObject) != (targetAttrs[.attachment] as? NSObject) {
                             pillChangedRanges.append(stepRange)
                         }
                         storage.setAttributes(targetAttrs, range: stepRange)
@@ -1966,7 +1972,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             switch SmartURLPaste.decidePaste(in: NoteMarkdown(projection.source), selection: sourceSelection, pastedText: text) {
             case .passthrough:
                 return false
-            case .wrapSelection(let edit):
+            case .wrapSelection(let edit), .insertLink(let edit):
                 applyMarkdownEdit(edit)
             case .insertBareURL(let edit, let range, let url):
                 applyMarkdownEdit(edit)
@@ -2035,7 +2041,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             }
             let updated = old.replacingCharacters(in: edit.range, with: edit.replacement)
             let priorSelection = sourceSelection
-            if parent.managesOwnUndo, !updated.utf16.elementsEqual(base.utf16), let undo = textView?.undoManager {
+            if parent.documentUndoManager == nil, !updated.utf16.elementsEqual(base.utf16), let undo = textView?.undoManager {
                 let inverseRange = NSRange(location: edit.range.location, length: edit.replacement.utf16.count)
                 let originalText = old.substring(with: edit.range)
                 undo.registerUndo(withTarget: self) { target in
@@ -2210,6 +2216,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         func interactiveHit(at point: CGPoint, in tv: UITextView) -> InteractiveHit? {
+            interactiveHitAndRect(at: point, in: tv)?.hit
+        }
+
+        func interactiveHitAndRect(at point: CGPoint, in tv: UITextView) -> (hit: InteractiveHit, rect: CGRect)? {
             var location = point
             location.x -= tv.textContainerInset.left
             location.y -= tv.textContainerInset.top
@@ -2225,18 +2235,100 @@ struct SegmentedProseTextView: UIViewRepresentable {
             )
             let insideGlyph = tv.layoutManager.boundingRect(forGlyphRange: glyph, in: tv.textContainer).contains(location)
             if insideGlyph {
+                func fragmentRect(for charRange: NSRange) -> CGRect {
+                    let fullGlyphs = tv.layoutManager.glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
+                    var hitRect = tv.layoutManager.boundingRect(forGlyphRange: glyph, in: tv.textContainer)
+                    tv.layoutManager.enumerateLineFragments(forGlyphRange: fullGlyphs) { _, _, container, lineGlyphRange, stop in
+                        let clipped = NSIntersectionRange(fullGlyphs, lineGlyphRange)
+                        guard clipped.length > 0 else { return }
+                        let candidate = tv.layoutManager.boundingRect(forGlyphRange: clipped, in: container)
+                        if candidate.contains(location) {
+                            hitRect = candidate
+                            stop.pointee = true
+                        }
+                    }
+                    hitRect.origin.x += tv.textContainerInset.left
+                    hitRect.origin.y += tv.textContainerInset.top
+                    return hitRect
+                }
                 for link in styledLinks where NSLocationInRange(charIndex, link.range) {
-                    return .link(link.target)
+                    return (.link(link.target), fragmentRect(for: link.range))
                 }
                 for tag in styledHashtags where NSLocationInRange(charIndex, tag.range) {
-                    return .hashtag(tag.tag)
+                    return (.hashtag(tag.tag), fragmentRect(for: tag.range))
                 }
             }
             if let lm = tv.layoutManager as? SegmentedPillLayoutManager,
                let deco = lm.hitTestSideTableDecoration(at: charIndex, point: location, in: tv.textContainer) {
-                return .pluginDecoration(pluginID: deco.pluginID, decorationID: deco.id)
+                var r = tv.layoutManager.boundingRect(forGlyphRange: glyph, in: tv.textContainer)
+                r.origin.x += tv.textContainerInset.left
+                r.origin.y += tv.textContainerInset.top
+                return (.pluginDecoration(pluginID: deco.pluginID, decorationID: deco.id), r)
             }
             return nil
+        }
+
+        #if targetEnvironment(macCatalyst)
+        @objc func handleHover(_ gesture: UIHoverGestureRecognizer) {
+            guard let tv = textView else {
+                clearActiveLinkHover()
+                return
+            }
+            switch gesture.state {
+            case .began, .changed:
+                let point = gesture.location(in: tv)
+                let hitResult = interactiveHitAndRect(at: point, in: tv)
+                if let hit = hitResult?.hit {
+                    isHoveringInteractiveLink = true
+                    MacLinkHoverCursor.set(.pointingHand)
+                    if case .link(let rawTarget) = hit {
+                        let hoverID = "prose-link-\(ObjectIdentifier(self))-\(rawTarget)"
+                        if activeLinkHoverID != hoverID {
+                            activeLinkHoverID = hoverID
+                            if let target = parent.resolveHoverTarget?(hoverID, rawTarget) {
+                                hoverPreview?.beginHover(target)
+                            }
+                        }
+                    } else {
+                        clearActiveLinkHover()
+                    }
+                } else {
+                    if isHoveringInteractiveLink {
+                        isHoveringInteractiveLink = false
+                        MacLinkHoverCursor.set(tv.isEditable ? .iBeam : .arrow)
+                    }
+                    clearActiveLinkHover()
+                }
+            case .ended, .cancelled, .failed:
+                if isHoveringInteractiveLink {
+                    isHoveringInteractiveLink = false
+                    MacLinkHoverCursor.set(.arrow)
+                }
+                clearActiveLinkHover()
+            default:
+                break
+            }
+        }
+        #endif
+
+        func pointerInteraction(
+            _ interaction: UIPointerInteraction,
+            regionFor request: UIPointerRegionRequest,
+            defaultRegion: UIPointerRegion
+        ) -> UIPointerRegion? {
+            guard let tv = textView,
+                  let hit = interactiveHitAndRect(at: request.location, in: tv) else {
+                return nil
+            }
+            return UIPointerRegion(rect: hit.rect, identifier: "spiti-interactive-link" as NSString)
+        }
+
+        func pointerInteraction(
+            _ interaction: UIPointerInteraction,
+            styleFor region: UIPointerRegion
+        ) -> UIPointerStyle? {
+            let rect = region.rect.insetBy(dx: -3, dy: -2)
+            return UIPointerStyle(shape: .roundedRect(rect, radius: 6))
         }
 
         func textViewShouldBeginEditing(_ textView: UITextView) -> Bool {
@@ -2263,6 +2355,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
             if tv.isFirstResponder {
                 tv.resignFirstResponder()
             }
+            #if targetEnvironment(macCatalyst)
+            clearActiveLinkHover()
+            hoverPreview?.clear()
+            #endif
             switch hit {
             case .link(let target):
                 parent.onOpenLink(target)
@@ -2272,6 +2368,17 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 parent.onTapPluginDecoration?(pluginID, decorationID)
             }
         }
+
+        #if targetEnvironment(macCatalyst)
+        weak var hoverPreview: NavigationHoverPreviewController?
+        private var activeLinkHoverID: String?
+
+        func clearActiveLinkHover() {
+            guard let id = activeLinkHoverID else { return }
+            activeLinkHoverID = nil
+            hoverPreview?.endHover(id: id)
+        }
+        #endif
 
         func textView(
             _ textView: UITextView,
@@ -2318,40 +2425,35 @@ struct SegmentedProseTextView: UIViewRepresentable {
             #if targetEnvironment(macCatalyst)
             if let openLinkInSplit = parent.openLinkInSplit {
                 if let webURL = WorkspacePath.webURL(from: link.target) {
-                    let webActions = [
-                        UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
-                            openLinkInSplit(webURL.absoluteString, .split(.right))
-                        },
-                        UIAction(title: "Open in Split Below", image: UIImage(systemName: "rectangle.split.1x2")) { _ in
-                            openLinkInSplit(webURL.absoluteString, .split(.down))
-                        },
-                        UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
-                            openLinkInSplit(webURL.absoluteString, .newTab)
-                        },
-                        UIAction(title: "Open in New Window", image: UIImage(systemName: "macwindow.badge.plus")) { _ in
-                            openLinkInSplit(webURL.absoluteString, .newWindow)
-                        },
-                        UIAction(title: "Open in Default Browser", image: UIImage(systemName: "safari")) { _ in
-                            openLinkInSplit(webURL.absoluteString, .externalApp)
-                        },
-                    ]
+                    let webActions = WorkspaceNavigator.openDispositionContextActions(
+                        dispositions: [.split(.right), .split(.down), .newTab, .newWindow, .externalApp],
+                        surface: .note,
+                        support: .webLink(surface: .note)
+                    ) { disposition in
+                        openLinkInSplit(webURL.absoluteString, disposition)
+                    }
                     return UIMenu(children: pluginMenuElements + [UIMenu(options: .displayInline, children: webActions)] + suggestedActions + [editAction])
+                } else if let hoverTarget = parent.resolveHoverTarget?("link-menu", link.target),
+                          case .navigable(_, let supported) = hoverTarget.support,
+                          supported.contains(.split(.right)) || supported.contains(.newTab) {
+                    let dispositions: [OpenDisposition] = [.split(.right), .split(.down), .newTab, .newWindow].filter { supported.contains($0) }
+                    let linkActions = WorkspaceNavigator.openDispositionContextActions(
+                        dispositions: dispositions,
+                        surface: .note,
+                        support: hoverTarget.support
+                    ) { disposition in
+                        openLinkInSplit(link.target, disposition)
+                    }
+                    return UIMenu(children: pluginMenuElements + [UIMenu(options: .displayInline, children: linkActions)] + suggestedActions + [editAction])
                 } else if !WorkspacePath.isExternalURL(link.target),
                           !link.target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("file:") {
-                    let noteActions = [
-                        UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
-                            openLinkInSplit(link.target, .split(.right))
-                        },
-                        UIAction(title: "Open in Split Below", image: UIImage(systemName: "rectangle.split.1x2")) { _ in
-                            openLinkInSplit(link.target, .split(.down))
-                        },
-                        UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
-                            openLinkInSplit(link.target, .newTab)
-                        },
-                        UIAction(title: "Open in New Window", image: UIImage(systemName: "macwindow.badge.plus")) { _ in
-                            openLinkInSplit(link.target, .newWindow)
-                        },
-                    ]
+                    let noteActions = WorkspaceNavigator.openDispositionContextActions(
+                        dispositions: [.split(.right), .split(.down), .newTab, .newWindow],
+                        surface: .note,
+                        support: .allPaneTargets()
+                    ) { disposition in
+                        openLinkInSplit(link.target, disposition)
+                    }
                     return UIMenu(children: pluginMenuElements + [UIMenu(options: .displayInline, children: noteActions)] + suggestedActions + [editAction])
                 }
             }
@@ -2452,6 +2554,16 @@ struct SegmentedProseTextView: UIViewRepresentable {
         func textViewDidChangeSelection(_ textView: UITextView) {
             guard !isApplyingInternalEdit, pendingNativeFastEdit == nil, self.textView?.isComposing != true else { return }
             let pendingNativeTextChange = textView.textStorage.length != projection.displayText.utf16.count
+            if !pendingNativeTextChange, textView.selectedRange.length == 0 {
+                let loc = textView.selectedRange.location
+                if let link = styledLinks.first(where: {
+                    $0.leadingAttachmentCount > 0 && loc > $0.range.location && loc <= $0.range.location + $0.leadingAttachmentCount
+                }) {
+                    isApplyingInternalEdit = true
+                    textView.selectedRange = NSRange(location: link.range.location, length: 0)
+                    isApplyingInternalEdit = false
+                }
+            }
             if !pendingNativeTextChange {
                 if let sourceCaret,
                    projection.displayRange(forSourceRange: NSRange(location: sourceCaret, length: 0)) != textView.selectedRange {
@@ -3234,7 +3346,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         private func finalizeNativeFastEdit(_ fastEdit: PendingNativeFastEdit, in tv: MarkdownInputTextView) {
             let delta = fastEdit.replacement.utf16.count - fastEdit.sourceRange.length
-            if parent.managesOwnUndo, let undo = tv.undoManager {
+            if parent.documentUndoManager == nil, let undo = tv.undoManager {
                 let inverseRange = NSRange(location: fastEdit.sourceRange.location, length: fastEdit.replacement.utf16.count)
                 let originalText = (fastEdit.priorSource as NSString).substring(with: fastEdit.sourceRange)
                 let updated = fastEdit.updatedSource
@@ -3297,7 +3409,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
                             sourceRange: NSRange(location: link.sourceRange.location + delta, length: link.sourceRange.length),
                             label: link.label,
                             target: link.target,
-                            usesWikilink: link.usesWikilink
+                            usesWikilink: link.usesWikilink,
+                            leadingAttachmentCount: link.leadingAttachmentCount
                         )
                     }
                 }
@@ -4016,10 +4129,11 @@ extension SegmentedProseTextView {
         accentUIColor: UIColor,
         appearance: AppearanceSettings = .default,
         workspaceRevisionTick: Int = 0,
+        linkPresentationRevision: Int = 0,
         liveMarkers: [LiveCollaboratorMarker] = [],
         liveHighlights: [AuthoredRange] = [],
         roster: HouseholdRoster? = nil,
-        resolveLinkedEntry: @escaping (String) -> WorkspaceEntrySummary? = { _ in nil },
+        resolveLinkPresentation: @escaping (String) -> PluginLinkPresentation? = { _ in nil },
         onOpenLink: @escaping (String) -> Void = { _ in },
         onOpenTag: @escaping (String) -> Void = { _ in }
     ) {
@@ -4030,7 +4144,8 @@ extension SegmentedProseTextView {
         self.appearance = appearance
         self.requestFocusToken = 0
         self.workspaceRevisionTick = workspaceRevisionTick
-        self.resolveLinkedEntry = resolveLinkedEntry
+        self.linkPresentationRevision = linkPresentationRevision
+        self.resolveLinkPresentation = resolveLinkPresentation
         self.onFocusChanged = { _ in }
         self.onActiveStateChanged = { _ in }
         self.onOpenLink = onOpenLink

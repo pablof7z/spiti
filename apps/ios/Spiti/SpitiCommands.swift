@@ -407,7 +407,7 @@ final class WorkspaceCommandRouter: ObservableObject {
             ),
             Spec(
                 id: CommandID.searchWorkspace,
-                title: "Search Workspace",
+                title: "Search",
                 description: "Focus workspace search",
                 scope: "window",
                 mode: "ui",
@@ -671,7 +671,16 @@ enum MacKeyModifiers {
 
     private static var rawFlags: NavigationModifiers = []
     private static var lastTouchUptime: TimeInterval = 0
+    private static var suppressedHardwareFlags: NavigationModifiers = []
     private static let activeWindowSeconds: TimeInterval = 0.35
+
+    /// Overridable hardware modifier source so unit tests stay deterministic without live NSEvent state.
+    static var hardwareModifierProvider: () -> NavigationModifiers = {
+        if let hardware = SpitiMacBridgeLoader.shared.currentModifierFlags() {
+            return hardware
+        }
+        return state.liveModifiers
+    }
 
     static func installLiveMonitorIfNeeded() {
         guard !hasInstalledLiveMonitor else { return }
@@ -679,23 +688,27 @@ enum MacKeyModifiers {
         SpitiMacBridgeLoader.shared.installModifierMonitor { modifiers in
             if state.liveModifiers != modifiers {
                 state.liveModifiers = modifiers
+                suppressedHardwareFlags = []
             }
         }
     }
 
     static func currentHardwareModifiers() -> NavigationModifiers {
-        if let hardware = SpitiMacBridgeLoader.shared.currentModifierFlags() {
-            return hardware
-        }
-        return state.liveModifiers
+        hardwareModifierProvider()
     }
 
     static var current: NavigationModifiers {
-        guard !rawFlags.isEmpty,
-              (ProcessInfo.processInfo.systemUptime - lastTouchUptime) <= activeWindowSeconds else {
-            return []
+        var result: NavigationModifiers = []
+        if !rawFlags.isEmpty,
+           (ProcessInfo.processInfo.systemUptime - lastTouchUptime) <= activeWindowSeconds {
+            result.formUnion(rawFlags)
         }
-        return rawFlags
+        let liveHardware = currentHardwareModifiers()
+        if liveHardware != suppressedHardwareFlags {
+            suppressedHardwareFlags = []
+            result.formUnion(liveHardware)
+        }
+        return result
     }
 
     static func consumeCurrent() -> NavigationModifiers {
@@ -723,11 +736,15 @@ enum MacKeyModifiers {
     static func record(flags: UIKeyModifierFlags) {
         rawFlags = NavigationModifiers(uiKeyModifierFlags: flags)
         lastTouchUptime = ProcessInfo.processInfo.systemUptime
+        suppressedHardwareFlags = []
     }
 
-    static func clear() {
+    static func clear(suppressHardware: Bool = true) {
         rawFlags = []
         lastTouchUptime = 0
+        if suppressHardware {
+            suppressedHardwareFlags = currentHardwareModifiers()
+        }
     }
 
     static func installTrackerIfNeeded(on window: UIWindow) {
@@ -771,7 +788,7 @@ private final class MacModifierTrackingGestureRecognizer: UIGestureRecognizer, U
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
         MainActor.assumeIsolated {
-            MacKeyModifiers.clear()
+            MacKeyModifiers.clear(suppressHardware: false)
         }
         state = .failed
     }
@@ -876,16 +893,10 @@ struct SpitiCommands: Commands {
 
         CommandGroup(after: .textEditing) {
             Divider()
-            Button("Search Workspace…") {
+            Button("Search…") {
                 router.dispatch(.command(id: CommandID.searchWorkspace))
             }
             .hotkeyShortcut(shortcut(for: CommandID.searchWorkspace))
-            .disabled(!capabilities.hasActiveWorkspace)
-
-            Button("Find in All Notes…") {
-                router.dispatch(.command(id: CommandID.findInAllNotes))
-            }
-            .hotkeyShortcut(shortcut(for: CommandID.findInAllNotes))
             .disabled(!capabilities.hasActiveWorkspace)
         }
 
@@ -993,12 +1004,6 @@ struct SpitiCommands: Commands {
                 router.dispatch(.command(id: CommandID.goHome))
             }
             .hotkeyShortcut(shortcut(for: CommandID.goHome))
-            .disabled(!capabilities.hasActiveWorkspace)
-
-            Button("Search") {
-                router.dispatch(.command(id: CommandID.goSearch))
-            }
-            .hotkeyShortcut(shortcut(for: CommandID.goSearch))
             .disabled(!capabilities.hasActiveWorkspace)
 
             Divider()

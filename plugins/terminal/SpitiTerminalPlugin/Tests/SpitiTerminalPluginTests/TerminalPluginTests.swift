@@ -74,10 +74,10 @@ final class TerminalPluginTests: XCTestCase {
         XCTAssertEqual(commands[0].title, "New Terminal")
         XCTAssertEqual(commands[0].dispositionSupport, .allPaneTargets(default: .newTab))
 
-        XCTAssertEqual(commands[0].perform(nil, nil), .handled)
-        XCTAssertEqual(commands[0].perform(nil, .splitRight), .handled)
-        XCTAssertEqual(commands[0].perform(nil, .splitBelow), .handled)
-        XCTAssertEqual(commands[0].perform(nil, .newWindow), .handled)
+        commands[0].perform(PluginCommandInvocation(), nil)
+        commands[0].perform(PluginCommandInvocation(), .splitRight)
+        commands[0].perform(PluginCommandInvocation(), .splitBelow)
+        commands[0].perform(PluginCommandInvocation(), .newWindow)
 
         XCTAssertEqual(context.openedPanes.map(\.disposition), [.newTab, .splitRight, .splitBelow, .newWindow])
         let payloads = context.openedPanes.compactMap { TerminalPanePayload.decode(from: $0.descriptor.payloadJSON) }
@@ -323,8 +323,8 @@ private final class FakeTerminalNavigationHost: PluginNavigationHost {
 
     func openPath(_ logicalPath: String, disposition: PluginOpenDisposition?) {}
     func openURL(_ url: URL) { openedURLs.append(url) }
-    func openPluginPane(_ descriptor: PluginPaneDescriptor, disposition: PluginOpenDisposition?) {
-        openedPanes.append((descriptor, disposition))
+    func openPluginTarget(_ target: PluginNavigationTarget, disposition: PluginOpenDisposition?, revealIfOpen: Bool) {
+        openedPanes.append((target.descriptor, disposition))
     }
 }
 

@@ -421,22 +421,19 @@ impl Catalog {
 
     pub(crate) fn note_rooms(&self, store: &CheckpointStore) -> Result<Vec<(bool, String)>> {
         let present = store.present_note_rooms()?;
-        let mut rooms = self
-            .entries()
-            .map(|entry| {
-                let room = format!("note/{}", entry.document);
-                let available = present.contains(&room);
-                let is_home = entry.path.as_str().eq_ignore_ascii_case("README.md");
-                (available, !is_home, room)
-            })
-            .collect::<Vec<_>>();
+        let start_key = crate::start_page::resolve_store_start_page_storage_path(store)
+            .ok()
+            .flatten()
+            .map(|wp| wp.comparison_key());
+        let entries: Vec<_> = self.entries().collect();
         // The on-disk checkpoints are the resume cursor. Fetch missing notes
-        // first, but still exchange known notes to pick up concurrent edits.
-        rooms.sort_by_key(|(available, not_home, _)| (*available, *not_home));
-        Ok(rooms
-            .into_iter()
-            .map(|(available, _, room)| (available, room))
-            .collect())
+        // first, prioritizing the group's start page, while still exchanging
+        // known notes to pick up concurrent edits.
+        Ok(crate::start_page::prioritize_note_rooms(
+            entries.iter().map(|entry| (entry.document, &entry.path)),
+            &present,
+            start_key.as_deref(),
+        ))
     }
 
     pub fn tombstoned_entries(&self) -> impl Iterator<Item = CatalogEntry> + '_ {

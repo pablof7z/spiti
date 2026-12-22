@@ -281,7 +281,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
 
     @MainActor
     func testLayoutControllerRevealSelectionIfOpenFocusesExistingTabAndPane() {
-        let controller = WorkspaceLayoutController(initialSelection: .home)
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "home.md"))
         let secondTabID = controller.createTab(opening: .note(path: "views/todos.md"))
         _ = controller.splitActivePane(axis: .vertical, opening: .note(path: "projects/spiti.md"))
         let targetPaneID = controller.activePaneID
@@ -301,7 +301,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
         store.edit("views/todos.md", text: "---\ntitle: Todos\n---\n")
         store.edit("projects/spiti/README.md", text: "# Spiti\n")
 
-        XCTAssertEqual(store.resolveSelection(forDeepLinkPath: "/"), WorkspaceSidebarSelection.home)
+        XCTAssertEqual(store.resolveSelection(forDeepLinkPath: "/"), store.startPageSelection())
         XCTAssertEqual(
             store.resolveSelection(forDeepLinkPath: "/views/todos"),
             WorkspaceSidebarSelection.note(path: "views/todos.md")

@@ -487,6 +487,7 @@ struct WorkspaceSearchView: View {
                 calendarLayout: $calendarLayout,
                 emptyNotesSearchText: englishSummary.isEmpty ? query : englishSummary,
                 noteRowAccessibilityIDPrefix: "search-result-",
+                navigationSurface: .search,
                 onOpenPage: { path in
                     recordCurrentSearchIfMeaningful()
                     onSelectPath(path)

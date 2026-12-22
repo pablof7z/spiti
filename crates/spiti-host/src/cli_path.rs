@@ -172,13 +172,7 @@ fn rewrite_link_target_field(
     if let Some(val) = obj.get_mut(key)
         && let Some(raw) = val.as_str()
     {
-        let lower = raw.to_ascii_lowercase();
-        if lower.starts_with("http://")
-            || lower.starts_with("https://")
-            || lower.starts_with("mailto:")
-            || lower.starts_with("tel:")
-            || lower.starts_with("spiti:")
-        {
+        if notes_peer::logical_path::is_external_url(raw) {
             return;
         }
         let candidate = from_storage

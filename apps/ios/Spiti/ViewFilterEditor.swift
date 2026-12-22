@@ -1665,7 +1665,6 @@ struct FilterCriterionEditorView: View {
                     mode: .pathMultiPicker,
                     tree: filtered.nodes,
                     pinnedItems: [],
-                    rootIcon: nil,
                     assetRevisionTick: store.assetRevisionTick,
                     unseenPaths: [],
                     hasUnseenContacts: false,

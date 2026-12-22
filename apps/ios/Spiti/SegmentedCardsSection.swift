@@ -11,7 +11,7 @@ struct SegmentedCardsSection: View {
     let accentColor: Color
     let allowsEditing: Bool
 
-    let onOpenLink: (String) -> Void
+    let onOpenLink: (String, OpenDisposition?) -> Void
     let onUpdateRawCode: (String) -> Void
     var onDelete: (() -> Void)? = nil
 
@@ -19,6 +19,7 @@ struct SegmentedCardsSection: View {
 
     var body: some View {
         let _ = store.linkMetadataTick
+        let _ = store.pluginHost.linkPresentationInvalidator.revision
         VStack(alignment: .trailing, spacing: 4) {
             if let spec = CardsBlockParser.parse(rawCode) {
                 MarkdownCardsGridView(
@@ -26,11 +27,18 @@ struct SegmentedCardsSection: View {
                     context: MarkdownBlockRenderContext(
                         appearance: appearance,
                         accentColor: accentColor,
-                        resolveLinkedEntry: { target in
-                            store.linkedNoteSummary(target, from: parentPath)
+                        resolveLinkPresentation: { target in
+                            store.linkPresentation(for: target, from: parentPath)
                         },
-                        resolveEntryIconImage: { entry in
-                            store.noteIconImage(forPath: entry.path, frontmatterIcon: entry.icon)
+                        resolveHoverTarget: { id, target in
+                            NavigationHoverTarget.workspaceLink(
+                                id: id,
+                                rawTarget: target,
+                                from: parentPath,
+                                store: store,
+                                surface: .note,
+                                visibility: .always
+                            )
                         },
                         onOpenLink: onOpenLink
                     )

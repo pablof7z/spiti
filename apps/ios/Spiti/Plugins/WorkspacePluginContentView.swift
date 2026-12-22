@@ -108,7 +108,7 @@ struct WorkspacePluginContentView: View {
                     store: store,
                     sync: sync,
                     target: settingsTarget,
-                    notePath: nil,
+                    notePath: item.resolvedPath,
                     noteTitle: item.displayTitle,
                     capabilities: item.capabilities,
                     contributedSections: pluginSections

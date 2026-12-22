@@ -176,10 +176,13 @@ public final class PadUIPlugin:
                 title: "Comment Here",
                 subtitle: "Start an anchored comment thread on the current note",
                 systemImage: "text.bubble",
-                perform: { [weak context] _, _ in
-                    guard let context else { return .handled }
+                perform: { [weak context] invocation, _ in
+                    guard let context else { return }
+                    let targetPath = invocation.logicalPath ?? activePath
                     let range: Range<Int>
-                    if let sel = context.editor.currentSelection, sel.logicalPath == activePath {
+                    if let sel = invocation.selection, sel.logicalPath == targetPath {
+                        range = sel.utf16SourceRange
+                    } else if let sel = context.editor.currentSelection, sel.logicalPath == targetPath {
                         range = sel.utf16SourceRange
                     } else {
                         range = 0..<0
@@ -188,11 +191,10 @@ public final class PadUIPlugin:
                         PluginEditorOverlay(
                             id: "pad.new",
                             pluginID: pid,
-                            logicalPath: activePath,
+                            logicalPath: targetPath,
                             anchorRange: range
                         )
                     )
-                    return .handled
                 }
             ),
             PluginLauncherCommand(
@@ -200,10 +202,9 @@ public final class PadUIPlugin:
                 title: "Annotations",
                 subtitle: "Show or hide the annotation toolbar for this note",
                 systemImage: "highlighter",
-                perform: { [weak self, weak context] _, _ in
-                    guard let self, let context else { return .handled }
-                    self.toggleAnnotationToolbar(for: activePath, context: context)
-                    return .handled
+                perform: { [weak self, weak context] invocation, _ in
+                    guard let self, let context else { return }
+                    self.toggleAnnotationToolbar(for: invocation.logicalPath ?? activePath, context: context)
                 }
             ),
         ]

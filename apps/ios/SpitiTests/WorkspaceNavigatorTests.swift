@@ -8,30 +8,62 @@ import XCTest
 @MainActor
 final class WorkspaceNavigatorTests: XCTestCase {
 
-    func testTTS29LinkOpensThroughSystemURLHandler() throws {
+    func testAbsoluteNoteURLUsesSystemHandlerEvenWithoutAValidSource() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try WorkspaceStore(rootDirectory: directory)
-        let target = "tts29://transport-first"
+        let target = "unclaimed-test://sample"
         var openedURL: URL?
 
         XCTAssertTrue(WorkspacePath.isExternalURL(target))
         XCTAssertNil(WorkspacePath.webURL(from: target))
         WorkspaceNavigator.openWorkspaceLink(
             target,
-            from: WorkspacePath.rootStoragePath,
+            from: "invalid:source",
             store: store,
             openURL: OpenURLAction { url in
                 openedURL = url
                 return .handled
             },
             openWebLink: { _, _ in XCTFail("Expected an app handoff") },
-            onOpenNote: { _ in XCTFail("Expected an app handoff") }
+            onOpenNote: { _, _ in XCTFail("Expected an app handoff") }
         )
 
         XCTAssertEqual(openedURL?.absoluteString, target)
+    }
+
+    func testOpenResolvedURLUsesThePluginPaneAndOriginalURLForExternalOpen() throws {
+        let url = try XCTUnwrap(URL(string: "app-item://synthetic-updates/one"))
+        let pane = PluginURLPane(
+            descriptor: PluginPaneDescriptor(pluginID: "test", paneKind: "update", payloadJSON: "{}", title: "Update", systemImage: "link"),
+            actionTitle: "Open Update",
+            dispositionSupport: .allPaneTargets(default: .newTab)
+        )
+        let resolved = try XCTUnwrap(WorkspaceNavigator.resolveURL(url.absoluteString) { _ in .pane(pane) })
+        var dispatched: [URL] = []
+        var opened: [PluginURLPane] = []
+        let system = OpenURLAction { dispatched.append($0); return .handled }
+
+        WorkspaceNavigator.openResolvedURL(resolved, openURL: system, openPluginPane: { opened.append($0) })
+        XCTAssertEqual(opened, [pane])
+        XCTAssertTrue(dispatched.isEmpty)
+
+        WorkspaceNavigator.openResolvedURL(resolved, externally: true, openURL: system, openPluginPane: { opened.append($0) })
+        XCTAssertEqual(opened, [pane])
+        XCTAssertEqual(dispatched, [url])
+    }
+
+    func testDeclinedSystemURLReportsFailure() async throws {
+        let target = try XCTUnwrap(WorkspaceNavigator.resolveURL("unclaimed-test://sample"))
+        let accepted: Bool = await withCheckedContinuation { continuation in
+            WorkspaceNavigator.openResolvedURL(
+                target,
+                openURL: OpenURLAction { _ in .discarded }
+            ) { continuation.resume(returning: $0) }
+        }
+        XCTAssertFalse(accepted)
     }
 
     // MARK: - Split Placement (Cross-Platform)
@@ -406,6 +438,80 @@ final class WorkspaceNavigatorTests: XCTestCase {
         let consumed = MacKeyModifiers.consumeCurrent()
         XCTAssertEqual(consumed, [.command, .shift, .option, .control])
         XCTAssertTrue(MacKeyModifiers.current.isEmpty)
+    }
+
+    func testMacKeyModifiersClearSuppressesHeldHardwareModifierUntilChanged() {
+        let originalProvider = MacKeyModifiers.hardwareModifierProvider
+        defer {
+            MacKeyModifiers.hardwareModifierProvider = originalProvider
+            MacKeyModifiers.clear()
+        }
+        var held: NavigationModifiers = [.shift]
+        MacKeyModifiers.hardwareModifierProvider = { held }
+        MacKeyModifiers.clear()
+        // Clearing suppresses the currently held hardware modifier.
+        XCTAssertTrue(MacKeyModifiers.current.isEmpty)
+        // Releasing and pressing again re-arms.
+        held = []
+        XCTAssertTrue(MacKeyModifiers.current.isEmpty)
+        held = [.shift]
+        XCTAssertEqual(MacKeyModifiers.current, [.shift])
+        XCTAssertEqual(MacKeyModifiers.consumeCurrent(), [.shift])
+        // Still held after consumeCurrent() remains suppressed (true consume-once).
+        XCTAssertTrue(MacKeyModifiers.current.isEmpty)
+    }
+
+    func testShiftClickOnPluginURLOpensSplitRightInsteadOfHardcodedNewTab() throws {
+        let originalProvider = MacKeyModifiers.hardwareModifierProvider
+        defer {
+            MacKeyModifiers.hardwareModifierProvider = originalProvider
+            MacKeyModifiers.clear()
+        }
+        MacKeyModifiers.hardwareModifierProvider = { [] }
+        MacKeyModifiers.clear()
+
+        let pane = PluginURLPane(
+            descriptor: PluginPaneDescriptor(
+                pluginID: "fixture",
+                paneKind: "player",
+                payloadJSON: "{\"itemID\":\"abc\"}",
+                title: "Fixture Item",
+                systemImage: "waveform"
+            ),
+            actionTitle: "Open Fixture",
+            dispositionSupport: .allPaneTargets(default: .newTab)
+        )
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "notes/origin.md"))
+
+        // Plain click uses the plugin target's default disposition (.newTab).
+        WorkspaceNavigator.openPluginTarget(
+            pane.navigationTarget,
+            disposition: nil,
+            revealIfOpen: false,
+            surface: .note,
+            sourcePaneID: controller.activePaneID,
+            controller: controller,
+            availableSize: CGSize(width: 1200, height: 800),
+            openExternalURL: { _ in XCTFail("Should not open external URL") }
+        )
+        XCTAssertEqual(controller.tabs.count, 2)
+        XCTAssertEqual(controller.activeTab.paneCount, 1)
+
+        // Shift+click overrides .newTab and opens in a right split pane.
+        controller.selectTab(id: controller.tabs[0].id)
+        MacKeyModifiers.record(flags: [.shift])
+        WorkspaceNavigator.openPluginTarget(
+            pane.navigationTarget,
+            disposition: nil,
+            revealIfOpen: false,
+            surface: .note,
+            sourcePaneID: controller.activePaneID,
+            controller: controller,
+            availableSize: CGSize(width: 1200, height: 800),
+            openExternalURL: { _ in XCTFail("Should not open external URL") }
+        )
+        XCTAssertEqual(controller.activeTab.paneCount, 2)
+        XCTAssertEqual(controller.activeSelection, .pluginPane(pane.descriptor))
     }
     #endif
 }

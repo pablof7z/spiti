@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import NotesPeer
 import os
+import SpitiPluginKit
 import UIKit
 
 enum WorkspaceWriteError: LocalizedError, Equatable {
@@ -160,6 +161,8 @@ final class WorkspaceStore: ObservableObject {
         }
     }
     @Published private(set) var layouts: [WorkspaceLayoutDefinition] = [.makeDefault()]
+    @Published private(set) var startPageLogicalPath: String = ""
+    @Published private(set) var resolvedStartPageStoragePath: String?
     @Published private(set) var localSettings: LocalSettingsDocument = LocalSettingsDocument() {
         didSet {
             cachedResolvedQuickActions.removeAll()
@@ -283,7 +286,14 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var propertyRegistry: PropertyRegistry = .empty
     private var cachedIndexPropertyRegistry: PropertyRegistry?
     private(set) var pathMetadata = PathMetadataStore()
-    let pluginHost = SpitiPluginHost()
+    private static var defaultSidebarAccessoriesEnabled: Bool {
+        let env = ProcessInfo.processInfo.environment
+        return !ProcessInfo.isBenchmarkIsolated
+            && env["XCTestConfigurationFilePath"] == nil
+            && env["SPITI_UI_REVIEW_ID"] == nil
+    }
+
+    let pluginHost = SpitiPluginHost(sidebarAccessoriesEnabled: WorkspaceStore.defaultSidebarAccessoriesEnabled)
 
     func setPropertyType(_ type: PropertyType?, forKey key: String) throws {
         let normalized = PropertySchema.normalizeKey(key)
@@ -369,6 +379,8 @@ final class WorkspaceStore: ObservableObject {
     private var cachedLinkMetadata = WorkspaceLinkMetadataIndex.empty
     private var cachedDirectoryCardsKey: LinkMetadataCacheKey?
     private var cachedDirectoryCards: [DirectoryCardsCacheKey: [WorkspaceEntrySummary]] = [:]
+    private var cachedAllLogicalPathsTopologyRevision = -1
+    private var cachedAllLogicalPaths: [String] = []
     private var checklistPreviewCache: [String: (source: String, preview: String?)] = [:]
     private struct ViewSidebarSummariesCacheKey: Equatable {
         let revisionTick: Int
@@ -383,8 +395,7 @@ final class WorkspaceStore: ObservableObject {
 
     private var cachedSidebarTick = -1
     private var cachedSidebarTree: [WorkspaceSidebarNode] = []
-    private var cachedRootNoteIconTick = -1
-    private var cachedRootNoteIcon: String?
+    // (rootNoteIcon removed — top-level pages are peer forest roots)
     private var cachedPinnedEntriesTick = -1
     private var cachedPinnedEntriesPathsByLayout: [WorkspaceLayoutID: [String]] = [:]
     private var cachedPinnedEntriesByLayout: [WorkspaceLayoutID: [WorkspaceEntrySummary]] = [:]
@@ -424,7 +435,9 @@ final class WorkspaceStore: ObservableObject {
 
     enum WorkspaceChangeEvent {
         case contentChanged
-        case pathsMoved([String: String])
+        case pathsMoved(storage: [String: String], logical: [CanonicalLogicalPath: CanonicalLogicalPath])
+        case logicalPathsRemoved([CanonicalLogicalPath])
+        case layoutDeleted(WorkspaceLayoutID)
     }
 
     var didSave: (() -> Void)?
@@ -1223,9 +1236,6 @@ final class WorkspaceStore: ObservableObject {
         let canonicalLogical = "/\(inner)"
 
         if let storagePath = pathCatalog.resolveStoragePath(forLogical: canonicalLogical) {
-            if WorkspacePath.isRoot(storagePath) {
-                return .root
-            }
             let archived = linkMetadataEntry(forPath: storagePath)?.isArchived ?? false
             return .note(storagePath: storagePath, isArchived: archived)
         }
@@ -1249,9 +1259,6 @@ final class WorkspaceStore: ObservableObject {
 
         switch writeResolution {
         case .existing(let storagePath):
-            if WorkspacePath.isRoot(storagePath) {
-                return .root
-            }
             let archived = linkMetadataEntry(forPath: storagePath)?.isArchived ?? false
             return .note(storagePath: storagePath, isArchived: archived)
         case .create(let storagePath):
@@ -1279,29 +1286,26 @@ final class WorkspaceStore: ObservableObject {
         let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
-        if trimmed.allSatisfy({ $0 == "/" })
-            || WorkspacePath.isRoot(trimmed) {
-            return .home
+        if trimmed.allSatisfy({ $0 == "/" }) {
+            return startPageSelection()
         }
 
         if !trimmed.hasPrefix("/") {
             if let existing = paths.first(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
-                return WorkspacePath.isRoot(existing)
-                    ? .home
-                    : .note(path: existing)
+                return .note(path: existing)
             }
         }
 
         let resolvedTarget = resolveTarget(forLogicalPath: trimmed)
         switch resolvedTarget {
         case .root:
-            return .home
+            return startPageSelection()
         case .virtualPlugin(let logicalPath):
             return .note(path: logicalPath)
         case .note(let storagePath, _):
-            return WorkspacePath.isRoot(storagePath) ? .home : .note(path: storagePath)
+            return .note(path: storagePath)
         case .storageCollision(let occupiedStoragePath, _):
-            return WorkspacePath.isRoot(occupiedStoragePath) ? .home : .note(path: occupiedStoragePath)
+            return .note(path: occupiedStoragePath)
         case .folder(_, let creatableStoragePath):
             if !trimmed.hasPrefix("/"), let normalizedStorage = WorkspacePath.normalize(trimmed) {
                 return makeEmptyDeepLinkDraft(forStoragePath: normalizedStorage)
@@ -1322,9 +1326,6 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private func makeEmptyDeepLinkDraft(forStoragePath targetStoragePath: String) -> WorkspaceSidebarSelection {
-        if WorkspacePath.isRoot(targetStoragePath) {
-            return .home
-        }
         if let existing = paths.first(where: { $0.caseInsensitiveCompare(targetStoragePath) == .orderedSame }) {
             return .note(path: existing)
         }
@@ -1405,6 +1406,8 @@ final class WorkspaceStore: ObservableObject {
         let hiddenProperties: [String]
         let decodedPathSettings: [String: SettingsNode]
         let personLayouts: [WorkspaceLayoutDefinition]
+        let startPageLogicalPath: String
+        let resolvedStartPageStoragePath: String?
         let folderTitleRules: [String: [String]]
         let propertyRegistry: PropertyRegistry
         let peerAssets: [PeerAssetMeta]?
@@ -1456,6 +1459,8 @@ final class WorkspaceStore: ObservableObject {
             }
             return [.makeDefault()] + converted
         }()
+        let startPageLogicalPath = (try? notes.startPage()) ?? ""
+        let resolvedStartPageStoragePath = (try? notes.resolvedStartPagePath()) ?? nil
         let decodedPropertyRegistry = PropertyRegistry(wireMap: workspace.propertyTypes)
         let peerAssets = try? notes.listAssets()
         let folderIcons = (try? notes.folderIconAssets()) ?? [:]
@@ -1470,6 +1475,8 @@ final class WorkspaceStore: ObservableObject {
             hiddenProperties: hiddenProperties,
             decodedPathSettings: decodedPathSettings,
             personLayouts: mappedLayouts,
+            startPageLogicalPath: startPageLogicalPath,
+            resolvedStartPageStoragePath: resolvedStartPageStoragePath,
             folderTitleRules: folderTitlePropertyRules(settings: rawPathSettings),
             propertyRegistry: decodedPropertyRegistry,
             peerAssets: peerAssets,
@@ -1613,6 +1620,12 @@ final class WorkspaceStore: ObservableObject {
         if layouts != snapshot.personLayouts {
             layouts = snapshot.personLayouts
             pathSettingsChanged = true
+        }
+        if startPageLogicalPath != snapshot.startPageLogicalPath {
+            startPageLogicalPath = snapshot.startPageLogicalPath
+        }
+        if resolvedStartPageStoragePath != snapshot.resolvedStartPageStoragePath {
+            resolvedStartPageStoragePath = snapshot.resolvedStartPageStoragePath
         }
         let latestLocal = localSettingsStore.load()
         if localSettings != latestLocal {
@@ -1932,6 +1945,10 @@ final class WorkspaceStore: ObservableObject {
                 paths = files.keys.sorted()
                 // Clear cached signatures because pathCatalog resolution changed for surviving notes.
                 sidebarSignatureByPath.removeAll(keepingCapacity: true)
+                let resolvedStart = (try? notes.resolvedStartPagePath()) ?? nil
+                if resolvedStartPageStoragePath != resolvedStart {
+                    resolvedStartPageStoragePath = resolvedStart
+                }
             }
             if sidebarChanged {
                 sidebarRevisionTick += 1
@@ -2004,6 +2021,17 @@ final class WorkspaceStore: ObservableObject {
             cachedIndexPropertyRegistry = propertyRegistry
         }
         return cachedIndex
+    }
+
+    /// Cached logical paths for all workspace notes, keyed on `directoryTopologyRevision`
+    /// so Inspector/picker views avoid O(N) `pathCatalog.logicalPath` FFI calls on every render.
+    var allLogicalPaths: [String] {
+        if cachedAllLogicalPathsTopologyRevision != directoryTopologyRevision {
+            let catalog = pathCatalog
+            cachedAllLogicalPaths = paths.map { catalog.logicalPath(forStorage: $0) }
+            cachedAllLogicalPathsTopologyRevision = directoryTopologyRevision
+        }
+        return cachedAllLogicalPaths
     }
 
     private var currentLinkMetadataCacheKey: LinkMetadataCacheKey {
@@ -2590,6 +2618,54 @@ final class WorkspaceStore: ObservableObject {
         return image(forNormalizedAssetPath: assetPath)
     }
 
+    func pluginNoteIcon(forPath path: String, frontmatterIcon: String? = nil) -> PluginIcon? {
+        switch resolvedNoteIcon(forPath: path, frontmatterIcon: frontmatterIcon) {
+        case .text(let value):
+            return .text(value)
+        case .imageAsset(let assetPath):
+            guard let img = image(forNormalizedAssetPath: assetPath) else { return nil }
+            let cacheKey = "\(WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: assetPath))@\(assetRevisionTick)"
+            return .image(cacheKey: cacheKey, image: img)
+        case nil:
+            return nil
+        }
+    }
+
+    func linkPresentation(for target: String, from sourcePath: String) -> PluginLinkPresentation? {
+        let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        if !WorkspacePath.isExternalURL(trimmed) {
+            guard let entry = linkedNoteSummary(trimmed, from: sourcePath) else { return nil }
+            let icon = pluginNoteIcon(forPath: entry.path, frontmatterIcon: entry.icon)
+                ?? entry.documentKind.typeSpecificSystemIcon.map(PluginIcon.systemSymbol)
+            let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: entry)
+            let subtitle = descriptions.short ?? descriptions.long
+            return PluginLinkPresentation(title: entry.title, subtitle: subtitle, icon: icon)
+        }
+
+        guard let url = URL(string: trimmed) else { return nil }
+        if url.scheme?.lowercased() == "spiti" {
+            let brandIcon = SpitiBrandIcon.linkIcon
+            if let deepLink = SpitiNoteDeepLink(url: url),
+               deepLink.matches(groupID: groupID, groupName: groupName, matchesLocalWhenUnspecified: true),
+               let entry = linkedNoteSummary(deepLink.path, from: sourcePath) {
+                let noteIcon = pluginNoteIcon(forPath: entry.path, frontmatterIcon: entry.icon)
+                    ?? entry.documentKind.typeSpecificSystemIcon.map(PluginIcon.systemSymbol)
+                let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: entry)
+                let subtitle = descriptions.short ?? descriptions.long
+                return PluginLinkPresentation(
+                    title: entry.title,
+                    subtitle: subtitle,
+                    icon: noteIcon ?? brandIcon
+                )
+            }
+            return PluginLinkPresentation(title: nil, subtitle: nil, icon: brandIcon)
+        }
+
+        return pluginHost.linkPresentation(for: url)
+    }
+
     func hasNoteIcon(forPath path: String, frontmatterIcon: String? = nil) -> Bool {
         switch resolvedNoteIcon(forPath: path, frontmatterIcon: frontmatterIcon) {
         case .text:
@@ -2934,6 +3010,30 @@ final class WorkspaceStore: ObservableObject {
         }.value
     }
 
+    /// Returns `true` when at least one live, unarchived note exists at or beneath `logicalPath`.
+    func hasLiveLogicalPath(_ logicalPath: CanonicalLogicalPath) -> Bool {
+        if logicalPath.isRoot {
+            return index.entries.contains { !$0.isArchived }
+        }
+        return index.entries.contains { entry in
+            !entry.isArchived
+                && pathCatalog.canonicalLogicalPath(forStorage: entry.path).isEqualOrDescendant(of: logicalPath)
+        }
+    }
+
+    /// Computes the exact non-root logical paths (including any emptied ancestor directories)
+    /// from `candidates` that no longer have any live, unarchived note in this workspace.
+    private func deadLogicalPaths(from candidates: [CanonicalLogicalPath]) -> [CanonicalLogicalPath] {
+        var expanded = Set<CanonicalLogicalPath>()
+        for path in candidates where !path.isRoot {
+            expanded.insert(path)
+            for ancestor in path.ancestors where !ancestor.isRoot {
+                expanded.insert(ancestor)
+            }
+        }
+        return expanded.filter { !hasLiveLogicalPath($0) }
+    }
+
     func linkedNoteDeletion(for target: String) -> LinkedNoteDeletion? {
         guard failedDrafts.isEmpty,
               let base = try? notes.noteEditSnapshot(path: target) else { return nil }
@@ -2944,6 +3044,7 @@ final class WorkspaceStore: ObservableObject {
         _ target: LinkedNoteDeletion, from source: String, base: PeerNoteEditSnapshot, body: String
     ) async throws -> String? {
         guard failedDrafts.isEmpty else { return nil }
+        let removedLogicalPath = pathCatalog.canonicalLogicalPath(forStorage: target.path)
         let updated = NoteDocument(base.markdown).replacingBody(with: body)
         try beforeSave?(updated)
         let notes = notes
@@ -2964,11 +3065,19 @@ final class WorkspaceStore: ObservableObject {
         didSave?()
         do {
             try await reloadAsync()
+            let dead = deadLogicalPaths(from: [removedLogicalPath])
+            if !dead.isEmpty {
+                notifyChangeObservers(.logicalPathsRemoved(dead))
+            }
             return NoteDocument(markdown[source] ?? saved).body
         } catch {
             scheduleReconcileFolder(forceReload: true, notifyExternalEdit: false)
             return NoteDocument(saved).body
         }
+    }
+
+    func canDeletePath(_ path: String) -> Bool {
+        exists(path) || pluginHost.mountPoint(at: path) != nil
     }
 
     func softDelete(_ rawPath: String) throws {
@@ -2978,14 +3087,42 @@ final class WorkspaceStore: ObservableObject {
     func softDelete(_ rawPaths: [String]) throws {
         var resolved: [(path: String, saved: String)] = []
         var seen = Set<String>()
+        var mountsToRemove: [PluginMountPoint] = []
+        var seenMountIDs = Set<String>()
         for rawPath in rawPaths {
-            guard let path = notePath(rawPath), seen.insert(path).inserted, let saved = markdown[path] else {
+            if let path = notePath(rawPath), let saved = markdown[path] {
+                guard seen.insert(path).inserted else { continue }
+                guard failedDrafts[path] == nil else { throw NotesFolderError.unsavedDraft }
+                resolved.append((path, saved))
                 continue
             }
-            guard failedDrafts[path] == nil else { throw NotesFolderError.unsavedDraft }
-            resolved.append((path, saved))
+            if let mount = pluginHost.mountPoint(at: rawPath),
+               seenMountIDs.insert(mount.mountID).inserted {
+                mountsToRemove.append(mount)
+            }
         }
-        guard !resolved.isEmpty else { return }
+        guard !resolved.isEmpty || !mountsToRemove.isEmpty else { return }
+        var removedLogicalPaths = resolved.map { pathCatalog.canonicalLogicalPath(forStorage: $0.path) }
+
+        if !mountsToRemove.isEmpty {
+            for mount in mountsToRemove {
+                try pluginHost.removeMount(id: mount.mountID)
+                removedLogicalPaths.append(CanonicalLogicalPath(mount.logicalPath))
+            }
+        }
+
+        if resolved.isEmpty {
+            directoryTopologyRevision += 1
+            pinnedViewSummariesTick += 1
+            bumpRevisionTick(notifyUI: true)
+            didSave?()
+            let dead = deadLogicalPaths(from: removedLogicalPaths)
+            if !dead.isEmpty {
+                notifyChangeObservers(.logicalPathsRemoved(dead))
+            }
+            notifyChangeObservers(.contentChanged)
+            return
+        }
 
         // Catalog tombstones remove the live paths and unreferenced companion assets.
         try notes.deleteNotesWithAssets(paths: resolved.map(\.path))
@@ -3027,6 +3164,10 @@ final class WorkspaceStore: ObservableObject {
         }
         let deletedView = resolved.contains { NoteDocument($0.saved).isView }
         paths = markdown.keys.sorted()
+        let resolvedStart = (try? notes.resolvedStartPagePath()) ?? nil
+        if resolvedStartPageStoragePath != resolvedStart {
+            resolvedStartPageStoragePath = resolvedStart
+        }
         sidebarSignatureByPath.removeAll(keepingCapacity: true)
         sidebarRevisionTick += 1
         todosRevisionTick += 1
@@ -3039,6 +3180,10 @@ final class WorkspaceStore: ObservableObject {
         bumpRevisionTick(notifyUI: true)
         notifyMetadataIndexChanged()
         didSave?()
+        let dead = deadLogicalPaths(from: removedLogicalPaths)
+        if !dead.isEmpty {
+            notifyChangeObservers(.logicalPathsRemoved(dead))
+        }
         notifyChangeObservers(.contentChanged)
     }
 
@@ -3085,6 +3230,7 @@ final class WorkspaceStore: ObservableObject {
         var frontmatterChanged = false
         var todosChanged = false
         var viewsMetadataChanged = false
+        var pinnedBodyOrUpdatedAtViewAffected = false
         var viewsDefinitionChanged = false
         for note in refresh.notes {
             let path = note.path
@@ -3160,9 +3306,9 @@ final class WorkspaceStore: ObservableObject {
                     viewsMetadataChanged = true
                 }
             }
-            if !viewsMetadataChanged && !sidebarChanged && !todosChanged {
+            if !viewsMetadataChanged && !pinnedBodyOrUpdatedAtViewAffected && !sidebarChanged && !todosChanged {
                 if hasPinnedViewDependingOnBodyOrUpdatedAt() {
-                    viewsMetadataChanged = true
+                    pinnedBodyOrUpdatedAtViewAffected = true
                 }
             }
             if !todosChanged && (sidebarChanged || viewsMetadataChanged)
@@ -3244,7 +3390,7 @@ final class WorkspaceStore: ObservableObject {
         if viewsDefinitionChanged {
             viewsDefinitionRevisionTick += 1
         }
-        if sidebarChanged || todosChanged || viewsMetadataChanged {
+        if sidebarChanged || todosChanged || viewsMetadataChanged || pinnedBodyOrUpdatedAtViewAffected {
             pinnedViewSummariesTick += 1
             if sidebarChanged || todosChanged {
                 refreshDebouncedPinnedViewSummariesImmediately()
@@ -3471,6 +3617,7 @@ final class WorkspaceStore: ObservableObject {
             sourceNotePath = resolved
         }
 
+        let preMoveCatalog = pathCatalog
         let preMoveFingerprints = latestNoteFingerprints
         let preMoveUnseen = unseenPaths
 
@@ -3528,8 +3675,36 @@ final class WorkspaceStore: ObservableObject {
                 unseenPaths = nextUnseen
             }
         }
+        var logicalMapping: [CanonicalLogicalPath: CanonicalLogicalPath] = [:]
+        for (oldStorage, newStorage) in pathMapping {
+            let oldLogical = preMoveCatalog.canonicalLogicalPath(forStorage: oldStorage)
+            let newLogical = pathCatalog.canonicalLogicalPath(forStorage: newStorage)
+            if oldLogical != newLogical {
+                logicalMapping[oldLogical] = newLogical
+            }
+        }
+        if let sourceDir {
+            let oldDirLogical = CanonicalLogicalPath(storageDirectory: sourceDir)
+            if logicalMapping[oldDirLogical] == nil {
+                let sourcePrefix = sourceDir + "/"
+                let derivedNewDir: String? = pathMapping.compactMap { oldStorage, newStorage -> String? in
+                    guard oldStorage.hasPrefix(sourcePrefix) else { return nil }
+                    let relativeSuffix = String(oldStorage.dropFirst(sourceDir.count))
+                    guard newStorage.hasSuffix(relativeSuffix) else { return nil }
+                    let prefixLen = newStorage.count - relativeSuffix.count
+                    guard prefixLen > 0 else { return nil }
+                    return String(newStorage.prefix(prefixLen))
+                }.first
+                let folderLeaf = (sourceDir as NSString).lastPathComponent
+                let fallbackNewDir = destDir.isEmpty ? folderLeaf : "\(destDir)/\(folderLeaf)"
+                let newDirLogical = CanonicalLogicalPath(storageDirectory: derivedNewDir ?? fallbackNewDir)
+                if oldDirLogical != newDirLogical {
+                    logicalMapping[oldDirLogical] = newDirLogical
+                }
+            }
+        }
         didSave?()
-        notifyChangeObservers(.pathsMoved(pathMapping))
+        notifyChangeObservers(.pathsMoved(storage: pathMapping, logical: logicalMapping))
         return WorkspaceMoveResult(primaryNewPath: moveResult.primaryNewPath, pathMapping: pathMapping)
     }
 
@@ -3635,7 +3810,37 @@ final class WorkspaceStore: ObservableObject {
 
     func seedStarterHomeIfEmpty(groupName: String?) {
         guard paths.isEmpty else { return }
-        edit(WorkspacePath.rootStoragePath, text: Self.starterHomeMarkdown(groupName: groupName))
+        let logical = (try? notes.startPage()) ?? startPageLogicalPath
+        guard !logical.isEmpty else { return }
+        let targetPath: String
+        switch pathCatalog.resolveForWrite(logicalPath: logical) {
+        case .existing(let path), .create(let path):
+            targetPath = path
+        default:
+            return
+        }
+        edit(targetPath, text: Self.starterHomeMarkdown(groupName: groupName))
+        try? notes.setStartPage(logicalPath: logical)
+        let resolvedStart = (try? notes.resolvedStartPagePath()) ?? targetPath
+        if resolvedStartPageStoragePath != resolvedStart {
+            resolvedStartPageStoragePath = resolvedStart
+        }
+    }
+
+    func startPageSelection() -> WorkspaceSidebarSelection? {
+        if let path = resolvedStartPageStoragePath {
+            return .note(path: path)
+        }
+        return nil
+    }
+
+    var defaultSelection: WorkspaceSidebarSelection {
+        startPageSelection() ?? .empty
+    }
+
+    func setStartPage(logicalPath: String) throws {
+        try notes.setStartPage(logicalPath: logicalPath)
+        try reload()
     }
 
     // MARK: - File-Backed Views & Personal Pinning
@@ -3740,6 +3945,7 @@ final class WorkspaceStore: ObservableObject {
         guard !id.isDefault else { return }
         try notes.deletePersonLayout(layoutId: id.rawValue)
         try reload()
+        notifyChangeObservers(.layoutDeleted(id))
     }
 
     func addRootPath(_ rawScopePath: String, to layoutID: WorkspaceLayoutID) throws {
@@ -3780,14 +3986,6 @@ final class WorkspaceStore: ObservableObject {
             }
         }
         return result
-    }
-
-    var rootNoteIcon: String? {
-        if cachedRootNoteIconTick != sidebarRevisionTick {
-            cachedRootNoteIcon = linkMetadataEntry(forPath: WorkspacePath.rootStoragePath)?.icon
-            cachedRootNoteIconTick = sidebarRevisionTick
-        }
-        return cachedRootNoteIcon
     }
 
     func pinnedEntries(for layoutID: WorkspaceLayoutID) -> [WorkspaceEntrySummary] {
@@ -3863,10 +4061,7 @@ final class WorkspaceStore: ObservableObject {
 
     func canArchive(path rawPath: String) -> Bool {
         guard let canonical = notePath(rawPath) ?? (exists(rawPath) ? rawPath : nil) else { return false }
-        if WorkspacePath.isRoot(canonical) {
-            return false
-        }
-        return true
+        return exists(canonical)
     }
 
     func applyingPropertyMutations(
@@ -3963,15 +4158,9 @@ final class WorkspaceStore: ObservableObject {
             if case .setArchived(true) = $0 { return true }
             return false
         }
-        if requestsArchive && WorkspacePath.isRoot(rawPath) {
-            throw WorkspaceWriteError.cannotArchiveRoot
-        }
         guard let canonical = notePath(rawPath) ?? (exists(rawPath) ? rawPath : nil),
               exists(canonical) else {
             throw WorkspaceWriteError.noteNotFound(rawPath)
-        }
-        if requestsArchive && WorkspacePath.isRoot(canonical) {
-            throw WorkspaceWriteError.cannotArchiveRoot
         }
         let original = text(for: canonical)
         let updated = try applyingPropertyMutations(
@@ -3980,7 +4169,23 @@ final class WorkspaceStore: ObservableObject {
             targetDescription: canonical
         )
         guard updated != original else { return false }
+        let archiveCandidates: [CanonicalLogicalPath]
+        if requestsArchive {
+            let targetLogical = pathCatalog.canonicalLogicalPath(forStorage: canonical)
+            archiveCandidates = index.entries
+                .filter { !$0.isArchived }
+                .map { pathCatalog.canonicalLogicalPath(forStorage: $0.path) }
+                .filter { $0.isEqualOrDescendant(of: targetLogical) }
+        } else {
+            archiveCandidates = []
+        }
         try persistNote(atStoragePath: canonical, markdown: updated, nudgeSync: nudgeSync)
+        if !archiveCandidates.isEmpty {
+            let dead = deadLogicalPaths(from: archiveCandidates)
+            if !dead.isEmpty {
+                notifyChangeObservers(.logicalPathsRemoved(dead))
+            }
+        }
         return true
     }
 
@@ -4056,8 +4261,13 @@ final class WorkspaceStore: ObservableObject {
 
     func deleteViewNote(at rawPath: String) throws {
         guard let path = notePath(rawPath) else { return }
+        let logicalPath = pathCatalog.canonicalLogicalPath(forStorage: path)
         try notes.applyWorkspaceChanges(writes: [], deletes: [path])
         try reload()
+        let dead = deadLogicalPaths(from: [logicalPath])
+        if !dead.isEmpty {
+            notifyChangeObservers(.logicalPathsRemoved(dead))
+        }
     }
 
     func seedDefaultViewNotesIfNeeded() {

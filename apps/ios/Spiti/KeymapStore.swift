@@ -399,35 +399,6 @@ enum KeymapOverride: Codable, Equatable, Sendable {
     }
 }
 
-enum HotkeyCategory: String, CaseIterable, Identifiable, Sendable {
-    case general
-    case editor
-    case search
-    case navigation
-    case tabs
-    case splitPanes
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .general: return "General"
-        case .editor: return "Editor"
-        case .search: return "Search & Launcher"
-        case .navigation: return "Navigation"
-        case .tabs: return "Tabs"
-        case .splitPanes: return "Split Panes"
-        }
-    }
-
-    var isMacOnly: Bool {
-        switch self {
-        case .tabs, .splitPanes: return true
-        case .general, .editor, .search, .navigation: return false
-        }
-    }
-}
-
 enum KeymapScope: String, Codable, Equatable, Hashable, Sendable {
     /// Active across the main app / menu bar.
     case global
@@ -448,7 +419,6 @@ struct BuiltInCommandDefinition: Identifiable, Equatable, Sendable {
     let id: String
     let title: String
     let subtitle: String?
-    let category: HotkeyCategory
     let scope: KeymapScope
     let host: ShortcutHost
     let isMacOnly: Bool
@@ -457,10 +427,6 @@ struct BuiltInCommandDefinition: Identifiable, Equatable, Sendable {
 
     var target: CommandTarget {
         .command(id: id)
-    }
-
-    var isNumberedTab: Bool {
-        CommandID.tabIndex(for: id) != nil
     }
 
     func defaultBinding(isMac: Bool) -> HotkeyBinding? {
@@ -541,59 +507,65 @@ enum CommandRegistry {
         // General
         BuiltInCommandDefinition(
             id: CommandID.newNote, title: "New Note", subtitle: nil,
-            category: .general, scope: .global, host: .menuBar, isMacOnly: false,
+            scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("n"), modifiers: .command),
             iPadDefault: HotkeyBinding(key: .character("n"), modifiers: .command)
         ),
         BuiltInCommandDefinition(
             id: CommandID.newTemplate, title: "New Template", subtitle: nil,
-            category: .general, scope: .global, host: .menuBar, isMacOnly: false,
+            scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: nil, iPadDefault: nil
         ),
         BuiltInCommandDefinition(
             id: CommandID.newWindow, title: "New Window", subtitle: nil,
-            category: .general, scope: .global, host: .menuBar, isMacOnly: true,
+            scope: .global, host: .menuBar, isMacOnly: true,
             macDefault: HotkeyBinding(key: .character("n"), modifiers: [.command, .shift]),
             iPadDefault: nil
         ),
         BuiltInCommandDefinition(
             id: CommandID.openFolder, title: "Open Folder…", subtitle: "Open any local directory as a workspace",
-            category: .general, scope: .global, host: .menuBar, isMacOnly: true,
+            scope: .global, host: .menuBar, isMacOnly: true,
             macDefault: HotkeyBinding(key: .character("o"), modifiers: [.command, .shift]),
             iPadDefault: nil
         ),
         BuiltInCommandDefinition(
             id: CommandID.saveNote, title: "Save Note", subtitle: nil,
-            category: .general, scope: .global, host: .menuBar, isMacOnly: false,
+            scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("s"), modifiers: .command),
             iPadDefault: HotkeyBinding(key: .character("s"), modifiers: .command)
         ),
         BuiltInCommandDefinition(
             id: CommandID.insertInlineView, title: "Insert Inline View", subtitle: "Embed a live View in the current note",
-            category: .general, scope: .global, host: .viewLocal, isMacOnly: false,
+            scope: .global, host: .viewLocal, isMacOnly: false,
             macDefault: nil, iPadDefault: nil
         ),
         BuiltInCommandDefinition(
             id: CommandID.insertKanbanColumn, title: "Insert Kanban Column", subtitle: "Embed a Kanban board column in the current note",
-            category: .general, scope: .global, host: .viewLocal, isMacOnly: false,
+            scope: .global, host: .viewLocal, isMacOnly: false,
             macDefault: nil,
             iPadDefault: nil
         ),
         BuiltInCommandDefinition(
             id: CommandID.settings, title: "Settings", subtitle: nil,
-            category: .general, scope: .global, host: .menuBar, isMacOnly: false,
+            scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character(","), modifiers: .command),
             iPadDefault: HotkeyBinding(key: .character(","), modifiers: .command)
         ),
         BuiltInCommandDefinition(
+            id: CommandID.resetAllHotkeys, title: "Reset All Hotkeys", subtitle: "Restore all keyboard shortcuts to defaults",
+            scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
+            macDefault: nil,
+            iPadDefault: nil
+        ),
+        BuiltInCommandDefinition(
             id: CommandID.addDevice, title: "Add a Device", subtitle: "Create a pairing link for another device",
-            category: .general, scope: .global, host: .menuBar, isMacOnly: false,
+            scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: nil,
             iPadDefault: nil
         ),
         BuiltInCommandDefinition(
             id: CommandID.close, title: "Close", subtitle: "Pane, tab, or window",
-            category: .general, scope: .global, host: .menuBar, isMacOnly: true,
+            scope: .global, host: .menuBar, isMacOnly: true,
             macDefault: HotkeyBinding(key: .character("w"), modifiers: .command),
             iPadDefault: nil
         ),
@@ -601,37 +573,31 @@ enum CommandRegistry {
         // Search & Launcher
         BuiltInCommandDefinition(
             id: CommandID.launcher, title: "Launcher", subtitle: nil,
-            category: .search, scope: .global, host: .menuBar, isMacOnly: false,
+            scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("p"), modifiers: .command),
             iPadDefault: HotkeyBinding(key: .character("p"), modifiers: .command)
         ),
         BuiltInCommandDefinition(
-            id: CommandID.searchWorkspace, title: "Search Workspace", subtitle: nil,
-            category: .search, scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: HotkeyBinding(key: .character("k"), modifiers: .command),
-            iPadDefault: HotkeyBinding(key: .character("k"), modifiers: .command)
-        ),
-        BuiltInCommandDefinition(
-            id: CommandID.findInAllNotes, title: "Find in All Notes", subtitle: nil,
-            category: .search, scope: .global, host: .menuBar, isMacOnly: false,
+            id: CommandID.searchWorkspace, title: "Search", subtitle: nil,
+            scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("f"), modifiers: [.command, .shift]),
             iPadDefault: HotkeyBinding(key: .character("f"), modifiers: [.command, .shift])
         ),
         BuiltInCommandDefinition(
             id: CommandID.launcherTogglePin, title: "Pin Result in Launcher", subtitle: nil,
-            category: .search, scope: .launcher, host: .launcher, isMacOnly: false,
+            scope: .launcher, host: .launcher, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("p"), modifiers: .option),
             iPadDefault: HotkeyBinding(key: .character("p"), modifiers: .option)
         ),
         BuiltInCommandDefinition(
             id: CommandID.launcherRecordHotkey, title: "Record Hotkey in Launcher", subtitle: "Assign shortcut to highlighted item",
-            category: .search, scope: .launcher, host: .launcher, isMacOnly: false,
+            scope: .launcher, host: .launcher, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("k"), modifiers: [.command, .shift]),
             iPadDefault: HotkeyBinding(key: .character("k"), modifiers: [.command, .shift])
         ),
         BuiltInCommandDefinition(
             id: CommandID.launcherSavePreset, title: "Save Current Launcher View as Command…", subtitle: "Save tab, scope, and query as a reusable command",
-            category: .search, scope: .launcher, host: .launcher, isMacOnly: false,
+            scope: .launcher, host: .launcher, isMacOnly: false,
             macDefault: nil,
             iPadDefault: nil
         ),
@@ -639,96 +605,90 @@ enum CommandRegistry {
         // Navigation
         BuiltInCommandDefinition(
             id: CommandID.back, title: "Back", subtitle: nil,
-            category: .navigation, scope: .global, host: .menuBar, isMacOnly: false,
+            scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("["), modifiers: .command),
             iPadDefault: HotkeyBinding(key: .character("["), modifiers: .command)
         ),
         BuiltInCommandDefinition(
             id: CommandID.forward, title: "Forward", subtitle: nil,
-            category: .navigation, scope: .global, host: .menuBar, isMacOnly: false,
+            scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("]"), modifiers: .command),
             iPadDefault: HotkeyBinding(key: .character("]"), modifiers: .command)
         ),
         BuiltInCommandDefinition(
             id: CommandID.focusLocationBar, title: "Focus Location Bar", subtitle: nil,
-            category: .navigation, scope: .global, host: .menuBar, isMacOnly: false,
+            scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("l"), modifiers: .command),
             iPadDefault: HotkeyBinding(key: .character("l"), modifiers: .command)
         ),
         BuiltInCommandDefinition(
             id: CommandID.toggleSidebar, title: "Toggle Sidebar", subtitle: nil,
-            category: .navigation, scope: .global, host: .menuBar, isMacOnly: true,
+            scope: .global, host: .menuBar, isMacOnly: true,
             macDefault: HotkeyBinding(key: .character("b"), modifiers: [.command, .shift]),
             iPadDefault: nil
         ),
         BuiltInCommandDefinition(
             id: CommandID.toggleProperties, title: "Toggle Properties", subtitle: nil,
-            category: .navigation, scope: .global, host: .menuBar, isMacOnly: true,
+            scope: .global, host: .menuBar, isMacOnly: true,
             macDefault: HotkeyBinding(key: .character("i"), modifiers: [.command, .option]),
             iPadDefault: nil
         ),
         BuiltInCommandDefinition(
             id: CommandID.toggleHiddenPaths, title: "Show Hidden Paths", subtitle: nil,
-            category: .navigation, scope: .global, host: .menuBar, isMacOnly: false,
+            scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("."), modifiers: [.command, .shift]),
             iPadDefault: HotkeyBinding(key: .character("."), modifiers: [.command, .shift])
         ),
         BuiltInCommandDefinition(
             id: CommandID.goHome, title: "Home", subtitle: nil,
-            category: .navigation, scope: .global, host: .menuBar, isMacOnly: false,
+            scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: nil,
             iPadDefault: HotkeyBinding(key: .character("1"), modifiers: .command)
         ),
         BuiltInCommandDefinition(
-            id: CommandID.goSearch, title: "Search", subtitle: nil,
-            category: .navigation, scope: .global, host: .menuBar, isMacOnly: false,
-            macDefault: nil,
-            iPadDefault: HotkeyBinding(key: .character("3"), modifiers: .command)
-        ),
-        BuiltInCommandDefinition(
             id: CommandID.calendarToday, title: "Jump to Today", subtitle: "Calendar view",
-            category: .navigation, scope: .global, host: .viewLocal, isMacOnly: false,
+            scope: .global, host: .viewLocal, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("t"), modifiers: [.command, .shift]),
             iPadDefault: HotkeyBinding(key: .character("t"), modifiers: .command)
         ),
         BuiltInCommandDefinition(
             id: CommandID.layoutNew, title: "Layout: New Layout…", subtitle: "Create a live workspace layout",
-            category: .navigation, scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
+            scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
             macDefault: nil, iPadDefault: nil
         ),
         BuiltInCommandDefinition(
             id: CommandID.layoutEditCurrent, title: "Layout: Edit Current Layout…", subtitle: "Rename, change icon, or edit workspace roots",
-            category: .navigation, scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
+            scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
             macDefault: nil, iPadDefault: nil
         ),
         BuiltInCommandDefinition(
             id: CommandID.layoutDeleteCurrent, title: "Layout: Delete Current Layout…", subtitle: "Remove the active custom layout",
-            category: .navigation, scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
+            scope: .global, host: .dynamicShortcutsMenu, isMacOnly: false,
             macDefault: nil, iPadDefault: nil
         ),
 
         // Tabs (Mac)
         BuiltInCommandDefinition(
             id: CommandID.newTab, title: "New Tab", subtitle: nil,
-            category: .tabs, scope: .global, host: .menuBar, isMacOnly: true,
+            scope: .global, host: .menuBar, isMacOnly: true,
             macDefault: HotkeyBinding(key: .character("t"), modifiers: .command),
             iPadDefault: nil
         ),
         BuiltInCommandDefinition(
             id: CommandID.newBrowserTab, title: "New Browser Tab", subtitle: nil,
-            category: .navigation, scope: .global, host: .menuBar, isMacOnly: false,
+            scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("t"), modifiers: [.command, .option]),
             iPadDefault: HotkeyBinding(key: .character("t"), modifiers: [.command, .option])
         ),
         BuiltInCommandDefinition(
             id: CommandID.previousTab, title: "Previous Tab", subtitle: nil,
-            category: .tabs, scope: .global, host: .menuBar, isMacOnly: true,
+            scope: .global, host: .menuBar, isMacOnly: true,
             macDefault: HotkeyBinding(key: .character("["), modifiers: [.command, .shift]),
             iPadDefault: nil
         ),
         BuiltInCommandDefinition(
             id: CommandID.nextTab, title: "Next Tab", subtitle: nil,
-            category: .tabs, scope: .global, host: .menuBar, isMacOnly: true,
+            scope: .global, host: .menuBar, isMacOnly: true,
             macDefault: HotkeyBinding(key: .character("]"), modifiers: [.command, .shift]),
             iPadDefault: nil
         ),
@@ -737,7 +697,6 @@ enum CommandRegistry {
             id: CommandID.numberedTabIDs[index],
             title: "Tab \(index + 1)",
             subtitle: nil,
-            category: .tabs,
             scope: .global,
             host: .menuBar,
             isMacOnly: true,
@@ -748,37 +707,37 @@ enum CommandRegistry {
         // Split Panes (Mac)
         BuiltInCommandDefinition(
             id: CommandID.splitVertically, title: "Split Vertically", subtitle: nil,
-            category: .splitPanes, scope: .global, host: .menuBar, isMacOnly: true,
+            scope: .global, host: .menuBar, isMacOnly: true,
             macDefault: HotkeyBinding(key: .character("d"), modifiers: .command),
             iPadDefault: nil
         ),
         BuiltInCommandDefinition(
             id: CommandID.splitHorizontally, title: "Split Horizontally", subtitle: nil,
-            category: .splitPanes, scope: .global, host: .menuBar, isMacOnly: true,
+            scope: .global, host: .menuBar, isMacOnly: true,
             macDefault: HotkeyBinding(key: .character("d"), modifiers: [.command, .shift]),
             iPadDefault: nil
         ),
         BuiltInCommandDefinition(
             id: CommandID.focusPaneLeft, title: "Focus Pane Left", subtitle: nil,
-            category: .splitPanes, scope: .global, host: .menuBar, isMacOnly: true,
+            scope: .global, host: .menuBar, isMacOnly: true,
             macDefault: HotkeyBinding(key: .leftArrow, modifiers: [.command, .option]),
             iPadDefault: nil
         ),
         BuiltInCommandDefinition(
             id: CommandID.focusPaneRight, title: "Focus Pane Right", subtitle: nil,
-            category: .splitPanes, scope: .global, host: .menuBar, isMacOnly: true,
+            scope: .global, host: .menuBar, isMacOnly: true,
             macDefault: HotkeyBinding(key: .rightArrow, modifiers: [.command, .option]),
             iPadDefault: nil
         ),
         BuiltInCommandDefinition(
             id: CommandID.focusPaneUp, title: "Focus Pane Up", subtitle: nil,
-            category: .splitPanes, scope: .global, host: .menuBar, isMacOnly: true,
+            scope: .global, host: .menuBar, isMacOnly: true,
             macDefault: HotkeyBinding(key: .upArrow, modifiers: [.command, .option]),
             iPadDefault: nil
         ),
         BuiltInCommandDefinition(
             id: CommandID.focusPaneDown, title: "Focus Pane Down", subtitle: nil,
-            category: .splitPanes, scope: .global, host: .menuBar, isMacOnly: true,
+            scope: .global, host: .menuBar, isMacOnly: true,
             macDefault: HotkeyBinding(key: .downArrow, modifiers: [.command, .option]),
             iPadDefault: nil
         ),
@@ -786,74 +745,74 @@ enum CommandRegistry {
         // Editor
         BuiltInCommandDefinition(
             id: CommandID.editorToggleBold, title: "Editor: Toggle Bold", subtitle: nil,
-            category: .editor, scope: .global, host: .menuBar, isMacOnly: false,
+            scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("b"), modifiers: .command),
             iPadDefault: HotkeyBinding(key: .character("b"), modifiers: .command)
         ),
         BuiltInCommandDefinition(
             id: CommandID.editorToggleBullet, title: "Editor: Toggle Bullet List", subtitle: nil,
-            category: .editor, scope: .global, host: .menuBar, isMacOnly: false,
+            scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("8"), modifiers: [.command, .shift]),
             iPadDefault: HotkeyBinding(key: .character("8"), modifiers: [.command, .shift])
         ),
         BuiltInCommandDefinition(
             id: CommandID.editorToggleChecklist, title: "Editor: Toggle Checklist", subtitle: nil,
-            category: .editor, scope: .global, host: .menuBar, isMacOnly: false,
+            scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("l"), modifiers: [.command, .shift]),
             iPadDefault: HotkeyBinding(key: .character("l"), modifiers: [.command, .shift])
         ),
         BuiltInCommandDefinition(
             id: CommandID.editorHeading1, title: "Editor: Heading 1", subtitle: nil,
-            category: .editor, scope: .global, host: .menuBar, isMacOnly: false,
+            scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("1"), modifiers: [.command, .option]),
             iPadDefault: HotkeyBinding(key: .character("1"), modifiers: [.command, .option])
         ),
         BuiltInCommandDefinition(
             id: CommandID.editorHeading2, title: "Editor: Heading 2", subtitle: nil,
-            category: .editor, scope: .global, host: .menuBar, isMacOnly: false,
+            scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("2"), modifiers: [.command, .option]),
             iPadDefault: HotkeyBinding(key: .character("2"), modifiers: [.command, .option])
         ),
         BuiltInCommandDefinition(
             id: CommandID.editorHeading3, title: "Editor: Heading 3", subtitle: nil,
-            category: .editor, scope: .global, host: .menuBar, isMacOnly: false,
+            scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("3"), modifiers: [.command, .option]),
             iPadDefault: HotkeyBinding(key: .character("3"), modifiers: [.command, .option])
         ),
         BuiltInCommandDefinition(
             id: CommandID.editorBody, title: "Editor: Body", subtitle: nil,
-            category: .editor, scope: .global, host: .menuBar, isMacOnly: false,
+            scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character("0"), modifiers: [.command, .option]),
             iPadDefault: HotkeyBinding(key: .character("0"), modifiers: [.command, .option])
         ),
         BuiltInCommandDefinition(
             id: CommandID.editorCreatePage, title: "Editor: Create Page from Selection", subtitle: nil,
-            category: .editor, scope: .global, host: .menuBar, isMacOnly: false,
+            scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: nil, iPadDefault: nil
         ),
         BuiltInCommandDefinition(
             id: CommandID.editorAttachPhoto, title: "Editor: Attach Photo", subtitle: nil,
-            category: .editor, scope: .global, host: .menuBar, isMacOnly: false,
+            scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: nil, iPadDefault: nil
         ),
         BuiltInCommandDefinition(
             id: CommandID.editorTakePhoto, title: "Editor: Take Photo", subtitle: nil,
-            category: .editor, scope: .global, host: .menuBar, isMacOnly: false,
+            scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: nil, iPadDefault: nil
         ),
         BuiltInCommandDefinition(
             id: CommandID.editorRecordVoiceNote, title: "Editor: Record Voice Note", subtitle: nil,
-            category: .editor, scope: .global, host: .menuBar, isMacOnly: false,
+            scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: nil, iPadDefault: nil
         ),
         BuiltInCommandDefinition(
             id: CommandID.editorChooseFile, title: "Editor: Choose File", subtitle: nil,
-            category: .editor, scope: .global, host: .menuBar, isMacOnly: false,
+            scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: nil, iPadDefault: nil
         ),
         BuiltInCommandDefinition(
             id: CommandID.editorToggleToolbar, title: "Editor: Toggle Toolbar", subtitle: "Show or hide the Mac editor toolbar",
-            category: .editor, scope: .global, host: .menuBar, isMacOnly: true,
+            scope: .global, host: .menuBar, isMacOnly: true,
             macDefault: nil, iPadDefault: nil
         ),
     ]
@@ -957,30 +916,6 @@ final class KeymapStore: ObservableObject {
         self.overrides = loaded.overrides
         self.presets = loaded.presets
         self.navigationModifiers = Self.loadNavigationModifiers(from: defaults)
-    }
-
-    // MARK: - Built-In Queries
-
-    var availableCategories: [HotkeyCategory] {
-        HotkeyCategory.allCases.filter { isMac || !$0.isMacOnly }
-    }
-
-    func builtIns(in category: HotkeyCategory) -> [BuiltInCommandDefinition] {
-        CommandRegistry.builtIns.filter { def in
-            def.category == category && (isMac || !def.isMacOnly)
-        }
-    }
-
-    func primaryBuiltIns(in category: HotkeyCategory) -> [BuiltInCommandDefinition] {
-        builtIns(in: category).filter { !$0.isNumberedTab }
-    }
-
-    var numberedTabBuiltIns: [BuiltInCommandDefinition] {
-        CommandRegistry.builtIns.filter { $0.isNumberedTab && (isMac || !$0.isMacOnly) }
-    }
-
-    func hasCustomizedNumberedTabs() -> Bool {
-        numberedTabBuiltIns.contains { overrides[$0.target] != nil }
     }
 
     // MARK: - Binding Lookup & Suppression
@@ -1126,6 +1061,9 @@ final class KeymapStore: ObservableObject {
         switch target {
         case .command(let id):
             return id
+        case .parameterizedCommand(let id, let args):
+            let summary = args.sorted { $0.key < $1.key }.map(\.value).joined(separator: " ")
+            return summary.isEmpty ? id : "\(id) (\(summary))"
         case .path(let path):
             return path.rawValue
         case .scopedCommand(let commandID, let scopePath):
@@ -1176,6 +1114,126 @@ final class KeymapStore: ObservableObject {
 
     func pruneOverride(for target: CommandTarget) {
         guard overrides.removeValue(forKey: target) != nil else { return }
+        persistAndNotify()
+    }
+
+    func prunePathOverrides(for paths: [CanonicalLogicalPath]) {
+        let prunedPaths = Set(paths.filter { !$0.isRoot })
+        guard !prunedPaths.isEmpty else { return }
+
+        let keysToRemove = overrides.keys.filter { target in
+            switch target {
+            case .path(let path):
+                return prunedPaths.contains(path)
+            case .scopedCommand(_, let scopePath):
+                return prunedPaths.contains(scopePath)
+            case .quickAction(let definedAt, _, let anchor):
+                return prunedPaths.contains(definedAt) || prunedPaths.contains(anchor)
+            case .template(let path, let scope):
+                return prunedPaths.contains(path) || (scope.map { prunedPaths.contains($0) } ?? false)
+            case .command, .parameterizedCommand, .launcherPreset:
+                return false
+            }
+        }
+        guard !keysToRemove.isEmpty else { return }
+        for key in keysToRemove {
+            overrides.removeValue(forKey: key)
+        }
+        persistAndNotify()
+    }
+
+    func rekeyPathOverrides(mapping: [CanonicalLogicalPath: CanonicalLogicalPath]) {
+        guard !mapping.isEmpty else { return }
+
+        // Longest-ancestor-first ordering so nested folders rewrite before outer ancestors.
+        let orderedAncestors = mapping
+            .filter { !$0.key.isRoot && $0.key != $0.value }
+            .sorted { $0.key.ancestors.count > $1.key.ancestors.count }
+        guard !orderedAncestors.isEmpty else { return }
+
+        func mappedPath(for path: CanonicalLogicalPath) -> CanonicalLogicalPath {
+            if let exact = mapping[path] {
+                return exact
+            }
+            for (oldAncestor, newAncestor) in orderedAncestors {
+                if let rewritten = path.replacingAncestor(oldAncestor, with: newAncestor) {
+                    return rewritten
+                }
+            }
+            return path
+        }
+
+        var unmovedEntries: [(CommandTarget, KeymapOverride)] = []
+        var movedEntries: [(CommandTarget, CommandTarget, KeymapOverride)] = []
+        var changed = false
+
+        for (target, override) in overrides {
+            let updatedTarget: CommandTarget
+            switch target {
+            case .path(let path):
+                let next = mappedPath(for: path)
+                updatedTarget = next == path ? target : .path(next)
+            case .scopedCommand(let commandID, let scopePath):
+                let next = mappedPath(for: scopePath)
+                updatedTarget = next == scopePath ? target : .scopedCommand(commandID: commandID, scopePath: next)
+            case .quickAction(let definedAt, let actionID, let anchor):
+                let nextDefinedAt = mappedPath(for: definedAt)
+                let nextAnchor = mappedPath(for: anchor)
+                if nextDefinedAt != definedAt || nextAnchor != anchor {
+                    updatedTarget = .quickAction(
+                        definedAtScopePath: nextDefinedAt,
+                        actionID: actionID,
+                        anchorScopePath: nextAnchor
+                    )
+                } else {
+                    updatedTarget = target
+                }
+            case .template(let path, let scope):
+                let nextPath = mappedPath(for: path)
+                let nextScope = scope.map(mappedPath(for:))
+                if nextPath != path || nextScope != scope {
+                    updatedTarget = .template(path: nextPath, scope: nextScope)
+                } else {
+                    updatedTarget = target
+                }
+            case .command, .parameterizedCommand, .launcherPreset:
+                updatedTarget = target
+            }
+
+            if updatedTarget == target {
+                unmovedEntries.append((target, override))
+            } else {
+                movedEntries.append((target, updatedTarget, override))
+                changed = true
+            }
+        }
+
+        // Preserve unmoved overrides deterministically before applying moved entries.
+        var nextOverrides: [CommandTarget: KeymapOverride] = [:]
+        nextOverrides.reserveCapacity(overrides.count)
+        for (target, override) in unmovedEntries {
+            nextOverrides[target] = override
+        }
+        for (_, updatedTarget, override) in movedEntries.sorted(by: { $0.0.storageID < $1.0.storageID }) {
+            if nextOverrides[updatedTarget] == nil {
+                nextOverrides[updatedTarget] = override
+            }
+        }
+
+        var nextPresets = presets
+        for idx in nextPresets.indices {
+            if let scopePath = nextPresets[idx].spec.scopePath {
+                let next = mappedPath(for: scopePath)
+                if next != scopePath {
+                    nextPresets[idx].spec.scopePath = next
+                    changed = true
+                }
+            }
+        }
+
+        guard changed else { return }
+        overrides = nextOverrides
+        presets = nextPresets
         persistAndNotify()
     }
 

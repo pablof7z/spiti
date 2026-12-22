@@ -11,10 +11,12 @@ Mac Catalyst split panes and workspace tabs let a user view and edit multiple no
 - `split-scoped-ticks` keeps plain body edits from bumping structural sidebar/link ticks (`todosRevisionTick`, `linkMetadataTick`) so typing in one pane does not cascade re-renders across sibling panes.
 - `split-live-sync-and-persistence` live-syncs duplicate views of the same note, flushes on focus/tab change, and persists per-group layout in `<rootDirectory>/workspace-layout.json`.
 - `detached-windows` opens any target (note, View, web URL, or quick-action draft) in an independent sidebar-free Mac Catalyst window (`WindowGroup(id: "detached", for: DetachedWindowTarget.self)`) with its own window chrome toolbar, clickable breadcrumbs, independent Properties inspector state, live shared `WorkspaceStore`, and ephemeral layout (`layoutStore: nil`).
+- `hover-action-preview` shows a Safari-style floating bottom-leading Liquid Glass pill (`NavigationHoverPreviewPill`, `.allowsHitTesting(false)`) on Mac Catalyst when hovering navigation targets, updating live as modifiers (`⇧`, `⌘`, `⇧⌘`, `⌥⌘`, `⌥`) change and ducking to bottom-trailing when the pointer enters the bottom-leading avoidance zone.
 
 ## How to get to it (user POV)
 
 - On Mac Catalyst, press `⌘D` to split vertically (right) or `⇧⌘D` to split horizontally (below), or right-click a sidebar row, link, card, URL property, tab, or Kanban card and choose `Open in Split Right`, `Open in Split Below`, `Open in New Tab`, or `Open in New Window` (or `⌘⌥`-click any link/row, or run `Open in New Window` from Command Palette / note `...` menu).
+- Hover any link target on Mac Catalyst to see the floating bottom-leading preview pill immediately, or hover a sidebar row, View/Search row, Todo, Kanban card, or breadcrumb and hold a navigation modifier (`⇧`, `⌘`, `⇧⌘`, `⌥⌘`, `⌥`) to preview the exact open disposition before clicking.
 - Press `⌘T` to open a new workspace tab and `⇧⌘[` / `⇧⌘]` to switch tabs; press `⌥⌘Arrow` or click a pane to move focus.
 - Drag a divider between panes to resize, and press `⌘W` to close the active pane (collapsing its sibling cleanly) before closing the tab or window.
 
@@ -25,7 +27,7 @@ Preconditions:
 - `.agents/skills/verify-spiti/scripts/verify-spiti.sh doctor` passes with exit code `0`.
 - `build/notes-peer/NotesPeer/Package.swift` is present.
 
-- **Run split-panes verification suite.** Run `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive split-panes --platform ios --config Debug` (and `--platform mac --config Debug` on Mac Catalyst). All `WorkspaceSplitHierarchyTests`, `WorkspaceLayoutTests`, and `SegmentedEditorTests/testSidebarRevisionTickSkipsPlainBodyEditsAndBumpsOnStructuralChanges` pass (`tests_failed: 0`).
+- **Run split-panes verification suite.** Run `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive split-panes --platform ios --config Debug` (and `--platform mac --config Debug` on Mac Catalyst). All `WorkspaceSplitHierarchyTests`, `WorkspaceLayoutTests`, `NavigationHoverPreviewTests`, and `SegmentedEditorTests/testSidebarRevisionTickSkipsPlainBodyEditsAndBumpsOnStructuralChanges` pass (`tests_failed: 0`).
 - **Verify sibling `UINavigationBar` structural identity.** Confirm `testSiblingPanePreservesStructuralIdentityWhenActivePaneUpdates` and `testMultiPaneSplitTreeMountsRealNavigationBarsAndNativeDividerHandle` appear in `passed_cases` in `summary.json`.
 - **Verify scoped tick isolation and same-note live sync.** Confirm `testSidebarRevisionTickSkipsPlainBodyEditsAndBumpsOnStructuralChanges`, `testSameNoteLiveSyncBetweenTwoEditorSessions`, and `testFlushHandlersInvokedOnFocusChangeCloseAndTabSwitch` appear in `passed_cases` in `summary.json`.
 - **Inspect proof artifacts and clean up.** Read `/tmp/verify-spiti-evidence/<timestamp>-split-panes/summary.json`, run `.agents/skills/verify-spiti/scripts/verify-spiti.sh cleanup`, and verify the evidence directory still exists.

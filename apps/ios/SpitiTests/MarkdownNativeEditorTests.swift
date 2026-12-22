@@ -943,7 +943,6 @@ final class MarkdownNativeEditorTests: XCTestCase {
         let path = store.createNote(inDirectory: "", title: "Draft", body: "# Draft\n\nInitial line\n")
         let initialText = store.text(for: path)
         _ = store.sidebarTree
-        _ = store.rootNoteIcon
         _ = store.pinnedEntries(for: .default)
         _ = store.pinnedViewSummariesByPath
 
@@ -1198,7 +1197,7 @@ final class MarkdownNativeEditorTests: XCTestCase {
             onPropertyChange: { _ in },
             imageProvider: { _ in nil },
             onEdit: { _, _, _ in true },
-            onOpenLinkedTarget: { _ in },
+            onOpenLinkedTarget: { _, _ in },
             onOpenCreatedPage: { _ in },
             onOpenPendingSubNote: { _ in },
             onOpenTag: { _ in },
@@ -1295,7 +1294,7 @@ final class MarkdownNativeEditorTests: XCTestCase {
                     onPropertyChange: { _ in },
                     imageProvider: { _ in nil },
                     onEdit: { _, _, _ in true },
-                    onOpenLinkedTarget: { _ in },
+                    onOpenLinkedTarget: { _, _ in },
                     onOpenCreatedPage: { _ in },
                     onOpenPendingSubNote: { _ in },
                     onOpenTag: { _ in },
@@ -1439,7 +1438,7 @@ final class MarkdownNativeEditorTests: XCTestCase {
                 onPropertyChange: { _ in },
                 imageProvider: { _ in nil },
                 onEdit: { _, _, _ in true },
-                onOpenLinkedTarget: { _ in },
+                onOpenLinkedTarget: { _, _ in },
                 onOpenCreatedPage: { _ in },
                 onOpenPendingSubNote: { _ in },
                 onOpenTag: { _ in },
@@ -1714,7 +1713,7 @@ final class MarkdownNativeEditorTests: XCTestCase {
                 accentUIColor: .systemBlue,
                 requestFocusToken: 0,
                 workspaceRevisionTick: 0,
-                resolveLinkedEntry: { _ in nil },
+                resolveLinkPresentation: { _ in nil },
                 onFocusChanged: { _ in },
                 onActiveStateChanged: onActiveStateChanged,
                 onOpenLink: { _ in },

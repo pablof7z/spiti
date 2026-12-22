@@ -217,15 +217,8 @@ struct LogicalPathCatalog {
         return logical == "/" ? "" : String(logical.dropFirst())
     }
 
-    func isRoot(storagePath: String) -> Bool {
-        logicalPath(forStorage: storagePath) == WorkspacePath.rootLogicalPath
-    }
-
     func isFolderReadme(forStorage storagePath: String) -> Bool {
-        if let entry = byLowerStorage[logicalPathComparisonKey(path: storagePath)] {
-            return entry.isFolderReadme
-        }
-        return WorkspacePath.isReadme(storagePath)
+        byLowerStorage[logicalPathComparisonKey(path: storagePath)]?.isFolderReadme ?? false
     }
 
     func resolveStoragePath(for path: CanonicalLogicalPath) -> String? {
@@ -263,6 +256,19 @@ struct LogicalPathCatalog {
         return storagePath
     }
 
+    func resolveChecklistLink(_ rawTarget: String, from sourceStoragePath: String) -> String? {
+        if let direct = resolveNoteLink(rawTarget, from: sourceStoragePath),
+           byLowerStorage[logicalPathComparisonKey(path: direct)] != nil {
+            return direct
+        }
+        guard !rawTarget.contains("/") else { return nil }
+        let companionDir = companionDirectory(forStorage: sourceStoragePath)
+        guard !companionDir.isEmpty else { return nil }
+        let trimmed = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stem = trimmed.lowercased().hasSuffix(".md") ? String(trimmed.dropLast(3)) : trimmed
+        return resolveStoragePath(forLogical: "/\(companionDir)/\(stem)")
+    }
+
     func resolveEmbedAsset(_ rawTarget: String, from sourceStoragePath: String) -> String? {
         resolver.resolveEmbedAsset(
             rawTarget: rawTarget,
@@ -271,19 +277,79 @@ struct LogicalPathCatalog {
     }
 }
 
+struct WorkspaceWebAddress: Equatable {
+    let url: URL
+
+    fileprivate init(url: URL) {
+        self.url = url
+    }
+}
+
+enum OpenableWorkspaceAddress {
+    case web(WorkspaceWebAddress)
+    case external(URL)
+
+    private static let registeredAppSchemes: Set<String> = {
+        let types = Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]] ?? []
+        return Set(types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }.map { $0.lowercased() })
+    }()
+
+    static func isRegisteredAppScheme(_ scheme: String) -> Bool {
+        registeredAppSchemes.contains(scheme.lowercased())
+    }
+
+    static func hasReservedScheme(_ input: String) -> Bool {
+        guard let colon = input.firstIndex(of: ":") else { return false }
+        let scheme = input[..<colon].lowercased()
+        switch scheme {
+        case "http", "https", "mailto", "tel", "sms", "ftp", "ssh":
+            return true
+        default:
+            return isRegisteredAppScheme(scheme) || workspaceLinkHasDocumentLocalScheme(target: input)
+        }
+    }
+
+    static func parse(_ input: String) -> Self? {
+        guard let address = workspaceLinkOpenableUri(target: input),
+              let url = URL(string: address) else { return nil }
+        switch url.scheme?.lowercased() {
+        case "http", "https":
+            return .web(WorkspaceWebAddress(url: url))
+        default:
+            return .external(url)
+        }
+    }
+
+    static func isLocalWebHost(_ host: String) -> Bool {
+        host == "localhost" || host == "127.0.0.1" || host == "::1" ||
+            host == "[::1]" || host.hasSuffix(".local")
+    }
+
+    static func bareWebAddress(from input: String) -> WorkspaceWebAddress? {
+        guard !input.isEmpty, !input.contains("://"),
+              input.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              !hasReservedScheme(input) else {
+            return nil
+        }
+        let authority = input.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+        let bareHost = authority.hasPrefix("[")
+            ? authority.prefix(through: authority.firstIndex(of: "]") ?? authority.startIndex).lowercased()
+            : authority.prefix { $0 != ":" }.lowercased()
+        let isLocalHost = isLocalWebHost(bareHost)
+        let scheme = isLocalHost ? "http" : "https"
+        guard case .web(let candidate) = parse("\(scheme)://\(input)"),
+              candidate.url.user == nil, let host = candidate.url.host,
+              isLocalHost || host.contains(".") || candidate.url.port != nil else {
+            return nil
+        }
+        return candidate
+    }
+}
+
 enum WorkspacePath {
     static let rootLogicalPath = "/"
-    static let rootStoragePath = "README.md"
     static let blankBrowserURLString = "about:blank"
     static let blankBrowserURL = URL(string: blankBrowserURLString)!
-
-    static func isRoot(_ path: String) -> Bool {
-        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed == rootLogicalPath {
-            return true
-        }
-        return trimmed.caseInsensitiveCompare(rootStoragePath) == .orderedSame
-    }
 
     static func normalize(_ input: String) -> String? {
         normalizeNotePath(path: input)
@@ -299,11 +365,6 @@ enum WorkspacePath {
 
     static func markdownDestination(for relativePath: String) -> String {
         formatMarkdownDestination(relativePath: relativePath)
-    }
-
-    fileprivate static func isReadme(_ path: String) -> Bool {
-        let last = path.split(separator: "/").last.map(String.init) ?? path
-        return last.caseInsensitiveCompare("README.md") == .orderedSame
     }
 
     static func isRelativeFilterPath(_ operand: String) -> Bool {
@@ -325,25 +386,13 @@ enum WorkspacePath {
     }
 
     static func isExternalURL(_ target: String) -> Bool {
-        let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let colon = trimmed.firstIndex(of: ":") else { return false }
-        let scheme = trimmed[..<colon].lowercased()
-        return ["http", "https", "mailto", "tel", "sms", "household-member", "spiti", "tts29"].contains(scheme)
+        target.contains(":") && isExternalUrl(target: target)
     }
 
-    /// Returns a validated `http` or `https` URL with a non-empty host.
-    /// Rejects non-web schemes (`file:`, `mailto:`, `tel:`, `sms:`, `spiti:`, `javascript:`, `data:`) and malformed strings.
+    /// Returns an absolute HTTP(S) URL for a browser pane.
     static func webURL(from target: String) -> URL? {
-        let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              let host = url.host,
-              !host.isEmpty else {
-            return nil
-        }
-        return url
+        guard case .web(let address) = OpenableWorkspaceAddress.parse(target) else { return nil }
+        return address.url
     }
 
     static func isBlankBrowserURL(_ url: URL) -> Bool {
@@ -363,65 +412,11 @@ enum WorkspacePath {
         return webURL(from: target)
     }
 
-    /// Parses user-typed location bar input into a navigable `http` or `https` URL.
-    /// Prepends `http://` for local hosts (`localhost`, `127.0.0.1`, `[::1]`, `*.local`)
-    /// and `https://` for other host-like inputs without an explicit scheme.
-    /// Rejects non-web schemes and inputs containing whitespace.
+    /// Parses user-typed browser location input, including a bare host and port.
     static func navigableWebURL(from input: String) -> URL? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
-            return nil
-        }
-
-        let lower = trimmed.lowercased()
-        if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
-            return webURL(from: trimmed)
-        }
-
-        // Reject any other explicit scheme (e.g., file://, ftp://, spiti://, javascript:, data:, mailto:).
-        if trimmed.contains("://") {
-            return nil
-        }
-        if let colonIndex = trimmed.firstIndex(of: ":") {
-            let prefix = String(trimmed[..<colonIndex]).lowercased()
-            let disallowedBareSchemes: Set<String> = [
-                "file", "javascript", "data", "mailto", "tel", "sms",
-                "about", "blob", "spiti", "household-member", "ftp", "ssh",
-            ]
-            if disallowedBareSchemes.contains(prefix) {
-                return nil
-            }
-        }
-
-        let authorityEnd = trimmed.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? trimmed.endIndex
-        let authority = String(trimmed[..<authorityEnd]).lowercased()
-        let hostWithoutPort: String = {
-            if authority.hasPrefix("["), let closeBracket = authority.firstIndex(of: "]") {
-                return String(authority[...closeBracket])
-            }
-            if let colon = authority.firstIndex(of: ":") {
-                return String(authority[..<colon])
-            }
-            return authority
-        }()
-
-        let isLocalHost = hostWithoutPort == "localhost"
-            || hostWithoutPort == "127.0.0.1"
-            || hostWithoutPort == "[::1]"
-            || hostWithoutPort.hasSuffix(".local")
-        let defaultScheme = isLocalHost ? "http://" : "https://"
-
-        guard let candidate = webURL(from: "\(defaultScheme)\(trimmed)") else {
-            return nil
-        }
-        let host = (candidate.host ?? "").lowercased()
-        let hasDot = host.contains(".")
-        let hasPort = candidate.port != nil
-        guard isLocalHost || hasDot || hasPort else {
-            return nil
-        }
-        return candidate
+        guard trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
+        return webURL(from: trimmed) ?? OpenableWorkspaceAddress.bareWebAddress(from: trimmed)?.url
     }
 
     static func displayHost(for url: URL) -> String {
@@ -455,17 +450,13 @@ enum WorkspacePath {
     )
 
     static func displayName(for path: String) -> String {
-        if isRoot(path) {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == rootLogicalPath {
             return "Notes"
         }
-        let parts = path.split(separator: "/").map(String.init)
-        let stem: String
-        if isReadme(path), parts.count >= 2 {
-            stem = parts[parts.count - 2]
-        } else {
-            let last = parts.last ?? path
-            stem = last.lowercased().hasSuffix(".md") ? String(last.dropLast(3)) : last
-        }
+        let parts = trimmed.split(separator: "/").map(String.init)
+        let last = parts.last ?? trimmed
+        let stem = last.lowercased().hasSuffix(".md") ? String(last.dropLast(3)) : last
         return formatDisplayStem(stem)
     }
 
@@ -500,12 +491,11 @@ enum WorkspacePath {
     /// Basename including extension (e.g. `projects/untitled.md` -> `untitled.md`).
     static func fileName(for path: String) -> String {
         let trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !trimmed.isEmpty else { return rootStoragePath }
+        guard !trimmed.isEmpty else { return "" }
         return trimmed.split(separator: "/").last.map(String.init) ?? trimmed
     }
 
-    /// Logical parent container directory (e.g. `trips/athens/hotels.md` -> `"trips/athens"`,
-    /// `trips/README.md` -> `""`, `README.md` -> `""`).
+    /// Logical parent container directory (e.g. `trips/athens/hotels.md` -> `"trips/athens"`).
     static func parentContainerDirectory(for path: String, in catalog: LogicalPathCatalog) -> String {
         catalog.containingDirectory(forStorage: path)?.relativeDirectoryPath ?? ""
     }
@@ -513,7 +503,7 @@ enum WorkspacePath {
     static func fileStem(for path: String, in catalog: LogicalPathCatalog) -> String {
         let logical = catalog.logicalPath(forStorage: path)
         if logical == "/" {
-            return "README"
+            return ""
         }
         return logical.split(separator: "/").last.map(String.init) ?? String(logical.dropFirst())
     }

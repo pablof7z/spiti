@@ -12,9 +12,7 @@ object WorkspacePath {
 
     fun logicalDirectoryPath(relativeDirectory: String): String = "/${relativeDirectory.trim('/')}"
 
-    private val externalSchemes: Set<String> = setOf(
-        "http", "https", "mailto", "tel", "sms", "household-member", "spiti", "tts29"
-    )
+    private val absoluteUriPrefix = Regex("""\A\p{IsWhite_Space}*[A-Za-z][A-Za-z0-9+.-]*:""")
     private val illegalComponentChars: Set<Char> = setOf(
         '\\', '<', '>', ':', '"', '|', '?', '*'
     )
@@ -134,13 +132,8 @@ object WorkspacePath {
     fun presenceKey(path: String): String =
         (normalize(path) ?: path).trim('/').lowercase(Locale.ROOT)
 
-    fun isExternalURL(target: String): Boolean {
-        val trimmed = target.trim()
-        val colon = trimmed.indexOf(':')
-        if (colon <= 0) return false
-        val scheme = trimmed.substring(0, colon).lowercase()
-        return scheme in externalSchemes
-    }
+    /** RFC 3986 scheme syntax after leading Unicode White_Space, like NotesPeer. */
+    fun isExternalURL(target: String): Boolean = absoluteUriPrefix.containsMatchIn(target)
 
     /** Existing paths in the shared logical namespace, including the two forms of a folder README. */
     class Catalog(paths: Iterable<String>) {

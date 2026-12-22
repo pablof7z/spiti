@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 import XCTest
@@ -168,9 +169,15 @@ final class MarkdownBlockRendererTests: XCTestCase {
             context: MarkdownBlockRenderContext(
                 appearance: .default,
                 accentColor: .orange,
-                resolveLinkedEntry: { entries[$0] },
-                resolveEntryIconImage: { _ in nil },
-                onOpenLink: { _ in }
+                resolveLinkPresentation: { target in
+                    guard let entry = entries[target] else { return nil }
+                    return PluginLinkPresentation(
+                        title: entry.title,
+                        subtitle: entry.shortDescription,
+                        icon: entry.icon.map(PluginIcon.text)
+                    )
+                },
+                onOpenLink: { _, _ in }
             )
         )
 

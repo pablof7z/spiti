@@ -3,7 +3,6 @@ import SwiftUI
 
 enum WorkspaceSidebarSelection: Hashable {
     case empty
-    case home
     case search
     case note(path: String)
     case newDraft(NewNoteDraft)
@@ -14,8 +13,6 @@ enum WorkspaceSidebarSelection: Hashable {
 
     var activeNotePath: String? {
         switch self {
-        case .home:
-            return WorkspacePath.rootStoragePath
         case .note(let path):
             return path
         case .empty, .search, .newDraft, .web, .pluginPane, .whatsNew, .pendingUpdates:
@@ -47,7 +44,7 @@ enum WorkspaceSidebarSelection: Hashable {
         switch self {
         case .whatsNew, .pendingUpdates:
             return true
-        case .empty, .home, .search, .note, .newDraft, .web, .pluginPane:
+        case .empty, .search, .note, .newDraft, .web, .pluginPane:
             return false
         }
     }
@@ -106,6 +103,7 @@ struct WorkspaceSplitView: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @AppStorage("spiti.notePropertiesInspectorOpen") private var persistedInspectorOpen = false
     @State private var propertiesInspector = WorkspacePropertiesInspectorController()
+    @State private var hoverPreviewController = NavigationHoverPreviewController()
     @State private var expandedNodeIDs: Set<String> = []
     @State private var hoistState = WorkspaceSidebarHoistState()
     @State private var pendingSidebarNavigationTarget: WorkspaceSidebarSelection?
@@ -117,6 +115,7 @@ struct WorkspaceSplitView: View {
     @State private var toolbarActions = WorkspaceSplitToolbarActionsBox()
     #if targetEnvironment(macCatalyst)
     @State private var macTopBarHeight: CGFloat = 0
+    @State private var macBottomAccessoryHeight: CGFloat = 0
     @State private var macSplitContainerSize: CGSize = .zero
     @StateObject private var hookErrorMonitor = MacHookErrorMonitor()
     #endif
@@ -154,6 +153,11 @@ struct WorkspaceSplitView: View {
             toolbarActions.onShowSettings = onShowSettings
             toolbarActions.onGoBack = onGoBack
             toolbarActions.onGoForward = onGoForward
+            toolbarActions.onToggleSidebar = {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    columnVisibility = (columnVisibility == .detailOnly) ? .all : .detailOnly
+                }
+            }
         }()
 
         Group {
@@ -167,6 +171,9 @@ struct WorkspaceSplitView: View {
                         )
                 } detail: {
                     splitDetailContent
+                        #if targetEnvironment(macCatalyst)
+                        .navigationHoverPreviewHost(controller: hoverPreviewController, containerSize: macSplitContainerSize)
+                        #endif
                         .inspector(isPresented: inspectorPresentedBinding()) {
                             propertiesInspectorContent
                         }
@@ -174,10 +181,17 @@ struct WorkspaceSplitView: View {
                 .navigationSplitViewStyle(.balanced)
             } else {
                 splitDetailContent
+                    #if targetEnvironment(macCatalyst)
+                    .navigationHoverPreviewHost(controller: hoverPreviewController, containerSize: macSplitContainerSize)
+                    #endif
             }
         }
         .environment(propertiesInspector)
+        .environment(\.navigationHoverPreview, hoverPreviewController)
         .onChange(of: selection) { _, newValue in
+            #if targetEnvironment(macCatalyst)
+            hoverPreviewController.clear()
+            #endif
             detailNavPath = []
             if showsSidebar {
                 let handledBySidebar = pendingSidebarNavigationTarget == newValue
@@ -186,8 +200,7 @@ struct WorkspaceSplitView: View {
                     hoistState.applyNavigation(
                         selection: newValue,
                         origin: .detailNavigation,
-                        tree: tree,
-                        pinnedPathsLower: pinnedPathsLower
+                        tree: tree
                     )
                 }
                 expandAncestorsIfNeeded(for: newValue, in: tree)
@@ -197,7 +210,6 @@ struct WorkspaceSplitView: View {
             if showsSidebar {
                 hoistState.reconcile(
                     tree: tree,
-                    pinnedPathsLower: pinnedPathsLower,
                     currentSelectionNotePath: selection?.activeNotePath
                 )
                 expandAncestorsIfNeeded(for: selection, in: tree)
@@ -212,8 +224,7 @@ struct WorkspaceSplitView: View {
                 hoistState.applyNavigation(
                     selection: selection,
                     origin: .sidebar,
-                    tree: tree,
-                    pinnedPathsLower: pinnedPathsLower
+                    tree: tree
                 )
                 expandAncestorsIfNeeded(for: selection, in: tree)
             }
@@ -236,6 +247,12 @@ struct WorkspaceSplitView: View {
                 hookErrorMonitor.stop()
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            hoverPreviewController.clear()
+        }
+        .onChange(of: layoutController?.activeTabID) { _, _ in
+            hoverPreviewController.clear()
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             if showsSidebar {
                 hookErrorMonitor.refresh()
@@ -254,15 +271,20 @@ struct WorkspaceSplitView: View {
         .confirmationDialog(
             pendingDeletePaths.count == 1
                 ? "Delete “\(WorkspacePath.displayName(for: pendingDeletePaths[0]))”?"
-                : "Delete \(pendingDeletePaths.count) notes?",
+                : "Delete \(pendingDeletePaths.count) items?",
             isPresented: Binding(
                 get: { !pendingDeletePaths.isEmpty },
                 set: { if !$0 { pendingDeletePaths = [] } }
             ),
             titleVisibility: .visible
         ) {
+            let singleIsMount = pendingDeletePaths.count == 1
+                && store.pluginHost.mountPoint(at: pendingDeletePaths[0]) != nil
+            let allAreNotes = pendingDeletePaths.allSatisfy { store.exists($0) }
             Button(
-                pendingDeletePaths.count == 1 ? "Delete Note" : "Delete \(pendingDeletePaths.count) Notes",
+                pendingDeletePaths.count == 1
+                    ? (singleIsMount ? "Delete Path" : "Delete Note")
+                    : (allAreNotes ? "Delete \(pendingDeletePaths.count) Notes" : "Delete \(pendingDeletePaths.count) Items"),
                 role: .destructive
             ) {
                 let pathsToDelete = pendingDeletePaths
@@ -270,7 +292,11 @@ struct WorkspaceSplitView: View {
                 performSidebarDelete(pathsToDelete)
             }
         } message: {
-            Text("Linked notes will stay in the workspace.")
+            if pendingDeletePaths.allSatisfy({ store.pluginHost.mountPoint(at: $0) != nil && !store.exists($0) }) {
+                Text("This removes the mounted path from this workspace.")
+            } else {
+                Text("Linked notes will stay in the workspace.")
+            }
         }
         .sheet(isPresented: Binding(
             get: { appearanceTarget != nil },
@@ -307,8 +333,7 @@ struct WorkspaceSplitView: View {
                 hoistState.applyNavigation(
                     selection: selection,
                     origin: .sidebar,
-                    tree: store.sidebarTree,
-                    pinnedPathsLower: pinnedPathsLower
+                    tree: store.sidebarTree
                 )
             }
         }
@@ -416,8 +441,6 @@ struct WorkspaceSplitView: View {
 
     @ViewBuilder
     private func sidebar(tree: [WorkspaceSidebarNode]) -> some View {
-        let rootIcon = store.rootNoteIcon
-        let isRootUnseen = store.unseenPaths.contains(WorkspacePath.rootStoragePath.lowercased())
         let activeLayout = activeLayoutDefinition
         let projection = WorkspaceSidebarTree.project(
             tree: tree,
@@ -427,16 +450,16 @@ struct WorkspaceSplitView: View {
         let customLayouts = store.layouts.filter { !$0.id.isDefault }
 
         #if targetEnvironment(macCatalyst)
-        let extraInsets = UIEdgeInsets(top: macTopBarHeight, left: 0, bottom: 0, right: 0)
+        let extraInsets = UIEdgeInsets(top: macTopBarHeight, left: 0, bottom: macBottomAccessoryHeight, right: 0)
         #else
         let extraInsets: UIEdgeInsets = .zero
         #endif
 
         let outline = WorkspaceSidebarOutlineView(
+            groupTitle: resolvedGroupTitle,
             tree: projection.nodes,
             pinnedViewSummariesByPath: store.sidebarPinnedViewSummariesByPath,
             pinnedItems: store.pinnedEntries(for: resolvedActiveLayoutID),
-            rootIcon: rootIcon,
             assetRevisionTick: store.assetRevisionTick,
             quickActionsRevisionTick: store.quickActionsRevisionTick,
             unseenPaths: store.activeUnseenPaths,
@@ -454,6 +477,8 @@ struct WorkspaceSplitView: View {
             selection: $selection,
             expandedNodeIDs: sidebarExpandedBinding,
             isMultiRoot: projection.isMultiRoot,
+            scopedRootDirectory: projection.scopedRootDirectory,
+            scopedRootNodeID: projection.scopedRootNodeID,
             emptyRootsLayoutName: projection.isMissingAllConfiguredRoots ? activeLayout.name : nil,
             onAddRootsForEmptyLayout: projection.isMissingAllConfiguredRoots ? { onEditLayout?(activeLayout) } : nil,
             onSwitchToDefaultLayout: projection.isMissingAllConfiguredRoots ? { onSelectLayout?(.default) } : nil,
@@ -465,37 +490,26 @@ struct WorkspaceSplitView: View {
                 hoistState.applyNavigation(
                     selection: selection,
                     origin: .breadcrumbOverride(targetRootPath),
-                    tree: tree,
-                    pinnedPathsLower: pinnedPathsLower
+                    tree: tree
                 )
                 expandAncestorsIfNeeded(for: selection, in: tree)
             },
             onSelect: { target in
-                #if targetEnvironment(macCatalyst)
-                if handleMacModifiedOpen(target: target, sourcePaneID: nil) { return }
-                #endif
                 pendingSidebarNavigationTarget = selection == target ? nil : target
                 hoistState.applyNavigation(
                     selection: target,
                     origin: .sidebar,
-                    tree: tree,
-                    pinnedPathsLower: pinnedPathsLower
+                    tree: tree
                 )
                 onSelectHistoryTarget(target)
             },
             onOpenPinned: { entry in
-                let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(entry.path)
-                    ? .home
-                    : .note(path: entry.path)
-                #if targetEnvironment(macCatalyst)
-                if handleMacModifiedOpen(target: target, sourcePaneID: nil) { return }
-                #endif
+                let target: WorkspaceSidebarSelection = .note(path: entry.path)
                 pendingSidebarNavigationTarget = selection == target ? nil : target
                 hoistState.applyNavigation(
                     selection: target,
                     origin: .sidebar,
-                    tree: tree,
-                    pinnedPathsLower: pinnedPathsLower
+                    tree: tree
                 )
                 onOpenEntry(entry.path)
             },
@@ -506,7 +520,7 @@ struct WorkspaceSplitView: View {
             onCreateContact: onCreateContact,
             onCreateView: onCreateView,
             onDeleteNotes: { paths in
-                let existing = paths.filter { store.exists($0) }
+                let existing = paths.filter { store.canDeletePath($0) }
                 if !existing.isEmpty {
                     pendingDeletePaths = existing
                 }
@@ -529,39 +543,17 @@ struct WorkspaceSplitView: View {
                     handler(resolved, nil)
                 }
             },
-            onOpenInSplit: layoutController.map { controller in
-                { target, axis in
-                    #if targetEnvironment(macCatalyst)
-                    WorkspaceNavigator.execute(
-                        selection: target,
-                        disposition: .split(axis == .vertical ? .right : .down),
-                        sourcePaneID: nil,
-                        controller: controller,
-                        availableSize: macSplitContainerSize,
-                        openExternalURL: { openURL($0) },
-                        openInNewWindow: onOpenInNewWindow.map { handler in { sel, focus in handler(sel, focus, nil) } }
-                    )
-                    #else
-                    controller.splitActivePane(axis: axis, opening: target, availableSize: nil)
-                    #endif
-                }
-            },
-            onOpenInNewTab: layoutController.map { controller in
-                { target in
-                    controller.createTab(opening: target)
-                }
-            },
-            onOpenInNewWindow: {
+            onOpenWithDisposition: {
                 #if targetEnvironment(macCatalyst)
-                return onOpenInNewWindow.map { handler in
-                    { target in
-                        handler(target, false, nil)
-                    }
+                guard let controller = layoutController else { return nil }
+                return { target, disposition in
+                    handleMacOpenSelection(target, disposition: disposition, sourcePaneID: nil, controller: controller)
                 }
                 #else
                 return nil
                 #endif
             }(),
+            pathCatalog: store.pathCatalog,
             extraContentInsets: extraInsets
         )
 
@@ -570,47 +562,30 @@ struct WorkspaceSplitView: View {
             .ignoresSafeArea()
             .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
             .toolbar(removing: .sidebarToggle)
-            .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button(action: onShowSettings) {
-                        Label("Settings", systemImage: "gearshape")
-                    }
-                    .buttonStyle(.plain)
-                    .help("Settings (⌘,)")
-                    .accessibilityLabel("Settings, \(resolvedGroupTitle)")
-                    .accessibilityIdentifier("sidebar-settings-button")
-
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            columnVisibility = (columnVisibility == .detailOnly) ? .all : .detailOnly
-                        }
-                    } label: {
-                        Label("Toggle Sidebar", systemImage: "sidebar.left")
-                    }
-                    .buttonStyle(.plain)
-                    .help("Toggle Sidebar")
-                    .accessibilityLabel("Toggle Sidebar")
-                    .accessibilityIdentifier("mac-toggle-sidebar-button")
-                }
-                .sharedBackgroundVisibility(.hidden)
-            }
+            .modifier(
+                MacSidebarToolbarModifier(
+                    groupTitle: resolvedGroupTitle,
+                    actions: toolbarActions
+                )
+            )
             .safeAreaBar(edge: .top, spacing: 0) {
                 SidebarGroupSwitcherView(
                     groupTitle: resolvedGroupTitle,
-                    rootIcon: rootIcon,
                     joinedGroups: joinedGroups,
                     activeGroupLocation: activeGroupLocation,
-                    hasUnreadRoot: isRootUnseen,
                     style: .macHeader,
                     accessibilityID: "sidebar-group-switcher",
                     layouts: store.layouts,
                     activeLayoutID: resolvedActiveLayoutID,
+                    sidebarTree: tree,
+                    folderIconImage: { store.folderIconImage(forDirectory: $0) },
+                    noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
                     onSelectLayout: onSelectLayout,
                     onSwitchGroup: onSwitchGroup,
                     onOpenSettings: onShowSettings,
                     onOpenGroupInNewWindow: onOpenGroupInNewWindow
                 )
-                .padding(.trailing, 52)
+                .padding(.trailing, 32)
                 .overlay(alignment: .trailing) {
                     WorkspaceDownloadIndicator(download: sync.download)
                 }
@@ -618,6 +593,12 @@ struct WorkspaceSplitView: View {
                 .padding(.top, 2)
                 .padding(.bottom, 4)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { macTopBarHeight = $0 }
+            }
+            .safeAreaBar(edge: .bottom, spacing: 0) {
+                SidebarAccessoriesHostView(
+                    pluginHost: store.pluginHost,
+                    onHeightChange: { macBottomAccessoryHeight = $0 }
+                )
             }
         #else
         outline
@@ -643,6 +624,7 @@ struct WorkspaceSplitView: View {
                     SidebarLayoutsMenuSection(
                         layouts: store.layouts,
                         activeLayoutID: resolvedActiveLayoutID,
+                        sidebarTree: tree,
                         onSelectLayout: onSelectLayout
                     )
                 }
@@ -693,7 +675,8 @@ struct WorkspaceSplitView: View {
         let iconImage: UIImage?
         let systemImage: String?
         let hidesTitle: Bool
-        let open: (() -> Void)?
+        let hoverTarget: NavigationHoverTarget?
+        let open: ((OpenDisposition) -> Void)?
 
         init(
             title: String,
@@ -701,13 +684,15 @@ struct WorkspaceSplitView: View {
             iconImage: UIImage? = nil,
             systemImage: String? = nil,
             hidesTitle: Bool = false,
-            open: (() -> Void)? = nil
+            hoverTarget: NavigationHoverTarget? = nil,
+            open: ((OpenDisposition) -> Void)? = nil
         ) {
             self.title = title
             self.icon = icon
             self.iconImage = iconImage
             self.systemImage = systemImage
             self.hidesTitle = hidesTitle
+            self.hoverTarget = hoverTarget
             self.open = open
         }
     }
@@ -742,14 +727,14 @@ struct WorkspaceSplitView: View {
     }
 
     private var rootBreadcrumbDestination: WorkspaceDestination? {
-        macBreadcrumbDestination(for: selection ?? .home)
+        macBreadcrumbDestination(for: selection ?? (store.defaultSelection))
     }
 
     private func buildMacBreadcrumbs(
         for destination: WorkspaceDestination,
-        onOpenHome: @escaping () -> Void,
-        onOpenParent: @escaping (WorkspaceHierarchyTarget) -> Void,
-        onOpenPath: @escaping (String) -> Void
+        onOpenHome: @escaping (OpenDisposition) -> Void,
+        onOpenParent: @escaping (WorkspaceHierarchyTarget, OpenDisposition) -> Void,
+        onOpenPath: @escaping (String, OpenDisposition) -> Void
     ) -> [MacBreadcrumb]? {
         let path: String?
         let draftDirectory: String?
@@ -764,11 +749,6 @@ struct WorkspaceSplitView: View {
             draftDirectory = draft.directory
             draftTitle = draft.displayTitle
         case .search, .web:
-            return nil
-        }
-
-        // Never show the workspace name / root note in breadcrumbs.
-        if let path, WorkspacePath.isRoot(path) {
             return nil
         }
 
@@ -788,7 +768,7 @@ struct WorkspaceSplitView: View {
             sidebarTree: store.sidebarTree
         )
         let activeHoistRootPath = showsSidebar
-            ? hoistState.activeContext(in: store.sidebarTree)?.rootNode.notePath
+            ? hoistState.activeContext(in: store.sidebarTree, groupTitle: resolvedGroupTitle)?.rootNode.notePath
             : nil
         let adjusted = Self.hoistAdjustedParents(
             parents: hierarchy.parents,
@@ -796,14 +776,19 @@ struct WorkspaceSplitView: View {
             hoistRootPath: activeHoistRootPath
         )
         if adjusted.isHoistedMatch {
-            let rootIcon = store.rootNoteIcon
-            let rootIconImage = store.noteIconImage(forPath: WorkspacePath.rootStoragePath, frontmatterIcon: rootIcon)
             crumbs.append(MacBreadcrumb(
-                title: "Home",
-                icon: rootIcon,
-                iconImage: rootIconImage,
+                title: resolvedGroupTitle,
+                icon: nil,
+                iconImage: nil,
                 systemImage: "house",
                 hidesTitle: true,
+                hoverTarget: .sidebarSelection(
+                    id: "breadcrumb-home",
+                    selection: store.defaultSelection,
+                    catalog: store.pathCatalog,
+                    surface: .breadcrumb,
+                    visibility: .modifiersOnly
+                ),
                 open: onOpenHome
             ))
         }
@@ -814,8 +799,35 @@ struct WorkspaceSplitView: View {
                 }
                 return nil
             }()
-            return MacBreadcrumb(title: parent.title, icon: parent.icon, iconImage: parentImage) {
-                onOpenParent(parent.target)
+            let parentHoverTarget: NavigationHoverTarget? = {
+                switch parent.target {
+                case .note(let parentPath):
+                    return .note(
+                        id: "breadcrumb-parent-\(parentPath)",
+                        storagePath: parentPath,
+                        catalog: store.pathCatalog,
+                        surface: .breadcrumb,
+                        visibility: .modifiersOnly
+                    )
+                case .contactsRoot:
+                    return contactsViewPath.map {
+                        .note(
+                            id: "breadcrumb-contacts-\($0)",
+                            storagePath: $0,
+                            catalog: store.pathCatalog,
+                            surface: .breadcrumb,
+                            visibility: .modifiersOnly
+                        )
+                    }
+                }
+            }()
+            return MacBreadcrumb(
+                title: parent.title,
+                icon: parent.icon,
+                iconImage: parentImage,
+                hoverTarget: parentHoverTarget
+            ) { disposition in
+                onOpenParent(parent.target, disposition)
             }
         }
         if let draftTitle {
@@ -828,8 +840,19 @@ struct WorkspaceSplitView: View {
             let title = WorkspaceArchiveDisplay.titled(rawTitle, isArchived: entry?.isArchived ?? false)
             let icon = currentSibling?.icon ?? entry?.icon
             let iconImage = store.noteIconImage(forPath: path, frontmatterIcon: icon)
-            crumbs.append(MacBreadcrumb(title: title, icon: icon, iconImage: iconImage) {
-                onOpenPath(path)
+            crumbs.append(MacBreadcrumb(
+                title: title,
+                icon: icon,
+                iconImage: iconImage,
+                hoverTarget: .note(
+                    id: "breadcrumb-current-\(path)",
+                    storagePath: path,
+                    catalog: store.pathCatalog,
+                    surface: .breadcrumb,
+                    visibility: .modifiersOnly
+                )
+            ) { disposition in
+                onOpenPath(path, disposition)
             })
         }
         return crumbs.isEmpty ? nil : crumbs
@@ -848,15 +871,52 @@ struct WorkspaceSplitView: View {
         guard let destination,
               let crumbs = buildMacBreadcrumbs(
                   for: destination,
-                  onOpenHome: {
+                  onOpenHome: { disposition in
+                      if disposition != .currentPane, let layoutController {
+                          handleMacOpenSelection(store.defaultSelection, disposition: disposition, sourcePaneID: nil, controller: layoutController)
+                          return
+                      }
                       detailNavPath = []
-                      selection = .home
+                      selection = store.defaultSelection
                   },
-                  onOpenParent: { target in
+                  onOpenParent: { target, disposition in
+                      if disposition != .currentPane, let layoutController {
+                          switch target {
+                          case .note(let parentPath):
+                              handleMacResolvedNoteOpen(
+                                  WorkspaceResolvedNoteTarget(path: parentPath),
+                                  disposition: disposition,
+                                  sourcePaneID: nil,
+                                  controller: layoutController
+                              )
+                              return
+                          case .contactsRoot:
+                              if let contactsViewPath {
+                                  handleMacResolvedNoteOpen(
+                                      WorkspaceResolvedNoteTarget(path: contactsViewPath),
+                                      disposition: disposition,
+                                      sourcePaneID: nil,
+                                      controller: layoutController
+                                  )
+                                  return
+                              }
+                          }
+                      }
                       detailNavPath = []
                       handleJumpToHierarchy(target)
                   },
-                  onOpenPath: { onOpenEntry($0) }
+                  onOpenPath: { path, disposition in
+                      if disposition != .currentPane, let layoutController {
+                          handleMacResolvedNoteOpen(
+                              WorkspaceResolvedNoteTarget(path: path),
+                              disposition: disposition,
+                              sourcePaneID: nil,
+                              controller: layoutController
+                          )
+                          return
+                      }
+                      onOpenEntry(path)
+                  }
               )
         else {
             return nil
@@ -939,14 +999,24 @@ struct WorkspaceSplitView: View {
                 let crumb = breadcrumbs[index]
                 let isCurrent = (index == breadcrumbs.count - 1)
                 if !isCurrent, let open = crumb.open {
-                    breadcrumbLabel(crumb, isCurrent: false)
-                        .contentShape(Rectangle())
-                        .onTapGesture(perform: open)
-                        .help(crumb.title)
-                        .accessibilityLabel(crumb.title)
-                        .accessibilityAddTraits(.isButton)
-                        .accessibilityAction { open() }
-                        .layoutPriority(0)
+                    Group {
+                        if let hoverTarget = crumb.hoverTarget {
+                            NavigationTargetButton(target: hoverTarget, action: open) {
+                                breadcrumbLabel(crumb, isCurrent: false)
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            Button {
+                                open(.currentPane)
+                            } label: {
+                                breadcrumbLabel(crumb, isCurrent: false)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .help(crumb.title)
+                    .accessibilityLabel(crumb.title)
+                    .layoutPriority(0)
                 } else {
                     breadcrumbLabel(crumb, isCurrent: isCurrent)
                         .layoutPriority(1)
@@ -975,48 +1045,14 @@ struct WorkspaceSplitView: View {
     }
     #endif
 
-    @ViewBuilder
-    private func outOfScopeBanner(for paneSelection: WorkspaceSidebarSelection?) -> some View {
-        let scope = activeLayoutScope
-        if !scope.isFullVault,
-           let notePath = paneSelection?.activeNotePath,
-           !scope.contains(path: notePath, in: store.pathCatalog) {
-            let suggested = scope.suggestedRootToAdd(forOutOfScopePath: notePath, in: store.pathCatalog)
-            let suggestedTitle: String? = suggested.map { rootPath in
-                WorkspaceSidebarTree.node(forLogicalPath: rootPath, in: store.sidebarTree)?.title
-                    ?? WorkspacePath.displayName(forDirectory: CanonicalLogicalPath(rootPath).relativeDirectoryPath)
-            }
-            OutOfScopeBannerView(
-                layoutName: activeLayoutDefinition.name,
-                suggestedRootTitle: suggestedTitle,
-                onAddRoot: {
-                    if let suggested {
-                        onAddRootToLayout?(suggested, resolvedActiveLayoutID)
-                    }
-                },
-                onSwitchToDefault: {
-                    onSelectLayout?(.default)
-                }
-            )
-        }
-    }
-
     #if targetEnvironment(macCatalyst)
     @ViewBuilder
     private func detailPane(leadingToolbar: EquatableToolbarContent? = nil) -> some View {
         detailPaneNavigationStack {
             detailRootContent
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    outOfScopeBanner(for: selection)
-                }
                 .modifier(
                     MacDetailLeadingToolbarModifier(
                         showsSidebarToggle: showsSidebar && columnVisibility == .detailOnly,
-                        onToggleSidebar: {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                columnVisibility = .all
-                            }
-                        },
                         canGoBack: canGoBack,
                         canGoForward: canGoForward,
                         showsLeadingSpacer: canGoBack || canGoForward,
@@ -1031,9 +1067,6 @@ struct WorkspaceSplitView: View {
     private var detailPane: some View {
         detailPaneNavigationStack {
             detailRootContent
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    outOfScopeBanner(for: selection)
-                }
         }
     }
     #endif
@@ -1052,7 +1085,9 @@ struct WorkspaceSplitView: View {
         detailPaneNavBox.onOpenPath = { logicalPath, _ in
             switch store.resolveTarget(forLogicalPath: logicalPath) {
             case .root:
-                detailNavPath.append(.file(path: WorkspacePath.rootStoragePath, autoFocus: false))
+                if let startPath = store.resolvedStartPageStoragePath {
+                    detailNavPath.append(.file(path: startPath, autoFocus: false))
+                }
             case .virtualPlugin(let path):
                 detailNavPath.append(.file(path: path, autoFocus: false))
             case .note(let storagePath, _):
@@ -1062,10 +1097,16 @@ struct WorkspaceSplitView: View {
             }
         }
         detailPaneNavBox.onOpenURL = { url in
-            WorkspaceNavigator.openExternalURL(url, surface: .note, openURL: openURL)
+            WorkspaceNavigator.openExternalURL(
+                url,
+                surface: .note,
+                pluginHost: store.pluginHost,
+                pluginNavigation: detailPaneNavBox,
+                openURL: openURL
+            )
         }
-        detailPaneNavBox.onOpenPluginPane = { descriptor, _ in
-            onSelectHistoryTarget(.pluginPane(descriptor))
+        detailPaneNavBox.onOpenPluginTarget = { target, _, _ in
+            onSelectHistoryTarget(.pluginPane(target.descriptor))
         }
         return detailPaneNavBox
     }
@@ -1082,7 +1123,7 @@ struct WorkspaceSplitView: View {
             let target: WorkspaceSidebarSelection
             switch store.resolveTarget(forLogicalPath: logicalPath) {
             case .root:
-                target = .home
+                target = store.defaultSelection
             case .virtualPlugin(let path):
                 target = .note(path: path)
             case .note(let storagePath, _):
@@ -1115,25 +1156,20 @@ struct WorkspaceSplitView: View {
             WorkspaceNavigator.openExternalURL(
                 url,
                 surface: .note,
+                pluginHost: store.pluginHost,
+                pluginNavigation: box,
                 openURL: openURL,
                 openWebLink: { webURL, disposition in
                     handleMacOpenWebLink(url: webURL, disposition: disposition, sourcePaneID: paneID)
                 }
             )
         }
-        box.onOpenPluginPane = { descriptor, disposition in
-            let target = WorkspaceSidebarSelection.pluginPane(descriptor)
-            let modifiers = disposition == nil ? MacKeyModifiers.consumeCurrent() : []
-            let resolvedDisposition = WorkspaceNavigationPolicy.resolve(
-                selection: target,
+        box.onOpenPluginTarget = { target, disposition, revealIfOpen in
+            WorkspaceNavigator.openPluginTarget(
+                target,
+                disposition: disposition,
+                revealIfOpen: revealIfOpen,
                 surface: .note,
-                modifiers: modifiers,
-                modifierMap: KeymapStore.shared.navigationModifiers,
-                explicitDisposition: disposition?.openDisposition
-            )
-            WorkspaceNavigator.execute(
-                selection: target,
-                disposition: resolvedDisposition,
                 sourcePaneID: paneID,
                 controller: controller,
                 availableSize: macSplitContainerSize.width > 0 ? macSplitContainerSize : nil,
@@ -1189,12 +1225,8 @@ struct WorkspaceSplitView: View {
 
     @ViewBuilder
     private var detailRootContent: some View {
-        switch selection ?? .home {
-        case .empty:
-            Color(.systemBackground)
-                .ignoresSafeArea()
-                .navigationTitle("")
-                .accessibilityIdentifier("workspace-empty-detail")
+        let effectiveSelection = selection ?? (store.defaultSelection)
+        switch effectiveSelection {
         case .note(let path) where store.pluginHost.isKnownVirtualOrUnavailablePath(path):
             WorkspacePluginContentView(
                 logicalPath: path,
@@ -1203,22 +1235,13 @@ struct WorkspaceSplitView: View {
                 pluginHost: store.pluginHost,
                 onOpenPluginSettings: onShowSettings
             )
-        case .home, .note, .newDraft:
-            let documentRoute: (path: String?, draft: NewNoteDraft?, isRoot: Bool, autoFocus: Bool, onDraftCommitted: ((String) -> Void)?) = {
-                switch selection ?? .home {
-                case .home:
-                    return (
-                        WorkspacePath.rootStoragePath,
-                        nil,
-                        true,
-                        pendingAutoFocusPath == WorkspacePath.rootStoragePath,
-                        nil
-                    )
+        case .note, .newDraft:
+            let documentRoute: (path: String?, draft: NewNoteDraft?, autoFocus: Bool, onDraftCommitted: ((String) -> Void)?) = {
+                switch effectiveSelection {
                 case .note(let path):
                     return (
                         path,
                         nil,
-                        false,
                         pendingAutoFocusPath == path,
                         nil
                     )
@@ -1226,7 +1249,6 @@ struct WorkspaceSplitView: View {
                     return (
                         nil,
                         draft,
-                        false,
                         true,
                         { createdPath in
                             pendingAutoFocusPath = createdPath
@@ -1234,13 +1256,13 @@ struct WorkspaceSplitView: View {
                         }
                     )
                 default:
-                    return (WorkspacePath.rootStoragePath, nil, true, false, nil)
+                    let fallbackPath = store.resolvedStartPageStoragePath ?? ""
+                    return (fallbackPath, nil, false, nil)
                 }
             }()
             WorkspaceDocumentScreen(
                 path: documentRoute.path,
                 draft: documentRoute.draft,
-                isRoot: documentRoute.isRoot,
                 autoFocus: documentRoute.autoFocus,
                 showsBackButton: false,
                 store: store,
@@ -1270,9 +1292,7 @@ struct WorkspaceSplitView: View {
                 },
                 onOpenInSplit: layoutController.map { controller in
                     { targetPath, autoFocus in
-                        let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(targetPath)
-                            ? .home
-                            : .note(path: targetPath)
+                        let target: WorkspaceSidebarSelection = .note(path: targetPath)
                         #if targetEnvironment(macCatalyst)
                         WorkspaceNavigator.execute(
                             selection: target,
@@ -1378,6 +1398,14 @@ struct WorkspaceSplitView: View {
             )
             #endif
 
+        case .empty:
+            ContentUnavailableView(
+                "No Notes Yet",
+                systemImage: "doc.text",
+                description: Text("Create a note to get started.")
+            )
+            .accessibilityIdentifier("empty-workspace-view")
+
         case .whatsNew(let markdown):
             #if targetEnvironment(macCatalyst)
             MacWhatsNewTabView(markdown: markdown, store: store)
@@ -1439,33 +1467,12 @@ struct WorkspaceSplitView: View {
     }
 
     private func handleDocumentNavigate(_ destination: WorkspaceDestination) {
-        #if targetEnvironment(macCatalyst)
-        let modifiedTarget: WorkspaceSidebarSelection = {
-            switch destination {
-            case .file(let path, _, _):
-                return WorkspacePath.isRoot(path)
-                    ? .home
-                    : .note(path: path)
-            case .newDraft(let draft):
-                return .newDraft(draft)
-            case .search:
-                return .search
-            case .web(_, let url):
-                return .web(url: url)
-            }
-        }()
-        if handleMacModifiedOpen(target: modifiedTarget, sourcePaneID: nil) { return }
-        #endif
         switch destination {
         case .file(_, _, .some):
             detailNavPath.append(destination)
         case .file(let path, let autoFocus, nil):
             pendingAutoFocusPath = autoFocus ? path : nil
-            if WorkspacePath.isRoot(path) {
-                onSelectHistoryTarget(.home)
-            } else {
-                onSelectHistoryTarget(.note(path: path))
-            }
+            onSelectHistoryTarget(.note(path: path))
         case .newDraft(let draft):
             onSelectHistoryTarget(.newDraft(draft))
         case .search:
@@ -1509,7 +1516,6 @@ struct WorkspaceSplitView: View {
         hoistState.remapMovedPaths(result.pathMapping)
         hoistState.reconcile(
             tree: store.sidebarTree,
-            pinnedPathsLower: pinnedPathsLower,
             currentSelectionNotePath: selection?.activeNotePath
         )
 
@@ -1524,9 +1530,12 @@ struct WorkspaceSplitView: View {
         do {
             try store.softDelete(paths)
             layoutController?.handleDeletedNotes(Set(paths))
+            layoutController?.reconcileDeletedNotes(against: store)
             let deletedLower = Set(paths.map { $0.lowercased() })
-            if case .note(let activePath) = selection, deletedLower.contains(activePath.lowercased()) {
-                selection = .home
+            if case .note(let activePath) = selection,
+               deletedLower.contains(activePath.lowercased())
+                || (!store.exists(activePath) && !store.pluginHost.isKnownVirtualOrUnavailablePath(activePath)) {
+                selection = store.defaultSelection
             }
         } catch {
             deleteErrorMessage = error.localizedDescription
@@ -1534,12 +1543,6 @@ struct WorkspaceSplitView: View {
     }
 
     private func handleEntryOpen(_ path: String) {
-        #if targetEnvironment(macCatalyst)
-        let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(path)
-            ? .home
-            : .note(path: path)
-        if handleMacModifiedOpen(target: target, sourcePaneID: nil) { return }
-        #endif
         onOpenEntry(path)
     }
 
@@ -1572,33 +1575,39 @@ struct WorkspaceSplitView: View {
         sourcePaneID: UUID?,
         controller: WorkspaceLayoutController
     ) {
+        let navBox = configuredMacPaneNavigationBox(
+            for: sourcePaneID ?? controller.activePaneID,
+            controller: controller
+        )
         WorkspaceNavigator.openWorkspaceLink(
             target,
             from: fromPath,
             store: store,
             surface: .note,
+            disposition: disposition,
+            pluginNavigation: navBox,
             openURL: openURL,
             onOpenWebURL: { webURL in
                 handleMacOpenWebLink(url: webURL, disposition: disposition, sourcePaneID: sourcePaneID)
                 return true
             },
-            onOpenNote: { resolved in
+            onOpenNote: { resolved, resolvedDisposition in
                 handleMacResolvedNoteOpen(
-                    WorkspaceResolvedNoteTarget(path: resolved), disposition: disposition,
+                    WorkspaceResolvedNoteTarget(path: resolved), disposition: resolvedDisposition,
                     sourcePaneID: sourcePaneID, controller: controller
                 )
             }
         )
     }
 
-    private func handleMacResolvedNoteOpen(
-        _ target: WorkspaceResolvedNoteTarget,
+    private func handleMacOpenSelection(
+        _ selection: WorkspaceSidebarSelection,
         disposition: OpenDisposition,
         sourcePaneID: UUID?,
         controller: WorkspaceLayoutController
     ) {
         WorkspaceNavigator.execute(
-            selection: target.selection,
+            selection: selection,
             disposition: disposition,
             sourcePaneID: sourcePaneID,
             controller: controller,
@@ -1608,28 +1617,13 @@ struct WorkspaceSplitView: View {
         )
     }
 
-    private func handleMacModifiedOpen(
-        target: WorkspaceSidebarSelection,
-        sourcePaneID: UUID?
-    ) -> Bool {
-        guard let layoutController else { return false }
-        let modifiers = MacKeyModifiers.consumeCurrent()
-        let disposition = WorkspaceNavigationPolicy.resolve(
-            selection: target,
-            surface: .note,
-            modifiers: modifiers,
-            modifierMap: KeymapStore.shared.navigationModifiers
-        )
-        guard disposition != .currentPane else { return false }
-        return WorkspaceNavigator.execute(
-            selection: target,
-            disposition: disposition,
-            sourcePaneID: sourcePaneID,
-            controller: layoutController,
-            availableSize: macSplitContainerSize,
-            openExternalURL: { openURL($0) },
-            openInNewWindow: onOpenInNewWindow.map { handler in { sel, focus in handler(sel, focus, nil) } }
-        )
+    private func handleMacResolvedNoteOpen(
+        _ target: WorkspaceResolvedNoteTarget,
+        disposition: OpenDisposition,
+        sourcePaneID: UUID?,
+        controller: WorkspaceLayoutController
+    ) {
+        handleMacOpenSelection(target.selection, disposition: disposition, sourcePaneID: sourcePaneID, controller: controller)
     }
 
     private func toggleMacSidebar() {
@@ -1670,61 +1664,8 @@ struct WorkspaceSplitView: View {
         return nil
     }
 
-    private func macTabIcon(
-        for selection: WorkspaceSidebarSelection
-    ) -> (systemImage: String, emoji: String?, image: UIImage?, cacheKey: String?) {
-        let _ = store.assetRevisionTick
-        switch selection {
-        case .empty:
-            return ("doc", nil, nil, nil)
-        case .home:
-            let path = WorkspacePath.rootStoragePath
-            let rawIcon = store.linkMetadataEntry(forPath: path)?.icon
-            let img = store.noteIconImage(forPath: path, frontmatterIcon: rawIcon)
-            let emoji = (img == nil && rawIcon.map { !$0.isEmpty && WorkspacePath.attachmentKind(for: $0) != .image } == true) ? rawIcon : nil
-            return ("house", emoji, img, rawIcon)
-        case .search:
-            return ("magnifyingglass", nil, nil, nil)
-        case .note(let path):
-            if let view = store.view(at: path) {
-                return (view.systemIcon, view.emojiIcon, nil, view.icon)
-            }
-            let rawIcon = store.linkMetadataEntry(forPath: path)?.icon
-            let img = store.noteIconImage(forPath: path, frontmatterIcon: rawIcon)
-            let emoji = (img == nil && rawIcon.map { !$0.isEmpty && WorkspacePath.attachmentKind(for: $0) != .image } == true) ? rawIcon : nil
-            return ("doc.text", emoji, img, rawIcon)
-        case .newDraft:
-            return ("doc.text", nil, nil, nil)
-        case .web:
-            return ("globe", nil, nil, nil)
-        case .pluginPane(let descriptor):
-            return (descriptor.systemImage, nil, nil, nil)
-        case .whatsNew:
-            return ("sparkles", nil, nil, nil)
-        case .pendingUpdates:
-            return ("arrow.trianglehead.2.clockwise", nil, nil, nil)
-        }
-    }
-
     @ViewBuilder
     private func macDetailContainer(controller: WorkspaceLayoutController) -> some View {
-        let tabs = controller.tabs
-        let tabItems = tabs.enumerated().map { index, tab in
-            let isActive = tab.id == controller.activeTabID
-            let nextIsActive = (index + 1 < tabs.count) && (tabs[index + 1].id == controller.activeTabID)
-            let isLast = index == tabs.count - 1
-            let resolvedIcon = macTabIcon(for: tab.activePane.selection)
-            return WorkspaceTabStripItem(
-                id: tab.id,
-                title: tab.displayTitle(using: store),
-                systemImage: resolvedIcon.systemImage,
-                emojiIcon: resolvedIcon.emoji,
-                iconImage: resolvedIcon.image,
-                iconCacheKey: resolvedIcon.cacheKey,
-                isActive: isActive,
-                showsTrailingSeparator: !isActive && !nextIsActive && !isLast
-            )
-        }
         let activePane = controller.activePane
         let maxBreadcrumbWidth = macMaxBreadcrumbWidth
         let activeLeadingToolbar = macLeadingToolbarView(
@@ -1737,7 +1678,7 @@ struct WorkspaceSplitView: View {
             if controller.isSingleTabSinglePane {
                 detailPane(leadingToolbar: activeLeadingToolbar)
                     .environment(\.workspaceOpenLinkInSplit) { target, disposition in
-                        let fromPath = selection?.activeNotePath ?? WorkspacePath.rootStoragePath
+                        let fromPath = selection?.activeNotePath ?? (store.resolvedStartPageStoragePath ?? "")
                         handleMacLinkOpen(
                             target: target,
                             disposition: disposition,
@@ -1800,54 +1741,17 @@ struct WorkspaceSplitView: View {
                     }
                     .safeAreaBar(edge: .top, spacing: 0) {
                         if controller.hasMultipleTabs {
-                            VStack(spacing: 0) {
-                                HStack(spacing: 0) {
-                                    WorkspaceTabStripView(
-                                        items: tabItems,
-                                        onSelectTab: { controller.selectTab(id: $0) },
-                                        onCloseTab: { _ = controller.closeTab(id: $0) },
-                                        onCloseOtherTabs: { controller.closeOtherTabs(keeping: $0) },
-                                        onOpenTabInNewWindow: onOpenInNewWindow.map { handler in
-                                            { tabID in
-                                                guard let tab = controller.tabs.first(where: { $0.id == tabID }) else { return }
-                                                let pane = tab.activePane
-                                                handler(pane.selection, false, pane.webTitle)
-                                            }
-                                        }
-                                    )
-                                    .padding(.leading, 6)
-                                    .padding(.vertical, 2)
-
-                                    Divider()
-                                        .frame(height: 16)
-                                        .padding(.horizontal, 4)
-
-                                    Button {
-                                        controller.createTab(opening: .home)
-                                    } label: {
-                                        Image(systemName: "plus")
-                                            .font(.system(size: 12, weight: .medium))
-                                            .foregroundStyle(.secondary)
-                                            .frame(width: 28, height: 28)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .padding(.trailing, 6)
-                                    .help("New Tab (⌘T)")
-                                    .accessibilityLabel("New Tab")
-                                    .accessibilityIdentifier("workspace-new-tab-button")
-                                }
-                                Divider()
-                            }
+                            MacWorkspaceTabStripBar(
+                                controller: controller,
+                                store: store,
+                                faviconStore: WebFaviconStore.shared,
+                                onOpenInNewWindow: onOpenInNewWindow
+                            )
                         }
                     }
                     .modifier(
                         MacDetailLeadingToolbarModifier(
                             showsSidebarToggle: showsSidebar && columnVisibility == .detailOnly,
-                            onToggleSidebar: {
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    columnVisibility = .all
-                                }
-                            },
                             canGoBack: canGoBack,
                             canGoForward: canGoForward,
                             showsLeadingSpacer: canGoBack || canGoForward,
@@ -1870,7 +1774,7 @@ struct WorkspaceSplitView: View {
         controller: WorkspaceLayoutController
     ) -> some View {
         let perPaneLinkHandler: (String, OpenDisposition) -> Void = { target, disposition in
-            let fromPath = pane.selection.activeNotePath ?? WorkspacePath.rootStoragePath
+            let fromPath = pane.selection.activeNotePath ?? (store.resolvedStartPageStoragePath ?? "")
             handleMacLinkOpen(
                 target: target,
                 disposition: disposition,
@@ -1902,12 +1806,6 @@ struct WorkspaceSplitView: View {
                 store: store,
                 sync: sync,
                 onNavigate: { next in
-                    if case .file(let path, _, _) = next {
-                        let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(path)
-                            ? .home
-                            : .note(path: path)
-                        if handleMacModifiedOpen(target: target, sourcePaneID: pane.id) { return }
-                    }
                     controller.updatePane(id: pane.id) { $0.detailNavPath.append(next) }
                 },
                 onNavigateBack: {
@@ -1988,6 +1886,13 @@ struct WorkspaceSplitView: View {
                let crumbs = macBreadcrumbs(for: destination, inPane: pane.id, controller: controller) {
                 macBreadcrumbTitle(crumbs)
                     .font(.footnote)
+            } else if let descriptor = pane.selection.pluginPaneDescriptor {
+                let presentation = store.pluginHost.panePresentation(paneID: pane.id, descriptor: descriptor)
+                MacPaneTitleRow(
+                    title: descriptor.title,
+                    subtitle: presentation.subtitle,
+                    icon: presentation.icon
+                )
             } else {
                 Text(pane.displayTitle(using: store))
                     .font(.footnote.weight(.semibold))
@@ -2010,20 +1915,51 @@ struct WorkspaceSplitView: View {
     ) -> [MacBreadcrumb]? {
         buildMacBreadcrumbs(
             for: destination,
-            onOpenHome: {
-                controller.navigatePane(id: paneID, to: .home)
+            onOpenHome: { disposition in
+                if disposition != .currentPane {
+                    handleMacOpenSelection(store.defaultSelection, disposition: disposition, sourcePaneID: paneID, controller: controller)
+                    return
+                }
+                controller.navigatePane(id: paneID, to: store.defaultSelection)
             },
-            onOpenParent: { target in
+            onOpenParent: { target, disposition in
                 switch target {
                 case .note(let parentPath):
+                    if disposition != .currentPane {
+                        handleMacResolvedNoteOpen(
+                            WorkspaceResolvedNoteTarget(path: parentPath),
+                            disposition: disposition,
+                            sourcePaneID: paneID,
+                            controller: controller
+                        )
+                        return
+                    }
                     controller.navigatePane(id: paneID, to: .note(path: parentPath))
                 case .contactsRoot:
                     if let contactsViewPath {
+                        if disposition != .currentPane {
+                            handleMacResolvedNoteOpen(
+                                WorkspaceResolvedNoteTarget(path: contactsViewPath),
+                                disposition: disposition,
+                                sourcePaneID: paneID,
+                                controller: controller
+                            )
+                            return
+                        }
                         controller.navigatePane(id: paneID, to: .note(path: contactsViewPath))
                     }
                 }
             },
-            onOpenPath: { path in
+            onOpenPath: { path, disposition in
+                if disposition != .currentPane {
+                    handleMacResolvedNoteOpen(
+                        WorkspaceResolvedNoteTarget(path: path),
+                        disposition: disposition,
+                        sourcePaneID: paneID,
+                        controller: controller
+                    )
+                    return
+                }
                 controller.navigatePane(id: paneID, to: .note(path: path))
             }
         )
@@ -2077,7 +2013,7 @@ struct WorkspaceSplitView: View {
         let isMultiPane = controller.hasMultiplePanesInActiveTab
         let paneTitle = pane.displayTitle(using: store)
         let perPaneLinkHandler: (String, OpenDisposition) -> Void = { target, disposition in
-            let fromPath = pane.selection.activeNotePath ?? WorkspacePath.rootStoragePath
+            let fromPath = pane.selection.activeNotePath ?? (store.resolvedStartPageStoragePath ?? "")
             handleMacLinkOpen(
                 target: target,
                 disposition: disposition,
@@ -2093,9 +2029,6 @@ struct WorkspaceSplitView: View {
         let showsGenericPaneHeader = isMultiPane && !pane.selection.isWeb
         NavigationStack(path: navPathBinding) {
             macSplitLeafRootContent(pane: pane, isActive: isActive, controller: controller)
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    outOfScopeBanner(for: pane.selection)
-                }
                 .navigationTitle(paneTitle)
                 .navigationBarTitleDisplayMode(.inline)
                 .safeAreaBar(edge: .top, spacing: 0) {
@@ -2110,12 +2043,6 @@ struct WorkspaceSplitView: View {
                         sync: sync,
                         onNavigate: { next in
                             controller.focusPane(id: pane.id)
-                            if case .file(let path, _, _) = next {
-                                let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(path)
-                                    ? .home
-                                    : .note(path: path)
-                                if handleMacModifiedOpen(target: target, sourcePaneID: pane.id) { return }
-                            }
                             controller.updatePane(id: pane.id) { $0.detailNavPath.append(next) }
                         },
                         onNavigateBack: {
@@ -2176,18 +2103,15 @@ struct WorkspaceSplitView: View {
                 pluginHost: store.pluginHost,
                 onOpenPluginSettings: onShowSettings
             )
-        case .home, .note, .newDraft:
-            let route: (path: String?, draft: NewNoteDraft?, isRoot: Bool, autoFocus: Bool, onDraftCommitted: ((String) -> Void)?) = {
+        case .note, .newDraft:
+            let route: (path: String?, draft: NewNoteDraft?, autoFocus: Bool, onDraftCommitted: ((String) -> Void)?) = {
                 switch pane.selection {
-                case .home:
-                    return (WorkspacePath.rootStoragePath, nil, true, pane.pendingAutoFocusPath == WorkspacePath.rootStoragePath, nil)
                 case .note(let path):
-                    return (path, nil, false, pane.pendingAutoFocusPath == path, nil)
+                    return (path, nil, pane.pendingAutoFocusPath == path, nil)
                 case .newDraft(let draft):
                     return (
                         nil,
                         draft,
-                        false,
                         true,
                         { createdPath in
                             controller.updatePane(id: pane.id) { $0.pendingAutoFocusPath = createdPath }
@@ -2195,44 +2119,25 @@ struct WorkspaceSplitView: View {
                         }
                     )
                 default:
-                    return (WorkspacePath.rootStoragePath, nil, true, false, nil)
+                    let fallbackPath = store.resolvedStartPageStoragePath ?? ""
+                    return (fallbackPath, nil, false, nil)
                 }
             }()
             WorkspaceDocumentScreen(
                 path: route.path,
                 draft: route.draft,
-                isRoot: route.isRoot,
                 autoFocus: route.autoFocus,
                 showsBackButton: false,
                 store: store,
                 sync: sync,
                 onNavigate: { destination in
-                    let modifiedTarget: WorkspaceSidebarSelection = {
-                        switch destination {
-                        case .file(let path, _, _):
-                            return WorkspacePath.isRoot(path)
-                                ? .home
-                                : .note(path: path)
-                        case .newDraft(let draft):
-                            return .newDraft(draft)
-                        case .search:
-                            return .search
-                        case .web(_, let url):
-                            return .web(url: url)
-                        }
-                    }()
-                    if handleMacModifiedOpen(target: modifiedTarget, sourcePaneID: pane.id) { return }
                     controller.focusPane(id: pane.id)
                     switch destination {
                     case .file(_, _, .some):
                         controller.updatePane(id: pane.id) { $0.detailNavPath.append(destination) }
                     case .file(let path, let autoFocus, nil):
                         controller.updatePane(id: pane.id) { $0.pendingAutoFocusPath = autoFocus ? path : nil }
-                        if WorkspacePath.isRoot(path) {
-                            controller.navigatePane(id: pane.id, to: .home)
-                        } else {
-                            controller.navigatePane(id: pane.id, to: .note(path: path))
-                        }
+                        controller.navigatePane(id: pane.id, to: .note(path: path))
                     case .newDraft(let draft):
                         controller.navigatePane(id: pane.id, to: .newDraft(draft))
                     case .search:
@@ -2272,9 +2177,7 @@ struct WorkspaceSplitView: View {
                     controller.focusPane(id: pane.id)
                 },
                 onOpenInSplit: { targetPath, autoFocus in
-                    let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(targetPath)
-                        ? .home
-                        : .note(path: targetPath)
+                    let target: WorkspaceSidebarSelection = .note(path: targetPath)
                     WorkspaceNavigator.execute(
                         selection: target,
                         autoFocus: autoFocus,
@@ -2309,10 +2212,7 @@ struct WorkspaceSplitView: View {
                 layoutScope: activeLayoutScope,
                 layoutName: activeLayoutDefinition.name,
                 onSelectPath: { path in
-                    let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(path)
-                        ? .home
-                        : .note(path: path)
-                    if handleMacModifiedOpen(target: target, sourcePaneID: pane.id) { return }
+                    let target: WorkspaceSidebarSelection = .note(path: path)
                     controller.navigatePane(id: pane.id, to: target)
                 },
                 onViewCreated: { created in
@@ -2338,6 +2238,14 @@ struct WorkspaceSplitView: View {
                 descriptor: descriptor,
                 isActive: isActive
             )
+
+        case .empty:
+            ContentUnavailableView(
+                "No Notes Yet",
+                systemImage: "doc.text",
+                description: Text("Create a note to get started.")
+            )
+            .accessibilityIdentifier("empty-workspace-view")
 
         case .whatsNew(let markdown):
             MacWhatsNewTabView(markdown: markdown, store: store)
@@ -2396,19 +2304,22 @@ struct WorkspaceSplitView: View {
             )
         }
         if let descriptor = pane.selection.pluginPaneDescriptor {
-            if let toolbar = store.pluginHost.makePaneToolbar(
+            let presentation = store.pluginHost.panePresentation(
                 paneID: pane.id,
-                descriptor: descriptor,
-                maxWidth: maxWidth
-            ) {
-                let identity = "pluginPane|\(pane.id.uuidString)|\(descriptor.pluginID)|\(descriptor.title)|w=\(Int(maxWidth))"
-                return EquatableToolbarContent(identity: identity, view: toolbar)
-            }
-            return macBreadcrumbToolbarContent(
-                [MacBreadcrumb(title: descriptor.title, open: nil)],
-                paneID: pane.id,
-                targetIdentity: "pluginPane|\(pane.id.uuidString)|\(descriptor.title)",
-                maxWidth: maxWidth
+                descriptor: descriptor
+            )
+            let subtitleKey = presentation.subtitle ?? ""
+            let identity = "pluginPane|\(pane.id.uuidString)|\(descriptor.pluginID)|\(descriptor.title)|\(subtitleKey)|\(presentation.icon.cacheKey)|w=\(Int(maxWidth))"
+            return EquatableToolbarContent(
+                identity: identity,
+                view: AnyView(
+                    MacPaneTitleRow(
+                        title: descriptor.title,
+                        subtitle: presentation.subtitle,
+                        icon: presentation.icon,
+                        maxWidth: maxWidth
+                    )
+                )
             )
         }
         if let destination = macBreadcrumbDestination(for: pane.selection),
@@ -2524,6 +2435,117 @@ struct WorkspaceSplitView: View {
 }
 
 #if targetEnvironment(macCatalyst)
+struct MacWorkspaceTabStripBar: View {
+    @ObservedObject var controller: WorkspaceLayoutController
+    @ObservedObject var store: WorkspaceStore
+    let faviconStore: WebFaviconStore
+    let onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool, String?) -> Void)?
+
+    private func resolvedIcon(
+        for selection: WorkspaceSidebarSelection,
+        paneID: UUID
+    ) -> (systemImage: String, emoji: String?, image: UIImage?, cacheKey: String?) {
+        let _ = store.assetRevisionTick
+        switch selection {
+        case .search:
+            return ("magnifyingglass", nil, nil, nil)
+        case .note(let path):
+            if let view = store.view(at: path) {
+                return (view.systemIcon, view.emojiIcon, nil, view.icon)
+            }
+            let rawIcon = store.linkMetadataEntry(forPath: path)?.icon
+            let img = store.noteIconImage(forPath: path, frontmatterIcon: rawIcon)
+            let emoji = (img == nil && rawIcon.map { !$0.isEmpty && WorkspacePath.attachmentKind(for: $0) != .image } == true) ? rawIcon : nil
+            return ("doc.text", emoji, img, rawIcon)
+        case .newDraft:
+            return ("doc.text", nil, nil, nil)
+        case .web(let urlString):
+            let _ = faviconStore.revision
+            if let url = WorkspacePath.browserPaneURL(from: urlString),
+               !WorkspacePath.isBlankBrowserURL(url),
+               let favicon = faviconStore.favicon(for: url) {
+                return ("globe", nil, favicon.image, favicon.cacheKey)
+            }
+            return ("globe", nil, nil, nil)
+        case .pluginPane(let descriptor):
+            let presentation = store.pluginHost.panePresentation(paneID: paneID, descriptor: descriptor)
+            switch presentation.icon {
+            case .systemSymbol(let name):
+                return (name, nil, nil, presentation.icon.cacheKey)
+            case .text(let emoji):
+                return (descriptor.systemImage, emoji, nil, presentation.icon.cacheKey)
+            case .image(_, let img):
+                return (descriptor.systemImage, nil, img, presentation.icon.cacheKey)
+            }
+        case .empty:
+            return ("doc.text", nil, nil, nil)
+        case .whatsNew:
+            return ("sparkles", nil, nil, nil)
+        case .pendingUpdates:
+            return ("arrow.trianglehead.2.clockwise", nil, nil, nil)
+        }
+    }
+
+    var body: some View {
+        let tabs = controller.tabs
+        let tabItems = tabs.enumerated().map { index, tab in
+            let isActive = tab.id == controller.activeTabID
+            let nextIsActive = (index + 1 < tabs.count) && (tabs[index + 1].id == controller.activeTabID)
+            let isLast = index == tabs.count - 1
+            let icon = resolvedIcon(for: tab.activePane.selection, paneID: tab.activePane.id)
+            return WorkspaceTabStripItem(
+                id: tab.id,
+                title: tab.displayTitle(using: store),
+                systemImage: icon.systemImage,
+                emojiIcon: icon.emoji,
+                iconImage: icon.image,
+                iconCacheKey: icon.cacheKey,
+                isActive: isActive,
+                showsTrailingSeparator: !isActive && !nextIsActive && !isLast
+            )
+        }
+
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                WorkspaceTabStripView(
+                    items: tabItems,
+                    onSelectTab: { controller.selectTab(id: $0) },
+                    onCloseTab: { _ = controller.closeTab(id: $0) },
+                    onCloseOtherTabs: { controller.closeOtherTabs(keeping: $0) },
+                    onOpenTabInNewWindow: onOpenInNewWindow.map { handler in
+                        { tabID in
+                            guard let tab = controller.tabs.first(where: { $0.id == tabID }) else { return }
+                            let pane = tab.activePane
+                            handler(pane.selection, false, pane.webTitle)
+                        }
+                    }
+                )
+                .padding(.leading, 6)
+                .padding(.vertical, 2)
+
+                Divider()
+                    .frame(height: 16)
+                    .padding(.horizontal, 4)
+
+                Button {
+                    controller.createTab(opening: store.defaultSelection)
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                .padding(.trailing, 6)
+                .help("New Tab (⌘T)")
+                .accessibilityLabel("New Tab")
+                .accessibilityIdentifier("workspace-new-tab-button")
+            }
+            Divider()
+        }
+    }
+}
+
 private struct MacWorkspaceDetailObserver<Content: View>: View {
     @ObservedObject var controller: WorkspaceLayoutController
     let content: (WorkspaceLayoutController) -> Content
@@ -2560,7 +2582,38 @@ private final class WorkspaceSplitToolbarActionsBox {
     var onShowSettings: () -> Void = {}
     var onGoBack: () -> Void = {}
     var onGoForward: () -> Void = {}
+    var onToggleSidebar: () -> Void = {}
 }
+
+#if targetEnvironment(macCatalyst)
+private struct MacSidebarToolbarModifier: ViewModifier {
+    let groupTitle: String
+    let actions: WorkspaceSplitToolbarActionsBox
+
+    func body(content: Content) -> some View {
+        content.toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button(action: { actions.onShowSettings() }) {
+                    Label("Settings", systemImage: "gearshape")
+                }
+                .buttonStyle(.plain)
+                .help("Settings (⌘,)")
+                .accessibilityLabel("Settings, \(groupTitle)")
+                .accessibilityIdentifier("sidebar-settings-button")
+
+                Button(action: { actions.onToggleSidebar() }) {
+                    Label("Toggle Sidebar", systemImage: "sidebar.left")
+                }
+                .buttonStyle(.plain)
+                .help("Toggle Sidebar")
+                .accessibilityLabel("Toggle Sidebar")
+                .accessibilityIdentifier("mac-toggle-sidebar-button")
+            }
+            .sharedBackgroundVisibility(.hidden)
+        }
+    }
+}
+#endif
 
 private struct SidebarSettingsToolbarModifier: ViewModifier {
     let actions: WorkspaceSplitToolbarActionsBox
@@ -2580,7 +2633,6 @@ private struct SidebarSettingsToolbarModifier: ViewModifier {
 #if targetEnvironment(macCatalyst)
 private struct MacDetailLeadingToolbarModifier: ViewModifier {
     var showsSidebarToggle: Bool = false
-    var onToggleSidebar: (() -> Void)? = nil
     let canGoBack: Bool
     let canGoForward: Bool
     let showsLeadingSpacer: Bool
@@ -2590,9 +2642,9 @@ private struct MacDetailLeadingToolbarModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .toolbar {
-                if showsSidebarToggle, let onToggleSidebar {
+                if showsSidebarToggle, let actions {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button(action: onToggleSidebar) {
+                        Button(action: { actions.onToggleSidebar() }) {
                             Label("Toggle Sidebar", systemImage: "sidebar.left")
                         }
                         .buttonStyle(.plain)
@@ -2739,7 +2791,7 @@ struct InspectorTabHostView: View {
                     workspacePropertyKeys: store.linkMetadataAllPropertyKeys,
                     hiddenEditablePropertyKeys: store.pluginHost.pluginOwnedPropertyKeys,
                     propertyRegistry: store.propertyRegistry,
-                    workspacePaths: store.paths.map { store.pathCatalog.logicalPath(forStorage: $0) },
+                    workspacePaths: store.allLogicalPaths,
                     readOnlyMetadataFields: store.readOnlyMetadataFields(for: storagePath),
                     isSheetPresentation: false,
                     onChangePropertyType: { key, type in
@@ -2769,3 +2821,233 @@ struct InspectorTabHostView: View {
         }
     }
 }
+
+#if targetEnvironment(macCatalyst)
+/// Shared host-owned pane title row matching `macBreadcrumbRow`'s typography and icon metrics,
+/// used by both `macLeadingToolbarView` and split-pane `macPaneHeaderLeading`.
+private struct MacPaneTitleRow: View {
+    let title: String
+    let subtitle: String?
+    let icon: PluginIcon
+    var maxWidth: CGFloat? = nil
+
+    var body: some View {
+        let row = HStack(spacing: 6) {
+            iconView
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(1)
+            if let subtitle, !subtitle.isEmpty, subtitle != title {
+                Text(subtitle)
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .layoutPriority(0)
+            }
+        }
+        .padding(.horizontal, 4)
+
+        if let maxWidth {
+            row.frame(maxWidth: maxWidth, minHeight: 28, maxHeight: 32, alignment: .leading)
+        } else {
+            row.frame(maxWidth: .infinity, minHeight: 28, maxHeight: 32, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private var iconView: some View {
+        switch icon {
+        case .image(_, let image):
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 16, height: 16)
+                .clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+                .accessibilityHidden(true)
+        case .text(let emoji):
+            Text(emoji)
+                .font(.system(size: 13))
+                .accessibilityHidden(true)
+        case .systemSymbol(let name):
+            Image(systemName: name)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 16, height: 16)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+/// Isolated leaf view subscribing to `SpitiPluginHost.sidebarAccessoriesSubject` (non-`@Published`)
+/// so high-frequency updates (such as audio playback progress) never re-render `WorkspaceSplitView`
+/// or note editors.
+private struct SidebarAccessoriesHostView: View {
+    let pluginHost: SpitiPluginHost
+    let onHeightChange: (CGFloat) -> Void
+
+    @Environment(\.pluginNavigation) private var pluginNavigation
+    @State private var accessories: [HostSidebarAccessory] = []
+
+    var body: some View {
+        Group {
+            if !accessories.isEmpty {
+                VStack(spacing: 6) {
+                    ForEach(accessories) { item in
+                        SidebarAccessoryCardView(
+                            accessory: item.accessory,
+                            onPrimaryTap: {
+                                if let target = item.accessory.primaryTarget {
+                                    pluginNavigation.openPluginTarget(target, disposition: nil, revealIfOpen: true)
+                                }
+                            }
+                        )
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeightChange($0) }
+            } else {
+                Color.clear
+                    .frame(height: 0)
+                    .onAppear { onHeightChange(0) }
+            }
+        }
+        .onReceive(pluginHost.sidebarAccessoriesSubject) { next in
+            accessories = next
+            if next.isEmpty {
+                onHeightChange(0)
+            }
+        }
+        .task(id: ObjectIdentifier(pluginHost)) {
+            pluginHost.acquireSidebarAccessoryObserver()
+            defer { pluginHost.releaseSidebarAccessoryObserver() }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3600))
+            }
+        }
+    }
+}
+
+private struct SidebarAccessoryCardView: View {
+    let accessory: PluginSidebarAccessory
+    let onPrimaryTap: () -> Void
+    @Environment(\.pluginNavigation) private var pluginNavigation
+
+    var body: some View {
+        let primaryButton = Button(action: onPrimaryTap) {
+            HStack(spacing: 8) {
+                accessoryIcon
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(accessory.title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if let subtitle = accessory.subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 4)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(accessory.primaryTarget == nil)
+
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                if let target = accessory.primaryTarget {
+                    primaryButton
+                        .navigationHoverTarget(
+                            NavigationHoverTarget.pluginTarget(
+                                id: "sidebar-accessory-\(accessory.id)",
+                                title: accessory.title,
+                                support: target.dispositionSupport.dispositionSupport,
+                                surface: .sidebar,
+                                visibility: .modifiersOnly
+                            )
+                        )
+                        .contextMenu {
+                            OpenDispositionContextMenuButtons(
+                                dispositions: [.split(.right), .split(.down), .newTab, .newWindow],
+                                surface: .sidebar,
+                                support: target.dispositionSupport.dispositionSupport
+                            ) { disposition in
+                                pluginNavigation.openPluginTarget(
+                                    target,
+                                    disposition: disposition.pluginOpenDisposition,
+                                    revealIfOpen: false
+                                )
+                            }
+                        }
+                } else {
+                    primaryButton
+                }
+
+                ForEach(Array(accessory.actions.prefix(2))) { action in
+                    Button(action: action.perform) {
+                        Image(systemName: action.systemImage)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(action.accessibilityLabel)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+
+            if let progress = accessory.progress {
+                GeometryReader { geo in
+                    let clamped = min(max(progress, 0), 1)
+                    ZStack(alignment: .leading) {
+                        Rectangle()
+                            .fill(Color.primary.opacity(0.08))
+                        Rectangle()
+                            .fill(Color.primary.opacity(0.4))
+                            .frame(width: geo.size.width * clamped)
+                    }
+                }
+                .frame(height: 2)
+            }
+        }
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("sidebar-accessory-\(accessory.id)")
+    }
+
+    @ViewBuilder
+    private var accessoryIcon: some View {
+        switch accessory.icon {
+        case .image(_, let image):
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 26, height: 26)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        case .text(let emoji):
+            Text(emoji)
+                .font(.system(size: 16))
+                .frame(width: 26, height: 26)
+        case .systemSymbol(let name):
+            Image(systemName: name)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 26, height: 26)
+        }
+    }
+}
+#endif

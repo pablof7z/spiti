@@ -9,10 +9,10 @@ enum WorkspaceSidebarMode: Equatable {
 
 struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     var mode: WorkspaceSidebarMode = .fullSidebar
+    var groupTitle: String = "Notes"
     let tree: [WorkspaceSidebarNode]
     var pinnedViewSummariesByPath: [String: ViewSidebarSummary] = [:]
     let pinnedItems: [WorkspaceEntrySummary]
-    let rootIcon: String?
     var assetRevisionTick: Int = 0
     var quickActionsRevisionTick: Int = 0
     var unseenPaths: Set<String> = []
@@ -28,6 +28,8 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     var scrollToSelectionToken: Int = 0
     var selectedFilterPaths: Set<String> = []
     var isMultiRoot: Bool = false
+    var scopedRootDirectory: String? = nil
+    var scopedRootNodeID: String? = nil
     var emptyRootsLayoutName: String? = nil
     var onAddRootsForEmptyLayout: (() -> Void)? = nil
     var onSwitchToDefaultLayout: (() -> Void)? = nil
@@ -48,10 +50,12 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     var onMarkSeen: (([String]) -> Void)? = nil
     var onOpenAppearance: ((String, String) -> Void)? = nil
     var onRunQuickAction: ((ResolvedPathQuickAction) -> Void)? = nil
-    var onOpenInSplit: ((WorkspaceSidebarSelection, SplitAxis) -> Void)? = nil
-    var onOpenInNewTab: ((WorkspaceSidebarSelection) -> Void)? = nil
-    var onOpenInNewWindow: ((WorkspaceSidebarSelection) -> Void)? = nil
+    var onOpenWithDisposition: ((WorkspaceSidebarSelection, OpenDisposition) -> Void)? = nil
+    var pathCatalog: LogicalPathCatalog? = nil
     var extraContentInsets: UIEdgeInsets = .zero
+    #if targetEnvironment(macCatalyst)
+    @Environment(\.navigationHoverPreview) private var hoverPreview
+    #endif
 
     func makeUIViewController(context: Context) -> WorkspaceSidebarOutlineController {
         let controller = WorkspaceSidebarOutlineController()
@@ -68,9 +72,11 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.onMarkSeen = onMarkSeen
         controller.onOpenAppearance = onOpenAppearance
         controller.onRunQuickAction = onRunQuickAction
-        controller.onOpenInSplit = onOpenInSplit
-        controller.onOpenInNewTab = onOpenInNewTab
-        controller.onOpenInNewWindow = onOpenInNewWindow
+        controller.onOpenWithDisposition = onOpenWithDisposition
+        controller.pathCatalog = pathCatalog
+        #if targetEnvironment(macCatalyst)
+        controller.hoverPreview = hoverPreview
+        #endif
         controller.onAddRootsForEmptyLayout = onAddRootsForEmptyLayout
         controller.onSwitchToDefaultLayout = onSwitchToDefaultLayout
         controller.onAddFolderToLayout = onAddFolderToLayout
@@ -88,10 +94,10 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.liveUpdatedAtForPath = liveUpdatedAtForPath
         controller.update(
             mode: mode,
+            groupTitle: groupTitle,
             tree: tree,
             pinnedViewSummariesByPath: pinnedViewSummariesByPath,
             pinnedItems: pinnedItems,
-            rootIcon: rootIcon,
             assetRevisionTick: assetRevisionTick,
             quickActionsRevisionTick: quickActionsRevisionTick,
             unseenPaths: unseenPaths,
@@ -101,6 +107,8 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             scrollToSelectionToken: scrollToSelectionToken,
             selectedFilterPaths: selectedFilterPaths,
             isMultiRoot: isMultiRoot,
+            scopedRootDirectory: scopedRootDirectory,
+            scopedRootNodeID: scopedRootNodeID,
             emptyRootsLayoutName: emptyRootsLayoutName,
             hoistRootPath: hoistRootPath,
             extraContentInsets: extraContentInsets
@@ -122,9 +130,11 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.onMarkSeen = onMarkSeen
         controller.onOpenAppearance = onOpenAppearance
         controller.onRunQuickAction = onRunQuickAction
-        controller.onOpenInSplit = onOpenInSplit
-        controller.onOpenInNewTab = onOpenInNewTab
-        controller.onOpenInNewWindow = onOpenInNewWindow
+        controller.onOpenWithDisposition = onOpenWithDisposition
+        controller.pathCatalog = pathCatalog
+        #if targetEnvironment(macCatalyst)
+        controller.hoverPreview = hoverPreview
+        #endif
         controller.onAddRootsForEmptyLayout = onAddRootsForEmptyLayout
         controller.onSwitchToDefaultLayout = onSwitchToDefaultLayout
         controller.onAddFolderToLayout = onAddFolderToLayout
@@ -142,10 +152,10 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         }
         controller.update(
             mode: mode,
+            groupTitle: groupTitle,
             tree: tree,
             pinnedViewSummariesByPath: pinnedViewSummariesByPath,
             pinnedItems: pinnedItems,
-            rootIcon: rootIcon,
             assetRevisionTick: assetRevisionTick,
             quickActionsRevisionTick: quickActionsRevisionTick,
             unseenPaths: unseenPaths,
@@ -155,6 +165,8 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             scrollToSelectionToken: scrollToSelectionToken,
             selectedFilterPaths: selectedFilterPaths,
             isMultiRoot: isMultiRoot,
+            scopedRootDirectory: scopedRootDirectory,
+            scopedRootNodeID: scopedRootNodeID,
             emptyRootsLayoutName: emptyRootsLayoutName,
             hoistRootPath: hoistRootPath,
             extraContentInsets: extraContentInsets
@@ -856,19 +868,22 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
 }
 
 private struct SidebarHoistedRootHeader: Hashable {
+    let groupTitle: String
     let title: String
     let notePath: String
     let icon: String?
     let iconImage: UIImage?
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.title == rhs.title
+        lhs.groupTitle == rhs.groupTitle
+            && lhs.title == rhs.title
             && lhs.notePath == rhs.notePath
             && lhs.icon == rhs.icon
             && (lhs.iconImage === rhs.iconImage)
     }
 
     func hash(into hasher: inout Hasher) {
+        hasher.combine(groupTitle)
         hasher.combine(title)
         hasher.combine(notePath)
         hasher.combine(icon)
@@ -883,6 +898,7 @@ private struct SidebarBreadcrumbHeaderConfiguration: UIContentConfiguration, Has
     let hoistedRoot: SidebarHoistedRootHeader?
     let leadingInset: CGFloat
     let isAccessibility: Bool
+    let onDeHoist: () -> Void
     let onOpenHoistRoot: (String) -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -924,6 +940,9 @@ private final class SidebarBreadcrumbHeaderContentView: UIView, UIContentView {
     private let plainImageView = UIImageView()
     private let plainTitleLabel = UILabel()
 
+    private let hoistedBreadcrumbStack = UIStackView()
+    private let groupBreadcrumbButton = UIButton(type: .system)
+    private let breadcrumbChevronImageView = UIImageView()
     private let hoistedRootButton = UIButton(type: .custom)
     private let hoistedContentStack = UIStackView()
     private let hoistedIconImageView = UIImageView()
@@ -936,6 +955,7 @@ private final class SidebarBreadcrumbHeaderContentView: UIView, UIContentView {
     private var hoistedIconHeightConstraint: NSLayoutConstraint?
     private var lastAppliedConfig: SidebarBreadcrumbHeaderConfiguration?
     private var activeHoistRootPath: String?
+    private var onDeHoist: (() -> Void)?
     private var onOpenHoistRoot: ((String) -> Void)?
 
     init(configuration: SidebarBreadcrumbHeaderConfiguration) {
@@ -963,19 +983,45 @@ private final class SidebarBreadcrumbHeaderContentView: UIView, UIContentView {
         plainStackView.addArrangedSubview(plainTitleLabel)
         addSubview(plainStackView)
 
+        hoistedBreadcrumbStack.translatesAutoresizingMaskIntoConstraints = false
+        hoistedBreadcrumbStack.axis = .horizontal
+        hoistedBreadcrumbStack.alignment = .center
+        hoistedBreadcrumbStack.spacing = 4
+        addSubview(hoistedBreadcrumbStack)
+
+        groupBreadcrumbButton.translatesAutoresizingMaskIntoConstraints = false
+        groupBreadcrumbButton.tintColor = .secondaryLabel
+        groupBreadcrumbButton.titleLabel?.lineBreakMode = .byTruncatingTail
+        groupBreadcrumbButton.titleLabel?.adjustsFontForContentSizeCategory = true
+        groupBreadcrumbButton.contentHorizontalAlignment = .leading
+        groupBreadcrumbButton.setContentHuggingPriority(.required, for: .horizontal)
+        groupBreadcrumbButton.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        groupBreadcrumbButton.addTarget(self, action: #selector(handleDeHoistTap), for: .touchUpInside)
+        groupBreadcrumbButton.accessibilityIdentifier = "sidebar-hoist-breadcrumb-root"
+        #if targetEnvironment(macCatalyst)
+        groupBreadcrumbButton.isPointerInteractionEnabled = true
+        #endif
+
+        breadcrumbChevronImageView.translatesAutoresizingMaskIntoConstraints = false
+        breadcrumbChevronImageView.contentMode = .scaleAspectFit
+        breadcrumbChevronImageView.tintColor = .tertiaryLabel
+        breadcrumbChevronImageView.isAccessibilityElement = false
+        breadcrumbChevronImageView.setContentHuggingPriority(.required, for: .horizontal)
+        breadcrumbChevronImageView.setContentCompressionResistancePriority(.required, for: .horizontal)
+
         hoistedRootButton.translatesAutoresizingMaskIntoConstraints = false
         hoistedRootButton.addTarget(self, action: #selector(handleHoistedRootTap), for: .touchUpInside)
         hoistedRootButton.addTarget(self, action: #selector(handleHoistedTouchDown), for: [.touchDown, .touchDragEnter])
         hoistedRootButton.addTarget(self, action: #selector(handleHoistedTouchUp), for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
+        hoistedRootButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         #if targetEnvironment(macCatalyst)
         hoistedRootButton.isPointerInteractionEnabled = true
         #endif
-        addSubview(hoistedRootButton)
 
         hoistedContentStack.translatesAutoresizingMaskIntoConstraints = false
         hoistedContentStack.axis = .horizontal
         hoistedContentStack.alignment = .center
-        hoistedContentStack.spacing = 6
+        hoistedContentStack.spacing = 5
         hoistedContentStack.isUserInteractionEnabled = false
 
         hoistedIconImageView.translatesAutoresizingMaskIntoConstraints = false
@@ -1001,31 +1047,35 @@ private final class SidebarBreadcrumbHeaderContentView: UIView, UIContentView {
         hoistedContentStack.addArrangedSubview(hoistedTitleLabel)
         hoistedRootButton.addSubview(hoistedContentStack)
 
+        hoistedBreadcrumbStack.addArrangedSubview(groupBreadcrumbButton)
+        hoistedBreadcrumbStack.addArrangedSubview(breadcrumbChevronImageView)
+        hoistedBreadcrumbStack.addArrangedSubview(hoistedRootButton)
+
         #if targetEnvironment(macCatalyst)
         let plainTopPad: CGFloat = 5
         let plainBottomPad: CGFloat = 2
-        let hoistedTopPad: CGFloat = 8
+        let hoistedTopPad: CGFloat = 6
         let hoistedBottomPad: CGFloat = 4
         #else
         let plainTopPad: CGFloat = 4
         let plainBottomPad: CGFloat = 4
-        let hoistedTopPad: CGFloat = 8
+        let hoistedTopPad: CGFloat = 6
         let hoistedBottomPad: CGFloat = 6
         #endif
 
         let plainLeading = plainStackView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8)
         plainLeadingConstraint = plainLeading
-        let hoistedLeading = hoistedRootButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8)
+        let hoistedLeading = hoistedBreadcrumbStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8)
         hoistedLeadingConstraint = hoistedLeading
 
-        let iconWidth = hoistedIconImageView.widthAnchor.constraint(equalToConstant: 17)
-        let iconHeight = hoistedIconImageView.heightAnchor.constraint(equalToConstant: 17)
+        let iconWidth = hoistedIconImageView.widthAnchor.constraint(equalToConstant: 15)
+        let iconHeight = hoistedIconImageView.heightAnchor.constraint(equalToConstant: 15)
         hoistedIconWidthConstraint = iconWidth
         hoistedIconHeightConstraint = iconHeight
 
         let plainBottom = plainStackView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -plainBottomPad)
         plainBottom.priority = .defaultHigh
-        let hoistedBottom = hoistedRootButton.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -hoistedBottomPad)
+        let hoistedBottom = hoistedBreadcrumbStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -hoistedBottomPad)
         hoistedBottom.priority = .defaultHigh
 
         NSLayoutConstraint.activate([
@@ -1035,8 +1085,8 @@ private final class SidebarBreadcrumbHeaderContentView: UIView, UIContentView {
             plainBottom,
 
             hoistedLeading,
-            hoistedRootButton.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
-            hoistedRootButton.topAnchor.constraint(equalTo: topAnchor, constant: hoistedTopPad),
+            hoistedBreadcrumbStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+            hoistedBreadcrumbStack.topAnchor.constraint(equalTo: topAnchor, constant: hoistedTopPad),
             hoistedBottom,
 
             hoistedContentStack.leadingAnchor.constraint(equalTo: hoistedRootButton.leadingAnchor),
@@ -1047,6 +1097,10 @@ private final class SidebarBreadcrumbHeaderContentView: UIView, UIContentView {
             iconWidth,
             iconHeight,
         ])
+    }
+
+    @objc private func handleDeHoistTap() {
+        onDeHoist?()
     }
 
     @objc private func handleHoistedRootTap() {
@@ -1063,6 +1117,7 @@ private final class SidebarBreadcrumbHeaderContentView: UIView, UIContentView {
     }
 
     private func apply(_ config: SidebarBreadcrumbHeaderConfiguration) {
+        onDeHoist = config.onDeHoist
         onOpenHoistRoot = config.onOpenHoistRoot
         activeHoistRootPath = config.hoistedRoot?.notePath
         plainLeadingConstraint?.constant = config.leadingInset
@@ -1090,7 +1145,7 @@ private final class SidebarBreadcrumbHeaderContentView: UIView, UIContentView {
 
         let showsHoistedRoot = config.hoistedRoot != nil && config.plainText == nil
         plainStackView.isHidden = showsHoistedRoot
-        hoistedRootButton.isHidden = !showsHoistedRoot
+        hoistedBreadcrumbStack.isHidden = !showsHoistedRoot
 
         if !showsHoistedRoot {
             let color: UIColor = config.isAccentHighlighted ? .spitiAccent : .secondaryLabel
@@ -1112,18 +1167,37 @@ private final class SidebarBreadcrumbHeaderContentView: UIView, UIContentView {
 
         guard let hoistedRoot = config.hoistedRoot else { return }
         #if targetEnvironment(macCatalyst)
+        let groupFont: UIFont = config.isAccessibility
+            ? UIFont.preferredFont(forTextStyle: .footnote)
+            : .systemFont(ofSize: 12, weight: .medium)
         let titleFont: UIFont = config.isAccessibility
-            ? UIFont.preferredFont(forTextStyle: .title3)
-            : .systemFont(ofSize: 16, weight: .semibold)
+            ? UIFont.preferredFont(forTextStyle: .subheadline)
+            : .systemFont(ofSize: 13, weight: .semibold)
         let emojiFont: UIFont = config.isAccessibility
-            ? UIFont.preferredFont(forTextStyle: .title3)
-            : .systemFont(ofSize: 16)
-        let iconDimension: CGFloat = config.isAccessibility ? 20 : 17
+            ? UIFont.preferredFont(forTextStyle: .subheadline)
+            : .systemFont(ofSize: 13)
+        let chevronConfig = UIImage.SymbolConfiguration(pointSize: config.isAccessibility ? 11 : 9, weight: .semibold)
+        let iconDimension: CGFloat = config.isAccessibility ? 18 : 15
         #else
-        let titleFont = UIFont.preferredFont(forTextStyle: .headline)
-        let emojiFont = UIFont.preferredFont(forTextStyle: .headline)
-        let iconDimension: CGFloat = config.isAccessibility ? 24 : 18
+        let groupFont = UIFont.preferredFont(forTextStyle: .footnote)
+        let titleFont = UIFont.preferredFont(forTextStyle: .subheadline)
+        let emojiFont = UIFont.preferredFont(forTextStyle: .subheadline)
+        let chevronConfig = UIImage.SymbolConfiguration(textStyle: .caption2)
+        let iconDimension: CGFloat = config.isAccessibility ? 20 : 16
         #endif
+
+        var groupBtnConfig = UIButton.Configuration.plain()
+        groupBtnConfig.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0)
+        groupBtnConfig.baseForegroundColor = .secondaryLabel
+        var groupTitleAttr = AttributedString(hoistedRoot.groupTitle)
+        groupTitleAttr.font = groupFont
+        groupBtnConfig.attributedTitle = groupTitleAttr
+        groupBtnConfig.titleLineBreakMode = .byTruncatingTail
+        groupBreadcrumbButton.configuration = groupBtnConfig
+        groupBreadcrumbButton.accessibilityLabel = hoistedRoot.groupTitle
+        groupBreadcrumbButton.accessibilityHint = "Show all top-level notes"
+
+        breadcrumbChevronImageView.image = UIImage(systemName: "chevron.right", withConfiguration: chevronConfig)
 
         hoistedIconWidthConstraint?.constant = iconDimension
         hoistedIconHeightConstraint?.constant = iconDimension
@@ -1173,8 +1247,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     }
 
     private enum RowID: Hashable {
-        case home
-        case search
         case pinned(String)
         case pinnedDropPlaceholder
         case note(String)
@@ -1200,51 +1272,26 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     var onMarkSeen: (([String]) -> Void)?
     var onOpenAppearance: ((String, String) -> Void)?
     var onRunQuickAction: ((ResolvedPathQuickAction) -> Void)?
-    var onOpenInSplit: ((WorkspaceSidebarSelection, SplitAxis) -> Void)?
-    var onOpenInNewTab: ((WorkspaceSidebarSelection) -> Void)?
-    var onOpenInNewWindow: ((WorkspaceSidebarSelection) -> Void)?
+    var onOpenWithDisposition: ((WorkspaceSidebarSelection, OpenDisposition) -> Void)?
+    var pathCatalog: LogicalPathCatalog?
+    #if targetEnvironment(macCatalyst)
+    weak var hoverPreview: NavigationHoverPreviewController?
+    private var hoverBridge: CollectionViewHoverBridge?
+    #endif
 
-    func splitMenuActions(for target: WorkspaceSidebarSelection) -> [UIAction] {
-        var actions: [UIAction] = []
-        if let onOpenInSplit {
-            actions.append(
-                UIAction(
-                    title: "Open in Split Right",
-                    image: UIImage(systemName: "rectangle.split.2x1")
-                ) { _ in
-                    onOpenInSplit(target, .vertical)
-                }
-            )
-            actions.append(
-                UIAction(
-                    title: "Open in Split Below",
-                    image: UIImage(systemName: "rectangle.split.1x2")
-                ) { _ in
-                    onOpenInSplit(target, .horizontal)
-                }
-            )
+    func splitMenuActions(for target: WorkspaceSidebarSelection) -> [UIMenuElement] {
+        guard let onOpenWithDisposition else { return [] }
+        #if targetEnvironment(macCatalyst)
+        return WorkspaceNavigator.openDispositionContextActions(
+            dispositions: [.split(.right), .split(.down), .newTab, .newWindow],
+            surface: .sidebar,
+            support: .allPaneTargets()
+        ) { disposition in
+            onOpenWithDisposition(target, disposition)
         }
-        if let onOpenInNewTab {
-            actions.append(
-                UIAction(
-                    title: "Open in New Tab",
-                    image: UIImage(systemName: "plus.rectangle.on.rectangle")
-                ) { _ in
-                    onOpenInNewTab(target)
-                }
-            )
-        }
-        if let onOpenInNewWindow {
-            actions.append(
-                UIAction(
-                    title: "Open in New Window",
-                    image: UIImage(systemName: "macwindow.badge.plus")
-                ) { _ in
-                    onOpenInNewWindow(target)
-                }
-            )
-        }
-        return actions
+        #else
+        return []
+        #endif
     }
 
     private var collectionView: SidebarTreeCollectionView!
@@ -1266,9 +1313,15 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         return recognizer
     }()
     private var mode: WorkspaceSidebarMode = .fullSidebar
-    private var showsTopSection: Bool { mode == .fullSidebar || mode == .compactDrawer }
+    private var groupTitle: String = "Notes"
+    private var showsTopSection: Bool { false }
+    private var isFlatForestMode: Bool {
+        activeHoistContext == nil && !isMultiRoot && mode != .pathMultiPicker
+    }
     private var selectedFilterPathsLower: Set<String> = []
     private var isMultiRoot: Bool = false
+    private var scopedRootDirectory: String? = nil
+    private var scopedRootNodeID: String? = nil
     private var emptyRootsLayoutName: String? = nil
     var onAddRootsForEmptyLayout: (() -> Void)?
     var onSwitchToDefaultLayout: (() -> Void)?
@@ -1286,7 +1339,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     private var currentPinnedItems: [WorkspaceEntrySummary] = []
     private var pinnedByPath: [String: WorkspaceEntrySummary] = [:]
     private var pinnedPathsLower: Set<String> = []
-    private var rootIcon: String?
     private var currentAssetRevisionTick: Int = 0
     private var currentQuickActionsRevisionTick: Int = 0
     private var currentScrollToSelectionToken: Int = 0
@@ -1431,11 +1483,17 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 return
             }
             switch itemID {
-            case .home:
-                onSelect?(.home)
             case .note(let id):
                 if let node = nodeByID[id] {
-                    onSelect?(.note(path: node.notePath))
+                    #if targetEnvironment(macCatalyst)
+                let noteSel: WorkspaceSidebarSelection = .note(path: node.notePath)
+                let disposition = resolvedSidebarDisposition(for: itemID)
+                if disposition != .currentPane, let onOpenWithDisposition {
+                    onOpenWithDisposition(noteSel, disposition)
+                    return
+                }
+                #endif
+                onSelect?(.note(path: node.notePath))
                 }
             case .pinned(let path):
                 if let entry = pinnedByPath[path] {
@@ -1507,10 +1565,10 @@ final class WorkspaceSidebarOutlineController: UIViewController,
 
     func update(
         mode: WorkspaceSidebarMode = .fullSidebar,
+        groupTitle: String = "Notes",
         tree: [WorkspaceSidebarNode],
         pinnedViewSummariesByPath: [String: ViewSidebarSummary] = [:],
         pinnedItems: [WorkspaceEntrySummary],
-        rootIcon: String?,
         assetRevisionTick: Int = 0,
         quickActionsRevisionTick: Int = 0,
         unseenPaths: Set<String> = [],
@@ -1520,13 +1578,20 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         scrollToSelectionToken: Int = 0,
         selectedFilterPaths: Set<String> = [],
         isMultiRoot: Bool = false,
+        scopedRootDirectory: String? = nil,
+        scopedRootNodeID: String? = nil,
         emptyRootsLayoutName: String? = nil,
         hoistRootPath: String? = nil,
         extraContentInsets: UIEdgeInsets = .zero
     ) {
+        let groupTitleChanged = (groupTitle != self.groupTitle)
+        self.groupTitle = groupTitle
         let isMultiRootChanged = (isMultiRoot != self.isMultiRoot)
+        let scopedRootChanged = (scopedRootDirectory != self.scopedRootDirectory || scopedRootNodeID != self.scopedRootNodeID)
         let emptyRootsChanged = (emptyRootsLayoutName != self.emptyRootsLayoutName)
         self.isMultiRoot = isMultiRoot
+        self.scopedRootDirectory = scopedRootDirectory
+        self.scopedRootNodeID = scopedRootNodeID
         self.emptyRootsLayoutName = emptyRootsLayoutName
         desiredExtraContentInsets = extraContentInsets
         applyExtraContentInsetsIfNeeded()
@@ -1547,10 +1612,10 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         let selectedFilterPathsChanged = (nextSelectedFilterPathsLower != self.selectedFilterPathsLower)
         let nextHoistRootPath = (mode == .fullSidebar || mode == .compactDrawer) ? hoistRootPath : nil
         let nextHoistContext = nextHoistRootPath.flatMap {
-            WorkspaceSidebarTree.hoistContext(forRootNotePath: $0, in: tree)
+            WorkspaceSidebarTree.hoistContext(forRootNotePath: $0, in: tree, groupTitle: groupTitle)
         }
         let hoistChanged = (nextHoistContext != activeHoistContext || nextHoistRootPath != currentHoistRootPath)
-        let treeChanged = (tree != currentTree || rootIcon != self.rootIcon || assetsChanged || quickActionsChanged)
+        let treeChanged = (tree != currentTree || assetsChanged || quickActionsChanged)
         let viewSummariesChanged = (pinnedViewSummariesByPath != self.pinnedViewSummariesByPath)
         let pinnedChanged = (pinnedItems != currentPinnedItems || assetsChanged || viewSummariesChanged)
         let expandedChanged = (expandedNodeIDs != self.expandedNodeIDs)
@@ -1558,7 +1623,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         let scrollRequested = (scrollToSelectionToken != currentScrollToSelectionToken)
         currentScrollToSelectionToken = scrollToSelectionToken
 
-        guard modeChanged || treeChanged || hoistChanged || pinnedChanged || expandedChanged || selectionChanged || unseenChanged || recentlyOpenedChanged || selectedFilterPathsChanged || scrollRequested || isMultiRootChanged || emptyRootsChanged else { return }
+        guard modeChanged || groupTitleChanged || treeChanged || hoistChanged || pinnedChanged || expandedChanged || selectionChanged || unseenChanged || recentlyOpenedChanged || selectedFilterPathsChanged || scrollRequested || isMultiRootChanged || scopedRootChanged || emptyRootsChanged else { return }
         let previousUnseenByNode = unseenKindByNodeID
         let previousUnseenLower = self.unseenPathsLower
         let previousSelectedFilterPathsLower = self.selectedFilterPathsLower
@@ -1566,7 +1631,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         let previousDepthByNodeID = depthByNodeID
         let previousPinnedByPath = pinnedByPath
         let previousPinnedSummaries = self.pinnedViewSummariesByPath
-        let homeChanged = (rootIcon != self.rootIcon) || assetsChanged || quickActionsChanged
         if treeChanged {
             currentTree = tree
             rebuildFullTreeSystemImageIndex(from: tree)
@@ -1590,7 +1654,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 isShowingPinnedDropZone = false
             }
         }
-        self.rootIcon = rootIcon
         currentSelection = selection
         self.expandedNodeIDs = expandedNodeIDs
         self.unseenPathsLower = nextUnseenLower
@@ -1622,8 +1685,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             let stillPinned = pinnedByPath[pinnedPath] != nil
             let stillMatchesSelection: Bool
             switch selection {
-            case .home:
-                stillMatchesSelection = WorkspacePath.isRoot(pinnedPath)
             case .note(let path):
                 stillMatchesSelection = pinnedPath.caseInsensitiveCompare(path) == .orderedSame
             case .empty, .search, .newDraft, .web, .pluginPane, .whatsNew, .pendingUpdates, .none:
@@ -1682,10 +1743,9 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 pinnedChanged: pinnedChanged,
                 expandedChanged: expandedChanged || modeChanged || leafCollapseInputsChanged || hoistChanged,
                 changedNodeIDs: changedNodeIDs,
-                changedPinnedPaths: changedPinnedPaths,
-                homeChanged: homeChanged || modeChanged
+                changedPinnedPaths: changedPinnedPaths
             )
-            if hoistChanged || modeChanged {
+            if hoistChanged || modeChanged || groupTitleChanged {
                 refreshSectionHeader(.notes)
                 collectionView.collectionViewLayout.invalidateLayout()
             }
@@ -1743,13 +1803,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         var snapshot = dataSource.snapshot()
         var toReconfigure: [RowID] = []
 
-        if showsTopSection {
-            let rootKey = WorkspacePath.rootStoragePath.lowercased()
-            if previousUnseenLower.contains(rootKey) != unseenPathsLower.contains(rootKey),
-               snapshot.indexOfItem(.home) != nil {
-                toReconfigure.append(.home)
-            }
-        }
         for item in currentPinnedItems {
             let key = item.path.lowercased()
             if previousUnseenLower.contains(key) != unseenPathsLower.contains(key) {
@@ -1775,8 +1828,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
 
     private func unseenKind(for itemID: RowID) -> SidebarUnseenKind {
         switch itemID {
-        case .home:
-            return unseenPathsLower.contains(WorkspacePath.rootStoragePath.lowercased()) ? .direct : .none
         case .pinned(let path):
             if let summary = pinnedViewSummariesByPath[path.lowercased()] {
                 if summary.view.showUnreadIndicator && summary.hasUnread {
@@ -1787,7 +1838,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             return unseenPathsLower.contains(path.lowercased()) ? .direct : .none
         case .note(let id):
             return unseenKindByNodeID[id] ?? .none
-        case .search, .pinnedDropPlaceholder, .collapsedLeaves:
+        case .pinnedDropPlaceholder, .collapsedLeaves:
             return .none
         }
     }
@@ -1823,9 +1874,10 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             let hasDirectHiddenChildUnseen = hasDirectHiddenUnseenChild(for: node, lowerNotePath: lowerNotePath)
             let hasAnyDescendantUnseen = hasVisibleChildUnseen || hasDirectHiddenChildUnseen
 
+            let isNodeExpandedInView = !isFlatForestMode && expandedNodeIDs.contains(node.id)
             if isDirect {
                 unseenKindByNodeID[node.id] = .direct
-            } else if hasDirectHiddenChildUnseen || (hasAnyDescendantUnseen && !expandedNodeIDs.contains(node.id)) {
+            } else if hasDirectHiddenChildUnseen || (hasAnyDescendantUnseen && !isNodeExpandedInView) {
                 unseenKindByNodeID[node.id] = .descendant
             }
             let hasSubtreeUnseen = isDirect || hasAnyDescendantUnseen
@@ -1998,6 +2050,28 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         collectionView.bottomEdgeEffect.style = .soft
         collectionView.addGestureRecognizer(modifierTracker)
         collectionView.addGestureRecognizer(reselectTapRecognizer)
+        #if targetEnvironment(macCatalyst)
+        if mode == .fullSidebar {
+            let bridgeID = ObjectIdentifier(self)
+            hoverBridge = CollectionViewHoverBridge(
+                collectionView: collectionView,
+                resolveTarget: { [weak self] indexPath in
+                    guard let self,
+                          let catalog = pathCatalog,
+                          let itemID = dataSource?.itemIdentifier(for: indexPath) else { return nil }
+                    return hoverTarget(for: itemID, bridgeID: bridgeID, catalog: catalog)
+                },
+                onHoverTargetChange: { [weak self] target, previousID in
+                    guard let self else { return }
+                    if let target {
+                        hoverPreview?.beginHover(target)
+                    } else if let previousID {
+                        hoverPreview?.endHover(id: previousID)
+                    }
+                }
+            )
+        }
+        #endif
         collectionView.addSubview(treeGuidesOverlay)
         collectionView.onLayoutDidUpdate = { [weak self] in
             self?.updateTreeGuidesOverlay()
@@ -2056,7 +2130,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             return depthByNodeID[nodeID] ?? 0
         case .collapsedLeaves(let parentKey, _):
             return (depthByNodeID[parentKey] ?? -1) + 1
-        case .home, .search, .pinned, .pinnedDropPlaceholder:
+        case .pinned, .pinnedDropPlaceholder:
             return nil
         }
     }
@@ -2192,12 +2266,13 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 )
 
                 if sectionKind == .notes {
-                    let hoistedRoot: SidebarHoistedRootHeader? = (!isUnpinTargeted ? self.activeHoistContext?.rootNode : nil).map { rootNode in
+                    let hoistedRoot: SidebarHoistedRootHeader? = (!isUnpinTargeted ? self.activeHoistContext : nil).map { context in
                         SidebarHoistedRootHeader(
-                            title: rootNode.title,
-                            notePath: rootNode.notePath,
-                            icon: rootNode.icon,
-                            iconImage: self.noteIconImage?(rootNode.notePath, rootNode.icon)
+                            groupTitle: context.groupTitle,
+                            title: context.rootNode.title,
+                            notePath: context.rootNode.notePath,
+                            icon: context.rootNode.icon,
+                            iconImage: self.noteIconImage?(context.rootNode.notePath, context.rootNode.icon)
                         )
                     }
                     headerCell.contentConfiguration = SidebarBreadcrumbHeaderConfiguration(
@@ -2207,6 +2282,9 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                         hoistedRoot: hoistedRoot,
                         leadingInset: metrics.baseLeading,
                         isAccessibility: isAccessibility,
+                        onDeHoist: { [weak self] in
+                            self?.onSelectHoistRoot?(nil)
+                        },
                         onOpenHoistRoot: { [weak self] rootNotePath in
                             self?.onSelect?(.note(path: rootNotePath))
                         }
@@ -2299,24 +2377,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         let depth: Int
 
         switch itemID {
-        case .home:
-            title = "Home"
-            systemImage = "house"
-            icon = rootIcon
-            customIconImage = noteIconImage?(WorkspacePath.rootStoragePath, rootIcon)
-            accessibilityID = "sidebar-home"
-            hasChildren = false
-            childCount = 0
-            depth = 0
-        case .search:
-            title = "Search"
-            systemImage = "magnifyingglass"
-            icon = nil
-            customIconImage = nil
-            accessibilityID = "sidebar-search"
-            hasChildren = false
-            childCount = 0
-            depth = 0
         case .pinned(let path):
             let entry = pinnedByPath[path]
             let viewSummary = pinnedViewSummariesByPath[path.lowercased()]
@@ -2325,8 +2385,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             customIconImage = (viewSummary != nil) ? nil : noteIconImage?(path, entry?.icon)
             if let viewSummary {
                 systemImage = viewSummary.view.systemIcon
-            } else if WorkspacePath.isRoot(path) {
-                systemImage = "house"
             } else if let icon = entry?.documentKind.typeSpecificSystemIcon {
                 systemImage = icon
             } else if let nodeID = nodeIDByLowerPath[path.lowercased()], let node = nodeByID[nodeID] {
@@ -2551,7 +2609,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                     return self.depthByNodeID[id] ?? depth
                 case .collapsedLeaves(let parentKey, _):
                     return (self.depthByNodeID[parentKey] ?? -1) + 1
-                case .home, .search, .pinned, .pinnedDropPlaceholder:
+                case .pinned, .pinnedDropPlaceholder:
                     return 0
                 }
             }()
@@ -2604,8 +2662,9 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                     }
                 } else {
                     let rowQuickActions = self.quickActionsForPath?(notePath) ?? []
+                    let showsDisclosure = hasChildren && !self.isFlatForestMode
                     listCell.configureDisclosureCaret(
-                        isVisible: hasChildren,
+                        isVisible: showsDisclosure,
                         isExpanded: isExpanded,
                         title: title,
                         notePath: notePath,
@@ -2616,7 +2675,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                     }
 
                     var valueParts: [String] = []
-                    if hasChildren {
+                    if showsDisclosure {
                         let stateText = isExpanded ? "Expanded" : "Collapsed"
                         let countText = childCount == 1 ? "1 item" : "\(childCount) items"
                         valueParts.append("Level \(depth + 1), \(stateText), \(countText)")
@@ -2686,52 +2745,11 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 }
                 listCell.accessibilityValue = parts.isEmpty ? nil : parts.joined(separator: ", ")
                 listCell.accessibilityCustomActions = nil
-            } else if case .home = itemID {
-                let homeQuickActions = self.quickActionsForPath?(WorkspacePath.rootStoragePath) ?? []
-                listCell.clearAccessories()
-                listCell.accessibilityValue = unseenAccessibilitySuffix
-                var customActions: [UIAccessibilityCustomAction] = []
-                if let onCreateContact = self.onCreateContact {
-                    customActions.append(
-                        UIAccessibilityCustomAction(name: "New Contact") { _ in
-                            onCreateContact("")
-                            return true
-                        }
-                    )
-                }
-                if let onCreateView = self.onCreateView {
-                    customActions.append(
-                        UIAccessibilityCustomAction(name: "New View") { _ in
-                            onCreateView("")
-                            return true
-                        }
-                    )
-                }
-                if let onRunQuickAction = self.onRunQuickAction {
-                    for resolved in homeQuickActions {
-                        customActions.append(
-                            UIAccessibilityCustomAction(name: resolved.action.name) { _ in
-                                onRunQuickAction(resolved)
-                                return true
-                            }
-                        )
-                    }
-                }
-                if rowUnseenKind == .direct {
-                    customActions.append(
-                        UIAccessibilityCustomAction(name: "Mark as Seen") { [weak self] _ in
-                            self?.onMarkSeen?([WorkspacePath.rootStoragePath])
-                            return true
-                        }
-                    )
-                }
-                listCell.accessibilityCustomActions = customActions.isEmpty ? nil : customActions
             } else {
                 listCell.clearAccessories()
                 listCell.accessibilityValue = unseenAccessibilitySuffix
                 if rowUnseenKind == .direct {
                     let markPath: String? = switch itemID {
-                    case .home: WorkspacePath.rootStoragePath
                     case .pinned(let path): path
                     default: nil
                     }
@@ -2856,8 +2874,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         pinnedChanged: Bool,
         expandedChanged: Bool = true,
         changedNodeIDs: [String]? = nil,
-        changedPinnedPaths: [String]? = nil,
-        homeChanged: Bool = true
+        changedPinnedPaths: [String]? = nil
     ) {
         isApplyingProgrammaticState = true
         defer { isApplyingProgrammaticState = false }
@@ -2881,10 +2898,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             sectionsReset = true
         }
 
-        if showsTopSection && (sectionsReset || homeChanged || treeChanged) {
-            var topSnapshot = NSDiffableDataSourceSectionSnapshot<RowID>()
-            topSnapshot.append([.home])
-            if mode == .fullSidebar { topSnapshot.append([.search]) }
+        if showsTopSection && (sectionsReset || treeChanged) {
+            let topSnapshot = NSDiffableDataSourceSectionSnapshot<RowID>()
             dataSource.apply(topSnapshot, to: .top, animatingDifferences: false)
         }
 
@@ -2902,11 +2917,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             applyNotesSectionSnapshot()
         }
 
-        if treeChanged || pinnedChanged || homeChanged {
+        if treeChanged || pinnedChanged {
             var itemsToReconfigure: [RowID] = []
-            if showsTopSection && homeChanged {
-                itemsToReconfigure.append(.home)
-            }
             if pinnedChanged {
                 let pathsToReconfigure = changedPinnedPaths ?? currentPinnedItems.map(\.path)
                 itemsToReconfigure.append(contentsOf: pathsToReconfigure.map { RowID.pinned($0) })
@@ -2943,7 +2955,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             func appendNodes(_ nodes: [WorkspaceSidebarNode], to parent: RowID?, parentKey: String, directory: String) {
                 let displayNodes: [WorkspaceSidebarNode]
                 let collapsedCount: Int
-                let allowLeafCollapse = shouldCollapseLeaves && !(isMultiRoot && parent == nil)
+                let allowLeafCollapse = shouldCollapseLeaves && !(isMultiRoot && scopedRootDirectory == nil && parent == nil)
                 if allowLeafCollapse {
                     let window = collapseWindowForDirectory?(directory) ?? .default
                     let partition = WorkspaceSidebarTree.partitionSiblingsForDisplay(
@@ -2967,18 +2979,20 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                     ids.append(.collapsedLeaves(parentKey: parentKey, count: collapsedCount))
                 }
                 notesSnapshot.append(ids, to: parent)
-                for node in displayNodes {
-                    if let children = node.children, !children.isEmpty {
-                        let rowID = RowID.note(node.id)
-                        appendNodes(children, to: rowID, parentKey: node.id, directory: node.childDirectory)
-                        if expandedNodeIDs.contains(node.id) {
-                            notesSnapshot.expand([rowID])
+                if !isFlatForestMode {
+                    for node in displayNodes {
+                        if let children = node.children, !children.isEmpty {
+                            let rowID = RowID.note(node.id)
+                            appendNodes(children, to: rowID, parentKey: node.id, directory: node.childDirectory)
+                            if expandedNodeIDs.contains(node.id) {
+                                notesSnapshot.expand([rowID])
+                            }
                         }
                     }
                 }
             }
-            let rootKey = activeHoistContext?.rootNode.id ?? "__root__"
-            let rootDirectory = activeHoistContext?.childDirectory ?? ""
+            let rootKey = activeHoistContext?.rootNode.id ?? scopedRootNodeID ?? "__root__"
+            let rootDirectory = activeHoistContext?.childDirectory ?? scopedRootDirectory ?? ""
             appendNodes(nodesToShow, to: nil, parentKey: rootKey, directory: rootDirectory)
         }
         dataSource.apply(notesSnapshot, to: .notes, animatingDifferences: false)
@@ -3016,15 +3030,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
 
     private func rowID(for selection: WorkspaceSidebarSelection?) -> RowID? {
         switch selection {
-        case .home:
-            if let pinnedPath = lastSelectedPinnedPath,
-               WorkspacePath.isRoot(pinnedPath),
-               pinnedByPath[pinnedPath] != nil {
-                return .pinned(pinnedPath)
-            }
-            return .home
-        case .search:
-            return .search
         case .note(let path):
             if let pinnedPath = lastSelectedPinnedPath,
                pinnedPath.caseInsensitiveCompare(path) == .orderedSame,
@@ -3038,7 +3043,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 return .pinned(pinnedMatch)
             }
             return nil
-        case .empty, .newDraft, .web, .pluginPane, .whatsNew, .pendingUpdates, .none:
+        case .empty, .search, .newDraft, .web, .pluginPane, .whatsNew, .pendingUpdates, .none:
             return nil
         }
     }
@@ -3105,7 +3110,57 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         updateTreeGuidesOverlay()
     }
 
+    #if targetEnvironment(macCatalyst)
+    private func hoverTarget(
+        for itemID: RowID,
+        bridgeID: ObjectIdentifier,
+        catalog: LogicalPathCatalog
+    ) -> NavigationHoverTarget? {
+        switch itemID {
+        case .pinned(let path):
+            return .sidebarSelection(
+                id: "sidebar-\(bridgeID)-pinned-\(path)",
+                selection: .note(path: path),
+                catalog: catalog,
+                surface: .pinned,
+                visibility: .modifiersOnly
+            )
+        case .note(let id):
+            guard let node = nodeByID[id] else { return nil }
+            return .sidebarSelection(
+                id: "sidebar-\(bridgeID)-note-\(id)",
+                selection: .note(path: node.notePath),
+                catalog: catalog,
+                surface: .sidebar,
+                visibility: .modifiersOnly,
+                excludedModifiers: [[.shift], [.command]]
+            )
+        case .pinnedDropPlaceholder, .collapsedLeaves:
+            return nil
+        }
+    }
+
+    private func resolvedSidebarDisposition(for itemID: RowID) -> OpenDisposition {
+        let tracked = NavigationModifiers(uiKeyModifierFlags: modifierTracker.latestModifierFlags)
+        guard let catalog = pathCatalog,
+              let target = hoverTarget(for: itemID, bridgeID: ObjectIdentifier(self), catalog: catalog) else {
+            return .currentPane
+        }
+        return WorkspaceNavigationPolicy.resolveCurrentMacClick(
+            support: target.support,
+            surface: target.surface,
+            trackedModifiers: tracked,
+            excludedModifiers: target.excludedModifiers,
+            hoverPreview: hoverPreview
+        )
+    }
+    #endif
+
     private func selectSingleRow(at indexPath: IndexPath, itemID: RowID) {
+        #if targetEnvironment(macCatalyst)
+        hoverBridge?.clearHover()
+        hoverPreview?.clear()
+        #endif
         multiSelectedNoteIDs.removeAll()
         isApplyingProgrammaticState = true
         for existing in collectionView.indexPathsForSelectedItems ?? [] where existing != indexPath {
@@ -3116,18 +3171,18 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         updateTreeGuidesOverlay()
 
         switch itemID {
-        case .home:
-            lastSelectedPinnedPath = nil
-            selectionAnchorNoteID = nil
-            onSelect?(.home)
-        case .search:
-            lastSelectedPinnedPath = nil
-            selectionAnchorNoteID = nil
-            onSelect?(.search)
         case .pinned(let path):
             lastSelectedPinnedPath = path
             selectionAnchorNoteID = nil
             if let entry = pinnedByPath[path] {
+                #if targetEnvironment(macCatalyst)
+                let sel: WorkspaceSidebarSelection = .note(path: entry.path)
+                let disposition = resolvedSidebarDisposition(for: itemID)
+                if disposition != .currentPane, let onOpenWithDisposition {
+                    onOpenWithDisposition(sel, disposition)
+                    return
+                }
+                #endif
                 onOpenPinned?(entry)
             }
         case .pinnedDropPlaceholder:
@@ -3144,7 +3199,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             lastSelectedPinnedPath = nil
             selectionAnchorNoteID = id
             if let node = nodeByID[id] {
-                if !wasAlreadySelected, !(node.children?.isEmpty ?? true), !expandedNodeIDs.contains(id) {
+                if !isFlatForestMode, !wasAlreadySelected, !(node.children?.isEmpty ?? true), !expandedNodeIDs.contains(id) {
                     expandedNodeIDs.insert(id)
                     onExpandedChange?(expandedNodeIDs)
                     unseenKindByNodeID = WorkspaceSidebarTree.unseenKindByNodeID(
@@ -3161,6 +3216,14 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                         cell.setNeedsUpdateConfiguration()
                     }
                 }
+                #if targetEnvironment(macCatalyst)
+                let noteSel: WorkspaceSidebarSelection = .note(path: node.notePath)
+                let disposition = resolvedSidebarDisposition(for: itemID)
+                if disposition != .currentPane, let onOpenWithDisposition {
+                    onOpenWithDisposition(noteSel, disposition)
+                    return
+                }
+                #endif
                 onSelect?(.note(path: node.notePath))
             }
         }
@@ -3273,16 +3336,15 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             }
             return
         }
-        let modifiers = modifierTracker.latestModifierFlags
-        let isShift = modifiers.contains(.shift)
-        let isCommand = modifiers.contains(.command)
+        let rawModifiers = modifierTracker.latestModifierFlags
+        let navModifiers = NavigationModifiers(uiKeyModifierFlags: rawModifiers)
 
         if case .note(let id) = itemID {
-            if isShift {
+            if navModifiers == [.shift] {
                 handleShiftSelection(to: indexPath, targetNoteID: id)
                 return
             }
-            if isCommand {
+            if navModifiers == [.command] {
                 var updated = currentMultiSelectedNoteIDs()
                 updated.insert(id)
                 selectionAnchorNoteID = id
@@ -3349,12 +3411,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         switch itemID {
         case .pinnedDropPlaceholder, .collapsedLeaves:
             return nil
-        case .search:
-            let splitActions = splitMenuActions(for: .search)
-            guard !splitActions.isEmpty else { return nil }
-            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
-                UIMenu(children: splitActions)
-            }
         case .pinned(let path):
             guard let entry = pinnedByPath[path] else { return nil }
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
@@ -3377,63 +3433,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                     self?.onSetPinned?(path, false)
                 }
                 actions.append(unpin)
-                return UIMenu(children: actions)
-            }
-        case .home:
-            let homeQuickActions = quickActionsForPath?(WorkspacePath.rootStoragePath) ?? []
-            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-                var createActions: [UIMenuElement] = [
-                    UIAction(
-                        title: "New Note",
-                        image: UIImage(systemName: "square.and.pencil")
-                    ) { _ in
-                        self?.onCreateNote?("")
-                    },
-                ]
-                if self?.onCreateContact != nil {
-                    createActions.append(
-                        UIAction(
-                            title: "New Contact",
-                            image: UIImage(systemName: "person.badge.plus")
-                        ) { _ in
-                            self?.onCreateContact?("")
-                        }
-                    )
-                }
-                if self?.onCreateView != nil {
-                    createActions.append(
-                        UIAction(
-                            title: "New View",
-                            image: UIImage(systemName: "doc.text.magnifyingglass")
-                        ) { _ in
-                            self?.onCreateView?("")
-                        }
-                    )
-                }
-                var actions: [UIMenuElement] = [
-                    UIMenu(options: .displayInline, children: createActions)
-                ]
-                if !homeQuickActions.isEmpty, self?.onRunQuickAction != nil {
-                    let quickMenuItems = homeQuickActions.map { resolved in
-                        UIAction(
-                            title: resolved.action.name,
-                            image: UIImage(systemName: resolved.action.icon)
-                        ) { _ in
-                            self?.onRunQuickAction?(resolved)
-                        }
-                    }
-                    actions.append(UIMenu(options: .displayInline, children: quickMenuItems))
-                }
-                if let splitActions = self?.splitMenuActions(for: .home), !splitActions.isEmpty {
-                    actions.append(UIMenu(options: .displayInline, children: splitActions))
-                }
-                if self?.unseenPathsLower.contains(WorkspacePath.rootStoragePath.lowercased()) == true {
-                    actions.append(
-                        UIAction(title: "Mark as Seen", image: UIImage(systemName: "checkmark.circle")) { _ in
-                            self?.onMarkSeen?([WorkspacePath.rootStoragePath])
-                        }
-                    )
-                }
                 return UIMenu(children: actions)
             }
         case .note(let id):
@@ -3556,17 +3555,20 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                         }
                     )
                 }
-                let deleteAction = UIAction(
-                    title: "Delete",
-                    image: UIImage(systemName: "trash"),
-                    attributes: .destructive
-                ) { _ in
-                    self?.onDeleteNotes?([node.notePath])
-                }
-                return UIMenu(children: [
+                var menuChildren: [UIMenuElement] = [
                     UIMenu(options: .displayInline, children: actions),
-                    deleteAction,
-                ])
+                ]
+                if !node.isPluginVirtualChild {
+                    let deleteAction = UIAction(
+                        title: "Delete",
+                        image: UIImage(systemName: "trash"),
+                        attributes: .destructive
+                    ) { _ in
+                        self?.onDeleteNotes?([node.notePath])
+                    }
+                    menuChildren.append(deleteAction)
+                }
+                return UIMenu(children: menuChildren)
             }
         }
     }
@@ -3607,7 +3609,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             dragItem.localObject = SidebarDragItem.pinned(path)
             return [dragItem]
 
-        case .home, .search, .pinnedDropPlaceholder, .collapsedLeaves:
+        case .pinnedDropPlaceholder, .collapsedLeaves:
             return []
         }
     }
@@ -3717,10 +3719,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             }
             if let itemID = dataSource.itemIdentifier(for: indexPath) {
                 switch itemID {
-                case .search:
-                    return .topNonHome
-                case .home:
-                    return .home
                 case .pinned, .pinnedDropPlaceholder:
                     return .pinnedSection
                 case .note(let targetID):
@@ -3757,8 +3755,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             payload: payload,
             target: target,
             pinnedPathsLower: pinnedPathsLower,
-            notesRootDirectory: activeHoistContext?.childDirectory ?? "",
-            notesRootNodeID: activeHoistContext?.rootNode.id
+            notesRootDirectory: activeHoistContext?.childDirectory ?? scopedRootDirectory ?? "",
+            notesRootNodeID: activeHoistContext?.rootNode.id ?? scopedRootNodeID
         ) else {
             clearDropHighlights()
             return UICollectionViewDropProposal(operation: .cancel)
@@ -3785,12 +3783,12 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             if let targetNodeID, dataSource.indexPath(for: .note(targetNodeID)) != nil {
                 setNotesSectionMoveTargeted(false)
                 setHighlightedDropRow(.note(targetNodeID))
-            } else if target == .notesEmptyArea && activeHoistContext != nil {
+            } else if target == .notesEmptyArea {
                 setHighlightedDropRow(nil)
                 setNotesSectionMoveTargeted(true)
             } else {
                 setNotesSectionMoveTargeted(false)
-                setHighlightedDropRow(.home)
+                setHighlightedDropRow(nil)
             }
             return UICollectionViewDropProposal(operation: .move, intent: .insertIntoDestinationIndexPath)
         }
@@ -3818,8 +3816,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             payload: payload,
             target: target,
             pinnedPathsLower: pinnedPathsLower,
-            notesRootDirectory: activeHoistContext?.childDirectory ?? "",
-            notesRootNodeID: activeHoistContext?.rootNode.id
+            notesRootDirectory: activeHoistContext?.childDirectory ?? scopedRootDirectory ?? "",
+            notesRootNodeID: activeHoistContext?.rootNode.id ?? scopedRootNodeID
         ) else {
             return
         }

@@ -43,19 +43,17 @@ extension WorkspaceSidebarSelection: Codable, Sendable {
 
     var persistedSelection: WorkspaceSidebarSelection {
         switch self {
-        case .empty:
+        case .empty, .newDraft, .whatsNew, .pendingUpdates:
             return .empty
-        case .home, .newDraft, .whatsNew, .pendingUpdates:
-            return .home
         case .search:
             return .search
         case .note(let path):
-            return .note(path: path)
+            return path.isEmpty ? .empty : .note(path: path)
         case .web(let url):
             if let valid = WorkspacePath.webURL(from: url) {
                 return .web(url: valid.absoluteString)
             }
-            return .home
+            return .empty
         case .pluginPane(let descriptor):
             return .pluginPane(descriptor)
         }
@@ -65,38 +63,33 @@ extension WorkspaceSidebarSelection: Codable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let kind = try container.decode(String.self, forKey: .kind)
         switch kind {
-        case "empty":
+        case "empty", "home":
             self = .empty
-        case "home":
-            self = .home
         case "search":
             self = .search
         case "note":
             let path = try container.decode(String.self, forKey: .path)
-            self = .note(path: path)
+            self = path.isEmpty ? .empty : .note(path: path)
         case "web":
             let url = try container.decode(String.self, forKey: .url)
             if let valid = WorkspacePath.webURL(from: url) {
                 self = .web(url: valid.absoluteString)
             } else {
-                self = .home
+                self = .empty
             }
         case "pluginPane":
             let descriptor = try container.decode(PluginPaneDescriptor.self, forKey: .pluginPane)
             self = .pluginPane(descriptor)
         default:
-            // Unknown pane kinds degrade cleanly to .home instead of discarding the window layout.
-            self = .home
+            self = .empty
         }
     }
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         switch persistedSelection {
-        case .empty:
+        case .empty, .newDraft, .whatsNew, .pendingUpdates:
             try container.encode("empty", forKey: .kind)
-        case .home, .newDraft, .whatsNew, .pendingUpdates:
-            try container.encode("home", forKey: .kind)
         case .search:
             try container.encode("search", forKey: .kind)
         case .note(let path):
@@ -127,7 +120,7 @@ struct WorkspacePaneState: Equatable, Identifiable {
 
     init(
         id: UUID = UUID(),
-        selection: WorkspaceSidebarSelection = .home,
+        selection: WorkspaceSidebarSelection = .empty,
         webTitle: String? = nil,
         detailNavPath: [WorkspaceDestination] = [],
         history: [WorkspaceHistoryEntry]? = nil,
@@ -142,7 +135,7 @@ struct WorkspacePaneState: Equatable, Identifiable {
         if let history, !history.isEmpty {
             resolvedHistory = history
         } else if case .newDraft = selection {
-            resolvedHistory = [WorkspaceHistoryEntry(selection: .home)]
+            resolvedHistory = [WorkspaceHistoryEntry(selection: .empty)]
         } else {
             resolvedHistory = [WorkspaceHistoryEntry(selection: selection)]
         }
@@ -196,17 +189,10 @@ struct WorkspacePaneState: Equatable, Identifiable {
     mutating func goBack() -> Bool {
         pendingAutoFocusPath = nil
         detailNavPath = []
-        if historyIndex > 0 {
-            historyIndex -= 1
-            selection = history[historyIndex].selection
-            return true
-        } else if selection != .home && selection != .empty {
-            history = [WorkspaceHistoryEntry(selection: .home)]
-            historyIndex = 0
-            selection = .home
-            return true
-        }
-        return false
+        guard historyIndex > 0 else { return false }
+        historyIndex -= 1
+        selection = history[historyIndex].selection
+        return true
     }
 
     mutating func goForward() -> Bool {
@@ -221,16 +207,12 @@ struct WorkspacePaneState: Equatable, Identifiable {
     @MainActor
     func displayTitle(using store: WorkspaceStore) -> String {
         switch selection {
-        case .empty:
-            return ""
-        case .home:
-            return store.index.entry(forPath: WorkspacePath.rootStoragePath)?.title ?? "Home"
         case .search:
             return "Search"
         case .newDraft(let draft):
             return draft.displayTitle
         case .note(let path):
-            return store.index.entry(forPath: path)?.title ?? WorkspacePath.displayName(for: path)
+            return store.linkMetadataEntry(forPath: path)?.title ?? WorkspacePath.displayName(for: path)
         case .web(let urlString):
             if let title = webTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
                 return title
@@ -245,6 +227,8 @@ struct WorkspacePaneState: Equatable, Identifiable {
         case .pluginPane(let descriptor):
             let trimmed = descriptor.title.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? descriptor.pluginID.capitalized : trimmed
+        case .empty:
+            return "Home"
         case .whatsNew:
             return "What’s New"
         case .pendingUpdates:
@@ -560,7 +544,7 @@ struct WorkspaceTab: Equatable, Identifiable {
 
     init(
         id: UUID = UUID(),
-        selection: WorkspaceSidebarSelection = .home,
+        selection: WorkspaceSidebarSelection = .empty,
         pendingAutoFocusPath: String? = nil
     ) {
         let pane = WorkspacePaneState(
@@ -855,7 +839,7 @@ struct DetachedWindowTarget: Codable, Equatable, Hashable, Sendable {
         self.id = id
         self.location = location
         if case .newDraft(let draft) = sidebarSelection {
-            self.selection = .home
+            self.selection = .empty
             self.webTitle = nil
             self.autoFocus = true
             self.draft = draft

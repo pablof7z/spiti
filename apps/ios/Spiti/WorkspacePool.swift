@@ -886,6 +886,28 @@ final class WorkspacePool: ObservableObject {
     func makeSession(from store: WorkspaceStore, location: WorkspaceLocation) -> WorkspaceSession {
         store.reconcileProfileWithGroupRoster()
         attachMetadataObserver(to: store, location: location)
+        store.addChangeObserver { [weak self, weak store] event in
+            switch event {
+            case .contentChanged:
+                break
+            case .pathsMoved(_, let logicalMapping):
+                KeymapStore.shared.rekeyPathOverrides(mapping: logicalMapping)
+            case .logicalPathsRemoved(let paths):
+                let pruned: [CanonicalLogicalPath]
+                if let self {
+                    pruned = paths.filter { path in
+                        !self.sessions.values.contains { session in
+                            session.store !== store && session.store.hasLiveLogicalPath(path)
+                        }
+                    }
+                } else {
+                    pruned = paths
+                }
+                KeymapStore.shared.prunePathOverrides(for: pruned)
+            case .layoutDeleted(let layoutID):
+                KeymapStore.shared.pruneOverride(for: .command(id: CommandID.switchLayout(id: layoutID)))
+            }
+        }
         let coordinator = makeCoordinator(store: store, location: location)
         coordinator.stampDeviceMetadata(pairingCoordinator.localIdentity)
         let calendarMirror = AppleCalendarMirrorController(
@@ -1058,6 +1080,10 @@ final class WorkspacePool: ObservableObject {
         }
     }
 
+    private func teardownSession(_ session: WorkspaceSession) {
+        session.store.pluginHost.shutdown()
+    }
+
     /// Evicts warm sessions that are not displayed in any open window (e.g. on memory warning).
     func evictUnusedSessions() {
         #if targetEnvironment(macCatalyst)
@@ -1068,6 +1094,7 @@ final class WorkspacePool: ObservableObject {
         let toEvict = sessions.keys.filter { !visibleLocations.contains($0) }
         for location in toEvict {
             guard let removed = sessions.removeValue(forKey: location) else { continue }
+            teardownSession(removed)
             Task { await removed.coordinator.stopSharing() }
         }
         #endif
@@ -1391,7 +1418,9 @@ final class WorkspacePool: ObservableObject {
             focusedLocation = location
             return session
         } catch {
-            sessions.removeValue(forKey: location)
+            if let removed = sessions.removeValue(forKey: location) {
+                teardownSession(removed)
+            }
             try? FileManager.default.removeItem(at: directory)
             throw error
         }
@@ -1452,7 +1481,9 @@ final class WorkspacePool: ObservableObject {
             focusedLocation = location
             return session
         } catch {
-            sessions.removeValue(forKey: location)
+            if let removed = sessions.removeValue(forKey: location) {
+                teardownSession(removed)
+            }
             try? FileManager.default.removeItem(at: directory)
             throw error
         }
@@ -1557,7 +1588,9 @@ final class WorkspacePool: ObservableObject {
             return (staged.count, target?.session)
         } catch {
             for item in staged {
-                sessions.removeValue(forKey: item.location)
+                if let removed = sessions.removeValue(forKey: item.location) {
+                    teardownSession(removed)
+                }
             }
             for dir in stagedDirectories {
                 try? FileManager.default.removeItem(at: dir)
@@ -1573,6 +1606,7 @@ final class WorkspacePool: ObservableObject {
         let folder = try url.map { try NotesFolder(url: $0) }
         let bookmark = try folder?.bookmark()
         if let old = sessions.removeValue(forKey: location) {
+            teardownSession(old)
             Task { await old.coordinator.stopSharing() }
         }
         let directory = location.directory(in: storageDirectory)
@@ -1597,6 +1631,7 @@ final class WorkspacePool: ObservableObject {
         let folder = try url.map { try NotesFolder(url: $0) }
         let bookmark = try folder?.bookmark()
         if let old = sessions.removeValue(forKey: location) {
+            teardownSession(old)
             await old.coordinator.stopSharing()
         }
         let directory = location.directory(in: storageDirectory)
@@ -1647,6 +1682,7 @@ final class WorkspacePool: ObservableObject {
         activeLocation: WorkspaceLocation
     ) async throws -> (replacement: WorkspaceSession?, hadFallback: Bool) {
         if let loaded = sessions.removeValue(forKey: entry.location) {
+            teardownSession(loaded)
             #if targetEnvironment(macCatalyst)
             if let removedID = entry.groupID {
                 Task.detached(priority: .utility) {

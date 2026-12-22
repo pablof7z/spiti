@@ -1,5 +1,6 @@
 import Foundation
 import Markdown
+import SpitiPluginKit
 import UIKit
 
 // MARK: - Inline Traits
@@ -1361,6 +1362,7 @@ enum MarkdownProseStyler {
         let label: String
         let target: String
         let usesWikilink: Bool
+        let leadingAttachmentCount: Int
     }
 
     struct StyledResult {
@@ -1414,7 +1416,9 @@ enum MarkdownProseStyler {
         accentColor: UIColor,
         appearance: AppearanceSettings = .default,
         activeSourceSelection: NSRange? = nil,
-        roster: HouseholdRoster? = nil
+        roster: HouseholdRoster? = nil,
+        resolveLinkPresentation: (String) -> PluginLinkPresentation? = { _ in nil },
+        traitCollection: UITraitCollection = .current
     ) -> StyledResult {
         let palette = fontPalette(for: appearance)
         let bodyFont = palette.body
@@ -1432,7 +1436,8 @@ enum MarkdownProseStyler {
         var delimiters: [MarkdownEditingProjection.Delimiters] = []
         var strongDelimiters: [MarkdownEditingProjection.Delimiters] = []
         var headings: [(range: NSRange, level: Int, delimiters: [NSRange])] = []
-        var links: [(range: NSRange, label: String, target: String, usesWikilink: Bool)] = []
+        var links: [(range: NSRange, label: String, target: String, usesWikilink: Bool, leadingAttachmentCount: Int)] = []
+        var linkIconsBySourceRange: [NSRange: PluginIcon] = [:]
         var mentionSourceRanges: [NSRange] = []
         var excludedForHashtags: [NSRange] = []
         var styledFencedBlockIndices = Set<Int>()
@@ -1617,13 +1622,41 @@ enum MarkdownProseStyler {
             )
         }
 
-        func registerLink(_ range: NSRange, label: String, target: String, usesWikilink: Bool = false) {
-            guard !label.isEmpty, !target.isEmpty else { return }
-            replacements.append(.init(range: range, text: label))
-            if target.lowercased().hasPrefix("household-member:") {
+        func registerLink(
+            _ range: NSRange,
+            label: String,
+            target: String,
+            explicitAlias: String? = nil,
+            usesWikilink: Bool = false
+        ) {
+            guard !target.isEmpty else { return }
+            let isMention = target.lowercased().hasPrefix("household-member:")
+            let presentation = isMention ? nil : resolveLinkPresentation(target)
+            let resolvedTitle = isMention
+                ? label
+                : LinkPresentationTitle.resolve(
+                    presentation: presentation,
+                    usesWikilink: usesWikilink,
+                    alias: explicitAlias,
+                    label: label,
+                    target: target
+                )
+            guard !resolvedTitle.isEmpty else { return }
+            let icon = presentation?.icon
+            let leadingAttachmentCount = icon != nil ? 1 : 0
+            let replacementText = icon != nil ? "\u{FFFC}" + resolvedTitle : resolvedTitle
+            replacements.append(.init(
+                range: range,
+                text: replacementText,
+                leadingAttachmentCount: leadingAttachmentCount
+            ))
+            if let icon {
+                linkIconsBySourceRange[range] = icon
+            }
+            if isMention {
                 mentionSourceRanges.append(range)
             } else {
-                links.append((range, label, target, usesWikilink))
+                links.append((range, resolvedTitle, target, usesWikilink, leadingAttachmentCount))
             }
             excludedForHashtags.append(range)
             output.addAttributes([
@@ -1854,8 +1887,9 @@ enum MarkdownProseStyler {
                 if let range, range.length > 0 {
                     excludedForHashtags.append(range)
                     if let target = link.destination {
-                        let label = MarkdownProseParser.restoreWikilinksPlain(in: link.plainText, linksByToken: prepared.linksByToken)
-                        registerLink(range, label: label.isEmpty ? target : label, target: target)
+                        let rawLabel = MarkdownProseParser.restoreWikilinksPlain(in: link.plainText, linksByToken: prepared.linksByToken)
+                        let effectiveLabel = (rawLabel == target) ? "" : rawLabel
+                        registerLink(range, label: effectiveLabel, target: target)
                     }
                 }
                 return
@@ -1871,7 +1905,13 @@ enum MarkdownProseStyler {
                         let token = textNS.substring(with: match.range)
                         if let wiki = prepared.linksByToken[token],
                            NSIntersectionRange(range, wiki.originalRange) == wiki.originalRange {
-                            registerLink(wiki.originalRange, label: wiki.fallbackLabel, target: wiki.target, usesWikilink: true)
+                            registerLink(
+                                wiki.originalRange,
+                                label: wiki.fallbackLabel,
+                                target: wiki.target,
+                                explicitAlias: wiki.explicitAlias,
+                                usesWikilink: true
+                            )
                         }
                     }
                 }
@@ -1919,6 +1959,23 @@ enum MarkdownProseStyler {
         let projection = MarkdownEditingProjection(source: markdown, replacements: replacements, delimiters: delimiters)
         for replacement in projection.replacements.reversed() {
             output.replaceCharacters(in: replacement.range, with: replacement.text)
+            if replacement.leadingAttachmentCount > 0,
+               let icon = linkIconsBySourceRange[replacement.range],
+               replacement.range.location < output.length {
+                let runFont = (output.attribute(.font, at: replacement.range.location, effectiveRange: nil) as? UIFont)
+                    ?? bodyFont
+                let attachment = InlineLinkIconAttachment(
+                    icon: icon,
+                    font: runFont,
+                    tintColor: accentColor,
+                    traitCollection: traitCollection
+                )
+                output.addAttribute(
+                    .attachment,
+                    value: attachment,
+                    range: NSRange(location: replacement.range.location, length: 1)
+                )
+            }
         }
         return StyledResult(
             attributedText: output,
@@ -1929,7 +1986,8 @@ enum MarkdownProseStyler {
                     sourceRange: link.range,
                     label: link.label,
                     target: link.target,
-                    usesWikilink: link.usesWikilink
+                    usesWikilink: link.usesWikilink,
+                    leadingAttachmentCount: link.leadingAttachmentCount
                 )
             }.sorted { $0.range.location < $1.range.location },
             hashtags: hashtags.map { (projection.displayRange(forSourceRange: $0.range), $0.tag) },

@@ -14,19 +14,33 @@ struct WorkspacePaneFramesPreferenceKey: PreferenceKey {
 // MARK: - Native UIKit Split Divider Handle (UIPanGestureRecognizer + UIPointerInteraction)
 
 final class SplitDividerUIView: UIView, UIPointerInteractionDelegate {
-    var axis: SplitAxis
+    var axis: SplitAxis {
+        didSet {
+            if oldValue != axis {
+                setNeedsLayout()
+            }
+        }
+    }
     var onDragDelta: (CGFloat) -> Void
     var onDragEnded: () -> Void
+    var onResetRatio: (() -> Void)?
     private var panRecognizer: UIPanGestureRecognizer?
+    private var hoverRecognizer: UIHoverGestureRecognizer?
+    private var doubleTapRecognizer: UITapGestureRecognizer?
+    private let highlightBar = UIView()
+    private(set) var isHovered = false
+    private(set) var isDragging = false
 
     init(
         axis: SplitAxis,
         onDragDelta: @escaping (CGFloat) -> Void,
-        onDragEnded: @escaping () -> Void
+        onDragEnded: @escaping () -> Void,
+        onResetRatio: (() -> Void)? = nil
     ) {
         self.axis = axis
         self.onDragDelta = onDragDelta
         self.onDragEnded = onDragEnded
+        self.onResetRatio = onResetRatio
         super.init(frame: .zero)
         backgroundColor = .clear
         isUserInteractionEnabled = true
@@ -34,9 +48,24 @@ final class SplitDividerUIView: UIView, UIPointerInteractionDelegate {
         accessibilityTraits = [.adjustable]
         updateAccessibilityLabel()
 
+        highlightBar.backgroundColor = .secondaryLabel
+        highlightBar.alpha = 0
+        highlightBar.isUserInteractionEnabled = false
+        addSubview(highlightBar)
+
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.maximumNumberOfTouches = 1
         addGestureRecognizer(pan)
         self.panRecognizer = pan
+
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+        addGestureRecognizer(hover)
+        self.hoverRecognizer = hover
+
+        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        addGestureRecognizer(doubleTap)
+        self.doubleTapRecognizer = doubleTap
 
         let pointer = UIPointerInteraction(delegate: self)
         addInteraction(pointer)
@@ -47,8 +76,78 @@ final class SplitDividerUIView: UIView, UIPointerInteractionDelegate {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let barThickness: CGFloat = isDragging ? 3 : 2
+        if axis == .vertical {
+            highlightBar.frame = CGRect(
+                x: (bounds.width - barThickness) / 2,
+                y: 0,
+                width: barThickness,
+                height: bounds.height
+            )
+        } else {
+            highlightBar.frame = CGRect(
+                x: 0,
+                y: (bounds.height - barThickness) / 2,
+                width: bounds.width,
+                height: barThickness
+            )
+        }
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil, isHovered || isDragging {
+            isHovered = false
+            isDragging = false
+            updateHighlightAndCursor()
+        }
+    }
+
     func updateAccessibilityLabel() {
         accessibilityLabel = axis == .vertical ? "Resize vertical split" : "Resize horizontal split"
+    }
+
+    private var resizeCursorKind: MacCursorKind {
+        axis == .vertical ? .resizeLeftRight : .resizeUpDown
+    }
+
+    private func updateHighlightAndCursor() {
+        let targetAlpha: CGFloat
+        if isDragging {
+            targetAlpha = 0.55
+        } else if isHovered {
+            targetAlpha = 0.28
+        } else {
+            targetAlpha = 0
+        }
+        highlightBar.alpha = targetAlpha
+        setNeedsLayout()
+
+        if isDragging || isHovered {
+            MacLinkHoverCursor.set(resizeCursorKind)
+        } else {
+            MacLinkHoverCursor.set(.arrow)
+        }
+    }
+
+    @objc private func handleHover(_ recognizer: UIHoverGestureRecognizer) {
+        switch recognizer.state {
+        case .began, .changed:
+            isHovered = true
+            updateHighlightAndCursor()
+        case .ended, .cancelled, .failed:
+            isHovered = false
+            updateHighlightAndCursor()
+        default:
+            break
+        }
+    }
+
+    @objc private func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
+        guard recognizer.state == .ended else { return }
+        onResetRatio?()
     }
 
     @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
@@ -56,8 +155,12 @@ final class SplitDividerUIView: UIView, UIPointerInteractionDelegate {
         let delta = axis == .vertical ? translation.x : translation.y
         switch recognizer.state {
         case .began, .changed:
+            isDragging = true
+            updateHighlightAndCursor()
             onDragDelta(delta)
         case .ended, .cancelled, .failed:
+            isDragging = false
+            updateHighlightAndCursor()
             onDragEnded()
         default:
             break
@@ -79,12 +182,10 @@ final class SplitDividerUIView: UIView, UIPointerInteractionDelegate {
         styleFor region: UIPointerRegion
     ) -> UIPointerStyle? {
         let length: CGFloat = 20
-        let thickness: CGFloat = 3
         let shape: UIPointerShape = axis == .vertical
             ? .verticalBeam(length: length)
             : .horizontalBeam(length: length)
         let axes: UIAxis = axis == .vertical ? .horizontal : .vertical
-        _ = thickness
         return UIPointerStyle(shape: shape, constrainedAxes: axes)
     }
 }
@@ -93,15 +194,22 @@ struct SplitDividerHandleView: UIViewRepresentable {
     let axis: SplitAxis
     let onDragDelta: (CGFloat) -> Void
     let onDragEnded: () -> Void
+    var onResetRatio: (() -> Void)? = nil
 
     func makeUIView(context: Context) -> SplitDividerUIView {
-        SplitDividerUIView(axis: axis, onDragDelta: onDragDelta, onDragEnded: onDragEnded)
+        SplitDividerUIView(
+            axis: axis,
+            onDragDelta: onDragDelta,
+            onDragEnded: onDragEnded,
+            onResetRatio: onResetRatio
+        )
     }
 
     func updateUIView(_ uiView: SplitDividerUIView, context: Context) {
         uiView.axis = axis
         uiView.onDragDelta = onDragDelta
         uiView.onDragEnded = onDragEnded
+        uiView.onResetRatio = onResetRatio
         uiView.updateAccessibilityLabel()
     }
 }
@@ -331,6 +439,10 @@ private struct SplitNodeView<LeafContent: View>: View {
                     },
                     onDragEnded: {
                         dragStartRatios.removeValue(forKey: splitID)
+                    },
+                    onResetRatio: {
+                        dragStartRatios.removeValue(forKey: splitID)
+                        onUpdateRatio(splitID, 0.5)
                     }
                 )
 
@@ -551,7 +663,7 @@ final class WorkspaceTabCollectionViewCell: UICollectionViewCell {
         if let iconImage = item.iconImage {
             iconView.isHidden = false
             emojiLabel.isHidden = true
-            iconView.contentMode = .scaleAspectFill
+            iconView.contentMode = .scaleAspectFit
             iconView.layer.cornerRadius = 3
             iconView.clipsToBounds = true
             iconView.image = iconImage

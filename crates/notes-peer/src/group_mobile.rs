@@ -257,7 +257,7 @@ impl SyncHub {
             .as_ref()
             .map(|d| d.received < d.total)
             .unwrap_or(true);
-        let is_downloading_missing = missing_notes && (any_catching_up || connected_peers > 0);
+        let is_downloading_missing = missing_notes && any_catching_up;
         let phase = if any_approval_required && connected_peers == 0 {
             PeerSyncPhase::ApprovalRequired
         } else if any_catching_up {
@@ -1119,25 +1119,20 @@ impl ScopeSnapshot {
             return Ok(Vec::new());
         };
         let present = storage.present_note_rooms()?;
-        let mut rooms = index
-            .active_notes
-            .iter()
-            .filter(|(_, wp)| {
-                self.effective_scope
-                    .matches_workspace_path(wp, &index.resolver)
-            })
-            .map(|(id, wp)| {
-                let room = format!("note/{id}");
-                let available = present.contains(&room);
-                let is_home = wp.as_str().eq_ignore_ascii_case("README.md");
-                (available, !is_home, room)
-            })
-            .collect::<Vec<_>>();
-        rooms.sort_by_key(|(available, not_home, room)| (*available, *not_home, room.clone()));
-        Ok(rooms
-            .into_iter()
-            .map(|(available, _, room)| (available, room))
-            .collect())
+        let start_key = crate::start_page::resolve_store_start_page_storage_path(storage)
+            .ok()
+            .flatten()
+            .map(|wp| wp.comparison_key());
+        let in_scope = index.active_notes.iter().filter_map(|(id, wp)| {
+            self.effective_scope
+                .matches_workspace_path(wp, &index.resolver)
+                .then_some((*id, wp))
+        });
+        Ok(crate::start_page::prioritize_note_rooms(
+            in_scope,
+            &present,
+            start_key.as_deref(),
+        ))
     }
 }
 
@@ -3236,6 +3231,48 @@ mod tests {
 
         // Routine edits on already-downloaded workspace never flag is_downloading_missing.
         assert!(!guest.sync_snapshot().is_downloading_missing);
+
+        guest.pause().await;
+        founder.pause().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn empty_note_does_not_keep_is_downloading_missing_stuck_after_sync() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let founder = LocalNotes::open(
+            directory
+                .path()
+                .join("founder.sqlite")
+                .to_str()
+                .unwrap()
+                .into(),
+        )?;
+        let guest = LocalNotes::open(
+            directory
+                .path()
+                .join("guest.sqlite")
+                .to_str()
+                .unwrap()
+                .into(),
+        )?;
+        founder.create_group("Empty note sync".into(), "Alex".into(), true)?;
+        founder.save_note("README.md".into(), "Initial home".into())?;
+        founder.save_note("Empty.md".into(), String::new())?;
+        founder.start_sync().await?;
+        guest
+            .enroll(founder.issue_invite("Casey".into())?, true)
+            .await?;
+        guest.start_sync().await?;
+
+        let guest_synced = wait_until_sync(&guest, |s| {
+            s.phase == PeerSyncPhase::Synced && s.connected_peers == 1
+        })
+        .await?;
+        assert!(
+            !guest_synced.is_downloading_missing,
+            "once catch-up finishes and phase is Synced, empty 0-op notes must not pin is_downloading_missing"
+        );
 
         guest.pause().await;
         founder.pause().await;

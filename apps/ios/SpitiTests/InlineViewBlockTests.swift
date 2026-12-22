@@ -97,7 +97,7 @@ final class InlineViewBlockTests: XCTestCase {
         XCTAssertEqual(Set(first.entries.map(\.path)), ["projects/spiti/work.md", "projects/spiti/work/next.md"])
         let moved = store.evaluateView(try bound("projects/other/overview.md"))
         XCTAssertEqual(moved.entries.map(\.path), ["projects/other/work.md"])
-        let atRoot = store.evaluateView(try bound(WorkspacePath.rootStoragePath))
+        let atRoot = store.evaluateView(try bound("home.md"))
         XCTAssertEqual(atRoot.entries.map(\.path), ["work/decision.md"])
         XCTAssertThrowsError(try bound(""))
         XCTAssertTrue(InlineViewBlockParser.serialize(spec).contains("./work"))
@@ -180,7 +180,8 @@ final class InlineViewBlockTests: XCTestCase {
         unreadRow.notesMetadata = store.notesRowMetadata(for: entry, selection: [.unread], isUnread: true)
         let unreadList = ReadOnlyLinkList(
             rows: [.init(path: entry.path, display: unreadRow)], appearance: .default,
-            hasAnyIcon: false, isAccessibilitySize: false, onOpen: { _ in }, contextActions: { _ in [] }
+            hasAnyIcon: false, isAccessibilitySize: false, pathCatalog: store.pathCatalog,
+            onOpen: { _, _ in }, contextActions: { _ in [] }
         )
         let unreadHost = UIHostingController(rootView: unreadList)
         window.rootViewController = unreadHost
@@ -220,7 +221,8 @@ final class InlineViewBlockTests: XCTestCase {
             appearance: .default,
             hasAnyIcon: false,
             isAccessibilitySize: false,
-            onOpen: { _ in },
+            pathCatalog: store.pathCatalog,
+            onOpen: { _, _ in },
             contextActions: { _ in [] }
         )
         let host = UIHostingController(rootView: list)
@@ -330,7 +332,7 @@ final class InlineViewBlockTests: XCTestCase {
         let requests = PassthroughSubject<DocumentBlockRequest, Never>()
         let host = UIHostingController(rootView: NavigationStack {
             WorkspaceDocumentScreen(
-                path: "projects/overview.md", isRoot: false, autoFocus: false, store: store, sync: sync,
+                path: "projects/overview.md", autoFocus: false, store: store, sync: sync,
                 onNavigate: { _ in }, onNavigateBack: {}, onJumpToHierarchy: { _ in }, onOpenTagSearch: { _ in }
             )
             .environment(\.documentBlockRequests, requests)

@@ -29,7 +29,6 @@ struct WorkspaceSidebarDrawerOverlay: View {
     var onCreateView: ((String) -> Void)? = nil
     var onRunQuickAction: ((ResolvedPathQuickAction) -> Void)? = nil
     var onOpenAppearance: ((String, String) -> Void)? = nil
-    var onOpenSearch: (() -> Void)? = nil
     var onOpenLauncher: (() -> Void)? = nil
     let onOpenSettings: () -> Void
     var activeLayoutID: WorkspaceLayoutID = .default
@@ -90,7 +89,6 @@ struct WorkspaceSidebarDrawerOverlay: View {
             rootPaths: activeLayout.rootPaths,
             hoistState: hoistState
         )
-        let rootIcon = store.rootNoteIcon
 
         GeometryReader { geo in
             let drawerWidth = min(max(geo.size.width * 0.84, 280), 330)
@@ -114,10 +112,10 @@ struct WorkspaceSidebarDrawerOverlay: View {
 
                 WorkspaceSidebarOutlineView(
                     mode: .compactDrawer,
+                    groupTitle: groupTitle,
                     tree: projection.nodes,
                     pinnedViewSummariesByPath: store.sidebarPinnedViewSummariesByPath,
                     pinnedItems: store.pinnedEntries(for: activeLayoutID),
-                    rootIcon: rootIcon,
                     assetRevisionTick: store.assetRevisionTick,
                     quickActionsRevisionTick: store.quickActionsRevisionTick,
                     unseenPaths: store.activeUnseenPaths,
@@ -136,6 +134,8 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     expandedNodeIDs: $expandedNodeIDs,
                     scrollToSelectionToken: scrollToSelectionToken,
                     isMultiRoot: projection.isMultiRoot,
+                    scopedRootDirectory: projection.scopedRootDirectory,
+                    scopedRootNodeID: projection.scopedRootNodeID,
                     emptyRootsLayoutName: projection.isMissingAllConfiguredRoots ? activeLayout.name : nil,
                     onAddRootsForEmptyLayout: onEditLayout.map { handler in
                         { handler(activeLayout) }
@@ -147,11 +147,9 @@ struct WorkspaceSidebarDrawerOverlay: View {
                         hoistState.applyNavigation(
                             selection: currentSelection,
                             origin: .breadcrumbOverride(targetRootPath),
-                            tree: tree,
-                            pinnedPathsLower: pinnedPathsLower
+                            tree: tree
                         )
-                        if let notePath = currentSelection.activeNotePath,
-                           !WorkspacePath.isRoot(notePath) {
+                        if let notePath = currentSelection.activeNotePath {
                             let ancestors = WorkspaceSidebarTree.ancestorIDs(
                                 forNotePath: notePath,
                                 in: tree
@@ -164,22 +162,18 @@ struct WorkspaceSidebarDrawerOverlay: View {
                             hoistState.applyNavigation(
                                 selection: target,
                                 origin: .sidebar,
-                                tree: tree,
-                                pinnedPathsLower: pinnedPathsLower
+                                tree: tree
                             )
                         }
                         onSelectDestination(target)
                     },
                     onOpenPinned: { entry in
-                        let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(entry.path)
-                            ? .home
-                            : .note(path: entry.path)
+                        let target: WorkspaceSidebarSelection = .note(path: entry.path)
                         if !projection.isMultiRoot {
                             hoistState.applyNavigation(
                                 selection: target,
                                 origin: .sidebar,
-                                tree: tree,
-                                pinnedPathsLower: pinnedPathsLower
+                                tree: tree
                             )
                         }
                         onSelectDestination(target)
@@ -204,7 +198,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
                         }
                     },
                     onDeleteNotes: { paths in
-                        let existing = paths.filter { store.exists($0) }
+                        let existing = paths.filter { store.canDeletePath($0) }
                         if !existing.isEmpty {
                             pendingDeletePaths = existing
                         }
@@ -230,7 +224,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
                 .ignoresSafeArea()
                 .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
                 .safeAreaBar(edge: .top, spacing: 0) {
-                    drawerHeader(rootIcon: rootIcon)
+                    drawerHeader()
                         .padding(.top, 4)
                         .padding(.bottom, 2)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topBarHeight = $0 }
@@ -290,8 +284,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
                         from: nil,
                         for: nil
                     )
-                    if let notePath = currentSelection.activeNotePath,
-                       !WorkspacePath.isRoot(notePath) {
+                    if let notePath = currentSelection.activeNotePath {
                         let ancestors = WorkspaceSidebarTree.ancestorIDs(
                             forNotePath: notePath,
                             in: tree
@@ -300,14 +293,12 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     }
                     hoistState.reconcile(
                         tree: tree,
-                        pinnedPathsLower: pinnedPathsLower,
                         currentSelectionNotePath: currentSelection.activeNotePath
                     )
                     hoistState.applyNavigation(
                         selection: currentSelection,
                         origin: .detailNavigation,
-                        tree: tree,
-                        pinnedPathsLower: pinnedPathsLower
+                        tree: tree
                     )
                     scrollToSelectionToken += 1
                 }
@@ -318,22 +309,26 @@ struct WorkspaceSidebarDrawerOverlay: View {
             .onChange(of: store.revisionTick) { _, _ in
                 hoistState.reconcile(
                     tree: store.sidebarTree,
-                    pinnedPathsLower: pinnedPathsLower,
                     currentSelectionNotePath: currentSelection.activeNotePath
                 )
             }
             .confirmationDialog(
                 pendingDeletePaths.count == 1
                     ? "Delete “\(WorkspacePath.displayName(for: pendingDeletePaths[0]))”?"
-                    : "Delete \(pendingDeletePaths.count) notes?",
+                    : "Delete \(pendingDeletePaths.count) items?",
                 isPresented: Binding(
                     get: { !pendingDeletePaths.isEmpty },
                     set: { if !$0 { pendingDeletePaths = [] } }
                 ),
                 titleVisibility: .visible
             ) {
+                let singleIsMount = pendingDeletePaths.count == 1
+                    && store.pluginHost.mountPoint(at: pendingDeletePaths[0]) != nil
+                let allAreNotes = pendingDeletePaths.allSatisfy { store.exists($0) }
                 Button(
-                    pendingDeletePaths.count == 1 ? "Delete Note" : "Delete \(pendingDeletePaths.count) Notes",
+                    pendingDeletePaths.count == 1
+                        ? (singleIsMount ? "Delete Path" : "Delete Note")
+                        : (allAreNotes ? "Delete \(pendingDeletePaths.count) Notes" : "Delete \(pendingDeletePaths.count) Items"),
                     role: .destructive
                 ) {
                     let pathsToDelete = pendingDeletePaths
@@ -341,7 +336,11 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     performDrawerDelete(pathsToDelete)
                 }
             } message: {
-                Text("Linked notes will stay in the workspace.")
+                if pendingDeletePaths.allSatisfy({ store.pluginHost.mountPoint(at: $0) != nil && !store.exists($0) }) {
+                    Text("This removes the mounted path from this workspace.")
+                } else {
+                    Text("Linked notes will stay in the workspace.")
+                }
             }
             .alert("Couldn’t delete notes", isPresented: Binding(
                 get: { deleteErrorMessage != nil },
@@ -360,17 +359,17 @@ struct WorkspaceSidebarDrawerOverlay: View {
         }
     }
 
-    private func drawerHeader(rootIcon: String?) -> some View {
-        let isRootUnseen = store.unseenPaths.contains(WorkspacePath.rootStoragePath.lowercased())
+    private func drawerHeader() -> some View {
         return SidebarGroupSwitcherView(
             groupTitle: groupTitle,
-            rootIcon: rootIcon,
             joinedGroups: joinedGroups,
             activeGroupLocation: activeGroupLocation,
-            hasUnreadRoot: isRootUnseen,
             accessibilityID: "sidebar-drawer-header",
             layouts: store.layouts,
             activeLayoutID: activeLayoutID,
+            sidebarTree: store.sidebarTree,
+            folderIconImage: { store.folderIconImage(forDirectory: $0) },
+            noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
             onSelectLayout: onSelectLayout,
             onSwitchGroup: onSwitchGroup,
             onOpenSettings: onOpenSettings
@@ -381,22 +380,6 @@ struct WorkspaceSidebarDrawerOverlay: View {
         HStack(spacing: 4) {
             WorkspaceDownloadIndicator(download: download)
             Spacer(minLength: 0)
-
-            if let onOpenSearch {
-                Button {
-                    dismissDrawer()
-                    onOpenSearch()
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                        .font(.body)
-                        .foregroundStyle(Color(.secondaryLabel))
-                        .frame(width: 40, height: 40)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Search")
-                .accessibilityIdentifier("sidebar-drawer-search-button")
-            }
 
             if let onOpenLauncher {
                 Button {
@@ -434,8 +417,9 @@ struct WorkspaceSidebarDrawerOverlay: View {
             try store.softDelete(paths)
             let deletedLower = Set(paths.map { $0.lowercased() })
             if let activePath = currentSelection.activeNotePath,
-               deletedLower.contains(activePath.lowercased()) {
-                onSelectDestination(.home)
+               deletedLower.contains(activePath.lowercased())
+                || (!store.exists(activePath) && !store.pluginHost.isKnownVirtualOrUnavailablePath(activePath)) {
+                onSelectDestination(store.defaultSelection)
             }
         } catch {
             deleteErrorMessage = error.localizedDescription

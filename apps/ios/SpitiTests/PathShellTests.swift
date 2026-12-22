@@ -40,15 +40,6 @@ final class PathShellTests: XCTestCase {
         try writeViewNote(store: store, sync: sync, path: "views/board.md", title: "Board", viewAs: .kanban)
         try writeViewNote(store: store, sync: sync, path: "views/schedule.md", title: "Schedule", viewAs: .calendar)
 
-        let rootCaps = PathActionPolicy.capabilities(
-            for: PathActionPolicy.target(for: WorkspacePath.rootStoragePath, in: store),
-            in: store
-        )
-        XCTAssertEqual(rootCaps, [.inspectProperties, .pin, .settings])
-        XCTAssertFalse(rootCaps.contains(.archive))
-        XCTAssertFalse(rootCaps.contains(.hide))
-        XCTAssertFalse(rootCaps.contains(.delete))
-
         let noteCaps = PathActionPolicy.capabilities(
             for: PathActionPolicy.target(for: "notes/regular.md", in: store),
             in: store
@@ -121,10 +112,10 @@ final class PathShellTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
 
-        let rootTarget = PathActionPolicy.target(for: WorkspacePath.rootStoragePath, in: store)
-        XCTAssertFalse(PathActionPolicy.authorize(.delete, for: rootTarget, in: store))
-        XCTAssertFalse(PathActionPolicy.authorize(.archive, for: rootTarget, in: store))
-        XCTAssertFalse(PathActionPolicy.authorize(.hide, for: rootTarget, in: store))
+        let draftTarget = PathShellTarget.draft
+        XCTAssertFalse(PathActionPolicy.authorize(.delete, for: draftTarget, in: store))
+        XCTAssertFalse(PathActionPolicy.authorize(.archive, for: draftTarget, in: store))
+        XCTAssertFalse(PathActionPolicy.authorize(.hide, for: draftTarget, in: store))
 
         let virtualTarget = PathShellTarget.virtualPlugin(
             logicalPath: "/synthetic/panel",
@@ -134,12 +125,6 @@ final class PathShellTests: XCTestCase {
         XCTAssertFalse(PathActionPolicy.authorize(.delete, for: virtualTarget, in: store))
         XCTAssertFalse(PathActionPolicy.authorize(.archive, for: virtualTarget, in: store))
         XCTAssertFalse(PathActionPolicy.authorize(.pin, for: virtualTarget, in: store))
-
-        // Verify root cannot be archived.
-        XCTAssertThrowsError(try store.setArchived(true, path: WorkspacePath.rootStoragePath)) { error in
-            XCTAssertEqual(error as? WorkspaceWriteError, .cannotArchiveRoot)
-        }
-        XCTAssertFalse(store.isArchived(path: WorkspacePath.rootStoragePath))
     }
 
     func testSyntheticPluginContributesOverflowActionsAndSettingsSections() throws {

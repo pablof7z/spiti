@@ -11,6 +11,7 @@ final class WorkspaceLayoutController: ObservableObject {
     @Published var expandedNodeIDs: Set<String> = []
 
     private let layoutStore: WorkspaceLayoutStore?
+    private(set) var fallbackSelection: WorkspaceSidebarSelection
     private var paneFlushHandlers: [UUID: (token: UUID, handler: () -> Void)] = [:]
     private var debouncedSaveTask: Task<Void, Never>?
     private var lastPersistedSnapshot: WorkspaceLayoutSnapshot?
@@ -21,11 +22,12 @@ final class WorkspaceLayoutController: ObservableObject {
     init(
         layoutStore: WorkspaceLayoutStore? = nil,
         initialLayoutID: WorkspaceLayoutID? = nil,
-        initialSelection: WorkspaceSidebarSelection = .home,
+        initialSelection: WorkspaceSidebarSelection = .empty,
         initialWebTitle: String? = nil,
         initialAutoFocus: Bool = false
     ) {
         self.layoutStore = layoutStore
+        self.fallbackSelection = initialSelection
         let resolvedLayoutID = initialLayoutID ?? layoutStore?.loadActiveLayoutID() ?? .default
         self.activeLayoutID = resolvedLayoutID
         if let snapshot = layoutStore?.load(layoutID: resolvedLayoutID) {
@@ -186,7 +188,7 @@ final class WorkspaceLayoutController: ObservableObject {
         }
         let resolvedTarget: WorkspaceSidebarSelection = {
             if let target { return target }
-            if case .newDraft = sourcePane.selection { return .home }
+            if case .newDraft = sourcePane.selection { return fallbackSelection }
             if case .pluginPane(let descriptor) = sourcePane.selection,
                let duplicated = onDuplicatePluginPaneForSplit?(sourcePane.id, descriptor) {
                 return .pluginPane(duplicated)
@@ -374,18 +376,19 @@ final class WorkspaceLayoutController: ObservableObject {
     // MARK: - Tab Operations
 
     @discardableResult
-    func createTab(opening target: WorkspaceSidebarSelection = .home, autoFocus: Bool = false) -> UUID {
+    func createTab(opening target: WorkspaceSidebarSelection? = nil, autoFocus: Bool = false) -> UUID {
+        let resolvedTarget = target ?? fallbackSelection
         if isSingleTabSinglePane && activeSelection == .empty {
             let paneID = activePaneID
-            navigatePane(id: paneID, to: target)
-            if autoFocus, let notePath = target.activeNotePath {
+            navigatePane(id: paneID, to: resolvedTarget)
+            if autoFocus, let notePath = resolvedTarget.activeNotePath {
                 updatePane(id: paneID) { $0.pendingAutoFocusPath = notePath }
             }
             return activeTabID
         }
         flushPane(id: activePaneID)
-        let autoFocusPath = autoFocus ? target.activeNotePath : nil
-        let newTab = WorkspaceTab(selection: target, pendingAutoFocusPath: autoFocusPath)
+        let autoFocusPath = autoFocus ? resolvedTarget.activeNotePath : nil
+        let newTab = WorkspaceTab(selection: resolvedTarget, pendingAutoFocusPath: autoFocusPath)
         tabs.append(newTab)
         activeTabID = newTab.id
         persistImmediately()
@@ -510,13 +513,13 @@ final class WorkspaceLayoutController: ObservableObject {
         _ rhs: WorkspaceSidebarSelection
     ) -> Bool {
         switch (lhs, rhs) {
-        case (.home, .home):
-            return true
         case (.note(let a), .note(let b)):
             return a.caseInsensitiveCompare(b) == .orderedSame
         case (.newDraft(let a), .newDraft(let b)):
             guard let pathA = a.explicitPath, let pathB = b.explicitPath else { return false }
             return pathA.caseInsensitiveCompare(pathB) == .orderedSame
+        case (.pluginPane(let a), .pluginPane(let b)):
+            return a.pluginID == b.pluginID && a.paneKind == b.paneKind && a.payloadJSON == b.payloadJSON
         default:
             return lhs == rhs
         }
@@ -658,8 +661,9 @@ final class WorkspaceLayoutController: ObservableObject {
     /// detach cleanly and reattach on return.
     func switchLayout(
         to targetLayoutID: WorkspaceLayoutID,
-        fallbackSelection: WorkspaceSidebarSelection = .home
+        fallbackSelection: WorkspaceSidebarSelection? = nil
     ) {
+        let resolvedFallback = fallbackSelection ?? self.fallbackSelection
         guard targetLayoutID != activeLayoutID else { return }
         flushAllPanes()
         persistImmediately()
@@ -681,7 +685,7 @@ final class WorkspaceLayoutController: ObservableObject {
             }
         }
 
-        let initialPane = WorkspacePaneState(selection: fallbackSelection)
+        let initialPane = WorkspacePaneState(selection: resolvedFallback)
         let freshTab = WorkspaceTab(root: .leaf(initialPane), activePaneID: initialPane.id)
         tabs = [freshTab]
         activeTabID = freshTab.id
@@ -714,7 +718,7 @@ final class WorkspaceLayoutController: ObservableObject {
                     lastPersistedSnapshot = snapshot
                 }
             } else {
-                let homeTab = WorkspaceTab(selection: .home)
+                let homeTab = WorkspaceTab(selection: fallbackSelection)
                 tabs = [homeTab]
                 activeTabID = homeTab.id
                 expandedNodeIDs = []
@@ -763,7 +767,11 @@ final class WorkspaceLayoutController: ObservableObject {
 
     func handleDeletedNotes(_ deletedPaths: Set<String>) {
         guard !deletedPaths.isEmpty else { return }
-        layoutStore?.handleDeletedNotes(deletedPaths, excludingLayoutID: activeLayoutID)
+        layoutStore?.handleDeletedNotes(
+            deletedPaths,
+            fallbackSelection: fallbackSelection,
+            excludingLayoutID: activeLayoutID
+        )
         let lowerDeleted = Set(deletedPaths.map { $0.lowercased() })
         var changed = false
         for idx in tabs.indices {
@@ -779,7 +787,7 @@ final class WorkspaceLayoutController: ObservableObject {
                 if updated.history.count != previousHistoryCount {
                     changed = true
                     if updated.history.isEmpty {
-                        updated.history = [WorkspaceHistoryEntry(selection: .home)]
+                        updated.history = [WorkspaceHistoryEntry(selection: fallbackSelection)]
                         updated.historyIndex = 0
                     } else {
                         updated.historyIndex = min(
@@ -789,7 +797,7 @@ final class WorkspaceLayoutController: ObservableObject {
                     }
                 }
                 if updated.selection.isDeleted(in: lowerDeleted) {
-                    updated.navigate(to: .home, recordHistory: false)
+                    updated.navigate(to: fallbackSelection, recordHistory: false)
                     changed = true
                 }
                 return updated
@@ -824,25 +832,32 @@ final class WorkspaceLayoutController: ObservableObject {
     }
 
     func sanitizeAgainstStore(_ store: WorkspaceStore) {
+        let fallback = store.defaultSelection
+        fallbackSelection = fallback
         var changed = false
         for idx in tabs.indices {
             tabs[idx].root = tabs[idx].root.mappingLeaves { pane in
                 var updated = pane
                 switch pane.selection {
+                case .empty:
+                    if fallback != .empty {
+                        updated.navigate(to: fallback, recordHistory: false)
+                        changed = true
+                    }
                 case .note(let path):
                     if !store.exists(path) && !store.pluginHost.isKnownVirtualOrUnavailablePath(path) {
-                        updated.navigate(to: .home, recordHistory: false)
+                        updated.navigate(to: fallback, recordHistory: false)
                         changed = true
                     }
                 case .newDraft:
-                    updated.navigate(to: .home, recordHistory: false)
+                    updated.navigate(to: fallback, recordHistory: false)
                     changed = true
                 case .web(let url):
                     if WorkspacePath.browserPaneURL(from: url) == nil {
-                        updated.navigate(to: .home, recordHistory: false)
+                        updated.navigate(to: fallback, recordHistory: false)
                         changed = true
                     }
-                case .empty, .home, .search, .pluginPane, .whatsNew, .pendingUpdates:
+                case .empty, .search, .pluginPane, .whatsNew, .pendingUpdates:
                     break
                 }
                 return updated

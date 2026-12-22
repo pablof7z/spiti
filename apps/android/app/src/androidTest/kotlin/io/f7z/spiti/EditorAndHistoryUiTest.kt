@@ -431,6 +431,7 @@ class EditorAndHistoryUiTest {
                     onOpenLightbox = { _, _ -> },
                     onOpenNote = { opened.add(it) },
                     onOpenTag = {},
+                    onOpenExternalUrl = { error("Expected a workspace note link") },
                 )
             }
         }

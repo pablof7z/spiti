@@ -31,8 +31,20 @@ def is_m3_host(brand: str | None) -> bool:
     return generation is None or generation[1] == "3"
 
 
-def enter_build_slot(script: pathlib.Path, label: str, fixture_env: str, argv: list[str]) -> int:
-    coordinator = os.environ.get(fixture_env) or str(pathlib.Path.home() / ".local/bin/build-slot")
+def enter_build_slot(
+    script: pathlib.Path, label: str, fixture_env: str, argv: list[str], *, interactive: bool = False
+) -> int:
+    bin_dir = pathlib.Path.home() / ".local/bin"
+    fixture = os.environ.get(fixture_env)
+    if fixture or interactive:
+        coordinator = fixture or str(bin_dir / "build-slot")
+        service = "build-slot"
+        admission = [coordinator, "run", "--label", label, "--"]
+    else:
+        coordinator = str(bin_dir / "workload-queue")
+        service = "workload-queue"
+        title = os.environ.get("WORKLOAD_QUEUE_TITLE") or label
+        admission = [coordinator, "run", "--title", title, "--external-worker", "--"]
     # Keep the entire worker under supervision with no separate CLI bypass.
     worker = (
         "import runpy, sys; "
@@ -42,13 +54,12 @@ def enter_build_slot(script: pathlib.Path, label: str, fixture_env: str, argv: l
     try:
         os.execv(
             coordinator,
-            [coordinator, "run", "--label", label, "--",
-             sys.executable, "-c", worker, str(script.parent), str(script), *argv],
+            [*admission, sys.executable, "-c", worker, str(script.parent), str(script), *argv],
         )
     except OSError as exc:
         print(
-            f"tools/{script.name}: could not start build-slot at {coordinator}: {exc.strerror}. "
-            "Install the M3 build coordinator before running heavy build commands.",
+            f"tools/{script.name}: could not start {service} at {coordinator}: {exc.strerror}. "
+            "Install the M3 workload queue before running heavy build commands.",
             file=sys.stderr,
         )
         return 2

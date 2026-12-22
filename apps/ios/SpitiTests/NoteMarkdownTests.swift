@@ -332,6 +332,38 @@ final class NoteMarkdownTests: XCTestCase {
         XCTAssertEqual(edit.selection, NSRange(location: "Check https://example.com/guide".utf16.count, length: 0))
     }
 
+    func testSmartURLPasteCustomSchemeURIs() {
+        let base = "See "
+        let caret = NSRange(location: base.utf16.count, length: 0)
+        for uri in [
+            "tts29://1e5c2840b9203a43126d2d9e14659d8da2dbad3a4f30ccf839df282e52c220ca",
+            "spiti://personal/test/dry-run-reconcile/2026-12-22-0628-to-1028",
+            "custom-plugin://item/42",
+        ] {
+            let decision = SmartURLPaste.decidePaste(
+                in: NoteMarkdown(base),
+                selection: caret,
+                pastedText: "  \(uri)  "
+            )
+            guard case .insertLink(let edit) = decision else {
+                return XCTFail("Expected .insertLink for \(uri), got \(decision)")
+            }
+            XCTAssertEqual(applying(edit, to: base), "See [[\(uri)]]")
+        }
+
+        let selected = "Listen here"
+        let selRange = NSRange(location: 0, length: selected.utf16.count)
+        let wrapDecision = SmartURLPaste.decidePaste(
+            in: NoteMarkdown(selected),
+            selection: selRange,
+            pastedText: "tts29://abc-123"
+        )
+        guard case .wrapSelection(let wrapEdit) = wrapDecision else {
+            return XCTFail("Expected .wrapSelection for custom URI, got \(wrapDecision)")
+        }
+        XCTAssertEqual(applying(wrapEdit, to: selected), "[Listen here](tts29://abc-123)")
+    }
+
     func testSmartURLPastePublicFetchableURLGuard() throws {
         XCTAssertTrue(SmartURLPaste.isPublicFetchableURL(try XCTUnwrap(URL(string: "https://example.com/page"))))
         XCTAssertTrue(SmartURLPaste.isPublicFetchableURL(try XCTUnwrap(URL(string: "http://1.1.1.1"))))

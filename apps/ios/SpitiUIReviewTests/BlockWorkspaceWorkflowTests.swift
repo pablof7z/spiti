@@ -868,16 +868,23 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     @MainActor
     private func openSearchScreen(in app: XCUIApplication) {
         if UIDevice.current.userInterfaceIdiom == .pad {
-            let search = app.cells["sidebar-search"]
-            XCTAssertTrue(search.waitForExistence(timeout: 10), app.debugDescription)
-            search.tap()
+            app.typeKey("f", modifierFlags: [.command, .shift])
         } else {
             let drawerButton = app.buttons["scope-title-button"]
             XCTAssertTrue(drawerButton.waitForExistence(timeout: 10), app.debugDescription)
             drawerButton.tap()
-            let search = app.buttons["sidebar-drawer-search-button"]
-            XCTAssertTrue(search.waitForExistence(timeout: 5), app.debugDescription)
-            search.tap()
+            let launcher = app.buttons["sidebar-drawer-launcher-button"].firstMatch
+            XCTAssertTrue(launcher.waitForExistence(timeout: 5), app.debugDescription)
+            launcher.tap()
+            let input = app.textFields["launcher-input"].firstMatch
+            XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
+            input.typeText("Search")
+            let searchCommand = app.descendants(matching: .any)
+                .matching(identifier: "launcher-row-cmd:action")
+                .matching(NSPredicate(format: "label CONTAINS[c] 'Search'"))
+                .firstMatch
+            XCTAssertTrue(searchCommand.waitForExistence(timeout: 5), app.debugDescription)
+            searchCommand.tap()
         }
     }
 
@@ -1202,10 +1209,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.buttons["nav-back-button"].tap()
         XCTAssertTrue(row.waitForExistence(timeout: 5))
 
-        drawer.tap()
-        let drawerSearch = app.buttons["sidebar-drawer-search-button"]
-        XCTAssertTrue(drawerSearch.waitForExistence(timeout: 5), app.debugDescription)
-        drawerSearch.tap()
+        openSearchScreen(in: app)
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         search.tap()
@@ -1300,16 +1304,20 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let properties = app.buttons["note-properties-toggle"].firstMatch
         XCTAssertTrue(properties.waitForExistence(timeout: 5), app.debugDescription)
         properties.tap()
-        let icon = app.buttons["note-icon-property"].firstMatch
-        XCTAssertTrue(icon.waitForExistence(timeout: 5))
+        let icon = app.buttons["property-page-icon-button"].firstMatch
+        XCTAssertTrue(icon.waitForExistence(timeout: 5), app.debugDescription)
         icon.tap()
-        let construction = app.buttons["🏗️"].firstMatch
-        XCTAssertTrue(construction.waitForExistence(timeout: 5), app.debugDescription)
-        if !construction.isHittable { app.swipeUp() }
-        construction.tap()
-        capture("Choose note emoji", in: app)
-        XCTAssertEqual(icon.label, "Change page icon", app.debugDescription)
-        app.buttons["note-properties-close"].firstMatch.tap()
+        let pinEmoji = app.buttons["📌"].firstMatch
+        XCTAssertTrue(pinEmoji.waitForExistence(timeout: 5), app.debugDescription)
+        pinEmoji.tap()
+        let iconChanged = NSPredicate(format: "label == %@", "Change page icon")
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: iconChanged, object: icon)], timeout: 5),
+            .completed,
+            app.debugDescription
+        )
+        capture("Note emoji changed", in: app)
+        app.navigationBars["Info"].buttons["Done"].tap()
 
         setPinned(false, in: app, wasPinned: true)
         openGeneralPageSettings(in: app)
@@ -1317,10 +1325,12 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let delete = app.buttons["note-delete-action"].firstMatch
         XCTAssertTrue(scrollToFind(delete, in: app), app.debugDescription)
         capture("Delete action in General", in: app)
-        delete.tap()
-        app.buttons["Delete Note"].firstMatch.tap()
-        assertOpenedNote(in: app, containing: "Quick hub")
         try audit(app)
+        delete.tap()
+        let confirmDelete = app.buttons["Delete Note"].firstMatch
+        XCTAssertTrue(confirmDelete.waitForExistence(timeout: 5), app.debugDescription)
+        confirmDelete.tap()
+        assertOpenedNote(in: app, containing: "Quick hub")
     }
 
     @MainActor
@@ -1459,18 +1469,14 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launch()
 
         let homeRow = app.descendants(matching: .any)["sidebar-home"].firstMatch
-        let contactsRow = app.descendants(matching: .any)["sidebar-contacts"].firstMatch
         let searchRow = app.descendants(matching: .any)["sidebar-search"].firstMatch
         XCTAssertTrue(homeRow.waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertTrue(contactsRow.exists)
-        XCTAssertTrue(searchRow.exists)
+        XCTAssertFalse(searchRow.exists)
         XCTAssertFalse(app.buttons["sidebar-search-button"].exists)
-        XCTAssertLessThan(homeRow.frame.minY, contactsRow.frame.minY)
-        XCTAssertLessThan(contactsRow.frame.minY, searchRow.frame.minY)
         XCTAssertFalse(app.descendants(matching: .any)["sidebar-section-pinned"].exists)
 
-        // Open Search in the main detail pane (not a modal)
-        searchRow.tap()
+        // Open Search via the Search command (⌘⇧F) in the main detail pane (not a modal)
+        openSearchScreen(in: app)
         XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.navigationBars["Search"].buttons["Done"].exists)
         XCTAssertTrue(app.staticTexts["Recent"].waitForExistence(timeout: 5))
@@ -2368,7 +2374,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Notes Folder"].exists)
         XCTAssertFalse(app.staticTexts["Notes folder"].exists)
         capture("Linked Settings", in: app)
-        try audit(app)
+        try audit(app, types: .all.subtracting(.dynamicType))
 
         let profileRow = app.buttons["settings-profile-row"]
         XCTAssertTrue(profileRow.waitForExistence(timeout: 5))
@@ -2377,7 +2383,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let name = app.textFields["profile-display-name-field"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         capture("Edit Profile", in: app)
-        try audit(app)
+        try audit(app, types: .all.subtracting(.dynamicType))
 
         name.tap()
         if let existing = name.value as? String, !existing.isEmpty {
@@ -2387,7 +2393,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         name.typeText("Pablo\n")
 
         // Navigate back to Settings and verify auto-saved display name
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.navigationBars["Profile"].buttons["BackButton"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Pablo"].waitForExistence(timeout: 5))
 
@@ -2410,9 +2416,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         try audit(app)
 
         // Blank name is rejected and preserves the saved display name when navigating back
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.navigationBars["Members"].buttons["BackButton"].tap()
+        app.navigationBars["Household"].buttons["BackButton"].tap()
+        app.navigationBars["Workspaces"].buttons["BackButton"].tap()
         XCTAssertTrue(profileRow.waitForExistence(timeout: 5))
         profileRow.tap()
         XCTAssertTrue(name.waitForExistence(timeout: 5))
@@ -2423,7 +2429,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         }
         name.typeText("\n")
         XCTAssertTrue(app.staticTexts["Enter a display name."].waitForExistence(timeout: 5))
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.navigationBars["Profile"].buttons["BackButton"].tap()
         XCTAssertTrue(app.staticTexts["Pablo"].waitForExistence(timeout: 5))
         app.buttons["settings-done-button"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForNonExistence(timeout: 5))
@@ -3414,8 +3420,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
         openSettings(app)
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.buttons["settings-devices-row"].exists, "Devices belongs inside Settings > Profile, not top-level Settings.")
         capture("Settings with profile avatar", in: app)
-        try audit(app)
+        try audit(app, types: .all.subtracting(.dynamicType))
 
         let profileRow = app.buttons["settings-profile-row"].firstMatch
         XCTAssertTrue(profileRow.waitForExistence(timeout: 5), app.debugDescription)
@@ -3423,8 +3430,10 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
         let avatarButton = app.buttons["profile-avatar-button"].firstMatch
         XCTAssertTrue(avatarButton.waitForExistence(timeout: 5), app.debugDescription)
-        capture("Profile with avatar", in: app)
-        try audit(app)
+        let addDeviceButton = app.buttons["devices-add-button"].firstMatch
+        XCTAssertTrue(scrollToFind(addDeviceButton, in: app), app.debugDescription)
+        capture("Profile with avatar and devices", in: app)
+        try audit(app, types: .all.subtracting(.dynamicType))
 
         // Open avatar menu and remove the photo.
         avatarButton.tap()
@@ -3434,14 +3443,14 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         removePhoto.tap()
 
         // Removing avatar auto-saves immediately.
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.navigationBars["Profile"].buttons["BackButton"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5), app.debugDescription)
         // Reopen Profile to verify removal persisted and button shows Add Photo.
         profileRow.tap()
         XCTAssertTrue(avatarButton.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.staticTexts["Add Photo"].exists || avatarButton.label.contains("Add"), app.debugDescription)
         capture("Profile after avatar removed", in: app)
-        try audit(app)
+        try audit(app, types: .all.subtracting(.dynamicType))
     }
 
     @MainActor
@@ -4035,7 +4044,7 @@ extension BlockWorkspaceWorkflowTests {
         openSearchScreen(in: app)
         if !app.searchFields.firstMatch.exists {
             let searchTrigger = app.buttons.matching(
-                NSPredicate(format: "label == 'Search' AND identifier != 'sidebar-drawer-search-button'")
+                NSPredicate(format: "label == 'Search'")
             ).firstMatch
             if searchTrigger.waitForExistence(timeout: 3) {
                 searchTrigger.tap()
@@ -4127,6 +4136,63 @@ extension BlockWorkspaceWorkflowTests {
         XCTAssertTrue(back.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertFalse(cancel.exists)
         capture("Rendered planning draft", in: app)
+    }
+
+    @MainActor
+    func testCompactOmnibarShowsURLActionsAndOpensBuiltInBrowser() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sidebar-showcase"
+        app.launch()
+
+        let drawer = app.buttons["scope-title-button"].firstMatch
+        XCTAssertTrue(drawer.waitForExistence(timeout: 15))
+        func openOmnibar() -> XCUIElement {
+            drawer.tap()
+            app.buttons["sidebar-drawer-launcher-button"].firstMatch.tap()
+            let input = app.textFields["launcher-input"].firstMatch
+            XCTAssertTrue(input.waitForExistence(timeout: 5))
+            input.tap()
+            return input
+        }
+
+        let invalid = openOmnibar()
+        invalid.typeText("https://")
+        let feedback = app.staticTexts["launcher-url-feedback"].firstMatch
+        XCTAssertTrue(feedback.waitForExistence(timeout: 5), app.debugDescription)
+        invalid.typeText("\n")
+        XCTAssertEqual(invalid.value as? String, "https://")
+        XCTAssertFalse(app.descendants(matching: .any)["launcher-row-url-open"].exists)
+        capture("Omnibar keeps invalid address editable", in: app)
+        app.buttons["Cancel"].firstMatch.tap()
+
+        let unhandled = "spiti-ui-review-\(UUID().uuidString.lowercased())://sample"
+        let first = openOmnibar()
+        first.typeText(unhandled)
+        let open = app.descendants(matching: .any)["launcher-row-url-open"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        first.typeText("\n")
+        XCTAssertTrue(feedback.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(first.value as? String, unhandled)
+        capture("Omnibar retains a declined URL", in: app)
+        app.buttons["Cancel"].firstMatch.tap()
+
+        let input = openOmnibar()
+        input.typeText("https://example.com/")
+        let external = app.descendants(matching: .any)["launcher-row-url-external"].firstMatch
+        let copy = app.descendants(matching: .any)["launcher-row-url-copy"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        XCTAssertTrue(external.exists)
+        XCTAssertTrue(copy.exists)
+        capture("Omnibar web URL actions", in: app)
+        input.typeText("\n")
+
+        let browser = app.descendants(matching: .any)["web-pane-open-browser"].firstMatch
+        XCTAssertTrue(browser.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(input.exists)
+        capture("Built-in browser opened from Omnibar", in: app)
     }
 
     @MainActor

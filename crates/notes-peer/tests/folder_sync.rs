@@ -56,10 +56,10 @@ fn open_with_folder_imports_existing_markdown_and_projects_crdt_notes() -> Resul
         folder.to_string_lossy().into_owned(),
     )?;
 
-    // Pre-existing .md files were imported into CRDT.
+    // Pre-existing .md files were imported into CRDT (and root README.md migrated to home.md).
     let notes = local.notes()?;
     let by_path = |p: &str| notes.iter().find(|n| n.path == p);
-    let readme = by_path("README.md").expect("README.md imported");
+    let readme = by_path("home.md").expect("README.md migrated to home.md");
     assert_eq!(readme.markdown, "# Home\nPre-existing");
     assert!(readme.updated_at_ms > 0);
     assert_eq!(
@@ -381,8 +381,8 @@ async fn switching_folders_projects_crdt_instead_of_tombstoning_catalog() -> Res
         folder_b.to_string_lossy().into_owned(),
     )?;
 
-    // Existing CRDT notes and assets must be projected into folder_b, not tombstoned.
-    assert_eq!(fs::read_to_string(folder_b.join("README.md"))?, "# Home\n");
+    // Existing CRDT notes and assets must be projected into folder_b (with README.md migrated to home.md).
+    assert_eq!(fs::read_to_string(folder_b.join("home.md"))?, "# Home\n");
     assert_eq!(
         fs::read_to_string(folder_b.join("groceries.md"))?,
         "- Milk\n"
@@ -664,8 +664,8 @@ async fn non_utf8_or_directory_at_tombstoned_path_does_not_brick_open_with_folde
     let readme = casey
         .notes()?
         .into_iter()
-        .find(|n| n.path == "README.md")
-        .expect("README.md must remain accessible");
+        .find(|n| n.path == "home.md")
+        .expect("README.md migrated to home.md must remain accessible");
     assert_eq!(readme.markdown, "Healthy\n");
     assert!(casey_folder.join("bad-dir.md").is_dir());
     assert_eq!(

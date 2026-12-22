@@ -337,7 +337,8 @@ final class PluginHostTests: XCTestCase {
         )
 
         let commands = store.pluginHost.launcherCommands()
-        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.command.title == "Mosaico: Mount Mosaico View" && $0.command.acceptsPathInput })
+        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.command.title == "Mosaico: Mount Mosaico View" && $0.command.acceptsPathParameter })
+        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.command.title == "Mosaico: Send Action to Agent" && $0.command.parameters.count == 2 })
         XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.command.title == "Mosaico: Open Channels" })
         XCTAssertTrue(store.pluginHost.workspace.pathExists("/projects/spiti/mosaico"))
         XCTAssertFalse(store.pluginHost.workspace.pathExists("/projects/spiti/brand-new-mount"))
@@ -510,7 +511,7 @@ final class PluginHostTests: XCTestCase {
             router: ScenePluginRouter(
                 openPath: { _, _ in },
                 openURL: { _ in },
-                openPluginPane: { _, _ in },
+                openPluginTarget: { _, _, _ in },
                 updatePluginPane: { _, _, _ in },
                 ownsPane: { _ in false },
                 selectedLogicalPath: { logicalPath },
@@ -1087,7 +1088,7 @@ final class PluginHostTests: XCTestCase {
             router: ScenePluginRouter(
                 openPath: { _, _ in },
                 openURL: { _ in },
-                openPluginPane: { _, _ in },
+                openPluginTarget: { _, _, _ in },
                 updatePluginPane: { _, _, _ in },
                 ownsPane: { _ in false },
                 selectedLogicalPath: { "/review" },
@@ -1116,7 +1117,7 @@ final class PluginHostTests: XCTestCase {
             router: ScenePluginRouter(
                 openPath: { _, _ in },
                 openURL: { _ in },
-                openPluginPane: { descriptor, _ in sceneAOpened.append(descriptor) },
+                openPluginTarget: { target, _, _ in sceneAOpened.append(target.descriptor) },
                 updatePluginPane: { _, _, _ in },
                 ownsPane: { _ in false },
                 selectedLogicalPath: { "/a" },
@@ -1129,7 +1130,7 @@ final class PluginHostTests: XCTestCase {
             router: ScenePluginRouter(
                 openPath: { _, _ in },
                 openURL: { _ in },
-                openPluginPane: { descriptor, _ in sceneBOpened.append(descriptor) },
+                openPluginTarget: { target, _, _ in sceneBOpened.append(target.descriptor) },
                 updatePluginPane: { _, _, _ in },
                 ownsPane: { _ in false },
                 selectedLogicalPath: { "/b" },
@@ -1150,7 +1151,11 @@ final class PluginHostTests: XCTestCase {
             systemImage: "terminal"
         )
         host.withActiveScene("scene-b") {
-            host.navigation.openPluginPane(descriptor, disposition: .newTab)
+            host.navigation.openPluginTarget(
+                PluginNavigationTarget(descriptor: descriptor, dispositionSupport: .allPaneTargets(default: .newTab)),
+                disposition: .newTab,
+                revealIfOpen: false
+            )
         }
 
         XCTAssertTrue(sceneAOpened.isEmpty, "Non-invoking scene must not receive openPluginPane")
@@ -1170,7 +1175,7 @@ final class PluginHostTests: XCTestCase {
                         title: "Bad Action",
                         subtitle: nil,
                         systemImage: "hammer",
-                        perform: { _, _ in .handled }
+                        perform: { _, _ in }
                     )
                 ]
             }
@@ -1428,7 +1433,7 @@ final class PluginHostTests: XCTestCase {
                 onPropertyChange: { _ in },
                 imageProvider: { _ in nil },
                 onEdit: { _, _, _ in true },
-                onOpenLinkedTarget: { _ in },
+                onOpenLinkedTarget: { _, _ in },
                 onOpenCreatedPage: { _ in },
                 onOpenPendingSubNote: { _ in },
                 onOpenTag: { _ in },
@@ -2058,7 +2063,7 @@ final class PluginHostTests: XCTestCase {
             onPropertyChange: { _ in },
             imageProvider: { _ in nil },
             onEdit: { _, _, _ in true },
-            onOpenLinkedTarget: { _ in },
+            onOpenLinkedTarget: { _, _ in },
             onOpenCreatedPage: { _ in },
             onOpenPendingSubNote: { _ in },
             onOpenTag: { _ in },
@@ -2342,5 +2347,217 @@ final class PluginHostTests: XCTestCase {
         } else {
             XCTFail("Expected exitFocus(.down) to land in prose below, got \(String(describing: session.selection))")
         }
+    }
+
+    func testLinkPresentationResolvesAuthoredIconsSpitiLinksPluginSchemesAndPlainNotes() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-link-pres-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        try store.notes.saveNote(
+            path: "books.md",
+            markdown: "---\nicon: 📚\nshort-description: Reading list\n---\n# Books\n"
+        )
+        try store.notes.saveNote(
+            path: "plain.md",
+            markdown: "# Plain Note\n"
+        )
+        try store.reload()
+
+        final class StubLinkPlugin: SpitiUIPlugin, PluginLinkPresentationProviding {
+            let pluginID = "stub-link"
+            var resolvedTitle: String? = "Morning Brief"
+            func linkPresentation(for url: URL, context: any PluginHostContext) -> PluginLinkPresentation? {
+                guard url.scheme?.lowercased() == "tts29" else { return nil }
+                return PluginLinkPresentation(title: resolvedTitle, icon: .systemSymbol("waveform"))
+            }
+        }
+
+        let plugin = StubLinkPlugin()
+        let customHost = SpitiPluginHost(store: store, uiPlugins: [plugin])
+        store.pluginHost.attach(store: store)
+
+        // Internal note with explicit emoji icon
+        let books = try XCTUnwrap(store.linkPresentation(for: "books", from: "README.md"))
+        XCTAssertEqual(books.title, "Books")
+        XCTAssertEqual(books.subtitle, "Reading list")
+        XCTAssertEqual(books.icon, .text("📚"))
+
+        // Plain note without explicit icon -> nil icon (no doc.text clutter)
+        let plain = try XCTUnwrap(store.linkPresentation(for: "plain", from: "README.md"))
+        XCTAssertEqual(plain.title, "Plain Note")
+        XCTAssertNil(plain.icon)
+
+        // spiti:// link to missing/other-group note -> Spiti brand icon
+        let spitiPres = try XCTUnwrap(store.linkPresentation(for: "spiti://other/note", from: "README.md"))
+        XCTAssertNil(spitiPres.title)
+        XCTAssertNotNil(spitiPres.icon)
+
+        // Plugin scheme presentation + non-objectWillChange invalidator revision bump
+        let beforeRev = customHost.linkPresentationInvalidator.revision
+        let ttsPres = try XCTUnwrap(customHost.linkPresentation(for: URL(string: "tts29:///item-1")!))
+        XCTAssertEqual(ttsPres.title, "Morning Brief")
+        XCTAssertEqual(ttsPres.icon, .systemSymbol("waveform"))
+        customHost.invalidateLinkPresentations()
+        XCTAssertEqual(customHost.linkPresentationInvalidator.revision, beforeRev + 1)
+
+        // Inline prose styling embeds InlineLinkIconAttachment with value-based equality
+        let styled = MarkdownProseStyler.style(
+            markdown: "Read [[books]] and [[plain]] and [[tts29:///item-1]]",
+            accentColor: .systemOrange,
+            resolveLinkPresentation: { target in
+                if target.hasPrefix("tts29:") {
+                    return customHost.linkPresentation(for: URL(string: target)!)
+                }
+                return store.linkPresentation(for: target, from: "README.md")
+            }
+        )
+        XCTAssertEqual(styled.links.count, 3)
+        XCTAssertEqual(styled.links[0].label, "Books")
+        XCTAssertEqual(styled.links[0].leadingAttachmentCount, 1)
+        XCTAssertEqual(styled.links[1].label, "Plain Note")
+        XCTAssertEqual(styled.links[1].leadingAttachmentCount, 0)
+        XCTAssertEqual(styled.links[2].label, "Morning Brief")
+        XCTAssertEqual(styled.links[2].leadingAttachmentCount, 1)
+        let booksAttachment = styled.attributedText.attribute(.attachment, at: styled.links[0].range.location, effectiveRange: nil) as? InlineLinkIconAttachment
+        XCTAssertEqual(booksAttachment?.icon, .text("📚"))
+        let ttsAttachment = styled.attributedText.attribute(.attachment, at: styled.links[2].range.location, effectiveRange: nil) as? InlineLinkIconAttachment
+        XCTAssertEqual(ttsAttachment?.icon, .systemSymbol("waveform"))
+    }
+
+    func testSoftDeleteRemovesUnavailablePluginMountAndReconcilesSidebarAndLayout() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-delete-unavailable-mount-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.pluginHost.attach(store: store)
+        try store.notes.saveNote(path: "home.md", markdown: "# Home\n")
+        try store.reload()
+
+        try store.pluginHost.upsertMount(
+            FfiMountBinding(
+                id: "missing-plugin-mount",
+                mountPath: "/tts29",
+                pattern: nil,
+                pluginId: "uninstalled-plugin",
+                optionsJson: "{}"
+            )
+        )
+
+        XCTAssertEqual(store.pluginHost.mountPoints.map(\.logicalPath), ["/tts29"])
+        XCTAssertFalse(store.pluginHost.mountPoints[0].available)
+        XCTAssertTrue(store.canDeletePath("/tts29"))
+        XCTAssertFalse(store.canDeletePath("/tts29/item-1"))
+
+        let target = PathActionPolicy.target(for: "/tts29", in: store)
+        XCTAssertTrue(PathActionPolicy.authorize(.delete, for: target, in: store))
+        XCTAssertTrue(
+            store.sidebarTree.contains(where: { $0.logicalPath == "/tts29" }),
+            "Unavailable plugin mount should appear in sidebar tree before deletion"
+        )
+
+        let layoutController = WorkspaceLayoutController(
+            initialSelection: store.defaultSelection
+        )
+        layoutController.navigateActivePane(to: .note(path: "/tts29"))
+        XCTAssertEqual(layoutController.activeSelection, .note(path: "/tts29"))
+
+        try store.softDelete("/tts29")
+        layoutController.handleDeletedNotes(["/tts29"])
+        layoutController.reconcileDeletedNotes(against: store)
+
+        XCTAssertTrue(store.pluginHost.mountPoints.isEmpty)
+        XCTAssertFalse(store.canDeletePath("/tts29"))
+        XCTAssertFalse(store.pluginHost.isKnownVirtualOrUnavailablePath("/tts29"))
+        XCTAssertFalse(
+            store.sidebarTree.contains(where: { $0.logicalPath == "/tts29" }),
+            "Deleted unavailable plugin mount must disappear from sidebar tree"
+        )
+        XCTAssertEqual(
+            layoutController.activeSelection,
+            store.defaultSelection,
+            "Open pane viewing deleted plugin mount should fall back to default selection"
+        )
+
+        // Verify persistence across a fresh WorkspaceStore reload.
+        let reloaded = try WorkspaceStore(rootDirectory: dir)
+        reloaded.pluginHost.attach(store: reloaded)
+        XCTAssertTrue(reloaded.pluginHost.mountPoints.isEmpty)
+    }
+
+    func testSidebarAccessoryLifecycleAndHostScopingAndShutdown() throws {
+        @MainActor
+        final class FakeAccessoryPlugin: SpitiUIPlugin, PluginSidebarAccessoryProviding {
+            let pluginID = "fake-audio"
+            let displayName = "Fake Audio"
+            var activeHistory: [Bool] = []
+            var currentSink: PluginSidebarAccessorySink?
+
+            func onSidebarAccessoryLifecycleChanged(
+                active: Bool,
+                context: any PluginHostContext,
+                sink: PluginSidebarAccessorySink
+            ) {
+                activeHistory.append(active)
+                currentSink = active ? sink : nil
+                if active {
+                    sink.replaceAccessories([
+                        PluginSidebarAccessory(
+                            id: "miniplayer",
+                            title: "Now Playing",
+                            subtitle: "Episode 1",
+                            icon: .systemSymbol("waveform"),
+                            progress: 0.5
+                        ),
+                    ])
+                } else {
+                    sink.replaceAccessories([])
+                }
+            }
+        }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+
+        // Disabled host never activates plugin lifecycle even when an observer mounts.
+        let disabledPlugin = FakeAccessoryPlugin()
+        let disabledHost = SpitiPluginHost(
+            store: store,
+            uiPlugins: [disabledPlugin],
+            sidebarAccessoriesEnabled: false
+        )
+        disabledHost.acquireSidebarAccessoryObserver()
+        XCTAssertTrue(disabledPlugin.activeHistory.isEmpty)
+        XCTAssertTrue(disabledHost.sidebarAccessoriesSubject.value.isEmpty)
+
+        // Enabled host activates on first observer mount, scopes IDs by pluginID, and tears down on shutdown.
+        let plugin = FakeAccessoryPlugin()
+        let host = SpitiPluginHost(
+            store: store,
+            uiPlugins: [plugin],
+            sidebarAccessoriesEnabled: true
+        )
+        XCTAssertTrue(plugin.activeHistory.isEmpty)
+        host.acquireSidebarAccessoryObserver()
+        XCTAssertEqual(plugin.activeHistory, [true])
+        XCTAssertEqual(host.sidebarAccessoriesSubject.value.count, 1)
+        XCTAssertEqual(
+            host.sidebarAccessoriesSubject.value.first?.id,
+            PluginScopedID(pluginID: "fake-audio", id: "miniplayer")
+        )
+
+        host.shutdown()
+        XCTAssertEqual(plugin.activeHistory, [true, false])
+        XCTAssertTrue(host.sidebarAccessoriesSubject.value.isEmpty)
+
+        // Late observer mount after shutdown is ignored.
+        host.acquireSidebarAccessoryObserver()
+        XCTAssertEqual(plugin.activeHistory, [true, false])
     }
 }

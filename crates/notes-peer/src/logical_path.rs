@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use unicode_casefold::UnicodeCaseFold;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::workspace_path::{AssetPath, AttachmentKind, WorkspacePath};
+use crate::workspace_url::uri_scheme;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WorkspaceLinkTarget {
@@ -178,16 +179,16 @@ impl LogicalPath {
 
     /// Canonical storage path used when creating a brand new note at this logical address.
     ///
-    /// - `"/"` -> `"README.md"`
+    /// - `"/"` -> error (workspace root is a forest namespace, not a note)
     /// - `"/path1"` -> `"path1.md"` (never `"path1/README.md"`)
     /// - `"/path1/path2"` -> `"path1/path2.md"`
     /// - `"/projects/workout.md"` -> `"projects/workout.md.md"`
     pub fn storage_path_for_create(&self) -> Result<WorkspacePath> {
-        if self.is_root() {
-            WorkspacePath::parse("README.md")
-        } else {
-            WorkspacePath::parse(&format!("{}.md", self.inner()))
-        }
+        ensure!(
+            !self.is_root(),
+            "workspace root \"/\" is a forest namespace, not a note"
+        );
+        WorkspacePath::parse(&format!("{}.md", self.inner()))
     }
 }
 
@@ -592,11 +593,11 @@ impl PathResolver {
     }
 
     /// Single unified Markdown link resolver across notes, live attachments, and external URLs.
-    /// Checks external URLs first, then live workspace attachments, then logical/storage notes.
+    /// Absolute URIs do not need a source note. Workspace paths resolve relative to the source.
     pub fn resolve_workspace_link(
         &self,
         raw_target: &str,
-        from_storage: &WorkspacePath,
+        from_storage: Option<&WorkspacePath>,
         live_assets_by_key: &HashMap<String, AssetPath>,
     ) -> Option<WorkspaceLinkTarget> {
         let target = raw_target.trim();
@@ -606,14 +607,10 @@ impl PathResolver {
         if is_external_url(target) {
             return Some(WorkspaceLinkTarget::External(target.to_owned()));
         }
-        let (stack, trailing_slash) = prepare_markdown_target(target, from_storage)?;
+        let (stack, trailing_slash) = prepare_markdown_target(target, from_storage?)?;
 
         if stack.is_empty() {
-            let root = LogicalPath::root();
-            let note = self
-                .resolve_existing(&root)
-                .or_else(|| WorkspacePath::parse("README.md").ok())?;
-            return Some(WorkspaceLinkTarget::Note(note));
+            return None;
         }
 
         let joined = stack.join("/");
@@ -671,7 +668,7 @@ impl PathResolver {
         from_storage: &WorkspacePath,
     ) -> Option<WorkspacePath> {
         let empty = HashMap::new();
-        match self.resolve_workspace_link(raw_target, from_storage, &empty)? {
+        match self.resolve_workspace_link(raw_target, Some(from_storage), &empty)? {
             WorkspaceLinkTarget::Note(path) => Some(path),
             WorkspaceLinkTarget::External(_) | WorkspaceLinkTarget::Attachment { .. } => None,
         }
@@ -743,17 +740,7 @@ fn compute_info(
     storage_by_key: &HashMap<String, WorkspacePath>,
 ) -> LogicalPathInfo {
     let raw = storage.as_str();
-    if raw.eq_ignore_ascii_case("README.md") {
-        return LogicalPathInfo {
-            storage_path: storage.clone(),
-            logical_path: LogicalPath::root(),
-            companion_dir: String::new(),
-            is_folder_readme: true,
-            logical_matches_storage_path: false,
-        };
-    }
-
-    if storage.is_readme() {
+    if storage.is_subfolder_readme() {
         let dir = storage.parent_dir();
         let sibling_exists = WorkspacePath::parse(&format!("{dir}.md"))
             .ok()
@@ -792,14 +779,9 @@ fn compute_info(
     }
 }
 
-fn is_external_url(target: &str) -> bool {
-    let Some((scheme, _)) = target.split_once(':') else {
-        return false;
-    };
-    matches!(
-        scheme.to_ascii_lowercase().as_str(),
-        "http" | "https" | "mailto" | "tel" | "sms" | "household-member" | "spiti" | "tts29"
-    )
+/// Recognizes an absolute URI without deciding whether it can be opened.
+pub fn is_external_url(target: &str) -> bool {
+    uri_scheme(target.trim()).is_some()
 }
 
 fn percent_decode(input: &str) -> String {

@@ -19,6 +19,33 @@ export CARGO_TARGET_DIR="$products"
 export IPHONEOS_DEPLOYMENT_TARGET=17.5
 export MACOSX_DEPLOYMENT_TARGET=14.5
 
+# Shared CARGO_TARGET_DIR can hold newer release archives built from a different
+# git worktree, causing Cargo to skip recompiling release libspiti_host.a while
+# regenerating fresh Swift UniFFI bindings from debug/libspiti_host.dylib.
+# When the checkout root changes, invalidate only workspace crate artifacts
+# (keeping third-party dependency builds warm).
+last_workspace_file="$products/.spiti-last-workspace"
+prev_workspace=""
+if [ -f "$last_workspace_file" ]; then
+    prev_workspace=$(cat "$last_workspace_file" 2>/dev/null || true)
+fi
+if [ "$prev_workspace" != "$root" ]; then
+    rm -rf \
+        "$products"/debug/libspiti_host.dylib \
+        "$products"/debug/.fingerprint/notes-peer-* \
+        "$products"/debug/.fingerprint/spiti-host-* \
+        "$products"/aarch64-apple-ios/release/libspiti_host.a \
+        "$products"/aarch64-apple-ios/release/.fingerprint/notes-peer-* \
+        "$products"/aarch64-apple-ios/release/.fingerprint/spiti-host-* \
+        "$products"/aarch64-apple-ios-sim/release/libspiti_host.a \
+        "$products"/aarch64-apple-ios-sim/release/.fingerprint/notes-peer-* \
+        "$products"/aarch64-apple-ios-sim/release/.fingerprint/spiti-host-* \
+        "$products"/aarch64-apple-ios-macabi/release/libspiti_host.a \
+        "$products"/aarch64-apple-ios-macabi/release/.fingerprint/notes-peer-* \
+        "$products"/aarch64-apple-ios-macabi/release/.fingerprint/spiti-host-*
+    printf '%s\n' "$root" > "$last_workspace_file"
+fi
+
 # Build spiti-host once (which embeds notes-peer) and generate both Swift UniFFI bindings
 # from the single staticlib so Apple targets avoid duplicate Rust runtime symbols and
 # duplicate XCFramework modulemap collisions.

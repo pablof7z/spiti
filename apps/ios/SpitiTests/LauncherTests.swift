@@ -1,4 +1,5 @@
 import SQLite3
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 import XCTest
@@ -156,7 +157,7 @@ final class LauncherTests: XCTestCase {
 
         let pinnedItems = LauncherRanker.rank(
             tab: .pinned,
-            query: "",
+            input: LauncherRanker.resolveInput(""),
             entries: entries,
             pinnedTargets: reloaded.pinnedTargets(),
             globalCommands: makeSampleGlobalCommands(),
@@ -183,7 +184,7 @@ final class LauncherTests: XCTestCase {
         // Filtering inside Pinned tab matches by action or bound target title
         let filteredPinned = LauncherRanker.rank(
             tab: .pinned,
-            query: "New Item Pod0",
+            input: LauncherRanker.resolveInput("New Item Pod0"),
             entries: entries,
             pinnedTargets: reloaded.pinnedTargets(),
             globalCommands: makeSampleGlobalCommands(),
@@ -216,7 +217,7 @@ final class LauncherTests: XCTestCase {
         // Cold start (empty history) falls back to workspace-pinned/recent notes so it's never blank
         let coldStart = LauncherRanker.rank(
             tab: .recent,
-            query: "",
+            input: LauncherRanker.resolveInput(""),
             entries: entries,
             history: [:]
         )
@@ -250,7 +251,7 @@ final class LauncherTests: XCTestCase {
 
         let mixed = LauncherRanker.rank(
             tab: .recent,
-            query: "",
+            input: LauncherRanker.resolveInput(""),
             entries: entries,
             history: historyStore.allEntries(),
             globalCommands: makeSampleGlobalCommands(),
@@ -264,7 +265,7 @@ final class LauncherTests: XCTestCase {
         // Typing in Recent tab searches both paths and commands
         let searchSettings = LauncherRanker.rank(
             tab: .recent,
-            query: "settings",
+            input: LauncherRanker.resolveInput("settings"),
             entries: entries,
             globalCommands: makeSampleGlobalCommands()
         )
@@ -272,7 +273,7 @@ final class LauncherTests: XCTestCase {
 
         let searchCrete = LauncherRanker.rank(
             tab: .recent,
-            query: "crete",
+            input: LauncherRanker.resolveInput("crete"),
             entries: entries,
             globalCommands: makeSampleGlobalCommands()
         )
@@ -296,7 +297,7 @@ final class LauncherTests: XCTestCase {
         // Empty query in Commands tab orders recent commands first, then remaining in canonical order
         let emptyCommands = LauncherRanker.rank(
             tab: .commands,
-            query: "",
+            input: LauncherRanker.resolveInput(""),
             entries: entries,
             history: history,
             globalCommands: commands
@@ -308,24 +309,24 @@ final class LauncherTests: XCTestCase {
         )
 
         // Fuzzy, keyword, and multi-token matching
-        let copyPath = LauncherRanker.rank(tab: .commands, query: "copy path", entries: entries, globalCommands: commands)
+        let copyPath = LauncherRanker.rank(tab: .commands, input: LauncherRanker.resolveInput("copy path"), entries: entries, globalCommands: commands)
         XCTAssertEqual(Set(copyPath.compactMap { $0.commandDescriptor?.target }), [.globalCommand("copy-uri"), .globalCommand("copy-full-path")])
         XCTAssertFalse(copyPath[0].matchedTitleIndices.isEmpty)
 
-        let mirror = LauncherRanker.rank(tab: .commands, query: "mirror", entries: entries, globalCommands: commands)
+        let mirror = LauncherRanker.rank(tab: .commands, input: LauncherRanker.resolveInput("mirror"), entries: entries, globalCommands: commands)
         XCTAssertEqual(mirror.compactMap { $0.commandDescriptor?.target }, [.globalCommand("copy-full-path")])
 
-        let hotkeys = LauncherRanker.rank(tab: .commands, query: "hotkeys", entries: entries, globalCommands: commands)
+        let hotkeys = LauncherRanker.rank(tab: .commands, input: LauncherRanker.resolveInput("hotkeys"), entries: entries, globalCommands: commands)
         XCTAssertEqual(hotkeys.compactMap { $0.commandDescriptor?.target }, [.globalCommand("open-settings")])
 
-        let reordered = LauncherRanker.rank(tab: .commands, query: "note trash", entries: entries, globalCommands: commands)
+        let reordered = LauncherRanker.rank(tab: .commands, input: LauncherRanker.resolveInput("note trash"), entries: entries, globalCommands: commands)
         XCTAssertEqual(reordered.compactMap { $0.commandDescriptor?.target }, [.globalCommand("delete-note")])
 
         // Leading `>` from Recent or Paths tab switches to commands-only (excludes settings-notes.md!)
         for tab in [LauncherTab.recent, .paths, .pinned] {
             let prefixed = LauncherRanker.rank(
                 tab: tab,
-                query: "> settings",
+                input: LauncherRanker.resolveInput("> settings"),
                 entries: entries,
                 globalCommands: commands
             )
@@ -349,7 +350,7 @@ final class LauncherTests: XCTestCase {
         // At root in Paths tab, global commands (e.g. "Open Settings") must NOT appear
         let rootPaths = LauncherRanker.rank(
             tab: .paths,
-            query: "open",
+            input: LauncherRanker.resolveInput("open"),
             entries: entries,
             globalCommands: makeSampleGlobalCommands()
         )
@@ -357,7 +358,7 @@ final class LauncherTests: XCTestCase {
         XCTAssertTrue(rootPaths.contains(where: { $0.notePath == "projects/pod0/ideas/agent/open-questions.md" }))
 
         // Drill into Projects > Pod0 > Ideas > Agent via Tab
-        let agentSearch = LauncherRanker.rank(tab: .paths, query: "Agent", entries: entries)
+        let agentSearch = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("Agent"), entries: entries)
         let agentItem = agentSearch.first(where: { $0.notePath == "projects/pod0/ideas/agent/README.md" })!
         let scope = LauncherRanker.scopeForTab(item: agentItem, entries: entries)!
         XCTAssertEqual(scope.directoryPath, "projects/pod0/ideas/agent")
@@ -417,7 +418,7 @@ final class LauncherTests: XCTestCase {
         // 4. New Note named "open"
         let scopedOpen = LauncherRanker.rank(
             tab: .paths,
-            query: "open",
+            input: LauncherRanker.resolveInput("open"),
             entries: entries,
             scopedCommands: scopedCommands,
             scope: scope.logicalPath
@@ -456,14 +457,14 @@ final class LauncherTests: XCTestCase {
             makeEntry(path: "archive/plan-draft.md", updatedAt: now),
             makeEntry(path: "projects/plan.md", updatedAt: now.addingTimeInterval(-5000)),
         ]
-        let ranked = LauncherRanker.rank(tab: .paths, query: "plan", entries: entries)
+        let ranked = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("plan"), entries: entries)
         XCTAssertEqual(ranked.first?.notePath, "projects/plan.md")
 
         let spanEntries = [
             makeEntry(path: "archive/PxxLxxNx.md", updatedAt: now),
             makeEntry(path: "projects/PLxN.md", updatedAt: now.addingTimeInterval(-5000)),
         ]
-        let spanRanked = LauncherRanker.rank(tab: .paths, query: "pln", entries: spanEntries)
+        let spanRanked = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("pln"), entries: spanEntries)
         XCTAssertEqual(spanRanked.first?.notePath, "projects/PLxN.md")
     }
 
@@ -472,18 +473,18 @@ final class LauncherTests: XCTestCase {
             makeEntry(path: "projects/README.md", title: "Projects"),
             makeEntry(path: "projects/spiti/README.md", title: "Spiti+", icon: "icon.png"),
         ]
-        let spitiRanked = LauncherRanker.rank(tab: .paths, query: "spiti", entries: readmeEntries)
+        let spitiRanked = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("spiti"), entries: readmeEntries)
         XCTAssertFalse(spitiRanked.contains(where: \.isFolder))
         XCTAssertEqual(spitiRanked.first?.notePath, "projects/spiti/README.md")
 
-        let readmeQuery = LauncherRanker.rank(tab: .paths, query: "readme", entries: readmeEntries)
+        let readmeQuery = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("readme"), entries: readmeEntries)
         XCTAssertTrue(readmeQuery.compactMap(\.notePath).isEmpty)
 
         let folderEntries = [
             makeEntry(path: "Archive/Former Contacts/_a.md", title: "_a"),
             makeEntry(path: "Archive/Former Contacts/n.md", title: "n"),
         ]
-        let formerRanked = LauncherRanker.rank(tab: .paths, query: "former", entries: folderEntries)
+        let formerRanked = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("former"), entries: folderEntries)
         XCTAssertEqual(formerRanked.first?.isFolder, true)
         XCTAssertEqual(formerRanked.first?.displayTitle, "Former Contacts")
     }
@@ -494,7 +495,7 @@ final class LauncherTests: XCTestCase {
             makeEntry(path: "b.md"),
             makeEntry(path: "c.md"),
         ]
-        let items = LauncherRanker.rank(tab: .paths, query: "", entries: entries)
+        let items = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput(""), entries: entries)
         let ids = items.map(\.id)
 
         XCTAssertEqual(LauncherSelection.resolve(currentID: ids[2], in: items), ids[2])
@@ -616,15 +617,12 @@ final class LauncherTests: XCTestCase {
         let recordDef = CommandRegistry.definition(for: .command(id: CommandID.launcherRecordHotkey))
 
         XCTAssertEqual(launcherDef?.scope, .global)
-        XCTAssertEqual(launcherDef?.category, .search)
         XCTAssertEqual(launcherDef?.isMacOnly, false)
 
         XCTAssertEqual(pinDef?.scope, .launcher)
-        XCTAssertEqual(pinDef?.category, .search)
         XCTAssertEqual(pinDef?.isMacOnly, false)
 
         XCTAssertEqual(recordDef?.scope, .launcher)
-        XCTAssertEqual(recordDef?.category, .search)
         XCTAssertEqual(recordDef?.isMacOnly, false)
 
         for isMac in [true, false] {
@@ -831,7 +829,7 @@ final class LauncherTests: XCTestCase {
 
         let results = LauncherRanker.rank(
             tab: .recent,
-            query: "> board",
+            input: LauncherRanker.resolveInput("> board"),
             entries: entries,
             globalCommands: commands
         )
@@ -848,13 +846,13 @@ final class LauncherTests: XCTestCase {
         ]
 
         // Search result folder breadcrumbs should only contain parent ("Archive"), not "Former Contacts"
-        let searchRanked = LauncherRanker.rank(tab: .paths, query: "former", entries: entries)
+        let searchRanked = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("former"), entries: entries)
         let folderResult = searchRanked.first(where: \.isFolder)
         XCTAssertEqual(folderResult?.displayTitle, "Former Contacts")
         XCTAssertEqual(folderResult?.breadcrumbs.map(\.title), ["Archive"])
 
         // Top-level folder without parent has empty breadcrumbs
-        let topFolderRanked = LauncherRanker.rank(tab: .paths, query: "loose", entries: entries)
+        let topFolderRanked = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("loose"), entries: entries)
         let topFolder = topFolderRanked.first(where: \.isFolder)
         XCTAssertEqual(topFolder?.displayTitle, "LooseFolder")
         XCTAssertEqual(topFolder?.breadcrumbs, [])
@@ -862,7 +860,7 @@ final class LauncherTests: XCTestCase {
         // Pinned folder resolved via resolveKey also excludes own folder name
         let pinnedRanked = LauncherRanker.rank(
             tab: .pinned,
-            query: "",
+            input: LauncherRanker.resolveInput(""),
             entries: entries,
             pinnedTargets: [.logicalPath("/Archive/Former Contacts")]
         )
@@ -890,7 +888,7 @@ final class LauncherTests: XCTestCase {
 
         let pinnedBefore = LauncherRanker.rank(
             tab: .pinned,
-            query: "",
+            input: LauncherRanker.resolveInput(""),
             entries: entries,
             pinnedTargets: pinStore.pinnedTargets(),
             pathCatalog: catalog
@@ -915,7 +913,7 @@ final class LauncherTests: XCTestCase {
 
         let pinnedAfter = LauncherRanker.rank(
             tab: .pinned,
-            query: "",
+            input: LauncherRanker.resolveInput(""),
             entries: entries,
             pinnedTargets: pinStore.pinnedTargets(),
             pathCatalog: catalog
@@ -954,7 +952,7 @@ final class LauncherTests: XCTestCase {
         // Recent tab shows exactly one row for Todos (the note row), never a duplicate "Open Todos" command row.
         let recent = LauncherRanker.rank(
             tab: .recent,
-            query: "",
+            input: LauncherRanker.resolveInput(""),
             entries: entries,
             history: historyStore.allEntries(),
             globalCommands: LauncherRanker.nonViewCommands(from: globalWithViews),
@@ -1012,7 +1010,7 @@ final class LauncherTests: XCTestCase {
         XCTAssertFalse(store.showHiddenPaths)
         let hiddenOff = LauncherRanker.rank(
             tab: .paths,
-            query: "secret",
+            input: LauncherRanker.resolveInput("secret"),
             entries: store.index.entries,
             includeHidden: store.showHiddenPaths,
             isHiddenFolder: { store.isHidden(in: $0) },
@@ -1024,7 +1022,7 @@ final class LauncherTests: XCTestCase {
         XCTAssertTrue(store.showHiddenPaths)
         let hiddenOn = LauncherRanker.rank(
             tab: .paths,
-            query: "secret",
+            input: LauncherRanker.resolveInput("secret"),
             entries: store.index.entries,
             includeHidden: store.showHiddenPaths,
             isHiddenFolder: { store.isHidden(in: $0) },
@@ -1054,7 +1052,7 @@ final class LauncherTests: XCTestCase {
             spec: LauncherPresetSpec(tab: .paths, scopePath: CanonicalLogicalPath("/projects/spiti"), query: "hello"),
             querySelection: .end,
             selectionToken: UUID(),
-            commandPrompt: nil
+            composition: nil
         )
         let binding = Binding(get: { state }, set: { state = $0 })
 
@@ -1067,12 +1065,12 @@ final class LauncherTests: XCTestCase {
                 presentation: binding,
                 onOpenNote: { _, _ in },
                 onCreateNote: { _ in },
-                onOpenWebURL: { _, _ in },
+                onOpenURLAction: { _, _, _ in },
                 globalCommandsProvider: { [] },
                 scopedCommandsProvider: { _ in [] },
                 resolveCommandForTarget: { _ in nil },
                 onRunCommand: { _, _, _ in },
-                onRunPromptCommand: { _, _, _ in },
+                onRunComposedCommand: { _, _ in },
                 onDismiss: {}
             )
         )
@@ -1123,26 +1121,67 @@ final class LauncherTests: XCTestCase {
         let firstToken = presentation.selectionToken
 
         // Re-entrant preset mutation replaces spec and rotates selectionToken
-        presentation = LauncherPresentationState(spec: spec2, querySelection: .end, selectionToken: UUID(), commandPrompt: nil)
+        presentation = LauncherPresentationState(spec: spec2, querySelection: .end, selectionToken: UUID(), composition: nil)
         XCTAssertNotEqual(presentation.selectionToken, firstToken)
         XCTAssertEqual(presentation.spec.tab, .paths)
         XCTAssertEqual(presentation.spec.scopePath?.rawValue, "/projects/spiti")
         XCTAssertEqual(presentation.spec.query, "hello")
 
-        // Plugin mount prompt uses .selectAll and a CommandTarget-backed LauncherCommandPrompt
-        let prompt = LauncherCommandPrompt(
-            target: .command(id: CommandID.plugin(pluginID: "mosaico", commandID: "mount")),
+        // Parameterized plugin command uses .selectAll and LauncherCommandComposition
+        let comp = LauncherCommandComposition(
+            canonicalCommandID: CommandID.plugin(pluginID: "mosaico", commandID: "mount"),
             title: "Mosaico: Mount Mosaico View",
-            verb: "Mount Mosaico View"
+            parameterSummary: "Mount Mosaico View at {path}",
+            baseParameters: [PluginCommandParameter(id: "path", placeholder: "mosaico", kind: .path)]
         )
         presentation = LauncherPresentationState(
             spec: LauncherPresetSpec(tab: .paths, scopePath: CanonicalLogicalPath("/projects/spiti"), query: "mosaico"),
             querySelection: .selectAll,
             selectionToken: UUID(),
-            commandPrompt: prompt
+            composition: comp
         )
         XCTAssertEqual(presentation.querySelection, .selectAll)
-        XCTAssertEqual(presentation.commandPrompt?.target, .command(id: "plugin.mosaico.mount"))
+        XCTAssertEqual(presentation.composition?.reusableTarget, .command(id: "plugin.mosaico.mount"))
+    }
+
+    func testCanonicalParameterizedCommandIdentityCollapsesEmptyArgsAndSortsKeys() {
+        let empty = CommandTarget.command(id: "plugin.mosaico.send-action", boundArguments: [:])
+        XCTAssertEqual(empty, .command(id: "plugin.mosaico.send-action"))
+
+        let a = CommandTarget.command(
+            id: "plugin.mosaico.send-action",
+            boundArguments: ["agent": "pi-dev", "action": "reflect"]
+        )
+        let b = CommandTarget.command(
+            id: "plugin.mosaico.send-action",
+            boundArguments: ["action": "reflect", "agent": "pi-dev"]
+        )
+        XCTAssertEqual(a, b)
+        XCTAssertEqual(a.storageID, b.storageID)
+        XCTAssertEqual(a.storageID, "cmd:plugin.mosaico.send-action?action=reflect&agent=pi-dev")
+
+        // Reusable target excludes .text prompt values while preserving .entity bindings
+        let comp = LauncherCommandComposition(
+            canonicalCommandID: "plugin.mosaico.send-action",
+            title: "Mosaico: Send Action to Agent",
+            parameterSummary: "Send {action} to {agent}",
+            baseParameters: [
+                PluginCommandParameter(id: "action", placeholder: "action", kind: .entity),
+                PluginCommandParameter(id: "agent", placeholder: "agent", kind: .entity),
+            ],
+            dynamicParameters: [
+                PluginCommandParameter(id: "ask_0", placeholder: "What do you want?", kind: .text),
+            ],
+            boundArguments: ["action": "check", "agent": "pi-dev", "ask_0": "is this true?"],
+            contextLogicalPath: "/projects/locks"
+        )
+        XCTAssertEqual(
+            comp.reusableTarget,
+            CommandTarget.command(
+                id: "plugin.mosaico.send-action",
+                boundArguments: ["action": "check", "agent": "pi-dev"]
+            )
+        )
     }
 
     @MainActor
@@ -1195,104 +1234,170 @@ final class LauncherTests: XCTestCase {
 
     // MARK: - Omnibox URL Classification & Ranking
 
-    func testOmniboxClassifiesExplicitURLsBareHostsAndExcludesMarkdownAndUnsafeSchemes() {
-        XCTAssertEqual(
-            LauncherRanker.classifyWebURL(query: "https://example.com/path?a=1"),
-            .explicitURL(URL(string: "https://example.com/path?a=1")!)
-        )
-        XCTAssertEqual(
-            LauncherRanker.classifyWebURL(query: "  http://localhost:3000/status  "),
-            .explicitURL(URL(string: "http://localhost:3000/status")!)
-        )
-        XCTAssertEqual(
-            LauncherRanker.classifyWebURL(query: "example.com/docs"),
-            .bareHost(URL(string: "https://example.com/docs")!)
-        )
-        XCTAssertEqual(
-            LauncherRanker.classifyWebURL(query: "localhost:8080"),
-            .bareHost(URL(string: "http://localhost:8080")!)
-        )
-        XCTAssertEqual(
-            LauncherRanker.classifyWebURL(query: "127.0.0.1:9000"),
-            .bareHost(URL(string: "http://127.0.0.1:9000")!)
-        )
-        XCTAssertEqual(
-            LauncherRanker.classifyWebURL(query: "https://workout.md"),
-            .explicitURL(URL(string: "https://workout.md")!)
-        )
-
-        // Bare .md workspace names, versions, words, and unsafe schemes must not match
-        let nonWebQueries = [
-            "workout.md",
-            "README.md",
-            "plan.md",
-            "v1.0",
-            "1.2",
-            "justaword",
-            "hello world",
-            "file:///etc/passwd",
-            "javascript:alert(1)",
-            "data:text/html,<h1>hi</h1>",
-            "spiti://note/home",
-            "mailto:test@example.com",
-            "https://",
+    func testOmniboxClassifiesExplicitURLsAndUnambiguousBareHosts() {
+        let cases: [(String, String, Bool)] = [
+            ("https://example.com/path?a=1", "https://example.com/path?a=1", false),
+            ("  http://localhost:3000/status  ", "http://localhost:3000/status", false),
+            ("example.com/docs", "https://example.com/docs", true),
+            ("example.com:8080", "https://example.com:8080", true),
+            ("localhost:8080", "http://localhost:8080", true),
+            ("devbox:8080/status", "https://devbox:8080/status", true),
+            ("127.0.0.1:9000", "http://127.0.0.1:9000", true),
+            ("https://workout.md", "https://workout.md", false),
+            ("tel:5551234", "tel:5551234", false),
+            ("tts29://transport-first", "tts29://transport-first", false),
         ]
-        for query in nonWebQueries {
-            XCTAssertNil(LauncherRanker.classifyWebURL(query: query), "Expected nil for \(query)")
+        for (input, address, bare) in cases {
+            let target = LauncherRanker.resolveInput(input).urlTarget
+            XCTAssertEqual(target?.url.absoluteString, address, input)
+            XCTAssertEqual(target?.isInferred, bare, input)
         }
+        for query in [
+            "workout.md", "README.md", "plan.md", "v1.0", "1.2", "justaword", "hello world", "./plan.md",
+            "Layout: New Layout…", "Budget: 2027",
+        ] {
+            XCTAssertNil(LauncherRanker.classifyURL(query), query)
+        }
+        XCTAssertEqual(LauncherRanker.resolveInput("javascript: alert(1)").mode, .invalidURL)
     }
 
-    func testOmniboxRanksExplicitURLFirstAndPreservesLocalNotePrecedenceForBareHosts() {
+    func testOmniboxRanksExplicitURLsFirstAndPreservesLocalNotePrecedenceForBareHosts() {
         let entries = [
             makeEntry(path: "projects/workout.md.md", title: "Workout"),
             makeEntry(path: "notes/apple.md", title: "apple.com notes"),
         ]
-
-        // Explicit https:// ranks #1 in Recent, Paths, Commands, and scoped search
-        for tab in [LauncherTab.recent, .paths, .commands] {
-            let items = LauncherRanker.rank(
-                tab: tab,
-                query: "https://news.ycombinator.com/newest",
-                entries: entries
-            )
-            XCTAssertEqual(items.first?.webURL?.absoluteString, "https://news.ycombinator.com/newest", "Failed on tab \(tab)")
-            XCTAssertEqual(items.first?.displayTitle, "Open news.ycombinator.com")
+        let address = "https://example.com/path"
+        for tab in LauncherTab.allCases {
+            let items = LauncherRanker.rank(tab: tab, input: LauncherRanker.resolveInput(address), entries: entries)
+            XCTAssertEqual(items.compactMap { $0.urlAction?.operation }, [.open, .openExternally, .copy])
+            XCTAssertEqual(items.first?.urlAction?.target.url.absoluteString, address)
+            XCTAssertEqual(items.first?.displayTitle, "Open in Spiti+ Browser")
             XCTAssertFalse(items.contains(where: { $0.isCreate }))
         }
 
-        // Explicit > command prefix suppresses URL omnibox
-        let forcedCommandMode = LauncherRanker.rank(
-            tab: .recent,
-            query: ">https://example.com",
-            entries: entries
-        )
-        XCTAssertFalse(forcedCommandMode.contains(where: { $0.isWebURL }))
+        let forcedCommandMode = LauncherRanker.rank(tab: .recent, input: LauncherRanker.resolveInput(">https://example.com"), entries: entries)
+        XCTAssertFalse(forcedCommandMode.contains(where: { $0.urlAction != nil }))
 
-        // Bare domain with no matching local note ranks #1 ahead of Create
-        let bareUnmatched = LauncherRanker.rank(
-            tab: .paths,
-            query: "example.com/guide",
-            entries: entries
-        )
-        XCTAssertEqual(bareUnmatched.first?.webURL?.absoluteString, "https://example.com/guide")
+        let bareUnmatched = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("example.com/guide"), entries: entries)
+        XCTAssertEqual(bareUnmatched.first?.urlAction?.target.url.absoluteString, "https://example.com/guide")
 
-        // Bare domain that matches an existing local note keeps the local note first
-        let bareMatched = LauncherRanker.rank(
-            tab: .paths,
-            query: "apple.com",
-            entries: entries
-        )
+        let bareMatched = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("apple.com"), entries: entries)
         XCTAssertEqual(bareMatched.first?.notePath, "notes/apple.md")
-        XCTAssertTrue(bareMatched.contains(where: { $0.webURL?.absoluteString == "https://apple.com" }))
+        XCTAssertTrue(bareMatched.contains(where: { $0.urlAction?.target.url.absoluteString == "https://apple.com" }))
+        let limited = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("apple.com"), entries: entries, limit: 1)
+        XCTAssertEqual(limited.first?.notePath, "notes/apple.md")
 
-        // Literal `.md` project path never produces a web URL candidate
-        let workoutItems = LauncherRanker.rank(
-            tab: .paths,
-            query: "workout.md",
-            entries: entries
-        )
+        let manyMatches = entries + (1...55).map {
+            makeEntry(path: "notes/guide-\($0).md", title: "apple.com guide \($0)")
+        }
+        let full = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("apple.com"), entries: manyMatches)
+        XCTAssertEqual(full.first?.notePath, "notes/apple.md")
+        XCTAssertEqual(full.first(where: { $0.urlAction != nil })?.urlAction?.operation, .open)
+
+        let workoutItems = LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput("workout.md"), entries: entries)
         XCTAssertEqual(workoutItems.first?.notePath, "projects/workout.md.md")
-        XCTAssertFalse(workoutItems.contains(where: { $0.isWebURL }))
+        XCTAssertFalse(workoutItems.contains(where: { $0.urlAction != nil }))
+    }
+
+    func testOmniboxProjectsPluginAndSystemActionsAndSuppressesInvalidURLs() throws {
+        let externalItems = LauncherRanker.rank(tab: .recent, input: LauncherRanker.resolveInput("tel:5551234"), entries: [])
+        XCTAssertEqual(externalItems.compactMap { $0.urlAction?.operation }, [.open, .copy])
+        XCTAssertEqual(externalItems.first?.urlAction?.target.destination, .system)
+
+        let pane = PluginURLPane(
+            descriptor: PluginPaneDescriptor(pluginID: "test", paneKind: "item", payloadJSON: "{}", title: "Item", systemImage: "link"),
+            actionTitle: "Open Item Tab",
+            dispositionSupport: .allPaneTargets(default: .newTab)
+        )
+        let input = LauncherRanker.resolveInput("test://update") { address, inferred in
+            WorkspaceNavigator.resolveURL(address, inferring: inferred) { _ in .pane(pane) }
+        }
+        let pluginItems = LauncherRanker.rank(tab: .recent, input: input, entries: [])
+        XCTAssertEqual(pluginItems.compactMap { $0.urlAction?.operation }, [.open, .openExternally, .copy])
+        XCTAssertEqual(pluginItems.first?.urlAction?.target.destination, .plugin(pane))
+        XCTAssertEqual(pluginItems.first?.displayTitle, "Open Item Tab")
+
+        let updatedPane = PluginURLPane(
+            descriptor: PluginPaneDescriptor(pluginID: "test", paneKind: "item", payloadJSON: "{ }", title: "Resolved title", systemImage: "link"),
+            actionTitle: pane.actionTitle,
+            dispositionSupport: pane.dispositionSupport
+        )
+        let updated = LauncherRanker.resolveInput("test://update") { address, inferred in
+            WorkspaceNavigator.resolveURL(address, inferring: inferred) { _ in .pane(updatedPane) }
+        }
+        let updatedTarget = try XCTUnwrap(updated.urlTarget)
+        let initialAction = try XCTUnwrap(pluginItems.first?.urlAction)
+        let updatedAction = try XCTUnwrap(LauncherURLAction.available(for: updatedTarget).first)
+        XCTAssertTrue(initialAction.matchesSelection(updatedAction))
+
+        let claimed = LauncherRanker.resolveInput("test:8080") { address, inferred in
+            WorkspaceNavigator.resolveURL(address, inferring: inferred) { _ in .invalid }
+        }
+        XCTAssertEqual(claimed.mode, .invalidURL)
+        let system = LauncherRanker.resolveInput("test:8080") { address, inferred in
+            WorkspaceNavigator.resolveURL(address, inferring: inferred) { _ in .system }
+        }
+        XCTAssertEqual(system.urlTarget?.url.absoluteString, "test:8080")
+        XCTAssertEqual(system.urlTarget?.destination, .system)
+
+        for input in ["https://", "file:///somewhere", "javascript:alert(1)", "data:text/html,test", "example://a b"] {
+            XCTAssertTrue(LauncherRanker.rank(tab: .paths, input: LauncherRanker.resolveInput(input), entries: []).isEmpty, input)
+        }
+    }
+
+    @MainActor
+    func testOmnibarURLActionRowsMountNativeCollectionViewCells() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try WorkspaceStore(rootDirectory: directory)
+        let presentation = LauncherPresentationState(
+            spec: LauncherPresetSpec(tab: .paths, scopePath: nil, query: "https://example.com/path"),
+            querySelection: .end,
+            selectionToken: UUID()
+        )
+        let host = UIHostingController(rootView: LauncherView(
+            store: store,
+            pinStore: store.launcherPins,
+            historyStore: store.launcherHistory,
+            activeFolder: nil,
+            presentation: .constant(presentation),
+            onOpenNote: { _, _ in XCTFail("Displaying URL actions must not open a note") },
+            onCreateNote: { _ in XCTFail("Displaying URL actions must not create a note") },
+            onOpenURLAction: { _, _, _ in XCTFail("Displaying URL actions must not open the URL") },
+            globalCommandsProvider: { [] },
+            scopedCommandsProvider: { _ in [] },
+            resolveCommandForTarget: { _ in nil },
+            onRunCommand: { _, _, _ in },
+            onRunComposedCommand: { _, _ in },
+            onDismiss: {}
+        ))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 600))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        func collections(in view: UIView) -> [UICollectionView] {
+            if let collection = view as? UICollectionView {
+                return [collection] + view.subviews.flatMap(collections)
+            }
+            return view.subviews.flatMap(collections)
+        }
+
+        let deadline = Date().addingTimeInterval(2)
+        var actionList: UICollectionView?
+        repeat {
+            host.view.layoutIfNeeded()
+            actionList = collections(in: host.view).first { collection in
+                collection.visibleCells.count == 3 &&
+                    (0..<collection.numberOfSections).reduce(0) { $0 + collection.numberOfItems(inSection: $1) } == 3
+            }
+            if actionList == nil {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            }
+        } while actionList == nil && Date() < deadline
+
+        let collection = try XCTUnwrap(actionList, "Open, Open Externally and Copy Link must occupy native list cells.")
+        XCTAssertEqual(collection.indexPathsForVisibleItems.count, 3)
     }
 
     // MARK: - Layer 1 Primitive Performance Benchmarks
@@ -1549,7 +1654,7 @@ final class LauncherTests: XCTestCase {
                 let stats = measurePrimitiveMs(warmup: 2, runs: 9) {
                     let items = LauncherRanker.rank(
                         tab: tc.tab,
-                        query: tc.query,
+                        input: LauncherRanker.resolveInput(tc.query),
                         entries: entries,
                         pinnedTargets: pinnedTargets,
                         history: history,
@@ -1577,7 +1682,8 @@ final class LauncherTests: XCTestCase {
         let noteItem = LauncherItem(kind: .note(path: "notes/a.md", title: "A", icon: nil))
         let folderItem = LauncherItem(kind: .folder(path: "projects"))
         let createItem = LauncherItem(kind: .create(path: "notes/new.md"))
-        let webItem = LauncherItem(kind: .webURL(URL(string: "https://example.com")!))
+        let target = WorkspaceNavigator.resolveURL("https://example.com")!
+        let webItem = LauncherItem(kind: .urlAction(LauncherURLAction(target: target, operation: .open)))
         let terminalCmd = LauncherItem(kind: .command(
             descriptor: LauncherCommandDescriptor(
                 target: .globalCommand("plugin.terminal.new"),
@@ -1632,7 +1738,7 @@ final class LauncherTests: XCTestCase {
             spec: LauncherPresetSpec(tab: .paths, scopePath: nil, query: "Spiti"),
             querySelection: .end,
             selectionToken: UUID(),
-            commandPrompt: nil
+            composition: nil
         )
         let binding = Binding(get: { state }, set: { state = $0 })
         var opened: [(String, OpenDisposition?)] = []
@@ -1648,12 +1754,12 @@ final class LauncherTests: XCTestCase {
                     opened.append((path, disposition))
                 },
                 onCreateNote: { _ in },
-                onOpenWebURL: { _, _ in },
+                onOpenURLAction: { _, _, _ in },
                 globalCommandsProvider: { [] },
                 scopedCommandsProvider: { _ in [] },
                 resolveCommandForTarget: { _ in nil },
                 onRunCommand: { _, _, _ in },
-                onRunPromptCommand: { _, _, _ in },
+                onRunComposedCommand: { _, _ in },
                 onDismiss: {}
             )
         )
@@ -1684,6 +1790,81 @@ final class LauncherTests: XCTestCase {
         XCTAssertEqual(opened.count, 1)
         XCTAssertEqual(opened.first?.0, "projects/spiti/README.md")
         XCTAssertEqual(opened.first?.1, .newWindow)
+    }
+
+    @MainActor
+    func testLauncherCompositionMountsNativeTextFieldAndList() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-launcher-comp-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let comp = LauncherCommandComposition(
+            canonicalCommandID: "plugin.mosaico.send-action",
+            title: "Mosaico: Send Action to Agent",
+            parameterSummary: "Send {action} to {agent}",
+            baseParameters: [
+                PluginCommandParameter(id: "action", placeholder: "action", kind: .entity),
+                PluginCommandParameter(id: "agent", placeholder: "agent", kind: .entity),
+            ],
+            dynamicParameters: [
+                PluginCommandParameter(id: "ask_0", placeholder: "What do you want?", kind: .text),
+            ],
+            boundArguments: ["action": "check", "agent": "pi-dev"],
+            activeParameterIndex: 2,
+            contextLogicalPath: "/projects/locks",
+            contextSelection: PluginEditorSelection(
+                logicalPath: "/projects/locks",
+                utf16SourceRange: 15..<26,
+                selectedText: "Hello world"
+            )
+        )
+        var state = LauncherPresentationState(
+            spec: LauncherPresetSpec(tab: .commands, scopePath: nil, query: "is this true?"),
+            querySelection: .end,
+            selectionToken: UUID(),
+            composition: comp
+        )
+        let binding = Binding(get: { state }, set: { state = $0 })
+
+        let host = UIHostingController(
+            rootView: LauncherView(
+                store: store,
+                pinStore: store.launcherPins,
+                historyStore: store.launcherHistory,
+                activeFolder: nil,
+                presentation: binding,
+                onOpenNote: { _, _ in },
+                onCreateNote: { _ in },
+                onOpenURLAction: { _, _, _ in XCTFail("Composition input must stay in the command") },
+                globalCommandsProvider: { [] },
+                scopedCommandsProvider: { _ in [] },
+                resolveCommandForTarget: { _ in nil },
+                onRunCommand: { _, _, _ in },
+                onRunComposedCommand: { _, _ in },
+                onDismiss: {}
+            )
+        )
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 680, height: 420))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        func contains(_ root: UIView, where predicate: (UIView) -> Bool) -> Bool {
+            if predicate(root) { return true }
+            return root.subviews.contains { contains($0, where: predicate) }
+        }
+        XCTAssertTrue(
+            contains(host.view) { $0 is UITextView || $0 is UITextField },
+            "Composition .text mode must mount native wrapping text input (UITextView/UITextField)"
+        )
+        XCTAssertTrue(
+            contains(host.view) { $0 is UIScrollView },
+            "Composition .text mode must mount native ScrollView writing canvas"
+        )
+        window.isHidden = true
     }
     #endif
 }

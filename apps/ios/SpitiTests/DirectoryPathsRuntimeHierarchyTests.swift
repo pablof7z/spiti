@@ -80,7 +80,7 @@ final class DirectoryPathsRuntimeHierarchyTests: XCTestCase {
             onPropertyChange: { _ in },
             imageProvider: { _ in nil },
             onEdit: { _, _, _ in true },
-            onOpenLinkedTarget: { _ in },
+            onOpenLinkedTarget: { _, _ in },
             onOpenCreatedPage: { _ in },
             onOpenPendingSubNote: { _ in },
             onOpenTag: { _ in },
@@ -179,7 +179,7 @@ final class DirectoryPathsRuntimeHierarchyTests: XCTestCase {
             onPropertyChange: { _ in },
             imageProvider: { _ in nil },
             onEdit: { _, _, _ in true },
-            onOpenLinkedTarget: { _ in },
+            onOpenLinkedTarget: { _, _ in },
             onOpenCreatedPage: { _ in },
             onOpenPendingSubNote: { _ in },
             onOpenTag: { _ in },
@@ -238,7 +238,6 @@ final class DirectoryPathsRuntimeHierarchyTests: XCTestCase {
         let screen = NavigationStack {
             WorkspaceDocumentScreen(
                 path: productPath,
-                isRoot: false,
                 autoFocus: false,
                 store: store,
                 sync: sync,

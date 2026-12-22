@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 
@@ -11,18 +12,28 @@ struct LauncherView: View {
     @Binding var presentation: LauncherPresentationState
     let onOpenNote: (String, OpenDisposition?) -> Void
     let onCreateNote: (String) -> Void
-    let onOpenWebURL: (URL, OpenDisposition?) -> Void
+    let onOpenURLAction: (LauncherURLAction, OpenDisposition?, @escaping (Bool) -> Void) -> Void
     let globalCommandsProvider: () -> [LauncherCommand]
     let scopedCommandsProvider: (CanonicalLogicalPath) -> [LauncherCommand]
     let resolveCommandForTarget: (_ target: CommandTarget) -> LauncherCommand?
     let onRunCommand: (LauncherCommand, _ typedTitle: String?, _ disposition: OpenDisposition?) -> Void
-    let onRunPromptCommand: (LauncherCommandPrompt, _ scopePath: CanonicalLogicalPath?, _ query: String) -> Void
+    let onRunComposedCommand: (LauncherCommandComposition, _ disposition: OpenDisposition?) -> Void
     let onDismiss: () -> Void
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @ObservedObject private var keymap = KeymapStore.shared
     @State private var selectedItemID: LauncherItem.ID?
     @State private var keyboardScrollToken: Int = 0
+    @State private var compositionCompletions: [PluginCommandCompletion] = []
+    @State private var selectedCompletionID: String?
+    @State private var isLoadingCompletions: Bool = false
+    @State private var compositionMutationToken: UInt64 = 0
+    @FocusState private var isCompositionTextFocused: Bool
+
+    private var isEditingCompositionText: Bool {
+        presentation.composition?.activeParameter?.kind == .text
+    }
+    @State private var completionFetchGeneration: UInt64 = 0
     @State private var pinnedTargetsSnapshot: [CommandTarget]
     @State private var historySnapshot: [CommandTarget: LauncherHistoryEntry]
     @State private var executableCommands: [CommandTarget: LauncherCommand] = [:]
@@ -33,11 +44,14 @@ struct LauncherView: View {
     @State private var cachedActiveEntries: [WorkspaceEntrySummary] = []
     private struct CommandsVersion: Equatable {
         let revision: Int
-        let presetCount: Int
+        let presets: [LauncherPreset]
         let scope: CanonicalLogicalPath?
     }
 
     @State private var cachedCommandsVersion: CommandsVersion? = nil
+    @State private var urlFeedback: String?
+    @State private var pendingURLOpen: UUID?
+    @State private var rankedInput: LauncherInput?
     @State private var rankedItemsByTab: [LauncherTab: [LauncherItem]] = [:]
     @State private var rowDisplayCache = LauncherRowDisplayCache()
 
@@ -51,6 +65,8 @@ struct LauncherView: View {
     // Save current launcher view as meta-command preset
     @State private var showingSavePresetAlert: Bool = false
     @State private var presetNameDraft: String = ""
+    @State private var renamingPreset: LauncherPreset? = nil
+    @State private var renamePresetDraft: String = ""
 
     init(
         store: WorkspaceStore,
@@ -62,12 +78,12 @@ struct LauncherView: View {
         presentation: Binding<LauncherPresentationState>,
         onOpenNote: @escaping (String, OpenDisposition?) -> Void,
         onCreateNote: @escaping (String) -> Void,
-        onOpenWebURL: @escaping (URL, OpenDisposition?) -> Void,
+        onOpenURLAction: @escaping (LauncherURLAction, OpenDisposition?, @escaping (Bool) -> Void) -> Void,
         globalCommandsProvider: @escaping () -> [LauncherCommand],
         scopedCommandsProvider: @escaping (CanonicalLogicalPath) -> [LauncherCommand],
         resolveCommandForTarget: @escaping (_ target: CommandTarget) -> LauncherCommand?,
         onRunCommand: @escaping (LauncherCommand, _ typedTitle: String?, _ disposition: OpenDisposition?) -> Void,
-        onRunPromptCommand: @escaping (LauncherCommandPrompt, _ scopePath: CanonicalLogicalPath?, _ query: String) -> Void,
+        onRunComposedCommand: @escaping (LauncherCommandComposition, _ disposition: OpenDisposition?) -> Void,
         onDismiss: @escaping () -> Void
     ) {
         self.store = store
@@ -79,12 +95,12 @@ struct LauncherView: View {
         self._presentation = presentation
         self.onOpenNote = onOpenNote
         self.onCreateNote = onCreateNote
-        self.onOpenWebURL = onOpenWebURL
+        self.onOpenURLAction = onOpenURLAction
         self.globalCommandsProvider = globalCommandsProvider
         self.scopedCommandsProvider = scopedCommandsProvider
         self.resolveCommandForTarget = resolveCommandForTarget
         self.onRunCommand = onRunCommand
-        self.onRunPromptCommand = onRunPromptCommand
+        self.onRunComposedCommand = onRunComposedCommand
         self.onDismiss = onDismiss
 
         _pinnedTargetsSnapshot = State(initialValue: pinStore.pinnedTargets())
@@ -102,7 +118,12 @@ struct LauncherView: View {
     private var queryBinding: Binding<String> {
         Binding(
             get: { presentation.spec.query },
-            set: { presentation.spec.query = $0 }
+            set: { text in
+                guard text != query else { return }
+                pendingURLOpen = nil
+                urlFeedback = nil
+                presentation.spec.query = text
+            }
         )
     }
 
@@ -135,7 +156,12 @@ struct LauncherView: View {
     }
 
     private var activeRankedItems: [LauncherItem] {
-        rankedItemsByTab[selectedTab] ?? []
+        rankedItems(for: selectedTab)
+    }
+
+    private func rankedItems(for tab: LauncherTab) -> [LauncherItem] {
+        guard presentation.composition == nil, rankedInput?.text == query else { return [] }
+        return rankedItemsByTab[tab] ?? []
     }
 
     private var selectedItem: LauncherItem? {
@@ -147,8 +173,18 @@ struct LauncherView: View {
     }
 
     private var searchPlaceholder: String {
-        if let prompt = presentation.commandPrompt {
-            return "Type path for \(prompt.title)…"
+        if let comp = presentation.composition {
+            if let param = comp.activeParameter {
+                switch param.kind {
+                case .entity:
+                    return "Choose \(param.placeholder)…"
+                case .path:
+                    return "Type path for \(comp.title)…"
+                case .text:
+                    return param.placeholder
+                }
+            }
+            return "Press Return to run \(comp.title)…"
         }
         if let scope = activeScope {
             let target = scope.breadcrumbs.last?.title ?? ""
@@ -170,6 +206,13 @@ struct LauncherView: View {
             searchHeader
             Divider()
             resultsContainer(activeItemID: activeItem?.id)
+            if let feedback = urlFeedback ?? invalidURLMessage {
+                Text(feedback)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(8)
+                    .accessibilityIdentifier("launcher-url-feedback")
+            }
             if showsFooterBar {
                 Divider()
                 targetFooter(activeItem: activeItem)
@@ -206,20 +249,57 @@ struct LauncherView: View {
         } message: {
             Text("Creates a reusable command that opens the Launcher in this exact tab, scope, and search query.")
         }
+        .alert(
+            "Rename Launcher Command",
+            isPresented: Binding(
+                get: { renamingPreset != nil },
+                set: { if !$0 { renamingPreset = nil } }
+            )
+        ) {
+            TextField("Command name", text: $renamePresetDraft)
+            Button("Save") {
+                if var preset = renamingPreset {
+                    let trimmed = renamePresetDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        preset.title = trimmed
+                        keymap.savePreset(preset)
+                    }
+                }
+                renamingPreset = nil
+                isSearchFocused = true
+            }
+            Button("Cancel", role: .cancel) {
+                renamingPreset = nil
+                isSearchFocused = true
+            }
+        }
         .onAppear {
             isSearchFocused = true
             refreshTabs(resetSelection: true, recordPerf: false)
+            refreshCompositionCompletionsIfNeeded()
             if LauncherPerfProbe.shared.isEnabled {
                 LauncherPerfProbe.shared.markLauncherReady(entryCount: store.index.entries.filter { !$0.isArchived }.count)
             }
         }
         .onDisappear {
+            pendingURLOpen = nil
+            compositionMutationToken &+= 1
             stopRecording(restoreFocus: false)
         }
-        .onChange(of: presentation.spec) { _, _ in
+        .onChange(of: presentation.spec) { previous, current in
+            pendingURLOpen = nil
+            if previous.query != current.query { urlFeedback = nil }
             refreshTabs(resetSelection: true, recordPerf: true)
+            refreshCompositionCompletionsIfNeeded()
+        }
+        .onChange(of: presentation.composition) { _, _ in
+            pendingURLOpen = nil
+            urlFeedback = nil
+            refreshCompositionCompletionsIfNeeded()
         }
         .onChange(of: presentation.selectionToken) { _, _ in
+            pendingURLOpen = nil
+            urlFeedback = nil
             isSearchFocused = true
             refreshTabs(resetSelection: true)
         }
@@ -237,7 +317,7 @@ struct LauncherView: View {
     }
 
     private var isRootTabsActive: Bool {
-        presentation.commandPrompt == nil
+        presentation.composition == nil
             && activeScope == nil
             && !LauncherRanker.parseCommandPrefix(query).isCommandMode
     }
@@ -256,7 +336,7 @@ struct LauncherView: View {
         let prepSignpost = trackPerf ? probe.signposter.beginInterval("refreshTabs.prep") : nil
 
         let scope = activeScope
-        let commandsVersion = CommandsVersion(revision: store.revisionTick, presetCount: keymap.presets.count, scope: scope?.logicalPath)
+        let commandsVersion = CommandsVersion(revision: store.revisionTick, presets: keymap.presets, scope: scope?.logicalPath)
         let activeEntries: [WorkspaceEntrySummary]
         let targetDescriptors: [CommandTarget: LauncherCommandDescriptor]
         let globalDescriptorsWithViews: [LauncherCommandDescriptor]
@@ -304,7 +384,7 @@ struct LauncherView: View {
             let allTrackedTargets = Set(pinnedTargetsSnapshot).union(historySnapshot.keys)
             for target in allTrackedTargets where commandsByTarget[target] == nil {
                 switch target {
-                case .scopedCommand, .quickAction, .template, .launcherPreset:
+                case .scopedCommand, .quickAction, .template, .launcherPreset, .parameterizedCommand:
                     if let resolved = resolveCommandForTarget(target) {
                         commandsByTarget[target] = resolved
                     }
@@ -333,7 +413,8 @@ struct LauncherView: View {
             scopedDescriptors = nextScoped
         }
 
-        let isCommandPrefix = LauncherRanker.parseCommandPrefix(query).isCommandMode
+        let input = LauncherRanker.resolveInput(query, resolveURL: resolveURL)
+        let isCommandPrefix = input.mode == .command
         let tabsToRank: [LauncherTab] = (horizontalSizeClass == .compact && scope == nil && !isCommandPrefix)
             ? LauncherTab.allCases
             : [selectedTab]
@@ -349,7 +430,7 @@ struct LauncherView: View {
             let globalsForTab = (tab == .commands || isCommandPrefix) ? globalDescriptorsWithViews : globalDescriptorsWithoutViews
             let ranked = LauncherRanker.rank(
                 tab: tab,
-                query: query,
+                input: input,
                 entries: activeEntries,
                 pinnedTargets: pinnedTargetsSnapshot,
                 history: historySnapshot,
@@ -370,6 +451,7 @@ struct LauncherView: View {
             probe.signposter.endInterval("LauncherRanker.rank", rankSignpost)
         }
 
+        rankedInput = input
         rankedItemsByTab = nextByTab
 
         let currentItems = nextByTab[selectedTab] ?? []
@@ -407,7 +489,7 @@ struct LauncherView: View {
                     return path
                 case .folder(let path):
                     return path
-                case .command, .create, .webURL:
+                case .command, .create, .urlAction:
                     return nil
                 }
             },
@@ -420,7 +502,7 @@ struct LauncherView: View {
 
     private var searchHeader: some View {
         HStack(spacing: 8) {
-            if presentation.commandPrompt == nil {
+            if presentation.composition == nil {
                 Menu {
                     Picker("Launcher View", selection: Binding(
                         get: { selectedTab },
@@ -456,36 +538,11 @@ struct LauncherView: View {
                 .help("Switch Launcher view (\(selectedTab.title), \(selectedTab.shortcutHint))")
                 .accessibilityLabel("Launcher view: \(selectedTab.title)")
                 .accessibilityIdentifier("launcher-view-switcher")
-            } else {
-                Image(systemName: "command")
-                    .foregroundStyle(.secondary)
-                    .font(.system(size: 16, weight: .medium))
-                    .accessibilityHidden(true)
             }
 
-            if let prompt = presentation.commandPrompt {
-                HStack(spacing: 4) {
-                    Text(prompt.title)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
-                        .lineLimit(1)
-                    Button {
-                        presentation.commandPrompt = nil
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Exit \(prompt.title) prompt")
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color.accentColor.opacity(0.12))
-                )
-                .layoutPriority(0)
+            if let comp = presentation.composition {
+                compositionHeaderPrefix(comp)
+                    .layoutPriority(0)
             }
 
             if let scope = activeScope {
@@ -493,35 +550,39 @@ struct LauncherView: View {
                     .layoutPriority(0)
             }
 
-            QuickOpenTextField(
-                text: queryBinding,
-                placeholder: searchPlaceholder,
-                isFocused: $isSearchFocused,
-                querySelection: presentation.querySelection,
-                selectionToken: presentation.selectionToken,
-                accessibilityIdentifier: "launcher-input",
-                accessibilityLabel: "Search notes, commands, or actions",
-                onMoveUp: { moveSelection(by: -1) },
-                onMoveDown: { moveSelection(by: 1) },
-                onTab: { completeSelectedItem() },
-                onBackspaceWhenEmpty: { popScopeLevel() },
-                onSubmit: { submitSelectedItem() },
-                onShiftSubmit: { submitTypedCreateIfPossible() },
-                onDispositionSubmit: { action in
-                    let mods = keymap.navigationModifiers.modifiers(for: action) ?? []
-                    submitSelectedItem(explicitModifiers: mods)
-                },
-                onLauncherCommand: { commandID in
-                    handleLauncherScopedCommand(commandID)
-                },
-                onSelectTab: { tab in
-                    selectTab(tab)
-                },
-                onCancel: dismissLauncher
-            )
-            .frame(minWidth: 140, maxWidth: .infinity)
-            .layoutPriority(1)
-            .fixedSize(horizontal: false, vertical: true)
+            if isEditingCompositionText {
+                Spacer(minLength: 0)
+            } else {
+                QuickOpenTextField(
+                    text: queryBinding,
+                    placeholder: searchPlaceholder,
+                    isFocused: $isSearchFocused,
+                    querySelection: presentation.querySelection,
+                    selectionToken: presentation.selectionToken,
+                    accessibilityIdentifier: "launcher-input",
+                    accessibilityLabel: "Search notes, commands, or actions",
+                    onMoveUp: { moveSelection(by: -1) },
+                    onMoveDown: { moveSelection(by: 1) },
+                    onTab: { completeSelectedItem() },
+                    onBackspaceWhenEmpty: { popScopeLevel() },
+                    onSubmit: { submitSelectedItem() },
+                    onShiftSubmit: { submitTypedCreateIfPossible() },
+                    onDispositionSubmit: { action in
+                        let mods = keymap.navigationModifiers.modifiers(for: action) ?? []
+                        submitSelectedItem(explicitModifiers: mods)
+                    },
+                    onLauncherCommand: { commandID in
+                        handleLauncherScopedCommand(commandID)
+                    },
+                    onSelectTab: { tab in
+                        selectTab(tab)
+                    },
+                    onCancel: dismissLauncher
+                )
+                .frame(minWidth: 140, maxWidth: .infinity)
+                .layoutPriority(1)
+                .fixedSize(horizontal: false, vertical: true)
+            }
 
             if !query.isEmpty {
                 Button {
@@ -589,55 +650,500 @@ struct LauncherView: View {
         .accessibilityIdentifier("launcher-scope-breadcrumbs")
     }
 
+    // MARK: - Composable Plugin Command Pills & Scoped Completion
+
+    private func compositionDisplayLabel(_ comp: LauncherCommandComposition) -> String {
+        store.pluginHost.formattedParameterizedTitle(
+            canonicalCommandID: comp.canonicalCommandID,
+            fallbackTitle: comp.title,
+            parameterSummary: comp.parameterSummary,
+            parameters: comp.allParameters,
+            boundArguments: comp.boundArguments,
+            includePluginPrefix: false
+        )
+    }
+
+    @ViewBuilder
+    private func compositionHeaderPrefix(_ comp: LauncherCommandComposition) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                if let logicalPath = comp.contextLogicalPath, !logicalPath.isEmpty {
+                    let displayName = URL(fileURLWithPath: logicalPath).lastPathComponent
+                    HStack(spacing: 4) {
+                        Image(systemName: "doc.text")
+                            .font(.system(size: 11, weight: .medium))
+                        Text(displayName.isEmpty ? logicalPath : displayName)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color(uiColor: .secondarySystemFill))
+                    )
+                    .accessibilityIdentifier("launcher-composition-context-badge")
+                }
+
+                if let hostCmd = store.pluginHost.launcherCommands().first(where: { $0.canonicalCommandID == comp.canonicalCommandID }) {
+                    Text("\(hostCmd.pluginDisplayName):")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+
+                ForEach(Array(comp.allParameters.enumerated()), id: \.element.id) { idx, param in
+                    let isActive = (idx == comp.activeParameterIndex)
+                    if param.kind == .text && isActive {
+                        EmptyView()
+                    } else if let boundValue = comp.boundArguments[param.id], !boundValue.isEmpty {
+                        let label = store.pluginHost.displayTitle(
+                            for: comp.canonicalCommandID,
+                            parameterID: param.id,
+                            value: boundValue
+                        ) ?? boundValue
+                        Button {
+                            compositionMutationToken &+= 1
+                            var updated = comp
+                            updated.activeParameterIndex = idx
+                            presentation.composition = updated
+                            presentation.spec.query = ""
+                            isSearchFocused = true
+                        } label: {
+                            Text(label)
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(Color(uiColor: .tertiarySystemFill))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("launcher-composition-pill-\(param.id)")
+                    } else if isActive {
+                        Text(param.placeholder)
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(Color.spitiAccent.opacity(0.10))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .stroke(Color.spitiAccent.opacity(0.65), lineWidth: 1.25)
+                            )
+                            .accessibilityIdentifier("launcher-composition-pill-active-\(param.id)")
+                    } else {
+                        Text(param.placeholder)
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
+                                    .foregroundStyle(Color(uiColor: .separator))
+                            )
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: 420)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("launcher-composition-header")
+    }
+
+    @ViewBuilder
+    private func compositionResultsView(_ comp: LauncherCommandComposition) -> some View {
+        if let activeParam = comp.activeParameter {
+            switch activeParam.kind {
+            case .entity:
+                if compositionCompletions.isEmpty && !isLoadingCompletions {
+                    ContentUnavailableView(
+                        "No Matching \(activeParam.placeholder.capitalized)",
+                        systemImage: "magnifyingglass",
+                        description: Text("Try a different search term.")
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollViewReader { scrollProxy in
+                        List {
+                            ForEach(compositionCompletions) { option in
+                                let isSelected = option.id == selectedCompletionID
+                                Button {
+                                    selectCompositionCompletion(option)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        if let img = option.systemImage {
+                                            Image(systemName: img)
+                                                .font(.system(size: 14, weight: .medium))
+                                                .foregroundStyle(isSelected ? .primary : .secondary)
+                                                .frame(width: 22)
+                                        }
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(option.title)
+                                                .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            if let subtitle = option.subtitle, !subtitle.isEmpty {
+                                                Text(subtitle)
+                                                    .font(.system(size: 11.5))
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                            }
+                                        }
+                                        Spacer(minLength: 8)
+                                        if let badge = option.badge {
+                                            Text(badge)
+                                                .font(.system(size: 11, weight: .medium))
+                                                .foregroundStyle(.secondary)
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 3)
+                                                .background(
+                                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                        .fill(Color(uiColor: .secondarySystemFill))
+                                                )
+                                        }
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .fill(isSelected ? Color(uiColor: .secondarySystemFill) : Color.clear)
+                                    )
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .id(option.id)
+                                .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))
+                                .listRowSeparator(.hidden)
+                                .listRowBackground(Color.clear)
+                                .accessibilityIdentifier("launcher-completion-\(option.id)")
+                            }
+                        }
+                        .listStyle(.plain)
+                        .scrollContentBackground(.hidden)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityIdentifier("launcher-composition-list")
+                        .onChange(of: keyboardScrollToken) { _, _ in
+                            if let id = selectedCompletionID {
+                                scrollProxy.scrollTo(id, anchor: .center)
+                            }
+                        }
+                    }
+                }
+
+            case .path:
+                let resolvedPath = CanonicalLogicalPath.resolvedPromptPath(
+                    scopePath: presentation.spec.scopePath,
+                    input: query
+                )
+                let displayTarget = resolvedPath?.rawValue ?? "/"
+                List {
+                    Button {
+                        advanceCompositionSlot(executeIfReady: true)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "arrow.turn.down.left")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(comp.title) at \(displayTarget)")
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                Text("Press Return to run on this path.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Color(uiColor: .secondarySystemFill))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                    .accessibilityIdentifier("launcher-locked-prompt-row")
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+
+            case .text:
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        TextField(activeParam.placeholder, text: queryBinding, axis: .vertical)
+                            .font(.system(size: 16))
+                            .textFieldStyle(.plain)
+                            .lineLimit(1...12)
+                            .focused($isCompositionTextFocused)
+                            .onSubmit {
+                                advanceCompositionSlot(executeIfReady: true)
+                            }
+                            .onKeyPress(.escape) {
+                                dismissLauncher()
+                                return .handled
+                            }
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                            .accessibilityIdentifier("launcher-composition-text-input")
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 16)
+                    .frame(maxWidth: .infinity, minHeight: 160, alignment: .topLeading)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    isCompositionTextFocused = true
+                }
+                .onAppear {
+                    isSearchFocused = false
+                    isCompositionTextFocused = true
+                }
+                .onChange(of: comp.activeParameterIndex) { _, _ in
+                    isSearchFocused = false
+                    isCompositionTextFocused = true
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        } else {
+            List {
+                Button {
+                    clearMacKeyModifiers()
+                    isSearchFocused = false
+                    historyStore.recordUse(target: comp.reusableTarget)
+                    onRunComposedCommand(comp, nil)
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "arrow.turn.down.left")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .frame(width: 22)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(compositionDisplayLabel(comp))
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(.primary)
+                            if let path = comp.contextLogicalPath {
+                                Text(path)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        Text("↵ Run")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color(uiColor: .secondarySystemFill))
+                    )
+                }
+                .buttonStyle(.plain)
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+                .accessibilityIdentifier("launcher-composition-ready-row")
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+        }
+    }
+
+    private func refreshCompositionCompletionsIfNeeded() {
+        guard let comp = presentation.composition,
+              let param = comp.activeParameter,
+              param.kind == .entity else {
+            compositionCompletions = []
+            selectedCompletionID = nil
+            isLoadingCompletions = false
+            return
+        }
+        completionFetchGeneration &+= 1
+        let gen = completionFetchGeneration
+        let cmdID = comp.canonicalCommandID
+        let paramID = param.id
+        let q = query
+        let bound = comp.boundArguments
+        isLoadingCompletions = true
+        Task { @MainActor in
+            let items = await store.pluginHost.completeLauncherArgument(
+                canonicalCommandID: cmdID,
+                parameterID: paramID,
+                query: q,
+                boundArguments: bound
+            )
+            guard gen == completionFetchGeneration else { return }
+            isLoadingCompletions = false
+            compositionCompletions = items
+            if let current = selectedCompletionID, items.contains(where: { $0.id == current }) {
+                selectedCompletionID = current
+            } else {
+                selectedCompletionID = items.first?.id
+            }
+        }
+    }
+
+    private func resolvedCompositionDisposition(
+        for comp: LauncherCommandComposition,
+        explicitModifiers: NavigationModifiers?
+    ) -> OpenDisposition? {
+        guard let hostCmd = store.pluginHost.launcherCommands().first(where: {
+            $0.canonicalCommandID == comp.canonicalCommandID
+        }),
+              let support = hostCmd.command.dispositionSupport?.dispositionSupport,
+              support != .none else {
+            return nil
+        }
+        let modifiers: NavigationModifiers
+        #if targetEnvironment(macCatalyst)
+        if let explicitModifiers {
+            MacKeyModifiers.clear()
+            modifiers = explicitModifiers
+        } else {
+            modifiers = MacKeyModifiers.consumeCurrent()
+        }
+        #else
+        modifiers = []
+        #endif
+        return WorkspaceNavigationPolicy.resolve(
+            support: support,
+            surface: .launcher,
+            modifiers: modifiers,
+            modifierMap: keymap.navigationModifiers
+        )
+    }
+
+    private func selectCompositionCompletion(_ completion: PluginCommandCompletion) {
+        guard var comp = presentation.composition,
+              let activeParam = comp.activeParameter else { return }
+        // Changing a base parameter invalidates any previously bound dynamic parameter values
+        // (e.g., switching ActionA -> ActionB clears stale `ask_0` text).
+        let editedBaseParam = comp.baseParameters.contains(where: { $0.id == activeParam.id })
+        if editedBaseParam && comp.boundArguments[activeParam.id] != completion.id {
+            for dyn in comp.dynamicParameters {
+                comp.boundArguments.removeValue(forKey: dyn.id)
+            }
+        }
+        comp.boundArguments[activeParam.id] = completion.id
+        compositionMutationToken &+= 1
+        let token = compositionMutationToken
+        let cmdID = comp.canonicalCommandID
+        let bound = comp.boundArguments
+        Task { @MainActor in
+            let nextDynamic = await store.pluginHost.dynamicParameters(
+                for: cmdID,
+                boundArguments: bound
+            )
+            guard compositionMutationToken == token,
+                  presentation.composition?.canonicalCommandID == cmdID else { return }
+            comp.dynamicParameters = nextDynamic
+            let all = comp.allParameters
+            if let nextUnbound = all.firstIndex(where: {
+                (comp.boundArguments[$0.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }) {
+                comp.activeParameterIndex = nextUnbound
+            } else {
+                comp.activeParameterIndex = all.count
+            }
+            presentation.composition = comp
+            presentation.spec.query = ""
+            isSearchFocused = true
+        }
+    }
+
+    private func advanceCompositionSlot(
+        executeIfReady: Bool,
+        explicitModifiers: NavigationModifiers? = nil
+    ) {
+        guard var comp = presentation.composition else { return }
+        if let activeParam = comp.activeParameter {
+            switch activeParam.kind {
+            case .entity:
+                if let chosen = compositionCompletions.first(where: { $0.id == selectedCompletionID })
+                    ?? compositionCompletions.first {
+                    selectCompositionCompletion(chosen)
+                }
+                return
+            case .path:
+                let resolved = CanonicalLogicalPath.resolvedPromptPath(
+                    scopePath: presentation.spec.scopePath,
+                    input: query
+                )?.rawValue ?? query.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !resolved.isEmpty else { return }
+                if comp.baseParameters.contains(where: { $0.id == activeParam.id }),
+                   comp.boundArguments[activeParam.id] != resolved {
+                    for dyn in comp.dynamicParameters {
+                        comp.boundArguments.removeValue(forKey: dyn.id)
+                    }
+                }
+                comp.boundArguments[activeParam.id] = resolved
+            case .text:
+                let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return }
+                comp.boundArguments[activeParam.id] = trimmed
+            }
+            compositionMutationToken &+= 1
+            let token = compositionMutationToken
+            let cmdID = comp.canonicalCommandID
+            let bound = comp.boundArguments
+            Task { @MainActor in
+                let nextDynamic = await store.pluginHost.dynamicParameters(
+                    for: cmdID,
+                    boundArguments: bound
+                )
+                guard compositionMutationToken == token,
+                      presentation.composition?.canonicalCommandID == cmdID else { return }
+                comp.dynamicParameters = nextDynamic
+                let all = comp.allParameters
+                if let nextUnbound = all.firstIndex(where: {
+                    (comp.boundArguments[$0.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }) {
+                    comp.activeParameterIndex = nextUnbound
+                    presentation.composition = comp
+                    presentation.spec.query = ""
+                    isSearchFocused = true
+                    return
+                }
+                comp.activeParameterIndex = all.count
+                presentation.composition = comp
+                presentation.spec.query = ""
+                if executeIfReady {
+                    let disposition = resolvedCompositionDisposition(for: comp, explicitModifiers: explicitModifiers)
+                    clearMacKeyModifiers()
+                    isSearchFocused = false
+                    historyStore.recordUse(target: comp.reusableTarget)
+                    onRunComposedCommand(comp, disposition)
+                }
+            }
+        } else if executeIfReady {
+            let disposition = resolvedCompositionDisposition(for: comp, explicitModifiers: explicitModifiers)
+            clearMacKeyModifiers()
+            isSearchFocused = false
+            historyStore.recordUse(target: comp.reusableTarget)
+            onRunComposedCommand(comp, disposition)
+        }
+    }
+
     // MARK: - Results Container
 
     @ViewBuilder
     private func resultsContainer(activeItemID: LauncherItem.ID?) -> some View {
-        if let prompt = presentation.commandPrompt {
-            let resolvedPath = CanonicalLogicalPath.resolvedPromptPath(
-                scopePath: presentation.spec.scopePath,
-                input: query
-            )
-            let displayTarget = resolvedPath?.rawValue ?? "/"
-            VStack(alignment: .leading, spacing: 8) {
-                Button {
-                    submitPromptCommand(prompt)
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "arrow.turn.down.left")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Color.accentColor)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("\(prompt.verb) at \(displayTarget)")
-                                .font(.body.weight(.medium))
-                                .foregroundStyle(.primary)
-                            Text("Press Return to run \(prompt.title) on this path.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color(.secondarySystemFill))
-                    )
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("launcher-locked-prompt-row")
-                Spacer(minLength: 0)
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        if let comp = presentation.composition {
+            compositionResultsView(comp)
         } else if isCompactSwipePagerActive {
             TabView(selection: tabBinding) {
                 ForEach(LauncherTab.allCases) { pageTab in
                     resultsList(
                         tab: pageTab,
-                        items: rankedItemsByTab[pageTab] ?? [],
+                        items: rankedItems(for: pageTab),
                         activeItemID: pageTab == selectedTab ? activeItemID : nil
                     )
                     .tag(pageTab)
@@ -704,7 +1210,9 @@ struct LauncherView: View {
                                 if let target = item.target {
                                     keymap.setBinding(nil, for: target)
                                 }
-                            }
+                            },
+                            onRenamePreset: presetRenameHandler(for: item),
+                            onDeletePreset: presetDeleteHandler(for: item)
                         )
                         .id(item.id)
                         .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))
@@ -726,36 +1234,44 @@ struct LauncherView: View {
         }
     }
 
+    private var invalidURLMessage: String? {
+        guard presentation.composition == nil, rankedInput?.text == query,
+              rankedInput?.mode == .invalidURL else { return nil }
+        return String(localized: "This URL can’t be opened")
+    }
+
     @ViewBuilder
     private func emptyStateView(for tab: LauncherTab) -> some View {
-        switch tab {
-        case .pinned:
-            let descriptionText: String = {
-                if showsKeyboardHints {
-                    if let pinHint = keymap.displayString(forCommandID: CommandID.launcherTogglePin) {
-                        return "Press \(pinHint) on any note, command, or action to pin it here."
+        if invalidURLMessage == nil {
+            switch tab {
+            case .pinned:
+                let descriptionText: String = {
+                    if showsKeyboardHints {
+                        if let pinHint = keymap.displayString(forCommandID: CommandID.launcherTogglePin) {
+                            return "Press \(pinHint) on any note, command, or action to pin it here."
+                        }
+                        return "Click the pin button on any note, command, or action to pin it here."
                     }
-                    return "Click the pin button on any note, command, or action to pin it here."
-                }
-                return "Tap the pin button on any note, command, or action to pin it here."
-            }()
-            ContentUnavailableView(
-                query.isEmpty ? "No Pinned Items" : "No Matching Pinned Items",
-                systemImage: "pin",
-                description: Text(descriptionText)
-            )
-        case .commands:
-            ContentUnavailableView(
-                "No Matching Commands",
-                systemImage: "command",
-                description: Text("Try a different search term.")
-            )
-        case .recent, .paths:
-            ContentUnavailableView(
-                "No Results",
-                systemImage: "doc.text",
-                description: Text(showsKeyboardHints ? "Type a name and press Return to create a note." : "Type a name to create a note.")
-            )
+                    return "Tap the pin button on any note, command, or action to pin it here."
+                }()
+                ContentUnavailableView(
+                    query.isEmpty ? "No Pinned Items" : "No Matching Pinned Items",
+                    systemImage: "pin",
+                    description: Text(descriptionText)
+                )
+            case .commands:
+                ContentUnavailableView(
+                    "No Matching Commands",
+                    systemImage: "command",
+                    description: Text("Try a different search term.")
+                )
+            case .recent, .paths:
+                ContentUnavailableView(
+                    "No Results",
+                    systemImage: "doc.text",
+                    description: Text(showsKeyboardHints ? "Type a name and press Return to create a note." : "Type a name to create a note.")
+                )
+            }
         }
     }
 
@@ -832,7 +1348,7 @@ struct LauncherView: View {
 
                 if horizontalSizeClass != .compact && recordingTarget == nil {
                     HStack(spacing: 10) {
-                        if let activeItem, !activeItem.isCommand, !activeItem.isCreate, !activeItem.isWebURL {
+                        if let activeItem, !activeItem.isCommand, !activeItem.isCreate, activeItem.urlAction == nil {
                             keyHint("Tab", label: "scope")
                         }
                         if let pinHint = keymap.displayString(forCommandID: CommandID.launcherTogglePin) {
@@ -910,6 +1426,27 @@ struct LauncherView: View {
 
     // MARK: - Save Preset
 
+    private func presetRenameHandler(for item: LauncherItem) -> (() -> Void)? {
+        guard case .launcherPreset(let presetID) = item.target,
+              let preset = keymap.preset(id: presetID)
+        else { return nil }
+        return {
+            stopRecording(restoreFocus: false)
+            renamePresetDraft = preset.title
+            renamingPreset = preset
+        }
+    }
+
+    private func presetDeleteHandler(for item: LauncherItem) -> (() -> Void)? {
+        guard case .launcherPreset(let presetID) = item.target else { return nil }
+        return {
+            if recordingTarget == item.target {
+                stopRecording(restoreFocus: false)
+            }
+            keymap.deletePreset(id: presetID)
+        }
+    }
+
     private func beginSavePreset() {
         let scopeName = activeScope?.breadcrumbs.last?.title
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -940,7 +1477,23 @@ struct LauncherView: View {
     // MARK: - Actions & Navigation
 
     private func handleLauncherScopedCommand(_ commandID: String) {
-        guard presentation.commandPrompt == nil else { return }
+        if let comp = presentation.composition {
+            let target = comp.reusableTarget
+            let label = compositionDisplayLabel(comp)
+            switch commandID {
+            case CommandID.launcherTogglePin:
+                pinStore.togglePin(target)
+                pinnedTargetsSnapshot = pinStore.pinnedTargets()
+            case CommandID.launcherRecordHotkey:
+                recordingTarget = target
+                recordingTitle = label
+                recordingHint = nil
+                isSearchFocused = false
+            default:
+                break
+            }
+            return
+        }
         switch commandID {
         case CommandID.launcherTogglePin:
             togglePinOnSelectedItem()
@@ -971,13 +1524,48 @@ struct LauncherView: View {
     }
 
     private func moveSelection(by delta: Int) {
+        if presentation.composition != nil {
+            guard !compositionCompletions.isEmpty else { return }
+            let ids = compositionCompletions.map(\.id)
+            if let current = selectedCompletionID, let idx = ids.firstIndex(of: current) {
+                let nextIdx = (idx + delta + ids.count) % ids.count
+                selectedCompletionID = ids[nextIdx]
+            } else {
+                selectedCompletionID = ids.first
+            }
+            keyboardScrollToken &+= 1
+            return
+        }
         selectedItemID = LauncherSelection.moved(from: selectedItemID, by: delta, in: activeRankedItems)
         keyboardScrollToken &+= 1
     }
 
     private func completeSelectedItem() {
-        guard presentation.commandPrompt == nil, let item = selectedItem else { return }
-        if item.isCommand || item.isWebURL { return }
+        if presentation.composition != nil {
+            advanceCompositionSlot(executeIfReady: false)
+            return
+        }
+        guard let item = selectedItem else { return }
+        if item.isCommand {
+            // Pressing Tab on a parameterized plugin command enters inline composition directly.
+            let isParameterized: Bool = {
+                switch item.target {
+                case .command(let id):
+                    return store.pluginHost.launcherCommands().first(where: {
+                        $0.canonicalCommandID == id
+                    })?.command.parameters.isEmpty == false
+                case .parameterizedCommand:
+                    return true
+                default:
+                    return false
+                }
+            }()
+            if isParameterized {
+                activate(item)
+            }
+            return
+        }
+        if item.urlAction != nil { return }
         if let nextScope = LauncherRanker.scopeForTab(
             item: item,
             entries: store.index.entries.filter { !$0.isArchived },
@@ -991,10 +1579,41 @@ struct LauncherView: View {
     }
 
     private func popScopeLevel() {
-        guard let current = activeScope else {
-            if presentation.commandPrompt != nil {
-                presentation.commandPrompt = nil
+        if var comp = presentation.composition {
+            compositionMutationToken &+= 1
+            let token = compositionMutationToken
+            if comp.activeParameterIndex > 0 {
+                let prevIndex = comp.activeParameterIndex - 1
+                let prevParam = comp.allParameters[prevIndex]
+                comp.boundArguments.removeValue(forKey: prevParam.id)
+                if comp.baseParameters.contains(where: { $0.id == prevParam.id }) {
+                    for dyn in comp.dynamicParameters {
+                        comp.boundArguments.removeValue(forKey: dyn.id)
+                    }
+                }
+                let cmdID = comp.canonicalCommandID
+                let bound = comp.boundArguments
+                comp.activeParameterIndex = prevIndex
+                presentation.composition = comp
+                presentation.spec.query = ""
+                Task { @MainActor in
+                    let nextDynamic = await store.pluginHost.dynamicParameters(
+                        for: cmdID,
+                        boundArguments: bound
+                    )
+                    guard compositionMutationToken == token,
+                          var latest = presentation.composition,
+                          latest.canonicalCommandID == cmdID else { return }
+                    latest.dynamicParameters = nextDynamic
+                    presentation.composition = latest
+                }
+            } else {
+                presentation.composition = nil
+                presentation.spec.query = ""
             }
+            return
+        }
+        guard let current = activeScope else {
             return
         }
         if let popped = current.popped() {
@@ -1004,17 +1623,12 @@ struct LauncherView: View {
         }
     }
 
-    private func submitPromptCommand(_ prompt: LauncherCommandPrompt) {
-        clearMacKeyModifiers()
-        isSearchFocused = false
-        onRunPromptCommand(prompt, presentation.spec.scopePath, presentation.spec.query)
-    }
-
     private func submitSelectedItem(explicitModifiers: NavigationModifiers? = nil) {
-        if let prompt = presentation.commandPrompt {
-            submitPromptCommand(prompt)
+        if presentation.composition != nil {
+            advanceCompositionSlot(executeIfReady: true, explicitModifiers: explicitModifiers)
             return
         }
+        refreshRankingIfInputChanged()
         guard let item = selectedItem else {
             submitTypedCreateIfPossible()
             return
@@ -1023,21 +1637,19 @@ struct LauncherView: View {
     }
 
     private func submitTypedCreateIfPossible() {
-        if let prompt = presentation.commandPrompt {
-            submitPromptCommand(prompt)
+        if presentation.composition != nil {
+            advanceCompositionSlot(executeIfReady: true)
             return
         }
-        let parsed = LauncherRanker.parseCommandPrefix(query)
-        guard !parsed.isCommandMode, selectedTab != .commands else {
-            submitSelectedItem()
-            return
-        }
-        if let item = selectedItem, item.isWebURL {
+        refreshRankingIfInputChanged()
+        guard let input = rankedInput else { return }
+        if let item = selectedItem, item.urlAction != nil || !input.canCreateNote || selectedTab == .commands {
             activate(item)
             return
         }
+        guard input.canCreateNote, selectedTab != .commands else { return }
         let rawInput: String = {
-            let trimmed = parsed.query
+            let trimmed = input.query
             guard !trimmed.isEmpty else { return "" }
             if let scope = activeScope {
                 let relative = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -1046,7 +1658,7 @@ struct LauncherView: View {
             return trimmed
         }()
         guard let createPath = QuickOpenPathFormatting.normalizedCreatePath(from: rawInput) else {
-            submitSelectedItem()
+            if let item = selectedItem { activate(item) }
             return
         }
         if let existing = store.paths.first(where: { $0.caseInsensitiveCompare(createPath) == .orderedSame }) {
@@ -1058,6 +1670,10 @@ struct LauncherView: View {
             isSearchFocused = false
             onCreateNote(createPath)
         }
+    }
+
+    private func refreshRankingIfInputChanged() {
+        if rankedInput?.text != query { refreshTabs(resetSelection: true) }
     }
 
     private func clearMacKeyModifiers() {
@@ -1079,13 +1695,14 @@ struct LauncherView: View {
     }
 
     private func activate(_ item: LauncherItem, explicitModifiers: NavigationModifiers? = nil) {
+        guard rankedInput?.text == query, activeRankedItems.contains(where: { $0.id == item.id }) else { return }
         let modifiers: NavigationModifiers
         #if targetEnvironment(macCatalyst)
         if let explicitModifiers {
             MacKeyModifiers.clear()
             modifiers = explicitModifiers
         } else {
-            modifiers = MacKeyModifiers.consumeCurrent().union(MacKeyModifiers.currentHardwareModifiers())
+            modifiers = MacKeyModifiers.consumeCurrent()
         }
         #else
         modifiers = []
@@ -1116,7 +1733,9 @@ struct LauncherView: View {
             } else if dir.isEmpty {
                 historyStore.recordUse(target: .path(.root))
                 isSearchFocused = false
-                onOpenNote(WorkspacePath.rootStoragePath, resolvedDisposition)
+                if let startPath = store.resolvedStartPageStoragePath {
+                    onOpenNote(startPath, resolvedDisposition)
+                }
             } else {
                 clearMacKeyModifiers()
                 historyStore.recordUse(target: .logicalPath(dir))
@@ -1127,9 +1746,8 @@ struct LauncherView: View {
             clearMacKeyModifiers()
             isSearchFocused = false
             onCreateNote(path)
-        case .webURL(let url):
-            isSearchFocused = false
-            onOpenWebURL(url, resolvedDisposition)
+        case .urlAction(let action):
+            activateURLAction(action, disposition: resolvedDisposition)
         case .command(let descriptor, let typedTitle):
             clearMacKeyModifiers()
             if descriptor.target == .globalCommand(CommandID.launcherSavePreset) {
@@ -1144,6 +1762,42 @@ struct LauncherView: View {
                     isSearchFocused = false
                 }
                 onRunCommand(cmd, typedTitle, resolvedDisposition)
+            }
+        }
+    }
+
+    private func resolveURL(_ address: String, _ inferred: WorkspaceWebAddress?) -> ResolvedWorkspaceURL? {
+        WorkspaceNavigator.resolveURL(address, inferring: inferred, pluginHost: store.pluginHost)
+    }
+
+    private func activateURLAction(_ action: LauncherURLAction, disposition: OpenDisposition?) {
+        let submittedPresentation = presentation
+        let input = LauncherRanker.resolveInput(submittedPresentation.spec.query, resolveURL: resolveURL)
+        guard let target = input.urlTarget,
+              let currentAction = LauncherURLAction.available(for: target).first(where: action.matchesSelection) else {
+            refreshTabs(resetSelection: true)
+            return
+        }
+        if action.operation == .copy {
+            pendingURLOpen = nil
+            UIPasteboard.general.string = target.url.absoluteString
+            urlFeedback = String(localized: "Link copied")
+            return
+        }
+
+        guard pendingURLOpen == nil else { return }
+        let requestID = UUID()
+        pendingURLOpen = requestID
+        urlFeedback = nil
+        onOpenURLAction(currentAction, disposition) { opened in
+            guard pendingURLOpen == requestID else { return }
+            pendingURLOpen = nil
+            guard presentation == submittedPresentation else { return }
+            if opened {
+                isSearchFocused = false
+                onDismiss()
+            } else {
+                urlFeedback = String(localized: "This URL couldn’t be opened")
             }
         }
     }
@@ -1217,8 +1871,8 @@ struct LauncherView: View {
             }
         case .create:
             return nil
-        case .webURL:
-            return .system("globe")
+        case .urlAction(let action):
+            return .system(action.systemImage)
         case .command(let descriptor, _):
             return .system(descriptor.systemImage)
         }
@@ -1324,6 +1978,8 @@ private struct LauncherRowView: View {
     let onTogglePin: () -> Void
     let onStartRecordHotkey: () -> Void
     let onClearHotkey: () -> Void
+    let onRenamePreset: (() -> Void)?
+    let onDeletePreset: (() -> Void)?
 
     @State private var isHovered = false
 
@@ -1429,6 +2085,26 @@ private struct LauncherRowView: View {
                         systemImage: item.isLauncherPinned ? "pin.slash" : "pin"
                     )
                 }
+
+                if onRenamePreset != nil || onDeletePreset != nil {
+                    Divider()
+
+                    if let onRenamePreset {
+                        Button {
+                            onRenamePreset()
+                        } label: {
+                            Label("Rename Command…", systemImage: "pencil")
+                        }
+                    }
+
+                    if let onDeletePreset {
+                        Button(role: .destructive) {
+                            onDeletePreset()
+                        } label: {
+                            Label("Delete Command", systemImage: "trash")
+                        }
+                    }
+                }
             }
         }
         .accessibilityElement(children: .contain)
@@ -1441,7 +2117,12 @@ private struct LauncherRowView: View {
         case .note: return "launcher-row-note"
         case .folder: return "launcher-row-folder"
         case .create: return "launcher-row-create"
-        case .webURL: return "launcher-row-web"
+        case .urlAction(let action):
+            switch action.operation {
+            case .open: return "launcher-row-url-open"
+            case .openExternally: return "launcher-row-url-external"
+            case .copy: return "launcher-row-url-copy"
+            }
         case .command: return "launcher-row-cmd:action"
         }
     }
@@ -1462,8 +2143,8 @@ private struct LauncherRowView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
-        } else if let webURL = item.webURL {
-            Text("Built-in browser · \(webURL.absoluteString)")
+        } else if let action = item.urlAction, action.operation == .open {
+            Text(action.target.url.absoluteString)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -1526,12 +2207,6 @@ private struct LauncherRowView: View {
                 Image(systemName: "plus.circle")
                     .font(.subheadline)
                     .foregroundStyle(Color.accentColor)
-                    .frame(width: 28, height: 28)
-                    .accessibilityHidden(true)
-            } else if item.isWebURL {
-                Image(systemName: "arrow.up.right")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
                     .frame(width: 28, height: 28)
                     .accessibilityHidden(true)
             } else if item.target != nil && !isRecordingHotkey && (item.isLauncherPinned || (showsKeyboardHints && (isSelected || isHovered))) {

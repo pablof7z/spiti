@@ -292,48 +292,59 @@ public final class MosaicoUIPlugin:
         let mounts = context.mountPoints(for: pluginID).filter(\.available)
         var commands: [PluginLauncherCommand] = [
             PluginLauncherCommand(
+                id: "send-action",
+                title: "Send Action to Agent",
+                subtitle: "Run a configured Mosaico action on the current note",
+                systemImage: "paperplane",
+                parameterSummary: "Send {action} to {agent}",
+                parameters: [
+                    PluginCommandParameter(id: "action", placeholder: "action", kind: .entity),
+                    PluginCommandParameter(id: "agent", placeholder: "agent", kind: .entity),
+                ],
+                perform: { [weak self] invocation, _ in
+                    guard let self else { return }
+                    self.performSendAction(invocation: invocation, context: context)
+                }
+            ),
+            PluginLauncherCommand(
                 id: "mount-view",
                 title: "Mount Mosaico View",
                 subtitle: "Attach a live Mosaico view at a new path",
                 systemImage: "plus.rectangle.on.folder",
-                acceptsPathInput: true,
-                perform: { input, _ in
-                    let scopePath = context.selectedLogicalPath
-                    if let input, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                       let targetPath = try? context.canonicalMountPath(input, relativeTo: scopePath),
-                       !context.workspace.pathExists(targetPath) {
-                        context.presentSheet(
-                            AnyView(
-                                NavigationStack {
-                                    MosaicoMountEditorView(
-                                        binding: nil,
-                                        suggestedMountPath: targetPath,
-                                        context: context,
-                                        onSave: { binding in
-                                            context.dismissSheet()
-                                            if let path = binding.mountPath {
-                                                context.navigation.openPath(path)
-                                            }
-                                        },
-                                        onCancel: {
-                                            context.dismissSheet()
-                                        }
-                                    )
-                                }
-                            )
-                        )
-                        return .handled
+                parameterSummary: "Mount Mosaico View at {path}",
+                parameters: [
+                    PluginCommandParameter(id: "path", placeholder: "mosaico", kind: .path),
+                ],
+                perform: { invocation, _ in
+                    let scopePath = invocation.logicalPath ?? context.selectedLogicalPath
+                    let rawPath = invocation.boundArguments["path"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    guard !rawPath.isEmpty,
+                          let targetPath = try? context.canonicalMountPath(rawPath, relativeTo: scopePath),
+                          !context.workspace.pathExists(targetPath) else {
+                        return
                     }
-                    return .promptLauncher(
-                        PluginLauncherPrompt(
-                            scopePath: scopePath == "/" ? nil : scopePath,
-                            query: "mosaico",
-                            selectQuery: true,
-                            verb: "Mount Mosaico View"
+                    context.presentSheet(
+                        AnyView(
+                            NavigationStack {
+                                MosaicoMountEditorView(
+                                    binding: nil,
+                                    suggestedMountPath: targetPath,
+                                    context: context,
+                                    onSave: { binding in
+                                        context.dismissSheet()
+                                        if let path = binding.mountPath {
+                                            context.navigation.openPath(path)
+                                        }
+                                    },
+                                    onCancel: {
+                                        context.dismissSheet()
+                                    }
+                                )
+                            }
                         )
                     )
                 }
-            )
+            ),
         ]
         if let primary = mounts.first {
             commands.append(
@@ -345,7 +356,6 @@ public final class MosaicoUIPlugin:
                     dispositionSupport: .allPaneTargets(default: .currentPane),
                     perform: { _, disposition in
                         context.navigation.openPath("\(primary.logicalPath)/channels", disposition: disposition)
-                        return .handled
                     }
                 )
             )
@@ -358,7 +368,6 @@ public final class MosaicoUIPlugin:
                     dispositionSupport: .allPaneTargets(default: .currentPane),
                     perform: { _, disposition in
                         context.navigation.openPath("\(primary.logicalPath)/sessions", disposition: disposition)
-                        return .handled
                     }
                 )
             )
@@ -370,7 +379,7 @@ public final class MosaicoUIPlugin:
                 subtitle: "Reload active agents and channels",
                 systemImage: "arrow.clockwise",
                 perform: { [weak self] _, _ in
-                    guard let self else { return .handled }
+                    guard let self else { return }
                     let currentMounts = context.mountPoints(for: self.pluginID).filter(\.available)
                     let key = currentMounts.map(\.logicalPath).sorted().joined(separator: "|")
                     self.rosterFetchTask?.cancel()
@@ -385,11 +394,196 @@ public final class MosaicoUIPlugin:
                             context: context
                         )
                     }
-                    return .handled
                 }
             )
         )
         return commands
+    }
+
+    public func completeLauncherArgument(
+        commandID: String,
+        parameterID: String,
+        query: String,
+        boundArguments: [String: String],
+        context: any PluginHostContext
+    ) async -> [PluginCommandCompletion] {
+        guard commandID == "send-action" else { return [] }
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        switch parameterID {
+        case "action":
+            let actions = MosaicoActionsStore.loadActions(context: context)
+            var result: [PluginCommandCompletion] = []
+            for action in actions where q.isEmpty || action.title.lowercased().contains(q) || action.id.lowercased().contains(q) {
+                let inspected = await MosaicoActionsStore.inspectAction(action, context: context)
+                let hasAsk = !(inspected?.askPrompts.isEmpty ?? true)
+                result.append(
+                    PluginCommandCompletion(
+                        id: action.id,
+                        title: action.title,
+                        subtitle: action.prompt.replacingOccurrences(of: "\n", with: " "),
+                        systemImage: hasAsk ? "questionmark.bubble" : "sparkles",
+                        badge: hasAsk ? "Prompts" : nil,
+                        section: "Mosaico Actions"
+                    )
+                )
+            }
+            return result
+
+        case "agent":
+            var entities = mentionEntities(query: query, context: context)
+            if entities.isEmpty, let fetchTask = rosterFetchTask {
+                await fetchTask.value
+                entities = mentionEntities(query: query, context: context)
+            }
+            let permanent = entities
+                .filter { $0.section == .permanent }
+                .map { entity in
+                    PluginCommandCompletion(
+                        id: entity.entityID,
+                        title: entity.handle,
+                        subtitle: entity.statusText,
+                        systemImage: "terminal",
+                        badge: "Permanent",
+                        section: "Permanent Agents"
+                    )
+                }
+            let ephemeral = entities
+                .filter { $0.section == .activeEphemeral }
+                .map { entity in
+                    PluginCommandCompletion(
+                        id: entity.entityID,
+                        title: entity.displayName,
+                        subtitle: entity.statusText,
+                        systemImage: "bolt.horizontal.circle",
+                        badge: "Session",
+                        section: "Active Sessions"
+                    )
+                }
+            return permanent + ephemeral
+
+        default:
+            return []
+        }
+    }
+
+    public func dynamicParameters(
+        for commandID: String,
+        boundArguments: [String: String],
+        context: any PluginHostContext
+    ) async -> [PluginCommandParameter] {
+        guard commandID == "send-action",
+              let actionID = boundArguments["action"],
+              !actionID.isEmpty else {
+            return []
+        }
+        let actions = MosaicoActionsStore.loadActions(context: context)
+        guard let action = actions.first(where: { $0.id.caseInsensitiveCompare(actionID) == .orderedSame }) else {
+            return []
+        }
+        guard let inspected = await MosaicoActionsStore.inspectAction(action, context: context) else {
+            return []
+        }
+        return inspected.askPrompts.map { spec in
+            PluginCommandParameter(id: spec.key, placeholder: spec.question, kind: .text)
+        }
+    }
+
+    public func displayTitle(
+        for commandID: String,
+        parameterID: String,
+        value: String,
+        context: any PluginHostContext
+    ) -> String? {
+        guard commandID == "send-action" else { return nil }
+        switch parameterID {
+        case "action":
+            return MosaicoActionsStore.loadActions(context: context)
+                .first(where: { $0.id.caseInsensitiveCompare(value) == .orderedSame })?
+                .title ?? value
+        case "agent":
+            return value
+        default:
+            return nil
+        }
+    }
+
+    private func performSendAction(
+        invocation: PluginCommandInvocation,
+        context: any PluginHostContext
+    ) {
+        guard let logicalPath = invocation.logicalPath ?? context.selectedLogicalPath,
+              let actionID = invocation.boundArguments["action"],
+              let agent = invocation.boundArguments["agent"] else {
+            return
+        }
+        var payload: [String: Any] = [
+            "action": actionID,
+            "agent": agent,
+        ]
+        if let sel = invocation.selection {
+            payload["selection_offset"] = sel.utf16SourceRange.lowerBound
+            if !sel.isCollapsed {
+                payload["selection"] = sel.selectedText
+            }
+        }
+        for (k, v) in invocation.boundArguments where k.hasPrefix("ask_") {
+            payload[k] = v
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else {
+            return
+        }
+        let pluginID = self.pluginID
+        Task { @MainActor in
+            do {
+                let result = try await context.noteData.invokeNoteAction(
+                    for: logicalPath,
+                    pluginID: pluginID,
+                    actionID: "send-action",
+                    payloadJSON: json,
+                    author: "",
+                    role: "human"
+                )
+                if !result.ok {
+                    presentActionError(
+                        title: "Could Not Send Mosaico Action",
+                        message: result.payloadJSON.isEmpty ? "The action could not be dispatched." : result.payloadJSON,
+                        context: context
+                    )
+                }
+            } catch {
+                presentActionError(
+                    title: "Could Not Send Mosaico Action",
+                    message: error.localizedDescription,
+                    context: context
+                )
+            }
+        }
+    }
+
+    private func presentActionError(
+        title: String,
+        message: String,
+        context: any PluginHostContext
+    ) {
+        context.presentSheet(
+            AnyView(
+                NavigationStack {
+                    ContentUnavailableView(
+                        title,
+                        systemImage: "exclamationmark.triangle",
+                        description: Text(message)
+                    )
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { context.dismissSheet() }
+                        }
+                    }
+                }
+                .presentationDetents([.medium])
+            )
+        )
     }
 
     @MainActor

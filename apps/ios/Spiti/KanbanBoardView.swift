@@ -59,6 +59,7 @@ enum KanbanColumnDragPayload {
 struct KanbanBoardView<FilterBar: View>: View {
     let board: KanbanBoardResult
     let explicitColumns: [KanbanColumn]
+    var pathCatalog: LogicalPathCatalog = .empty
     let editableTitle: ViewInlineTitle?
     let showsFilterBar: Bool
     let hasActiveFilters: Bool
@@ -93,6 +94,7 @@ struct KanbanBoardView<FilterBar: View>: View {
                 KanbanCompactBoardView(
                     board: board,
                     explicitColumns: explicitColumns,
+                    pathCatalog: pathCatalog,
                     editableTitle: editableTitle,
                     showsFilterBar: showsFilterBar,
                     assigneeLabel: assigneeLabel,
@@ -111,6 +113,7 @@ struct KanbanBoardView<FilterBar: View>: View {
                 KanbanWideBoardView(
                     board: board,
                     explicitColumns: explicitColumns,
+                    pathCatalog: pathCatalog,
                     editableTitle: editableTitle,
                     showsFilterBar: showsFilterBar,
                     assigneeLabel: assigneeLabel,
@@ -207,6 +210,7 @@ struct KanbanBoardView<FilterBar: View>: View {
 struct KanbanCompactBoardView<FilterBar: View>: View {
     let board: KanbanBoardResult
     let explicitColumns: [KanbanColumn]
+    var pathCatalog: LogicalPathCatalog = .empty
     let editableTitle: ViewInlineTitle?
     let showsFilterBar: Bool
     let assigneeLabel: (WorkspaceEntrySummary) -> String?
@@ -316,6 +320,7 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
                             isCompact: true,
                             openTarget: openTarget,
                             supportsSplitOpen: supportsSplitOpen,
+                            pathCatalog: pathCatalog,
                             assigneeLabel: assigneeLabel,
                             onOpenPage: onOpenPage,
                             onMoveCard: onMoveCard,
@@ -336,6 +341,7 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
 struct KanbanWideBoardView<FilterBar: View>: View {
     let board: KanbanBoardResult
     let explicitColumns: [KanbanColumn]
+    var pathCatalog: LogicalPathCatalog = .empty
     let editableTitle: ViewInlineTitle?
     let showsFilterBar: Bool
     let assigneeLabel: (WorkspaceEntrySummary) -> String?
@@ -635,6 +641,7 @@ struct KanbanWideBoardView<FilterBar: View>: View {
                     isCompact: false,
                     openTarget: openTarget,
                     supportsSplitOpen: supportsSplitOpen,
+                    pathCatalog: pathCatalog,
                     assigneeLabel: assigneeLabel,
                     onOpenPage: onOpenPage,
                     onMoveCard: onMoveCard,
@@ -805,6 +812,7 @@ private struct KanbanColumnCardsContent: View {
     let isCompact: Bool
     var openTarget: KanbanNoteOpenTarget = .currentPane
     let supportsSplitOpen: Bool
+    let pathCatalog: LogicalPathCatalog
     let assigneeLabel: (WorkspaceEntrySummary) -> String?
     let onOpenPage: (String) -> Void
     let onMoveCard: (String, KanbanColumn) -> Void
@@ -815,18 +823,18 @@ private struct KanbanColumnCardsContent: View {
     @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
     #endif
 
-    private func openCardNote(_ path: String) {
+    private func openCardNote(_ path: String, disposition: OpenDisposition) {
         #if targetEnvironment(macCatalyst)
         WorkspaceNavigator.openKanbanCardNote(
             path: path,
-            openTarget: openTarget,
+            disposition: disposition,
             openLinkInSplit: openLinkInSplit,
             onOpenPage: onOpenPage
         )
         #else
         WorkspaceNavigator.openKanbanCardNote(
             path: path,
-            openTarget: openTarget,
+            disposition: disposition,
             onOpenPage: onOpenPage
         )
         #endif
@@ -889,7 +897,15 @@ private struct KanbanColumnCardsContent: View {
             currentColumnID: bucket.id,
             moveTargets: explicitColumns,
             assigneeLabel: assigneeLabel(card.entry),
-            onOpen: { openCardNote(card.entry.path) },
+            hoverTarget: .note(
+                id: "kanban-card-\(bucket.id)-\(card.entry.path)",
+                storagePath: card.entry.path,
+                catalog: pathCatalog,
+                surface: .kanban,
+                defaultDisposition: openTarget.openDisposition,
+                visibility: .modifiersOnly
+            ),
+            onOpen: { disposition in openCardNote(card.entry.path, disposition: disposition) },
             onMove: { target in onMoveCard(card.entry.path, target) }
         )
 
@@ -904,7 +920,15 @@ private struct KanbanColumnCardsContent: View {
                 child: child,
                 parentPath: card.entry.path,
                 isCompactIndented: isCompact,
-                onOpen: { openCardNote(child.entry.path) }
+                hoverTarget: .note(
+                    id: "kanban-child-\(card.entry.path)-\(child.entry.path)",
+                    storagePath: child.entry.path,
+                    catalog: pathCatalog,
+                    surface: .kanban,
+                    defaultDisposition: openTarget.openDisposition,
+                    visibility: .modifiersOnly
+                ),
+                onOpen: { disposition in openCardNote(child.entry.path, disposition: disposition) }
             )
         }
 

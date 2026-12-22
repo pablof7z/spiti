@@ -186,13 +186,13 @@ struct GroupRegistry: Codable, Equatable {
     }
 
     func entry(matching deepLink: SpitiNoteDeepLink) -> JoinedGroupEntry? {
-        if let groupID = deepLink.groupID {
-            return entry(forGroupID: groupID)
+        sortedGroups.first { entry in
+            deepLink.matches(
+                groupID: entry.groupID,
+                groupName: entry.name,
+                matchesLocalWhenUnspecified: false
+            )
         }
-        if let groupName = deepLink.groupName {
-            return entry(matchingGroupName: groupName)
-        }
-        return nil
     }
 
     func entry(forLocation location: WorkspaceLocation) -> JoinedGroupEntry? {

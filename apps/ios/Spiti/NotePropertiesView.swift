@@ -1278,7 +1278,14 @@ private struct InlineTypedPropertyRow: View {
     private func valueActionButtons(for trimmed: String) -> some View {
         if let webURL = ContactMessagingURL.web(trimmed),
            trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://") {
-            Button {
+            NavigationTargetButton(
+                target: .webURL(
+                    id: "property-web-\(property.id)-\(webURL.absoluteString)",
+                    url: webURL,
+                    surface: .note,
+                    visibility: .always
+                )
+            ) { disposition in
                 #if targetEnvironment(macCatalyst)
                 let webLinkHandler = openWebLink
                 #else
@@ -1287,6 +1294,7 @@ private struct InlineTypedPropertyRow: View {
                 WorkspaceNavigator.openExternalURL(
                     webURL,
                     surface: .note,
+                    disposition: disposition,
                     openURL: openURL,
                     openWebLink: webLinkHandler
                 )

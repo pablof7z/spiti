@@ -17,12 +17,14 @@ enum HighContrastTint {
 
     static let linkText = Color.spitiAccent
 
-    static let overdueText = Color(uiColor: UIColor { traits in
+    static let destructiveText = Color(uiColor: UIColor { traits in
         if traits.userInterfaceStyle == .dark {
             return UIColor(red: 1.0, green: 0.48, blue: 0.46, alpha: 1)
         }
         return UIColor(red: 0.74, green: 0.12, blue: 0.12, alpha: 1)
     })
+
+    static let overdueText = destructiveText
 
     static let todayText = Color(uiColor: UIColor { traits in
         if traits.userInterfaceStyle == .dark {

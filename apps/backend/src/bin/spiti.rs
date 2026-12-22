@@ -100,10 +100,10 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Read(args) => {
             let socket_path = args.socket.resolve_socket_path()?;
-            let group = args.group.resolved();
             if args.query.is_empty() {
-                run_read(&socket_path, group, args).await
+                run_read(&socket_path, args).await
             } else {
+                let group = args.group.resolved();
                 spiti_commands::read_query(&socket_path, group.as_deref(), args).await
             }
         }
@@ -738,6 +738,12 @@ fn run_hooks_list(cfg: &ResolvedConfig, as_json: bool) -> Result<()> {
         } else {
             "-".to_owned()
         };
+        let action_summary = match &hook.action {
+            spiti_host::config::HookAction::Command(cmd) => cmd.join(" "),
+            spiti_host::config::HookAction::PluginAction(pa) => {
+                format!("plugin:{}:{}", pa.plugin_id, pa.action_id)
+            }
+        };
         println!(
             "{}\t[{}]\tgroup={}\tevents={}\tpaths={}\tfrontmatter={}\tquery={}\tcmd={}",
             hook.id,
@@ -747,7 +753,7 @@ fn run_hooks_list(cfg: &ResolvedConfig, as_json: bool) -> Result<()> {
             paths,
             fm,
             query,
-            hook.command.join(" ")
+            action_summary
         );
     }
     Ok(())
@@ -809,7 +815,7 @@ async fn run_hooks_test(cfg: &ResolvedConfig, args: HookTestArgs) -> Result<()> 
     let db_path = group_dir.join("workspace.sqlite");
     let markdown_dir = group_dir.join("markdown");
 
-    let peer = LocalNotes::open(db_path.to_string_lossy().into_owned())?;
+    let peer = std::sync::Arc::new(LocalNotes::open(db_path.to_string_lossy().into_owned())?);
     let local_endpoint: iroh::EndpointId = peer
         .endpoint_id()
         .parse()
@@ -889,6 +895,7 @@ async fn run_hooks_test(cfg: &ResolvedConfig, args: HookTestArgs) -> Result<()> 
                 hook.clone(),
                 payload.clone(),
                 Some(cfg.hooks_log_path.clone()),
+                Some(std::sync::Arc::clone(&peer)),
             )
             .await
             .entry,
@@ -1268,14 +1275,44 @@ async fn run_list(socket: &Path, group: Option<String>, args: ListArgs) -> Resul
     Ok(())
 }
 
-async fn run_read(socket: &Path, group: Option<String>, args: ReadArgs) -> Result<()> {
+async fn run_read(socket: &Path, args: ReadArgs) -> Result<()> {
+    let path = args.path.context("specify a note path or a Notes query")?;
+    let (group, path) = if let Some(url) = path.trim().strip_prefix("spiti://") {
+        let target = url.split(['?', '#']).next().unwrap_or_default();
+        let slash = target
+            .find('/')
+            .context("expected spiti://workspace/path")?;
+        let (workspace, encoded_path) = target.split_at(slash);
+        ensure!(
+            !workspace.trim().is_empty() && encoded_path != "/",
+            "expected spiti://workspace/path"
+        );
+        let decoded = percent_encoding::percent_decode_str(encoded_path)
+            .decode_utf8()
+            .context("invalid UTF-8 in Spiti URL")?;
+        // A link supplies its own workspace. An explicit flag must agree, even
+        // when the flag and URL use different names for the same workspace.
+        if let Some(flag) = args.group.explicit_flag()
+            && flag != workspace
+        {
+            let (selected, _) = spiti_commands::resolve_group(socket, Some(&flag)).await?;
+            let (linked, _) = spiti_commands::resolve_group(socket, Some(workspace)).await?;
+            ensure!(
+                selected == linked,
+                "workspace flag conflicts with Spiti URL"
+            );
+        }
+        (Some(workspace.to_owned()), decoded.into_owned())
+    } else {
+        (args.group.resolved(), path)
+    };
     let as_json = args.json;
     let session_id = resolved_cli_session().map(|s| s.baseline_session_id);
     let mut resp = rpc_call(
         socket,
         &ControlRequest::Read {
             group,
-            path: args.path.context("specify a note path or a Notes query")?,
+            path,
             depth: args.depth,
             session_id,
             structured: as_json,

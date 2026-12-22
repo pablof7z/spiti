@@ -1,6 +1,11 @@
 import SwiftUI
 import UIKit
 
+enum ResolvedLayoutIcon: Equatable {
+    case emoji(String)
+    case image(UIImage)
+}
+
 /// Shared title, icon, and custom-layout helpers for the sidebar switcher and iPad `.toolbarTitleMenu`.
 enum SidebarSwitcherLayoutPresentation {
     static func customLayouts(from layouts: [WorkspaceLayoutDefinition]) -> [WorkspaceLayoutDefinition] {
@@ -28,22 +33,79 @@ enum SidebarSwitcherLayoutPresentation {
         return groupTitle
     }
 
+    static func resolvedIcon(
+        for layout: WorkspaceLayoutDefinition,
+        sidebarTree: [WorkspaceSidebarNode] = [],
+        folderIconImage: ((String) -> UIImage?)? = nil,
+        noteIconImage: ((String, String?) -> UIImage?)? = nil
+    ) -> ResolvedLayoutIcon? {
+        if let explicit = layout.icon?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicit.isEmpty,
+           WorkspacePath.attachmentKind(for: explicit) != .image {
+            return .emoji(explicit)
+        }
+        guard layout.rootPaths.count == 1,
+              let rootScope = WorkspaceLayoutScope.rootScopePath(from: layout.rootPaths[0]),
+              let rootNode = WorkspaceSidebarTree.node(forLogicalPath: rootScope, in: sidebarTree) else {
+            return nil
+        }
+        if let explicitImage = noteIconImage?(rootNode.notePath, rootNode.icon) {
+            return .image(explicitImage)
+        }
+        if rootNode.isDirectory, let folderImage = folderIconImage?(rootNode.childDirectory) {
+            return .image(folderImage)
+        }
+        if let inherited = rootNode.icon?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !inherited.isEmpty,
+           WorkspacePath.attachmentKind(for: inherited) != .image {
+            return .emoji(inherited)
+        }
+        return nil
+    }
+
     static func headerIcon(
-        rootIcon: String?,
         layouts: [WorkspaceLayoutDefinition],
         activeLayoutID: WorkspaceLayoutID,
-        hasSelectHandler: Bool = true
+        hasSelectHandler: Bool = true,
+        sidebarTree: [WorkspaceSidebarNode] = []
     ) -> String? {
+        guard case .emoji(let emoji) = resolvedHeaderIcon(
+            layouts: layouts,
+            activeLayoutID: activeLayoutID,
+            hasSelectHandler: hasSelectHandler,
+            sidebarTree: sidebarTree
+        ) else {
+            return nil
+        }
+        return emoji
+    }
+
+    static func resolvedHeaderIcon(
+        layouts: [WorkspaceLayoutDefinition],
+        activeLayoutID: WorkspaceLayoutID,
+        hasSelectHandler: Bool = true,
+        sidebarTree: [WorkspaceSidebarNode] = [],
+        folderIconImage: ((String) -> UIImage?)? = nil,
+        noteIconImage: ((String, String?) -> UIImage?)? = nil
+    ) -> ResolvedLayoutIcon? {
         if showsLayoutsSection(layouts: layouts, hasSelectHandler: hasSelectHandler),
            let activeLayout = layouts.first(where: { $0.id == activeLayoutID }),
            !activeLayout.id.isDefault {
-            return activeLayout.icon
+            return resolvedIcon(
+                for: activeLayout,
+                sidebarTree: sidebarTree,
+                folderIconImage: folderIconImage,
+                noteIconImage: noteIconImage
+            )
         }
-        return rootIcon
+        return nil
     }
 
-    static func displayLabel(for layout: WorkspaceLayoutDefinition) -> String {
-        if let icon = layout.icon, !icon.isEmpty {
+    static func displayLabel(
+        for layout: WorkspaceLayoutDefinition,
+        sidebarTree: [WorkspaceSidebarNode] = []
+    ) -> String {
+        if case .emoji(let icon) = resolvedIcon(for: layout, sidebarTree: sidebarTree) {
             return "\(icon) \(layout.name)"
         }
         return layout.name
@@ -54,6 +116,7 @@ enum SidebarSwitcherLayoutPresentation {
 struct SidebarLayoutsMenuSection: View {
     let layouts: [WorkspaceLayoutDefinition]
     let activeLayoutID: WorkspaceLayoutID
+    var sidebarTree: [WorkspaceSidebarNode] = []
     let onSelectLayout: (WorkspaceLayoutID) -> Void
 
     var body: some View {
@@ -66,11 +129,11 @@ struct SidebarLayoutsMenuSection: View {
                     } label: {
                         if layout.id == activeLayoutID {
                             Label(
-                                SidebarSwitcherLayoutPresentation.displayLabel(for: layout),
+                                SidebarSwitcherLayoutPresentation.displayLabel(for: layout, sidebarTree: sidebarTree),
                                 systemImage: "checkmark"
                             )
                         } else {
-                            Text(SidebarSwitcherLayoutPresentation.displayLabel(for: layout))
+                            Text(SidebarSwitcherLayoutPresentation.displayLabel(for: layout, sidebarTree: sidebarTree))
                         }
                     }
                 }
@@ -86,14 +149,15 @@ struct SidebarGroupSwitcherView: View {
     }
 
     let groupTitle: String
-    let rootIcon: String?
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation
-    let hasUnreadRoot: Bool
     var style: Style = .compactDrawer
     let accessibilityID: String
     var layouts: [WorkspaceLayoutDefinition] = []
     var activeLayoutID: WorkspaceLayoutID = .default
+    var sidebarTree: [WorkspaceSidebarNode] = []
+    var folderIconImage: ((String) -> UIImage?)? = nil
+    var noteIconImage: ((String, String?) -> UIImage?)? = nil
     var onSelectLayout: ((WorkspaceLayoutID) -> Void)? = nil
     let onSwitchGroup: (JoinedGroupEntry) async throws -> Void
     let onOpenSettings: () -> Void
@@ -118,12 +182,14 @@ struct SidebarGroupSwitcherView: View {
         )
     }
 
-    private var headerIcon: String? {
-        SidebarSwitcherLayoutPresentation.headerIcon(
-            rootIcon: rootIcon,
+    private var resolvedHeaderIcon: ResolvedLayoutIcon? {
+        SidebarSwitcherLayoutPresentation.resolvedHeaderIcon(
             layouts: layouts,
             activeLayoutID: activeLayoutID,
-            hasSelectHandler: onSelectLayout != nil
+            hasSelectHandler: onSelectLayout != nil,
+            sidebarTree: sidebarTree,
+            folderIconImage: folderIconImage,
+            noteIconImage: noteIconImage
         )
     }
 
@@ -145,19 +211,20 @@ struct SidebarGroupSwitcherView: View {
                     content: {
                         SidebarGroupSwitcherDropdownCard(
                             groupTitle: groupTitle,
-                            rootIcon: rootIcon,
                             joinedGroups: joinedGroups,
                             activeGroupLocation: activeGroupLocation,
                             customLayouts: onSelectLayout != nil ? customLayouts : [],
                             activeLayoutID: activeLayoutID,
+                            sidebarTree: sidebarTree,
+                            folderIconImage: folderIconImage,
+                            noteIconImage: noteIconImage,
                             isCompactTouch: style == .compactDrawer,
                             isSwitching: isSwitching,
                             supportsOpenInNewWindow: onOpenGroupInNewWindow != nil,
                             onSelectGroup: { entry in
                                 isDropdownPresented = false
                                 #if targetEnvironment(macCatalyst)
-                                let mods = MacKeyModifiers.currentHardwareModifiers()
-                                    .union(MacKeyModifiers.consumeCurrent())
+                                let mods = MacKeyModifiers.consumeCurrent()
                                 let disposition = WorkspaceNavigationPolicy.resolve(
                                     support: .windowOnly,
                                     surface: .sidebar,
@@ -197,7 +264,6 @@ struct SidebarGroupSwitcherView: View {
                 )
             )
             .accessibilityLabel(headerTitle)
-            .accessibilityValue(hasUnreadRoot ? "Unread changes" : "")
             .accessibilityHint("Shows your layouts and workspaces")
             .accessibilityIdentifier(accessibilityID)
 
@@ -220,8 +286,15 @@ struct SidebarGroupSwitcherView: View {
         switch style {
         case .compactDrawer:
             HStack(spacing: 6) {
-                if let headerIcon, !headerIcon.isEmpty, WorkspacePath.attachmentKind(for: headerIcon) != .image {
-                    Text(headerIcon)
+                if case .image(let image) = resolvedHeaderIcon {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 20, height: 20)
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .accessibilityHidden(true)
+                } else if case .emoji(let emoji) = resolvedHeaderIcon {
+                    Text(emoji)
                         .font(.title3)
                         .accessibilityHidden(true)
                 }
@@ -230,12 +303,6 @@ struct SidebarGroupSwitcherView: View {
                     .foregroundStyle(Color(.label))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                if hasUnreadRoot {
-                    Circle()
-                        .fill(Color.spitiAccent)
-                        .frame(width: 9, height: 9)
-                        .accessibilityHidden(true)
-                }
                 Image(systemName: "chevron.down")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Color(.secondaryLabel))
@@ -253,8 +320,15 @@ struct SidebarGroupSwitcherView: View {
         case .macHeader:
             let activeEntry = joinedGroups.first(where: { $0.location == activeGroupLocation })
             HStack(spacing: 6) {
-                if let headerIcon, !headerIcon.isEmpty, WorkspacePath.attachmentKind(for: headerIcon) != .image {
-                    Text(headerIcon)
+                if case .image(let image) = resolvedHeaderIcon {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 17, height: 17)
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .accessibilityHidden(true)
+                } else if case .emoji(let emoji) = resolvedHeaderIcon {
+                    Text(emoji)
                         .font(.system(size: 16))
                         .accessibilityHidden(true)
                 } else if activeLayoutID.isDefault, activeEntry?.isLocalOnly == true {
@@ -268,12 +342,6 @@ struct SidebarGroupSwitcherView: View {
                     .foregroundStyle(Color(.label))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                if hasUnreadRoot {
-                    Circle()
-                        .fill(Color.spitiAccent)
-                        .frame(width: 8, height: 8)
-                        .accessibilityHidden(true)
-                }
                 Image(systemName: "chevron.down")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Color(.secondaryLabel))
@@ -304,11 +372,13 @@ struct SidebarGroupSwitcherView: View {
 
 private struct SidebarGroupSwitcherDropdownCard: View {
     let groupTitle: String
-    let rootIcon: String?
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation
     let customLayouts: [WorkspaceLayoutDefinition]
     let activeLayoutID: WorkspaceLayoutID
+    let sidebarTree: [WorkspaceSidebarNode]
+    let folderIconImage: ((String) -> UIImage?)?
+    let noteIconImage: ((String, String?) -> UIImage?)?
     let isCompactTouch: Bool
     let isSwitching: Bool
     let supportsOpenInNewWindow: Bool
@@ -442,12 +512,6 @@ private struct SidebarGroupSwitcherDropdownCard: View {
         let isHovered = hoveredRowID == rowID
         return Button(action: onSelectDefaultLayout) {
             HStack(alignment: .center, spacing: 10) {
-                if let rootIcon, !rootIcon.isEmpty, WorkspacePath.attachmentKind(for: rootIcon) != .image {
-                    Text(rootIcon)
-                        .font(.body)
-                        .frame(width: 20, alignment: .center)
-                        .accessibilityHidden(true)
-                }
                 Text(groupTitle)
                     .font(.body.weight(.medium))
                     .foregroundStyle(Color(.label))
@@ -495,15 +559,7 @@ private struct SidebarGroupSwitcherDropdownCard: View {
             onSelectGroup(entry)
         } label: {
             HStack(alignment: .center, spacing: 10) {
-                if isActiveGroup,
-                   let rootIcon,
-                   !rootIcon.isEmpty,
-                   WorkspacePath.attachmentKind(for: rootIcon) != .image {
-                    Text(rootIcon)
-                        .font(.body)
-                        .frame(width: 20, alignment: .center)
-                        .accessibilityHidden(true)
-                } else if entry.isLocalOnly {
+                if entry.isLocalOnly {
                     Image(systemName: "folder")
                         .font(.subheadline)
                         .foregroundStyle(Color(.secondaryLabel))
@@ -572,11 +628,26 @@ private struct SidebarGroupSwitcherDropdownCard: View {
         let rowID = "layout:\(layout.id.rawValue)"
         let isHovered = hoveredRowID == rowID
 
+        let resolvedIcon = SidebarSwitcherLayoutPresentation.resolvedIcon(
+            for: layout,
+            sidebarTree: sidebarTree,
+            folderIconImage: folderIconImage,
+            noteIconImage: noteIconImage
+        )
+
         return Button {
             onSelectLayout(layout.id)
         } label: {
             HStack(alignment: .center, spacing: 10) {
-                if let icon = layout.icon, !icon.isEmpty, WorkspacePath.attachmentKind(for: icon) != .image {
+                if case .image(let image) = resolvedIcon {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 16, height: 16)
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .frame(width: 20, alignment: .center)
+                        .accessibilityHidden(true)
+                } else if case .emoji(let icon) = resolvedIcon {
                     Text(icon)
                         .font(.subheadline)
                         .frame(width: 20, alignment: .center)

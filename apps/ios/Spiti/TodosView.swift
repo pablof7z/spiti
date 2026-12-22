@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 
@@ -23,8 +24,11 @@ struct TodosView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
     @Environment(\.openURL) private var openURL
+    @Environment(\.pluginNavigation) private var pluginNavigation
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceOpenWebLink) private var openWebLink
+    @Environment(\.workspaceOpenResolvedNote) private var openResolvedNote
+    @Environment(\.navigationHoverPreview) private var hoverPreview
     #endif
 
     @State private var sortSpec: SortSpec
@@ -502,6 +506,7 @@ struct TodosView: View {
                         VStack(spacing: 0) {
                             TodoListRowCell(flatRow: flatRow, context: rowContext)
                         }
+                        .navigationHoverTarget(todoHoverTarget(for: flatRow))
                         .listRowInsets(flatRow.rowInsets)
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
@@ -648,7 +653,39 @@ struct TodosView: View {
         )
     }
 
+    private func todoHoverTarget(for row: WorkspaceTodoOutline.Row) -> NavigationHoverTarget {
+        let path = row.linkedNote?.path ?? row.item.pagePath
+        return .note(
+            id: "todo-row-\(row.id)",
+            storagePath: path,
+            catalog: store.pathCatalog,
+            surface: .view,
+            visibility: .modifiersOnly
+        )
+    }
+
+    private func todoHoverTarget(for flatRow: FlatRow) -> NavigationHoverTarget? {
+        guard case .todo(let row, _, _, _, _, _) = flatRow else { return nil }
+        return todoHoverTarget(for: row)
+    }
+
     private func openTodoRow(_ row: WorkspaceTodoOutline.Row) {
+        let target = todoHoverTarget(for: row)
+        #if targetEnvironment(macCatalyst)
+        if let openResolvedNote {
+            let disposition = WorkspaceNavigationPolicy.resolveCurrentMacClick(
+                support: target.support,
+                surface: target.surface,
+                excludedModifiers: target.excludedModifiers,
+                hoverPreview: hoverPreview
+            )
+            if disposition != .currentPane {
+                let targetPath = row.linkedNote?.path ?? row.item.pagePath
+                openResolvedNote(WorkspaceResolvedNoteTarget(path: targetPath), disposition)
+                return
+            }
+        }
+        #endif
         if let linked = row.linkedNote {
             onOpenPage(linked.path)
         } else if let onOpenSubNote, let draft = store.pendingSubNote(for: row.item) {
@@ -669,9 +706,18 @@ struct TodosView: View {
             from: sourcePath,
             store: store,
             surface: .note,
+            pluginNavigation: pluginNavigation,
             openURL: openURL,
             openWebLink: webLinkHandler,
-            onOpenNote: onOpenPage
+            onOpenNote: { resolved, disposition in
+                #if targetEnvironment(macCatalyst)
+                if disposition != .currentPane, let openResolvedNote {
+                    openResolvedNote(WorkspaceResolvedNoteTarget(path: resolved), disposition)
+                    return
+                }
+                #endif
+                onOpenPage(resolved)
+            }
         )
     }
 
@@ -709,7 +755,8 @@ struct TodosView: View {
                     storeID: ObjectIdentifier(store),
                     sourcePath: item.pagePath,
                     linkMetadataTick: store.linkMetadataTick,
-                    resolveLinkedEntry: { store.linkedNoteSummary($0, from: item.pagePath) },
+                    linkPresentationRevision: store.pluginHost.linkPresentationInvalidator.revision,
+                    resolveLinkPresentation: { store.linkPresentation(for: $0, from: item.pagePath) },
                     onOpenLink: { openInlineLink($0, from: item.pagePath) },
                     onTapNonLink: { openTodoRow(row) }
                 )
@@ -915,10 +962,11 @@ private struct TodoUnfocusedTextBody: View {
     let roster: HouseholdRoster?
     let storeID: ObjectIdentifier
     let linkMetadataTick: Int
+    var linkPresentationRevision: Int = 0
     let accessibilityValue: String
     let accessibilityHint: String
     let accessibilityID: String
-    let resolveLinkedEntry: (String) -> WorkspaceEntrySummary?
+    let resolveLinkPresentation: (String) -> PluginLinkPresentation?
     let onOpenInlineLink: (String) -> Void
     let onTapNonLink: () -> Void
 
@@ -933,7 +981,8 @@ private struct TodoUnfocusedTextBody: View {
                 storeID: storeID,
                 sourcePath: row.item.pagePath,
                 linkMetadataTick: linkMetadataTick,
-                resolveLinkedEntry: resolveLinkedEntry,
+                linkPresentationRevision: linkPresentationRevision,
+                resolveLinkPresentation: resolveLinkPresentation,
                 onOpenLink: onOpenInlineLink,
                 onTapNonLink: onTapNonLink
             )
@@ -1260,13 +1309,14 @@ private struct TodoUnfocusedItemRow: View {
                 roster: store.roster,
                 storeID: ObjectIdentifier(store),
                 linkMetadataTick: store.linkMetadataTick,
+                linkPresentationRevision: store.pluginHost.linkPresentationInvalidator.revision,
                 accessibilityValue: [
                     row.parentTitle.map { "Child of \($0)" },
                     isNonMatching ? "No longer matches filter" : nil
                 ].compactMap { $0 }.joined(separator: ", "),
                 accessibilityHint: "Tap to edit or add to \(sectionTitle)",
                 accessibilityID: "todo-row-\(item.pagePath)-\(rowID)",
-                resolveLinkedEntry: { store.linkedNoteSummary($0, from: item.pagePath) },
+                resolveLinkPresentation: { store.linkPresentation(for: $0, from: item.pagePath) },
                 onOpenInlineLink: onOpenInlineLink,
                 onTapNonLink: {
                     if editable && !isRecentlyCompleted {
@@ -1409,13 +1459,14 @@ private struct TodoFlatItemRow: View {
                     roster: store.roster,
                     storeID: ObjectIdentifier(store),
                     linkMetadataTick: store.linkMetadataTick,
+                    linkPresentationRevision: store.pluginHost.linkPresentationInvalidator.revision,
                     accessibilityValue: [
                         row.parentTitle.map { "Child of \($0)" },
                         isNonMatching ? "No longer matches filter" : nil
                     ].compactMap { $0 }.joined(separator: ", "),
                     accessibilityHint: "Tap to edit or add to \(sectionTitle)",
                     accessibilityID: "todo-row-\(item.pagePath)-\(rowID)",
-                    resolveLinkedEntry: { store.linkedNoteSummary($0, from: item.pagePath) },
+                    resolveLinkPresentation: { store.linkPresentation(for: $0, from: item.pagePath) },
                     onOpenInlineLink: onOpenInlineLink,
                     onTapNonLink: {
                         if editable && !isRecentlyCompleted {
