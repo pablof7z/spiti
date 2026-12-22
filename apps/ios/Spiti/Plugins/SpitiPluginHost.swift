@@ -38,12 +38,15 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         case scrollToSourceRange(Range<Int>, pulseHighlight: Bool)
         case focusDecoration(PluginScopedID)
         case presentOverlay(PluginEditorOverlay)
+        case setToolbarMode(PluginScopedID?)
+        case invalidateToolbar
     }
 
     struct EditorPaneBinding {
         let logicalPath: String
         let isActivePane: Bool
         let selectionProvider: () -> PluginEditorSelection?
+        let toolbarModeProvider: () -> PluginScopedID?
         let handleCommand: (EditorPaneCommand) -> Void
     }
 
@@ -160,11 +163,13 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             persistedPluginMetadataByPlugin.removeAll()
             computedPluginMetadataByPlugin.removeAll()
             editorDecorationsRevision &+= 1
+            dismissInvalidEditorToolbarModes(clearAll: true)
             syncComputedMetadataLifecycle(forceNotifyActive: false)
             return
         }
         let peerID = ObjectIdentifier(peer)
-        if lastSyncedPeerID != peerID {
+        let peerChanged = (lastSyncedPeerID != peerID)
+        if peerChanged {
             lastSyncedPeerID = peerID
             for plugin in uiPlugins {
                 plugin.onHostAttached(context: self)
@@ -181,6 +186,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             enabledPluginIDs = []
             mounts = []
         }
+        dismissInvalidEditorToolbarModes(clearAll: peerChanged)
         if let nodes = try? peer.workspaceMountPoints() {
             mountPoints = nodes.map {
                 PluginMountPoint(
@@ -941,6 +947,69 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         return nil
     }
 
+    func editorToolbarMode(for logicalPath: String) -> PluginScopedID? {
+        if let active = editorPanes.values.first(where: { $0.isActivePane && $0.logicalPath == logicalPath }) {
+            return active.toolbarModeProvider()
+        }
+        if let fallback = editorPanes.values.first(where: { $0.logicalPath == logicalPath }) {
+            return fallback.toolbarModeProvider()
+        }
+        return nil
+    }
+
+    func editorToolbarDescriptor(
+        for mode: PluginScopedID,
+        logicalPath: String,
+        hasSelection: Bool
+    ) -> PluginEditorToolbarDescriptor? {
+        guard let plugin = enabledUIPlugins.first(where: { $0.pluginID == mode.pluginID }),
+              let provider = plugin as? any PluginEditorToolbarProviding else { return nil }
+        return provider.editorToolbar(
+            for: mode.id,
+            logicalPath: logicalPath,
+            hasSelection: hasSelection,
+            context: self
+        )
+    }
+
+    func notifyEditorSelectionSettled(
+        _ selection: PluginEditorSelection,
+        mode: PluginScopedID
+    ) {
+        guard let plugin = enabledUIPlugins.first(where: { $0.pluginID == mode.pluginID }),
+              let provider = plugin as? any PluginEditorToolbarProviding else { return }
+        provider.onEditorSelectionSettled(selection, modeID: mode.id, context: self)
+    }
+
+    func notifyEditorToolbarModeDismissed(
+        _ mode: PluginScopedID,
+        logicalPath: String
+    ) {
+        // Look up in `uiPlugins` (not `enabledUIPlugins`) so disabling a plugin still delivers cleanup.
+        guard let plugin = uiPlugins.first(where: { $0.pluginID == mode.pluginID }),
+              let provider = plugin as? any PluginEditorToolbarProviding else { return }
+        provider.onEditorToolbarModeDismissed(
+            modeID: mode.id,
+            logicalPath: logicalPath,
+            context: self
+        )
+    }
+
+    func invalidateActiveEditorToolbars() {
+        for binding in editorPanes.values where binding.toolbarModeProvider() != nil {
+            binding.handleCommand(.invalidateToolbar)
+        }
+    }
+
+    private func dismissInvalidEditorToolbarModes(clearAll: Bool) {
+        for binding in editorPanes.values {
+            guard let mode = binding.toolbarModeProvider() else { continue }
+            if clearAll || !enabledPluginIDs.contains(mode.pluginID) {
+                binding.handleCommand(.setToolbarMode(nil))
+            }
+        }
+    }
+
     func dispatchEditorCommand(_ command: EditorPaneCommand, forLogicalPath logicalPath: String) {
         if let active = editorPanes.values.first(where: { $0.isActivePane && $0.logicalPath == logicalPath }) {
             active.handleCommand(command)
@@ -956,12 +1025,14 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         refreshPersistedPluginProperties()
         noteDataRevision &+= 1
         editorDecorationsRevision &+= 1
+        invalidateActiveEditorToolbars()
         syncComputedMetadataLifecycle(forceNotifyActive: true)
     }
 
     func bumpEditorDecorationsRevision() {
         cachedEditorDecorations.removeAll()
         editorDecorationsRevision &+= 1
+        invalidateActiveEditorToolbars()
     }
 
     fileprivate var hostStore: WorkspaceStore? { store }
@@ -1159,6 +1230,10 @@ final class SpitiPluginEditorBridge: PluginEditorHost {
         host?.currentEditorSelection
     }
 
+    func editorToolbarMode(for logicalPath: String) -> PluginScopedID? {
+        host?.editorToolbarMode(for: logicalPath)
+    }
+
     var currentUserName: String {
         if let memberName = host?.hostStore?.roster?.currentMember?.name.trimmingCharacters(in: .whitespacesAndNewlines),
            !memberName.isEmpty {
@@ -1188,6 +1263,14 @@ final class SpitiPluginEditorBridge: PluginEditorHost {
 
     func focusEditorDecoration(_ key: PluginScopedID, logicalPath: String) {
         host?.dispatchEditorCommand(.focusDecoration(key), forLogicalPath: logicalPath)
+    }
+
+    func setEditorToolbarMode(_ mode: PluginScopedID?, logicalPath: String) {
+        host?.dispatchEditorCommand(.setToolbarMode(mode), forLogicalPath: logicalPath)
+    }
+
+    func invalidateEditorToolbar() {
+        host?.invalidateActiveEditorToolbars()
     }
 }
 

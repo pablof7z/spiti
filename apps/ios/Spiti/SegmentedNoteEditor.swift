@@ -95,6 +95,7 @@ struct SegmentedNoteEditor: View {
     @State private var session = SegmentedEditorSession()
     @State private var initialLoadTracker = InitialLoadTracker()
     @State private var pluginSelectionBox = PluginSelectionBox()
+    @State private var toolbarModeState = EditorToolbarModeState()
     @State private var lastInsertToken: Int = 0
     @State private var lastFocusTitleTrigger: Int = 0
     @State private var imageDropInsertionIndex: Int?
@@ -153,6 +154,28 @@ struct SegmentedNoteEditor: View {
         return merged
     }
 
+    private func setPluginToolbarMode(_ nextMode: PluginScopedID?, logicalNotePath: String) {
+        let effectiveNext = isDraft ? nil : nextMode
+        let previous = toolbarModeState.activeMode
+        if previous == effectiveNext {
+            if effectiveNext != nil {
+                toolbarModeState.revision &+= 1
+            }
+            return
+        }
+        toolbarModeState.activeMode = effectiveNext
+        toolbarModeState.revision &+= 1
+        if effectiveNext == nil {
+            toolbarModeState.hasSelection = false
+        } else {
+            toolbarModeState.hasSelection = (pluginSelectionBox.latest?.isCollapsed == false)
+        }
+        session.setKeyboardEditingToolbarSuppressed(effectiveNext != nil)
+        if let previous {
+            store.pluginHost.notifyEditorToolbarModeDismissed(previous, logicalPath: logicalNotePath)
+        }
+    }
+
     private func registerPluginEditorHandlers(
         logicalNotePath: String,
         isActivePane: Bool,
@@ -160,6 +183,7 @@ struct SegmentedNoteEditor: View {
     ) {
         let selectionBox = pluginSelectionBox
         let currentSession = session
+        let modeState = toolbarModeState
         selectionBox.logicalPath = logicalNotePath
         selectionBox.bodyOffset = bodySourceOffsetUTF16
         store.pluginHost.editorPanes[selectionBox.registrationID] = SpitiPluginHost.EditorPaneBinding(
@@ -167,6 +191,9 @@ struct SegmentedNoteEditor: View {
             isActivePane: isActivePane,
             selectionProvider: {
                 selectionBox.latest
+            },
+            toolbarModeProvider: {
+                modeState.activeMode
             },
             handleCommand: { command in
                 switch command {
@@ -191,6 +218,12 @@ struct SegmentedNoteEditor: View {
                     annotationFocus = .decoration(scopedID)
                 case .presentOverlay(let overlay):
                     annotationFocus = .overlay(overlay)
+                case .setToolbarMode(let mode):
+                    setPluginToolbarMode(mode, logicalNotePath: logicalNotePath)
+                case .invalidateToolbar:
+                    if modeState.activeMode != nil {
+                        modeState.revision &+= 1
+                    }
                 }
             }
         )
@@ -631,6 +664,12 @@ struct SegmentedNoteEditor: View {
                                                 utf16SourceRange: fullStart..<(fullStart + len),
                                                 selectedText: selectedText
                                             )
+                                            if toolbarModeState.activeMode != nil {
+                                                let hasSel = (len > 0)
+                                                if toolbarModeState.hasSelection != hasSel {
+                                                    toolbarModeState.hasSelection = hasSel
+                                                }
+                                            }
                                         }
                                     },
                                     onArrowUpAtStart: {
@@ -645,8 +684,35 @@ struct SegmentedNoteEditor: View {
                                     requestedSourceSelection: session.focusedProseID == blockID ? session.proseFocusSelection : nil,
                                     roster: store.roster,
                                     onSourceSelection: { selection in
-                                        guard session.focusedProseID == blockID, let span = session.sourceRange(for: blockID) else { return }
-                                        onSelectionChange(selection.map { ($0.lowerBound + span.location)..<($0.upperBound + span.location) })
+                                        guard (session.focusedProseID == blockID || !allowsEditing),
+                                              let span = session.sourceRange(for: blockID) else { return }
+                                        if session.focusedProseID == blockID {
+                                            onSelectionChange(selection.map { ($0.lowerBound + span.location)..<($0.upperBound + span.location) })
+                                        }
+                                        if !isDraft,
+                                           let selection,
+                                           !selection.isEmpty,
+                                           let activeMode = toolbarModeState.activeMode {
+                                            let currentText: String
+                                            if let currentBlock = session.parsed.blocks.first(where: { $0.id == blockID }),
+                                               case .prose(_, let current) = currentBlock {
+                                                currentText = current
+                                            } else {
+                                                currentText = text
+                                            }
+                                            let ns = currentText as NSString
+                                            let loc = max(0, min(selection.lowerBound, ns.length))
+                                            let len = max(0, min(selection.count, ns.length - loc))
+                                            let selectedText = len > 0 ? ns.substring(with: NSRange(location: loc, length: len)) : ""
+                                            let fullStart = bodySourceOffsetUTF16 + span.location + loc
+                                            let settled = PluginEditorSelection(
+                                                logicalPath: logicalNotePath,
+                                                utf16SourceRange: fullStart..<(fullStart + len),
+                                                selectedText: selectedText
+                                            )
+                                            pluginSelectionBox.latest = settled
+                                            store.pluginHost.notifyEditorSelectionSettled(settled, mode: activeMode)
+                                        }
                                     },
                                     autocompleteItems: { trigger in
                                         SegmentedAutocompleteItem.items(for: trigger, store: store, currentPath: path)
@@ -679,7 +745,8 @@ struct SegmentedNoteEditor: View {
                                         } else if proseLocalAnchorRects[blockID] != rects {
                                             proseLocalAnchorRects[blockID] = rects
                                         }
-                                    }
+                                    },
+                                    toolbarSuppressionSession: session
                                 )
                                 .onGeometryChange(for: CGRect.self) { proxy in
                                     let frame = proxy.frame(in: .named("segmented-editor-content"))
@@ -1103,6 +1170,7 @@ struct SegmentedNoteEditor: View {
                                         canTakePhoto: canTakePhoto,
                                         onAttach: onAttach
                                     ),
+                                    toolbarSuppressionSession: session,
                                     onSetDueDate: { session.setDueDate(blockIndex: blockIndex, itemID: $0, date: $1) },
                                     onSelectMention: { session.assignMentionedMember($1, blockIndex: blockIndex, itemID: $0) },
                                     onSetAssignee: { session.setAssignee($1, blockIndex: blockIndex, itemID: $0) },
@@ -1443,7 +1511,8 @@ struct SegmentedNoteEditor: View {
                         proxy: proxy
                     )
                 }
-                .onChange(of: logicalNotePath) { _, nextLogical in
+                .onChange(of: logicalNotePath) { oldLogical, nextLogical in
+                    setPluginToolbarMode(nil, logicalNotePath: oldLogical)
                     registerPluginEditorHandlers(
                         logicalNotePath: nextLogical,
                         isActivePane: isActiveWorkspacePane,
@@ -1546,7 +1615,24 @@ struct SegmentedNoteEditor: View {
                 }
             }
         }
-        .modifier(SegmentedEditorToolbarModifier(session: session))
+        .modifier(
+            SegmentedEditorToolbarModifier(
+                session: session,
+                pluginHost: store.pluginHost,
+                toolbarModeState: toolbarModeState,
+                logicalNotePath: logicalNotePath,
+                onDismissPluginToolbarMode: {
+                    setPluginToolbarMode(nil, logicalNotePath: logicalNotePath)
+                },
+                onEscapePluginToolbarMode: {
+                    if annotationFocus != .none {
+                        annotationFocus = .none
+                    } else {
+                        setPluginToolbarMode(nil, logicalNotePath: logicalNotePath)
+                    }
+                }
+            )
+        )
         .onAppear {
             if isActiveWorkspacePane {
                 activeEditorTarget?.register(session: session)
@@ -1602,6 +1688,7 @@ struct SegmentedNoteEditor: View {
             }
         }
         .onDisappear {
+            setPluginToolbarMode(nil, logicalNotePath: logicalNotePath)
             activeEditorTarget?.unregister(session: session)
             flushHandle?.captureBlockInsertion = nil
             session.flushPendingPersist()
@@ -1649,13 +1736,30 @@ struct SegmentedNoteEditor: View {
     }
 }
 
-// MARK: - Isolated Native System Editing Toolbar
+// MARK: - Isolated Native System Editing & Plugin Toolbar
 
-/// Observes only `session.toolbarState` (and on Mac, `EditorPreferencesStore.shared`) so typing
-/// in prose blocks does not re-evaluate the toolbar or trigger Mac Catalyst `NSToolbar` / `NSMenu` rebuilds.
+/// Pane-local observable state for an active plugin editor toolbar mode (e.g. Pad annotations).
+/// Observed ONLY inside `SegmentedEditorToolbarModifier` so typing in prose blocks never
+/// re-evaluates `SegmentedNoteEditor.body`.
+@MainActor
+@Observable
+final class EditorToolbarModeState {
+    var activeMode: PluginScopedID? = nil
+    var hasSelection: Bool = false
+    var revision: Int = 0
+}
+
+/// Observes only `session.toolbarState`, `toolbarModeState` (and on Mac, `EditorPreferencesStore.shared`)
+/// so typing in prose blocks does not re-evaluate the toolbar or trigger Mac Catalyst `NSToolbar` / `NSMenu` rebuilds.
 struct SegmentedEditorToolbarModifier: ViewModifier {
     let session: SegmentedEditorSession
+    let pluginHost: SpitiPluginHost?
+    let toolbarModeState: EditorToolbarModeState?
+    let logicalNotePath: String
+    let onDismissPluginToolbarMode: () -> Void
+    let onEscapePluginToolbarMode: () -> Void
     @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
+    @State private var presentedPopoverItemID: String? = nil
     #if targetEnvironment(macCatalyst)
     @ObservedObject private var editorPrefs: EditorPreferencesStore
     @State private var paneWidth: CGFloat = 0
@@ -1663,35 +1767,70 @@ struct SegmentedEditorToolbarModifier: ViewModifier {
 
     init(
         session: SegmentedEditorSession,
+        pluginHost: SpitiPluginHost? = nil,
+        toolbarModeState: EditorToolbarModeState? = nil,
+        logicalNotePath: String = "",
+        onDismissPluginToolbarMode: @escaping () -> Void = {},
+        onEscapePluginToolbarMode: (() -> Void)? = nil,
         editorPrefs: EditorPreferencesStore = .shared,
         onFloatingRailVisibilityChanged: ((Bool) -> Void)? = nil
     ) {
         self.session = session
+        self.pluginHost = pluginHost
+        self.toolbarModeState = toolbarModeState
+        self.logicalNotePath = logicalNotePath
+        self.onDismissPluginToolbarMode = onDismissPluginToolbarMode
+        self.onEscapePluginToolbarMode = onEscapePluginToolbarMode ?? onDismissPluginToolbarMode
         self._editorPrefs = ObservedObject(wrappedValue: editorPrefs)
         self.onFloatingRailVisibilityChanged = onFloatingRailVisibilityChanged
     }
     #else
-    init(session: SegmentedEditorSession) {
+    init(
+        session: SegmentedEditorSession,
+        pluginHost: SpitiPluginHost? = nil,
+        toolbarModeState: EditorToolbarModeState? = nil,
+        logicalNotePath: String = "",
+        onDismissPluginToolbarMode: @escaping () -> Void = {},
+        onEscapePluginToolbarMode: (() -> Void)? = nil
+    ) {
         self.session = session
+        self.pluginHost = pluginHost
+        self.toolbarModeState = toolbarModeState
+        self.logicalNotePath = logicalNotePath
+        self.onDismissPluginToolbarMode = onDismissPluginToolbarMode
+        self.onEscapePluginToolbarMode = onEscapePluginToolbarMode ?? onDismissPluginToolbarMode
     }
     #endif
 
     func body(content: Content) -> some View {
         let state = session.toolbarState
+        let activePluginMode = toolbarModeState?.activeMode
+        let pluginHasSelection = toolbarModeState?.hasSelection ?? false
+        let _ = toolbarModeState?.revision ?? 0
+        let activeDescriptor: PluginEditorToolbarDescriptor? = {
+            guard let mode = activePluginMode, let pluginHost else { return nil }
+            return pluginHost.editorToolbarDescriptor(
+                for: mode,
+                logicalPath: logicalNotePath,
+                hasSelection: pluginHasSelection
+            )
+        }()
         #if targetEnvironment(macCatalyst)
         let placement = editorPrefs.toolbarPlacement
-        let showsTopBar = placement.shouldShowTopBar(
-            isActiveWorkspacePane: isActiveWorkspacePane,
-            toolbarState: state
-        )
-        let showsFloatingRail = placement.shouldShowFloatingLeftRail(
+        let resolvedSlot = placement.resolvedSlot(
             isActiveWorkspacePane: isActiveWorkspacePane,
             toolbarState: state,
+            hasPluginToolbarMode: activeDescriptor != nil,
             paneWidth: paneWidth
         )
+        let showsTopBar = (resolvedSlot == .topBar)
+        let showsFloatingRail = (resolvedSlot == .floatingLeftRail)
         #endif
 
         content
+            .onChange(of: activePluginMode) { _, _ in
+                presentedPopoverItemID = nil
+            }
             #if targetEnvironment(macCatalyst)
             .toolbarRole(showsTopBar ? .editor : .automatic)
             .onGeometryChange(for: CGFloat.self) { proxy in
@@ -1703,11 +1842,17 @@ struct SegmentedEditorToolbarModifier: ViewModifier {
             }
             .overlay(alignment: .leading) {
                 if showsFloatingRail {
-                    floatingLeftRail(state: state)
-                        .padding(.leading, 12)
-                        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .leading)))
-                        .onAppear { onFloatingRailVisibilityChanged?(true) }
-                        .onDisappear { onFloatingRailVisibilityChanged?(false) }
+                    Group {
+                        if let descriptor = activeDescriptor {
+                            pluginFloatingLeftRail(descriptor: descriptor)
+                        } else {
+                            floatingLeftRail(state: state)
+                        }
+                    }
+                    .padding(.leading, 12)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .leading)))
+                    .onAppear { onFloatingRailVisibilityChanged?(true) }
+                    .onDisappear { onFloatingRailVisibilityChanged?(false) }
                 }
             }
             #endif
@@ -1715,11 +1860,19 @@ struct SegmentedEditorToolbarModifier: ViewModifier {
                 #if targetEnvironment(macCatalyst)
                 if showsTopBar {
                     ToolbarItemGroup(placement: .secondaryAction) {
-                        editingToolbarControls(state: state)
+                        if let descriptor = activeDescriptor {
+                            pluginToolbarControls(descriptor: descriptor)
+                        } else {
+                            editingToolbarControls(state: state)
+                        }
                     }
                 }
                 #else
-                if state.allowsDocumentEditing {
+                if let descriptor = activeDescriptor {
+                    ToolbarItemGroup(placement: .bottomBar) {
+                        pluginToolbarControls(descriptor: descriptor)
+                    }
+                } else if state.allowsDocumentEditing {
                     ToolbarItem(placement: .keyboard) {
                         ScrollView(.horizontal) {
                             HStack(spacing: 0) {
@@ -1736,7 +1889,146 @@ struct SegmentedEditorToolbarModifier: ViewModifier {
             }
     }
 
+    @ViewBuilder
+    private func pluginToolbarControls(descriptor: PluginEditorToolbarDescriptor) -> some View {
+        ForEach(descriptor.items) { item in
+            switch item.kind {
+            case .action(let perform):
+                Button {
+                    perform()
+                } label: {
+                    pluginToolbarItemLabel(item)
+                }
+                .disabled(item.isDisabled)
+                .accessibilityLabel(item.title)
+                .help(item.title)
+            case .popover(let makeView):
+                Button {
+                    presentedPopoverItemID = (presentedPopoverItemID == item.id) ? nil : item.id
+                } label: {
+                    pluginToolbarItemLabel(item)
+                }
+                .disabled(item.isDisabled)
+                .accessibilityLabel(item.title)
+                .help(item.title)
+                .popover(
+                    isPresented: Binding(
+                        get: { presentedPopoverItemID == item.id },
+                        set: { if !$0 && presentedPopoverItemID == item.id { presentedPopoverItemID = nil } }
+                    ),
+                    arrowEdge: .top
+                ) {
+                    makeView()
+                }
+            }
+        }
+        Divider()
+        Button {
+            presentedPopoverItemID = nil
+            onDismissPluginToolbarMode()
+        } label: {
+            Label("Close \(descriptor.title)", systemImage: "xmark")
+        }
+        .accessibilityLabel("Close \(descriptor.title)")
+        .help("Close \(descriptor.title) (Esc)")
+        .background {
+            Button("") {
+                if presentedPopoverItemID != nil {
+                    presentedPopoverItemID = nil
+                } else {
+                    onEscapePluginToolbarMode()
+                }
+            }
+            .keyboardShortcut(.cancelAction)
+            .hidden()
+        }
+    }
+
+    @ViewBuilder
+    private func pluginToolbarItemLabel(_ item: PluginEditorToolbarItem) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: item.systemImage)
+                .symbolVariant(item.isSelected ? .fill : .none)
+            if let badge = item.badgeText, !badge.isEmpty {
+                Text(badge)
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+            }
+        }
+        .padding(.horizontal, item.isSelected ? 6 : 0)
+        .padding(.vertical, item.isSelected ? 3 : 0)
+        .background(
+            Capsule()
+                .fill(item.isSelected ? Color(.secondarySystemFill) : .clear)
+        )
+    }
+
     #if targetEnvironment(macCatalyst)
+    private func pluginFloatingLeftRail(descriptor: PluginEditorToolbarDescriptor) -> some View {
+        VStack(spacing: 4) {
+            ForEach(descriptor.items) { item in
+                switch item.kind {
+                case .action(let perform):
+                    railIconButton(
+                        systemImage: item.systemImage,
+                        accessibilityLabel: item.title,
+                        isSelected: item.isSelected,
+                        isDisabled: item.isDisabled,
+                        badgeText: item.badgeText,
+                        action: perform
+                    )
+                case .popover(let makeView):
+                    railIconButton(
+                        systemImage: item.systemImage,
+                        accessibilityLabel: item.title,
+                        isSelected: presentedPopoverItemID == item.id,
+                        isDisabled: item.isDisabled,
+                        badgeText: item.badgeText
+                    ) {
+                        presentedPopoverItemID = (presentedPopoverItemID == item.id) ? nil : item.id
+                    }
+                    .popover(
+                        isPresented: Binding(
+                            get: { presentedPopoverItemID == item.id },
+                            set: { if !$0 && presentedPopoverItemID == item.id { presentedPopoverItemID = nil } }
+                        ),
+                        arrowEdge: .leading
+                    ) {
+                        makeView()
+                    }
+                }
+            }
+
+            Divider()
+                .frame(width: 18)
+                .padding(.vertical, 2)
+
+            railIconButton(
+                systemImage: "xmark",
+                accessibilityLabel: "Close \(descriptor.title)"
+            ) {
+                presentedPopoverItemID = nil
+                onDismissPluginToolbarMode()
+            }
+            .background {
+                Button("") {
+                    if presentedPopoverItemID != nil {
+                        presentedPopoverItemID = nil
+                    } else {
+                        onEscapePluginToolbarMode()
+                    }
+                }
+                .keyboardShortcut(.cancelAction)
+                .hidden()
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, 8)
+        .padding(.horizontal, 4)
+        .glassEffect(.regular, in: Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(descriptor.title)
+        .accessibilityIdentifier("mac-editor-plugin-floating-toolbar")
+    }
     private func floatingLeftRail(state: SegmentedToolbarState) -> some View {
         let actions = SegmentedEditorToolbarActions.forSession(
             session,
@@ -1854,18 +2146,30 @@ struct SegmentedEditorToolbarModifier: ViewModifier {
         accessibilityLabel: String,
         isSelected: Bool = false,
         isDisabled: Bool = false,
+        badgeText: String? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(isDisabled ? Color(.tertiaryLabel) : Color(.label))
-                .frame(width: 32, height: 32)
-                .background(
-                    Circle()
-                        .fill(isSelected ? Color(.secondarySystemFill) : .clear)
-                )
-                .contentShape(Circle())
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(isDisabled ? Color(.tertiaryLabel) : Color(.label))
+                    .frame(width: 32, height: 32)
+                    .background(
+                        Circle()
+                            .fill(isSelected ? Color(.secondarySystemFill) : .clear)
+                    )
+                    .contentShape(Circle())
+                if let badgeText, !badgeText.isEmpty {
+                    Text(badgeText)
+                        .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(Color(.label))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(Color(.tertiarySystemFill)))
+                        .offset(x: 4, y: -2)
+                }
+            }
         }
         .disabled(isDisabled)
         .accessibilityLabel(accessibilityLabel)

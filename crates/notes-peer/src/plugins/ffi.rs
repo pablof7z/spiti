@@ -16,6 +16,7 @@ use spiti_plugin_api::PATCH_MOUNT_OPTIONS_QUERY;
 
 use crate::ffi::LocalNotes;
 use crate::logical_path::{LogicalPath, PathResolver};
+use crate::path_scope::PathScope;
 use crate::plugins::config::{
     MountBinding, MountMatcher, MountOptionsUpdate, active_mount_scope, parse_exact_mount_path,
     parse_group_config_from_map, parse_group_mounts, remove_mount_in_root_json,
@@ -476,30 +477,45 @@ impl LocalNotes {
             Vec<WorkspacePath>,
             crate::plugins::config::PluginGroupConfig,
             String,
+            PathScope,
         ),
         FfiPluginError,
     > {
         let store = self
             .store_lock()
             .map_err(|e| FfiPluginError::ProviderFailure { detail: e })?;
-        Self::namespace_inputs_locked(&store)
+        self.namespace_inputs_locked(&store)
     }
 
     fn namespace_inputs_locked(
+        &self,
         store: &crate::checkpoint::CheckpointStore,
     ) -> Result<
         (
             Vec<WorkspacePath>,
             crate::plugins::config::PluginGroupConfig,
             String,
+            PathScope,
         ),
         FfiPluginError,
     > {
-        let settings_map =
-            Self::path_settings_locked(store).map_err(|e| FfiPluginError::ProviderFailure {
+        let own_scope =
+            self.own_scope_locked(store)
+                .map_err(|e| FfiPluginError::ProviderFailure {
+                    detail: e.to_string(),
+                })?;
+        let settings_map = Self::path_settings_locked(store, &own_scope).map_err(|e| {
+            FfiPluginError::ProviderFailure {
                 detail: e.to_string(),
-            })?;
-        let config = parse_group_config_from_map(&settings_map);
+            }
+        })?;
+        let mut config = parse_group_config_from_map(&settings_map);
+        if !own_scope.is_unrestricted() {
+            config.mounts.retain(|binding| match &binding.matcher {
+                MountMatcher::Exact(lp) => own_scope.matches_logical(lp),
+                MountMatcher::Pattern(pat) => own_scope.matches_mount_pattern(pat),
+            });
+        }
         let catalog_doc =
             store
                 .load(CATALOG_ROOM)
@@ -512,7 +528,7 @@ impl LocalNotes {
             })?;
         let paths: Vec<WorkspacePath> = catalog.entries().map(|e| e.path.clone()).collect();
         let group_id = Self::group_id_locked(store);
-        Ok((paths, config, group_id))
+        Ok((paths, config, group_id, own_scope))
     }
 
     fn check_unoccupied_mount_path(
@@ -520,7 +536,12 @@ impl LocalNotes {
         store: &crate::checkpoint::CheckpointStore,
         path: &LogicalPath,
     ) -> Result<(), FfiPluginError> {
-        let (paths, config, group) = Self::namespace_inputs_locked(store)?;
+        let (paths, config, group, own_scope) = self.namespace_inputs_locked(store)?;
+        if !own_scope.matches_logical(path) {
+            return Err(FfiPluginError::CapabilityDenied {
+                detail: format!("mount path outside peer path scope: {}", path.as_str()),
+            });
+        }
         let resolver = PathResolver::new(&paths);
         let directories = Self::collect_existing_logical_dirs(&paths);
         let router = NamespaceRouter::new(&resolver, &config, self.plugin_registry(), group);
@@ -556,7 +577,13 @@ impl LocalNotes {
         self.mutate_settings_json(
             store_failure,
             |store| {
-                let scopes = Self::path_settings_locked(store).map_err(store_failure)?;
+                let own_scope =
+                    self.own_scope_locked(store)
+                        .map_err(|e| FfiPluginError::ProviderFailure {
+                            detail: e.to_string(),
+                        })?;
+                let scopes =
+                    Self::path_settings_locked(store, &own_scope).map_err(store_failure)?;
                 let scope = active_mount_scope(scopes, &expected.id).ok_or_else(missing)?;
                 let current_token = mount_source_token(&Self::group_id_locked(store), &scope);
                 if source_token.as_deref() != Some(current_token.as_str()) {
@@ -608,11 +635,22 @@ impl LocalNotes {
             .collect()
     }
 
+    /// Returns group plugin configuration visible within this peer's `PathScope`.
+    ///
+    /// Note: Root `.settings.json` (which stores group-wide `plugins.enabled` alongside
+    /// `pinned_by_person` and root mounts) is intentionally excluded from restricted peers,
+    /// so `enabled` is empty on path-scoped peers and out-of-scope exact/pattern mounts are
+    /// filtered out.
     pub fn plugin_group_config(&self) -> Result<FfiPluginGroupConfig, FfiPluginError> {
         let store = self
             .store_lock()
             .map_err(|detail| FfiPluginError::ProviderFailure { detail })?;
-        let settings = Self::path_settings_locked(&store)
+        let own_scope =
+            self.own_scope_locked(&store)
+                .map_err(|error| FfiPluginError::ProviderFailure {
+                    detail: error.to_string(),
+                })?;
+        let settings = Self::path_settings_locked(&store, &own_scope)
             .map_err(|error| FfiPluginError::ProviderFailure {
                 detail: error.to_string(),
             })?
@@ -624,6 +662,10 @@ impl LocalNotes {
             enabled,
             mounts: mounts
                 .into_values()
+                .filter(|(_, binding)| match &binding.matcher {
+                    MountMatcher::Exact(lp) => own_scope.matches_logical(lp),
+                    MountMatcher::Pattern(pat) => own_scope.matches_mount_pattern(pat),
+                })
                 .map(|(scope, binding)| {
                     let mut binding = FfiMountBinding::from(binding);
                     binding.source_token = Some(mount_source_token(&group, scope));
@@ -776,13 +818,14 @@ impl LocalNotes {
     }
 
     pub fn workspace_mount_points(&self) -> Result<Vec<FfiMountPointNode>, FfiPluginError> {
-        let (paths, config, group_id) = self.snapshot_namespace_inputs()?;
+        let (paths, config, group_id, own_scope) = self.snapshot_namespace_inputs()?;
         let resolver = PathResolver::new(&paths);
         let dirs = Self::collect_existing_logical_dirs(&paths);
         let router = NamespaceRouter::new(&resolver, &config, self.plugin_registry(), group_id);
         Ok(router
             .workspace_mount_points(&dirs)
             .into_iter()
+            .filter(|node| own_scope.matches_logical(&node.logical_path))
             .map(Into::into)
             .collect())
     }
@@ -791,7 +834,12 @@ impl LocalNotes {
         let lp = LogicalPath::parse(&logical_path).map_err(|_| FfiPluginError::InvalidAction {
             detail: format!("invalid logical path: {logical_path}"),
         })?;
-        let (paths, config, group_id) = self.snapshot_namespace_inputs()?;
+        let (paths, config, group_id, own_scope) = self.snapshot_namespace_inputs()?;
+        if !own_scope.matches_logical(&lp) {
+            return Ok(FfiResolvedPath::NotFound {
+                logical_path: lp.as_str().to_string(),
+            });
+        }
         let resolver = PathResolver::new(&paths);
         let router =
             NamespaceRouter::new(&resolver, &config, self.plugin_registry(), group_id.clone());
@@ -861,7 +909,12 @@ impl LocalNotes {
         let lp = LogicalPath::parse(&logical_path).map_err(|_| FfiPluginError::InvalidAction {
             detail: format!("invalid logical path: {logical_path}"),
         })?;
-        let (paths, config, group_id) = self.snapshot_namespace_inputs()?;
+        let (paths, config, group_id, own_scope) = self.snapshot_namespace_inputs()?;
+        if !own_scope.matches_logical(&lp) {
+            return Err(FfiPluginError::NotFound {
+                detail: format!("path outside peer path scope: {}", lp.as_str()),
+            });
+        }
         let resolver = PathResolver::new(&paths);
         let router = NamespaceRouter::new(&resolver, &config, self.plugin_registry(), group_id);
         let (provider, ctx, mount_root, rel_path) = router.resolve_provider(&lp)?;
@@ -870,6 +923,9 @@ impl LocalNotes {
         let mut nodes = Vec::with_capacity(page.nodes.len());
         for n in page.nodes {
             let joined = NamespaceRouter::join_mount_rel_path(&mount_root, &n.rel_path)?;
+            if !own_scope.matches_logical(&joined) {
+                continue;
+            }
             nodes.push(FfiVirtualNode {
                 logical_path: joined.as_str().to_string(),
                 rel_path: n.rel_path,
@@ -894,7 +950,12 @@ impl LocalNotes {
         let lp = LogicalPath::parse(&logical_path).map_err(|_| FfiPluginError::InvalidAction {
             detail: format!("invalid logical path: {logical_path}"),
         })?;
-        let (paths, config, group_id) = self.snapshot_namespace_inputs()?;
+        let (paths, config, group_id, own_scope) = self.snapshot_namespace_inputs()?;
+        if !own_scope.matches_logical(&lp) {
+            return Err(FfiPluginError::NotFound {
+                detail: format!("path outside peer path scope: {}", lp.as_str()),
+            });
+        }
         let resolver = PathResolver::new(&paths);
         let router = NamespaceRouter::new(&resolver, &config, self.plugin_registry(), group_id);
         let (provider, ctx, _mount_root, rel_path) = router.resolve_provider(&lp)?;
@@ -911,7 +972,12 @@ impl LocalNotes {
         let lp = LogicalPath::parse(&logical_path).map_err(|_| FfiPluginError::InvalidAction {
             detail: format!("invalid logical path: {logical_path}"),
         })?;
-        let (paths, config, group_id) = self.snapshot_namespace_inputs()?;
+        let (paths, config, group_id, own_scope) = self.snapshot_namespace_inputs()?;
+        if !own_scope.matches_logical(&lp) {
+            return Err(FfiPluginError::CapabilityDenied {
+                detail: format!("path outside peer path scope: {}", lp.as_str()),
+            });
+        }
         let resolver = PathResolver::new(&paths);
         let router = NamespaceRouter::new(&resolver, &config, self.plugin_registry(), group_id);
         let (provider, ctx, _mount_root, rel_path) = router.resolve_provider(&lp)?;
@@ -949,7 +1015,12 @@ impl LocalNotes {
         let lp = LogicalPath::parse(&logical_path).map_err(|_| FfiPluginError::InvalidAction {
             detail: format!("invalid logical path: {logical_path}"),
         })?;
-        let (paths, config, group_id) = self.snapshot_namespace_inputs()?;
+        let (paths, config, group_id, own_scope) = self.snapshot_namespace_inputs()?;
+        if !own_scope.matches_logical(&lp) {
+            return Err(FfiPluginError::NotFound {
+                detail: format!("path outside peer path scope: {}", lp.as_str()),
+            });
+        }
         let resolver = PathResolver::new(&paths);
         let router = NamespaceRouter::new(&resolver, &config, self.plugin_registry(), group_id);
         let (provider, ctx, _mount_root, rel_path) = router.resolve_provider(&lp)?;
@@ -994,16 +1065,26 @@ impl LocalNotes {
 
     /// Returns all persisted plugin-owned note properties across active notes in this group
     /// for currently enabled plugins.
+    ///
+    /// On path-scoped peers, root `.settings.json` (which holds `plugins.enabled`) is
+    /// intentionally not replicated, so plugin note reads/actions stay disabled while in-scope
+    /// `plugin/<note_id>` sidecar rooms still replicate cleanly for round-trip fidelity.
     pub fn read_all_plugin_note_properties(
         &self,
     ) -> Result<Vec<FfiPluginNoteProperty>, FfiPluginError> {
         let mut store = self
             .store_lock()
             .map_err(|e| FfiPluginError::ProviderFailure { detail: e })?;
-        let settings_map =
-            Self::path_settings_locked(&store).map_err(|e| FfiPluginError::ProviderFailure {
+        let own_scope =
+            self.own_scope_locked(&store)
+                .map_err(|e| FfiPluginError::ProviderFailure {
+                    detail: e.to_string(),
+                })?;
+        let settings_map = Self::path_settings_locked(&store, &own_scope).map_err(|e| {
+            FfiPluginError::ProviderFailure {
                 detail: e.to_string(),
-            })?;
+            }
+        })?;
         let config = parse_group_config_from_map(&settings_map);
         if config.enabled.is_empty() {
             return Ok(Vec::new());
@@ -1016,9 +1097,24 @@ impl LocalNotes {
                 .map_err(|e| FfiPluginError::ProviderFailure {
                     detail: e.to_string(),
                 })?;
+        let scoped_resolver = (!own_scope.is_unrestricted()).then(|| {
+            let all_paths: Vec<WorkspacePath> = entries
+                .iter()
+                .filter_map(|(_, path)| WorkspacePath::parse(path).ok())
+                .collect();
+            PathResolver::new(&all_paths)
+        });
         let registry = self.plugin_registry();
         let mut out = Vec::new();
         for (room, storage_path) in entries {
+            if let Some(resolver) = &scoped_resolver {
+                let Ok(wp) = WorkspacePath::parse(&storage_path) else {
+                    continue;
+                };
+                if !own_scope.matches_workspace_path(&wp, resolver) {
+                    continue;
+                }
+            }
             let Some(note_id) = room
                 .strip_prefix("note/")
                 .and_then(|raw| uuid::Uuid::parse_str(raw).ok())
@@ -1061,7 +1157,7 @@ impl LocalNotes {
         plugin_id: String,
     ) -> Result<Vec<FfiPluginNoteEntry>, FfiPluginError> {
         let (note_id, canonical_path, _, config) =
-            self.resolve_note_for_plugin_action(&logical_path)?;
+            self.resolve_note_for_plugin_action(&logical_path, false)?;
         if !config.is_enabled(&plugin_id) {
             return Ok(Vec::new());
         }
@@ -1078,7 +1174,7 @@ impl LocalNotes {
         value_json: String,
     ) -> Result<(), FfiPluginError> {
         let (note_id, canonical_path, _, config) =
-            self.resolve_note_for_plugin_action(&logical_path)?;
+            self.resolve_note_for_plugin_action(&logical_path, true)?;
         if !config.is_enabled(&plugin_id) {
             return Err(FfiPluginError::CapabilityDenied {
                 detail: format!("Plugin `{plugin_id}` is not enabled for this group"),
@@ -1097,7 +1193,7 @@ impl LocalNotes {
         key: String,
     ) -> Result<bool, FfiPluginError> {
         let (note_id, canonical_path, _, config) =
-            self.resolve_note_for_plugin_action(&logical_path)?;
+            self.resolve_note_for_plugin_action(&logical_path, true)?;
         if !config.is_enabled(&plugin_id) {
             return Err(FfiPluginError::CapabilityDenied {
                 detail: format!("Plugin `{plugin_id}` is not enabled for this group"),
@@ -1117,7 +1213,7 @@ impl LocalNotes {
         utf16_start: u32,
         utf16_end: u32,
     ) -> Result<FfiTextAnchor, FfiPluginError> {
-        let (note_id, canonical_path) = self.resolve_note_id_for_plugin(&logical_path)?;
+        let (note_id, canonical_path) = self.resolve_note_id_for_plugin(&logical_path, true)?;
         let note_store = LoroPluginNoteStore::new(self.store_mutex(), note_id, canonical_path);
         let anchor = note_store.create_text_anchor(utf16_start, utf16_end)?;
         Ok(anchor.into())
@@ -1128,7 +1224,7 @@ impl LocalNotes {
         logical_path: String,
         anchors: Vec<FfiTextAnchor>,
     ) -> Result<Vec<FfiResolvedTextAnchor>, FfiPluginError> {
-        let (note_id, canonical_path) = self.resolve_note_id_for_plugin(&logical_path)?;
+        let (note_id, canonical_path) = self.resolve_note_id_for_plugin(&logical_path, false)?;
         let note_store = LoroPluginNoteStore::new(self.store_mutex(), note_id, canonical_path);
         let core_anchors: Vec<TextAnchor> = anchors.into_iter().map(Into::into).collect();
         let resolved = note_store.resolve_text_anchors(&core_anchors)?;
@@ -1145,7 +1241,7 @@ impl LocalNotes {
         role: String,
     ) -> Result<FfiPluginNoteActionResult, FfiPluginError> {
         let (note_id, canonical_path, group_id, config) =
-            self.resolve_note_for_plugin_action(&logical_path)?;
+            self.resolve_note_for_plugin_action(&logical_path, true)?;
         if !config.is_enabled(&plugin_id) {
             return Err(FfiPluginError::CapabilityDenied {
                 detail: format!("Plugin `{plugin_id}` is not enabled for this group"),
@@ -1190,14 +1286,16 @@ impl LocalNotes {
     fn resolve_note_id_for_plugin(
         &self,
         logical_path: &str,
+        for_mutation: bool,
     ) -> Result<(uuid::Uuid, String), FfiPluginError> {
-        let (id, path, _, _) = self.resolve_note_for_plugin_action(logical_path)?;
+        let (id, path, _, _) = self.resolve_note_for_plugin_action(logical_path, for_mutation)?;
         Ok((id, path))
     }
 
     fn resolve_note_for_plugin_action(
         &self,
         logical_path: &str,
+        for_mutation: bool,
     ) -> Result<
         (
             uuid::Uuid,
@@ -1213,10 +1311,24 @@ impl LocalNotes {
         let store = self
             .store_lock()
             .map_err(|e| FfiPluginError::ProviderFailure { detail: e })?;
-        let settings_map =
-            Self::path_settings_locked(&store).map_err(|e| FfiPluginError::ProviderFailure {
+        let own_scope =
+            self.own_scope_locked(&store)
+                .map_err(|e| FfiPluginError::ProviderFailure {
+                    detail: e.to_string(),
+                })?;
+        if !own_scope.matches_logical(&lp) {
+            let detail = format!("note path outside peer path scope: {}", lp.as_str());
+            return Err(if for_mutation {
+                FfiPluginError::CapabilityDenied { detail }
+            } else {
+                FfiPluginError::NotFound { detail }
+            });
+        }
+        let settings_map = Self::path_settings_locked(&store, &own_scope).map_err(|e| {
+            FfiPluginError::ProviderFailure {
                 detail: e.to_string(),
-            })?;
+            }
+        })?;
         let config = parse_group_config_from_map(&settings_map);
         let group_id = Self::group_id_locked(&store);
         let catalog_doc =
@@ -1433,6 +1545,7 @@ mod tests {
         (dir, notes)
     }
 
+    #[cfg(feature = "bundled-plugins")]
     #[test]
     fn mount_editor_owns_creation_and_rejects_repointed_bindings() {
         let (_dir, notes) = test_local_notes_with_plugins(vec![Arc::new(

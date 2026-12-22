@@ -13,7 +13,10 @@ use crate::{
     checkpoint::CheckpointStore,
     folder::FolderProjection,
     group::{self, GroupInvite, PEOPLE_ROOM, People, PeopleFile},
-    group_mobile::{GroupMobile, PeerSyncSnapshot, read_initial_sync_complete},
+    group_mobile::{
+        GroupMobile, PeerSyncSnapshot, read_initial_sync_complete, read_note_download_locked,
+        read_own_scope_locked,
+    },
     history::{self, RESTORE_COMMIT_MESSAGE, USER_SAVE_COMMIT_MESSAGE},
     logical_path::{
         LogicalPath, PathResolver, WorkspaceLinkTarget,
@@ -22,6 +25,7 @@ use crate::{
         parse_standalone_attachment_line as core_parse_standalone_attachment_line,
     },
     markdown::MarkdownRoot,
+    path_scope::PathScope,
     presence::{PeerPresence, PresenceActivity, Presentity},
     workspace::{
         ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, CatalogEntry, SETTINGS_ROOM,
@@ -114,6 +118,30 @@ pub struct PeerNoteRefresh {
 pub struct PeerFileVisibility {
     pub active_paths: Vec<String>,
     pub archive_ancestors: HashMap<String, String>,
+}
+
+impl PeerFileVisibility {
+    fn from_catalog(files: &crate::checkpoint::FileCatalog, own_scope: &PathScope) -> Self {
+        if own_scope.is_unrestricted() {
+            return Self::from(files);
+        }
+        let resolver = files.resolver();
+        Self {
+            active_paths: files
+                .active_paths()
+                .filter(|path| own_scope.matches_workspace_path(path, resolver))
+                .map(|path| path.as_str().to_owned())
+                .collect(),
+            archive_ancestors: files
+                .archive_ancestors()
+                .into_iter()
+                .filter(|(path, _)| {
+                    WorkspacePath::parse(path)
+                        .is_ok_and(|wp| own_scope.matches_workspace_path(&wp, resolver))
+                })
+                .collect(),
+        }
+    }
 }
 
 impl From<&crate::checkpoint::FileCatalog> for PeerFileVisibility {
@@ -399,8 +427,13 @@ impl LocalNotes {
         self
     }
 
+    pub(crate) fn own_scope_locked(&self, store: &CheckpointStore) -> Result<PathScope> {
+        read_own_scope_locked(store, Some(self.peer.endpoint_id()))
+    }
+
     pub(crate) fn path_settings_locked(
         store: &CheckpointStore,
+        scope: &PathScope,
     ) -> Result<std::collections::HashMap<String, String>, WorkspaceError> {
         if !store
             .contains(SETTINGS_ROOM)
@@ -418,6 +451,9 @@ impl LocalNotes {
             let Some(winner) = group.iter().min_by_key(|entry| entry.document) else {
                 continue;
             };
+            if !scope.matches_settings_path(&winner.path) {
+                continue;
+            }
             let merged = Self::read_settings_claims(store, &group, false)?;
             if merged.is_empty() {
                 continue;
@@ -805,9 +841,12 @@ impl LocalNotes {
         state_path: String,
         folder_path: String,
     ) -> Result<Self, WorkspaceError> {
-        std::fs::create_dir_all(&folder_path).map_err(|_| WorkspaceError::Open)?;
         let state_ref = Path::new(&state_path);
         let mut store = CheckpointStore::open(state_ref).map_err(|_| WorkspaceError::Open)?;
+        if !crate::folder::store_has_unrestricted_scope(&store).map_err(|_| WorkspaceError::Open)? {
+            return Err(WorkspaceError::Save);
+        }
+        std::fs::create_dir_all(&folder_path).map_err(|_| WorkspaceError::Open)?;
         let folder = Arc::new(
             MarkdownRoot::open_for_store(Path::new(&folder_path), &store)
                 .map_err(|_| WorkspaceError::Open)?,
@@ -836,6 +875,9 @@ impl LocalNotes {
         }
         let state_ref = Path::new(&state_path);
         let mut store = CheckpointStore::open(state_ref).map_err(|_| WorkspaceError::Open)?;
+        if !crate::folder::store_has_unrestricted_scope(&store).map_err(|_| WorkspaceError::Open)? {
+            return Err(WorkspaceError::Save);
+        }
         store
             .set_setting(SETTING_APPLY_IGNORE_RULES, b"1")
             .map_err(|_| WorkspaceError::Open)?;
@@ -860,6 +902,16 @@ impl LocalNotes {
             .reconcile_lock
             .lock()
             .map_err(|_| WorkspaceError::Save)?;
+        {
+            let store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+            if !self
+                .own_scope_locked(&store)
+                .map_err(|_| WorkspaceError::Save)?
+                .is_unrestricted()
+            {
+                return Err(WorkspaceError::Save);
+            }
+        }
         FolderProjection::reconcile_notes_chunked(&self.store, folder)
             .map_err(|_| WorkspaceError::Save)
     }
@@ -892,6 +944,32 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::Save)
     }
 
+    pub fn path_scope(&self) -> Result<Vec<String>, WorkspaceError> {
+        let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+        let scope = self
+            .own_scope_locked(&store)
+            .map_err(|_| WorkspaceError::Read)?;
+        Ok(scope.as_strings())
+    }
+
+    pub fn set_path_scope(&self, prefixes: Vec<String>) -> Result<(), WorkspaceError> {
+        let scope = PathScope::parse(prefixes).map_err(|_| WorkspaceError::Save)?;
+        let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+        let people = GroupMobile::people(&store)
+            .map_err(|_| WorkspaceError::Save)?
+            .ok_or(WorkspaceError::ApprovalRequired)?;
+        if !people.is_active_peer(&self.peer.endpoint_id()) {
+            return Err(WorkspaceError::ApprovalRequired);
+        }
+        self.peer
+            .set_path_scope(&mut store, scope)
+            .map_err(|_| WorkspaceError::Save)?;
+        drop(store);
+        self.peer.sync.note_local_data(&self.store, true);
+        self.peer.nudge_sync();
+        Ok(())
+    }
+
     pub fn auto_hide_properties(&self) -> Result<Vec<String>, WorkspaceError> {
         let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
         Ok(GroupMobile::people(&store)
@@ -918,7 +996,10 @@ impl LocalNotes {
         &self,
     ) -> Result<std::collections::HashMap<String, String>, WorkspaceError> {
         let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
-        Self::path_settings_locked(&store)
+        let scope = self
+            .own_scope_locked(&store)
+            .map_err(|_| WorkspaceError::Read)?;
+        Self::path_settings_locked(&store, &scope)
     }
 
     /// Reads the synced workspace property type registry from `PROPERTY_SCHEMA_ROOM`
@@ -1335,7 +1416,7 @@ impl LocalNotes {
 
     pub fn sync_snapshot(&self) -> PeerSyncSnapshot {
         let mut snapshot = self.peer.sync.snapshot();
-        if let Ok(complete) = read_initial_sync_complete(&self.store) {
+        if let Ok(complete) = read_initial_sync_complete(&self.store, self.peer.endpoint_id()) {
             snapshot.is_initial_sync_complete = complete;
         }
         snapshot
@@ -1401,9 +1482,12 @@ impl LocalNotes {
 
     pub fn group_presence(&self) -> Result<Vec<PeerNotePresence>, WorkspaceError> {
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+        let own_scope = self
+            .own_scope_locked(&store)
+            .map_err(|_| WorkspaceError::Read)?;
         let catalog = store.file_catalog().map_err(|_| WorkspaceError::Read)?;
         let summaries = self.peer.presence.group_summaries();
-        Ok(Self::active_presence(&catalog, summaries))
+        Ok(Self::active_presence(&catalog, &own_scope, summaries))
     }
 
     pub fn publish_external_presence(
@@ -1447,6 +1531,7 @@ impl LocalNotes {
     pub fn notes(&self) -> Result<Vec<PeerNote>, WorkspaceError> {
         (|| -> Result<_> {
             let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+            let own_scope = self.own_scope_locked(&store)?;
             let catalog = store.file_catalog()?;
             let context = self.property_read_context(&store)?;
             self.read_notes_from_rooms(
@@ -1454,6 +1539,10 @@ impl LocalNotes {
                 &context,
                 catalog
                     .active()
+                    .filter(|note| {
+                        own_scope.is_unrestricted()
+                            || own_scope.matches_workspace_path(&note.path, catalog.resolver())
+                    })
                     .map(|note| (note.room.as_str(), &note.path)),
             )
         })()
@@ -1464,6 +1553,7 @@ impl LocalNotes {
     pub fn local_editor_snapshot(&self) -> Result<PeerWorkspaceSnapshot, WorkspaceError> {
         (|| -> Result<_> {
             let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+            let own_scope = self.own_scope_locked(&store)?;
             let context = self.property_read_context(&store)?;
             let files = store.file_catalog()?;
             let notes = self.read_notes_from_rooms(
@@ -1471,11 +1561,15 @@ impl LocalNotes {
                 &context,
                 files
                     .editor_notes()
+                    .filter(|note| {
+                        own_scope.is_unrestricted()
+                            || own_scope.matches_workspace_path(&note.path, files.resolver())
+                    })
                     .map(|note| (note.room.as_str(), &note.path)),
             )?;
             Ok(PeerWorkspaceSnapshot {
                 notes,
-                visibility: (&files).into(),
+                visibility: PeerFileVisibility::from_catalog(&files, &own_scope),
                 roster: self
                     .roster_from_people(context.people.as_ref(), context.local_npub.as_deref()),
                 property_types: context.property_types,
@@ -1490,8 +1584,9 @@ impl LocalNotes {
     pub fn file_visibility(&self) -> Result<PeerFileVisibility, WorkspaceError> {
         (|| -> Result<_> {
             let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+            let own_scope = self.own_scope_locked(&store)?;
             let files = store.file_catalog()?;
-            Ok((&files).into())
+            Ok(PeerFileVisibility::from_catalog(&files, &own_scope))
         })()
         .map_err(|_| WorkspaceError::Read)
     }
@@ -1508,11 +1603,12 @@ impl LocalNotes {
                 .map(|path| WorkspacePath::parse(path))
                 .collect::<Result<Vec<_>>>()?;
             let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+            let own_scope = self.own_scope_locked(&store)?;
             let context = self.property_read_context(&store)?;
             let rooms = paths
                 .iter()
                 .map(|path| {
-                    let entry = editor_note_entry(&store, path)?;
+                    let entry = editor_note_entry(&store, path, &own_scope)?;
                     Ok((format!("note/{}", entry.document), path))
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -1532,7 +1628,10 @@ impl LocalNotes {
                 })
             });
             let visibility = if scope_changed {
-                Some(PeerFileVisibility::from(&store.file_catalog()?))
+                Some(PeerFileVisibility::from_catalog(
+                    &store.file_catalog()?,
+                    &own_scope,
+                ))
             } else {
                 None
             };
@@ -1562,7 +1661,8 @@ impl LocalNotes {
                 .store
                 .lock()
                 .map_err(|_| anyhow::anyhow!("store unavailable"))?;
-            let entry = editor_note_entry(&store, &path)?;
+            let own_scope = self.own_scope_locked(&store)?;
+            let entry = editor_note_entry(&store, &path, &own_scope)?;
             let checkpoint = store.load(&format!("note/{}", entry.document))?;
             Ok(editor_note_snapshot(entry.document, &checkpoint.document))
         })()
@@ -1622,11 +1722,16 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::Save)?;
         if deleted {
             let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
-            let _ = workspace_ops::reconcile_deleted_layout_paths(
-                &mut store,
-                self.folder.as_deref(),
-                std::slice::from_ref(&path),
-            );
+            if self
+                .own_scope_locked(&store)
+                .is_ok_and(|scope| scope.is_unrestricted())
+            {
+                let _ = workspace_ops::reconcile_deleted_layout_paths(
+                    &mut store,
+                    self.folder.as_deref(),
+                    std::slice::from_ref(&path),
+                );
+            }
         }
         Ok(deleted)
     }
@@ -1734,11 +1839,16 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::Save)?;
         if !deletes.is_empty() {
             let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
-            let _ = workspace_ops::reconcile_deleted_layout_paths(
-                &mut store,
-                self.folder.as_deref(),
-                &deletes,
-            );
+            if self
+                .own_scope_locked(&store)
+                .is_ok_and(|scope| scope.is_unrestricted())
+            {
+                let _ = workspace_ops::reconcile_deleted_layout_paths(
+                    &mut store,
+                    self.folder.as_deref(),
+                    &deletes,
+                );
+            }
         }
         Ok(backlinks)
     }
@@ -1769,13 +1879,19 @@ impl LocalNotes {
         dest_dir: String,
     ) -> Result<PeerWorkspaceMoveResult, WorkspaceError> {
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+        let own_scope = self
+            .own_scope_locked(&store)
+            .map_err(|_| WorkspaceError::Save)?;
         let outcome = workspace_ops::move_note_tree(
             &mut store,
-            self.folder.as_deref(),
+            self.folder
+                .as_deref()
+                .filter(|_| own_scope.is_unrestricted()),
             &source_note_path,
             source_dir.as_deref(),
             is_directory,
             &dest_dir,
+            &own_scope,
         )
         .map_err(|_| WorkspaceError::Save)?;
         Ok(PeerWorkspaceMoveResult {
@@ -1787,13 +1903,26 @@ impl LocalNotes {
 
     pub fn delete_notes_with_assets(&self, paths: Vec<String>) -> Result<(), WorkspaceError> {
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
-        workspace_ops::delete_notes_with_assets(&mut store, self.folder.as_deref(), &paths)
-            .map_err(|_| WorkspaceError::Save)
+        let own_scope = self
+            .own_scope_locked(&store)
+            .map_err(|_| WorkspaceError::Save)?;
+        workspace_ops::delete_notes_with_assets(
+            &mut store,
+            self.folder
+                .as_deref()
+                .filter(|_| own_scope.is_unrestricted()),
+            &paths,
+            &own_scope,
+        )
+        .map_err(|_| WorkspaceError::Save)
     }
 
     pub fn folder_icon_assets(&self) -> Result<HashMap<String, String>, WorkspaceError> {
         let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
-        workspace_ops::folder_icon_assets(&store)
+        let own_scope = self
+            .own_scope_locked(&store)
+            .map_err(|_| WorkspaceError::Read)?;
+        workspace_ops::folder_icon_assets(&store, &own_scope)
             .map(|m| m.into_iter().collect())
             .map_err(|_| WorkspaceError::Read)
     }
@@ -1803,7 +1932,7 @@ impl LocalNotes {
     /// Publishes a local control-socket or plugin write to `SyncHub.data_revision` so
     /// co-hosted UI observers (`wait_for_sync_change`) reload immediately without a relay round trip.
     pub fn notify_local_data_changed(&self) {
-        self.peer.sync.note_local_data(&self.store);
+        self.peer.sync.note_local_data(&self.store, false);
     }
 
     fn current_person_key(&self, people: Option<&People>) -> Result<String, WorkspaceError> {
@@ -1853,6 +1982,13 @@ impl LocalNotes {
         {
             return Err(WorkspaceError::ApprovalRequired);
         }
+        let own_scope = people
+            .as_ref()
+            .map(|roster| roster.peer_scope(&self.peer.endpoint_id()).clone())
+            .unwrap_or_else(PathScope::unrestricted);
+        if !own_scope.matches_settings_path(&requested_path) {
+            return Err(WorkspaceError::Save);
+        }
 
         let key = requested_path.comparison_key();
         let catalog_doc = store
@@ -1868,7 +2004,9 @@ impl LocalNotes {
         let map = update(store, &matching, people.as_ref())?;
         crate::workspace_ops::write_settings_for_path(
             store,
-            self.folder.as_deref(),
+            self.folder
+                .as_deref()
+                .filter(|_| own_scope.is_unrestricted()),
             people.is_some(),
             requested_path,
             map,
@@ -1890,14 +2028,8 @@ impl LocalNotes {
             .store
             .lock()
             .map_err(|_| anyhow::anyhow!("could not read note download"))?;
-        if !store.contains(CATALOG_ROOM)? {
-            return Ok(None);
-        }
-        let rooms = Catalog::load(&store.load(CATALOG_ROOM)?.document)?.note_rooms(&store)?;
-        Ok(Some(PeerNoteDownload {
-            received: rooms.iter().filter(|(available, _)| *available).count() as u64,
-            total: rooms.len() as u64,
-        }))
+        let own_scope = self.own_scope_locked(&store)?;
+        read_note_download_locked(&store, &own_scope)
     }
 
     /// Return the original invitation for a recipient label on retry.
@@ -2131,15 +2263,25 @@ impl LocalNotes {
             .store
             .lock()
             .map_err(|_| anyhow::anyhow!("could not read notes"))?;
+        let own_scope = self.own_scope_locked(&store)?;
         let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
-        Ok(catalog
-            .entries()
-            .find(|entry| entry.path.as_str() == path)
+        let entries: Vec<CatalogEntry> = catalog.entries().collect();
+        let resolver = (!own_scope.is_unrestricted())
+            .then(|| PathResolver::new(entries.iter().map(|entry| &entry.path)));
+        Ok(entries
+            .into_iter()
+            .find(|entry| {
+                entry.path.as_str() == path
+                    && resolver
+                        .as_ref()
+                        .is_none_or(|r| own_scope.matches_workspace_path(&entry.path, r))
+            })
             .map(|entry| format!("note/{}", entry.document)))
     }
 
     fn active_presence(
         catalog: &crate::checkpoint::FileCatalog,
+        own_scope: &PathScope,
         summaries: Vec<crate::presence::NotePresenceSummary>,
     ) -> Vec<PeerNotePresence> {
         if summaries.is_empty() {
@@ -2147,6 +2289,10 @@ impl LocalNotes {
         }
         let notes: HashMap<_, _> = catalog
             .active()
+            .filter(|note| {
+                own_scope.is_unrestricted()
+                    || own_scope.matches_workspace_path(&note.path, catalog.resolver())
+            })
             .map(|note| (note.room.as_str(), &note.path))
             .collect();
         summaries
@@ -2225,14 +2371,30 @@ impl LocalNotes {
     /// Captures active files, canonical identities, and their properties under one store lock.
     pub fn notes_for_search_request(&self, view_path: Option<&str>) -> Result<SearchNoteSnapshot> {
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+        let own_scope = self.own_scope_locked(&store)?;
         let group = self.property_read_context(&store)?;
         let roster = self.roster_from_people(group.people.as_ref(), group.local_npub.as_deref());
         let catalog = store.file_catalog()?;
-        let presence = Self::active_presence(&catalog, group.presence.values().cloned().collect());
+        let presence = Self::active_presence(
+            &catalog,
+            &own_scope,
+            group.presence.values().cloned().collect(),
+        );
         let view_definitions = view_path
             .map(|path| {
                 crate::view_definition::capture_view_definitions(path, |definition| {
-                    store.read_view_definition(&catalog, definition)
+                    let Some(view) = store.read_view_definition(&catalog, definition)? else {
+                        return Ok(None);
+                    };
+                    if !own_scope.is_unrestricted() {
+                        let Ok(wp) = WorkspacePath::parse(&view.path) else {
+                            return Ok(None);
+                        };
+                        if !own_scope.matches_workspace_path(&wp, catalog.resolver()) {
+                            return Ok(None);
+                        }
+                    }
+                    Ok(Some(view))
                 })
             })
             .transpose()?
@@ -2243,6 +2405,11 @@ impl LocalNotes {
             .collect();
         let mut notes = Vec::new();
         for entry in catalog.active() {
+            if !own_scope.is_unrestricted()
+                && !own_scope.matches_workspace_path(&entry.path, catalog.resolver())
+            {
+                continue;
+            }
             let room = &entry.room;
             let path = entry.path.as_str();
             if definition_paths.contains(path) {
@@ -2270,6 +2437,10 @@ impl LocalNotes {
                 .unavailable_note_properties(&group.enabled_plugins),
             catalog_mappings: catalog
                 .active_paths()
+                .filter(|path| {
+                    own_scope.is_unrestricted()
+                        || own_scope.matches_workspace_path(path, catalog.resolver())
+                })
                 .map(|path| LogicalPathMapping::from_path(catalog.resolver(), path))
                 .collect(),
             view_definitions,
@@ -2497,10 +2668,19 @@ impl LocalNotes {
         if !store.contains(CATALOG_ROOM)? {
             return Ok(Vec::new());
         }
+        let own_scope = self.own_scope_locked(&store)?;
         let checkpoint = store.load(CATALOG_ROOM)?;
         let catalog = Catalog::load(&checkpoint.document)?;
+        let entries: Vec<CatalogEntry> = catalog.entries().collect();
+        let resolver = (!own_scope.is_unrestricted())
+            .then(|| PathResolver::new(entries.iter().map(|entry| &entry.path)));
         let mut pending = Vec::new();
-        for entry in catalog.entries() {
+        for entry in entries {
+            if let Some(resolver) = &resolver
+                && !own_scope.matches_workspace_path(&entry.path, resolver)
+            {
+                continue;
+            }
             let room = format!("note/{}", entry.document);
             if store.room_is_pending(&room)?.unwrap_or(false) {
                 pending.push(entry.path.as_str().to_owned());
@@ -2525,11 +2705,15 @@ impl LocalNotes {
             } else if !store.contains(ASSETS_ROOM)? {
                 (false, Vec::new())
             } else {
+                let own_scope = self.own_scope_locked(&store)?;
                 let blobs = store.blob_store().clone();
                 let checkpoint = store.load(ASSETS_ROOM)?;
                 let catalog = AssetsCatalog::load(&checkpoint.document)?;
                 let mut metas = Vec::new();
                 for entry in catalog.entries() {
+                    if !own_scope.matches_asset_path(&entry.path) {
+                        continue;
+                    }
                     // Keep list_assets() strictly O(1) metadata-only (no full-file hashing or
                     // eager materialization during workspace reload); callers obtain materialized
                     // OS-viewer paths lazily via local_asset_path().
@@ -2578,6 +2762,10 @@ impl LocalNotes {
                 .store
                 .lock()
                 .map_err(|_| anyhow::anyhow!("could not read asset"))?;
+            let own_scope = self.own_scope_locked(&store)?;
+            if !own_scope.matches_asset_path(&path) {
+                return Ok(None);
+            }
             let allow_direct_disk = self
                 .folder
                 .as_ref()
@@ -2620,6 +2808,11 @@ impl LocalNotes {
             .store
             .lock()
             .map_err(|_| anyhow::anyhow!("could not save asset"))?;
+        let own_scope = self.own_scope_locked(&store)?;
+        ensure!(
+            own_scope.matches_asset_path(&target),
+            "asset path outside peer path scope"
+        );
         if let Some(folder) = &self.folder
             && folder.uses_ignore_rules()
             && !store.contains(PEOPLE_ROOM)?
@@ -2649,7 +2842,9 @@ impl LocalNotes {
         }
         let (_, hash, byte_len) = workspace_ops::import_asset_from_file(
             &mut store,
-            self.folder.as_deref(),
+            self.folder
+                .as_deref()
+                .filter(|_| own_scope.is_unrestricted()),
             Path::new(src_file_path),
             &target,
         )?;
@@ -2675,13 +2870,21 @@ impl LocalNotes {
         if !store.contains(CATALOG_ROOM)? {
             return Ok(Vec::new());
         }
+        let own_scope = self.own_scope_locked(&store)?;
         let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
-        let Some(entry) = catalog
-            .entries()
+        let entries: Vec<CatalogEntry> = catalog.entries().collect();
+        let Some(entry) = entries
+            .iter()
             .find(|entry| entry.path.comparison_key() == path.comparison_key())
         else {
             return Ok(Vec::new());
         };
+        if !own_scope.is_unrestricted() {
+            let resolver = PathResolver::new(entries.iter().map(|item| &item.path));
+            if !own_scope.matches_workspace_path(&entry.path, &resolver) {
+                return Ok(Vec::new());
+            }
+        }
         let room = format!("note/{}", entry.document);
         if !store.contains(&room)? {
             return Ok(Vec::new());
@@ -2731,23 +2934,29 @@ impl LocalNotes {
             .store
             .lock()
             .map_err(|_| anyhow::anyhow!("store unavailable"))?;
-        if let Some(people) = GroupMobile::people(&store)? {
+        let people = GroupMobile::people(&store)?;
+        if let Some(people) = &people {
             ensure!(
                 people.is_active_peer(&self.peer.endpoint_id()),
                 "workspace approval is required"
             );
         }
-        let entry = editor_note_entry(&store, &path)?;
+        let own_scope = people
+            .as_ref()
+            .map(|roster| roster.peer_scope(&self.peer.endpoint_id()).clone())
+            .unwrap_or_else(PathScope::unrestricted);
+        let entry = editor_note_entry(&store, &path, &own_scope)?;
         ensure!(entry.document == snapshot.base.note_id, "note was replaced");
         let room = format!("note/{}", entry.document);
-        if let Some(folder) = &self.folder
+        if own_scope.is_unrestricted()
+            && let Some(folder) = &self.folder
             && store.projection(&room)?.is_some_and(|job| job.pending)
         {
             let current = store.load(&room)?;
             let _ = FolderProjection::new(&mut store, folder)
                 .project_or_reconcile_room_at_path_no_checked_sync(&room, &path, &current)?;
             ensure!(
-                editor_note_entry(&store, &path)?.document == entry.document,
+                editor_note_entry(&store, &path, &own_scope)?.document == entry.document,
                 "note was replaced"
             );
         }
@@ -2767,7 +2976,9 @@ impl LocalNotes {
                 updated_backlinks: Vec::new(),
             });
         }
-        let final_snapshot = if let Some(folder) = &self.folder {
+        let final_snapshot = if own_scope.is_unrestricted()
+            && let Some(folder) = &self.folder
+        {
             folder.validate_writable_note(
                 &path,
                 &crate::workspace::read_note_content(&checkpoint.document),
@@ -2787,15 +2998,21 @@ impl LocalNotes {
             editor_note_snapshot(entry.document, &checkpoint.document)
         };
         let after_markdown = final_snapshot.markdown.clone();
-        let planned = crate::workspace_ops::plan_checked_sync_updates(
+        let mut planned = crate::workspace_ops::plan_checked_sync_updates(
             &mut store,
             &[(path.clone(), Some(before_markdown), after_markdown)],
             &[],
             &std::collections::BTreeMap::new(),
         )?;
+        if !own_scope.is_unrestricted() && !planned.is_empty() {
+            let catalog = store.file_catalog()?;
+            planned.retain(|(p, _)| own_scope.matches_workspace_path(p, catalog.resolver()));
+        }
         let applied = crate::workspace_ops::apply_checked_sync_updates(
             &mut store,
-            self.folder.as_deref(),
+            self.folder
+                .as_deref()
+                .filter(|_| own_scope.is_unrestricted()),
             &planned,
         )?;
         let updated_backlinks = applied
@@ -2821,18 +3038,31 @@ impl LocalNotes {
             .store
             .lock()
             .map_err(|_| anyhow::anyhow!("could not mark note saved"))?;
-        if let Some(people) = GroupMobile::people(&store)? {
+        let people = GroupMobile::people(&store)?;
+        if let Some(people) = &people {
             ensure!(
                 people.is_active_peer(&self.peer.endpoint_id()),
                 "workspace approval is required"
             );
         }
+        let own_scope = people
+            .as_ref()
+            .map(|roster| roster.peer_scope(&self.peer.endpoint_id()).clone())
+            .unwrap_or_else(PathScope::unrestricted);
         ensure!(store.contains(CATALOG_ROOM)?, "note not found");
         let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
-        let entry = catalog
-            .entries()
+        let entries: Vec<CatalogEntry> = catalog.entries().collect();
+        let entry = entries
+            .iter()
             .find(|entry| entry.path.comparison_key() == path.comparison_key())
             .with_context(|| format!("note not found: {}", path.as_str()))?;
+        if !own_scope.is_unrestricted() {
+            let resolver = PathResolver::new(entries.iter().map(|item| &item.path));
+            ensure!(
+                own_scope.matches_workspace_path(&entry.path, &resolver),
+                "note path outside peer path scope"
+            );
+        }
         let room = format!("note/{}", entry.document);
         ensure!(store.contains(&room)?, "note room not found: {room}");
         let checkpoint = store.load(&room)?;
@@ -2905,13 +3135,38 @@ impl LocalNotes {
             .map_err(|_| anyhow::anyhow!("could not save notes"))?;
         let catalog_doc = store.load(CATALOG_ROOM)?;
         let mut catalog = Catalog::load(&catalog_doc.document)?;
+        let people = GroupMobile::people(&store)?;
         if !conditions.is_empty()
-            && let Some(people) = GroupMobile::people(&store)?
+            && let Some(people) = &people
         {
             ensure!(
                 people.is_active_peer(&self.peer.endpoint_id()),
                 "workspace approval is required"
             );
+        }
+        let own_scope = people
+            .as_ref()
+            .map(|roster| roster.peer_scope(&self.peer.endpoint_id()).clone())
+            .unwrap_or_else(PathScope::unrestricted);
+        if !own_scope.is_unrestricted() {
+            let mut all_paths: Vec<WorkspacePath> =
+                catalog.entries().map(|entry| entry.path).collect();
+            for (path, _) in &parsed_notes {
+                all_paths.push(path.clone());
+            }
+            let resolver = PathResolver::new(&all_paths);
+            for (path, _) in &parsed_notes {
+                ensure!(
+                    own_scope.matches_workspace_path(path, &resolver),
+                    "note path outside peer path scope"
+                );
+            }
+            for path in &parsed_deletes {
+                ensure!(
+                    own_scope.matches_workspace_path(path, &resolver),
+                    "note path outside peer path scope"
+                );
+            }
         }
         for (raw_path, condition) in conditions {
             let path = WorkspacePath::parse(raw_path)?;
@@ -3080,7 +3335,9 @@ impl LocalNotes {
         }
         store.save_all(&writes)?;
         let mut extra_reconciled: Vec<PeerNoteWrite> = Vec::new();
-        if let Some(folder) = &self.folder {
+        if own_scope.is_unrestricted()
+            && let Some(folder) = &self.folder
+        {
             let mut projection = FolderProjection::new(&mut store, folder);
             if !deleted_entries.is_empty() {
                 for (room, entry_path) in &deleted_entries {
@@ -3108,15 +3365,21 @@ impl LocalNotes {
                 }
             }
         }
-        let planned = crate::workspace_ops::plan_checked_sync_updates(
+        let mut planned = crate::workspace_ops::plan_checked_sync_updates(
             &mut store,
             &edited_for_checked_sync,
             &[],
             &std::collections::BTreeMap::new(),
         )?;
+        if !own_scope.is_unrestricted() && !planned.is_empty() {
+            let catalog = store.file_catalog()?;
+            planned.retain(|(p, _)| own_scope.matches_workspace_path(p, catalog.resolver()));
+        }
         let applied = crate::workspace_ops::apply_checked_sync_updates(
             &mut store,
-            self.folder.as_deref(),
+            self.folder
+                .as_deref()
+                .filter(|_| own_scope.is_unrestricted()),
             &planned,
         )?;
         let mut updated_backlinks = extra_reconciled;
@@ -3128,16 +3391,45 @@ impl LocalNotes {
         }
         Ok((true, updated_backlinks))
     }
-    pub(crate) fn prepare_paired_bundle(
+    pub(crate) fn pairing_group_preview(&self) -> Result<Option<group::Group>> {
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("store unavailable"))?;
+        crate::pairing::read_pairing_group_preview(&store, self.peer.endpoint_id())
+    }
+
+    pub(crate) fn validate_pairing_commit_ready(&self) -> Result<()> {
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("store unavailable"))?;
+        group::validate_linked_device_issuer(&store, self.peer.endpoint_id())
+    }
+
+    pub(crate) fn revoke_linked_device_endpoint(&self, endpoint: iroh::EndpointId) -> Result<bool> {
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("store unavailable"))?;
+        let removed =
+            group::revoke_device_peers(&mut store, self.peer.endpoint_id(), None, Some(endpoint))?;
+        drop(store);
+        if removed {
+            self.peer.nudge_sync();
+        }
+        Ok(removed)
+    }
+
+    pub(crate) fn commit_linked_device_peer(
         &self,
         device_id: Uuid,
         device_name: &str,
         device_class: Option<&str>,
-        existing: &std::collections::BTreeSet<Uuid>,
+        path_scope: &PathScope,
         local_fixture: bool,
-        is_active: bool,
-    ) -> Result<Option<(Option<Uuid>, Option<crate::pairing::PairedGroupBundle>)>> {
-        let store = self
+    ) -> Result<crate::pairing::PairedGroupBundle> {
+        let mut store = self
             .store
             .lock()
             .map_err(|_| anyhow::anyhow!("store unavailable"))?;
@@ -3146,40 +3438,49 @@ impl LocalNotes {
         } else {
             None
         };
-        crate::pairing::prepare_paired_bundle_in_store(
-            &store,
+        let (group, key, people_snapshot) = group::commit_linked_device_peer(
+            &mut store,
             self.peer.endpoint_id(),
             device_id,
             device_name,
             device_class,
-            existing,
-            local_route,
-            is_active,
-        )
-    }
-
-    pub(crate) fn commit_paired_people_snapshot(&self, people_snapshot: &[u8]) -> Result<()> {
-        let mut store = self
-            .store
-            .lock()
-            .map_err(|_| anyhow::anyhow!("store unavailable"))?;
-        group::commit_people_snapshot(&mut store, people_snapshot)?;
+            path_scope,
+        )?;
         drop(store);
         self.peer.nudge_sync();
-        Ok(())
+        Ok(crate::pairing::PairedGroupBundle {
+            group_id: group.id,
+            group_name: group.name,
+            secret_key: key.to_bytes(),
+            people_snapshot,
+            local_route,
+            is_active: true,
+        })
     }
 }
 
-fn editor_note_entry(store: &CheckpointStore, path: &WorkspacePath) -> Result<CatalogEntry> {
+fn editor_note_entry(
+    store: &CheckpointStore,
+    path: &WorkspacePath,
+    own_scope: &PathScope,
+) -> Result<CatalogEntry> {
     let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
-    let mut matching = catalog
-        .entries()
+    let entries: Vec<CatalogEntry> = catalog.entries().collect();
+    let mut matching = entries
+        .iter()
         .filter(|entry| entry.path.comparison_key() == path.comparison_key());
-    let entry = matching.next().context("note no longer exists")?;
+    let entry = matching.next().context("note no longer exists")?.clone();
     ensure!(
         entry.path == *path && matching.next().is_none(),
         "note path changed"
     );
+    if !own_scope.is_unrestricted() {
+        let resolver = PathResolver::new(entries.iter().map(|item| &item.path));
+        ensure!(
+            own_scope.matches_workspace_path(&entry.path, &resolver),
+            "note path outside peer path scope"
+        );
+    }
     ensure!(
         store.contains(&format!("note/{}", entry.document))?,
         "note room is missing"

@@ -969,6 +969,7 @@ status: in-progress
         }
     }
 
+    #[cfg(feature = "bundled-plugins")]
     #[test]
     fn plugin_observations_follow_sidecars_and_ignore_yaml_shadows() {
         let dir = tempfile::tempdir().unwrap();

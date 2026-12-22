@@ -20,10 +20,31 @@ use crate::{
 const FRAGMENT_SIZE: usize = 240 * 1024;
 const MAX_BATCH_SIZE: usize = 8 * 1024 * 1024;
 const BATCH_TIMEOUT: Duration = Duration::from_secs(30);
+const APP_CODE_OUT_OF_SCOPE: &str = "out_of_scope";
+const APP_CODE_ROOM_NOT_FOUND: &str = "room_not_found";
+const APP_CODE_STORAGE_UNAVAILABLE: &str = "storage_unavailable";
+
+pub(crate) enum RoomAccess {
+    Allowed(Permission),
+    OutOfScope,
+    NotFound,
+    Denied,
+}
 
 #[derive(Debug, thiserror::Error)]
-#[error("peer declined the room")]
-pub struct RoomDeclined(pub JoinErrorCode);
+pub(crate) enum RoomDeclined {
+    #[error("room access denied")]
+    AuthFailed,
+    #[error("room outside peer path scope")]
+    OutOfScope,
+    #[error("room not found")]
+    NotFound,
+    #[error("room join declined ({code:?}, {app_code:?})")]
+    Other {
+        code: JoinErrorCode,
+        app_code: Option<String>,
+    },
+}
 
 pub(crate) async fn exchange(
     connection: &Connection,
@@ -46,9 +67,21 @@ pub(crate) async fn exchange(
         .await?;
 
     let response = next(&mut stream).await?;
-    if let ProtocolMessage::JoinError { room_id, code, .. } = &response {
+    if let ProtocolMessage::JoinError {
+        room_id,
+        code,
+        app_code,
+        ..
+    } = response
+    {
         ensure!(room_id == room, "unexpected room response");
-        return Err(RoomDeclined(*code).into());
+        let declined = match (code, app_code.as_deref()) {
+            (JoinErrorCode::AuthFailed, _) => RoomDeclined::AuthFailed,
+            (JoinErrorCode::AppError, Some(APP_CODE_OUT_OF_SCOPE)) => RoomDeclined::OutOfScope,
+            (JoinErrorCode::AppError, Some(APP_CODE_ROOM_NOT_FOUND)) => RoomDeclined::NotFound,
+            _ => RoomDeclined::Other { code, app_code },
+        };
+        return Err(declined.into());
     }
     let ProtocolMessage::JoinResponseOk {
         crdt: CrdtType::Loro,
@@ -167,7 +200,7 @@ async fn read_join(
 pub(crate) async fn receive_document<S: RoomStore>(
     joined: IncomingRoom,
     store: &mut S,
-    authorize: impl FnOnce(&mut S, &str, &[u8]) -> Result<Option<Permission>>,
+    authorize: impl FnOnce(&mut S, &str, &[u8]) -> Result<RoomAccess>,
 ) -> Result<()> {
     let IncomingRoom {
         mut stream,
@@ -177,19 +210,60 @@ pub(crate) async fn receive_document<S: RoomStore>(
         version,
     } = joined;
     ensure!(crdt == CrdtType::Loro, "unexpected room type");
-    let permitted = authorize(store, &room_id, &auth).unwrap_or(None);
-    let Some(permission) = permitted else {
-        stream
-            .send(&ProtocolMessage::JoinError {
-                crdt: CrdtType::Loro,
-                room_id,
-                code: JoinErrorCode::AuthFailed,
-                message: "Group membership required".to_owned(),
-                receiver_version: None,
-                app_code: None,
-            })
-            .await?;
-        return Ok(());
+    let permission = match authorize(store, &room_id, &auth) {
+        Ok(RoomAccess::Allowed(permission)) => permission,
+        Ok(RoomAccess::OutOfScope) => {
+            stream
+                .send(&ProtocolMessage::JoinError {
+                    crdt: CrdtType::Loro,
+                    room_id,
+                    code: JoinErrorCode::AppError,
+                    message: "Room outside peer path scope".to_owned(),
+                    receiver_version: None,
+                    app_code: Some(APP_CODE_OUT_OF_SCOPE.to_owned()),
+                })
+                .await?;
+            return Ok(());
+        }
+        Ok(RoomAccess::NotFound) => {
+            stream
+                .send(&ProtocolMessage::JoinError {
+                    crdt: CrdtType::Loro,
+                    room_id,
+                    code: JoinErrorCode::AppError,
+                    message: "Room not found".to_owned(),
+                    receiver_version: None,
+                    app_code: Some(APP_CODE_ROOM_NOT_FOUND.to_owned()),
+                })
+                .await?;
+            return Ok(());
+        }
+        Ok(RoomAccess::Denied) => {
+            stream
+                .send(&ProtocolMessage::JoinError {
+                    crdt: CrdtType::Loro,
+                    room_id,
+                    code: JoinErrorCode::AuthFailed,
+                    message: "Group membership required".to_owned(),
+                    receiver_version: None,
+                    app_code: None,
+                })
+                .await?;
+            return Ok(());
+        }
+        Err(_) => {
+            stream
+                .send(&ProtocolMessage::JoinError {
+                    crdt: CrdtType::Loro,
+                    room_id,
+                    code: JoinErrorCode::AppError,
+                    message: "Workspace storage unavailable".to_owned(),
+                    receiver_version: None,
+                    app_code: Some(APP_CODE_STORAGE_UNAVAILABLE.to_owned()),
+                })
+                .await?;
+            return Ok(());
+        }
     };
 
     let mut checkpoint = match store.load_room(&room_id) {
@@ -202,7 +276,7 @@ pub(crate) async fn receive_document<S: RoomStore>(
                     code: JoinErrorCode::AppError,
                     message: "Workspace storage unavailable".to_owned(),
                     receiver_version: None,
-                    app_code: Some("storage_unavailable".to_owned()),
+                    app_code: Some(APP_CODE_STORAGE_UNAVAILABLE.to_owned()),
                 })
                 .await?;
             return Ok(());

@@ -35,6 +35,7 @@ struct SegmentedChecklistSection: View {
     let onBackspaceWhenEmpty: (UUID) -> Void
     let onMoveFocus: (UUID, Int) -> Void
     let toolbarActions: SegmentedEditorToolbarActions
+    var toolbarSuppressionSession: SegmentedEditorSession? = nil
     let onSetDueDate: (UUID, Date?) -> Void
     let onSelectMention: (UUID, HouseholdMember) -> Void
     let onSetAssignee: (UUID, HouseholdMember?) -> Void
@@ -96,6 +97,7 @@ struct SegmentedChecklistSection: View {
                     onBackspaceWhenEmpty: { onBackspaceWhenEmpty(item.id) },
                     onMoveFocus: { onMoveFocus(item.id, $0) },
                     toolbarActions: toolbarActions,
+                    toolbarSuppressionSession: toolbarSuppressionSession,
                     onSetDueDate: { onSetDueDate(item.id, $0) },
                     onSelectMention: { onSelectMention(item.id, $0) },
                     onSetAssignee: { onSetAssignee(item.id, $0) },
@@ -273,6 +275,7 @@ private struct SegmentedChecklistRow: View {
     let onBackspaceWhenEmpty: () -> Void
     let onMoveFocus: (Int) -> Void
     let toolbarActions: SegmentedEditorToolbarActions
+    var toolbarSuppressionSession: SegmentedEditorSession? = nil
     let onSetDueDate: (Date?) -> Void
     let onSelectMention: (HouseholdMember) -> Void
     let onSetAssignee: (HouseholdMember?) -> Void
@@ -373,7 +376,8 @@ private struct SegmentedChecklistRow: View {
                         onReturn: onReturnKey,
                         onBackspaceWhenEmpty: onBackspaceWhenEmpty,
                         onMoveFocus: onMoveFocus,
-                        toolbarActions: toolbarActions
+                        toolbarActions: toolbarActions,
+                        toolbarSuppressionSession: toolbarSuppressionSession
                     )
                 }
                 .padding(.top, 10)
@@ -931,6 +935,7 @@ private struct ChecklistTitleTextView: UIViewRepresentable {
     let onBackspaceWhenEmpty: () -> Void
     let onMoveFocus: (Int) -> Void
     let toolbarActions: SegmentedEditorToolbarActions
+    var toolbarSuppressionSession: SegmentedEditorSession? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -970,7 +975,11 @@ private struct ChecklistTitleTextView: UIViewRepresentable {
             coord?.parent.onMoveFocus(1)
         }
         #if !targetEnvironment(macCatalyst)
-        tv.inputAccessoryView = allowsDocumentEditing ? context.coordinator.makeNativeKeyboardToolbar() : nil
+        let suppressed = toolbarSuppressionSession?.suppressesKeyboardEditingToolbar == true
+        tv.inputAccessoryView = (allowsDocumentEditing && !suppressed) ? context.coordinator.makeNativeKeyboardToolbar() : nil
+        if let session = toolbarSuppressionSession {
+            context.coordinator.bindToolbarSuppression(session: session, textView: tv)
+        }
         #endif
         context.coordinator.lastFocusToken = focusToken
         applyStyle(to: tv)
@@ -1003,7 +1012,8 @@ private struct ChecklistTitleTextView: UIViewRepresentable {
         #if !targetEnvironment(macCatalyst)
         if context.coordinator.lastAllowsDocumentEditing != allowsDocumentEditing {
             context.coordinator.lastAllowsDocumentEditing = allowsDocumentEditing
-            uiView.inputAccessoryView = allowsDocumentEditing ? context.coordinator.makeNativeKeyboardToolbar() : nil
+            let suppressed = toolbarSuppressionSession?.suppressesKeyboardEditingToolbar == true
+            uiView.inputAccessoryView = (allowsDocumentEditing && !suppressed) ? context.coordinator.makeNativeKeyboardToolbar() : nil
             if uiView.isFirstResponder {
                 uiView.reloadInputViews()
             }
@@ -1083,6 +1093,38 @@ private struct ChecklistTitleTextView: UIViewRepresentable {
         private var lastMeasuredText: String?
         private var lastMeasuredAppearance: AppearanceSettings?
         private var cachedHeightByRoundedWidth: [Int: CGFloat] = [:]
+        #if !targetEnvironment(macCatalyst)
+        private weak var toolbarSuppressionSession: SegmentedEditorSession?
+        private var toolbarSuppressionToken: UUID?
+
+        @MainActor
+        func bindToolbarSuppression(session: SegmentedEditorSession, textView: UITextView) {
+            if toolbarSuppressionSession === session, toolbarSuppressionToken != nil {
+                return
+            }
+            if let oldSession = toolbarSuppressionSession, let oldToken = toolbarSuppressionToken {
+                oldSession.unregisterKeyboardToolbarSuppressionObserver(oldToken)
+            }
+            toolbarSuppressionSession = session
+            toolbarSuppressionToken = session.registerKeyboardToolbarSuppressionObserver { [weak self, weak textView] suppressed in
+                guard let self, let textView else { return }
+                textView.inputAccessoryView = (self.parent.allowsDocumentEditing && !suppressed)
+                    ? self.makeNativeKeyboardToolbar()
+                    : nil
+                if textView.isFirstResponder {
+                    textView.reloadInputViews()
+                }
+            }
+        }
+
+        deinit {
+            if let session = toolbarSuppressionSession, let token = toolbarSuppressionToken {
+                Task { @MainActor in
+                    session.unregisterKeyboardToolbarSuppressionObserver(token)
+                }
+            }
+        }
+        #endif
 
         init(_ parent: ChecklistTitleTextView) {
             self.parent = parent
