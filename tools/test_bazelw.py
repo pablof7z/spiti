@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -87,6 +88,28 @@ def populate_warm_output_base(ob: pathlib.Path) -> None:
     (bin_dir / "spiti").write_bytes(b"binary")
 
 
+class HostClassificationTests(unittest.TestCase):
+    def test_darwin_probe_errors_and_unknown_results_require_admission(self) -> None:
+        from tools import build_slot
+
+        with mock.patch.object(build_slot.sys, "platform", "darwin"):
+            for error in (OSError("probe unavailable"), subprocess.CalledProcessError(1, "sysctl")):
+                with self.subTest(error=error), mock.patch.object(
+                    build_slot.subprocess, "check_output", side_effect=error
+                ):
+                    self.assertTrue(build_slot.is_m3_host(None))
+            for brand in ("", "unknown", "Apple M3 Max"):
+                with self.subTest(brand=brand), mock.patch.object(
+                    build_slot.subprocess, "check_output", return_value=brand
+                ):
+                    self.assertTrue(build_slot.is_m3_host(None))
+            for brand in ("Apple M1 Pro", "Apple M2", "Apple M4 Max", "Intel(R) Core(TM)"):
+                with self.subTest(brand=brand), mock.patch.object(
+                    build_slot.subprocess, "check_output", return_value=brand
+                ):
+                    self.assertFalse(build_slot.is_m3_host(None))
+
+
 class BazelwAdmissionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -107,7 +130,7 @@ class BazelwAdmissionTests(unittest.TestCase):
         env["SPITI_BAZEL_MIN_COLD_FREE_GB"] = "60"
         env.pop("SPITI_BAZEL_SKIP_DISK_CHECK", None)
         env.pop("SPITI_BAZEL_TEST_FREE_BYTES", None)
-        env["SPITI_BAZEL_TEST_CPU_BRAND"] = "Test host"
+        env["SPITI_BAZEL_TEST_CPU_BRAND"] = "Apple M1 Pro"
         env["SPITI_BAZEL_TEST_BUILD_SLOT"] = str(self.fake_slot)
         env["BUILD_SLOT_STATE_DIR"] = str(self.root / "global-slot")
         env["CC"] = "/usr/bin/cc"

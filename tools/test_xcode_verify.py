@@ -125,7 +125,7 @@ class XcodeVerifyTests(unittest.TestCase):
         env.pop("SPITI_XCODE_VERIFY_MAX_CACHE_GB", None)
         env.pop("SPITI_XCODE_VERIFY_MIN_COLD_FREE_GB", None)
         env.pop("SPITI_XCODE_VERIFY_SKIP_DISK_CHECK", None)
-        env["SPITI_XCODE_VERIFY_TEST_CPU_BRAND"] = "Test host"
+        env["SPITI_XCODE_VERIFY_TEST_CPU_BRAND"] = "Apple M1 Pro"
         env["SPITI_XCODE_VERIFY_TEST_BUILD_SLOT"] = str(self.fake_slot)
         env.pop("SPITI_XCODE_VERIFY_TEST_FREE_BYTES", None)
         env.update(extra)

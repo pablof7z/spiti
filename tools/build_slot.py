@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -22,8 +23,12 @@ def is_m3_host(brand: str | None) -> bool:
                 stderr=subprocess.DEVNULL,
             ).strip()
         except (OSError, subprocess.SubprocessError):
-            return False
-    return "M3" in brand
+            # An unknown Mac must still pass host and disk admission.
+            return True
+    if brand.startswith("Intel"):
+        return False
+    generation = re.match(r"^Apple M([1-9][0-9]*)(?: |$)", brand)
+    return generation is None or generation[1] == "3"
 
 
 def enter_build_slot(script: pathlib.Path, label: str, fixture_env: str, argv: list[str]) -> int:
