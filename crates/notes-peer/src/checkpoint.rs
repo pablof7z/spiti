@@ -1440,6 +1440,18 @@ impl CheckpointStore {
         &self,
         catalog: &FileCatalog,
         raw: &str,
+    ) -> Result<Option<crate::view_definition::ViewDefinition>> {
+        self.read_view_definition_in_scope(
+            catalog,
+            raw,
+            &crate::path_scope::PathScope::unrestricted(),
+        )
+    }
+
+    pub(crate) fn read_view_definition_in_scope(
+        &self,
+        catalog: &FileCatalog,
+        raw: &str,
         scope: &crate::path_scope::PathScope,
     ) -> Result<Option<crate::view_definition::ViewDefinition>> {
         use crate::view_definition::ViewDefinition;

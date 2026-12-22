@@ -2350,7 +2350,7 @@ impl LocalNotes {
         let view_definitions = view_path
             .map(|path| {
                 crate::view_definition::capture_view_definitions(path, |definition| {
-                    store.read_view_definition(&catalog, definition, &own_scope)
+                    store.read_view_definition_in_scope(&catalog, definition, &own_scope)
                 })
             })
             .transpose()?
