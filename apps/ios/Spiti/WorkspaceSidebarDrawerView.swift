@@ -198,7 +198,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
                         }
                     },
                     onDeleteNotes: { paths in
-                        let existing = paths.filter { store.exists($0) }
+                        let existing = paths.filter { store.canDeletePath($0) }
                         if !existing.isEmpty {
                             pendingDeletePaths = existing
                         }
@@ -315,15 +315,20 @@ struct WorkspaceSidebarDrawerOverlay: View {
             .confirmationDialog(
                 pendingDeletePaths.count == 1
                     ? "Delete “\(WorkspacePath.displayName(for: pendingDeletePaths[0]))”?"
-                    : "Delete \(pendingDeletePaths.count) notes?",
+                    : "Delete \(pendingDeletePaths.count) items?",
                 isPresented: Binding(
                     get: { !pendingDeletePaths.isEmpty },
                     set: { if !$0 { pendingDeletePaths = [] } }
                 ),
                 titleVisibility: .visible
             ) {
+                let singleIsMount = pendingDeletePaths.count == 1
+                    && store.pluginHost.mountPoint(at: pendingDeletePaths[0]) != nil
+                let allAreNotes = pendingDeletePaths.allSatisfy { store.exists($0) }
                 Button(
-                    pendingDeletePaths.count == 1 ? "Delete Note" : "Delete \(pendingDeletePaths.count) Notes",
+                    pendingDeletePaths.count == 1
+                        ? (singleIsMount ? "Delete Path" : "Delete Note")
+                        : (allAreNotes ? "Delete \(pendingDeletePaths.count) Notes" : "Delete \(pendingDeletePaths.count) Items"),
                     role: .destructive
                 ) {
                     let pathsToDelete = pendingDeletePaths
@@ -331,7 +336,11 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     performDrawerDelete(pathsToDelete)
                 }
             } message: {
-                Text("Linked notes will stay in the workspace.")
+                if pendingDeletePaths.allSatisfy({ store.pluginHost.mountPoint(at: $0) != nil && !store.exists($0) }) {
+                    Text("This removes the mounted path from this workspace.")
+                } else {
+                    Text("Linked notes will stay in the workspace.")
+                }
             }
             .alert("Couldn’t delete notes", isPresented: Binding(
                 get: { deleteErrorMessage != nil },
@@ -408,7 +417,8 @@ struct WorkspaceSidebarDrawerOverlay: View {
             try store.softDelete(paths)
             let deletedLower = Set(paths.map { $0.lowercased() })
             if let activePath = currentSelection.activeNotePath,
-               deletedLower.contains(activePath.lowercased()) {
+               deletedLower.contains(activePath.lowercased())
+                || (!store.exists(activePath) && !store.pluginHost.isKnownVirtualOrUnavailablePath(activePath)) {
                 onSelectDestination(store.defaultSelection)
             }
         } catch {

@@ -3555,17 +3555,20 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                         }
                     )
                 }
-                let deleteAction = UIAction(
-                    title: "Delete",
-                    image: UIImage(systemName: "trash"),
-                    attributes: .destructive
-                ) { _ in
-                    self?.onDeleteNotes?([node.notePath])
-                }
-                return UIMenu(children: [
+                var menuChildren: [UIMenuElement] = [
                     UIMenu(options: .displayInline, children: actions),
-                    deleteAction,
-                ])
+                ]
+                if !node.isPluginVirtualChild {
+                    let deleteAction = UIAction(
+                        title: "Delete",
+                        image: UIImage(systemName: "trash"),
+                        attributes: .destructive
+                    ) { _ in
+                        self?.onDeleteNotes?([node.notePath])
+                    }
+                    menuChildren.append(deleteAction)
+                }
+                return UIMenu(children: menuChildren)
             }
         }
     }

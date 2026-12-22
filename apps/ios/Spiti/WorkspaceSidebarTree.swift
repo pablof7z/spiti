@@ -106,6 +106,10 @@ struct WorkspaceSidebarNode: Identifiable, Hashable {
         "\(pluginNodeIDPrefix)\(logicalPath)"
     }
 
+    var isPluginVirtualChild: Bool {
+        id.hasPrefix(Self.pluginNodeIDPrefix)
+    }
+
     static func pluginVirtualPath(forNodeID nodeID: String) -> String? {
         if nodeID.hasPrefix(pluginMountIDPrefix) {
             return String(nodeID.dropFirst(pluginMountIDPrefix.count))

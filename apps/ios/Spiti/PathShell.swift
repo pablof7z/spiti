@@ -74,6 +74,9 @@ enum PathActionPolicy {
             if LayeredSettingsResolver.normalizePath(logicalPath) != "/" {
                 caps.insert(.hide)
             }
+            if store.pluginHost.mountPoint(at: logicalPath) != nil {
+                caps.insert(.delete)
+            }
             return caps
 
         case .draft:

@@ -2422,4 +2422,66 @@ final class PluginHostTests: XCTestCase {
         let ttsAttachment = styled.attributedText.attribute(.attachment, at: styled.links[2].range.location, effectiveRange: nil) as? InlineLinkIconAttachment
         XCTAssertEqual(ttsAttachment?.icon, .systemSymbol("waveform"))
     }
+
+    func testSoftDeleteRemovesUnavailablePluginMountAndReconcilesSidebarAndLayout() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-delete-unavailable-mount-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.pluginHost.attach(store: store)
+        try store.notes.saveNote(path: "home.md", markdown: "# Home\n")
+        try store.reload()
+
+        try store.pluginHost.upsertMount(
+            FfiMountBinding(
+                id: "missing-plugin-mount",
+                mountPath: "/tts29",
+                pattern: nil,
+                pluginId: "uninstalled-plugin",
+                optionsJson: "{}"
+            )
+        )
+
+        XCTAssertEqual(store.pluginHost.mountPoints.map(\.logicalPath), ["/tts29"])
+        XCTAssertFalse(store.pluginHost.mountPoints[0].available)
+        XCTAssertTrue(store.canDeletePath("/tts29"))
+        XCTAssertFalse(store.canDeletePath("/tts29/item-1"))
+
+        let target = PathActionPolicy.target(for: "/tts29", in: store)
+        XCTAssertTrue(PathActionPolicy.authorize(.delete, for: target, in: store))
+        XCTAssertTrue(
+            store.sidebarTree.contains(where: { $0.logicalPath == "/tts29" }),
+            "Unavailable plugin mount should appear in sidebar tree before deletion"
+        )
+
+        let layoutController = WorkspaceLayoutController(
+            initialSelection: store.defaultSelection
+        )
+        layoutController.navigateActivePane(to: .note(path: "/tts29"))
+        XCTAssertEqual(layoutController.activeSelection, .note(path: "/tts29"))
+
+        try store.softDelete("/tts29")
+        layoutController.handleDeletedNotes(["/tts29"])
+        layoutController.reconcileDeletedNotes(against: store)
+
+        XCTAssertTrue(store.pluginHost.mountPoints.isEmpty)
+        XCTAssertFalse(store.canDeletePath("/tts29"))
+        XCTAssertFalse(store.pluginHost.isKnownVirtualOrUnavailablePath("/tts29"))
+        XCTAssertFalse(
+            store.sidebarTree.contains(where: { $0.logicalPath == "/tts29" }),
+            "Deleted unavailable plugin mount must disappear from sidebar tree"
+        )
+        XCTAssertEqual(
+            layoutController.activeSelection,
+            store.defaultSelection,
+            "Open pane viewing deleted plugin mount should fall back to default selection"
+        )
+
+        // Verify persistence across a fresh WorkspaceStore reload.
+        let reloaded = try WorkspaceStore(rootDirectory: dir)
+        reloaded.pluginHost.attach(store: reloaded)
+        XCTAssertTrue(reloaded.pluginHost.mountPoints.isEmpty)
+    }
 }

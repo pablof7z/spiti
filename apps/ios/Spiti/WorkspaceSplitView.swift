@@ -265,15 +265,20 @@ struct WorkspaceSplitView: View {
         .confirmationDialog(
             pendingDeletePaths.count == 1
                 ? "Delete “\(WorkspacePath.displayName(for: pendingDeletePaths[0]))”?"
-                : "Delete \(pendingDeletePaths.count) notes?",
+                : "Delete \(pendingDeletePaths.count) items?",
             isPresented: Binding(
                 get: { !pendingDeletePaths.isEmpty },
                 set: { if !$0 { pendingDeletePaths = [] } }
             ),
             titleVisibility: .visible
         ) {
+            let singleIsMount = pendingDeletePaths.count == 1
+                && store.pluginHost.mountPoint(at: pendingDeletePaths[0]) != nil
+            let allAreNotes = pendingDeletePaths.allSatisfy { store.exists($0) }
             Button(
-                pendingDeletePaths.count == 1 ? "Delete Note" : "Delete \(pendingDeletePaths.count) Notes",
+                pendingDeletePaths.count == 1
+                    ? (singleIsMount ? "Delete Path" : "Delete Note")
+                    : (allAreNotes ? "Delete \(pendingDeletePaths.count) Notes" : "Delete \(pendingDeletePaths.count) Items"),
                 role: .destructive
             ) {
                 let pathsToDelete = pendingDeletePaths
@@ -281,7 +286,11 @@ struct WorkspaceSplitView: View {
                 performSidebarDelete(pathsToDelete)
             }
         } message: {
-            Text("Linked notes will stay in the workspace.")
+            if pendingDeletePaths.allSatisfy({ store.pluginHost.mountPoint(at: $0) != nil && !store.exists($0) }) {
+                Text("This removes the mounted path from this workspace.")
+            } else {
+                Text("Linked notes will stay in the workspace.")
+            }
         }
         .sheet(isPresented: Binding(
             get: { appearanceTarget != nil },
@@ -505,7 +514,7 @@ struct WorkspaceSplitView: View {
             onCreateContact: onCreateContact,
             onCreateView: onCreateView,
             onDeleteNotes: { paths in
-                let existing = paths.filter { store.exists($0) }
+                let existing = paths.filter { store.canDeletePath($0) }
                 if !existing.isEmpty {
                     pendingDeletePaths = existing
                 }
@@ -1531,8 +1540,11 @@ struct WorkspaceSplitView: View {
         do {
             try store.softDelete(paths)
             layoutController?.handleDeletedNotes(Set(paths))
+            layoutController?.reconcileDeletedNotes(against: store)
             let deletedLower = Set(paths.map { $0.lowercased() })
-            if case .note(let activePath) = selection, deletedLower.contains(activePath.lowercased()) {
+            if case .note(let activePath) = selection,
+               deletedLower.contains(activePath.lowercased())
+                || (!store.exists(activePath) && !store.pluginHost.isKnownVirtualOrUnavailablePath(activePath)) {
                 selection = store.defaultSelection
             }
         } catch {

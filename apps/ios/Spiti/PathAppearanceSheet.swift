@@ -411,17 +411,24 @@ private struct PathGeneralChangesContentView: View {
         }
         .formStyle(.grouped)
         .confirmationDialog(
-            "Delete this note?",
+            notePath.map { store.pluginHost.mountPoint(at: $0) != nil && !store.exists($0) } == true
+                ? "Delete this path?"
+                : "Delete this note?",
             isPresented: $confirmDelete,
             titleVisibility: .visible
         ) {
-            Button("Delete Note", role: .destructive) {
+            let isPluginMount = notePath.map { store.pluginHost.mountPoint(at: $0) != nil && !store.exists($0) } == true
+            Button(isPluginMount ? "Delete Path" : "Delete Note", role: .destructive) {
                 if let notePath {
                     deleteNote(notePath)
                 }
             }
         } message: {
-            Text("Linked notes will stay in the workspace.")
+            if notePath.map({ store.pluginHost.mountPoint(at: $0) != nil && !store.exists($0) }) == true {
+                Text("This removes the mounted path from this workspace.")
+            } else {
+                Text("Linked notes will stay in the workspace.")
+            }
         }
         .navigationTitle("General")
         .navigationBarTitleDisplayMode(.inline)

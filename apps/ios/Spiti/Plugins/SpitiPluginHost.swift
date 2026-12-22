@@ -384,8 +384,29 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     func removeMount(id: String) throws {
         guard let peer = store?.notes else { return }
+        let removedPrefixes = mountPoints
+            .filter { $0.mountID == id }
+            .map { $0.logicalPath.lowercased() }
         try peer.removePluginMount(mountId: id)
+        if !removedPrefixes.isEmpty {
+            virtualChildrenByPath = virtualChildrenByPath.filter { key, _ in
+                let lower = key.lowercased()
+                return !removedPrefixes.contains { prefix in
+                    lower == prefix || lower.hasPrefix(prefix + "/")
+                }
+            }
+        }
         refreshFromStore()
+    }
+
+    /// Returns the synced mount point whose exact logical path matches `logicalPath`
+    /// (case-insensitive), regardless of whether the plugin is compiled on this device.
+    func mountPoint(at logicalPath: String) -> PluginMountPoint? {
+        guard !mountPoints.isEmpty, logicalPath.hasPrefix("/") else { return nil }
+        let normalized = LayeredSettingsResolver.normalizePath(logicalPath).lowercased()
+        return mountPoints.first {
+            LayeredSettingsResolver.normalizePath($0.logicalPath).lowercased() == normalized
+        }
     }
 
     func resolvePath(_ logicalPath: String) -> FfiResolvedPath? {

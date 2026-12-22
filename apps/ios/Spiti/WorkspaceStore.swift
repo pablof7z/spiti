@@ -3056,6 +3056,10 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
+    func canDeletePath(_ path: String) -> Bool {
+        exists(path) || pluginHost.mountPoint(at: path) != nil
+    }
+
     func softDelete(_ rawPath: String) throws {
         try softDelete([rawPath])
     }
@@ -3063,15 +3067,42 @@ final class WorkspaceStore: ObservableObject {
     func softDelete(_ rawPaths: [String]) throws {
         var resolved: [(path: String, saved: String)] = []
         var seen = Set<String>()
+        var mountsToRemove: [PluginMountPoint] = []
+        var seenMountIDs = Set<String>()
         for rawPath in rawPaths {
-            guard let path = notePath(rawPath), seen.insert(path).inserted, let saved = markdown[path] else {
+            if let path = notePath(rawPath), let saved = markdown[path] {
+                guard seen.insert(path).inserted else { continue }
+                guard failedDrafts[path] == nil else { throw NotesFolderError.unsavedDraft }
+                resolved.append((path, saved))
                 continue
             }
-            guard failedDrafts[path] == nil else { throw NotesFolderError.unsavedDraft }
-            resolved.append((path, saved))
+            if let mount = pluginHost.mountPoint(at: rawPath),
+               seenMountIDs.insert(mount.mountID).inserted {
+                mountsToRemove.append(mount)
+            }
         }
-        guard !resolved.isEmpty else { return }
-        let removedLogicalPaths = resolved.map { pathCatalog.canonicalLogicalPath(forStorage: $0.path) }
+        guard !resolved.isEmpty || !mountsToRemove.isEmpty else { return }
+        var removedLogicalPaths = resolved.map { pathCatalog.canonicalLogicalPath(forStorage: $0.path) }
+
+        if !mountsToRemove.isEmpty {
+            for mount in mountsToRemove {
+                try pluginHost.removeMount(id: mount.mountID)
+                removedLogicalPaths.append(CanonicalLogicalPath(mount.logicalPath))
+            }
+        }
+
+        if resolved.isEmpty {
+            directoryTopologyRevision += 1
+            pinnedViewSummariesTick += 1
+            bumpRevisionTick(notifyUI: true)
+            didSave?()
+            let dead = deadLogicalPaths(from: removedLogicalPaths)
+            if !dead.isEmpty {
+                notifyChangeObservers(.logicalPathsRemoved(dead))
+            }
+            notifyChangeObservers(.contentChanged)
+            return
+        }
 
         // Catalog tombstones remove the live paths and unreferenced companion assets.
         try notes.deleteNotesWithAssets(paths: resolved.map(\.path))
