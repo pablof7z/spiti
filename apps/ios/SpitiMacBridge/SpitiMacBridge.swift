@@ -104,6 +104,10 @@ public final class SpitiMacBridgePlugin: NSObject {
     public func setCursorKind(_ rawKind: UInt) {
         let apply = {
             switch rawKind {
+            case 4:
+                NSCursor.resizeUpDown.set()
+            case 3:
+                NSCursor.resizeLeftRight.set()
             case 2:
                 NSCursor.pointingHand.set()
             case 1:

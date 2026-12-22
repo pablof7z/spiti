@@ -540,4 +540,144 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
         XCTAssertEqual(rightAfterTitles, ["Gamma", "Delta"])
         XCTAssertEqual(store.text(for: "right.md"), rightInitial)
     }
+
+    func testSplitDividerHitTestingCoversVerticalAndHorizontalSplits() throws {
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "home.md"))
+        XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .note(path: "right.md")))
+        XCTAssertTrue(controller.splitActivePane(axis: .horizontal, opening: .note(path: "bottom.md")))
+
+        let view = WorkspaceSplitTreeView(
+            node: controller.activeTab.root,
+            activePaneID: controller.activePaneID,
+            showsFocusIndicator: true,
+            onFocusPane: { controller.focusPane(id: $0) },
+            onUpdateRatio: { controller.updateSplitRatio(splitID: $0, ratio: $1) },
+            leafContent: { pane, _ in
+                NavigationStack {
+                    ScrollView {
+                        Text(pane.id.uuidString)
+                            .frame(maxWidth: .infinity, minHeight: 400)
+                    }
+                    .navigationTitle("Pane")
+                    .navigationBarTitleDisplayMode(.inline)
+                }
+                .id(pane.id)
+            }
+        )
+
+        let (window, _) = hostView(view, size: CGSize(width: 1100, height: 800))
+        defer { window.isHidden = true }
+
+        let dividers = collectSubviews(of: SplitDividerUIView.self, in: window)
+        XCTAssertEqual(dividers.count, 2, "Expected vertical and horizontal split dividers")
+
+        let verticalDivider = try XCTUnwrap(dividers.first(where: { $0.axis == .vertical }))
+        let horizontalDivider = try XCTUnwrap(dividers.first(where: { $0.axis == .horizontal }))
+
+        let vRect = verticalDivider.convert(verticalDivider.bounds, to: window)
+        let hRect = horizontalDivider.convert(horizontalDivider.bounds, to: window)
+
+        // 1100pt wide vertical split at 0.5 => divider at x ≈ 550, thickness 11
+        XCTAssertEqual(vRect.midX, 550, accuracy: 2.0, "Vertical divider rect=\(vRect)")
+        XCTAssertEqual(vRect.width, 11, accuracy: 1.0, "Vertical divider width=\(vRect)")
+        XCTAssertEqual(vRect.height, 800, accuracy: 2.0, "Vertical divider height=\(vRect)")
+
+        // Right half (x=550..1100) split horizontally at 0.5 => divider at y ≈ 400, thickness 11
+        XCTAssertEqual(hRect.midY, 400, accuracy: 2.0, "Horizontal divider rect=\(hRect)")
+        XCTAssertEqual(hRect.height, 11, accuracy: 1.0, "Horizontal divider height=\(hRect)")
+        XCTAssertEqual(hRect.midX, 825, accuracy: 2.0, "Horizontal divider midX=\(hRect)")
+
+        for (label, point, expected) in [
+            ("vertical-center", CGPoint(x: 550, y: 400), verticalDivider),
+            ("vertical-left-edge", CGPoint(x: 546, y: 200), verticalDivider),
+            ("vertical-right-edge", CGPoint(x: 554, y: 600), verticalDivider),
+            ("horizontal-center", CGPoint(x: 825, y: 400), horizontalDivider),
+            ("horizontal-top-edge", CGPoint(x: 700, y: 396), horizontalDivider),
+            ("horizontal-bottom-edge", CGPoint(x: 950, y: 404), horizontalDivider),
+        ] {
+            let hit = window.hitTest(point, with: nil)
+            XCTAssertTrue(
+                hit === expected,
+                "Expected hitTest(\(label) \(point)) to hit SplitDividerUIView(\(expected.axis)), got \(String(describing: hit)) rect=\(String(describing: hit.map { $0.convert($0.bounds, to: window) }))"
+            )
+        }
+
+        // Verify hover and double-tap recognizers are attached for Mac Catalyst cursor & reset UX.
+        for divider in dividers {
+            let recognizers = divider.gestureRecognizers ?? []
+            XCTAssertTrue(recognizers.contains(where: { $0 is UIHoverGestureRecognizer }), "SplitDividerUIView must attach UIHoverGestureRecognizer")
+            XCTAssertTrue(
+                recognizers.contains(where: { ($0 as? UITapGestureRecognizer)?.numberOfTapsRequired == 2 }),
+                "SplitDividerUIView must attach a double-tap recognizer to equalize split ratio"
+            )
+        }
+    }
+
+    func testSplitDividerDragAndDoubleTapResetUpdatePaneFrames() throws {
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "left.md"))
+        XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .note(path: "right.md")))
+        XCTAssertTrue(controller.splitActivePane(axis: .horizontal, opening: .note(path: "bottom.md")))
+
+        struct Harness: View {
+            @ObservedObject var controller: WorkspaceLayoutController
+
+            var body: some View {
+                WorkspaceSplitTreeView(
+                    node: controller.activeTab.root,
+                    activePaneID: controller.activePaneID,
+                    showsFocusIndicator: true,
+                    onFocusPane: { controller.focusPane(id: $0) },
+                    onUpdateRatio: { controller.updateSplitRatio(splitID: $0, ratio: $1) },
+                    leafContent: { pane, _ in
+                        NavigationStack {
+                            Text(pane.id.uuidString)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                        .id(pane.id)
+                    }
+                )
+            }
+        }
+
+        let (window, host) = hostView(Harness(controller: controller), size: CGSize(width: 1100, height: 800))
+        defer { window.isHidden = true }
+
+        func pump() {
+            for _ in 0..<3 {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+            }
+        }
+
+        let dividers = collectSubviews(of: SplitDividerUIView.self, in: window)
+        let verticalDivider = try XCTUnwrap(dividers.first(where: { $0.axis == .vertical }))
+        let horizontalDivider = try XCTUnwrap(dividers.first(where: { $0.axis == .horizontal }))
+
+        // Drag vertical divider +110pt right => ratio ~0.6, divider moves from ~550 to ~660.
+        verticalDivider.onDragDelta(110)
+        verticalDivider.onDragEnded()
+        pump()
+
+        let movedVRect = verticalDivider.convert(verticalDivider.bounds, to: window)
+        XCTAssertEqual(movedVRect.midX, 660, accuracy: 3.0, "Vertical divider should follow dragged ratio")
+        XCTAssertTrue(window.hitTest(CGPoint(x: 660, y: 400), with: nil) === verticalDivider)
+
+        // Drag horizontal divider -80pt up => ratio ~0.4, divider moves from ~400 to ~320.
+        horizontalDivider.onDragDelta(-80)
+        horizontalDivider.onDragEnded()
+        pump()
+
+        let movedHRect = horizontalDivider.convert(horizontalDivider.bounds, to: window)
+        XCTAssertEqual(movedHRect.midY, 320, accuracy: 3.0, "Horizontal divider should follow dragged ratio")
+        XCTAssertTrue(window.hitTest(CGPoint(x: movedHRect.midX, y: 320), with: nil) === horizontalDivider)
+
+        // Double-tap reset returns both splits to 50/50.
+        verticalDivider.onResetRatio?()
+        horizontalDivider.onResetRatio?()
+        pump()
+
+        XCTAssertEqual(verticalDivider.convert(verticalDivider.bounds, to: window).midX, 550, accuracy: 2.0)
+        XCTAssertEqual(horizontalDivider.convert(horizontalDivider.bounds, to: window).midY, 400, accuracy: 2.0)
+    }
 }

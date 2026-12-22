@@ -226,6 +226,8 @@ enum MacCursorKind: UInt {
     case arrow = 0
     case iBeam = 1
     case pointingHand = 2
+    case resizeLeftRight = 3
+    case resizeUpDown = 4
 }
 
 @MainActor
