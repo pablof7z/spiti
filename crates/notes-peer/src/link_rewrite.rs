@@ -980,13 +980,11 @@ pub(crate) fn note_reference_targets(markdown: &str) -> Vec<String> {
     let (_, body) = split_verbatim_frontmatter(markdown);
     let mut open_fence = None;
     let mut paragraph = String::new();
-    let mut links = Vec::new();
-    let mut references = Vec::new();
+    let mut targets = Vec::new();
     for line in body.lines().chain(std::iter::once("")) {
         if inside_fenced_code(line, &mut open_fence) || line.trim().is_empty() {
             if !paragraph.is_empty() {
-                extract_internal_links_in_line(&paragraph.replace('\n', " "), &mut links, true);
-                references.extend(reference_link_targets(&paragraph));
+                targets.extend(paragraph_link_targets(&paragraph));
                 paragraph.clear();
             }
         } else {
@@ -995,8 +993,37 @@ pub(crate) fn note_reference_targets(markdown: &str) -> Vec<String> {
             paragraph.push('\n');
         }
     }
-    references.extend(links.into_iter().map(|link| link.target_path));
-    references
+    targets
+}
+
+fn paragraph_link_targets(paragraph: &str) -> Vec<String> {
+    let mut single_line_links = Vec::new();
+    for line in paragraph.lines() {
+        extract_internal_links_in_line(line, &mut single_line_links, true);
+    }
+    let mut targets = reference_link_targets(paragraph);
+    if paragraph.lines().nth(1).is_some() && paragraph.contains("](") {
+        // Read continued destinations without letting backticks in separate blocks
+        // hide any references recognized by the line scanner.
+        let mut flattened_links = Vec::new();
+        extract_internal_links_in_line(&paragraph.replace('\n', " "), &mut flattened_links, true);
+        let mut seen = std::collections::HashMap::new();
+        for link in &single_line_links {
+            *seen.entry(link.raw_syntax.as_str()).or_insert(0_u32) += 1;
+        }
+        for link in flattened_links {
+            if let Some(count) = seen
+                .get_mut(link.raw_syntax.as_str())
+                .filter(|count| **count > 0)
+            {
+                *count -= 1;
+            } else {
+                targets.push(link.target_path);
+            }
+        }
+    }
+    targets.extend(single_line_links.into_iter().map(|link| link.target_path));
+    targets
 }
 
 /// Include reference definitions when deciding whether it is safe to delete a target.

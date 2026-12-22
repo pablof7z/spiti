@@ -343,6 +343,7 @@ fn linked_note_delete_rechecks_references_before_committing_both_changes() -> Re
         "---\narchived: true\n---\n# Archived\n\n- [../topics/shared note.md]\n",
         "# Reference\n\n[Read the note][shared]\n\n[shared]: <../topics/shared note.md>\n",
         "# Multiline\n\n[Read the note](\n../topics/shared%20note.md\n)\n",
+        "# Heading with `\n- [Another](../topics/shared%20note.md) `\n",
     ] {
         peer.save_note(other.into(), other_text.into())?;
         assert!(!eligible()?);

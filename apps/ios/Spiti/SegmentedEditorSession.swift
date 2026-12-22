@@ -3021,7 +3021,7 @@ final class SegmentedEditorSession {
         guard let saved = try await store.deleteLinkedNote(target, from: source, base: base, body: body)
         else { return false }
 
-        if path == source {
+        if path == source, self.store === store {
             // Text undo cannot restore a deleted destination.
             closeOpenTypingUndoGroupIfNeeded()
             undoManager.removeAllActions()

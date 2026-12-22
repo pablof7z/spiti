@@ -93,7 +93,7 @@ struct SegmentedNoteEditor: View {
     @Environment(\.activeEditorTarget) private var activeEditorTarget
     @State private var revealedSwipeRow: UUID?
     @State private var session = SegmentedEditorSession()
-    @State private var deletionCandidates: (path: String, targets: Set<String>) = ("", [])
+    @State private var deletionCandidates: (storeID: ObjectIdentifier, path: String, targets: Set<String>)?
     @State private var initialLoadTracker = InitialLoadTracker()
     @State private var pluginSelectionBox = PluginSelectionBox()
     @State private var toolbarModeState = EditorToolbarModeState()
@@ -350,6 +350,7 @@ struct SegmentedNoteEditor: View {
             return overlay
         }()
         let resolvedAnchorRects = mergedAnchorRects()
+        let deletionStoreID = ObjectIdentifier(store)
         let deletionSource = allowsEditing && session.parsed.blocks.contains {
             if case .linkList = $0 { return true }
             return false
@@ -808,10 +809,13 @@ struct SegmentedNoteEditor: View {
                                     onRemoveItems: { itemIDs in
                                         session.removeLinkListItems(blockID: blockID, itemIDs: itemIDs)
                                     },
-                                    deletionCandidates: deletionCandidates.path == path ? deletionCandidates.targets : [],
+                                    deletionCandidates: deletionCandidates?.storeID == deletionStoreID && deletionCandidates?.path == path
+                                        ? (deletionCandidates?.targets ?? []) : [],
                                     onDeleteLinkedNote: { item, target in
                                         let saved = try await session.deleteLinkedNote(blockID: blockID, item: item, target: target)
-                                        deletionCandidates.targets.remove(target.path)
+                                        if deletionCandidates?.storeID == deletionStoreID, deletionCandidates?.path == path {
+                                            deletionCandidates?.targets.remove(target.path)
+                                        }
                                         return saved
                                     },
                                     onSelectRow: { itemID in
@@ -1503,13 +1507,13 @@ struct SegmentedNoteEditor: View {
                 .background(Color(uiColor: .systemBackground))
                 .task(id: deletionSource.map { "\(store.cacheNamespace)|\($0)|\(store.revisionTick)" }) {
                     guard let deletionSource else { return }
-                    if deletionCandidates.path == deletionSource {
+                    if deletionCandidates?.storeID == deletionStoreID, deletionCandidates?.path == deletionSource {
                         try? await Task.sleep(for: .milliseconds(300))
                         guard !Task.isCancelled else { return }
                     }
                     let eligible = await store.solelyLinkedNotes(from: deletionSource)
                     guard !Task.isCancelled else { return }
-                    deletionCandidates = (deletionSource, eligible)
+                    deletionCandidates = (deletionStoreID, deletionSource, eligible)
                 }
                 .onChange(of: session.scrollToBlockRequest?.token) { _, _ in
                     if let req = session.scrollToBlockRequest {
