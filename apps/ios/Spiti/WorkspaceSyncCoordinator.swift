@@ -671,7 +671,9 @@ final class WorkspaceSyncCoordinator: ObservableObject {
                 receiving: true,
                 notes: snapshot.download.flatMap { $0.total > 0 ? $0 : nil }
             )
-        } else if let remaining = snapshot.download, remaining.received < remaining.total {
+        } else if snapshot.phase != .synced,
+                  let remaining = snapshot.download,
+                  remaining.received < remaining.total {
             download.update(receiving: false, notes: remaining)
         } else if snapshot.download == nil, store.paths.isEmpty, snapshot.phase != .synced {
             download.update(receiving: false, notes: nil)

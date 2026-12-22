@@ -3854,7 +3854,7 @@ struct WorkspaceDownloadIndicator: View {
 
     var body: some View {
         Color.clear
-            .frame(width: 44, height: 18)
+            .frame(width: 24, height: 18)
             .overlay {
                 if let status = download.status {
                     indicator(for: status)
@@ -3870,10 +3870,6 @@ struct WorkspaceDownloadIndicator: View {
             if !status.isReceiving {
                 Image(systemName: "clock")
                     .font(.footnote)
-            } else if let notes = status.notes, notes.total > 0 {
-                ProgressView(value: Double(notes.received), total: Double(notes.total))
-                    .progressViewStyle(.linear)
-                    .tint(Color.secondary)
             } else {
                 ProgressView()
                     .controlSize(.small)

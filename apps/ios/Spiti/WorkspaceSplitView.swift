@@ -598,7 +598,7 @@ struct WorkspaceSplitView: View {
                     onOpenSettings: onShowSettings,
                     onOpenGroupInNewWindow: onOpenGroupInNewWindow
                 )
-                .padding(.trailing, 52)
+                .padding(.trailing, 32)
                 .overlay(alignment: .trailing) {
                     WorkspaceDownloadIndicator(download: sync.download)
                 }
