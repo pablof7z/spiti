@@ -15,6 +15,7 @@ enum CommandID {
     static let insertInlineView = "note.insert-inline-view"
     static let insertKanbanColumn = "kanban.insert-column"
     static let settings = "app.settings"
+    static let resetAllHotkeys = "settings.reset-all-hotkeys"
     static let addDevice = "app.add-device"
     static let close = "window.close"
     static let newWindow = "window.new"

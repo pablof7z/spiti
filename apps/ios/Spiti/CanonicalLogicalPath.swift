@@ -46,6 +46,28 @@ struct CanonicalLogicalPath: Codable, Hashable, Sendable, CustomStringConvertibl
         logicalPathAncestors(path: authoredPath).map(Self.init)
     }
 
+    /// Returns `true` when `self` equals `ancestor` or sits anywhere beneath `ancestor`.
+    func isEqualOrDescendant(of ancestor: CanonicalLogicalPath) -> Bool {
+        if self == ancestor || ancestor.isRoot {
+            return true
+        }
+        return ancestors.contains(ancestor)
+    }
+
+    /// Rewrites `self` when it equals or sits beneath `oldAncestor`, replacing that prefix with `newAncestor`.
+    func replacingAncestor(_ oldAncestor: CanonicalLogicalPath, with newAncestor: CanonicalLogicalPath) -> CanonicalLogicalPath? {
+        guard !oldAncestor.isRoot else { return nil }
+        if self == oldAncestor {
+            return newAncestor
+        }
+        guard ancestors.contains(oldAncestor) else { return nil }
+        let suffix = String(rawValue.dropFirst(oldAncestor.rawValue.count))
+        if newAncestor.isRoot {
+            return CanonicalLogicalPath(suffix)
+        }
+        return CanonicalLogicalPath(newAncestor.rawValue + suffix)
+    }
+
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.rawValue == rhs.rawValue
     }

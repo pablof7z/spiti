@@ -153,7 +153,6 @@
 		90F85A01E6800C2903F31426 /* TerminalPluginTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 981629A03A4EBF1EB6774B62 /* TerminalPluginTests.swift */; };
 		9115C3DE2EBC23D1B3999131 /* MacUnsandboxedMigrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53351777B506FF5B268DC7E8 /* MacUnsandboxedMigrationTests.swift */; };
 		98199606CFBDFCA00D652BA8 /* PhotoViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B59AAE707F418012E172FCF /* PhotoViews.swift */; };
-		98C6E2698872295752865574 /* HotkeysSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83420755A31FF20C00FD4E34 /* HotkeysSettingsView.swift */; };
 		99F81D69928C4F1A6C617678 /* AppleCalendarMirror.swift in Sources */ = {isa = PBXBuildFile; fileRef = 827CAA136DD82436E840051A /* AppleCalendarMirror.swift */; };
 		9B909222EFC9E113AEE1540F /* WorkspaceScope.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CE6BEE683BCCB75DD8327DF /* WorkspaceScope.swift */; };
 		9CEF89AFDE3F1A6D40C01E3B /* NotesPeerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00242382F0F1694981396D8E /* NotesPeerTests.swift */; };
@@ -407,7 +406,6 @@
 		82779E2E39EEAED594B7CCDE /* KeymapStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeymapStoreTests.swift; sourceTree = "<group>"; };
 		827CAA136DD82436E840051A /* AppleCalendarMirror.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleCalendarMirror.swift; sourceTree = "<group>"; };
 		82E5480D376C41F0C5DFAB52 /* AppleCalendarMirrorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleCalendarMirrorTests.swift; sourceTree = "<group>"; };
-		83420755A31FF20C00FD4E34 /* HotkeysSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HotkeysSettingsView.swift; sourceTree = "<group>"; };
 		84A8A810B8A17E647C3F3F0D /* SpitiMacBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpitiMacBridge.swift; sourceTree = "<group>"; };
 		85C0FE301BF7703AEC693A53 /* CodeSyntaxHighlighterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeSyntaxHighlighterTests.swift; sourceTree = "<group>"; };
 		8868BFAB60D1D0F4015CD329 /* SpitiTerminalPlugin */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SpitiTerminalPlugin; path = ../../plugins/terminal/SpitiTerminalPlugin; sourceTree = SOURCE_ROOT; };
@@ -586,7 +584,6 @@
 				A10551B1E05488029166EE94 /* GroupRegistry.swift */,
 				24016E22F042F830E483FD7C /* HashtagColor.swift */,
 				B26DE8F084DEAC9850647207 /* HotkeyCapture.swift */,
-				83420755A31FF20C00FD4E34 /* HotkeysSettingsView.swift */,
 				640C8C25CFDD76083E14B66F /* HouseholdRoster.swift */,
 				CA5B2D1542874C2EA00E1538 /* IdleRenderReview.swift */,
 				FBC3E3CC8981A1040FA60017 /* InviteViews.swift */,
@@ -1162,7 +1159,6 @@
 				45659B1FC2F68065D5781618 /* GroupRegistry.swift in Sources */,
 				367D3E0D53A2FE999D9CF476 /* HashtagColor.swift in Sources */,
 				8A78C26317C3D864820E905C /* HotkeyCapture.swift in Sources */,
-				98C6E2698872295752865574 /* HotkeysSettingsView.swift in Sources */,
 				C2DF388D9E054DF1C6D87194 /* HouseholdRoster.swift in Sources */,
 				76F68473AA3C1827440552DC /* IdleRenderReview.swift in Sources */,
 				14C624E56CC99DF366DCA24B /* InviteViews.swift in Sources */,

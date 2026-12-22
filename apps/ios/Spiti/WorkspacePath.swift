@@ -282,6 +282,31 @@ struct WorkspaceWebAddress: Equatable {
 enum OpenableWorkspaceAddress {
     case web(WorkspaceWebAddress)
     case external(URL)
+
+    static func parse(_ input: String) -> Self? {
+        guard let address = workspaceLinkOpenableUri(target: input),
+              let url = URL(string: address) else { return nil }
+        switch url.scheme?.lowercased() {
+        case "http", "https":
+            return .web(WorkspaceWebAddress(url: url))
+        default:
+            return .external(url)
+        }
+    }
+
+    private static let registeredAppSchemes: Set<String> = {
+        let types = Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]] ?? []
+        return Set(types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }.map { $0.lowercased() })
+    }()
+
+    static func isRegisteredAppScheme(_ scheme: String) -> Bool {
+        registeredAppSchemes.contains(scheme.lowercased())
+    }
+
+    static func hasReservedScheme(_ input: String) -> Bool {
+        guard let colon = input.firstIndex(of: ":") else { return false }
+        return isRegisteredAppScheme(String(input[..<colon])) || workspaceLinkHasReservedUriScheme(target: input)
+    }
 }
 
 enum WorkspacePath {
@@ -341,20 +366,9 @@ enum WorkspacePath {
         target.contains(":") && workspaceLinkHasUriScheme(target: target)
     }
 
-    static func absoluteAddress(from input: String) -> OpenableWorkspaceAddress? {
-        guard let address = workspaceLinkOpenableUri(target: input),
-              let url = URL(string: address) else { return nil }
-        switch url.scheme?.lowercased() {
-        case "http", "https":
-            return .web(WorkspaceWebAddress(url: url))
-        default:
-            return .external(url)
-        }
-    }
-
     /// Returns an absolute HTTP(S) URL for a browser pane.
     static func webURL(from target: String) -> URL? {
-        guard case .web(let address) = absoluteAddress(from: target) else { return nil }
+        guard case .web(let address) = OpenableWorkspaceAddress.parse(target) else { return nil }
         return address.url
     }
 
@@ -379,68 +393,32 @@ enum WorkspacePath {
     static func navigableWebURL(from input: String) -> URL? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
-        return webURL(from: trimmed) ?? bareWebAddress(from: trimmed, context: .browserLocation)?.url
+        return webURL(from: trimmed) ?? bareWebAddress(from: trimmed)?.url
     }
 
-    private static let registeredURLSchemes: Set<String> = {
-        let types = Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]] ?? []
-        return Set(types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }.map { $0.lowercased() })
-    }()
-
-    static func isAppURLScheme(_ scheme: String) -> Bool {
-        registeredURLSchemes.contains(scheme.lowercased())
+    static func isLocalWebHost(_ host: String) -> Bool {
+        host == "localhost" || host == "127.0.0.1" || host == "::1" ||
+            host == "[::1]" || host.hasSuffix(".local")
     }
 
-    static func hasReservedURIScheme(_ input: String) -> Bool {
-        guard let colon = input.firstIndex(of: ":") else { return false }
-        return isAppURLScheme(String(input[..<colon])) || workspaceLinkHasReservedUriScheme(target: input)
-    }
-
-    enum WebAddressContext {
-        case browserLocation
-        case launcher
-    }
-
-    /// The browser location field expects a host. The launcher also accepts explicit URI schemes.
-    static func bareWebAddress(from input: String, context: WebAddressContext) -> WorkspaceWebAddress? {
+    static func bareWebAddress(from input: String) -> WorkspaceWebAddress? {
         guard !input.isEmpty, !input.contains("://"),
               input.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
-              !hasReservedURIScheme(input) else {
+              !OpenableWorkspaceAddress.hasReservedScheme(input) else {
             return nil
         }
         let authority = input.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
         let bareHost = authority.hasPrefix("[")
             ? authority.prefix(through: authority.firstIndex(of: "]") ?? authority.startIndex).lowercased()
             : authority.prefix { $0 != ":" }.lowercased()
-        let isLocalHost = bareHost == "localhost" || bareHost == "[::1]" ||
-            bareHost.hasSuffix(".local") || bareHost == "127.0.0.1"
+        let isLocalHost = isLocalWebHost(bareHost)
         let scheme = isLocalHost ? "http" : "https"
-        guard case .web(let candidate) = absoluteAddress(from: "\(scheme)://\(input)"),
-              candidate.url.user == nil, let host = candidate.url.host?.lowercased() else {
+        guard case .web(let candidate) = OpenableWorkspaceAddress.parse("\(scheme)://\(input)"),
+              candidate.url.user == nil, let host = candidate.url.host,
+              isLocalHost || host.contains(".") || candidate.url.port != nil else {
             return nil
         }
-        let hasPort = candidate.url.port != nil
-        let hasDot = host.contains(".")
-        switch context {
-        case .browserLocation:
-            guard isLocalHost || hasDot || hasPort else { return nil }
-        case .launcher:
-            if host.hasSuffix(".md") && !hasPort { return nil }
-            if !isLocalHost && !hasPort && !isIPv4Host(host) {
-                let labels = host.split(separator: ".", omittingEmptySubsequences: false)
-                guard labels.count >= 2, labels.allSatisfy({ !$0.isEmpty }),
-                      let suffix = labels.last, suffix.count >= 2,
-                      suffix.allSatisfy({ $0.isASCII && $0.isLetter }) else {
-                    return nil
-                }
-            }
-        }
         return candidate
-    }
-
-    private static func isIPv4Host(_ host: String) -> Bool {
-        let octets = host.split(separator: ".", omittingEmptySubsequences: false)
-        return octets.count == 4 && octets.allSatisfy { UInt8($0) != nil }
     }
 
     static func displayHost(for url: URL) -> String {

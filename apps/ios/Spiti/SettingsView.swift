@@ -23,9 +23,7 @@ enum AvatarInitials {
 
 enum SettingsDestination: Hashable {
     case profile
-    case appearance
-    case editor // Mac Catalyst only
-    case hotkeys
+    case editor
     case groups
     case devices
     case storage // Mac Catalyst only
@@ -146,36 +144,14 @@ struct SettingsView: View {
                         .accessibilityIdentifier("settings-devices-row")
                     }
 
-                    NavigationLink(value: SettingsDestination.appearance) {
+                    NavigationLink(value: SettingsDestination.editor) {
                         HStack(spacing: 10) {
-                            SettingsIconBadge(systemImage: "textformat.size", color: .purple, size: 24)
-                            Text("Appearance")
+                            SettingsIconBadge(systemImage: "square.and.pencil", color: .purple, size: 24)
+                            Text("Editor")
                                 .foregroundStyle(Color(.label))
                         }
                     }
-                    .accessibilityIdentifier("settings-appearance-row")
-
-                    if DevicePlatform.isMac {
-                        NavigationLink(value: SettingsDestination.editor) {
-                            HStack(spacing: 10) {
-                                SettingsIconBadge(systemImage: "square.and.pencil", color: Color(.secondaryLabel), size: 24)
-                                Text("Editor")
-                                    .foregroundStyle(Color(.label))
-                            }
-                        }
-                        .accessibilityIdentifier("settings-editor-row")
-                    }
-
-                    if DevicePlatform.supportsHotkeysUI {
-                        NavigationLink(value: SettingsDestination.hotkeys) {
-                            HStack(spacing: 10) {
-                                SettingsIconBadge(systemImage: "keyboard", color: .indigo, size: 24)
-                                Text("Hotkeys")
-                                    .foregroundStyle(Color(.label))
-                            }
-                        }
-                        .accessibilityIdentifier("settings-hotkeys-row")
-                    }
+                    .accessibilityIdentifier("settings-editor-row")
 
                     if DevicePlatform.isMac {
                         NavigationLink(value: SettingsDestination.storage) {
@@ -235,7 +211,7 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
         } detail: {
             NavigationStack {
-                detailContent(for: selection ?? (sync.sharingEnabled ? .groups : .appearance))
+                detailContent(for: selection ?? (sync.sharingEnabled ? .groups : .editor))
                     .toolbar {
                         if !DevicePlatform.isMac {
                             ToolbarItem(placement: .topBarTrailing) {
@@ -258,12 +234,8 @@ struct SettingsView: View {
         switch destination {
         case .profile:
             ProfileSettingsView(store: store, sync: sync)
-        case .appearance:
-            AppearanceSettingsView(store: store, sync: sync)
         case .editor:
-            EditorSettingsView(preferences: .shared)
-        case .hotkeys:
-            HotkeysSettingsView(keymap: .shared)
+            EditorSettingsView(store: store, sync: sync, preferences: .shared, keymap: .shared)
         case .groups:
             GroupsListView(
                 store: store,
@@ -407,34 +379,18 @@ struct SettingsView: View {
                     }
 
                     NavigationLink {
-                        AppearanceSettingsView(store: store, sync: sync)
+                        EditorSettingsView(store: store, sync: sync, preferences: .shared, keymap: .shared)
                     } label: {
                         HStack(spacing: 12) {
-                            SettingsIconBadge(systemImage: "textformat.size", color: .purple)
-                            Text("Appearance")
+                            SettingsIconBadge(systemImage: "square.and.pencil", color: .purple)
+                            Text("Editor")
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.7)
                                 .padding(.vertical, 2)
                         }
                     }
-                    .accessibilityIdentifier("settings-appearance-row")
-
-                    if DevicePlatform.supportsHotkeysUI {
-                        NavigationLink {
-                            HotkeysSettingsView(keymap: .shared)
-                        } label: {
-                            HStack(spacing: 12) {
-                                SettingsIconBadge(systemImage: "keyboard", color: .indigo)
-                                Text("Hotkeys")
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.7)
-                                    .padding(.vertical, 2)
-                            }
-                        }
-                        .accessibilityIdentifier("settings-hotkeys-row")
-                    }
+                    .accessibilityIdentifier("settings-editor-row")
 
                     NavigationLink {
                         NostrSettingsView(localStore: store.pluginHost.localStore)
@@ -2324,29 +2280,26 @@ struct ChooseNotesFolderButton: View {
 }
 
 struct EditorSettingsView: View {
-    @ObservedObject var preferences: EditorPreferencesStore
-
-    var body: some View {
-        List {
-            Section("Toolbar") {
-                Picker("Mac Editor Toolbar", selection: $preferences.toolbarPlacement) {
-                    ForEach(MacEditorToolbarPlacement.allCases) { placement in
-                        Text(placement.displayName).tag(placement)
-                    }
-                }
-                .accessibilityIdentifier("settings-editor-toolbar-picker")
-            }
-        }
-        .listStyle(.insetGrouped)
-        .navigationTitle("Editor")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-struct AppearanceSettingsView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
+    @ObservedObject var preferences: EditorPreferencesStore
+    @ObservedObject var keymap: KeymapStore
     @State private var errorMessage: String?
+
+    #if targetEnvironment(macCatalyst)
+    private static let navigationModifierChordChoices: [NavigationModifiers?] = [
+        nil,
+        [.command],
+        [.shift],
+        [.option],
+        [.control],
+        [.command, .shift],
+        [.command, .option],
+        [.shift, .option],
+        [.control, .shift],
+        [.control, .option],
+    ]
+    #endif
 
     private var currentAppFont: FontSetting {
         store.appFontSetting
@@ -2458,6 +2411,29 @@ struct AppearanceSettingsView: View {
                 }
             }
 
+            #if targetEnvironment(macCatalyst)
+            Section("Toolbar") {
+                Picker("Mac Editor Toolbar", selection: $preferences.toolbarPlacement) {
+                    ForEach(MacEditorToolbarPlacement.allCases) { placement in
+                        Text(placement.displayName).tag(placement)
+                    }
+                }
+                .accessibilityIdentifier("settings-editor-toolbar-picker")
+            }
+
+            Section("Navigation Modifiers") {
+                ForEach(NavigationModifierAction.allCases) { action in
+                    navigationModifierRow(for: action)
+                }
+                if keymap.hasCustomizedNavigationModifiers {
+                    Button("Reset Navigation Modifiers") {
+                        keymap.resetNavigationModifiers()
+                    }
+                    .accessibilityIdentifier("hotkeys-reset-navigation-modifiers")
+                }
+            }
+            #endif
+
             if let errorMessage {
                 Section {
                     Text(errorMessage)
@@ -2467,9 +2443,55 @@ struct AppearanceSettingsView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("Appearance")
+        .navigationTitle("Editor")
         .navigationBarTitleDisplayMode(.inline)
     }
+
+    #if targetEnvironment(macCatalyst)
+    @ViewBuilder
+    private func navigationModifierRow(for action: NavigationModifierAction) -> some View {
+        let current = keymap.navigationModifiers.modifiers(for: action)
+        let choices: [NavigationModifiers?] = {
+            if let current, !Self.navigationModifierChordChoices.contains(current) {
+                return Self.navigationModifierChordChoices + [current]
+            }
+            return Self.navigationModifierChordChoices
+        }()
+        let selection = Binding<NavigationModifiers?>(
+            get: { keymap.navigationModifiers.modifiers(for: action) },
+            set: { keymap.setNavigationModifiers($0, for: action) }
+        )
+
+        Picker(selection: selection) {
+            ForEach(choices, id: \.self) { choice in
+                if let choice {
+                    Text(choice.displaySymbols)
+                        .tag(Optional(choice))
+                } else {
+                    Text("None")
+                        .tag(Optional<NavigationModifiers>.none)
+                }
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(action.title)
+                    if current != action.defaultModifiers {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 6, height: 6)
+                            .accessibilityLabel("Customized")
+                    }
+                }
+                Text("Open \(action.feedforwardSuffix)")
+                    .font(.caption)
+                    .foregroundStyle(HighContrastTint.secondaryText)
+            }
+        }
+        .pickerStyle(.menu)
+        .accessibilityIdentifier("hotkey-nav-modifier-\(action.rawValue)")
+    }
+    #endif
 
     private func isScopePathDirectory(_ scopePath: String) -> Bool {
         if scopePath == "/" { return true }

@@ -434,7 +434,7 @@ enum WorkspaceNavigator {
         inferring browserAddress: WorkspaceWebAddress? = nil,
         pluginResolution: (URL) -> PluginURLResolution = { _ in .unhandled }
     ) -> ResolvedWorkspaceURL? {
-        switch WorkspacePath.absoluteAddress(from: address) {
+        switch OpenableWorkspaceAddress.parse(address) {
         case .web(let web):
             return ResolvedWorkspaceURL(url: web.url, destination: .browser)
         case .external(let url):
@@ -459,7 +459,7 @@ enum WorkspaceNavigator {
         pluginHost: SpitiPluginHost
     ) -> ResolvedWorkspaceURL? {
         resolveURL(address, inferring: browserAddress) { url in
-            if let scheme = url.scheme, WorkspacePath.isAppURLScheme(scheme) {
+            if let scheme = url.scheme, OpenableWorkspaceAddress.isRegisteredAppScheme(scheme) {
                 return .system
             }
             return pluginHost.resolvePluginURL(url)

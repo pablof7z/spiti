@@ -996,16 +996,30 @@ enum LauncherRanker {
 
     static func classifyURL(_ query: String) -> LauncherURLInput? {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let web = WorkspacePath.bareWebAddress(from: trimmed, context: .launcher)
+        let web = inferredBrowserAddress(from: trimmed)
         if web == nil {
             guard WorkspacePath.isExternalURL(trimmed), let colon = trimmed.firstIndex(of: ":") else { return nil }
             // A word followed by a colon and a space is also common in titles and commands.
             if trimmed[trimmed.index(after: colon)...].first?.isWhitespace == true,
-               !WorkspacePath.hasReservedURIScheme(trimmed) {
+               !OpenableWorkspaceAddress.hasReservedScheme(trimmed) {
                 return nil
             }
         }
         return LauncherURLInput(text: trimmed, browserAddress: web)
+    }
+
+    private static func inferredBrowserAddress(from query: String) -> WorkspaceWebAddress? {
+        guard let address = WorkspacePath.bareWebAddress(from: query),
+              let host = address.url.host?.lowercased() else { return nil }
+        if address.url.port != nil || WorkspacePath.isLocalWebHost(host) { return address }
+        // A bare Markdown filename belongs to workspace search.
+        if host.hasSuffix(".md") { return nil }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        if labels.count == 4 && labels.allSatisfy({ UInt8($0) != nil }) { return address }
+        guard labels.count >= 2, labels.allSatisfy({ !$0.isEmpty }),
+              let suffix = labels.last, suffix.count >= 2,
+              suffix.allSatisfy({ $0.isASCII && $0.isLetter }) else { return nil }
+        return address
     }
 
     static func resolveInput(

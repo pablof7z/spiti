@@ -8,6 +8,8 @@ use loro::{LoroDoc, LoroValue};
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
+pub(crate) const MEMBER_REFERENCE_SCHEME: &str = "household-member";
+
 /// Dedicated singleton CRDT room storing the workspace's property type registry.
 /// Completely separate from `SETTINGS_ROOM` (`SettingsCatalog` / `.settings.json`).
 pub const PROPERTY_SCHEMA_ROOM: &str = "property_schema";
@@ -335,7 +337,7 @@ pub fn history_property_values(history: &crate::history::NoteMetadata) -> HashMa
         ),
     ] {
         if let Some(id) = member {
-            let reference = format!("household-member:{id}");
+            let reference = format!("{MEMBER_REFERENCE_SCHEME}:{id}");
             let value = match name.map(str::trim).filter(|name| !name.is_empty()) {
                 Some(name) => {
                     let label = name
@@ -891,7 +893,10 @@ pub fn parse_member_reference(s: &str) -> Option<(String, Option<String>)> {
         Uuid::parse_str(trimmed).ok().map(|u| u.to_string())
     };
     let trimmed = s.trim();
-    if let Some(id_str) = trimmed.strip_prefix("household-member:") {
+    if let Some(id_str) = trimmed
+        .strip_prefix(MEMBER_REFERENCE_SCHEME)
+        .and_then(|reference| reference.strip_prefix(':'))
+    {
         let id = parse_id(id_str)?;
         return Some((id, None));
     }
