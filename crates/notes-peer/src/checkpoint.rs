@@ -388,12 +388,18 @@ impl FileCatalog {
         archived
     }
 
-    pub fn archive_ancestors(&self) -> HashMap<String, String> {
+    pub fn archive_ancestors(
+        &self,
+        scope: &crate::path_scope::PathScope,
+    ) -> HashMap<String, String> {
         self.paths
             .iter()
+            .filter(|path| scope.matches_workspace_path(path, &self.resolver))
             .filter_map(|path| {
-                self.archive_ancestor(path)
-                    .map(|ancestor| (path.as_str().to_owned(), ancestor.as_str().to_owned()))
+                let ancestor = self.archive_ancestor(path)?;
+                scope
+                    .matches_workspace_path(ancestor, &self.resolver)
+                    .then(|| (path.as_str().to_owned(), ancestor.as_str().to_owned()))
             })
             .collect()
     }
@@ -1434,6 +1440,7 @@ impl CheckpointStore {
         &self,
         catalog: &FileCatalog,
         raw: &str,
+        scope: &crate::path_scope::PathScope,
     ) -> Result<Option<crate::view_definition::ViewDefinition>> {
         use crate::view_definition::ViewDefinition;
         let root = WorkspacePath::parse("README.md")?;
@@ -1444,6 +1451,9 @@ impl CheckpointStore {
         else {
             return Ok(None);
         };
+        if !scope.matches_workspace_path(&entry.path, catalog.resolver()) {
+            return Ok(None);
+        }
         let document = self.load(&entry.room)?.document;
         let directory = catalog
             .resolver()

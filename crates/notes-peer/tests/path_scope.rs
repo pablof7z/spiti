@@ -179,6 +179,13 @@ async fn full_and_scoped_peers_sync_in_scope_bidirectionally_and_exclude_out_of_
         ]
     );
 
+    let mut visible_paths = scoped.file_visibility()?.active_paths;
+    visible_paths.sort();
+    assert_eq!(visible_paths, scoped_note_paths);
+    let mut editor_snapshot_paths = scoped.local_editor_snapshot()?.visibility.active_paths;
+    editor_snapshot_paths.sort();
+    assert_eq!(editor_snapshot_paths, scoped_note_paths);
+
     // Out-of-scope note rooms, settings rooms, plugin rooms, and blobs NEVER arrived on disk.
     let root_id = note_id_for_path(&founder_db, "README.md")?;
     let in_scope_id = note_id_for_path(&founder_db, "Journal/2026-12-21.md")?;

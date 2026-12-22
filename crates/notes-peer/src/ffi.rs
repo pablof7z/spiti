@@ -120,14 +120,15 @@ pub struct PeerFileVisibility {
     pub archive_ancestors: HashMap<String, String>,
 }
 
-impl From<&crate::checkpoint::FileCatalog> for PeerFileVisibility {
-    fn from(files: &crate::checkpoint::FileCatalog) -> Self {
+impl PeerFileVisibility {
+    fn for_scope(files: &crate::checkpoint::FileCatalog, scope: &PathScope) -> Self {
         Self {
             active_paths: files
                 .active_paths()
+                .filter(|path| scope.matches_workspace_path(path, files.resolver()))
                 .map(|path| path.as_str().to_owned())
                 .collect(),
-            archive_ancestors: files.archive_ancestors(),
+            archive_ancestors: files.archive_ancestors(scope),
         }
     }
 }
@@ -1457,7 +1458,10 @@ impl LocalNotes {
         let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
         let catalog = store.file_catalog().map_err(|_| WorkspaceError::Read)?;
         let summaries = self.peer.presence.group_summaries();
-        Ok(Self::active_presence(&catalog, summaries))
+        let own_scope = self
+            .own_scope_locked(&store)
+            .map_err(|_| WorkspaceError::Read)?;
+        Ok(Self::active_presence(&catalog, &own_scope, summaries))
     }
 
     pub fn publish_external_presence(
@@ -1529,7 +1533,7 @@ impl LocalNotes {
             )?;
             Ok(PeerWorkspaceSnapshot {
                 notes,
-                visibility: (&files).into(),
+                visibility: PeerFileVisibility::for_scope(&files, &self.own_scope_locked(&store)?),
                 roster: self
                     .roster_from_people(context.people.as_ref(), context.local_npub.as_deref()),
                 property_types: context.property_types,
@@ -1545,7 +1549,10 @@ impl LocalNotes {
         (|| -> Result<_> {
             let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
             let files = store.file_catalog()?;
-            Ok((&files).into())
+            Ok(PeerFileVisibility::for_scope(
+                &files,
+                &self.own_scope_locked(&store)?,
+            ))
         })()
         .map_err(|_| WorkspaceError::Read)
     }
@@ -1563,10 +1570,11 @@ impl LocalNotes {
                 .collect::<Result<Vec<_>>>()?;
             let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
             let context = self.property_read_context(&store)?;
+            let own_scope = self.own_scope_locked(&store)?;
             let rooms = paths
                 .iter()
                 .map(|path| {
-                    let entry = editor_note_entry(&store, path)?;
+                    let entry = editor_note_entry(&store, path, &own_scope)?;
                     Ok((format!("note/{}", entry.document), path))
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -1586,7 +1594,10 @@ impl LocalNotes {
                 })
             });
             let visibility = if scope_changed {
-                Some(PeerFileVisibility::from(&store.file_catalog()?))
+                Some(PeerFileVisibility::for_scope(
+                    &store.file_catalog()?,
+                    &own_scope,
+                ))
             } else {
                 None
             };
@@ -2226,6 +2237,7 @@ impl LocalNotes {
 
     fn active_presence(
         catalog: &crate::checkpoint::FileCatalog,
+        scope: &PathScope,
         summaries: Vec<crate::presence::NotePresenceSummary>,
     ) -> Vec<PeerNotePresence> {
         if summaries.is_empty() {
@@ -2233,6 +2245,7 @@ impl LocalNotes {
         }
         let notes: HashMap<_, _> = catalog
             .active()
+            .filter(|note| scope.matches_workspace_path(&note.path, catalog.resolver()))
             .map(|note| (note.room.as_str(), &note.path))
             .collect();
         summaries
@@ -2329,22 +2342,15 @@ impl LocalNotes {
         let roster = self.roster_from_people(group.people.as_ref(), group.local_npub.as_deref());
         let catalog = store.file_catalog()?;
         let own_scope = self.own_scope_locked(&store)?;
-        let mut presence =
-            Self::active_presence(&catalog, group.presence.values().cloned().collect());
-        presence.retain(|entry| {
-            WorkspacePath::parse_normalized(&entry.path)
-                .is_ok_and(|path| own_scope.matches_workspace_path(&path, catalog.resolver()))
-        });
+        let presence = Self::active_presence(
+            &catalog,
+            &own_scope,
+            group.presence.values().cloned().collect(),
+        );
         let view_definitions = view_path
             .map(|path| {
                 crate::view_definition::capture_view_definitions(path, |definition| {
-                    if WorkspacePath::parse_normalized(definition).is_ok_and(|path| {
-                        own_scope.matches_workspace_path(&path, catalog.resolver())
-                    }) {
-                        store.read_view_definition(&catalog, definition)
-                    } else {
-                        Ok(None)
-                    }
+                    store.read_view_definition(&catalog, definition, &own_scope)
                 })
             })
             .transpose()?
