@@ -44,3 +44,14 @@ plugins:
     swift_tests: plugins/terminal/SpitiTerminalPlugin/Tests/SpitiTerminalPluginTests
     platforms: [macos]
     test_only: false
+
+  - id: tts29
+    swift_package: plugins/tts29/SpitiTTS29Plugin
+    swift_module: SpitiTTS29Plugin
+    swift_class: TTS29UIPlugin
+    swift_process_state_class: ProcessState
+    swift_tests: plugins/tts29/SpitiTTS29Plugin/Tests/SpitiTTS29PluginTests
+    platforms: [macos]
+    macos_entitlements:
+      home_relative_read_only: ["/Library/Application Support/TTS29/"]
+    test_only: false

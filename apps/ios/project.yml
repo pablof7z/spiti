@@ -16,6 +16,8 @@ packages:
     path: ../../plugins/pad/SpitiPadPlugin
   SpitiTerminalPlugin:
     path: ../../plugins/terminal/SpitiTerminalPlugin
+  SpitiTTS29Plugin:
+    path: ../../plugins/tts29/SpitiTTS29Plugin
 configs:
   Debug: debug
   Release: release
@@ -50,6 +52,9 @@ targets:
         product: SpitiPadPlugin
       - package: SpitiTerminalPlugin
         product: SpitiTerminalPlugin
+        platformFilter: macOS
+      - package: SpitiTTS29Plugin
+        product: SpitiTTS29Plugin
         platformFilter: macOS
     info:
       path: Spiti/Info.plist
@@ -122,6 +127,7 @@ targets:
       - path: SpitiTests
       - path: ../../plugins/mosaico/ios/Tests/SpitiMosaicoPluginTests
       - path: ../../plugins/terminal/SpitiTerminalPlugin/Tests/SpitiTerminalPluginTests
+      - path: ../../plugins/tts29/SpitiTTS29Plugin/Tests/SpitiTTS29PluginTests
     dependencies:
       - target: Spiti
       - package: NotesPeer
@@ -136,6 +142,9 @@ targets:
         product: SpitiPadPlugin
       - package: SpitiTerminalPlugin
         product: SpitiTerminalPlugin
+        platformFilter: macOS
+      - package: SpitiTTS29Plugin
+        product: SpitiTTS29Plugin
         platformFilter: macOS
     settings:
       base:

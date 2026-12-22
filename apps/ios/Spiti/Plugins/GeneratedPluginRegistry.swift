@@ -7,12 +7,18 @@ import SpitiPadPlugin
 #if targetEnvironment(macCatalyst) || os(macOS)
 import SpitiTerminalPlugin
 #endif
+#if targetEnvironment(macCatalyst) || os(macOS)
+import SpitiTTS29Plugin
+#endif
 
 @MainActor
 enum GeneratedPluginRegistry {
     private static let processState0 = MosaicoUIPlugin.ProcessState()
     #if targetEnvironment(macCatalyst) || os(macOS)
     private static let processState2 = TerminalUIPlugin.ProcessState()
+    #endif
+    #if targetEnvironment(macCatalyst) || os(macOS)
+    private static let processState3 = TTS29UIPlugin.ProcessState()
     #endif
 
     static func compiledUIPlugins() -> [any SpitiUIPlugin] {
@@ -21,6 +27,9 @@ enum GeneratedPluginRegistry {
         plugins.append(PadUIPlugin())
         #if targetEnvironment(macCatalyst) || os(macOS)
         plugins.append(TerminalUIPlugin(processState: processState2))
+        #endif
+        #if targetEnvironment(macCatalyst) || os(macOS)
+        plugins.append(TTS29UIPlugin(processState: processState3))
         #endif
         return plugins
     }

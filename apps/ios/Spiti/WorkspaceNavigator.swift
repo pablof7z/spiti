@@ -445,6 +445,9 @@ enum WorkspaceNavigator {
             return
         }
         if WorkspacePath.isExternalURL(target), let url = URL(string: target) {
+            if store.pluginHost.handlePluginURL(url) {
+                return
+            }
             openExternalURL(url, surface: surface, openURL: openURL, openWebLink: openWebLink)
             return
         }
@@ -455,6 +458,9 @@ enum WorkspaceNavigator {
                 return
             }
             if let url = URL(string: rawURL) {
+                if store.pluginHost.handlePluginURL(url) {
+                    return
+                }
                 openExternalURL(url, surface: surface, openURL: openURL, openWebLink: openWebLink)
             }
         case .note(let resolved):

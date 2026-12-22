@@ -475,6 +475,16 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         }
     }
 
+    func handlePluginURL(_ url: URL) -> Bool {
+        for plugin in enabledUIPlugins {
+            guard let handler = plugin as? any PluginURLHandling else { continue }
+            if handler.handleURL(url, context: self) {
+                return true
+            }
+        }
+        return false
+    }
+
     func acceptsBlockFocus(language: String, source: String, allowsEditing: Bool) -> Bool {
         let lower = language.lowercased()
         for plugin in enabledUIPlugins {
