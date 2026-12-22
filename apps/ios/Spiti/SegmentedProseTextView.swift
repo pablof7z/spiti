@@ -44,6 +44,37 @@ final class SegmentedPillLayoutManager: NSLayoutManager {
     weak var ownerTextView: UITextView?
     private(set) var sideTableDecorations: [SideTableDecoration] = []
 
+    var concealedCharacters: [NSRange] = [] {
+        didSet {
+            guard oldValue != concealedCharacters, let storage = textStorage else { return }
+            for range in oldValue + concealedCharacters {
+                let clipped = NSIntersectionRange(range, NSRange(location: 0, length: storage.length))
+                if clipped.length > 0 { invalidateDisplay(forCharacterRange: clipped) }
+            }
+        }
+    }
+
+    override func drawGlyphs(forGlyphRange glyphs: NSRange, at origin: CGPoint) {
+        guard !concealedCharacters.isEmpty, let storage = textStorage else {
+            super.drawGlyphs(forGlyphRange: glyphs, at: origin)
+            return
+        }
+        var start = glyphs.location
+        for characters in concealedCharacters {
+            let clipped = NSIntersectionRange(characters, NSRange(location: 0, length: storage.length))
+            guard clipped.length > 0 else { continue }
+            let hidden = NSIntersectionRange(glyphs, glyphRange(forCharacterRange: clipped, actualCharacterRange: nil))
+            guard hidden.length > 0 else { continue }
+            if start < hidden.location {
+                super.drawGlyphs(forGlyphRange: NSRange(location: start, length: hidden.location - start), at: origin)
+            }
+            start = max(start, NSMaxRange(hidden))
+        }
+        if start < NSMaxRange(glyphs) {
+            super.drawGlyphs(forGlyphRange: NSRange(location: start, length: NSMaxRange(glyphs) - start), at: origin)
+        }
+    }
+
     func setSideTableDecorations(_ next: [SideTableDecoration]) {
         let sorted = next.sorted { lhs, rhs in
             if lhs.displayRange.location != rhs.displayRange.location {
@@ -1890,7 +1921,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                     )
                 },
                 highlights: parent.liveHighlights.map {
-                    AuthoredRange(author: $0.author, range: display($0.range))
+                    $0.mapped(to: display($0.range))
                 }
             )
         }

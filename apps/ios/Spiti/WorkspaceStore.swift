@@ -441,7 +441,8 @@ final class WorkspaceStore: ObservableObject {
     }
 
     var didSave: (() -> Void)?
-    var didReloadFromRemote: (([String: String], [String: String]) -> Void)?
+    var viewedNoteForChanges: (() -> String?)?
+    var didReloadFromRemote: (([String: String], [String: String], [PeerNoteChange]) -> Void)?
     var didUpdateGroupMetadata: ((UUID, String, Int) -> Void)?
     var didReconcileExternalEdit: (() -> Void)?
     private var changeObservers: [UUID: (WorkspaceChangeEvent) -> Void] = [:]
@@ -1398,6 +1399,7 @@ final class WorkspaceStore: ObservableObject {
 
     private struct ReloadSnapshot: Sendable {
         let saved: [PeerNote]
+        let viewedChanges: (String, [PeerNoteChange])?
         let visibility: PeerFileVisibility
         let unavailablePropertyKeys: Set<String>
         let remoteRoster: HouseholdRoster?
@@ -1415,7 +1417,7 @@ final class WorkspaceStore: ObservableObject {
         let syncSnapshot: PeerSyncSnapshot
     }
 
-    private nonisolated static func fetchReloadSnapshot(notes: LocalNotes) throws -> ReloadSnapshot {
+    private nonisolated static func fetchReloadSnapshot(notes: LocalNotes, viewed: (path: String, markdown: String)?) throws -> ReloadSnapshot {
         let workspace = try notes.localEditorSnapshot()
         let remoteRoster = workspace.roster.map { replica in
             HouseholdRoster(currentMemberID: replica.currentMemberId.flatMap(PropertySchema.memberID),
@@ -1465,8 +1467,16 @@ final class WorkspaceStore: ObservableObject {
         let peerAssets = try? notes.listAssets()
         let folderIcons = (try? notes.folderIconAssets()) ?? [:]
         let syncSnapshot = notes.syncSnapshot()
+        let changes: [PeerNoteChange]
+        if let viewed, let current = workspace.notes.first(where: { $0.path == viewed.path }),
+           current.markdown != viewed.markdown {
+            changes = (try? notes.noteChanges(path: viewed.path)) ?? []
+        } else {
+            changes = []
+        }
         return ReloadSnapshot(
             saved: workspace.notes,
+            viewedChanges: viewed.map { ($0.path, changes) },
             visibility: workspace.visibility,
             unavailablePropertyKeys: Set(workspace.unavailablePropertyKeys),
             remoteRoster: remoteRoster,
@@ -1485,8 +1495,13 @@ final class WorkspaceStore: ObservableObject {
         )
     }
 
+    private var viewedRevision: (path: String, markdown: String)? {
+        guard let path = viewedNoteForChanges?(), let body = markdown[path] else { return nil }
+        return (path, body)
+    }
+
     func reload() throws {
-        let snapshot = try Self.fetchReloadSnapshot(notes: notes)
+        let snapshot = try Self.fetchReloadSnapshot(notes: notes, viewed: viewedRevision)
         applyReloadSnapshot(snapshot)
         pluginHost.refreshFromStore()
     }
@@ -1500,8 +1515,9 @@ final class WorkspaceStore: ObservableObject {
         let localNotes = notes
         while !Task.isCancelled {
             let startGen = localWriteGeneration
+            let viewed = viewedRevision
             let snapshot = try await Task.detached(priority: .utility) {
-                try Self.fetchReloadSnapshot(notes: localNotes)
+                try Self.fetchReloadSnapshot(notes: localNotes, viewed: viewed)
             }.value
             guard !Task.isCancelled else { return }
             if localWriteGeneration == startGen {
@@ -1657,7 +1673,10 @@ final class WorkspaceStore: ObservableObject {
             notifyMetadataIndexChanged()
         }
         if changed {
-            didReloadFromRemote?(previous, files)
+            let changes = snapshot.viewedChanges.flatMap { path, changes in
+                path == viewedNoteForChanges?() ? changes : nil
+            } ?? []
+            didReloadFromRemote?(previous, files, changes)
         }
         if let peerAssets = snapshot.peerAssets {
             var assetUpdated = false

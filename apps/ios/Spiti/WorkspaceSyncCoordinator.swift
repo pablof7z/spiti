@@ -55,8 +55,9 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         self.store = store
         self.sharingEnabled = sharingEnabled
         self.status = sharingEnabled ? .waiting : .localOnly
-        store.didReloadFromRemote = { [weak self] previous, updated in
-            self?.handleRemoteReload(previous: previous, updated: updated)
+        store.viewedNoteForChanges = { [weak self] in self?.openPath }
+        store.didReloadFromRemote = { [weak self] previous, updated, changes in
+            self?.handleRemoteReload(previous: previous, updated: updated, changes: changes)
         }
         store.didReconcileExternalEdit = { [weak self] in
             self?.store.notes.nudgeSync()
@@ -394,37 +395,33 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         )
     }
 
-    private func handleRemoteReload(previous: [String: String], updated: [String: String]) {
+    private func handleRemoteReload(previous: [String: String], updated: [String: String], changes: [PeerNoteChange]) {
         guard let openPath, reviewOverridePath != openPath else { return }
         let oldBody = NoteDocument(previous[openPath] ?? "").body
         let newBody = NoteDocument(updated[openPath] ?? "").body
         guard let splice = TextSplice.diff(from: oldBody, to: newBody) else { return }
-        let projectedAuthor: String? = {
-            guard let field = store.pathMetadata
-                .fields(for: openPath)
-                .first(where: { $0.key == "updated_by" }) else {
-                return nil
+        // A reload can contain several authors. Walk its recorded revisions so each
+        // highlight follows the change that produced it, even after presence expires.
+        var body = oldBody
+        if let head = changes.firstIndex(where: { $0.markdown == updated[openPath] }) {
+            var tail = head
+            while tail + 1 < changes.count && changes[tail].previousMarkdown != previous[openPath] {
+                tail += 1
             }
-            if case .person(let id, _) = field.value,
-               let id,
-               id == store.roster?.currentMemberID {
-                return nil
+            // History may coalesce rapid successive edits from one session. In
+            // that case the newest entry continues from the already displayed body.
+            let start = changes[tail].previousMarkdown == previous[openPath] ? tail : head
+            for change in changes[head...start].reversed() {
+                let next = NoteDocument(change.markdown).body
+                if let delta = TextSplice.diff(from: body, to: next) {
+                    let actor = LiveEditActor(change: change)
+                    highlightsState.apply(splice: delta, author: actor?.name ?? change.authorName, actor: actor)
+                }
+                body = next
             }
-            let text = field.value
-                .displayText(roster: store.roster)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            return text.isEmpty ? nil : text
-        }()
-        let editingCollaborator = collaborators
-            .first(where: \.editing)?
-            .name
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let activeAuthor: String? = {
-            if let projectedAuthor { return projectedAuthor }
-            if let editingCollaborator, !editingCollaborator.isEmpty { return editingCollaborator }
-            return nil
-        }()
-        highlightsState.apply(splice: splice, author: activeAuthor)
+        } else {
+            highlightsState.apply(splice: splice, author: nil)
+        }
         liveHighlights = highlightsState.ranges
     }
 
