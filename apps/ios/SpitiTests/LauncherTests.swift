@@ -1214,9 +1214,13 @@ final class LauncherTests: XCTestCase {
             XCTAssertEqual(target?.url.absoluteString, address, input)
             XCTAssertEqual(target?.isInferred, bare, input)
         }
-        for query in ["workout.md", "README.md", "plan.md", "v1.0", "1.2", "justaword", "hello world", "./plan.md"] {
+        for query in [
+            "workout.md", "README.md", "plan.md", "v1.0", "1.2", "justaword", "hello world", "./plan.md",
+            "Layout: New Layout…", "Budget: 2027",
+        ] {
             XCTAssertNil(LauncherRanker.classifyURL(query), query)
         }
+        XCTAssertEqual(LauncherRanker.resolveInput("javascript: alert(1)").mode, .invalidURL)
     }
 
     func testOmniboxRanksExplicitURLsFirstAndPreservesLocalNotePrecedenceForBareHosts() {

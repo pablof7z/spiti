@@ -39,7 +39,7 @@ struct LauncherView: View {
 
     @State private var cachedCommandsVersion: CommandsVersion? = nil
     @State private var urlFeedback: String?
-    @State private var openingURL = false
+    @State private var pendingURLOpen: UUID?
     @State private var rankedInput: LauncherInput?
     @State private var rankedItemsByTab: [LauncherTab: [LauncherItem]] = [:]
     @State private var rowDisplayCache = LauncherRowDisplayCache()
@@ -105,7 +105,12 @@ struct LauncherView: View {
     private var queryBinding: Binding<String> {
         Binding(
             get: { presentation.spec.query },
-            set: { presentation.spec.query = $0 }
+            set: { text in
+                guard text != query else { return }
+                pendingURLOpen = nil
+                urlFeedback = nil
+                presentation.spec.query = text
+            }
         )
     }
 
@@ -225,14 +230,17 @@ struct LauncherView: View {
             }
         }
         .onDisappear {
-            openingURL = false
+            pendingURLOpen = nil
             stopRecording(restoreFocus: false)
         }
         .onChange(of: presentation.spec) { previous, current in
+            pendingURLOpen = nil
             if previous.query != current.query { urlFeedback = nil }
             refreshTabs(resetSelection: true, recordPerf: true)
         }
         .onChange(of: presentation.selectionToken) { _, _ in
+            pendingURLOpen = nil
+            urlFeedback = nil
             isSearchFocused = true
             refreshTabs(resetSelection: true)
         }
@@ -1179,25 +1187,28 @@ struct LauncherView: View {
     }
 
     private func activateURLAction(_ action: LauncherURLAction, disposition: OpenDisposition?) {
-        guard !openingURL else { return }
-        let submittedQuery = query
-        let input = LauncherRanker.resolveInput(submittedQuery, resolveURL: resolveURL)
+        let submittedPresentation = presentation
+        let input = LauncherRanker.resolveInput(submittedPresentation.spec.query, resolveURL: resolveURL)
         guard let target = input.urlTarget,
               LauncherURLAction.available(for: target).contains(action) else {
             refreshTabs(resetSelection: true)
             return
         }
         if action.operation == .copy {
+            pendingURLOpen = nil
             UIPasteboard.general.string = target.url.absoluteString
             urlFeedback = String(localized: "Link copied")
             return
         }
 
-        openingURL = true
+        guard pendingURLOpen == nil else { return }
+        let requestID = UUID()
+        pendingURLOpen = requestID
+        urlFeedback = nil
         onOpenURLAction(action, disposition) { opened in
-            guard openingURL else { return }
-            openingURL = false
-            guard query == submittedQuery else { return }
+            guard pendingURLOpen == requestID else { return }
+            pendingURLOpen = nil
+            guard presentation == submittedPresentation else { return }
             if opened {
                 isSearchFocused = false
                 onDismiss()

@@ -80,6 +80,10 @@ final class WorkspaceWebLinkTests: XCTestCase {
             WorkspacePath.navigableWebURL(from: "mybox.local/status")?.absoluteString,
             "http://mybox.local/status"
         )
+        XCTAssertEqual(
+            WorkspacePath.navigableWebURL(from: "bücher.de/café")?.absoluteString,
+            "https://xn--bcher-kva.de/caf%C3%A9"
+        )
 
         let rejected = [
             "",

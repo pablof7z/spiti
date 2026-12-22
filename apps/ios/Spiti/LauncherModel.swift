@@ -997,7 +997,14 @@ enum LauncherRanker {
     static func classifyURL(_ query: String) -> LauncherURLInput? {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let web = WorkspacePath.bareWebAddress(from: trimmed, context: .launcher)
-        guard web != nil || WorkspacePath.isExternalURL(trimmed) else { return nil }
+        if web == nil {
+            guard WorkspacePath.isExternalURL(trimmed), let colon = trimmed.firstIndex(of: ":") else { return nil }
+            // A word followed by a colon and a space is also common in titles and commands.
+            if trimmed[trimmed.index(after: colon)...].first?.isWhitespace == true,
+               !WorkspacePath.hasReservedURIScheme(trimmed) {
+                return nil
+            }
+        }
         return LauncherURLInput(text: trimmed, browserAddress: web)
     }
 

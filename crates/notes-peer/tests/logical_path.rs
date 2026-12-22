@@ -284,6 +284,7 @@ fn absolute_uris_must_be_openable_before_mobile_dispatch() {
         "tts29://transport-first",
         "tel:5551234",
         "other-app://sample",
+        "https://bücher.de/café",
     ] {
         assert_eq!(
             workspace_link_openable_uri(format!(" {target} ")).as_deref(),
@@ -296,6 +297,8 @@ fn absolute_uris_must_be_openable_before_mobile_dispatch() {
         "https:///example.org",
         "https://example.org/%zz",
         "other-app://sample/%zz",
+        "other-app://bad%zz/path",
+        "other-app://sample/%",
         "notes/plan.md",
         "about:blank",
         "data:text/plain,test",
