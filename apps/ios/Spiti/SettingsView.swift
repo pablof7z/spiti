@@ -25,7 +25,6 @@ enum SettingsDestination: Hashable {
     case profile
     case editor
     case groups
-    case devices
     case storage // Mac Catalyst only
     case hooks // Mac Catalyst only
     case nostr
@@ -108,7 +107,7 @@ struct SettingsView: View {
                                     .font(.headline)
                                     .foregroundStyle(Color(.label))
                                     .lineLimit(1)
-                                Text("Name & Avatar")
+                                Text(sync.sharingEnabled ? "Name, Avatar & Devices" : "Name & Avatar")
                                     .font(.caption)
                                     .foregroundStyle(HighContrastTint.secondaryText)
                             }
@@ -133,15 +132,6 @@ struct SettingsView: View {
                             }
                         }
                         .accessibilityIdentifier("settings-groups-row")
-
-                        NavigationLink(value: SettingsDestination.devices) {
-                            HStack(spacing: 10) {
-                                SettingsIconBadge(systemImage: "laptopcomputer.and.iphone", color: .teal, size: 24)
-                                Text("Devices")
-                                    .foregroundStyle(Color(.label))
-                            }
-                        }
-                        .accessibilityIdentifier("settings-devices-row")
                     }
 
                     NavigationLink(value: SettingsDestination.editor) {
@@ -233,7 +223,14 @@ struct SettingsView: View {
     private func detailContent(for destination: SettingsDestination) -> some View {
         switch destination {
         case .profile:
-            ProfileSettingsView(store: store, sync: sync)
+            ProfileSettingsView(
+                store: store,
+                sync: sync,
+                joinedGroups: joinedGroups,
+                activeGroupLocation: activeGroupLocation,
+                pairingCoordinator: pairingCoordinator,
+                acceptPairingLink: acceptPairingLink
+            )
         case .editor:
             EditorSettingsView(store: store, sync: sync, preferences: .shared, keymap: .shared)
         case .groups:
@@ -250,15 +247,6 @@ struct SettingsView: View {
                 openLocalFolder: openLocalFolder
             )
             .id(store.groupID)
-        case .devices:
-            DevicesSettingsView(
-                store: store,
-                sync: sync,
-                joinedGroups: joinedGroups,
-                activeGroupLocation: activeGroupLocation,
-                pairingCoordinator: pairingCoordinator,
-                acceptPairingLink: acceptPairingLink
-            )
         case .storage:
             StorageSettingsView(store: store, changeFolder: changeFolder)
         case .hooks:
@@ -288,7 +276,14 @@ struct SettingsView: View {
             List {
                 Section {
                     NavigationLink {
-                        ProfileSettingsView(store: store, sync: sync)
+                        ProfileSettingsView(
+                            store: store,
+                            sync: sync,
+                            joinedGroups: joinedGroups,
+                            activeGroupLocation: activeGroupLocation,
+                            pairingCoordinator: pairingCoordinator,
+                            acceptPairingLink: acceptPairingLink
+                        )
                     } label: {
                         HStack(spacing: 14) {
                             MemberAvatarView(
@@ -300,7 +295,7 @@ struct SettingsView: View {
                                 Text(effectiveDisplayName)
                                     .font(.title3.weight(.semibold))
                                     .foregroundStyle(.primary)
-                                Text("Name & Avatar")
+                                Text(sync.sharingEnabled ? "Name, Avatar & Devices" : "Name & Avatar")
                                     .font(.subheadline)
                                     .foregroundStyle(HighContrastTint.secondaryText)
                             }
@@ -331,51 +326,26 @@ struct SettingsView: View {
                                 if dynamicTypeSize.isAccessibilitySize {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text("Workspaces")
+                                            .font(.body)
                                             .foregroundStyle(.primary)
-                                            .lineLimit(1)
-                                            .minimumScaleFactor(0.7)
                                         Text(activeGroupName)
+                                            .font(.body)
                                             .foregroundStyle(HighContrastTint.secondaryText)
-                                            .lineLimit(1)
-                                            .minimumScaleFactor(0.7)
                                     }
                                     .padding(.vertical, 2)
                                 } else {
                                     Text("Workspaces")
+                                        .font(.body)
                                         .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.7)
                                         .padding(.vertical, 2)
                                     Spacer(minLength: 8)
                                     Text(activeGroupName)
+                                        .font(.body)
                                         .foregroundStyle(HighContrastTint.secondaryText)
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.7)
                                 }
                             }
                         }
                         .accessibilityIdentifier("settings-groups-row")
-
-                        NavigationLink {
-                            DevicesSettingsView(
-                                store: store,
-                                sync: sync,
-                                joinedGroups: joinedGroups,
-                                activeGroupLocation: activeGroupLocation,
-                                pairingCoordinator: pairingCoordinator,
-                                acceptPairingLink: acceptPairingLink
-                            )
-                        } label: {
-                            HStack(spacing: 12) {
-                                SettingsIconBadge(systemImage: "laptopcomputer.and.iphone", color: .teal)
-                                Text("Devices")
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.7)
-                                    .padding(.vertical, 2)
-                            }
-                        }
-                        .accessibilityIdentifier("settings-devices-row")
                     }
 
                     NavigationLink {
@@ -384,9 +354,8 @@ struct SettingsView: View {
                         HStack(spacing: 12) {
                             SettingsIconBadge(systemImage: "square.and.pencil", color: .purple)
                             Text("Editor")
+                                .font(.body)
                                 .foregroundStyle(.primary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.7)
                                 .padding(.vertical, 2)
                         }
                     }
@@ -398,9 +367,8 @@ struct SettingsView: View {
                         HStack(spacing: 12) {
                             SettingsIconBadge(systemImage: "key.fill", color: .purple)
                             Text("Nostr")
+                                .font(.body)
                                 .foregroundStyle(.primary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.7)
                                 .padding(.vertical, 2)
                         }
                     }
@@ -413,9 +381,8 @@ struct SettingsView: View {
                             HStack(spacing: 12) {
                                 SettingsIconBadge(systemImage: entry.systemImage, color: entry.badgeTint)
                                 Text(entry.title)
+                                    .font(.body)
                                     .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.7)
                                     .padding(.vertical, 2)
                             }
                         }
@@ -428,9 +395,8 @@ struct SettingsView: View {
                         HStack(spacing: 12) {
                             SettingsIconBadge(systemImage: "gearshape.2.fill", color: Color(.secondaryLabel))
                             Text("Advanced")
+                                .font(.body)
                                 .foregroundStyle(.primary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.7)
                                 .padding(.vertical, 2)
                         }
                     }
@@ -1075,6 +1041,10 @@ struct NostrSettingsView: View {
 struct ProfileSettingsView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
+    let joinedGroups: [JoinedGroupEntry]
+    let activeGroupLocation: WorkspaceLocation?
+    let pairingCoordinator: DevicePairingCoordinator
+    let acceptPairingLink: (DevicePairingLink) async throws -> Int
     @Environment(\.openURL) private var openURL
     @State private var draftName: String
     @State private var draftAvatarData: Data?
@@ -1089,9 +1059,20 @@ struct ProfileSettingsView: View {
     @State private var canOpenCameraSettings = false
     @FocusState private var isNameFocused: Bool
 
-    init(store: WorkspaceStore, sync: WorkspaceSyncCoordinator) {
+    init(
+        store: WorkspaceStore,
+        sync: WorkspaceSyncCoordinator,
+        joinedGroups: [JoinedGroupEntry],
+        activeGroupLocation: WorkspaceLocation?,
+        pairingCoordinator: DevicePairingCoordinator,
+        acceptPairingLink: @escaping (DevicePairingLink) async throws -> Int
+    ) {
         self.store = store
         self.sync = sync
+        self.joinedGroups = joinedGroups
+        self.activeGroupLocation = activeGroupLocation
+        self.pairingCoordinator = pairingCoordinator
+        self.acceptPairingLink = acceptPairingLink
         let initial = store.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? (store.roster?.currentMember?.name ?? "")
             : store.displayName
@@ -1138,81 +1119,82 @@ struct ProfileSettingsView: View {
     }
 
     private var avatarActionTitle: String {
-        draftAvatarData == nil ? "Add Photo" : "Edit"
+        draftAvatarData == nil ? "Add Photo" : "Edit Photo"
     }
 
     @ViewBuilder
-    private var avatarHeaderControl: some View {
-        let label = VStack(spacing: 8) {
-            ZStack {
-                MemberAvatarView(name: previewName, avatarData: draftAvatarData, size: 80)
-                if loadingAvatar {
-                    Circle()
-                        .fill(Color.black.opacity(0.35))
-                        .frame(width: 80, height: 80)
-                    ProgressView()
-                        .tint(.white)
-                }
-            }
-            Text(avatarActionTitle)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Color(.label))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 6)
-                .frame(minWidth: 44, minHeight: 32)
-                .background(
-                    Color(.secondarySystemGroupedBackground),
-                    in: Capsule()
-                )
+    private var avatarPhotoMenuItems: some View {
+        Button {
+            avatarError = nil
+            showingPhotoPicker = true
+        } label: {
+            Label("Choose Photo", systemImage: "photo.on.rectangle")
         }
-        .contentShape(Rectangle())
+        .accessibilityIdentifier("profile-avatar-choose-photo")
 
+        #if !targetEnvironment(macCatalyst)
+        if canTakePhoto {
+            Button {
+                avatarError = nil
+                Task { await openCamera() }
+            } label: {
+                Label("Take Photo", systemImage: "camera")
+            }
+            .accessibilityIdentifier("profile-avatar-take-photo")
+        }
+        #endif
+
+        if DevicePlatform.isMac {
+            Button {
+                avatarError = nil
+                showingFileImporter = true
+            } label: {
+                Label("Choose File…", systemImage: "folder")
+            }
+            .accessibilityIdentifier("profile-avatar-choose-file")
+        }
+
+        if draftAvatarData != nil {
+            Divider()
+            Button(role: .destructive) {
+                draftAvatarData = nil
+                avatarError = nil
+                saveIfValid()
+            } label: {
+                Label("Remove Photo", systemImage: "trash")
+            }
+            .accessibilityIdentifier("profile-avatar-remove-photo")
+        }
+    }
+
+    @ViewBuilder
+    private var avatarCircleContent: some View {
+        ZStack {
+            MemberAvatarView(name: previewName, avatarData: draftAvatarData, size: 96)
+            if loadingAvatar {
+                Circle()
+                    .fill(Color.black.opacity(0.35))
+                    .frame(width: 96, height: 96)
+                ProgressView()
+                    .tint(.white)
+            }
+        }
+        .frame(width: 96, height: 96)
+        .contentShape(Circle())
+    }
+
+    @ViewBuilder
+    private var avatarControl: some View {
         if usesPhotoMenu {
             Menu {
-                Button {
-                    avatarError = nil
-                    showingPhotoPicker = true
-                } label: {
-                    Label("Choose Photo", systemImage: "photo.on.rectangle")
-                }
-                .accessibilityIdentifier("profile-avatar-choose-photo")
-
-                #if !targetEnvironment(macCatalyst)
-                if canTakePhoto {
-                    Button {
-                        avatarError = nil
-                        Task { await openCamera() }
-                    } label: {
-                        Label("Take Photo", systemImage: "camera")
-                    }
-                    .accessibilityIdentifier("profile-avatar-take-photo")
-                }
-                #endif
-
-                if DevicePlatform.isMac {
-                    Button {
-                        avatarError = nil
-                        showingFileImporter = true
-                    } label: {
-                        Label("Choose File…", systemImage: "folder")
-                    }
-                    .accessibilityIdentifier("profile-avatar-choose-file")
-                }
-
-                if draftAvatarData != nil {
-                    Divider()
-                    Button(role: .destructive) {
-                        draftAvatarData = nil
-                        avatarError = nil
-                        saveIfValid()
-                    } label: {
-                        Label("Remove Photo", systemImage: "trash")
-                    }
-                    .accessibilityIdentifier("profile-avatar-remove-photo")
-                }
+                avatarPhotoMenuItems
             } label: {
-                label
+                avatarCircleContent
             }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
             .disabled(loadingAvatar)
             .accessibilityLabel(draftAvatarData == nil ? "Add profile photo" : "Edit profile photo")
             .accessibilityIdentifier("profile-avatar-button")
@@ -1221,12 +1203,47 @@ struct ProfileSettingsView: View {
                 avatarError = nil
                 showingPhotoPicker = true
             } label: {
-                label
+                avatarCircleContent
             }
             .buttonStyle(.plain)
+            .fixedSize()
             .disabled(loadingAvatar)
             .accessibilityLabel("Add profile photo")
             .accessibilityIdentifier("profile-avatar-button")
+        }
+    }
+
+    @ViewBuilder
+    private var avatarSubtitleControl: some View {
+        if usesPhotoMenu {
+            Menu {
+                avatarPhotoMenuItems
+            } label: {
+                Text(avatarActionTitle)
+                    .font(.subheadline)
+                    .foregroundStyle(HighContrastTint.secondaryText)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .disabled(loadingAvatar)
+        } else {
+            Button {
+                avatarError = nil
+                showingPhotoPicker = true
+            } label: {
+                Text(avatarActionTitle)
+                    .font(.subheadline)
+                    .foregroundStyle(HighContrastTint.secondaryText)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .disabled(loadingAvatar)
         }
     }
 
@@ -1234,7 +1251,14 @@ struct ProfileSettingsView: View {
         Form {
             Section {
                 VStack(spacing: 8) {
-                    avatarHeaderControl
+                    avatarControl
+                    VStack(spacing: -6) {
+                        Text(previewName)
+                            .font(.title2.bold())
+                            .foregroundStyle(Color(.label))
+                            .multilineTextAlignment(.center)
+                        avatarSubtitleControl
+                    }
                     if let avatarError {
                         Text(avatarError)
                             .font(.footnote)
@@ -1243,9 +1267,11 @@ struct ProfileSettingsView: View {
                     }
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 4)
+                .padding(.top, 8)
+                .padding(.bottom, 0)
             }
             .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
 
             Section {
                 LabeledContent("Name") {
@@ -1272,6 +1298,17 @@ struct ProfileSettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(HighContrastTint.secondaryText)
                 }
+            }
+
+            if sync.sharingEnabled {
+                ProfileDevicesSection(
+                    store: store,
+                    sync: sync,
+                    joinedGroups: joinedGroups,
+                    activeGroupLocation: activeGroupLocation,
+                    pairingCoordinator: pairingCoordinator,
+                    acceptPairingLink: acceptPairingLink
+                )
             }
         }
         .formStyle(.grouped)

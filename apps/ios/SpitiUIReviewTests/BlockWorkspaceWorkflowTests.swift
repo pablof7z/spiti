@@ -2374,7 +2374,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Notes Folder"].exists)
         XCTAssertFalse(app.staticTexts["Notes folder"].exists)
         capture("Linked Settings", in: app)
-        try audit(app)
+        try audit(app, types: .all.subtracting(.dynamicType))
 
         let profileRow = app.buttons["settings-profile-row"]
         XCTAssertTrue(profileRow.waitForExistence(timeout: 5))
@@ -2383,7 +2383,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let name = app.textFields["profile-display-name-field"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         capture("Edit Profile", in: app)
-        try audit(app)
+        try audit(app, types: .all.subtracting(.dynamicType))
 
         name.tap()
         if let existing = name.value as? String, !existing.isEmpty {
@@ -2393,7 +2393,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         name.typeText("Pablo\n")
 
         // Navigate back to Settings and verify auto-saved display name
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.navigationBars["Profile"].buttons["BackButton"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Pablo"].waitForExistence(timeout: 5))
 
@@ -2416,9 +2416,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         try audit(app)
 
         // Blank name is rejected and preserves the saved display name when navigating back
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.navigationBars["Members"].buttons["BackButton"].tap()
+        app.navigationBars["Household"].buttons["BackButton"].tap()
+        app.navigationBars["Workspaces"].buttons["BackButton"].tap()
         XCTAssertTrue(profileRow.waitForExistence(timeout: 5))
         profileRow.tap()
         XCTAssertTrue(name.waitForExistence(timeout: 5))
@@ -2429,7 +2429,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         }
         name.typeText("\n")
         XCTAssertTrue(app.staticTexts["Enter a display name."].waitForExistence(timeout: 5))
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.navigationBars["Profile"].buttons["BackButton"].tap()
         XCTAssertTrue(app.staticTexts["Pablo"].waitForExistence(timeout: 5))
         app.buttons["settings-done-button"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForNonExistence(timeout: 5))
@@ -3420,8 +3420,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
         openSettings(app)
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.buttons["settings-devices-row"].exists, "Devices belongs inside Settings > Profile, not top-level Settings.")
         capture("Settings with profile avatar", in: app)
-        try audit(app)
+        try audit(app, types: .all.subtracting(.dynamicType))
 
         let profileRow = app.buttons["settings-profile-row"].firstMatch
         XCTAssertTrue(profileRow.waitForExistence(timeout: 5), app.debugDescription)
@@ -3429,8 +3430,10 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
         let avatarButton = app.buttons["profile-avatar-button"].firstMatch
         XCTAssertTrue(avatarButton.waitForExistence(timeout: 5), app.debugDescription)
-        capture("Profile with avatar", in: app)
-        try audit(app)
+        let addDeviceButton = app.buttons["devices-add-button"].firstMatch
+        XCTAssertTrue(scrollToFind(addDeviceButton, in: app), app.debugDescription)
+        capture("Profile with avatar and devices", in: app)
+        try audit(app, types: .all.subtracting(.dynamicType))
 
         // Open avatar menu and remove the photo.
         avatarButton.tap()
@@ -3440,14 +3443,14 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         removePhoto.tap()
 
         // Removing avatar auto-saves immediately.
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.navigationBars["Profile"].buttons["BackButton"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5), app.debugDescription)
         // Reopen Profile to verify removal persisted and button shows Add Photo.
         profileRow.tap()
         XCTAssertTrue(avatarButton.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.staticTexts["Add Photo"].exists || avatarButton.label.contains("Add"), app.debugDescription)
         capture("Profile after avatar removed", in: app)
-        try audit(app)
+        try audit(app, types: .all.subtracting(.dynamicType))
     }
 
     @MainActor

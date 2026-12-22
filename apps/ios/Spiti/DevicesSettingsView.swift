@@ -2,7 +2,7 @@ import CoreImage.CIFilterBuiltins
 import NotesPeer
 import SwiftUI
 
-struct DevicesSettingsView: View {
+struct ProfileDevicesSection: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     let joinedGroups: [JoinedGroupEntry]
@@ -25,62 +25,60 @@ struct DevicesSettingsView: View {
     }
 
     var body: some View {
-        List {
-            if !devices.isEmpty {
-                Section {
-                    ForEach(devices) { device in
-                        deviceRow(device)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                if !device.isCurrentDevice {
-                                    Button("Remove", role: .destructive) {
-                                        pendingRemoval = device
-                                    }
-                                    .accessibilityIdentifier("device-swipe-remove-\(device.displayName)")
-                                }
+        Section {
+            ForEach(devices) { device in
+                deviceRow(device)
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        if !device.isCurrentDevice {
+                            Button("Remove", role: .destructive) {
+                                pendingRemoval = device
                             }
-                            .contextMenu {
-                                if !device.isCurrentDevice {
-                                    Button("Remove Device", role: .destructive) {
-                                        pendingRemoval = device
-                                    }
-                                }
-                            }
+                            .accessibilityIdentifier("device-swipe-remove-\(device.displayName)")
+                        }
                     }
-                }
+                    .contextMenu {
+                        if !device.isCurrentDevice {
+                            Button("Remove Device", role: .destructive) {
+                                pendingRemoval = device
+                            }
+                        }
+                    }
             }
 
-            Section {
-                Button {
-                    showingAddDevice = true
-                } label: {
-                    Label("Add a Device", systemImage: "qrcode")
+            Button {
+                showingAddDevice = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "qrcode")
+                        .foregroundStyle(Color(.label))
+                        .frame(width: 24)
+                        .accessibilityHidden(true)
+                    Text("Add a Device")
+                        .foregroundStyle(Color(.label))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .disabled(!sync.canIssueInvite || pairingInProgress)
-                .accessibilityIdentifier("devices-add-button")
+            }
+            .disabled(!sync.canIssueInvite || pairingInProgress)
+            .accessibilityIdentifier("devices-add-button")
 
-                Button {
-                    showingScanPairing = true
-                } label: {
-                    Label("Link to Existing Device", systemImage: "qrcode.viewfinder")
-                }
-                .disabled(pairingInProgress)
-                .accessibilityIdentifier("devices-scan-button")
-            }
-        }
-        .listStyle(.insetGrouped)
-        .navigationTitle("Devices")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if sync.canIssueInvite {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showingAddDevice = true
-                    } label: {
-                        Label("Add a Device", systemImage: "plus")
-                    }
-                    .accessibilityIdentifier("devices-toolbar-add-button")
+            Button {
+                showingScanPairing = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "qrcode.viewfinder")
+                        .foregroundStyle(Color(.label))
+                        .frame(width: 24)
+                        .accessibilityHidden(true)
+                    Text("Link to Existing Device")
+                        .foregroundStyle(Color(.label))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            .disabled(pairingInProgress)
+            .accessibilityIdentifier("devices-scan-button")
+        } header: {
+            Text("Devices")
+                .foregroundStyle(HighContrastTint.secondaryText)
         }
         .onAppear(perform: reloadDevices)
         .onChange(of: store.roster) { _, _ in reloadDevices() }
