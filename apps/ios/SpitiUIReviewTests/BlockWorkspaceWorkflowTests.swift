@@ -551,7 +551,18 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let rows = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH %@", "link-list-row-"))
         let shared = rows.matching(NSPredicate(format: "label BEGINSWITH %@", "Spiti+")).firstMatch
         let sole = rows.matching(NSPredicate(format: "label BEGINSWITH %@", "Pod0")).firstMatch
+        func reveal(_ row: XCUIElement) {
+            for _ in 0..<5 where !row.isHittable || row.frame.midY >= app.frame.maxY - 55 {
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.78))
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.43))
+                start.press(forDuration: 0.04, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0)
+            }
+            XCTAssertTrue(row.isHittable, app.debugDescription)
+            XCTAssertLessThan(row.frame.midY, app.frame.maxY - 55, app.debugDescription)
+        }
+
         XCTAssertTrue(shared.waitForExistence(timeout: 10), app.debugDescription)
+        reveal(shared)
         swipeRow(in: app, at: shared)
         let unlink = app.buttons["Unlink"].firstMatch
         XCTAssertTrue(unlink.waitForExistence(timeout: 5), app.debugDescription)
@@ -560,6 +571,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(shared.waitForNonExistence(timeout: 5))
 
         XCTAssertTrue(sole.waitForExistence(timeout: 5))
+        reveal(sole)
         swipeRow(in: app, at: sole)
         let delete = app.buttons["Delete"].firstMatch
         XCTAssertTrue(delete.waitForExistence(timeout: 5), app.debugDescription)
