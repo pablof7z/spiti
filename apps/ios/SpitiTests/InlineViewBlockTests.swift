@@ -149,7 +149,6 @@ final class InlineViewBlockTests: XCTestCase {
         let (store, root) = try makeTempStore()
         defer { try? FileManager.default.removeItem(at: root) }
         store.edit("work.md", text: "---\nstatus: in-progress\npriority: High\n---\n# Work")
-        store.setReviewModifiedAt(Date(), for: "work.md")
         let entry = try XCTUnwrap(store.index.entries.first(where: { $0.path == "work.md" }))
         let view = WorkspaceView(title: "Work", rowProperties: [.status, .updatedAt, .custom("priority")])
         let host = UIHostingController(rootView: NotesResultList(entries: [entry], store: store, view: view) { _ in })
@@ -272,11 +271,6 @@ final class InlineViewBlockTests: XCTestCase {
         let recentDate = now.addingTimeInterval(-3 * 60 * 60)
         let oldDate = now.addingTimeInterval(-14 * 24 * 60 * 60)
 
-        store.edit("recent.md", text: "# Recent")
-        store.edit("old.md", text: "# Old")
-        store.setReviewModifiedAt(recentDate, for: "recent.md")
-        store.setReviewModifiedAt(oldDate, for: "old.md")
-
         let recentText = PathMetadataValue.date(recentDate).displayText(now: now)
         let oldText = PathMetadataValue.date(oldDate).displayText(now: now)
         XCTAssertEqual(recentText, "3h")
@@ -284,8 +278,21 @@ final class InlineViewBlockTests: XCTestCase {
         XCTAssertEqual(oldText, oldDate.formatted(date: .abbreviated, time: .omitted))
         XCTAssertFalse(oldText.contains("ago"))
 
-        let recentEntry = try XCTUnwrap(store.index.entries.first(where: { $0.path == "recent.md" }))
-        let oldEntry = try XCTUnwrap(store.index.entries.first(where: { $0.path == "old.md" }))
+        func entry(path: String, title: String, updatedAt: Date) -> WorkspaceEntrySummary {
+            WorkspaceEntrySummary(
+                path: path,
+                title: title,
+                preview: nil,
+                updatedAt: updatedAt,
+                tags: [],
+                documentKind: .note,
+                directoryLabel: nil,
+                icon: nil,
+                isPinned: false
+            )
+        }
+        let recentEntry = entry(path: "recent.md", title: "Recent", updatedAt: recentDate)
+        let oldEntry = entry(path: "old.md", title: "Old", updatedAt: oldDate)
         let view = WorkspaceView(title: "Dates", rowProperties: [.updatedAt])
         let host = UIHostingController(rootView: NotesResultList(
             entries: [recentEntry, oldEntry], store: store, view: view

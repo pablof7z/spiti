@@ -1580,7 +1580,7 @@ final class LauncherTests: XCTestCase {
         let webItem = LauncherItem(kind: .webURL(URL(string: "https://example.com")!))
         let terminalCmd = LauncherItem(kind: .command(
             descriptor: LauncherCommandDescriptor(
-                id: "plugin.terminal.new",
+                target: .globalCommand("plugin.terminal.new"),
                 title: "Terminal: New Terminal",
                 category: .navigation,
                 systemImage: "terminal",
@@ -1590,7 +1590,7 @@ final class LauncherTests: XCTestCase {
         ))
         let groupCmd = LauncherItem(kind: .command(
             descriptor: LauncherCommandDescriptor(
-                id: "switch-group-1",
+                target: .globalCommand("switch-group-1"),
                 title: "Switch Group: Personal",
                 category: .groups,
                 systemImage: "person.2",
