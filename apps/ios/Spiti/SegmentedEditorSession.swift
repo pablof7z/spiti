@@ -1947,8 +1947,8 @@ final class SegmentedEditorSession {
         return liveHighlights.compactMap { highlight in
             let lower = max(source.location, highlight.range.lowerBound)
             let upper = min(NSMaxRange(source), highlight.range.upperBound)
-            guard lower < upper else { return nil }
-            return AuthoredRange(author: highlight.author, range: (lower - source.location)..<(upper - source.location))
+            guard lower < upper || (highlight.range.isEmpty && lower == upper) else { return nil }
+            return highlight.mapped(to: (lower - source.location)..<(upper - source.location))
         }
     }
 

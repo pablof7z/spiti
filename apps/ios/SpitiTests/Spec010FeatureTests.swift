@@ -1,3 +1,4 @@
+import NotesPeer
 import Foundation
 import UIKit
 import XCTest
@@ -98,6 +99,33 @@ final class Spec010FeatureTests: XCTestCase {
         XCTAssertLessThanOrEqual(jpeg.count, WorkspaceMedia.maxBytes)
         let decoded = try XCTUnwrap(UIImage(data: jpeg))
         XCTAssertLessThanOrEqual(max(decoded.size.width, decoded.size.height), WorkspaceMedia.maxDimension)
+    }
+
+    func testAgentPlaybackShowsCursorBeforeTextAndKeepsIdentityAfterLocalEdit() throws {
+        func change(handle: String?) -> PeerNoteChange {
+            PeerNoteChange(id: "123:42", timestampMs: 0, authorId: nil, authorName: nil,
+                agentSessionId: "codex-123", agentSessionTitle: nil,
+                actorSystem: nil, actorId: nil, actorHandle: handle, isLocalDevice: false,
+                isFolderSync: false, isRestore: false, markdown: "", previousMarkdown: nil,
+                addedLines: 0, removedLines: 0)
+        }
+        let actor = try XCTUnwrap(LiveEditActor(change: change(handle: "@sable")))
+        XCTAssertEqual(actor.id, LiveEditActor(change: change(handle: nil))?.id)
+        let text = String(repeating: "🏡 café ", count: 15)
+        var edits = LiveEditHighlights()
+        edits.apply(splice: TextSplice(start: 0, removed: 0, inserted: text.utf16.count),
+                    author: actor.name, actor: actor)
+        let edit = try XCTUnwrap(edits.ranges.first)
+        let start = try XCTUnwrap(edit.started)
+        XCTAssertEqual(edit.visibleEnd(at: start + .milliseconds(500), in: text, reduceMotion: false), 0)
+        let cursor = edit.visibleEnd(at: start + .seconds(2), in: text, reduceMotion: false)
+        XCTAssertGreaterThan(cursor, 0)
+        XCTAssertLessThan(cursor, text.utf16.count)
+        XCTAssertEqual(cursor, LiveCursor.boundary(atOrBefore: cursor, in: text))
+        XCTAssertEqual(edit.visibleEnd(at: start, in: text, reduceMotion: true), text.utf16.count)
+        XCTAssertEqual(edit.visibleEnd(at: start + .seconds(10), in: text, reduceMotion: false), text.utf16.count)
+        edits.apply(splice: TextSplice(start: 3, removed: 0, inserted: 2), author: nil)
+        XCTAssertEqual(edits.ranges.map(\.actor), [actor, actor])
     }
 
     func testLiveEditHighlightsDiffAndCursorProjection() {

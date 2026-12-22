@@ -99,7 +99,7 @@ final class NotesPeerTests: XCTestCase {
         defer { dlSub.cancel() }
 
         let receivedEdit = expectation(description: "Alex receives Casey's edit without polling")
-        a.didReloadFromRemote = { _, updated in
+        a.didReloadFromRemote = { _, updated, _ in
             if updated["README.md"] == "Pushed live" {
                 receivedEdit.fulfill()
             }
