@@ -23,9 +23,14 @@ public enum SpitiTmuxServer {
             let escapedCwd = shellEscape(workingDirectory)
             let escapedSession = shellEscape(sessionName)
             let escapedTmux = shellEscape(tmuxBinary)
-            // Configure isolated server defaults and attach/create the named session in one step.
+            // Ensure the session exists (detached, with -f /dev/null so user ~/.tmux.conf cannot
+            // override embedded-pane defaults) BEFORE applying server options: tmux's default
+            // exit-empty terminates a session-less server immediately after start-server, dropping
+            // options like `status off` and `mouse on`.
             let script = """
-            \(escapedTmux) -L \(socketName) start-server \\; \
+            \(escapedTmux) -L \(socketName) -f /dev/null has-session -t \(escapedSession) 2>/dev/null || \
+            \(escapedTmux) -L \(socketName) -f /dev/null new-session -d -s \(escapedSession) -c \(escapedCwd)
+            \(escapedTmux) -L \(socketName) \
             set-option -g status off \\; \
             set-option -g window-size latest \\; \
             set-window-option -g aggressive-resize on \\; \
@@ -34,8 +39,9 @@ public enum SpitiTmuxServer {
             set-option -g set-titles-string '#T' \\; \
             set-option -g history-limit 50000 \\; \
             set-option -g mouse on \\; \
+            set-option -g set-clipboard on \\; \
             set-option -g default-terminal 'tmux-256color' 2>/dev/null || true
-            exec \(escapedTmux) -L \(socketName) new-session -A -s \(escapedSession) -c \(escapedCwd)
+            exec \(escapedTmux) -L \(socketName) attach-session -t \(escapedSession)
             """
             return (shellBinary, ["-l", "-c", script])
         }
@@ -69,9 +75,69 @@ public enum SpitiTmuxServer {
 }
 
 /// `TerminalView` subclass that adds Mac Catalyst hardware keyboard support
-/// via `UIKeyCommand` (`wantsPriorityOverSystemBehavior = true`), overriding both
-/// SwiftTerm's missing Control-key handling and UIKit's default Emacs bindings (`Ctrl+D`, `Ctrl+A`, etc.).
+/// via `UIKeyCommand` (`wantsPriorityOverSystemBehavior = true`) + `pressesBegan` fallback,
+/// disables unwanted macOS focus rings and Writing Tools UI, and wires native Mac trackpad/mouse
+/// scrolling and left-button drag selection.
 final class SpitiTerminalView: TerminalView {
+    private var scrollAccumulatorY: CGFloat = 0
+    private var activeMouseTracking = false
+    private var lastMouseCell: (col: Int, row: Int)?
+    private var terminalTapGestures: [UIGestureRecognizer] = []
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        configureMacCatalystBehavior()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        configureMacCatalystBehavior()
+    }
+
+    private func configureMacCatalystBehavior() {
+        // Suppress the macOS Catalyst focus halo that clips edge terminal cells.
+        focusEffect = nil
+        // SwiftTerm's iOS UIScrollView does not implement native scrollback scrolling;
+        // disable UIScrollView scroll/indicators so our trackpad/mouse wheel recognizer owns scrolling.
+        isScrollEnabled = false
+        showsHorizontalScrollIndicator = false
+        showsVerticalScrollIndicator = false
+        // Hide the iOS keyboard accessory bar on Mac Catalyst.
+        inputAccessoryView = nil
+
+        terminalTapGestures = (gestureRecognizers ?? []).filter {
+            $0 is UITapGestureRecognizer || $0 is UILongPressGestureRecognizer
+        }
+        mouseModeChanged(source: getTerminal())
+
+        let scrollGesture = UIPanGestureRecognizer(target: self, action: #selector(handleScrollWheelPan(_:)))
+        scrollGesture.allowedScrollTypesMask = .all
+        scrollGesture.allowedTouchTypes = []
+        scrollGesture.maximumNumberOfTouches = 0
+        addGestureRecognizer(scrollGesture)
+    }
+
+    // Disable Apple Intelligence Writing Tools ("Write with Siri" pill) and inline predictions.
+    @available(iOS 18.0, macCatalyst 18.0, *)
+    @objc var writingToolsBehavior: UIWritingToolsBehavior {
+        get { .none }
+        set {}
+    }
+
+    @objc var inlinePredictionType: UITextInlinePredictionType {
+        get { .no }
+        set {}
+    }
+
+    override func mouseModeChanged(source: Terminal) {
+        // SwiftTerm's tap sends a middle click in mouse-reporting mode.
+        // Leave its native selection gestures enabled when the terminal owns selection.
+        let terminalOwnsSelection = !allowMouseReporting || source.mouseMode == .off
+        for gesture in terminalTapGestures {
+            gesture.isEnabled = terminalOwnsSelection
+        }
+    }
+
     static func controlByte(for charactersIgnoringModifiers: String) -> UInt8? {
         guard let scalar = charactersIgnoringModifiers.lowercased().unicodeScalars.first,
               charactersIgnoringModifiers.unicodeScalars.count == 1 else {
@@ -157,6 +223,136 @@ final class SpitiTerminalView: TerminalView {
 
     @objc private func handleClearCommand() {
         send([0x0c])
+    }
+
+    // MARK: - Mac Trackpad / Mouse Wheel & Pointer Selection
+
+    func cellCoordinates(for point: CGPoint) -> (col: Int, row: Int, pixelX: Int, pixelY: Int) {
+        let term = getTerminal()
+        let cols = max(1, term.cols)
+        let rows = max(1, term.rows)
+        let width = max(1, bounds.width)
+        let height = max(1, bounds.height)
+        let clampedX = min(max(point.x, 0), width - 1)
+        let clampedY = min(max(point.y, 0), height - 1)
+        let col = min(max(Int((clampedX / width) * CGFloat(cols)), 0), cols - 1)
+        let row = min(max(Int((clampedY / height) * CGFloat(rows)), 0), rows - 1)
+        return (col, row, Int(clampedX), Int(clampedY))
+    }
+
+    @objc private func handleScrollWheelPan(_ gesture: UIPanGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            scrollAccumulatorY = 0
+            gesture.setTranslation(.zero, in: self)
+        case .changed:
+            let deltaY = gesture.translation(in: self).y
+            gesture.setTranslation(.zero, in: self)
+            guard deltaY != 0 else { return }
+            scrollAccumulatorY += deltaY
+            let rows = max(1, getTerminal().rows)
+            let lineHeight = max(12, bounds.height / CGFloat(rows))
+            let location = gesture.location(in: self)
+            while abs(scrollAccumulatorY) >= lineHeight {
+                let scrollUpDirection = scrollAccumulatorY > 0
+                scrollAccumulatorY += scrollUpDirection ? -lineHeight : lineHeight
+                sendWheelStep(up: scrollUpDirection, at: location)
+            }
+        case .ended, .cancelled, .failed:
+            scrollAccumulatorY = 0
+        default:
+            break
+        }
+    }
+
+    func sendWheelStep(up: Bool, at point: CGPoint) {
+        let term = getTerminal()
+        if allowMouseReporting && term.mouseMode != .off {
+            let hit = cellCoordinates(for: point)
+            // SwiftTerm Terminal.encodeButton maps 4 -> wheel up (64), 5 -> wheel down (65).
+            let flags = term.encodeButton(
+                button: up ? 4 : 5,
+                release: false,
+                shift: false,
+                meta: false,
+                control: false
+            )
+            term.sendEvent(
+                buttonFlags: flags,
+                x: hit.col,
+                y: hit.row,
+                pixelX: hit.pixelX,
+                pixelY: hit.pixelY
+            )
+        } else if up {
+            scrollUp(lines: 1)
+        } else {
+            scrollDown(lines: 1)
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if !isFirstResponder {
+            _ = becomeFirstResponder()
+        }
+        let term = getTerminal()
+        if allowMouseReporting && term.mouseMode != .off, let touch = touches.first {
+            activeMouseTracking = true
+            let hit = cellCoordinates(for: touch.location(in: self))
+            lastMouseCell = (hit.col, hit.row)
+            let flags = term.encodeButton(button: 0, release: false, shift: false, meta: false, control: false)
+            term.sendEvent(buttonFlags: flags, x: hit.col, y: hit.row, pixelX: hit.pixelX, pixelY: hit.pixelY)
+            return
+        }
+        super.touchesBegan(touches, with: event)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let term = getTerminal()
+        if activeMouseTracking && allowMouseReporting && term.mouseMode != .off, let touch = touches.first {
+            let hit = cellCoordinates(for: touch.location(in: self))
+            if lastMouseCell?.col == hit.col && lastMouseCell?.row == hit.row {
+                return
+            }
+            lastMouseCell = (hit.col, hit.row)
+            if term.mouseMode == .buttonEventTracking || term.mouseMode.sendMotionEvent() {
+                let flags = term.encodeButton(button: 0, release: false, shift: false, meta: false, control: false)
+                term.sendMotion(buttonFlags: flags, x: hit.col, y: hit.row, pixelX: hit.pixelX, pixelY: hit.pixelY)
+            }
+            return
+        }
+        super.touchesMoved(touches, with: event)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let term = getTerminal()
+        if activeMouseTracking && allowMouseReporting && term.mouseMode != .off, let touch = touches.first {
+            activeMouseTracking = false
+            lastMouseCell = nil
+            let hit = cellCoordinates(for: touch.location(in: self))
+            if term.mouseMode != .x10 {
+                let flags = term.encodeButton(button: 0, release: true, shift: false, meta: false, control: false)
+                term.sendEvent(buttonFlags: flags, x: hit.col, y: hit.row, pixelX: hit.pixelX, pixelY: hit.pixelY)
+            }
+            return
+        }
+        activeMouseTracking = false
+        lastMouseCell = nil
+        super.touchesEnded(touches, with: event)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let term = getTerminal()
+        if activeMouseTracking && allowMouseReporting && term.mouseMode != .off, let touch = touches.first {
+            let hit = cellCoordinates(for: touch.location(in: self))
+            if term.mouseMode != .x10 {
+                let flags = term.encodeButton(button: 0, release: true, shift: false, meta: false, control: false)
+                term.sendEvent(buttonFlags: flags, x: hit.col, y: hit.row, pixelX: hit.pixelX, pixelY: hit.pixelY)
+            }
+        }
+        activeMouseTracking = false
+        lastMouseCell = nil
+        super.touchesCancelled(touches, with: event)
     }
 }
 
@@ -466,6 +662,23 @@ final class TerminalContainerUIView: UIView {
     private let contentInsets = UIEdgeInsets(top: 10, left: 14, bottom: 10, right: 14)
     var onLayoutReady: (() -> Void)?
     private var lastLaidOutSize: CGSize = .zero
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        var remaining = Set<UIPress>()
+        for press in presses {
+            if let key = press.key,
+               key.modifierFlags.contains(.control),
+               !key.modifierFlags.contains(.command),
+               let byte = SpitiTerminalView.controlByte(for: key.charactersIgnoringModifiers) {
+                terminalView.send([byte])
+            } else {
+                remaining.insert(press)
+            }
+        }
+        if !remaining.isEmpty {
+            super.pressesBegan(remaining, with: event)
+        }
+    }
 
     init(terminalView: TerminalView) {
         self.terminalView = terminalView

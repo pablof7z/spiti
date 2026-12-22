@@ -22,7 +22,11 @@ let package = Package(
         ),
         .testTarget(
             name: "SpitiTerminalPluginTests",
-            dependencies: ["SpitiTerminalPlugin", "SpitiPluginKit"],
+            dependencies: [
+                "SpitiTerminalPlugin",
+                "SpitiPluginKit",
+                .product(name: "SwiftTerm", package: "SwiftTerm"),
+            ],
             path: "Tests/SpitiTerminalPluginTests"
         ),
     ]
