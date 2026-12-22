@@ -118,6 +118,7 @@ final class SpitiTerminalView: TerminalView {
     }
 
     // Disable Apple Intelligence Writing Tools ("Write with Siri" pill) and inline predictions.
+    @available(iOS 18.0, macCatalyst 18.0, *)
     @objc var writingToolsBehavior: UIWritingToolsBehavior {
         get { .none }
         set {}
@@ -299,10 +300,8 @@ final class SpitiTerminalView: TerminalView {
             activeMouseTracking = true
             let hit = cellCoordinates(for: touch.location(in: self))
             lastMouseCell = (hit.col, hit.row)
-            if term.mouseMode.sendButtonPress() {
-                let flags = term.encodeButton(button: 0, release: false, shift: false, meta: false, control: false)
-                term.sendEvent(buttonFlags: flags, x: hit.col, y: hit.row, pixelX: hit.pixelX, pixelY: hit.pixelY)
-            }
+            let flags = term.encodeButton(button: 0, release: false, shift: false, meta: false, control: false)
+            term.sendEvent(buttonFlags: flags, x: hit.col, y: hit.row, pixelX: hit.pixelX, pixelY: hit.pixelY)
             return
         }
         super.touchesBegan(touches, with: event)
@@ -316,7 +315,7 @@ final class SpitiTerminalView: TerminalView {
                 return
             }
             lastMouseCell = (hit.col, hit.row)
-            if term.mouseMode.sendButtonTracking() || term.mouseMode.sendMotionEvent() {
+            if term.mouseMode == .buttonEventTracking || term.mouseMode.sendMotionEvent() {
                 let flags = term.encodeButton(button: 0, release: false, shift: false, meta: false, control: false)
                 term.sendMotion(buttonFlags: flags, x: hit.col, y: hit.row, pixelX: hit.pixelX, pixelY: hit.pixelY)
             }
@@ -331,7 +330,7 @@ final class SpitiTerminalView: TerminalView {
             activeMouseTracking = false
             lastMouseCell = nil
             let hit = cellCoordinates(for: touch.location(in: self))
-            if term.mouseMode.sendButtonRelease() {
+            if term.mouseMode != .x10 {
                 let flags = term.encodeButton(button: 0, release: true, shift: false, meta: false, control: false)
                 term.sendEvent(buttonFlags: flags, x: hit.col, y: hit.row, pixelX: hit.pixelX, pixelY: hit.pixelY)
             }
@@ -346,7 +345,7 @@ final class SpitiTerminalView: TerminalView {
         let term = getTerminal()
         if activeMouseTracking && allowMouseReporting && term.mouseMode != .off, let touch = touches.first {
             let hit = cellCoordinates(for: touch.location(in: self))
-            if term.mouseMode.sendButtonRelease() {
+            if term.mouseMode != .x10 {
                 let flags = term.encodeButton(button: 0, release: true, shift: false, meta: false, control: false)
                 term.sendEvent(buttonFlags: flags, x: hit.col, y: hit.row, pixelX: hit.pixelX, pixelY: hit.pixelY)
             }
