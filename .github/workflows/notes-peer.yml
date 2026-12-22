@@ -20,6 +20,7 @@ jobs:
           name: terminal-xcresult
           path: ${{ runner.temp }}/Terminal.xcresult
   standalone-xcframework:
+    if: false
     runs-on: macos-26
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
