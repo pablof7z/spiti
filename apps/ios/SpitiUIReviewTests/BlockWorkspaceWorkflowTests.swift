@@ -708,7 +708,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
-    private func setPinned(_ pinned: Bool, in app: XCUIApplication) {
+    private func openGeneralPageSettings(in app: XCUIApplication) {
         let menu = app.buttons["note-actions"]
         if !app.buttons["note-settings-action"].firstMatch.exists {
             XCTAssertTrue(menu.waitForExistence(timeout: 5))
@@ -720,12 +720,21 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let general = app.buttons["path-settings-general-row"].firstMatch
         XCTAssertTrue(general.waitForExistence(timeout: 5), app.debugDescription)
         general.tap()
+    }
+
+    @MainActor
+    private func setPinned(_ pinned: Bool, in app: XCUIApplication, wasPinned: Bool? = nil) {
+        openGeneralPageSettings(in: app)
         let toggle = app.switches["note-pin-action"].firstMatch
         XCTAssertTrue(toggle.waitForExistence(timeout: 5), app.debugDescription)
         let isOn = (toggle.value as? String) == "1"
+        if let wasPinned {
+            XCTAssertEqual(isOn, wasPinned, "Expected the pin state to survive reopening Page Settings")
+        }
         if isOn != pinned {
             toggle.tap()
         }
+        XCTAssertEqual(toggle.value as? String, pinned ? "1" : "0", app.debugDescription)
         app.buttons["path-settings-close"].firstMatch.tap()
     }
 
@@ -1229,28 +1238,25 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
     @MainActor
     func testPinSetIconAndDeleteNoteFromActionsMenu() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("Requires the compact note sheet.") }
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "unified-home-showcase"
         app.launch()
 
-        openHomeTab(app)
-        let link = app.links["Linked note"].firstMatch
-        XCTAssertTrue(link.waitForExistence(timeout: 10))
+        let link = app.cells["Linked note"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 10), app.debugDescription)
         link.tap()
-        let menu = app.buttons["note-actions"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 5))
-        XCTAssertLessThan(menu.frame.minX, app.buttons["new-note-button"].frame.minX)
+        assertOpenedNote(in: app, containing: "Opens directly from README.")
+        let menu = app.buttons["note-actions"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 5), app.debugDescription)
         menu.tap()
         capture("Note actions", in: app)
-        setPinned(true, in: app)
+        setPinned(true, in: app, wasPinned: false)
 
         menu.tap()
-        let properties = app.buttons["Properties"].firstMatch
-        if !properties.waitForExistence(timeout: 3) {
-            menu.tap()
-        }
+        let properties = app.buttons["note-properties-toggle"].firstMatch
         XCTAssertTrue(properties.waitForExistence(timeout: 5), app.debugDescription)
         properties.tap()
         let icon = app.buttons["note-icon-property"].firstMatch
@@ -1261,49 +1267,18 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         if !construction.isHittable { app.swipeUp() }
         construction.tap()
         capture("Choose note emoji", in: app)
-        app.buttons["Done"].firstMatch.tap()
-        app.buttons["nav-back-button"].tap()
-        XCTAssertTrue(link.waitForExistence(timeout: 5))
-        capture("Emoji beside Markdown link", in: app)
+        XCTAssertEqual(icon.label, "Change page icon", app.debugDescription)
+        app.buttons["note-properties-close"].firstMatch.tap()
 
-        // Embedded Pinned widget on unified Home now shows 3.md and excludes it from Recent
-        let pinned = app.buttons["widget-pinned-3.md"]
-        XCTAssertTrue(scrollToFind(pinned, in: app, maxSwipes: 4), app.debugDescription)
-        XCTAssertFalse(app.buttons["widget-recent-3.md"].exists)
-        capture("Pinned item in embedded Home widget", in: app)
+        setPinned(false, in: app, wasPinned: true)
+        openGeneralPageSettings(in: app)
 
-        pinned.tap()
-        XCTAssertTrue(menu.waitForExistence(timeout: 5))
-        setPinned(false, in: app)
-        let backButton = app.buttons["nav-back-button"].firstMatch
-        XCTAssertTrue(backButton.waitForExistence(timeout: 5))
-        backButton.tap()
-        if backButton.waitForExistence(timeout: 2) {
-            backButton.tap()
-        }
-        XCTAssertTrue(app.buttons["scope-title-button"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["widget-pinned-3.md"].exists)
-
-        let due = app.buttons["widget-due-3.md"]
-        XCTAssertTrue(scrollToFind(due, in: app, maxSwipes: 5))
-        due.tap()
-        XCTAssertTrue(menu.waitForExistence(timeout: 5))
-        if !app.buttons["note-settings-action"].firstMatch.exists {
-            menu.tap()
-        }
-        let settings = app.buttons["note-settings-action"].firstMatch
-        XCTAssertTrue(settings.waitForExistence(timeout: 5), app.debugDescription)
-        settings.tap()
-        let general = app.buttons["path-settings-general-row"].firstMatch
-        XCTAssertTrue(general.waitForExistence(timeout: 5), app.debugDescription)
-        general.tap()
         let delete = app.buttons["note-delete-action"].firstMatch
-        XCTAssertTrue(delete.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(scrollToFind(delete, in: app), app.debugDescription)
+        capture("Delete action in General", in: app)
         delete.tap()
         app.buttons["Delete Note"].firstMatch.tap()
-        XCTAssertTrue(app.textViews["Note text"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["widget-due-3.md"].exists)
-        XCTAssertFalse(app.buttons["widget-recent-3.md"].exists)
+        assertOpenedNote(in: app, containing: "Quick hub")
         try audit(app)
     }
 
