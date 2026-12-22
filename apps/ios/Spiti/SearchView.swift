@@ -776,7 +776,7 @@ struct WorkspaceEntryRow: View {
 
     @ViewBuilder
     private var leadingIcon: some View {
-        if let icon = entry.icon {
+        if let icon = entry.icon, WorkspacePath.attachmentKind(for: icon) != .image {
             Text(icon).accessibilityHidden(true)
         } else if entry.isContact {
             Image(systemName: "person.crop.circle.fill")

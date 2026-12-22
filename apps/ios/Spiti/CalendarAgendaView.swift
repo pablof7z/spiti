@@ -115,7 +115,7 @@ struct CalendarAgendaRow: View {
         } label: {
             textLayout {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if let icon = item.icon {
+                    if let icon = item.icon, WorkspacePath.attachmentKind(for: icon) != .image {
                         Text(icon).accessibilityHidden(true)
                     }
                     Text(item.title)

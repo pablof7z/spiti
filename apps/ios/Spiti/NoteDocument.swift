@@ -409,7 +409,10 @@ struct NoteDocument {
     }
 
     var icon: String? {
-        guard let value = rawIconProperty, Self.isEmoji(value) else { return nil }
+        guard let value = rawIconProperty,
+              Self.isEmoji(value) || WorkspacePath.attachmentKind(for: value) == .image else {
+            return nil
+        }
         return value
     }
 

@@ -1271,6 +1271,21 @@ final class WorkspaceStoreTests: XCTestCase {
         // Frontmatter image asset icon
         XCTAssertTrue(store.hasNoteIcon(forPath: "projects/gamma/README.md", frontmatterIcon: "assets/custom.png"))
         XCTAssertNotNil(store.noteIconImage(forPath: "projects/gamma/README.md", frontmatterIcon: "assets/custom.png"))
+        XCTAssertEqual(
+            store.linkMetadata.entriesByLowerPath["projects/gamma/readme.md"]?.icon,
+            "assets/custom.png"
+        )
+
+        // Companion note with frontmatter image asset icon and companion icon.png fallback
+        store.edit("projects/cauce.md", text: "---\nicon: cauce/cauce-d-flow-iris.png\n---\n# Cauce\n")
+        store.edit("projects/delta.md", text: "# Delta\n")
+        _ = try store.importAsset(fromFileURL: pngFile, atAssetPath: "projects/cauce/cauce-d-flow-iris.png")
+        _ = try store.importAsset(fromFileURL: pngFile, atAssetPath: "projects/delta/icon.png")
+
+        let cauceEntry = store.linkMetadata.entriesByLowerPath["projects/cauce.md"]
+        XCTAssertEqual(cauceEntry?.icon, "cauce/cauce-d-flow-iris.png")
+        XCTAssertNotNil(store.noteIconImage(forPath: "projects/cauce.md", frontmatterIcon: cauceEntry?.icon))
+        XCTAssertNotNil(store.noteIconImage(forPath: "projects/delta.md", frontmatterIcon: nil))
 
         // Plain note with no icon
         XCTAssertFalse(store.hasNoteIcon(forPath: "projects/plain.md", frontmatterIcon: nil))

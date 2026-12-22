@@ -261,6 +261,16 @@ final class NoteDocumentTests: XCTestCase {
         XCTAssertEqual(clearedIcon, "# Questions\n\n- Inbox\n")
     }
 
+    func testIconPropertyPreservesEmojiAndImageAssetPaths() {
+        XCTAssertEqual(NoteDocument("---\nicon: 🔥\n---\n# Fire\n").icon, "🔥")
+        XCTAssertEqual(
+            NoteDocument("---\nicon: cauce/cauce-d-flow-iris.png\n---\n# Cauce\n").icon,
+            "cauce/cauce-d-flow-iris.png"
+        )
+        XCTAssertNil(NoteDocument("---\nicon: rectangle.split.3x1\n---\n# View\n").icon)
+        XCTAssertNil(NoteDocument("---\nicon: plain-text\n---\n# Plain\n").icon)
+    }
+
     func testSummaryItemsAutoHidesConfiguredFrontmatterKeysCaseInsensitively() throws {
         let doc = NoteDocument("""
         ---

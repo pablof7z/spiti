@@ -2571,8 +2571,14 @@ final class WorkspaceStore: ObservableObject {
             }
             return .text(trimmed)
         }
-        guard pathCatalog.isFolderReadme(forStorage: path) else { return nil }
-        let dirKey = WorkspacePath.parentDirectory(of: path).lowercased()
+        let dirKey: String
+        if pathCatalog.isFolderReadme(forStorage: path) {
+            dirKey = WorkspacePath.parentDirectory(of: path).lowercased()
+        } else {
+            let companion = pathCatalog.companionDirectory(forStorage: path)
+            guard !companion.isEmpty else { return nil }
+            dirKey = companion.lowercased()
+        }
         guard let assetPath = folderIconAssetByDirectory[dirKey] else { return nil }
         return .imageAsset(assetPath)
     }
