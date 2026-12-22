@@ -216,7 +216,10 @@ def main(
         # classification through the Python entry point, never the environment.
         m3_host = admitted or (is_m3_host(None) if host_is_m3 is None else host_is_m3)
         if m3_host and not admitted:
-            return enter_build_slot(script, "Household Bazel", "SPITI_BAZEL_TEST_BUILD_SLOT", argv)
+            return enter_build_slot(
+                script, "Household Bazel", "SPITI_BAZEL_TEST_BUILD_SLOT", argv,
+                interactive=command == "run",
+            )
         if disk_admission_enabled(m3_host):
             result = check_disk(command, resolve_output_base(workspace, output_base, output_user_root))
             if result:

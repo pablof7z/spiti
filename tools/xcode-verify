@@ -484,11 +484,16 @@ def remove_tree_reliable(path: pathlib.Path) -> None:
         print(f"tools/xcode-verify: warning: failed to remove {path}: {last_err}", file=sys.stderr)
 
 
-def terminate_process_group(proc: subprocess.Popen[bytes], sig: int) -> None:
+def terminate_process_group(
+    proc: subprocess.Popen[bytes], sig: int, *, own_group: bool = True
+) -> None:
     if proc.poll() is not None:
         return
     try:
-        os.killpg(proc.pid, sig)
+        if own_group:
+            os.killpg(proc.pid, sig)
+        else:
+            proc.send_signal(sig)
     except ProcessLookupError:
         return
     except PermissionError:
@@ -505,7 +510,10 @@ def terminate_process_group(proc: subprocess.Popen[bytes], sig: int) -> None:
 
     if proc.poll() is None:
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
+            if own_group:
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
         except ProcessLookupError:
             pass
         except PermissionError:
@@ -734,14 +742,15 @@ def main(
             result_bundle.parent.mkdir(parents=True, exist_ok=True)
             cmd.extend(["-resultBundlePath", str(result_bundle)])
 
-        proc = subprocess.Popen(cmd, start_new_session=True)
+        own_group = not bool(os.environ.get("WORKLOAD_QUEUE_JOB"))
+        proc = subprocess.Popen(cmd, start_new_session=own_group)
         launched_xcodebuild = True
         try:
             rc = proc.wait()
         except (_InterruptedBySignal, KeyboardInterrupt) as exc:
             sig = exc.signum if isinstance(exc, _InterruptedBySignal) else signal.SIGINT
             received_signal = sig
-            terminate_process_group(proc, sig)
+            terminate_process_group(proc, sig, own_group=own_group)
             rc = 128 + sig
 
         if received_signal is not None:
@@ -761,7 +770,7 @@ def main(
         return rc
     finally:
         if proc is not None and proc.poll() is None:
-            terminate_process_group(proc, signal.SIGTERM)
+            terminate_process_group(proc, signal.SIGTERM, own_group=own_group)
         # Prune unretained internal xcodebuild Logs/ (e.g. default .xcresult bundles)
         # only when xcodebuild actually ran, so rejected admission leaves slot-0 untouched.
         if launched_xcodebuild:

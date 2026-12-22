@@ -127,6 +127,8 @@ def wait_for_process_group_exit(process_group: int) -> None:
 
 def run_supervised(command: list[str], env: dict[str, str]) -> int:
     """Forward termination to a private process group and retain admission until it drains."""
+    own_group = not bool(os.environ.get("WORKLOAD_QUEUE_JOB"))
+    process: subprocess.Popen[bytes] | None = None
     process_group: int | None = None
     interrupted_by: int | None = None
 
@@ -137,6 +139,11 @@ def run_supervised(command: list[str], env: dict[str, str]) -> int:
         if process_group is not None:
             try:
                 os.killpg(process_group, signum)
+            except ProcessLookupError:
+                pass
+        elif process is not None:
+            try:
+                process.send_signal(signum)
             except ProcessLookupError:
                 pass
 
@@ -150,7 +157,7 @@ def run_supervised(command: list[str], env: dict[str, str]) -> int:
                 command,
                 cwd=str(ROOT),
                 env=env,
-                start_new_session=True,
+                start_new_session=own_group,
             )
         except FileNotFoundError:
             print(
@@ -159,14 +166,12 @@ def run_supervised(command: list[str], env: dict[str, str]) -> int:
                 flush=True,
             )
             return 127
-        process_group = process.pid
+        process_group = process.pid if own_group else None
         if interrupted_by is not None:
-            try:
-                os.killpg(process_group, interrupted_by)
-            except ProcessLookupError:
-                pass
+            forward(interrupted_by, None)
         returncode = process.wait()
-        wait_for_process_group_exit(process_group)
+        if process_group is not None:
+            wait_for_process_group_exit(process_group)
     finally:
         for signum, handler in previous_handlers.items():
             signal.signal(signum, handler)
