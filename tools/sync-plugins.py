@@ -34,11 +34,14 @@ def rust_cfg_for(platforms: list[str], test_only: bool) -> str | None:
     has_ios = "ios" in platforms
     has_android = "android" in platforms
     has_macos = "macos" in platforms or "daemon" in platforms
+    platform_cfg: str | None = None
     if has_macos and not has_ios and not has_android:
-        return '#[cfg(any(target_os = "macos", target_abi = "macabi"))]'
-    if has_macos and has_ios and not has_android:
-        return '#[cfg(not(target_os = "android"))]'
-    return None
+        platform_cfg = 'any(target_os = "macos", target_abi = "macabi")'
+    elif has_macos and has_ios and not has_android:
+        platform_cfg = 'not(target_os = "android")'
+    if platform_cfg:
+        return f'#[cfg(all(feature = "bundled-plugins", {platform_cfg}))]'
+    return '#[cfg(feature = "bundled-plugins")]'
 
 
 def render_rust_registry(plugins: list[dict]) -> str:
@@ -50,6 +53,7 @@ def render_rust_registry(plugins: list[dict]) -> str:
         "use spiti_plugin_api::SpitiRustPlugin;",
         "",
         "pub fn compiled_rust_plugins() -> Vec<Arc<dyn SpitiRustPlugin>> {",
+        "    #[allow(unused_mut)]",
         "    let mut plugins: Vec<Arc<dyn SpitiRustPlugin>> = Vec::new();",
     ]
     for p in plugins:
