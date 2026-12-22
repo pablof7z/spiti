@@ -396,8 +396,11 @@ private struct PathGeneralChangesContentView: View {
             }
             if let notePath, capabilities.contains(.delete) {
                 Section {
-                    Button("Delete", role: .destructive) {
+                    Button(role: .destructive) {
                         confirmDelete = true
+                    } label: {
+                        Text("Delete")
+                            .foregroundStyle(HighContrastTint.destructiveText)
                     }
                     .accessibilityIdentifier("note-delete-action")
                 }
@@ -816,6 +819,7 @@ struct FolderSortMenuButton: View {
             .foregroundStyle(Color(.tertiaryLabel))
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
+            .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
